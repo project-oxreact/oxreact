@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootstrapDocument, installInput } from "@strange-quark/dom";
+import { bootstrapDocument, dispatchWindowState, installInput } from "@strange-quark/dom";
 import { Journal } from "@strange-quark/dom/journal";
 import { nodeId } from "../dist/document.js";
 
@@ -159,7 +159,7 @@ function keyScene(os) {
       key, code, location: 0, repeat: false, isComposing: false, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...modifiers,
     },
   });
-  return { input, send };
+  return { document, input, send };
 }
 
 test("right Meta uses the native Chromium keyCode on macOS and Windows", () => {
@@ -199,4 +199,24 @@ test("macOS Option and Windows AltGr type the resolved character without inserti
   const { input, send } = keyScene("windows");
   send("@", "KeyQ");
   assert.equal(input.value, "@");
+});
+
+test("Windows AltGr does not survive losing window focus without a keyup", () => {
+  const { document, input, send } = keyScene("windows");
+  const presses = [];
+  input.addEventListener("keypress", event => presses.push(event.key));
+  const ctrlAlt = { ctrlKey: true, altKey: true };
+
+  send("AltGraph", "AltRight");
+  send("€", "Digit2", ctrlAlt);
+  dispatchWindowState(document, false, true);
+  dispatchWindowState(document, true, true);
+  send("s", "KeyS", ctrlAlt);
+  assert.equal(input.value, "€");
+  assert.deepEqual(presses, ["€"]);
+
+  send("AltGraph", "AltRight");
+  send("@", "KeyQ", ctrlAlt);
+  assert.equal(input.value, "€@");
+  assert.deepEqual(presses, ["€", "@"]);
 });

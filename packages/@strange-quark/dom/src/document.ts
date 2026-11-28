@@ -141,6 +141,7 @@ type DocumentState = {
   windowVisible?: boolean;
   keyboardModality: boolean;
   inputDetached?: (child: Node) => void;
+  inputWindowBlur?: () => void;
   url: string;
   ready: ReadyState;
   sheetOwners: Map<number, Element>;
@@ -1547,6 +1548,7 @@ export function dispatchWindowState(document: Document, focused: boolean, visibl
   const wasVisible = state.windowVisible !== false;
   state.windowFocused = focused;
   state.windowVisible = visible;
+  if (wasFocused && !focused) state.inputWindowBlur?.();
   if (wasVisible !== visible) {
     dispatchTrustedEvent(document, new Event("visibilitychange", { bubbles: true }), time);
   }
@@ -5153,6 +5155,10 @@ export function connectedInputTarget(document: Document, id: number): Node | nul
 
 export function onInputDetach(document: Document, handler: (node: Node) => void): void {
   documents.get(document)!.inputDetached = handler;
+}
+
+export function onInputWindowBlur(document: Document, handler: () => void): void {
+  documents.get(document)!.inputWindowBlur = handler;
 }
 
 const scrollBits = new DataView(new ArrayBuffer(4));

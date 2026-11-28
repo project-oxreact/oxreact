@@ -5,7 +5,7 @@ import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, Element, elementChain, flatTreeContains,
   focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, noteKeyboardModality, notePointerModality,
-  onInputDetach, shadowIncludingContains, spaceActivates, updatePointerSelection,
+  onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
@@ -64,6 +64,9 @@ class InputController {
 
   constructor(readonly document: Document, readonly os: string | undefined, dragHost: DragHost) {
     this.drag = new DragController(document, dragHost);
+    if (os === "windows") {
+      onInputWindowBlur(document, () => { this.#altGraph = false; });
+    }
     onInputDetach(document, child => {
       const hover = this.chain("hover");
       const active = this.chain("active");
