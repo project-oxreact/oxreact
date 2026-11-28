@@ -16,6 +16,12 @@ import { verifyPackages } from "../../../scripts/npm/verify.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 assert.equal(path.resolve(__dirname, "../../.."), REPO_ROOT);
 
+// The version the repository is at; set-version.mjs keeps every manifest on it.
+const REPO_VERSION = JSON.parse(
+  fs.readFileSync(path.join(REPO_ROOT, "packages/strange-quark/package.json"), "utf8"),
+).version;
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 function writeSyntheticBinaries(targetDir, targets, { useHostDist = false } = {}) {
   for (const target of targets) {
     const dir = useHostDist
@@ -33,7 +39,7 @@ function writeSyntheticBinaries(targetDir, targets, { useHostDist = false } = {}
 test("syncVersions --check passes on the repository manifests, workspace pins, and LICENSE copies", () => {
   const result = syncVersions({ repoRoot: REPO_ROOT, check: true });
   assert.equal(result.packages, 8);
-  assert.equal(result.version, "0.1.0");
+  assert.equal(result.version, REPO_VERSION);
   assert.ok(result.workspaceRefsChecked >= 1, "expected tests/dev workspace ref to be checked");
 });
 
@@ -77,7 +83,9 @@ test("syncVersions keeps internal workspace dependency pins in sync and catches 
 
     assert.throws(
       () => syncVersions({ repoRoot: tmp, check: true }),
-      /tests\/dev\/package\.json dependencies\["@strange-quark\/vite-plugin"\] is "0\.0\.0", expected "0\.1\.0"/,
+      new RegExp(
+        `tests/dev/package\\.json dependencies\\["@strange-quark/vite-plugin"\\] is "0\\.0\\.0", expected "${escapeRegExp(REPO_VERSION)}"`,
+      ),
     );
 
     // Syncing to a new version updates all 8 packages AND tests/dev/package.json.
@@ -130,37 +138,41 @@ test("syncVersions handles CRLF Cargo.lock and Cargo.toml and preserves their li
 
     // Matching CRLF Cargo.lock passes --check.
     const initial = syncVersions({ repoRoot: tmp, check: true });
-    assert.equal(initial.version, "0.1.0");
+    assert.equal(initial.version, REPO_VERSION);
     assert.ok(initial.cratesChecked > 0);
 
     // Drift one Cargo.lock entry and verify --check detects it even with CRLF.
+    const version = escapeRegExp(REPO_VERSION);
     const driftedLock = fs
       .readFileSync(cargoLockPath, "utf8")
       .replace(
-        /\[\[package\]\]\r\nname = "squark-host"\r\nversion = "0\.1\.0"/,
+        new RegExp(`\\[\\[package\\]\\]\\r\\nname = "squark-host"\\r\\nversion = "${version}"`),
         '[[package]]\r\nname = "squark-host"\r\nversion = "0.0.0"',
       );
+    assert.notEqual(driftedLock, fs.readFileSync(cargoLockPath, "utf8"), "the drift must change Cargo.lock");
     fs.writeFileSync(cargoLockPath, driftedLock);
     assert.throws(
       () => syncVersions({ repoRoot: tmp, check: true }),
-      /Cargo\.lock Cargo\.lock entry is "0\.0\.0", expected "0\.1\.0"/,
+      new RegExp(`Cargo\\.lock Cargo\\.lock entry is "0\\.0\\.0", expected "${version}"`),
     );
 
-    // Syncing to 0.2.0 updates CRLF Cargo.lock and Cargo.toml while keeping CRLF endings intact.
-    const updated = syncVersions({ repoRoot: tmp, version: "0.2.0", check: false });
+    // Syncing to another version updates CRLF Cargo.lock and Cargo.toml while
+    // keeping their CRLF endings intact.
+    const next = "99.0.0";
+    const updated = syncVersions({ repoRoot: tmp, version: next, check: false });
     assert.ok(updated.updated.includes("Cargo.lock"));
     assert.ok(updated.updated.includes("Cargo.toml"));
 
     const lockAfter = fs.readFileSync(cargoLockPath, "utf8");
-    assert.match(lockAfter, /\[\[package\]\]\r\nname = "squark-host"\r\nversion = "0\.2\.0"/);
-    assert.doesNotMatch(lockAfter, /name = "squark-[a-z-]+"\r?\nversion = "0\.1\.0"/);
+    assert.match(lockAfter, /\[\[package\]\]\r\nname = "squark-host"\r\nversion = "99\.0\.0"/);
+    assert.doesNotMatch(lockAfter, new RegExp(`name = "squark-[a-z-]+"\\r?\\nversion = "(${version}|0\\.0\\.0)"`));
     assert.doesNotMatch(lockAfter, /(?<!\r)\n/, "Cargo.lock must keep CRLF line endings");
 
     const tomlAfter = fs.readFileSync(cargoTomlPath, "utf8");
-    assert.match(tomlAfter, /\[workspace\.package\]\r\nversion = "0\.2\.0"/);
+    assert.match(tomlAfter, /\[workspace\.package\]\r\nversion = "99\.0\.0"/);
     assert.doesNotMatch(tomlAfter, /(?<!\r)\n/, "Cargo.toml must keep CRLF line endings");
 
-    assert.equal(syncVersions({ repoRoot: tmp, check: true }).version, "0.2.0");
+    assert.equal(syncVersions({ repoRoot: tmp, check: true }).version, next);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
