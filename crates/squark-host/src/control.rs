@@ -497,6 +497,7 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
             | "fileDialog.queue"
             | "window.fullscreen"
             | "window.leaveFullscreen"
+            | "window.setMinimized"
             | "menu.get"
             | "menu.activate"
             | "app.quit"
@@ -535,6 +536,22 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_minimized_dispatches_to_the_window() {
+        let reply = handle_line(
+            br#"{"jsonrpc":"2.0","id":1,"method":"window.setMinimized","params":{"minimized":true}}"#,
+            &|call| {
+                assert!(matches!(
+                    call.request,
+                    Request::SetMinimized { minimized: true }
+                ));
+                send(call.reply, Ok(json!({ "ok": true })));
+                true
+            },
+        );
+        assert_eq!(reply["result"]["ok"], true);
+    }
 
     #[test]
     fn pointer_parses_optional_click_count_for_down_and_up() {
