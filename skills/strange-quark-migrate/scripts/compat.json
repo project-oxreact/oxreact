@@ -1,5 +1,5 @@
 {
-  "snapshot": "Strange Quark v0.1.0 plus the 0.2.0 work, November 2026 (macOS arm64 and x64, Linux x64 and arm64 with glibc 2.35+, Windows x64 and arm64; Compat mode, V8). A probe of the installed runtime wins over this file.",
+  "snapshot": "Strange Quark v0.2.0, November 2026 (macOS arm64 and x64, Linux x64 and arm64 with glibc 2.35+, Windows x64 and arm64; Compat mode, V8). A probe of the installed runtime wins over this file.",
   "statuses": {
     "server": "Runs on a server in the source framework; Strange Quark has no server. Move behind an HTTP API, or stub it.",
     "shell": "Desktop shell API (Electron, Tauri, Electrobun). A Tauri 2 app can keep its Rust backend as native modules through the optional squark-tauri crate and @strange-quark/tauri package (references/tauri.md). For other shells, use a web equivalent if one exists, otherwise stub and flag it.",
