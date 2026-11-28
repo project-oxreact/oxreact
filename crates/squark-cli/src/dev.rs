@@ -397,9 +397,18 @@ fn spawn_launcher(
     host: &str,
     port: u16,
 ) -> Result<Child, CliError> {
+    let app_dir = project.dir.as_path();
+    // Vite resolves package imports relative to the app directory. Its
+    // resolver does not accept a verbatim drive prefix.
+    #[cfg(windows)]
+    let (launcher, app_dir, work_dir) = (
+        dunce::simplified(launcher),
+        dunce::simplified(app_dir),
+        dunce::simplified(work_dir),
+    );
     let mut cmd = Command::new("node");
     cmd.arg(launcher)
-        .arg(&project.dir)
+        .arg(app_dir)
         .arg(work_dir)
         .env("SQUARK_DEV_HOST", host)
         .env("SQUARK_DEV_PORT", port.to_string())
@@ -409,7 +418,9 @@ fn spawn_launcher(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    if let Some(config) = &project.config_path {
+    if let Some(config) = project.config_path.as_deref() {
+        #[cfg(windows)]
+        let config = dunce::simplified(config);
         cmd.env("SQUARK_DEV_CONFIG", config);
     }
     cmd.spawn().map_err(|source| CliError::CommandFailed {

@@ -16,7 +16,8 @@ import { measureDevLoop, repoRoot } from "./measure.mjs";
 import { sqpakEntry, sqpakManifest, readSqPak } from "./sqpak.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const squarkBin = process.env.SQUARK_BIN || path.join(repoRoot, "target/debug/squark");
+const windows = process.platform === "win32";
+const squarkBin = process.env.SQUARK_BIN || path.join(repoRoot, `target/debug/squark${windows ? ".exe" : ""}`);
 const runtimeDir = path.join(repoRoot, "target/squark-dev/tests");
 
 function hasSquarkBinary() {
@@ -33,8 +34,10 @@ test("squark dev writes a dev pack pointing at the Vite origin and stops Vite", 
   const receivedPath = path.join(runtimeDir, `received-${process.pid}.txt`);
   const workDir = path.join(runtimeDir, `work-${process.pid}`);
   fs.rmSync(workDir, { recursive: true, force: true });
-  fs.writeFileSync(fakeRuntime, '#!/bin/sh\nprintf "%s\\n" "$1" > "$SQUARK_TEST_PACK_OUT"\nexit 0\n');
-  fs.chmodSync(fakeRuntime, 0o755);
+  if (!windows) {
+    fs.writeFileSync(fakeRuntime, '#!/bin/sh\nprintf "%s\\n" "$1" > "$SQUARK_TEST_PACK_OUT"\nexit 0\n');
+    fs.chmodSync(fakeRuntime, 0o755);
+  }
 
   let origin = null;
   try {
@@ -45,8 +48,7 @@ test("squark dev writes a dev pack pointing at the Vite origin and stops Vite", 
         path.join(repoRoot, "apps/counter"),
         "--port",
         "0",
-        "--runtime",
-        fakeRuntime,
+        ...(windows ? ["--prepare-only"] : ["--runtime", fakeRuntime]),
         "--work-dir",
         workDir,
       ],
@@ -56,10 +58,12 @@ test("squark dev writes a dev pack pointing at the Vite origin and stops Vite", 
         env: { ...process.env, SQUARK_TEST_PACK_OUT: receivedPath },
       },
     );
-    assert.match(output, /squark dev: /);
+    assert.match(output, windows ? /wrote dev pack for / : /squark dev: /);
 
-    const packPath = fs.readFileSync(receivedPath, "utf8").trim();
-    assert.equal(packPath, path.join(workDir, "dev.sqpak"));
+    const packPath = path.join(workDir, "dev.sqpak");
+    if (!windows) {
+      assert.equal(fs.readFileSync(receivedPath, "utf8").trim(), packPath);
+    }
     const entries = readSqPak(packPath);
     const manifest = sqpakManifest(entries);
     assert.equal(manifest.version, 1);
