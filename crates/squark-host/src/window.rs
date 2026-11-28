@@ -140,6 +140,7 @@ struct WindowDefaults {
     title: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    resizable: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -147,6 +148,7 @@ struct WindowSettings {
     app_id: String,
     title: String,
     size: LogicalSize<u32>,
+    resizable: bool,
 }
 
 impl WindowSettings {
@@ -181,6 +183,7 @@ impl WindowSettings {
             app_id,
             title,
             size: LogicalSize::new(width, height),
+            resizable: window.resizable.unwrap_or(true),
         })
     }
 }
@@ -307,6 +310,7 @@ impl App {
             Window::default_attributes()
                 .with_title(&self.settings.title)
                 .with_inner_size(self.settings.size)
+                .with_resizable(self.settings.resizable)
                 .with_visible(!system.presents_while_hidden),
             &self.settings.app_id,
         );
@@ -1674,15 +1678,21 @@ mod tests {
         let legacy = WindowSettings::load(None, &request).unwrap();
         assert_eq!(legacy.title, "squark-runtime");
         assert_eq!(legacy.size, LogicalSize::new(800, 600));
+        assert!(legacy.resizable);
+
+        let old_pack =
+            WindowSettings::load(Some(json!({ "window": { "width": 960 } })), &request).unwrap();
+        assert!(old_pack.resizable);
 
         let manifest = json!({
             "app_name": "workbench",
-            "window": { "title": "My Workbench", "width": 1200, "height": 700 },
+            "window": { "title": "My Workbench", "width": 1200, "height": 700, "resizable": false },
         });
         let defaults = WindowSettings::load(Some(manifest.clone()), &request).unwrap();
         assert_eq!(defaults.app_id, "workbench");
         assert_eq!(defaults.title, "My Workbench");
         assert_eq!(defaults.size, LogicalSize::new(1200, 700));
+        assert!(!defaults.resizable);
 
         request.title = Some("Testing".into());
         request.width = Some(500);
@@ -1690,6 +1700,7 @@ mod tests {
         assert_eq!(cli.app_id, "workbench");
         assert_eq!(cli.title, "Testing");
         assert_eq!(cli.size, LogicalSize::new(500, 700));
+        assert!(!cli.resizable);
     }
 
     #[test]
