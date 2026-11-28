@@ -100,9 +100,14 @@ npm run build --workspace packages/strange-quark --workspace packages/@strange-q
 Set the release version across all 8 package templates and internal workspace pins (such as `tests/dev/package.json`), then stage the publish-ready packages and built binaries into `target/npm/stage/`:
 
 ```sh
-node scripts/npm/set-version.mjs 0.1.0
+node scripts/npm/set-version.mjs 0.2.0
+npm install --package-lock-only --ignore-scripts   # the workspaces' versions in package-lock.json
 node scripts/npm/stage.mjs --require-all
 ```
+
+`set-version.mjs` does not edit `package-lock.json`. Its workspace entries
+and `tests/dev`'s exact pin on `@strange-quark/vite-plugin` must move with the
+version, or `npm ci` fails, so refresh the lockfile in the same commit.
 
 For local host-only testing (when only `target/dist/` exists for the current machine), omit `--require-all`:
 

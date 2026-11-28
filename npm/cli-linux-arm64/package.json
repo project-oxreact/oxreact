@@ -1,6 +1,6 @@
 {
   "name": "@strange-quark/cli-linux-arm64",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Native squark CLI and squark-runtime binaries for Linux arm64 (glibc).",
   "keywords": [
     "strange-quark",
