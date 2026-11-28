@@ -12,12 +12,14 @@ one version number.
 
 ## [Unreleased]
 
-These changes will be released as 0.2.0. They bring the platform features
-that desktop apps built on React need beyond a single document: a Rust
-backend linked into the app, window menus, Web Workers, Shadow DOM, CSS
-tables, Range and Selection, and better font matching. They were checked on
-a full desktop IDE (React 19, Monaco, xterm.js, KaTeX and a Tauri 2 Rust
-backend) as well as on Excalidraw.
+## [0.2.0] - 2026-11-28
+
+0.2.0 brings the platform features that desktop apps built on React need
+beyond a single document: a Rust backend linked into the app, window menus,
+Web Workers, Shadow DOM, CSS tables, Range and Selection, and better font
+matching. It was checked on a full desktop IDE (React 19, Monaco, xterm.js,
+KaTeX and a Tauri 2 Rust backend) as well as on Excalidraw, and its GPU,
+window and native-module tests pass on Linux, macOS and Windows.
 
 ### Added
 
@@ -36,19 +38,22 @@ backend) as well as on Excalidraw.
   prebuilt runtime.
 - **Tauri 2 compatibility, as an optional module.** The `squark-tauri` crate
   gives a Tauri backend's commands the API they were written against
-  (commands, state, events, menu builders and the opener plugin), and
-  `@strange-quark/tauri` provides `window.__TAURI_INTERNALS__` over native
-  modules, so a Tauri frontend runs without source changes. Apps that don't
-  use it never install or link it.
+  (commands, state, events, menu builders, and the dialog and opener
+  plugins), and `@strange-quark/tauri` provides `window.__TAURI_INTERNALS__`
+  over native modules, so a Tauri frontend runs without source changes. Apps
+  that don't use it never install or link it. `@strange-quark/tauri` is not
+  on npm yet; use it from a source checkout, which native modules need
+  anyway.
 - **Preludes.** `preludes` in `squark.config.ts` runs classic scripts, from
   the project or from an installed package, before the app's own, with
   optional globals.
 - **Window menus.** A module (`app.window().set_menu(...)`) or the page
-  (`setMenu(template)` on the native API, in Electron's template shape) sets
-  the window's menu: commands, `&` mnemonics, accelerators in Electron's and
-  Tauri's syntax (`CmdOrCtrl+Shift+F`), check items, submenus, separators and
-  standard roles. An accelerator runs only if the page did not cancel the
-  keydown, as Chromium handles non-reserved shortcuts.
+  (`window.setMenu(template)` on the native API, in Electron's template
+  shape) sets the window's menu: commands, `&` mnemonics, accelerators in
+  Electron's and Tauri's syntax (`CmdOrCtrl+Shift+F`), check items,
+  submenus, separators and standard roles. Accelerators accept Electron's and Tauri's key names,
+  including `Plus` and `CmdOrCtrl++`. An accelerator runs only if the page
+  did not cancel the keydown, as Chromium handles non-reserved shortcuts.
 - **Web Workers.** Dedicated workers run on their own V8 isolates and
   threads, with `postMessage`, structured clone, `importScripts` and module
   workers.
@@ -80,7 +85,8 @@ backend) as well as on Excalidraw.
   into inert documents, `UIEvent` and the `MouseEvent` position members,
   `contextmenu` and `auxclick` for non-primary buttons, Chromium's
   `KeyboardEvent.keyCode`, `document.hasFocus()` and the Page Visibility
-  API, `requestIdleCallback`, User Timing marks and measures, and a
+  API (the page is hidden while its window is occluded on macOS or
+  minimized on Windows), `requestIdleCallback`, User Timing marks and measures, and a
   streaming `TextDecoder` that honours `fatal` and rejects unknown labels.
 - **Console output in development.** `console.log` and friends print to
   stderr, with browser-style formatting, in `squark dev`, test-control runs
@@ -101,6 +107,27 @@ backend) as well as on Excalidraw.
 - Assignments to `element.style` set its `cssText`, as in browsers.
 - The `strange-quark` package's `bin` path is written the way npm
   publishes it (`dist/cli.js`), so publishing no longer warns.
+- **macOS:** Cmd+Q, Cmd+H and Cmd+M now reach the page first, then the
+  app's menu, and Quit goes through close-request handling, so a native
+  module can keep the window open (for example, to ask about unsaved
+  files). To get there, apps no longer show winit's default app menu, so
+  the menu bar has no app menu until OS menu bars arrive.
+
+### Fixed
+
+- **macOS and Windows:** characters typed with Option (macOS) or AltGr
+  (Windows), such as `@`, `€`, `{` or `\` on many European layouts, are
+  inserted into inputs and text areas and fire `keypress`, as in Chromium.
+  Ctrl and Command shortcuts still insert nothing.
+- **macOS:** Control-click fires `contextmenu`, as in Chromium.
+- **macOS and Windows:** the right Meta key (Command, or the Windows key)
+  reports `keyCode` 93 on macOS and 92 on Windows, as in Chromium.
+- **macOS and Windows:** `@font-face` `local()` finds faces inside font
+  collections (`.ttc`), which most macOS and Windows system fonts are.
+- `window.resizable: false` in `squark.config.ts` is applied. It was
+  accepted before but ignored, so windows were always resizable.
+- `squark build` shows the app build's output (such as `vite build`'s
+  progress) as it runs, instead of only on failure.
 
 ### Known limitations
 
@@ -140,5 +167,6 @@ Windows (x64, arm64).
 - `--third-party-notices` on every runtime and app, and
   `THIRD_PARTY_NOTICES.txt` in every binary package.
 
-[Unreleased]: https://github.com/project-strange-quark/strange-quark/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/project-strange-quark/strange-quark/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/project-strange-quark/strange-quark/releases/tag/v0.1.0

@@ -122,9 +122,9 @@ undefined, as in a browser that lacks it, so your app's fallback path runs.
 
 | Platform | GPU | `squark build` output | Status |
 | --- | --- | --- | --- |
-| Linux x64 and arm64, glibc 2.35+ (Wayland and X11) | Vulkan | `dist/<name>` | v0.1.0; Excalidraw passes on x64. arm64 is built for release but not yet tested on hardware |
-| macOS 12+ (Apple Silicon and Intel) | Metal | `dist/<name>.app`, signed ad hoc | v0.1.0; Excalidraw passes, tested on Apple Silicon |
-| Windows 10+ (x64 and arm64) | Direct3D 12 | `dist\<name>.exe` | v0.1.0; Excalidraw passes, tested on x64 with an NVIDIA GPU. arm64 tested in a VM without a GPU |
+| Linux x64 and arm64, glibc 2.35+ (Wayland and X11) | Vulkan | `dist/<name>` | Excalidraw passes on x64, and CI runs the GPU tests on every push. arm64 is built for release but not yet tested on hardware |
+| macOS 12+ (Apple Silicon and Intel) | Metal | `dist/<name>.app`, signed ad hoc | Excalidraw passes. 0.2.0's GPU, window and native-module tests pass on Apple Silicon |
+| Windows 10+ (x64 and arm64) | Direct3D 12 | `dist\<name>.exe` | Excalidraw passes on x64 with an NVIDIA GPU. 0.2.0's tests, native modules (MSVC) and `squark dev` pass on arm64 in a VM without a GPU |
 | Android, iOS, embedded Linux | | | Planned |
 
 On Linux, glibc 2.35 or newer means Ubuntu 22.04, Debian 12, Fedora 36 or
