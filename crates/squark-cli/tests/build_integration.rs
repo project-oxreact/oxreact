@@ -114,16 +114,7 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
     assert!(paths.contains(&"/__squark/manifest.json"));
     assert!(paths.contains(&"/assets/app.css"));
     assert!(paths.contains(&"/assets/main.js"));
-    let manifest_entry = pack
-        .entries
-        .iter()
-        .find(|entry| entry.path == "/__squark/manifest.json")
-        .unwrap();
-    let packed = fs::read(&out_exe).unwrap();
-    let start =
-        trailer.pack_offset as usize + pack.data_offset as usize + manifest_entry.data_off as usize;
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&packed[start..start + manifest_entry.data_len as usize]).unwrap();
+    let manifest = read_manifest_from_binary(&out_exe);
     assert_eq!(manifest["window"]["resizable"], false);
     let doc = info.document.unwrap();
     assert_eq!(doc.scripts.len(), 2);
@@ -468,6 +459,7 @@ fn squark_build_writes_the_window_block_from_squark_config() {
     assert_eq!(manifest["window"]["title"], "Acme Console");
     assert_eq!(manifest["window"]["width"], 1024);
     assert_eq!(manifest["window"]["height"], 768);
+    assert_eq!(manifest["window"]["resizable"], true);
     // The reported build size is part of the CLI output.
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
