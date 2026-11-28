@@ -186,7 +186,7 @@ struct Session {
     fullscreen: RecordedFullscreen,
     menu: Arc<Mutex<MenuState>>,
     menu_events: mpsc::Sender<Event>,
-    key_decisions: Option<KeyDecisions>,
+    key_decisions: Option<KeyDecisions<Activation>>,
     native: Option<Arc<dyn NativeDispatcher>>,
 }
 

@@ -72,7 +72,8 @@ for (const key of ["h", "m"]) {
   driver = await launch();
   try {
     await waitFor("document.visibilityState === 'visible'");
-    await driver.press(key, { primary: true });
+    // A layout can produce this character on a different physical key.
+    await driver.request("input.key", { kind: "down", key, code: "KeyJ", modifiers: 8 });
     await waitFor("document.visibilityState === 'hidden'");
   } finally {
     await driver.close();

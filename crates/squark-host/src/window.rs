@@ -198,11 +198,8 @@ enum Event {
         enter: bool,
     },
     Window(WindowOp),
-    /// A menu item activated by its accelerator, after the page let the
-    /// key through.
-    Menu(Activation),
-    #[cfg(target_os = "macos")]
-    MacWindowAction(MacWindowAction),
+    /// A shortcut the page let through.
+    Shortcut(WindowAction),
     Control(Call),
     Failed(HostError),
 }
@@ -280,9 +277,8 @@ struct App {
     proxy: EventLoopProxy<Event>,
     /// The window's menu and its accelerators.
     menu: MenuState,
-    /// Started with the first menu: waits for the page's verdict on
-    /// accelerator keys.
-    key_decisions: Option<KeyDecisions>,
+    /// Waits for the page's verdict on menu and window shortcuts.
+    key_decisions: Option<KeyDecisions<WindowAction>>,
     request: WindowRequest,
     pack: Arc<Pack>,
     settings: WindowSettings,
@@ -442,63 +438,19 @@ impl App {
     fn start_key_decisions(&mut self) {
         self.key_decisions.get_or_insert_with(|| {
             let proxy = self.proxy.clone();
-            KeyDecisions::start(move |activation| proxy.send_event(Event::Menu(activation)).is_ok())
+            KeyDecisions::start(move |action| proxy.send_event(Event::Shortcut(action)).is_ok())
         });
     }
 
-    /// The decision channel for a key that matches a menu accelerator.
+    /// The decision channel for a key that matches a menu or window shortcut.
     fn key_decision(
         &self,
         task: &InputTask,
     ) -> Option<mpsc::Sender<Result<InputResult, DocumentError>>> {
-        if let Some(activation) = self.menu.accelerator(task) {
-            return Some(self.key_decisions.as_ref()?.watch(activation));
-        }
+        let action = self.menu.accelerator(task).map(WindowAction::Menu);
         #[cfg(target_os = "macos")]
-        {
-            self.macos_key_decision(task)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            None
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn macos_key_decision(
-        &self,
-        task: &InputTask,
-    ) -> Option<mpsc::Sender<Result<InputResult, DocumentError>>> {
-        use squark_types::host::{KeyKind, Modifiers};
-        let Input::Key {
-            kind: KeyKind::Down,
-            key,
-            repeat: false,
-            composing: false,
-            ..
-        } = &task.input
-        else {
-            return None;
-        };
-        let command = Modifiers {
-            meta: true,
-            ..Modifiers::default()
-        };
-        if task.modifiers != command {
-            return None;
-        }
-        let action = match key.as_str() {
-            "q" | "Q" => return Some(self.key_decisions.as_ref()?.watch(Activation::Close)),
-            "h" | "H" => MacWindowAction::Hide,
-            "m" | "M" => MacWindowAction::Minimize,
-            _ => return None,
-        };
-        let proxy = self.proxy.clone();
-        // The closure carries the action and the decision thread applies the
-        // same cancellation and timeout handling as an app menu accelerator.
-        let decision =
-            KeyDecisions::start(move |_| proxy.send_event(Event::MacWindowAction(action)).is_ok());
-        Some(decision.watch(Activation::Close))
+        let action = action.or_else(|| macos_window_action(task));
+        Some(self.key_decisions.as_ref()?.watch(action?))
     }
 
     /// Run a menu item: commands go to the modules and the page.
@@ -786,11 +738,43 @@ impl App {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy)]
-enum MacWindowAction {
+#[derive(Debug, PartialEq, Eq)]
+enum WindowAction {
+    Menu(Activation),
+    #[cfg(target_os = "macos")]
     Hide,
+    #[cfg(target_os = "macos")]
     Minimize,
+}
+
+#[cfg(target_os = "macos")]
+fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
+    use squark_types::host::{KeyKind, Modifiers};
+    let Input::Key {
+        kind: KeyKind::Down,
+        key,
+        repeat: false,
+        composing: false,
+        ..
+    } = &task.input
+    else {
+        return None;
+    };
+    let command = Modifiers {
+        meta: true,
+        ..Modifiers::default()
+    };
+    if task.modifiers != command {
+        return None;
+    }
+    // AppKit key equivalents follow the character produced by the current
+    // keyboard layout, independent of the physical key code.
+    match key.as_str() {
+        "q" | "Q" => Some(WindowAction::Menu(Activation::Close)),
+        "h" | "H" => Some(WindowAction::Hide),
+        "m" | "M" => Some(WindowAction::Minimize),
+        _ => None,
+    }
 }
 
 impl ApplicationHandler<Event> for App {
@@ -892,14 +876,15 @@ impl ApplicationHandler<Event> for App {
             Event::ImeArea(area) => self.ime_area(area),
             Event::Fullscreen { id, enter } => self.set_fullscreen(id, enter),
             Event::Window(op) => self.window_op(events, op),
-            Event::Menu(activation) => self.activate(events, activation),
-            #[cfg(target_os = "macos")]
-            Event::MacWindowAction(action) => match action {
-                MacWindowAction::Hide => {
+            Event::Shortcut(action) => match action {
+                WindowAction::Menu(activation) => self.activate(events, activation),
+                #[cfg(target_os = "macos")]
+                WindowAction::Hide => {
                     use winit::platform::macos::ActiveEventLoopExtMacOS;
                     events.hide_application();
                 }
-                MacWindowAction::Minimize => {
+                #[cfg(target_os = "macos")]
+                WindowAction::Minimize => {
                     if let Some(window) = &self.window {
                         window.set_minimized(true);
                     }
@@ -1662,6 +1647,33 @@ fn wake_window(proxy: &EventLoopProxy<Event>, clock: &FrameClock, tick: FrameTic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn window_shortcut_queue_keeps_menu_hide_and_minimize_in_key_order() {
+        let (send, received) = mpsc::channel();
+        let decisions = KeyDecisions::start(move |action| send.send(action).is_ok());
+        let command = decisions.watch(WindowAction::Menu(Activation::Command("save".into())));
+        let hide = decisions.watch(WindowAction::Hide);
+        let minimize = decisions.watch(WindowAction::Minimize);
+
+        for (request, decision) in [(3, minimize), (2, hide), (1, command)] {
+            decision
+                .send(Ok(InputResult {
+                    request,
+                    default_prevented: false,
+                }))
+                .unwrap();
+        }
+
+        let timeout = Duration::from_secs(5);
+        assert_eq!(
+            received.recv_timeout(timeout),
+            Ok(WindowAction::Menu(Activation::Command("save".into())))
+        );
+        assert_eq!(received.recv_timeout(timeout), Ok(WindowAction::Hide));
+        assert_eq!(received.recv_timeout(timeout), Ok(WindowAction::Minimize));
+    }
 
     #[test]
     fn window_manifest_supplies_app_identity_and_individually_overridable_defaults() {

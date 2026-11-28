@@ -396,21 +396,20 @@ fn template(items: &[MenuItem]) -> Vec<Value> {
 
 type Decision = Receiver<Result<InputResult, DocumentError>>;
 
-/// Waits for the page's decision on accelerator keys, in order, on a thread
-/// started with the first menu that has accelerators.
-pub(crate) struct KeyDecisions {
-    jobs: Sender<(Decision, Activation)>,
+/// Waits for the page's decisions on shortcuts in the order they arrive.
+pub(crate) struct KeyDecisions<A> {
+    jobs: Sender<(Decision, A)>,
 }
 
 /// How long a page may take to handle a key before the accelerator is
 /// dropped (a page that blocks its event loop that long has bigger issues).
 const DECISION_TIMEOUT: Duration = Duration::from_secs(10);
 
-impl KeyDecisions {
+impl<A: Send + 'static> KeyDecisions<A> {
     /// `activate` runs on the decision thread; it returns false once the
     /// window has gone.
-    pub(crate) fn start(activate: impl Fn(Activation) -> bool + Send + 'static) -> Self {
-        let (jobs, received) = mpsc::channel::<(Decision, Activation)>();
+    pub(crate) fn start(activate: impl Fn(A) -> bool + Send + 'static) -> Self {
+        let (jobs, received) = mpsc::channel::<(Decision, A)>();
         let _ = thread::Builder::new()
             .name("squark-menu-keys".into())
             .spawn(move || {
@@ -429,10 +428,7 @@ impl KeyDecisions {
 
     /// The reply channel to send with the key, whose decision activates
     /// `activation` unless the page cancels the key.
-    pub(crate) fn watch(
-        &self,
-        activation: Activation,
-    ) -> Sender<Result<InputResult, DocumentError>> {
+    pub(crate) fn watch(&self, activation: A) -> Sender<Result<InputResult, DocumentError>> {
         let (sender, decision) = mpsc::channel();
         let _ = self.jobs.send((decision, activation));
         sender
