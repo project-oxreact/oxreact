@@ -7,7 +7,7 @@
 //!    or, for a macOS runtime, write an `.app` bundle around it (see `bundle`).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::config::{
     ProjectConfig, RawBuildConfig, RuntimePreference, resolve_path, resolve_runtime_binary,
@@ -221,21 +221,17 @@ fn run_app_build(project_dir: &Path, build_cfg: &RawBuildConfig) -> Result<(), C
         .command
         .clone()
         .unwrap_or_else(|| "app build".to_owned());
-    let output = cmd.output().map_err(|source| CliError::CommandFailed {
-        command: desc.clone(),
-        detail: source.to_string(),
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim().to_owned()
-        } else {
-            stdout.trim().to_owned()
-        };
+    let status = cmd
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|source| CliError::CommandFailed {
+            command: desc.clone(),
+            detail: source.to_string(),
+        })?;
+    if !status.success() {
         return Err(CliError::CommandFailed {
             command: desc,
-            detail: format!("exit status {:?}: {detail}", output.status.code()),
+            detail: status.to_string(),
         });
     }
     Ok(())

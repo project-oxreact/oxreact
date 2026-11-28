@@ -3,8 +3,9 @@
 //! `squark pack`, and appending to a placeholder runtime binary).
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use squark_cli::inspect::{ContainerKind, inspect_path};
 
@@ -152,6 +153,63 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
     );
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn squark_build_streams_both_app_build_outputs_before_reporting_failure() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("squark.config.json"),
+        r#"{"name":"build-output","build":{"command":"node wait.mjs"}}"#,
+    )
+    .unwrap();
+    // Stay alive until the parent has read both streams. A deadline also
+    // bounds the test when the CLI accidentally buffers the app's output.
+    fs::write(
+        app.path().join("wait.mjs"),
+        r#"import fs from "node:fs";
+console.log("building on stdout");
+console.error("building on stderr");
+const deadline = Date.now() + 10_000;
+const timer = setInterval(() => {
+  const acknowledged = fs.existsSync("ack");
+  if (acknowledged || Date.now() >= deadline) {
+    clearInterval(timer);
+    process.exitCode = acknowledged ? 17 : 18;
+  }
+}, 20);
+"#,
+    )
+    .unwrap();
+
+    let mut cli = Command::new(squark_bin())
+        .arg("build")
+        .arg(app.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(cli.stdout.take().unwrap());
+    let mut stderr = BufReader::new(cli.stderr.take().unwrap());
+    let mut out_line = String::new();
+    let mut err_line = String::new();
+    stdout.read_line(&mut out_line).unwrap();
+    stderr.read_line(&mut err_line).unwrap();
+    fs::write(app.path().join("ack"), b"").unwrap();
+
+    let mut diagnostic = String::new();
+    stderr.read_to_string(&mut diagnostic).unwrap();
+    assert_eq!(cli.wait().unwrap().code(), Some(1));
+    assert_eq!(out_line.trim_end(), "building on stdout");
+    assert_eq!(err_line.trim_end(), "building on stderr");
+    assert!(
+        diagnostic.contains("command \"node wait.mjs\" failed"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("17") || diagnostic.contains("0x11"),
+        "{diagnostic}"
+    );
 }
 
 #[test]
