@@ -191,14 +191,11 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
             entry: report.entry.as_deref(),
             client: &report.client,
             refresh: &report.refresh,
-            width,
-            height,
-            title: project
-                .raw
-                .window
-                .title
-                .clone()
-                .unwrap_or_else(|| project.app_name.clone()),
+            window: crate::pack::PackWindow {
+                width,
+                height,
+                ..project.pack_window()
+            },
             network_allow: project.raw.network.allow.clone(),
             native_modules: project.raw.native.modules.clone(),
             prelude: match crate::native::preludes(&project.dir, &project.raw.preludes) {
@@ -489,9 +486,7 @@ struct DevPackInput<'a> {
     entry: Option<&'a str>,
     client: &'a str,
     refresh: &'a str,
-    width: u32,
-    height: u32,
-    title: String,
+    window: crate::pack::PackWindow,
     network_allow: Vec<String>,
     native_modules: Vec<String>,
     /// A classic script to run first, inlined into the dev document.
@@ -524,11 +519,7 @@ fn write_dev_pack(
         version: 1,
         app_name: input.app_name,
         entry_html: PACK_ENTRY_HTML,
-        window: crate::pack::PackWindow {
-            width: input.width,
-            height: input.height,
-            title: input.title,
-        },
+        window: input.window,
         network: DevNetworkManifest { allow },
         native: (!input.native_modules.is_empty()).then_some(DevNativeManifest {
             modules: input.native_modules,
@@ -616,9 +607,12 @@ mod tests {
             entry: Some("/src/main.tsx"),
             client: "/@vite/client",
             refresh: "/@react-refresh",
-            width: 800,
-            height: 600,
-            title: "Counter".to_owned(),
+            window: crate::pack::PackWindow {
+                width: 800,
+                height: 600,
+                title: "Counter".to_owned(),
+                resizable: false,
+            },
             network_allow: allow,
             native_modules: Vec::new(),
             prelude: None,
@@ -717,6 +711,7 @@ mod tests {
         assert_eq!(manifest["dev"]["client"], "/@vite/client");
         assert_eq!(manifest["dev"]["refresh"], "/@react-refresh");
         assert_eq!(manifest["window"]["width"], 800);
+        assert_eq!(manifest["window"]["resizable"], false);
         assert_eq!(
             manifest["network"]["allow"],
             serde_json::json!([

@@ -91,6 +91,7 @@ pub struct RawWindowConfig {
     pub title: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub resizable: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -197,6 +198,7 @@ impl ProjectConfig {
             title: self.window_title(),
             width,
             height,
+            resizable: self.raw.window.resizable.unwrap_or(true),
         }
     }
 }
@@ -636,13 +638,14 @@ mod tests {
             r#"{
               "name": "demo",
               "network": {"allow": ["https://api.example.test"]},
-              "window": {"width": 1024, "height": 768},
+              "window": {"width": 1024, "height": 768, "resizable": false},
               "build": {"distDir": "build", "entryHtml": "app.html"}
             }"#,
         )
         .unwrap();
         assert_eq!(raw.network.allow, ["https://api.example.test"]);
         assert_eq!(raw.window.width, Some(1024));
+        assert_eq!(raw.window.resizable, Some(false));
         assert_eq!(raw.build.entry_html.as_deref(), Some("app.html"));
     }
 }

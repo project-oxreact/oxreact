@@ -55,6 +55,7 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
         app_dir.join("squark.config.ts"),
         r#"export default {
   name: "sample-native",
+  window: { resizable: false },
   build: {
     command: "node build.mjs",
     env: { SQUARK_BUILD_BANNER: "from-config-env" },
@@ -112,6 +113,17 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
     assert!(paths.contains(&"/__squark/manifest.json"));
     assert!(paths.contains(&"/assets/app.css"));
     assert!(paths.contains(&"/assets/main.js"));
+    let manifest_entry = pack
+        .entries
+        .iter()
+        .find(|entry| entry.path == "/__squark/manifest.json")
+        .unwrap();
+    let packed = fs::read(&out_exe).unwrap();
+    let start =
+        trailer.pack_offset as usize + pack.data_offset as usize + manifest_entry.data_off as usize;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&packed[start..start + manifest_entry.data_len as usize]).unwrap();
+    assert_eq!(manifest["window"]["resizable"], false);
     let doc = info.document.unwrap();
     assert_eq!(doc.scripts.len(), 2);
 

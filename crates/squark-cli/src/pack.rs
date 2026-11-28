@@ -247,6 +247,7 @@ pub struct PackWindow {
     pub title: String,
     pub width: u32,
     pub height: u32,
+    pub resizable: bool,
 }
 
 /// An asset `squark.config` adds to the pack at a path the app requests.
