@@ -224,6 +224,15 @@ fn nested_cargo(toolchain: Option<&str>) -> Command {
     command
 }
 
+fn runtime_build_dir(project_dir: &Path) -> PathBuf {
+    let dir = project_dir.join("target").join("squark-runtime");
+    // Cargo passes this directory through to build scripts as part of OUT_DIR.
+    // The Windows verbatim form makes a following ".." a literal component.
+    #[cfg(windows)]
+    let dir = dunce::simplified(&dir).to_owned();
+    dir
+}
+
 pub fn build_native_runtime(
     project_dir: &Path,
     native: &RawNativeConfig,
@@ -247,7 +256,7 @@ pub fn build_native_runtime(
     let package = package_name(&app_manifest)?;
     let source = squark_source(project_dir, native)?;
 
-    let dir = project_dir.join("target").join("squark-runtime");
+    let dir = runtime_build_dir(project_dir);
     fs::create_dir_all(&dir).map_err(|error| CliError::Io {
         path: dir.clone(),
         source: error,
@@ -378,6 +387,19 @@ pub fn preludes(project_dir: &Path, preludes: &[RawPrelude]) -> Result<Option<Pr
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn nested_runtime_build_dir_uses_win32_paths_when_equivalent() {
+        assert_eq!(
+            runtime_build_dir(Path::new(r"\\?\C:\apps\demo")),
+            Path::new(r"C:\apps\demo\target\squark-runtime")
+        );
+        assert_eq!(
+            runtime_build_dir(Path::new(r"\\?\C:\apps\demo.")),
+            Path::new(r"\\?\C:\apps\demo.\target\squark-runtime")
+        );
+    }
+
     #[test]
     fn nested_cargo_uses_path_and_discards_parent_compiler_settings() {
         use std::{collections::HashMap, ffi::OsStr};

@@ -3115,6 +3115,7 @@ Apache License 2.0
 Used by:
   ab_glyph 0.2.32 <https://github.com/alexheretic/ab-glyph>
   ab_glyph_rasterizer 0.1.10 <https://github.com/alexheretic/ab-glyph>
+  dunce 1.0.5 <https://gitlab.com/kornelski/dunce>
   owned_ttf_parser 0.25.1 <https://github.com/alexheretic/owned-ttf-parser>
   ryu 1.0.23 <https://github.com/dtolnay/ryu>
   spirv 0.4.0+sdk-1.4.341.0 <https://github.com/gfx-rs/rspirv>
