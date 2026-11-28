@@ -48,7 +48,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `title` | string | `name` | The window title. The native API's `window.setTitle()` changes it at run time ([Native modules](native-modules.md#call-it-from-the-page)) |
 | `width` | number | `1280` | Initial width in CSS pixels |
 | `height` | number | `800` | Initial height in CSS pixels |
-| `resizable` | boolean | `true` | Accepted, but not applied yet: windows are always resizable |
+| `resizable` | boolean | `true` | Whether the user can resize the window |
 
 ### `build`
 
