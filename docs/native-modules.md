@@ -106,7 +106,7 @@ The app handle also gives you:
 | `app.state::<T>()`, `app.manage(value)` | Read or add managed state at run time |
 | `app.window().set_title(..)`, `.set_zoom(..)`, `.close()`, `.relaunch()`, `.exit(code)` | Control the window and the process |
 | `app.window().set_menu(Some(menu))` | Set the window's menu (see [Menus](#menus)) |
-| `app.dialog(DialogRequest::PickFiles { .. })` | Open a native file, folder or save dialog; blocks until the user answers and returns absolute paths, or `None` if cancelled |
+| `app.dialog(DialogRequest::PickFiles { .. })` | Open a native file, folder or save dialog. It blocks the calling thread until the user answers, so call it from a sync command or `spawn_blocking`, never from an async command. Returns absolute paths, or `None` if cancelled |
 | `app.open_url(url)` | Open an `http`, `https` or `mailto` URL in the system's handler |
 
 And `Module` has hooks besides commands:
@@ -129,7 +129,7 @@ import { defineConfig } from "strange-quark";
 export default defineConfig({
   name: "my-app",
   native: {
-    crate: "native",                     // the module crate, relative to this file
+    crate: "native",                     // the module crate, relative to the app
     modules: ["files"],                  // calls to any other module fail
     squarkSource: "../strange-quark",    // or set SQUARK_SOURCE_DIR
     // features: ["squark"], defaultFeatures: false,

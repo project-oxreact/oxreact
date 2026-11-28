@@ -9,7 +9,8 @@ first build, start with [Using it](../README.md#using-it) in the README.
 `squark build` and `squark dev` look for `squark.config.ts`, `.mjs`, `.js` or
 `.json` in the app's directory, in that order, or take the file given with
 `--config`. Every option is optional; an app with no config builds with the
-defaults below.
+defaults below. Paths in the config are relative to the app's directory,
+except `assets[].file`, which is relative to the config file.
 
 ```ts
 // squark.config.ts
@@ -110,9 +111,9 @@ Links the app's own Rust into its runtime. See
 
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `crate` | string | | The native module crate's directory, relative to the config file. Its library's `modules()` returns `Vec<squark_native::Module>` |
+| `crate` | string | | The native module crate's directory, relative to the app's directory. Its library's `modules()` returns `Vec<squark_native::Module>` |
 | `modules` | string[] | `[]` | The modules the page may call; calls to any other fail |
-| `squarkSource` | string | `$SQUARK_SOURCE_DIR` | A Strange Quark source checkout to build the app runtime from |
+| `squarkSource` | string | `$SQUARK_SOURCE_DIR` | A Strange Quark source checkout to build the app runtime from, relative to the app's directory |
 | `features` | string[] | `[]` | Cargo features of the crate to enable |
 | `defaultFeatures` | boolean | `true` | Whether the crate's default features stay on |
 
@@ -170,7 +171,7 @@ Packs a built directory without running a build.
 | Flag | What it does |
 | --- | --- |
 | `--out <file>` | Write a `.sqpak` archive |
-| `--binary <file>` | Write a standalone executable: the pack appended to `--runtime` |
+| `--binary <file>` | Write a standalone app on `--runtime`: the pack appended to it, `<file>.exe` on Windows, or a signed `<file>.app` bundle for a macOS runtime |
 | `--runtime <path>` | The runtime for `--binary` |
 | `--html <file>` | The entry page (default `<web-dir>/index.html`) |
 | `--name <name>` | The app name in the pack's manifest |
@@ -182,7 +183,8 @@ Packs a built directory without running a build.
 Renders an HTML file, a directory, a `.sqpak` or a packed app headlessly to a
 PNG. `--width`, `--height` (default 800×600) and `--dpr` (default 1) set the
 viewport, `--timeout` the time limit in seconds (default 30), and
-`--gpu-adapter auto|software|hardware` the adapter.
+`--gpu-adapter auto|software|hardware` the adapter. `--runtime` (or
+`SQUARK_RUNTIME_BIN`) picks the runtime that renders.
 
 ### `squark inspect --dump-pack <file>`
 
@@ -196,6 +198,7 @@ Lists and validates what is in a `.sqpak`, a packed app or a `document.bin`.
 | `SQUARK_BIN` | the `strange-quark` package | A `squark` binary to run instead of the installed one |
 | `SQUARK_RUNTIME_BIN` | `squark` | A `squark-runtime` to pack onto or run, like `--runtime` |
 | `SQUARK_SOURCE_DIR` | `squark` | A source checkout for native module builds, like `native.squarkSource` |
+| `SQUARK_VITE_PLUGIN` | `squark dev` | An `@strange-quark/vite-plugin` directory (or its `dev-main.js`) to use instead of the one in `node_modules` |
 | `SQUARK_CONSOLE=1` | the runtime | Print `console` output to stderr in a built app (it is always on in `squark dev`) |
 
 ## Built apps
