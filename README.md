@@ -9,6 +9,11 @@
 
 **Run your React app as a native desktop app. No WebView, no bundled browser.**
 
+![Upstream Excalidraw v0.18.1 built with Strange Quark, running in a native window with its title bar on Linux: drawing a rectangle, an ellipse, an arrow and a freehand line, typing labels, switching to dark mode and scrolling the canvas](docs/media/excalidraw-demo.gif)
+
+*Upstream Excalidraw v0.18.1, unmodified, packed into one native binary by
+`squark build` and running in a desktop window on Linux (Wayland, Vulkan).*
+
 Strange Quark takes the app you already build for the browser and turns it into
 a single native binary. Your components, hooks and npm libraries run
 unmodified, on the real `react-dom`.
