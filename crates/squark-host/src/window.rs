@@ -1225,6 +1225,7 @@ fn run_render(
     let mut last_tick = pending;
     let mut viewport = Some(first.viewport);
     let mut rendered = None;
+    let mut rendered_animating = false;
     let mut presented = false;
     let mut retry_start = None;
     let mut document_redraw = false;
@@ -1403,13 +1404,18 @@ fn run_render(
         pending = None;
         retry_start = None;
         if rendered != Some(frame.id) || latched.changed {
-            let _startup =
-                (!presented).then(|| squark_gpu::StartupSpan::new("first-render-encode"));
-            #[cfg(debug_assertions)]
-            puffin::profile_scope!("prepare and encode scene");
-            gpu.render(frame)
-                .map_err(|error| failure("GpuError", error))?;
+            // An rAF loop that changes nothing still commits each tick. Its
+            // frame keeps the scene already encoded for the previous one.
+            if !latched.shows_rendered(rendered, rendered_animating) {
+                let _startup =
+                    (!presented).then(|| squark_gpu::StartupSpan::new("first-render-encode"));
+                #[cfg(debug_assertions)]
+                puffin::profile_scope!("prepare and encode scene");
+                gpu.render(frame)
+                    .map_err(|error| failure("GpuError", error))?;
+            }
             rendered = Some(frame.id);
+            rendered_animating = animating;
         }
         let encode = start.elapsed();
         timeline.encoded(&mut trace);

@@ -8,10 +8,10 @@ use std::{
 use squark_compositor::{Compositor, FrameMailbox, HitSnapshots, Painter, ScrollOffsets};
 use squark_gpu::StaticRenderer;
 use squark_js::document::{DocumentError, DocumentTask, InputResult};
-use squark_paint::{CommittedFrame, HitSnapshot};
+use squark_paint::{CommittedFrame, Damage, HitSnapshot};
 use squark_types::{
     host::InputTask,
-    render::{FrameTick, ResourceMessage, ResourceSender, resource_channel},
+    render::{FrameId, FrameTick, ResourceMessage, ResourceSender, resource_channel},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -76,6 +76,24 @@ pub(crate) struct LatchedFrame<'a> {
     pub frame: &'a CommittedFrame,
     pub changed: bool,
     pub animating: bool,
+    /// The earlier frame this adoption shows pixel for pixel: the document
+    /// found no damage since that commit, and the compositor latched the same
+    /// scroll offsets onto both.
+    pub repaints: Option<FrameId>,
+}
+
+impl LatchedFrame<'_> {
+    /// Whether the scene rendered for `rendered` already shows this frame, so
+    /// encoding it again would draw the same pixels. Compositor animations are
+    /// sampled here, outside the document's damage, so a frame that animates,
+    /// or one shown after a frame that did, is always drawn.
+    pub fn shows_rendered(&self, rendered: Option<FrameId>, rendered_animating: bool) -> bool {
+        !self.changed
+            && !self.animating
+            && !rendered_animating
+            && self.repaints.is_some()
+            && self.repaints == rendered
+    }
 }
 
 #[derive(Default)]
@@ -168,10 +186,16 @@ impl RenderPipeline {
                 .current()
                 .is_some_and(|frame| frame.viewport == viewport))
         .then_some(tick.commit_deadline);
+        let mut repaints = None;
         if let Some(adoption) = self.compositor.adopt_before(viewport, applied, deadline) {
             renderer
                 .retire_resources(adoption.frame.frame.resource_updates)
                 .map_err(|error| failure("GpuError", error))?;
+            if let Damage::Rects { base, rects } = adoption.damage
+                && rects.is_empty()
+            {
+                repaints = Some(*base);
+            }
         }
         if self
             .current()
@@ -185,6 +209,7 @@ impl RenderPipeline {
             frame,
             changed: scrolled || animation.changed,
             animating: animation.running,
+            repaints,
         }))
     }
 }
@@ -204,6 +229,94 @@ mod tests {
 
     use super::*;
     use crate::{control, input::InputRouter};
+
+    #[test]
+    fn an_unchanged_commit_shows_the_scene_already_rendered() {
+        let (mut document, mut render, _) = connect();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-control.sqpak");
+        let pack = crate::document::open_pack(&fixture).unwrap();
+        let url = url::Url::parse("http://squark.invalid/").unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, document.resources.clone()).unwrap();
+        let viewport = |epoch, width| squark_types::render::Viewport {
+            css: Size {
+                width,
+                height: 60.0,
+            },
+            device: [width as u32, 60],
+            scale: 1.0,
+            epoch,
+        };
+        let mut commit = |viewport| {
+            let tick = crate::static_tick(viewport);
+            engine
+                .update_layout(&FrameInput {
+                    tick,
+                    media: Default::default(),
+                    scroll: Default::default(),
+                })
+                .unwrap();
+            let (tree, mirror) = engine.snapshot();
+            let id = document.painter.commit(&tick, tree, mirror).unwrap();
+            (tick, id)
+        };
+        let latch = |render: &mut RenderPipeline, tick: FrameTick| {
+            let latched = render
+                .compositor
+                .adopt_latest(tick.viewport, document.resources.watermark())
+                .map(|adoption| match adoption.damage {
+                    Damage::Rects { base, rects } if rects.is_empty() => Some(*base),
+                    _ => None,
+                })
+                .unwrap();
+            let frame = render.compositor.current().unwrap();
+            LatchedFrame {
+                frame,
+                changed: false,
+                animating: false,
+                repaints: latched,
+            }
+            .shows_rendered(Some(FrameId(frame.id.0 - 1)), false)
+        };
+
+        let (first, first_id) = commit(viewport(1, 80.0));
+        assert!(
+            !latch(&mut render, first),
+            "the first frame has nothing to reuse"
+        );
+        let (second, second_id) = commit(viewport(1, 80.0));
+        assert_eq!(second_id.0, first_id.0 + 1);
+        assert!(latch(&mut render, second), "an identical commit repaints");
+        let (resized, _) = commit(viewport(2, 90.0));
+        assert!(!latch(&mut render, resized), "a new viewport renders again");
+
+        let frame = render.compositor.current().unwrap();
+        let unchanged = LatchedFrame {
+            frame,
+            changed: false,
+            animating: false,
+            repaints: Some(first_id),
+        };
+        assert!(unchanged.shows_rendered(Some(first_id), false));
+        assert!(!unchanged.shows_rendered(Some(second_id), false));
+        assert!(!unchanged.shows_rendered(Some(first_id), true));
+        assert!(
+            !LatchedFrame {
+                animating: true,
+                ..unchanged
+            }
+            .shows_rendered(Some(first_id), false)
+        );
+        assert!(
+            !LatchedFrame {
+                changed: true,
+                frame,
+                animating: false,
+                repaints: Some(first_id),
+            }
+            .shows_rendered(Some(first_id), false)
+        );
+    }
 
     #[test]
     fn scroll_presentation_reports_one_boundary_change_at_the_stationary_mouse() {
