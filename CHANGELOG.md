@@ -40,6 +40,13 @@ and a support table generated from the code.
   the document engine's parser and selector bridges, or native event
   dispatch, run in squark-js's document runner: all 41 pass on 19.0.0, all
   42 on 19.3.1, and 33 of 36 on 18.3.1 (`tests/react-dom/runtime`).
+- **Web Platform Tests for UI Events, Pointer Events, ResizeObserver and
+  IntersectionObserver**: 349 upstream files at the pinned revision, all
+  verified in Chromium, with testdriver.js input performed through test
+  control in the runtime. 13 of 15 files pass in the Node lane and 92 of
+  267 in the runtime, every other file with its expected failures named by
+  missing feature (`tests/wpt/ui`). Pen and touch cases run in Chromium
+  only.
 - **A support table generated from the code** ([docs/support.md](docs/support.md)),
   published on the site: every CSS property Stylo knows, classified by the
   same tables the CSS warnings use, the at-rules Stylo keeps and drops, and
@@ -91,6 +98,10 @@ and a support table generated from the code.
   text, as marked's tables need, and `th` inherits an ancestor's alignment.
 - `Object.prototype.toString` names every DOM interface, as React's
   unknown-element warning expects.
+- Windows, documents and SVG elements have the global event handler
+  properties (`window.onload`, `"onpointerdown" in window`).
+- `PointerEvent` has its tilt, twist, angle and predicted-event members,
+  and an empty IntersectionObserver `rootMargin` means no margin.
 - `document.execCommand('copy')` and `'cut'` work during a user gesture,
   so Monaco's context menu offers Cut and Copy.
 - `.class` and `#id` selectors match inside detached subtrees.

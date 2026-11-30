@@ -634,7 +634,7 @@ Direct mode, accessibility and the devtools client (§5, §16) have no crate or 
 
 - **react-dom’s own test suite** runs against squark-dom, adapted from its jsdom environment (`tests/react-dom`), from unmodified checkouts of React 18.3.1, 19.0.0 and 19.3.1. Cases that need the document engine’s parser and selector bridges, or native event dispatch, run in a runtime lane: squark-js’s document runner with the real engine and no GPU.
 
-- **Web Platform Tests**: pinned subsets for DOM and Canvas 2D (`tests/wpt`). UI Events, Pointer Events, ResizeObserver, IntersectionObserver and CSS layout and painting are to follow.
+- **Web Platform Tests**: pinned subsets for DOM, Canvas 2D, UI Events, Pointer Events, ResizeObserver and IntersectionObserver (`tests/wpt`). Every imported file runs in the pinned Chromium; DOM-only files also run in Node, and files that need layout or input run in the packed runtime, with testdriver.js input sent through test control. Expected failures name their missing feature, and one that starts passing fails the run. CSS layout and painting subsets are to follow.
 
 - **Reftests** render each HTML/CSS case in Strange Quark and the pinned headless Chromium and compare pixels with a per-test tolerance for antialiasing.
 
