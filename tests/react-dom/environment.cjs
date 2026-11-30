@@ -3,10 +3,37 @@
 const { resolve } = require("node:path");
 const { Script, runInContext } = require("node:vm");
 const { buildSync } = require("esbuild");
-const { TestEnvironment } = require(require.resolve("jest-environment-node", {
+const nodeEnvironment = require(require.resolve("jest-environment-node", {
   paths: [process.env.SQUARK_REACT_SOURCE ?? process.cwd()],
 }));
+// Jest 28 and later export the class by name; Jest 26 (React 18.3) exports it.
+const TestEnvironment = nodeEnvironment.TestEnvironment ?? nodeEnvironment;
 const dist = resolve(__dirname, "../../packages/@strange-quark/dom/dist");
+
+// The Node globals Jest 28 and later leave out of the test realm.
+const denyList = new Set(["GLOBAL", "root", "global", "globalThis", "Buffer", "ArrayBuffer", "Uint8Array", "jest-symbol-do-not-touch"]);
+
+/**
+ * Jest 28 and later give the test realm a lazy copy of every Node global it
+ * lacks, so the 19.x lanes see Node's navigator and performance, among
+ * others, before squark-dom installs over them. Jest 26, which React 18.3
+ * pins, copies only a few, so this gives its realm the same copies and every
+ * lane starts from the same globals.
+ */
+function copyNodeGlobals(realm) {
+  const own = new Set(Object.getOwnPropertyNames(realm));
+  for (const key of Object.getOwnPropertyNames(globalThis)) {
+    if (own.has(key) || denyList.has(key)) continue;
+    const { enumerable } = Object.getOwnPropertyDescriptor(globalThis, key);
+    const settle = value => Object.defineProperty(realm, key, { configurable: true, enumerable, value, writable: true });
+    Object.defineProperty(realm, key, {
+      configurable: true,
+      enumerable,
+      get() { const value = globalThis[key]; settle(value); return value; },
+      set: settle,
+    });
+  }
+}
 
 let script;
 
@@ -38,6 +65,11 @@ function squarkDomScript() {
 }
 
 module.exports = class SquarkDomEnvironment extends TestEnvironment {
+  constructor(config, context) {
+    super(config, context);
+    if (nodeEnvironment.TestEnvironment === undefined) copyNodeGlobals(this.global);
+  }
+
   async setup() {
     await super.setup();
     const context = this.getVmContext();
