@@ -6,19 +6,98 @@ All notable changes to Strange Quark are recorded here. The format follows
 minor version may change behaviour that apps rely on; such changes are listed
 under **Changed**.
 
-All eight npm packages (`strange-quark`, `@strange-quark/vite-plugin` and the
-six `@strange-quark/cli-<os>-<cpu>` binary packages) and the Rust crates share
-one version number.
+All npm packages (`strange-quark`, `@strange-quark/vite-plugin`,
+`@strange-quark/tauri` and the six `@strange-quark/cli-<os>-<cpu>` binary
+packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+The 0.3 work puts a test behind every compatibility claim: an app for each
+library the README names, react-dom's own suite on three React versions,
+and a support table generated from the code.
+
 ### Added
 
+- **Library apps.** One app per library the README names, each with an
+  interaction script that runs unchanged in Strange Quark and the pinned
+  Chromium: Redux Toolkit, Zustand, Jotai, TanStack Query, SWR, React
+  Router, TanStack Router, Formik, Floating UI, CSS Modules, marked with
+  DOMPurify, emotion and styled-components (`apps/lib-*`). Every DOM
+  checkpoint matches and every screenshot is within the app tolerance, on
+  Mesa's lavapipe and on a Radeon GPU. CI gates on them, and on the shadcn
+  app, which covers Tailwind, Radix, shadcn/ui and React Hook Form.
+- **A reference app for Monaco and xterm.js.** `apps/workbench` edits
+  files in Monaco (completion, hover, find, the context menu in its shadow
+  root, the diff editor) and runs a small shell in an xterm.js terminal.
+  All 20 DOM checkpoints match Chromium; its screenshots are reported but
+  not enforced while glyph positions still differ.
+- **react-dom's suite on React 18.3.1 and 19.3.1**, beside 19.0.0, each
+  from an unmodified checkout pinned to its tag: 476 of 517 cases pass on
+  18.3.1, 520 of 561 on 19.0.0 and 525 of 567 on 19.3.1, and every
+  exclusion names its missing feature (`tests/react-dom`). The Node lane
+  runs about nine times faster than before.
+- **A runtime lane for the excluded react-dom cases.** The cases that need
+  the document engine's parser and selector bridges, or native event
+  dispatch, run in squark-js's document runner: all 41 pass on 19.0.0, all
+  42 on 19.3.1, and 33 of 36 on 18.3.1 (`tests/react-dom/runtime`).
+- **A support table generated from the code** ([docs/support.md](docs/support.md)),
+  published on the site: every CSS property Stylo knows, classified by the
+  same tables the CSS warnings use, the at-rules Stylo keeps and drops, and
+  the Web API names squark-dom defines against the pinned Chromium's.
+  `cargo test` and `npm test` fail when it is out of date.
+- **Memory and typing-latency measurements.** `scripts/measure-excalidraw.sh
+  --memory` records Excalidraw's peak resident memory over a reference
+  workload, and `--typing` the time from a keydown to the presented frame
+  that shows it, in Excalidraw's text tool and a plain textarea. Both fold
+  into the release verdict. With `SQUARK_FRAME_TIMELINE`, the frame
+  timeline records each input and whether a frame drew new pixels.
+- **Windows DLL imports in the packaging check.** It reads the import and
+  delay-load tables and passes only when every DLL is part of Windows
+  (`node tests/excalidraw/src/windows-dlls.mjs <file.exe>`).
+- `@strange-quark/tauri` is published with the other npm packages from the
+  next release on.
+- The compat drivers can right-click (`contextClick`).
 - A documentation website, built with Hugo from the repository's markdown on
   every push to `main` and published on GitHub Pages. It has a search, and
   fails its build on a broken link or anchor (`site/`).
 - [Migrating an existing app](docs/migrating.md), a guide to the migration
   skill for the person running it.
+
+### Changed
+
+- **Windows:** executables link the C runtime statically, so an app no
+  longer needs the Visual C++ redistributable (`VCRUNTIME140.dll`), which
+  the 0.2.0 executables imported. `squark build` applies the same setting
+  to runtimes it builds for native modules.
+- Host input runs a microtask checkpoint after each listener, as browsers
+  do, so a promise resolved in one click listener settles before the next
+  listener runs.
+- A focused element that is disabled, hidden or made inert loses focus at
+  the next rendering update, with `blur` and `focusout`, as HTML's focus
+  fixup rule says. The body becomes the active element.
+- CSS warnings judge a property alias as the property it names, so
+  `-webkit-backface-visibility`, `-webkit-border-image`,
+  `-webkit-background-clip: text`, `-webkit-filter: url()` and
+  `-webkit-clip-path: url()` are now reported.
+
+### Fixed
+
+- `navigator.onLine` is `true` in the document, as it already was in
+  workers. It was `undefined`, which apps read as offline.
+- `fetch` sends `FormData` and `URLSearchParams` bodies with the right
+  content type, and `Request`, `Response` and `Body.formData()` read both
+  form encodings.
+- The `align` attribute of table cells, rows and row groups aligns their
+  text, as marked's tables need, and `th` inherits an ancestor's alignment.
+- `Object.prototype.toString` names every DOM interface, as React's
+  unknown-element warning expects.
+- `document.execCommand('copy')` and `'cut'` work during a user gesture,
+  so Monaco's context menu offers Cut and Copy.
+- `.class` and `#id` selectors match inside detached subtrees.
+- Gradients fill the area before their first stop with that stop's colour,
+  and a pixel on a hard stop takes the colour after it.
+- The Excalidraw native smoke test reported current memory as peak; it now
+  reads the peak.
 
 ## [0.2.0] - 2026-11-28
 
