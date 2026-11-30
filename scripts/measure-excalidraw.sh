@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Excalidraw startup, pan and memory measurements. Re-executes itself
+# Excalidraw startup, pan, memory and typing measurements. Re-executes itself
 # in a user scope with maximum CPU weight because the machine may be shared with
 # other builds, and the windowed numbers are only meaningful when this process
 # is not starved. Each measurement records the load average next to its result.
 # It packs Excalidraw fresh onto target/dist/squark-runtime first.
 #
 #   SQUARK_WINDOW_TESTS=1 is set by default (every measurement opens windows).
-#   With no flag it runs all three; flags select some of them.
+#   With no flag it runs all four; flags select some of them.
 #   --startup runs only the 5-run windowed startup measurement.
 #   --pan runs the validated nested-Hyprland 1,000-element Excalidraw pan
 #   benchmark 3 times (gating: all 3 runs must be valid and >= 95%; pass
@@ -15,6 +15,10 @@
 #   --memory measures peak resident memory (Linux /proc VmHWM) over the workload in
 #   tests/excalidraw/src/memory.mjs, 3 runs in a nested Hyprland (median gates;
 #   --memory-runs N), into tests/results/excalidraw/memory.json.
+#   --typing measures keydown-to-present latency while typing 100 keys into
+#   Excalidraw's text tool and a plain <textarea>, 3 runs each in a 60 Hz
+#   nested Hyprland (pooled p95 gates; --typing-runs N), into
+#   tests/results/excalidraw/typing.json.
 #   Packaging checks live in tests/excalidraw/src/packaging.mjs (packaging:check).
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

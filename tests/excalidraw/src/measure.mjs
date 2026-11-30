@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Excalidraw startup, pan and memory measurements:
+// Excalidraw startup, pan, memory and typing measurements:
 //   - windowed startup to the first presented frame of the empty scene
 //     (median of 5 on the stripped dist runtime, reusing --exit-after-first-frame,
 //     squark-host's SQUARK_STARTUP_PROFILE=1 spans, and squark-js's V8 module code cache);
@@ -7,16 +7,19 @@
 //     Excalidraw pan driver (crates/squark-host/tests/fixtures/excalidraw-pan-driver.mjs),
 //     run isolated in a nested Hyprland by scripts/check-excalidraw-pan.sh;
 //   - peak resident memory (VmHWM) over a fixed workload, median of 3 runs
-//     (src/memory.mjs, src/memory-driver.mjs), in a nested Hyprland.
+//     (src/memory.mjs, src/memory-driver.mjs), in a nested Hyprland;
+//   - input-to-frame latency while typing into Excalidraw's text tool and a
+//     plain <textarea>, 3 runs of 100 keys each (src/typing.mjs,
+//     src/typing-driver.mjs), in a nested Hyprland at 60 Hz.
 //
-// Run via `scripts/measure-excalidraw.sh` (or `npm run measure[:startup|:pan|:memory] --workspace=@strange-quark/excalidraw-native`),
+// Run via `scripts/measure-excalidraw.sh` (or `npm run measure[:startup|:pan|:memory|:typing] --workspace=@strange-quark/excalidraw-native`),
 // which executes inside `systemd-run --user --scope -p CPUWeight=10000`.
-// Flags select measurements (--startup, --pan, --memory; none runs all
-// three); --pan-runs and --memory-runs set run counts.
+// Flags select measurements (--startup, --pan, --memory, --typing; none runs
+// all four); --pan-runs, --memory-runs and --typing-runs set run counts.
 // Packaging checks live in src/packaging.mjs and are not touched here.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,9 +30,17 @@ import {
   packExcalidraw,
   repoRoot,
   resolveRuntime,
+  squarkBin,
 } from "./build.mjs";
 import { MEMORY_LIMIT_BYTES, MEMORY_RUNS, formatMemoryRun, formatMemorySeries } from "./memory.mjs";
 import { repoRelative } from "./platform.mjs";
+import {
+  TYPING_P95_LIMIT_MS,
+  TYPING_REFRESH_HZ,
+  TYPING_RUNS,
+  TYPING_TARGETS,
+  formatTypingSeries,
+} from "./typing.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const resultsDir = path.join(repoRoot, "tests/results/excalidraw");
@@ -42,9 +53,11 @@ export const panDriverPath = path.join(
   repoRoot,
   "crates/squark-host/tests/fixtures/excalidraw-pan-driver.mjs",
 );
-// Runs one command against a private nested Hyprland (memory).
+// Runs one command against a private nested Hyprland (memory and typing).
 export const nestedScriptPath = path.join(repoRoot, "scripts/nested-hyprland.sh");
 export const memoryDriverPath = path.join(__dirname, "memory-driver.mjs");
+export const typingDriverPath = path.join(__dirname, "typing-driver.mjs");
+export const typingFixtureDir = path.join(repoRoot, "tests/excalidraw/fixtures/typing-textarea");
 const windowed = process.env.SQUARK_WINDOW_TESTS === "1";
 
 export function loadAverage() {
@@ -543,10 +556,58 @@ export async function measureMemory({ binary, runs = MEMORY_RUNS, limitBytes = M
   });
 }
 
-/** Which measurements a command line selects: the flags named, or all three. */
+/** Packs the plain <textarea> fixture the typing measurement types into. */
+export function packTypingFixture(outPath = path.join(workDir, "typing", "textarea.sqpak")) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.rmSync(outPath, { force: true });
+  execFileSync(squarkBin, ["pack", typingFixtureDir, "--out", outPath], {
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  return outPath;
+}
+
+/**
+ * Input-to-frame latency while typing into each target, `runs` windowed runs
+ * each on the hardware adapter at TYPING_REFRESH_HZ.
+ */
+export async function measureTyping({ binary, runs = TYPING_RUNS, limitMs = TYPING_P95_LIMIT_MS } = {}) {
+  if (!windowed) {
+    return { status: "not-run", reason: "set SQUARK_WINDOW_TESTS=1 to open windows for the measurement" };
+  }
+  const cpuWeight = assertMeasureScope();
+  const runtime = resolveRuntime();
+  const pack = packTypingFixture();
+  const commands = {
+    excalidraw: (runDir) => ["node", typingDriverPath, "excalidraw", binary, runDir],
+    textarea: (runDir) => ["node", typingDriverPath, "textarea", runtime.path, runDir, pack],
+  };
+  const runsByTarget = {};
+  for (const target of TYPING_TARGETS) {
+    runsByTarget[target] = [];
+    for (let run = 1; run <= runs; run += 1) {
+      const runDir = path.join(workDir, "typing", target, `run-${run}`);
+      const summary = await runNested(commands[target](runDir), {
+        runDir,
+        hz: TYPING_REFRESH_HZ,
+        timeoutMs: 180_000,
+        label: `typing ${target} run ${run}`,
+      });
+      runsByTarget[target].push(summary);
+    }
+  }
+  return formatTypingSeries(runsByTarget, {
+    limitMs,
+    cpuWeight,
+    binary: { path: repoRelative(repoRoot, binary), bytes: fs.statSync(binary).size },
+    runtime: { path: repoRelative(repoRoot, runtime.path), profile: runtime.profile, bytes: runtime.bytes },
+  });
+}
+
+/** Which measurements a command line selects: the flags named, or all four. */
 export function selectedMeasurements(args) {
-  const named = ["startup", "pan", "memory"].filter((name) => args.includes(`--${name}`));
-  return new Set(named.length > 0 ? named : ["startup", "pan", "memory"]);
+  const named = ["startup", "pan", "memory", "typing"].filter((name) => args.includes(`--${name}`));
+  return new Set(named.length > 0 ? named : ["startup", "pan", "memory", "typing"]);
 }
 
 /** The value of a `--<name>-runs N` flag, or `fallback`. */
@@ -630,6 +691,26 @@ if (isMain) {
       if (!memory.passed) failed = true;
     } else {
       console.log(`memory: ${memory.reason}`);
+    }
+  }
+
+  if (selected.has("typing")) {
+    const typing = await measureTyping({ binary: nativeBinary, runs: runCount(args, "--typing-runs", TYPING_RUNS) });
+    fs.writeFileSync(path.join(resultsDir, "typing.json"), `${JSON.stringify(typing, null, 2)}\n`);
+    if (typing.status === "measured") {
+      for (const [target, result] of Object.entries(typing.targets)) {
+        console.log(
+          `typing ${target}: ${result.passed ? "PASS" : result.valid ? "FAIL" : `INVALID (${result.invalidReasons.join("; ")})`} ` +
+            `${result.count} keys over ${result.runs} runs, p50 ${result.p50Ms} ms, p95 ${result.p95Ms} ms, max ${result.maxMs} ms`,
+        );
+      }
+      console.log(
+        `typing: ${typing.passed ? "PASS" : typing.valid ? "FAIL" : "INVALID"} (p95 limit ${typing.limitP95Ms} ms, ` +
+          `${typing.refreshHz} Hz, adapter ${typing.adapter})`,
+      );
+      if (!typing.passed) failed = true;
+    } else {
+      console.log(`typing: ${typing.reason}`);
     }
   }
 

@@ -15,6 +15,7 @@
     "measure:startup": "bash ../../scripts/measure-excalidraw.sh --startup",
     "measure:pan": "bash ../../scripts/measure-excalidraw.sh --pan",
     "measure:memory": "bash ../../scripts/measure-excalidraw.sh --memory",
+    "measure:typing": "bash ../../scripts/measure-excalidraw.sh --typing",
     "summary": "node src/summary.mjs",
     "test": "node --test src/*.test.mjs"
   },

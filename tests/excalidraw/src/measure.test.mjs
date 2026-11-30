@@ -178,19 +178,19 @@ test("thousandElements builds 1,000 deterministic scene elements", () => {
   assert.equal(elements[999].id, "element-999");
 });
 
-test("selectedMeasurements runs the flags named, or all three", () => {
-  assert.deepEqual([...selectedMeasurements([])], ["startup", "pan", "memory"]);
-  assert.deepEqual([...selectedMeasurements(["--report-only-pan"])], ["startup", "pan", "memory"]);
-  assert.deepEqual([...selectedMeasurements(["--memory"])], ["memory"]);
+test("selectedMeasurements runs the flags named, or all four", () => {
+  assert.deepEqual([...selectedMeasurements([])], ["startup", "pan", "memory", "typing"]);
+  assert.deepEqual([...selectedMeasurements(["--report-only-pan"])], ["startup", "pan", "memory", "typing"]);
+  assert.deepEqual([...selectedMeasurements(["--typing"])], ["typing"]);
   assert.deepEqual([...selectedMeasurements(["--memory", "--memory-runs", "5", "--pan"])], ["pan", "memory"]);
 });
 
 test("runCount reads a positive run count or falls back", () => {
   assert.equal(runCount(["--memory-runs", "5"], "--memory-runs", 3), 5);
-  assert.equal(runCount(["--memory"], "--memory-runs", 3), 3);
-  assert.equal(runCount(["--memory-runs"], "--memory-runs", 3), 3);
-  assert.throws(() => runCount(["--memory-runs", "0"], "--memory-runs", 3), /positive integer/);
-  assert.throws(() => runCount(["--memory-runs", "two"], "--memory-runs", 3), /positive integer/);
+  assert.equal(runCount(["--typing"], "--typing-runs", 3), 3);
+  assert.equal(runCount(["--typing-runs"], "--typing-runs", 3), 3);
+  assert.throws(() => runCount(["--typing-runs", "0"], "--typing-runs", 3), /positive integer/);
+  assert.throws(() => runCount(["--typing-runs", "two"], "--typing-runs", 3), /positive integer/);
 });
 
 test("the nested Hyprland runner is an executable script", () => {
