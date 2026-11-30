@@ -14,6 +14,7 @@ function stage(version) {
     ...PLATFORM_TARGETS.map((target) => [`cli-${target.id}`, target.packageName]),
     ["vite-plugin", "@strange-quark/vite-plugin"],
     ["strange-quark", "strange-quark"],
+    ["tauri", "@strange-quark/tauri"],
   ];
   for (const [id, name] of packages) {
     fs.mkdirSync(path.join(dir, id));
@@ -51,6 +52,7 @@ test("publishAll publishes platform packages first and skips versions npm alread
         ...PLATFORM_TARGETS.filter((t) => t.id !== "darwin-arm64").map((t) => `cli-${t.id}`),
         "vite-plugin",
         "strange-quark",
+        "tauri",
       ],
     );
     for (const call of publishes) {
@@ -61,7 +63,7 @@ test("publishAll publishes platform packages first and skips versions npm alread
       version: "0.1.0",
       action: "skipped",
     });
-    assert.equal(results.filter((r) => r.action === "published").length, 7);
+    assert.equal(results.filter((r) => r.action === "published").length, 8);
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }

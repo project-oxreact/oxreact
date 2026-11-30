@@ -19,8 +19,9 @@ import {
   resolveRuntime,
   submoduleStatus,
 } from "./build.mjs";
-import { readPe } from "./pe.mjs";
+import { readPe, readPeImports } from "./pe.mjs";
 import { platformSuffix, repoRelative, scratchTempDir } from "./platform.mjs";
+import { checkImports } from "./windows-dlls.mjs";
 
 const isMac = process.platform === "darwin";
 const isWindows = process.platform === "win32";
@@ -235,6 +236,21 @@ function dynamicLoadInfo(resolved) {
     icds,
   };
 }
+
+// DLLs the runtime opens with LoadLibrary rather than through its import
+// tables, so the check above cannot see them; named in wgpu-hal's Direct3D 12
+// backend and winit. All but dxcompiler.dll ship with Windows 10+; without
+// dxcompiler.dll on the search path wgpu falls back to d3dcompiler_47.dll.
+const windowsDynamicLoadInfo = {
+  note: "Informational: the PE import tables list load-time DLLs only, not LoadLibrary calls.",
+  candidates: [
+    { name: "d3d12.dll", use: "Direct3D 12 (wgpu)", system: true },
+    { name: "dcomp.dll", use: "DirectComposition (wgpu)", system: true },
+    { name: "d3dcompiler_47.dll", use: "FXC shader compiler (wgpu fallback)", system: true },
+    { name: "shcore.dll", use: "per-monitor DPI (winit)", system: true },
+    { name: "dxcompiler.dll", use: "DXC shader compiler, used only when one is found", system: false },
+  ],
+};
 
 async function runSmoke() {
   const isolatedDir = scratchTempDir(repoRoot, "squark-excalidraw-packaging-");
@@ -515,13 +531,30 @@ await check(
 
 await check("system libraries and package ownership", async () => {
   if (isWindows) {
-    // ldd and pacman have no Windows counterpart here; the import table is
-    // not read yet, so this records that it was not checked.
-    report.libraries.resolved = [];
-    report.libraries.systemOnly = null;
-    report.libraries.commonPackagesOnly = null;
-    report.libraries.dynamicLoadInfo = { note: "Not checked on Windows: the PE import table is not read yet." };
-    return { checked: false };
+    // The PE import and delay-load import tables are what the Windows loader
+    // resolves: every DLL they name must already be on a clean Windows 10+
+    // install. There are no packages to own them, so "common packages" is
+    // the same verdict, as on macOS.
+    const tables = readPeImports(artifact.binary);
+    assert.ok(tables, `${repoRelative(repoRoot, artifact.binary)} is not a PE image`);
+    const { resolved, rejected, systemOnly } = checkImports(tables);
+    report.libraries.importTables = { imports: tables.imports, delayImports: tables.delayImports };
+    report.libraries.resolved = resolved;
+    report.libraries.systemOnly = systemOnly;
+    report.libraries.commonPackagesOnly = systemOnly;
+    report.libraries.dynamicLoadInfo = windowsDynamicLoadInfo;
+    assert.ok(resolved.length > 0, "the PE import tables name no DLLs");
+    assert.ok(
+      systemOnly,
+      `imports DLLs that are not part of Windows: ` +
+        rejected.map((library) => `${library.name} (${library.reason})`).join(", "),
+    );
+    return {
+      resolved: resolved.map(({ name, loadedAt }) => ({ name, loadedAt })),
+      systemOnly,
+      commonPackagesOnly: systemOnly,
+      dynamicLoadInfo: windowsDynamicLoadInfo,
+    };
   }
   if (isMac) {
     const output = run("otool", ["-L", artifact.binary]);

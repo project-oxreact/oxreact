@@ -88,6 +88,15 @@ function validateManifestMetadata(pkg, entry, expectedVersion) {
     if (!pkg.exports?.["."]?.types || !pkg.exports?.["./launcher"]?.types) {
       errors.push(`${label}: exports must include types for "." and "./launcher"`);
     }
+  } else if (entry.name === "@strange-quark/tauri") {
+    if (!pkg.exports?.["."]?.types || !pkg.exports?.["./config"]?.types) {
+      errors.push(`${label}: exports must include types for "." and "./config"`);
+    }
+    // squark build finds the shim by this path in node_modules (SHIM_FILE in
+    // src/config.ts); "./classic" names the same file for import resolvers.
+    if (pkg.exports?.["./classic"] !== "./dist/tauri.classic.js") {
+      errors.push(`${label}: exports["./classic"] must be "./dist/tauri.classic.js"`);
+    }
   } else if (entry.kind === "platform") {
     const target = PLATFORM_TARGETS.find((t) => t.packageName === entry.name);
     if (!target) {
