@@ -12,6 +12,11 @@ one version number.
 
 ## [Unreleased]
 
+### Added
+
+- [Migrating an existing app](docs/migrating.md), a guide to the migration
+  skill for the person running it.
+
 ## [0.2.0] - 2026-11-28
 
 0.2.0 brings the platform features that desktop apps built on React need

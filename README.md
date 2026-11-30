@@ -330,6 +330,9 @@ builds the stripped runtime that `squark build` packs by default, in
   `squark.config` option, command, flag and environment variable.
 - [Native modules](docs/native-modules.md): calling Rust from your app,
   menus, window control, and porting a Tauri 2 app.
+- [Migrating an existing app](docs/migrating.md): running the migration
+  skill on a Next.js, Remix, TanStack Start, Electron, Tauri or Electrobun
+  app, reading its report, and what changes for each.
 - [Architecture](docs/architecture.md): the design, module by module.
 - [Migration skill](skills/strange-quark-migrate/SKILL.md): a guide (and an
   agent skill) for porting an existing React, Electron, Tauri or
