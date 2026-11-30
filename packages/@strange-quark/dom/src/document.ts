@@ -17,6 +17,7 @@ import { FileList, fileList } from "./file-list.js";
 import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
+import { hasTransientActivation } from "./activation.js";
 import { computedStyle, CSSStyleDeclaration } from "./style.js";
 import { NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
 import { MutationObserver, MutationRecord, observeDetachedSubtree, queueMutation, signalSlotChange } from "./mutation.js";
@@ -2781,6 +2782,14 @@ export function clipboardSelection(document: Document, target: Element): string 
   return target.value.slice(start, end);
 }
 
+/** The platform's copy or cut for an execCommand name, when the document has a clipboard. */
+function clipboardCommand(document: Document, commandId: string): ((target: Element, time: number) => void) | null {
+  const command = lowerAscii(String(commandId));
+  const clipboard = documents.get(document)?.platform?.clipboard;
+  if (clipboard === undefined || command !== "copy" && command !== "cut") return null;
+  return (target, time) => clipboard(target, command === "copy" ? "c" : "x", time);
+}
+
 export function editClipboardSelection(document: Document, target: Element, type: "deleteByCut" | "insertFromPaste",
                                        text: string | null, time: number): void {
   if (target !== focusedElement(document) || !target.isConnected || !textControl(target) || !editable(target)) return;
@@ -3830,22 +3839,30 @@ export class Document extends ParentNode {
     return node;
   }
 
+  // Of the editing commands, Strange Quark runs copy and cut, which write
+  // the platform clipboard as the shortcuts do. Like Chromium, a script may
+  // run them only during a user gesture.
   execCommand(commandId: string, _showUI = false, _value = ""): boolean {
     if (arguments.length === 0) throw new TypeError("execCommand requires a command");
-    void String(commandId);
-    return false;
+    const command = clipboardCommand(this, commandId);
+    if (command === null || !hasTransientActivation(this)) return false;
+    const target = focusedElement(this) ?? this.body ?? this.documentElement;
+    if (target === null) return false;
+    const clock = globalThis as { performance?: { now(): number } };
+    command(target, clock.performance?.now() ?? 0);
+    return true;
   }
 
   queryCommandSupported(commandId: string): boolean {
     if (arguments.length === 0) throw new TypeError("queryCommandSupported requires a command");
-    void String(commandId);
-    return false;
+    return clipboardCommand(this, commandId) !== null;
   }
 
   queryCommandEnabled(commandId: string): boolean {
     if (arguments.length === 0) throw new TypeError("queryCommandEnabled requires a command");
-    void String(commandId);
-    return false;
+    if (clipboardCommand(this, commandId) === null || !hasTransientActivation(this)) return false;
+    const target = focusedElement(this);
+    return target !== null && clipboardSelection(this, target) !== "";
   }
 }
 

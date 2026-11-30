@@ -39,7 +39,13 @@ pub struct Document {
     snapshots: BTreeMap<NodeId, ElementSnapshot>,
     structural_edits: BTreeMap<NodeId, StructuralEdit>,
     relocated: BTreeSet<NodeId>,
+    /// Elements whose attributes changed since the last restyle, which
+    /// refreshes their selector and inline style data.
     selector_dirty: BTreeSet<NodeId>,
+    /// The elements of `selector_dirty` whose `id` and `class` atoms a
+    /// selector query has not refreshed yet. A query between restyles reads
+    /// them, and the restyle still refreshes the rest of their data.
+    selector_pending: BTreeSet<NodeId>,
     restyled_elements: usize,
     /// Whether the last applied batch changed what the document renders.
     batch_rendered: bool,
@@ -301,6 +307,7 @@ impl Document {
             structural_edits: BTreeMap::new(),
             relocated: BTreeSet::new(),
             selector_dirty: BTreeSet::new(),
+            selector_pending: BTreeSet::new(),
             restyled_elements: 0,
             batch_rendered: false,
             motion: Default::default(),
