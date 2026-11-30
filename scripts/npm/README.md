@@ -1,6 +1,6 @@
 # Cutting an npm release for Strange Quark
 
-This directory contains the release tooling for publishing `strange-quark`, `@strange-quark/vite-plugin`, and the six per-platform native binary packages (`@strange-quark/cli-<os>-<cpu>`).
+This directory contains the release tooling for publishing `strange-quark`, `@strange-quark/vite-plugin`, the optional `@strange-quark/tauri` compatibility module, and the six per-platform native binary packages (`@strange-quark/cli-<os>-<cpu>`).
 
 ## Package layout
 
@@ -8,6 +8,7 @@ This directory contains the release tooling for publishing `strange-quark`, `@st
 | --- | --- | --- |
 | `strange-quark` | `packages/strange-quark` | `defineConfig` / config loader (`dist/`) + `squark` CLI shim (`dist/cli.js`), with exact-version `optionalDependencies` on all 6 platform packages |
 | `@strange-quark/vite-plugin` | `packages/@strange-quark/vite-plugin` | Vite plugin and `squark dev` launcher (`dist/`) |
+| `@strange-quark/tauri` | `packages/@strange-quark/tauri` | Optional Tauri 2 frontend shim: the `tauri()` squark.config helper (`dist/config.js`), the shim module (`dist/index.js`) and the classic script `squark build` loads from `node_modules` (`dist/tauri.classic.js`). Not a dependency of the other packages |
 | `@strange-quark/cli-darwin-arm64` | `npm/cli-darwin-arm64` | `bin/squark`, `bin/squark-runtime` (`aarch64-apple-darwin`) |
 | `@strange-quark/cli-darwin-x64` | `npm/cli-darwin-x64` | `bin/squark`, `bin/squark-runtime` (`x86_64-apple-darwin`) |
 | `@strange-quark/cli-linux-x64` | `npm/cli-linux-x64` | `bin/squark`, `bin/squark-runtime` (`x86_64-unknown-linux-gnu`, `libc: ["glibc"]`) |
@@ -31,9 +32,10 @@ Published packages declare `"engines": { "node": ">=22.18.0" }` (whereas develop
 tag that matches the packages' version builds all six targets, checks that
 the Linux binaries need glibc 2.35 at most, smoke-tests the npm install on
 each runner that can run its own build, checks that `THIRD_PARTY_NOTICES.txt`
-is current, stages and verifies all eight packages, and publishes them with
+is current, stages and verifies all nine packages, and publishes them with
 provenance through `scripts/npm/publish.mjs`. That script publishes the
-platform packages first, skips any version npm already has, so a release that
+platform packages first and `@strange-quark/tauri`, which nothing depends
+on, last, skips any version npm already has, so a release that
 failed part-way can run again, and sends a prerelease version (one with a
 `-`, such as `0.2.0-rc.1`) to the `next` dist-tag instead of `latest`. A
 manual run of the workflow does everything except publish, ending with
@@ -60,7 +62,7 @@ ones do not:
 3. Push the first `v*` tag.
 4. Delete the `NPM_TOKEN` secret and revoke the token.
 5. Shortly before the next release, add a trusted publisher on npmjs.com to
-   each of the eight packages: this repository and the `release.yml`
+   each of the packages: this repository and the `release.yml`
    workflow. A new trusted publisher expires unless it publishes within two
    days, so add them when the next tag is ready to go. Releases from then on
    authenticate through the workflow's OIDC token (`id-token: write`).
@@ -71,12 +73,21 @@ registry shows only a `0.0.0-stage` placeholder version, which then stays in
 the package's version list. For 0.1.0 all eight packages were live within
 seven minutes.
 
+`@strange-quark/tauri` is not on npm yet, so the next release is its
+first publish and needs the token path above: steps 2 to 4 for that tag,
+then step 5 for `@strange-quark/tauri`. The packages that already have a
+trusted publisher keep it. `publish.mjs` publishes `@strange-quark/tauri`
+last, so a missing or rejected token fails the release only after the other
+eight packages are out, and re-running the workflow once the secret is in
+place publishes just that package.
+
 npm restricts tokens that bypass 2FA: since July 2026 they cannot change
 package settings such as trusted publishers (do that on the website), and
 npm plans to stop them publishing directly from January 2027. After that, a
 new package's first version needs npm's staged publishing, `npm stage
 publish` from the workflow then approval with 2FA, which `publish.mjs` does
-not do yet.
+not do yet; that would apply to `@strange-quark/tauri` if its first release
+comes later.
 
 The manual steps, for a local release or to debug the workflow:
 
@@ -92,12 +103,12 @@ cargo build --profile dist --target <triple> -p squark-cli --bin squark -p squar
 Build the TypeScript packages:
 
 ```sh
-npm run build --workspace packages/strange-quark --workspace packages/@strange-quark/vite-plugin
+npm run build --workspace packages/strange-quark --workspace packages/@strange-quark/vite-plugin --workspace packages/@strange-quark/tauri
 ```
 
 ### 2. Sync version and stage packages
 
-Set the release version across all 8 package templates and internal workspace pins (such as `tests/dev/package.json`), then stage the publish-ready packages and built binaries into `target/npm/stage/`:
+Set the release version across all 9 package templates and internal workspace pins (such as `tests/dev/package.json`), then stage the publish-ready packages and built binaries into `target/npm/stage/`:
 
 ```sh
 node scripts/npm/set-version.mjs 0.2.0
@@ -132,15 +143,15 @@ Run the end-to-end tarball install smoke test on the host platform:
 node scripts/npm/smoke-test.mjs
 ```
 
-This packs the staged host platform package, `strange-quark`, and `@strange-quark/vite-plugin`, installs the tarballs into an isolated temp project, and runs `npx --no-install squark --help` and `npx --no-install squark build --skip-app-build` with `SQUARK_BIN` / `SQUARK_RUNTIME_BIN` unset and a clean `PATH`.
+This packs the staged host platform package, `strange-quark`, `@strange-quark/vite-plugin` and `@strange-quark/tauri`, installs the tarballs into an isolated temp project, and runs `npx --no-install squark --help` and `npx --no-install squark build --skip-app-build` with `SQUARK_BIN` / `SQUARK_RUNTIME_BIN` unset and a clean `PATH`. It then imports the JavaScript packages and checks that the prelude `tauri()` names is installed where `squark build` looks for it, under `node_modules`.
 
 ### 4. Publish (platform packages first)
 
 Make sure you are authenticated (`npm whoami`), then publish the staged
 packages. The script publishes the six platform packages before
 `@strange-quark/vite-plugin` and `strange-quark`, so `strange-quark`'s
-`optionalDependencies` resolve as soon as it appears, and it skips any
-version npm already has:
+`optionalDependencies` resolve as soon as it appears, then
+`@strange-quark/tauri`, and it skips any version npm already has:
 
 ```sh
 node scripts/npm/publish.mjs --dry-run --no-provenance   # check first

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+#
+# Windows builds link the C runtime statically, so a shipped app needs only
+# DLLs that are part of Windows and never the Visual C++ redistributable
+# (VCRUNTIME140.dll). rusty_v8's build script links the static C++ library
+# (libcpmt) when crt-static is on. `squark build` copies this file into the
+# runtime it builds for an app's native modules.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

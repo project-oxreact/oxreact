@@ -797,3 +797,36 @@ fn todo_edit_gesture_dispatches_native_double_click_and_select_all() {
         "[1,1]"
     );
 }
+
+#[test]
+fn rendering_update_blurs_a_focused_control_that_became_disabled() {
+    // Formik disables its submit button while an async submit runs. Chromium
+    // keeps the button focused until the next rendering update, which blurs
+    // it after the animation frame callbacks.
+    let mut fixture = Fixture::script(
+        r#"
+      globalThis.events = [];
+      globalThis.button = document.body.appendChild(document.createElement("button"));
+      button.id = "button";
+      for (const type of ["blur", "focusout", "focus", "focusin"]) {
+        document.addEventListener(type, e => events.push([e.type, e.target.id, e.relatedTarget, e.isTrusted]), true);
+      }
+      button.focus();
+    "#,
+    );
+    fixture.eval(
+        r#"
+      events.length = 0;
+      button.disabled = true;
+      events.push(["disabled", document.activeElement.id]);
+      requestAnimationFrame(() => events.push(["raf", document.activeElement.id]));
+    "#,
+    );
+    fixture.runner.frame(tick(fixture.origin, 2, 16)).unwrap();
+    assert_eq!(
+        fixture.eval("[events, document.activeElement === document.body]"),
+        r#"[[["disabled","button"],["raf","button"],["blur","button",null,true],["focusout","button",null,true]],true]"#
+    );
+    fixture.runner.frame(tick(fixture.origin, 3, 32)).unwrap();
+    assert_eq!(fixture.eval("events.length"), "4");
+}

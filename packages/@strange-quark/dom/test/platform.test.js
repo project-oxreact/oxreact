@@ -36,6 +36,12 @@ test("navigator identifies macOS and Windows independent of architecture", () =>
   assert.equal(windows.platform, "Win32");
 });
 
+test("navigator reports online, as the worker navigator and Chromium do", () => {
+  const navigator = navigatorFor();
+  assert.equal("onLine" in navigator, true);
+  assert.equal(navigator.onLine, true);
+});
+
 test("navigator defaults to Linux x86_64 when host identity is omitted", () => {
   const navigator = navigatorFor();
   assert.equal(navigator.userAgent, "Mozilla/5.0 (X11; Linux x86_64) StrangeQuark");

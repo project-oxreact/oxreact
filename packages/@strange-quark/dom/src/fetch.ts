@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: MIT
 
 import { AbortController, AbortSignal } from "./abort.js";
+import { URLSearchParams } from "./url.js";
 import type { ParsedURL } from "./url.js";
 
 export type HeaderPairs = [string, string][];
 type HeadersInit = Headers | Iterable<Iterable<string>> | Record<string, string>;
-export type BodyInit = string | ArrayBuffer | ArrayBufferView | NetworkBlob;
+export type BodyInit = string | ArrayBuffer | ArrayBufferView | NetworkBlob | URLSearchParams | FormDataLike;
+type FormDataValue = string | NetworkBlob;
+/** The public surface of the global FormData that bodies read and build. */
+type FormDataLike = Iterable<[string, FormDataValue]> & {
+  append(name: string, value: FormDataValue, filename?: string): void;
+};
 export type NetworkBlob = {
   readonly type: string;
   readonly size: number;
@@ -295,9 +301,118 @@ function createBlob(host: FetchHost) {
   return { Blob, File };
 }
 
-function bodyType(value: BodyInit | null | undefined): string {
-  if (typeof value === "string") return "text/plain;charset=UTF-8";
-  return blobBytes(value) === undefined ? "" : (value as NetworkBlob).type;
+type Extracted = { bytes: Uint8Array<ArrayBuffer>; type: string };
+
+function formBoundary(): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  let suffix = "";
+  for (let i = 0; i < 16; i++) suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
+  return "----StrangeQuarkFormBoundary" + suffix;
+}
+
+// HTML's multipart/form-data encoding algorithm: names and string values get
+// CRLF line breaks, and quotes and line breaks in the header parameters are
+// percent-escaped.
+function multipart(host: FetchHost, entries: Iterable<[string, FormDataValue]>): Extracted {
+  const boundary = formBoundary();
+  const crlf = (text: string) => text.replace(/\r\n|\r|\n/g, "\r\n");
+  const escape = (text: string) => text.replace(/\n/g, "%0A").replace(/\r/g, "%0D").replace(/"/g, "%22");
+  const parts: Uint8Array[] = [];
+  for (const [name, value] of entries) {
+    let header = `--${boundary}\r\nContent-Disposition: form-data; name="${escape(crlf(name))}"`;
+    const bytes = blobBytes(value);
+    if (bytes === undefined) {
+      parts.push(host.utf8Encode(`${header}\r\n\r\n${crlf(String(value))}\r\n`));
+      continue;
+    }
+    const blob = value as NetworkBlob & { name?: string };
+    header += `; filename="${escape(String(blob.name ?? "blob"))}"\r\nContent-Type: ${blob.type || "application/octet-stream"}`;
+    parts.push(host.utf8Encode(`${header}\r\n\r\n`), bytes, host.utf8Encode("\r\n"));
+  }
+  parts.push(host.utf8Encode(`--${boundary}--\r\n`));
+  return {
+    bytes: combine(parts, parts.reduce((total, part) => total + part.length, 0)),
+    type: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
+/**
+ * Fetch's "extract a body": the bytes a body init sends and the Content-Type
+ * it implies. FormData is the global's own class, looked up when a body is
+ * built, so fetch and FormData can be installed in either order.
+ */
+function extract(host: FetchHost, value: BodyInit | null | undefined, global: Record<PropertyKey, unknown>): Extracted | null {
+  if (value == null) return null;
+  if (value instanceof URLSearchParams) {
+    return { bytes: host.utf8Encode(value.toString()), type: "application/x-www-form-urlencoded;charset=UTF-8" };
+  }
+  const FormData = global.FormData as (new () => FormDataLike) | undefined;
+  if (typeof FormData === "function" && value instanceof FormData) return multipart(host, value);
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return { bytes: encode(host, value)!, type: "" };
+  const bytes = blobBytes(value);
+  if (bytes !== undefined) return { bytes: bytes.slice(), type: (value as NetworkBlob).type };
+  return { bytes: host.utf8Encode(String(value)), type: "text/plain;charset=UTF-8" };
+}
+
+function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from: number): number {
+  outer: for (let i = from; i <= haystack.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) if (haystack[i + j] !== needle[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+/** The parameter `name` of a header value such as a Content-Type, unquoted. */
+function headerParameter(header: string, name: string): string | undefined {
+  for (const part of header.split(";").slice(1)) {
+    const split = part.indexOf("=");
+    if (split === -1 || part.slice(0, split).trim().toLowerCase() !== name) continue;
+    const value = part.slice(split + 1).trim();
+    if (!value.startsWith('"')) return value;
+    return value.slice(1, value.endsWith('"') ? -1 : undefined).replace(/\\(.)/g, "$1");
+  }
+  return undefined;
+}
+
+type ParsedEntry =
+  | [name: string, value: string]
+  | [name: string, bytes: Uint8Array<ArrayBuffer>, filename: string, type: string];
+
+/** Parses a multipart/form-data body; throws a TypeError when it is malformed. */
+function parseMultipart(host: FetchHost, body: Uint8Array<ArrayBuffer>, boundary: string): ParsedEntry[] {
+  const delimiter = host.utf8Encode(`--${boundary}`);
+  const headerEnd = host.utf8Encode("\r\n\r\n");
+  const invalid = () => new TypeError("Invalid multipart/form-data body");
+  let at = indexOfBytes(body, delimiter, 0);
+  if (at === -1) throw invalid();
+  const entries: ParsedEntry[] = [];
+  while (true) {
+    at += delimiter.length;
+    if (body[at] === 0x2d && body[at + 1] === 0x2d) return entries;
+    if (body[at] !== 0x0d || body[at + 1] !== 0x0a) throw invalid();
+    const headersAt = at + 2;
+    const contentAt = indexOfBytes(body, headerEnd, headersAt);
+    if (contentAt === -1) throw invalid();
+    const next = indexOfBytes(body, delimiter, contentAt + 4);
+    if (next === -1 || next < contentAt + 6 || body[next - 2] !== 0x0d || body[next - 1] !== 0x0a) throw invalid();
+    let name: string | undefined, filename: string | undefined, type = "";
+    for (const line of host.utf8Decode(body.subarray(headersAt, contentAt)).split("\r\n")) {
+      const colon = line.indexOf(":");
+      if (colon === -1) throw invalid();
+      const field = line.slice(0, colon).trim().toLowerCase(), value = line.slice(colon + 1).trim();
+      if (field === "content-disposition") {
+        if (!/^form-data\s*(?:;|$)/i.test(value)) throw invalid();
+        name = headerParameter(value, "name");
+        filename = headerParameter(value, "filename");
+      } else if (field === "content-type") {
+        type = value;
+      }
+    }
+    if (name === undefined) throw invalid();
+    const content = body.slice(contentAt + 4, next - 2);
+    entries.push(filename === undefined ? [name, host.utf8Decode(content)] : [name, content, filename, type]);
+    at = next;
+  }
 }
 
 type RequestInit = {
@@ -329,7 +444,10 @@ type FetchAPI = {
   fetch: Fetch;
 };
 
-export function createFetch(host: FetchHost, subscribe: (fn: Receiver) => number, release: (id: number) => void): FetchAPI {
+export function createFetch(
+  host: FetchHost, subscribe: (fn: Receiver) => number, release: (id: number) => void,
+  global: Record<PropertyKey, unknown> = {},
+): FetchAPI {
   const { Blob, File } = createBlob(host);
   abstract class Body {
     abstract readonly headers: Headers;
@@ -354,6 +472,27 @@ export function createFetch(host: FetchHost, subscribe: (fn: Receiver) => number
     async blob(): Promise<NetworkBlob> {
       return new Blob([await this.bytes()], { type: this.headers.get("content-type") ?? "" });
     }
+    async formData(): Promise<FormDataLike> {
+      const contentType = this.headers.get("content-type") ?? "";
+      const essence = contentType.split(";", 1)[0].trim().toLowerCase();
+      const bytes = await this.bytes();
+      const FormData = global.FormData as (new () => FormDataLike) | undefined;
+      if (typeof FormData !== "function") throw new TypeError("FormData is not available");
+      const form = new FormData();
+      if (essence === "multipart/form-data") {
+        const boundary = headerParameter(contentType, "boundary");
+        if (!boundary) throw new TypeError("Invalid multipart/form-data boundary");
+        for (const entry of parseMultipart(host, bytes, boundary)) {
+          if (entry.length === 2) form.append(entry[0], entry[1]);
+          else form.append(entry[0], new File([entry[1]], entry[2], { type: entry[3] }));
+        }
+      } else if (essence === "application/x-www-form-urlencoded") {
+        for (const [name, value] of new URLSearchParams(host.utf8Decode(bytes))) form.append(name, value);
+      } else {
+        throw new TypeError("Body is not multipart/form-data or application/x-www-form-urlencoded");
+      }
+      return form;
+    }
   }
 
   const requests = new WeakMap<Request, Uint8Array<ArrayBuffer> | null>();
@@ -376,7 +515,8 @@ export function createFetch(host: FetchHost, subscribe: (fn: Receiver) => number
       if (["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].includes(upper)) method = upper;
       const inherited = original !== undefined && init.body == null;
       if (inherited && (original.bodyUsed || original.body?.locked)) throw new TypeError("Request body was already used");
-      const bytes = inherited ? requests.get(original)! : encode(host, init.body);
+      const extracted = inherited ? null : extract(host, init.body, global);
+      const bytes = inherited ? requests.get(original)! : extracted?.bytes ?? null;
       if (bytes !== null && (method === "GET" || method === "HEAD")) throw new TypeError("GET and HEAD cannot have a body");
       const redirect = init.redirect ?? original?.redirect ?? "follow";
       if (!["follow", "manual", "error"].includes(redirect)) throw new TypeError("Invalid redirect mode");
@@ -390,7 +530,7 @@ export function createFetch(host: FetchHost, subscribe: (fn: Receiver) => number
       this.url = url.href;
       this.method = method;
       this.headers = new Headers(init.headers ?? original?.headers);
-      const contentType = bodyType(init.body);
+      const contentType = extracted?.type;
       if (contentType && !this.headers.has("content-type")) this.headers.set("content-type", contentType);
       this.signal = signal === undefined ? new AbortController().signal : AbortSignal.any([signal]);
       this.redirect = redirect;
@@ -413,14 +553,15 @@ export function createFetch(host: FetchHost, subscribe: (fn: Receiver) => number
         responseState.set(this, state);
       } else {
         const options = init as ResponseInit;
-        const bytes = encode(host, value);
+        const extracted = extract(host, value, global);
+        const bytes = extracted?.bytes ?? null;
         const status = Math.trunc(Number(options.status ?? 200));
         if (status < 200 || status > 599 || !Number.isFinite(status)) throw new RangeError("Invalid response status");
         if (bytes !== null && [204, 205, 304].includes(status)) throw new TypeError("Response status cannot have a body");
         const statusText = String(options.statusText ?? "");
         if (!/^[\t\x20-\x7e\x80-\xff]*$/.test(statusText)) throw new TypeError("Invalid response status text");
         const headers = new Headers(options.headers);
-        const contentType = bodyType(value);
+        const contentType = extracted?.type;
         if (contentType && !headers.has("content-type")) headers.set("content-type", contentType);
         const body = bytes === null ? null : new BodyStream(buffered(bytes), () => {});
         super(body);

@@ -1,0 +1,17 @@
+{
+  "name": "@strange-quark/support-table",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Generates docs/support.md from the code; see src/generate.mjs.",
+  "scripts": {
+    "test": "node --experimental-vm-modules --test src/*.test.mjs",
+    "generate": "node --experimental-vm-modules src/generate.mjs",
+    "check": "node --experimental-vm-modules src/generate.mjs --check",
+    "chromium": "node src/chromium.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

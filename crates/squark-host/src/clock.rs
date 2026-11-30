@@ -161,6 +161,8 @@ pub(crate) struct TickChannel {
     pub wake: FrameWake,
     busy: bool,
     latest: Option<FrameTick>,
+    /// The sequence of the last tick sent to the document, 0 before the first.
+    sent: u64,
 }
 
 impl TickChannel {
@@ -170,6 +172,7 @@ impl TickChannel {
             wake,
             busy: false,
             latest: None,
+            sent: 0,
         }
     }
 
@@ -179,6 +182,13 @@ impl TickChannel {
 
     pub fn busy(&self) -> bool {
         self.busy
+    }
+
+    /// The last tick sent to the document. Inputs and ticks share the
+    /// document's queue, so the document dispatches an input sent after this
+    /// tick before it commits any later one.
+    pub fn sent_sequence(&self) -> u64 {
+        self.sent
     }
 
     pub fn offer(&mut self, tick: FrameTick) -> bool {
@@ -201,6 +211,9 @@ impl TickChannel {
         {
             self.wake.begin_tick();
             self.busy = self.sender.send(tick.into()).is_ok();
+            if self.busy {
+                self.sent = tick.sequence;
+            }
             return self.busy;
         }
         true
@@ -303,6 +316,7 @@ mod tests {
         let mut clock = FrameClock::new(false);
         let (send, receive) = mpsc::channel();
         let mut channel = TickChannel::new(send, FrameWake::default());
+        assert_eq!(channel.sent_sequence(), 0);
         for epoch in 1..=3 {
             assert!(channel.offer(clock.tick(now, viewport(epoch))));
         }
@@ -312,7 +326,9 @@ mod tests {
             DocumentTask::Frame(FrameTick { sequence: 1, .. })
         ));
         assert!(receive.try_recv().is_err());
+        assert_eq!(channel.sent_sequence(), 1, "held ticks are not sent yet");
         assert!(channel.committed());
+        assert_eq!(channel.sent_sequence(), 3);
         let event = receive.try_recv().unwrap();
         assert!(matches!(
             event,
@@ -322,5 +338,56 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn an_input_reaches_the_document_before_every_tick_after_the_last_sent() {
+        use squark_types::{
+            NodeId,
+            host::{Input, InputTask, KeyKind},
+        };
+
+        let now = Instant::now();
+        let mut clock = FrameClock::new(false);
+        let (send, receive) = mpsc::channel();
+        let mut channel = TickChannel::new(send, FrameWake::default());
+        assert!(channel.offer(clock.tick(now, viewport(1))));
+        assert!(channel.offer(clock.tick(now, viewport(1))));
+        let after = channel.sent_sequence();
+        assert_eq!(after, 1);
+        channel
+            .sender()
+            .send(DocumentTask::Input {
+                task: InputTask {
+                    request: 7,
+                    target: NodeId::NONE,
+                    related: NodeId::NONE,
+                    time: now,
+                    modifiers: Default::default(),
+                    input: Input::Key {
+                        kind: KeyKind::Down,
+                        key: "a".into(),
+                        code: "KeyA".into(),
+                        location: 0,
+                        repeat: false,
+                        composing: false,
+                    },
+                },
+                reply: None,
+            })
+            .unwrap();
+        assert!(channel.committed());
+        let order: Vec<_> = receive
+            .try_iter()
+            .map(|task| match task {
+                DocumentTask::Frame(tick) => Some(tick.sequence),
+                DocumentTask::Input { .. } => None,
+                _ => unreachable!(),
+            })
+            .collect();
+        // The tick held while the document was busy goes out after the input,
+        // so its commit, and any later one, includes the input's changes.
+        assert_eq!(order, [Some(1), None, Some(2)]);
+        assert!(channel.sent_sequence() > after);
     }
 }

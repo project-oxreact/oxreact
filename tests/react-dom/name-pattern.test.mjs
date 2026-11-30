@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { REACT_VERSIONS, readInventory } from "./versions.mjs";
 
 const require = createRequire(import.meta.url);
 const { PATTERN_FILE_ENV, testNamePattern, namePatternConfig } = require("./name-pattern.cjs");
@@ -28,18 +29,24 @@ test("an empty inventory is an error", () => {
   assert.throws(() => testNamePattern({ suites: { "a-test.js": { passing: [] } } }), /empty/);
 });
 
-test("the real inventory's pattern does not fit a windows command line, so it goes through a file", () => {
-  const inventory = JSON.parse(readFileSync(new URL("cases.json", import.meta.url), "utf8"));
-  const pattern = testNamePattern(inventory);
-  assert.ok(pattern.length > WINDOWS_COMMAND_LINE_LIMIT, `pattern is ${pattern.length} characters`);
+for (const version of Object.keys(REACT_VERSIONS)) {
+  test(`the React ${version} inventory's pattern does not fit a windows command line, so it goes through a file`, () => {
+    const pattern = testNamePattern(readInventory(version));
+    assert.ok(pattern.length > WINDOWS_COMMAND_LINE_LIMIT, `pattern is ${pattern.length} characters`);
 
-  const dir = mkdtempSync(join(tmpdir(), "squark-react-pattern-"));
-  try {
-    const file = join(dir, "pattern.txt");
-    writeFileSync(file, pattern);
-    assert.deepEqual(namePatternConfig({ [PATTERN_FILE_ENV]: file }), { testNamePattern: pattern });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-  assert.deepEqual(namePatternConfig({}), {});
+    const dir = mkdtempSync(join(tmpdir(), "squark-react-pattern-"));
+    try {
+      const file = join(dir, "pattern.txt");
+      writeFileSync(file, pattern);
+      assert.deepEqual(namePatternConfig({ [PATTERN_FILE_ENV]: file }), { testNamePattern: pattern });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    assert.deepEqual(namePatternConfig({}), {});
+  });
+}
+
+test("the default lane's inventory is cases.json", () => {
+  const inventory = JSON.parse(readFileSync(new URL("cases.json", import.meta.url), "utf8"));
+  assert.equal(testNamePattern(inventory), testNamePattern(readInventory("19.0.0")));
 });

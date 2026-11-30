@@ -1,0 +1,7 @@
+[
+  { "id": 1, "name": "Ada Lovelace", "team": "Engineering" },
+  { "id": 2, "name": "Grace Hopper", "team": "Engineering" },
+  { "id": 3, "name": "Margaret Hamilton", "team": "Design" },
+  { "id": 4, "name": "Katherine Johnson", "team": "Design" },
+  { "id": 5, "name": "Linus Torvalds", "team": "Docs" }
+]

@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: MIT */
+/* Shared building blocks that other modules pull in with `composes`. */
+.surface {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.raised {
+  box-shadow: 0 6px 16px var(--shadow);
+}

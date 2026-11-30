@@ -477,7 +477,10 @@ pub(crate) fn computed_style(
         first
             .and_then(|fragment| used_value(geometry, &css, physical, fragment))
             .unwrap_or_else(|| {
-                css.computed_value_to_string(PropertyDeclarationId::Longhand(longhand))
+                chromium_spelling(
+                    longhand,
+                    css.computed_value_to_string(PropertyDeclarationId::Longhand(longhand)),
+                )
             })
     };
     match id.as_shorthand() {
@@ -510,6 +513,19 @@ pub(crate) fn computed_style(
                 .expect("writing CSS to String");
             result
         }
+    }
+}
+
+/// Spells a computed value the way Chromium serializes it where Stylo's
+/// spelling differs: Stylo writes the `-webkit-left`, `-webkit-center` and
+/// `-webkit-right` aliases of `text-align` with its own `-moz-` prefix.
+fn chromium_spelling(longhand: style::properties::LonghandId, value: String) -> String {
+    if longhand != style::properties::LonghandId::TextAlign {
+        return value;
+    }
+    match value.strip_prefix("-moz-") {
+        Some(keyword @ ("left" | "center" | "right")) => format!("-webkit-{keyword}"),
+        _ => value,
     }
 }
 

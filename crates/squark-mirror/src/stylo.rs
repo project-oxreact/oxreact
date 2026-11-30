@@ -400,28 +400,89 @@ fn inline_style(
 
 const SVG_PAINT_ATTRIBUTES: [&str; 3] = ["color", "fill", "stroke"];
 
-fn svg_paint_hints(
+/// HTML elements whose `align` attribute sets `text-align`, as Chromium's
+/// HTMLTablePartElement maps it.
+const TABLE_PARTS: [&str; 6] = ["td", "th", "tr", "thead", "tbody", "tfoot"];
+const TABLE_PART_ATTRIBUTES: [&str; 1] = ["align"];
+
+/// The attributes of `element` that become presentational hints.
+fn hint_attributes(element: &Element) -> &'static [&'static str] {
+    if element.namespace == ns!(svg) {
+        &SVG_PAINT_ATTRIBUTES
+    } else if element.namespace == ns!(html) && TABLE_PARTS.contains(&element.name.as_ref()) {
+        &TABLE_PART_ATTRIBUTES
+    } else {
+        &[]
+    }
+}
+
+/// The property and value a hint attribute maps to, or `None` when it maps
+/// to nothing.
+fn hint_declaration<'a>(
+    element: &Element,
+    name: &'a str,
+    value: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    if element.namespace == ns!(svg) {
+        return Some((name, value));
+    }
+    // A table part's `align`: Chromium keeps block children in line with the
+    // text through the -webkit- keywords, and passes other values through.
+    if value.is_empty() {
+        return None;
+    }
+    let keyword = |name: &str| value.eq_ignore_ascii_case(name);
+    let value = if keyword("center") || keyword("middle") {
+        "-webkit-center"
+    } else if keyword("absmiddle") {
+        "center"
+    } else if keyword("left") {
+        "-webkit-left"
+    } else if keyword("right") {
+        "-webkit-right"
+    } else {
+        value
+    };
+    Some(("text-align", value))
+}
+
+/// Whether a hint attribute differs between two versions of an element.
+fn hint_attributes_changed(old: &Element, new: &Element) -> bool {
+    hint_attributes(new).iter().any(|name| {
+        let name = LocalName::from(*name);
+        old.attr(&ns!(), &name) != new.attr(&ns!(), &name)
+    })
+}
+
+/// Presentational hints from legacy attributes: SVG paint attributes and
+/// the `align` attribute of table parts.
+fn presentational_hints(
     element: &Element,
     lock: &SharedRwLock,
     url: &UrlExtraData,
 ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
-    if element.namespace != ns!(svg) {
+    let names = hint_attributes(element);
+    if names.is_empty() {
         return None;
     }
     let mut block = PropertyDeclarationBlock::default();
     for attribute in &element.attrs {
-        if attribute.namespace != ns!() || !SVG_PAINT_ATTRIBUTES.contains(&attribute.name.as_ref())
-        {
+        if attribute.namespace != ns!() || !names.contains(&attribute.name.as_ref()) {
             continue;
         }
-        let Ok(id) = PropertyId::parse_enabled_for_all_content(&attribute.name) else {
+        let Some((property, value)) =
+            hint_declaration(element, attribute.name.as_ref(), &attribute.scalar)
+        else {
+            continue;
+        };
+        let Ok(id) = PropertyId::parse_enabled_for_all_content(property) else {
             continue;
         };
         let mut declarations = SourcePropertyDeclaration::default();
         if parse_one_declaration_into(
             &mut declarations,
             id,
-            &attribute.scalar,
+            value,
             Origin::Author,
             url,
             None,
@@ -921,7 +982,7 @@ impl<'a> TElement for NodeRef<'a> {
         V: Push<ApplicableDeclarationBlock<'h>>,
         Self: 'h,
     {
-        if let Some(block) = self.0.svg_paint_hints.as_ref() {
+        if let Some(block) = self.0.presentational_hints.as_ref() {
             hints.push(ApplicableDeclarationBlock::from_declarations(
                 StyleSourceBorrow::from_declarations(Arc::borrow_arc(block)),
                 CascadeLevel::new(CascadeOrigin::PresHints),
@@ -931,7 +992,7 @@ impl<'a> TElement for NodeRef<'a> {
     }
 
     fn has_unique_presentational_hints(&self) -> bool {
-        self.0.svg_paint_hints.is_some()
+        self.0.presentational_hints.is_some()
     }
 
     fn local_name(&self) -> &LocalName {
@@ -1101,11 +1162,7 @@ impl Document {
                 if old.inline != new.inline
                     || old.attr(&ns!(), &markup5ever::local_name!("style"))
                         != new.attr(&ns!(), &markup5ever::local_name!("style"))
-                    || (new.namespace == ns!(svg)
-                        && SVG_PAINT_ATTRIBUTES.iter().any(|name| {
-                            let name = LocalName::from(*name);
-                            old.attr(&ns!(), &name) != new.attr(&ns!(), &name)
-                        }))
+                    || hint_attributes_changed(old, new)
                 {
                     node.style
                         .borrow_mut()
@@ -1477,7 +1534,7 @@ fn refresh_selector_data(
             .map(|attr| style::Atom::from(attr.scalar.as_str()));
         node.selector_classes = classes(element).collect();
         node.inline_style = inline_style(element, lock, url, quirks);
-        node.svg_paint_hints = svg_paint_hints(element, lock, url);
+        node.presentational_hints = presentational_hints(element, lock, url);
     }
 }
 

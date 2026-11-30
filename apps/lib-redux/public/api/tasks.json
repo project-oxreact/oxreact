@@ -1,0 +1,7 @@
+{
+  "tasks": [
+    { "title": "Triage new issues", "done": false },
+    { "title": "Update the changelog", "done": true },
+    { "title": "Plan the next sprint", "done": false }
+  ]
+}

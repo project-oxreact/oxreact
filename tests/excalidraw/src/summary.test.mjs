@@ -9,7 +9,7 @@ import test from "node:test";
 import { repoRoot } from "./build.mjs";
 import { compareCheckpoints } from "./flow/state.mjs";
 import { scratchTempDir } from "./platform.mjs";
-import { computeVerdict, generateExcalidrawSummary } from "./summary.mjs";
+import { computeVerdict, generateExcalidrawSummary, summarizeMemory, summarizeTyping } from "./summary.mjs";
 
 function passingE2eLeg() {
   return {
@@ -39,7 +39,38 @@ function allPassingReport() {
       },
     },
     pan: { status: "passing" },
+    memory: { status: "passing" },
+    typing: { status: "passing" },
     checks: { checkSh: "passed", lavapipe: "passed" },
+  };
+}
+
+function measuredMemory(overrides = {}) {
+  return {
+    status: "measured",
+    method: "VmHWM",
+    runs: 3,
+    valid: true,
+    invalidReasons: [],
+    medianPeakBytes: 300 * 1024 * 1024,
+    medianPeakMiB: 300,
+    limitBytes: 400 * 1024 * 1024,
+    passed: true,
+    samples: [{ peakBytes: 290 * 1024 * 1024 }, { peakBytes: 300 * 1024 * 1024 }, { peakBytes: 310 * 1024 * 1024 }],
+    ...overrides,
+  };
+}
+
+function measuredTyping(overrides = {}) {
+  const target = { runs: 3, valid: true, invalidReasons: [], count: 300, p50Ms: 18, p95Ms: 32, maxMs: 40, passed: true };
+  return {
+    status: "measured",
+    refreshHz: 60,
+    limitP95Ms: 50,
+    valid: true,
+    passed: true,
+    targets: { excalidraw: { ...target }, textarea: { ...target, p95Ms: 16 } },
+    ...overrides,
   };
 }
 
@@ -98,6 +129,10 @@ test("computeVerdict passes only when every native leg and both checks pass", ()
     ["scenes.nativeByAdapter.auto", (r) => { r.scenes.nativeByAdapter.auto.status = "not-run"; }],
     ["pan", (r) => { r.pan.status = "failing"; }],
     ["pan", (r) => { r.pan.reportOnly = true; }],
+    ["memory", (r) => { r.memory.status = "failing"; }],
+    ["memory", (r) => { delete r.memory; }],
+    ["typing", (r) => { r.typing.status = "invalid"; }],
+    ["typing", (r) => { delete r.typing; }],
     ["checks.checkSh", (r) => { r.checks.checkSh = "not-recorded"; }],
     ["checks.lavapipe", (r) => { r.checks.lavapipe = "not-recorded"; }],
   ];
@@ -187,6 +222,69 @@ test("generateExcalidrawSummary ignores platform-suffixed reports", () => {
     assert.equal(report.packaging.status, "passing");
     assert.equal(report.scenes.chromium.status, "passing");
     assert.equal(report.scenes.chromium.passed, 10);
+  } finally {
+    fs.rmSync(inputDir, { recursive: true, force: true });
+  }
+});
+
+test("summarizeMemory gates the median peak on its limit and needs valid runs", () => {
+  assert.deepEqual(summarizeMemory(null).status, "not-run");
+  assert.equal(summarizeMemory({ status: "not-run", reason: "no windows" }).reason, "no windows");
+
+  const passing = summarizeMemory(measuredMemory());
+  assert.equal(passing.status, "passing");
+  assert.equal(passing.limitBytes, 400 * 1024 * 1024);
+  assert.deepEqual(passing.peaksBytes, [290, 300, 310].map((mib) => mib * 1024 * 1024));
+
+  const over = summarizeMemory(measuredMemory({ medianPeakBytes: 401 * 1024 * 1024, passed: false }));
+  assert.equal(over.status, "failing");
+  // The summary re-checks the limit, whatever the run recorded.
+  assert.equal(summarizeMemory(measuredMemory({ medianPeakBytes: 401 * 1024 * 1024 })).status, "failing");
+
+  const invalid = summarizeMemory(measuredMemory({ valid: false, invalidReasons: ["run 2: the workload failed"] }));
+  assert.equal(invalid.status, "invalid");
+  assert.deepEqual(invalid.invalidReasons, ["run 2: the workload failed"]);
+});
+
+test("summarizeTyping passes only when every target's p95 is within the limit", () => {
+  assert.equal(summarizeTyping(null).status, "not-run");
+
+  const passing = summarizeTyping(measuredTyping());
+  assert.equal(passing.status, "passing");
+  assert.equal(passing.targets.excalidraw.p95Ms, 32);
+  assert.equal(passing.targets.textarea.status, "passing");
+
+  const slow = measuredTyping();
+  slow.targets.excalidraw.p95Ms = 51;
+  assert.equal(summarizeTyping(slow).status, "failing");
+  assert.equal(summarizeTyping(slow).targets.excalidraw.status, "failing");
+
+  const invalid = measuredTyping();
+  invalid.targets.textarea.valid = false;
+  invalid.targets.textarea.invalidReasons = ["run 1: 3 keys have no presented frame after them"];
+  assert.equal(summarizeTyping(invalid).status, "invalid");
+
+  const missing = measuredTyping();
+  delete missing.targets.textarea;
+  assert.equal(summarizeTyping(missing).status, "not-run");
+  assert.equal(summarizeTyping(missing).targets.textarea.status, "not-run");
+});
+
+test("generateExcalidrawSummary folds memory.json and typing.json into the verdict", () => {
+  const inputDir = scratchTempDir(repoRoot, "excalidraw-summary-budgets-");
+  try {
+    const empty = generateExcalidrawSummary({ inputDir, outPath: null });
+    assert.equal(empty.memory.status, "not-run");
+    assert.equal(empty.typing.status, "not-run");
+    assert.ok(empty.blockers.includes("memory: not-run"));
+    assert.ok(empty.blockers.includes("typing: not-run"));
+
+    fs.writeFileSync(path.join(inputDir, "memory.json"), JSON.stringify(measuredMemory()));
+    fs.writeFileSync(path.join(inputDir, "typing.json"), JSON.stringify(measuredTyping()));
+    const measured = generateExcalidrawSummary({ inputDir, outPath: null });
+    assert.equal(measured.memory.status, "passing");
+    assert.equal(measured.typing.status, "passing");
+    assert.ok(!measured.blockers.some((entry) => entry.startsWith("memory") || entry.startsWith("typing")));
   } finally {
     fs.rmSync(inputDir, { recursive: true, force: true });
   }

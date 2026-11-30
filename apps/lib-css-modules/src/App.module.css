@@ -1,0 +1,130 @@
+/* SPDX-License-Identifier: MIT */
+:global(body) {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+}
+
+.shell {
+  --bg: #f8fafc;
+  --fg: #0f172a;
+  --muted: #64748b;
+  --card: #ffffff;
+  --border: #e2e8f0;
+  --accent: #2563eb;
+  --accent-fg: #ffffff;
+  --accent-soft: #dbeafe;
+  --shadow: rgba(15, 23, 42, 0.12);
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding: 24px 32px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+/* The theme is a global class toggled on the module's root element. */
+.shell:global(.theme-dark) {
+  --bg: #0f172a;
+  --fg: #e2e8f0;
+  --muted: #94a3b8;
+  --card: #1e293b;
+  --border: #334155;
+  --accent: #38bdf8;
+  --accent-fg: #0f172a;
+  --accent-soft: #0c4a6e;
+  --shadow: rgba(0, 0, 0, 0.5);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+
+.title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 700;
+}
+
+.subtitle {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.card {
+  composes: surface raised from "./shared.module.css";
+  padding: 16px;
+  cursor: pointer;
+}
+
+.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.cardTitle {
+  margin: 0 0 6px;
+  font-size: 16px;
+  line-height: 22px;
+}
+
+.cardBody {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.badge {
+  display: inline-block;
+  margin-top: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 16px;
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+
+:global(.theme-dark) .badge {
+  font-weight: 700;
+}
+
+.compact .card {
+  padding: 8px 12px;
+}
+
+.compact .cardBody {
+  display: none;
+}
+
+.toolbar {
+  composes: surface from "./shared.module.css";
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+}
+
+.status {
+  margin: 16px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+/* A global class the app sets on <body> directly through classList. */
+:global(.is-paused) .status {
+  color: #dc2626;
+  font-style: italic;
+}
