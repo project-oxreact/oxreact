@@ -42,6 +42,13 @@ animation frames using the test realm's timers. The explicit V8
 checkpoint and fake-clock scheduling tests live in
 [crates/squark-js/tests/timing.rs](../../crates/squark-js/tests/timing.rs).
 
+The environment bundles squark-dom's ESM into one classic script with
+esbuild, so Jest runs without `--experimental-vm-modules`. With that flag
+Node gives every script Jest compiles its own dynamic-import options,
+which bypasses V8's compilation cache, and React's suites, which reset
+their modules before each test, run about ten times slower: the passing
+run takes 8 s instead of 75 s.
+
 ## Cases
 
 The jsdom baseline passed all 561 cases. squark-dom passed 520 cases in the

@@ -36,7 +36,9 @@ const args = [
   // Ten suites in one Jest process outgrow Node's default heap on 2-vCPU CI
   // runners (about 2 GiB there), so give this process an explicit ceiling.
   "--max-old-space-size=6144",
-  "--experimental-vm-modules", "scripts/jest/jest.js", "--runInBand",
+  // No --experimental-vm-modules: environment.cjs loads squark-dom as a
+  // classic script, and the flag makes React's suites about ten times slower.
+  "scripts/jest/jest.js", "--runInBand",
   "--config", values.baseline ? "scripts/jest/config.source.js" : fileURLToPath(new URL("jest.config.cjs", here)),
   "--runTestsByPath", ...suites,
 ];
