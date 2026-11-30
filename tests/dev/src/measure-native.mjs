@@ -18,6 +18,17 @@ import { comparePngBuffers } from "../../reftests/src/compare.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(__dirname, "../../..");
 
+/**
+ * How a report names `file`: relative to the repository when it is inside
+ * it, so a committed report does not carry the checkout's location.
+ */
+export function reportPath(file) {
+  const relative = path.relative(repoRoot, file);
+  return relative && !relative.startsWith("..") && !path.isAbsolute(relative)
+    ? relative.split(path.sep).join("/")
+    : file;
+}
+
 export function defaultSquarkBin() {
   return process.env.SQUARK_BIN || path.join(repoRoot, "target/debug/squark");
 }
@@ -216,7 +227,7 @@ export async function measureNativeDevLoop({
       app: appName,
       engine: "native",
       headless: true,
-      squarkBin,
+      squarkBin: reportPath(squarkBin),
       gpuAdapter: process.env.SQUARK_GPU_ADAPTER ?? "auto",
       vkIcd: process.env.VK_ICD_FILENAMES ?? null,
       iterations,

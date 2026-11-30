@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { measureNativeDevLoop, repoRoot } from "./measure-native.mjs";
+import { measureNativeDevLoop, repoRoot, reportPath } from "./measure-native.mjs";
 
 const enabled =
   process.env.SQUARK_GPU_TESTS === "1" || process.env.SQUARK_NATIVE_DEV_TESTS === "1";
@@ -36,3 +36,9 @@ test(
     assert.equal(report.passed, true);
   },
 );
+
+test("the dev-loop report names binaries inside the checkout relative to it", () => {
+  assert.equal(reportPath(path.join(repoRoot, "target", "debug", "squark")), "target/debug/squark");
+  const outside = path.resolve(repoRoot, "..", "elsewhere", "squark");
+  assert.equal(reportPath(outside), outside);
+});
