@@ -138,11 +138,26 @@ jobs:
           path: target/react-19.0.0
           key: react-v19.0.0-7aa5dda3b3e4c2baa905a59b922ae7ec14734b24-${{ runner.os }}
 
-      - name: Prepare React 19.0.0 test checkout (on cache miss)
-        run: timeout 360 node tests/react-dom/prepare.mjs
+      - name: Cache unmodified React 18.3.1 test checkout
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/react-18.3.1
+          key: react-v18.3.1-f1338f8080abd1386454a10bbf93d67bfe37ce85-${{ runner.os }}
+
+      - name: Cache unmodified React 19.3.1 test checkout
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/react-19.3.1
+          key: react-v19.3.1-61aa00df822d0eb76d0362eb8b6fdd3527693efe-${{ runner.os }}
+
+      - name: Prepare the React 18.3.1, 19.0.0 and 19.3.1 test checkouts (on cache miss)
+        run: timeout 600 node tests/react-dom/prepare.mjs --react all
 
       - name: Run npm test (R1/R3, DOM and Canvas WPT, React suites)
         run: timeout 600 npm test
+
+      - name: Run react-dom's suites on React 18.3.1 and 19.3.1
+        run: timeout 300 node tests/react-dom/run.mjs --react 18.3.1,19.3.1
 
   gpu-headless-lavapipe:
     name: Headless GPU tests (Mesa lavapipe)
