@@ -346,10 +346,10 @@ jobs:
             --runtime target/debug/squark-runtime \
             --min-pass-rate 0.90
 
-      - name: Run the React app interaction scripts (counter and todomvc) on lavapipe
+      - name: Run the React app interaction scripts (counter, todomvc and shadcn) on lavapipe
         run: |
-          timeout 300 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
-            --apps counter,todomvc \
+          timeout 600 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
+            --apps counter,todomvc,shadcn \
             --gpu-adapter software \
             --squark-bin target/debug/squark \
             --runtime target/debug/squark-runtime
@@ -416,7 +416,7 @@ jobs:
           test "${size}" -lt 157286400
 
   interactive-apps-report:
-    name: Interactive apps (shadcn, virtual-list; report-only)
+    name: Interactive apps (virtual-list; report-only)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     # Report-only: a failing app is reported in
@@ -494,7 +494,7 @@ jobs:
       - name: Run the interactive app interaction scripts (report-only)
         run: |
           timeout 900 node tests/compat/src/compare-apps.mjs \
-            --apps shadcn,virtual-list \
+            --apps virtual-list \
             --report-only \
             --gpu-adapter software \
             --squark-bin target/debug/squark \
