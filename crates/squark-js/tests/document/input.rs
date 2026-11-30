@@ -139,6 +139,59 @@ fn key_task(origin: Instant, key: &str, code: &str, request: u32) -> InputTask {
     }
 }
 
+/// As in a browser, microtasks run after each listener of a native event,
+/// but not between the listeners of a dispatch made from script. Both
+/// expected orders are the pinned Chromium's for the same page, clicked
+/// through CDP and with `click()`.
+#[test]
+fn native_input_performs_a_microtask_checkpoint_after_each_listener() {
+    let mut fixture = Fixture::script(
+        r#"
+        globalThis.order = [];
+        const outer = document.body.appendChild(document.createElement("main"));
+        outer.id = "outer";
+        const inner = outer.appendChild(document.createElement("button"));
+        inner.id = "inner";
+        const probe = document.body.appendChild(document.createElement("i"));
+        const note = (name) => {
+          order.push(name);
+          queueMicrotask(() => order.push(`${name} microtask`));
+        };
+        probe.addEventListener("probe", () => note("nested 1"));
+        probe.addEventListener("probe", () => note("nested 2"));
+        inner.addEventListener("click", () => {
+          note("inner");
+          probe.dispatchEvent(new Event("probe"));
+          order.push(`event ${window.event?.type}`);
+        });
+        inner.addEventListener("click", () => {
+          note("inner 2");
+          Promise.resolve().then(() => order.push(`microtask sees ${window.event?.type}`));
+        });
+        outer.addEventListener("click", () => { note("outer"); throw new Error("reported"); });
+        document.addEventListener("click", () => note("document"));
+        window.addEventListener("error", (event) => { order.push("error"); event.preventDefault(); });
+        "#,
+    );
+    fixture.click("inner", 1);
+    assert_eq!(
+        fixture.eval("order.splice(0).filter(entry => /click|inner|outer|nested|document|error|event/.test(entry))"),
+        concat!(
+            r#"["inner","nested 1","nested 2","event click","inner microtask","nested 1 microtask","nested 2 microtask","#,
+            r#""inner 2","inner 2 microtask","microtask sees click","outer","error","outer microtask","document","document microtask"]"#
+        )
+    );
+    fixture.eval(r#"document.getElementById("inner").click()"#);
+    assert_eq!(
+        fixture.eval("order.splice(0)"),
+        concat!(
+            r#"["inner","nested 1","nested 2","event click","inner 2","outer","error","document","#,
+            r#""inner microtask","nested 1 microtask","nested 2 microtask","inner 2 microtask","microtask sees undefined","#,
+            r#""outer microtask","document microtask"]"#
+        )
+    );
+}
+
 #[test]
 fn react_counter_and_controlled_text_input_receive_native_tasks() {
     let bundle = crate::timeout::output(

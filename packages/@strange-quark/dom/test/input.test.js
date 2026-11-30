@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootstrapDocument, dispatchWindowState, installInput } from "@strange-quark/dom";
+import { bootstrapDocument, dispatchWindowState, Event, installInput } from "@strange-quark/dom";
 import { Journal } from "@strange-quark/dom/journal";
 import { nodeId } from "../dist/document.js";
 
@@ -219,4 +219,40 @@ test("Windows AltGr does not survive losing window focus without a keyup", () =>
   send("@", "KeyQ", ctrlAlt);
   assert.equal(input.value, "€@");
   assert.deepEqual(presses, ["€", "@"]);
+});
+
+test("host input checkpoints microtasks after each listener that runs with no other script on the stack", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const button = body.appendChild(document.createElement("button"));
+  const probe = body.appendChild(document.createElement("i"));
+  const order = [];
+  const microtasks = [];
+  const later = name => microtasks.push(() => order.push(`${name} microtask`));
+  const microtaskCheckpoint = () => {
+    order.push("checkpoint");
+    for (let task = microtasks.shift(); task !== undefined; task = microtasks.shift()) task();
+  };
+  const dispatch = installInput(document, { inputResult() {}, microtaskCheckpoint });
+  button.addEventListener("click", () => {
+    order.push("button");
+    later("button");
+    probe.dispatchEvent(new Event("nested"));
+  });
+  probe.addEventListener("nested", () => { order.push("nested"); later("nested"); });
+  body.addEventListener("click", () => { order.push("body"); later("body"); });
+  for (const [type, buttons] of [["pointerdown", 1], ["pointerup", 0]]) {
+    dispatch({ id: 1, type, target: nodeId(button), related: 0, time: 10 + buttons, cancelable: true, fields: {
+      pointerType: "mouse", pointerId: 1, button: 0, buttons, isPrimary: true, boundaryUpdate: false, x: 5, y: 5,
+      pressure: buttons * 0.5, samples: [], clickCount: undefined, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    } });
+  }
+  assert.deepEqual(order, [
+    "button", "nested", "checkpoint", "button microtask", "nested microtask",
+    "body", "checkpoint", "body microtask",
+  ]);
+
+  order.length = 0;
+  button.click();
+  assert.deepEqual(order, ["button", "nested", "body"], "a dispatch from script never checkpoints");
 });
