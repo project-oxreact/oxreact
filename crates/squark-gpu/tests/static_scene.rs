@@ -503,6 +503,66 @@ fn gradient(shape: GradientGeometry) -> PaintValues {
     style
 }
 
+#[test]
+fn takes_the_color_after_a_hard_stop_at_a_pixel_center() {
+    let Some(mut gpu) = gpu() else { return };
+    // Monaco's diff editor fill: 8px tiles of -45deg stripes whose hard
+    // stops fall exactly on pixel centers, where x + y is constant.
+    let gray = color(0.8, 0.8, 0.8);
+    let clear = PaintColor::srgb(0.0, 0.0, 0.0, 0.0);
+    let stop = |fraction: f32, color| GradientStop::Color {
+        position: Some(squark_types::fragment::StopPosition::Length(percent(
+            fraction,
+        ))),
+        color,
+    };
+    let mut style = PaintValues::default();
+    style.box_paint.backgrounds = Box::new([BackgroundLayer {
+        origin: GeometryBox::Border,
+        clip: BackgroundClip::Border,
+        size: ImageSize::Explicit([Some(length(8.0)); 2]),
+        position: position(0.0, 0.0),
+        repeat: [Repeat::Repeat; 2],
+        image: BackgroundImage::Gradient(Arc::new(Gradient {
+            geometry: GradientGeometry::Linear {
+                angle_radians: -std::f32::consts::FRAC_PI_4,
+            },
+            space: squark_types::fragment::ColorSpace::Srgb,
+            hue: HueInterpolation::Shorter,
+            stops: Box::new([
+                stop(0.125, gray),
+                stop(0.125, clear),
+                stop(0.5, clear),
+                stop(0.5, gray),
+                stop(0.625, gray),
+                stop(0.625, clear),
+                stop(1.0, clear),
+            ]),
+            repeating: false,
+        })),
+    }]);
+    let mut scene = Scene::new([16, 16], 1.0, PaintValues::default());
+    scene.add(ROOT, Rect::new(0.0, 0.0, 16.0, 16.0), style);
+    let frame = scene.commit(ResourceSeq(0));
+    let rgba = Pixels {
+        width: 16,
+        data: gpu.render_rgba(&frame).unwrap(),
+    };
+    let gray = [204, 204, 204, 255];
+    // Within a tile the gradient runs from 0 at the bottom right to 1 at the
+    // top left, so a pixel's center sits at (15 - x - y) / 16.
+    for (x, y, expected) in [
+        (3, 4, gray),   // 8/16: on the stop that starts the second stripe
+        (2, 4, gray),   // 9/16
+        (1, 4, WHITE),  // 10/16: on the stop that ends it
+        (7, 6, WHITE),  // 2/16: on the stop that ends the first stripe
+        (7, 7, gray),   // 1/16: before the first stop
+        (11, 12, gray), // the next tile's 8/16
+    ] {
+        assert_eq!(rgba.at(x, y), expected, "pixel ({x}, {y})");
+    }
+}
+
 fn rectangle(x: f32, y: f32, w: f32, h: f32) -> [PathCommand; 5] {
     [
         PathCommand::Move(point(x, y)),
