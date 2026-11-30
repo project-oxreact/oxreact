@@ -12,7 +12,9 @@ const record = process.env.SQUARK_REACT_RECORD;
 module.exports = {
   process(text, file, options) {
     const result = preprocessor.process(text, file, options);
-    appendFileSync(resolve(record, "transforms.jsonl"), JSON.stringify({ file, code: result.code }) + "\n");
+    // Jest 26's transformers return the code itself, later ones { code }.
+    const code = typeof result === "string" ? result : result.code;
+    appendFileSync(resolve(record, "transforms.jsonl"), JSON.stringify({ file, code }) + "\n");
     return result;
   },
 };

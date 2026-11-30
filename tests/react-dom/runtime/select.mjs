@@ -38,16 +38,24 @@ export function namePattern(cases) {
 
 /**
  * Lane results checked against the selection: one result per selected case,
- * nothing else, with a short reason for every case that did not pass.
+ * nothing else, with a short reason for every case that did not pass. A
+ * suite may define two tests with one full name; the inventory then lists
+ * the name twice, and the n-th listing takes the n-th result.
  */
 export function caseResults(cases, suites) {
   const bySuite = new Map(suites.map(suite => [suite.suite, suite]));
+  const key = (suite, name) => `${suite}\0${name}`;
+  const selected = new Map();
+  for (const { suite, name } of cases) selected.set(key(suite, name), (selected.get(key(suite, name)) ?? 0) + 1);
+  const taken = new Map();
   const results = [];
   for (const { suite, name, missingFeature } of cases) {
     const ran = bySuite.get(suite);
     const matches = ran?.results?.filter(result => result.name === name) ?? [];
-    if (matches.length > 1) throw new Error(`${suite}: "${name}" ran ${matches.length} times`);
-    const [result] = matches;
+    if (matches.length > selected.get(key(suite, name))) throw new Error(`${suite}: "${name}" ran ${matches.length} times`);
+    const index = taken.get(key(suite, name)) ?? 0;
+    taken.set(key(suite, name), index + 1);
+    const result = matches[index];
     const status = result?.status === "passed" ? "pass" : "fail";
     const entry = { suite, name, missingFeature, status };
     if (status === "fail") {
@@ -59,8 +67,8 @@ export function caseResults(cases, suites) {
   }
   for (const suite of suites) {
     for (const result of suite.results ?? []) {
-      if (!cases.some(item => item.suite === suite.suite && item.name === result.name)) {
-        throw new Error(`${suite.suite}: "${result.name}" ran but is not an excluded case`);
+      if (!selected.has(key(suite.suite, result.name))) {
+        throw new Error(`${suite.suite}: "${result.name}" ran but was not selected`);
       }
     }
   }

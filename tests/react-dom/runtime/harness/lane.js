@@ -26,6 +26,7 @@ function createLane(data, replacements) {
   // jest-environment-node and jest-environment-jsdom both install these.
   globalThis.global = globalThis;
   globalThis.process = core.process;
+  globalThis.Buffer = core.Buffer;
   Error.stackTraceLimit = 100;
 
   const innerTable = new Map();
@@ -109,7 +110,9 @@ function createLane(data, replacements) {
     return fn;
   }
   const outerFrom = root + "/node_modules/.lane";
-  const { expect } = requireOuter(outerFrom, "expect");
+  // expect exports itself up to Jest 26 and { expect } from Jest 27.
+  const expectModule = requireOuter(outerFrom, "expect");
+  const expect = typeof expectModule === "function" ? expectModule : expectModule.expect;
   const { ModuleMocker } = requireOuter(outerFrom, "jest-mock");
   const { LegacyFakeTimers } = requireOuter(outerFrom, "@jest/fake-timers");
 
@@ -121,6 +124,41 @@ function createLane(data, replacements) {
     moduleMocker,
     timerConfig: { idToRef: id => id, refToId: ref => ref },
   });
+
+  // jest-jasmine2's environment, for React lanes whose Jest runs jasmine2:
+  // jasmine.getEnv() for root hooks, and jasmine's spies, which it clears
+  // after each spec.
+  const jasmine = config.runner === "jasmine2" ? createJasmine() : null;
+  function createJasmine() {
+    const SpyRegistry = requireOuter(outerFrom, "jest-jasmine2/build/jasmine/spyRegistry").default;
+    const createSpy = requireOuter(outerFrom, "jest-jasmine2/build/jasmine/createSpy").default;
+    let spies = null;
+    const registry = new SpyRegistry({
+      currentSpies() {
+        if (spies === null) throw new Error("Spies must be created in a before function or a spec");
+        return spies;
+      },
+    });
+    const rootHook = (type) => (fn, timeout) => { rootBlock.hooks.push({ type, fn, timeout, parent: rootBlock }); };
+    const env = {
+      beforeEach: rootHook("beforeEach"),
+      afterEach: rootHook("afterEach"),
+      beforeAll: rootHook("beforeAll"),
+      afterAll: rootHook("afterAll"),
+      allowRespy: (allow) => registry.allowRespy(allow),
+      spyOn: (...args) => registry.spyOn(...args),
+    };
+    return {
+      globals: () => ({
+        jasmine: { getEnv: () => env, createSpy: (name, original) => createSpy(name, original), DEFAULT_TIMEOUT_INTERVAL: testTimeout },
+        spyOn: env.spyOn,
+        fail(error) { throw error instanceof Error ? error : new Error(typeof error === "string" ? error : core.util.inspect(error)); },
+        pending() { throw new Error("[runtime lane] pending() is not supported"); },
+      }),
+      startSpec() { spies = []; },
+      endSpec() { registry.clearSpies(); spies = null; },
+    };
+  }
 
   // jest-runtime
   const sharedModules = new Map();
@@ -181,7 +219,8 @@ function createLane(data, replacements) {
   function requireModule(from, name) {
     const file = name === undefined ? from : core.isCore(name) ? null : resolveInner(from, name);
     if (file === null) return core.requireCore(name);
-    const moduleRegistry = isolated?.modules ?? sharedModules;
+    const moduleRegistry = isolated === null || (config.isolation === "shared-first" && sharedModules.has(file))
+      ? sharedModules : isolated.modules;
     const existing = moduleRegistry.get(file);
     if (existing !== undefined) return existing.exports;
     const module = {
@@ -278,8 +317,9 @@ function createLane(data, replacements) {
       fn: moduleMocker.fn.bind(moduleMocker),
       spyOn: moduleMocker.spyOn.bind(moduleMocker),
       isMockFunction: moduleMocker.isMockFunction.bind(moduleMocker),
-      mocked: moduleMocker.mocked.bind(moduleMocker),
-      replaceProperty: moduleMocker.replaceProperty.bind(moduleMocker),
+      // jest-mock gained these after Jest 26.
+      mocked: moduleMocker.mocked?.bind(moduleMocker) ?? unsupported("mocked"),
+      replaceProperty: moduleMocker.replaceProperty?.bind(moduleMocker) ?? unsupported("replaceProperty"),
       clearAllMocks: chain(() => moduleMocker.clearAllMocks()),
       resetAllMocks: chain(() => moduleMocker.resetAllMocks()),
       restoreAllMocks: chain(() => moduleMocker.restoreAllMocks()),
@@ -391,12 +431,16 @@ function createLane(data, replacements) {
     }).finally(() => realTimers.clearTimeout(timer));
   }
 
+  // Both runners run beforeEach hooks outermost first in declaration order
+  // and afterEach hooks innermost first; jasmine runs one block's afterEach
+  // hooks in reverse declaration order.
   function eachHooks(test) {
     const beforeEach = [];
     const afterEach = [];
     for (let block = test.parent; block !== null; block = block.parent) {
       beforeEach.unshift(...block.hooks.filter(hook => hook.type === "beforeEach"));
-      afterEach.push(...block.hooks.filter(hook => hook.type === "afterEach"));
+      const after = block.hooks.filter(hook => hook.type === "afterEach");
+      afterEach.push(...(jasmine ? after.reverse() : after));
     }
     return { beforeEach, afterEach };
   }
@@ -413,16 +457,20 @@ function createLane(data, replacements) {
       currentTest = test;
       const { beforeEach, afterEach } = eachHooks(test);
       const started = Date.now();
+      jasmine?.startSpec();
+      // jest-circus skips the remaining hooks and the test after a failed
+      // beforeEach; jasmine's queue runner runs every function.
       for (const hook of beforeEach) {
-        if (test.errors.length > 0) break;
+        if (!jasmine && test.errors.length > 0) break;
         await callAsync(hook.fn, hook.timeout ?? testTimeout, true).catch(error => test.errors.push(error));
       }
-      if (test.errors.length === 0) {
+      if (jasmine || test.errors.length === 0) {
         await callAsync(test.fn, test.timeout ?? testTimeout, false).catch(error => test.errors.push(error));
       }
       for (const hook of afterEach) {
         await callAsync(hook.fn, hook.timeout ?? testTimeout, true).catch(error => test.errors.push(error));
       }
+      jasmine?.endSpec();
       for (const failure of expect.extractExpectedAssertionsErrors()) test.errors.push(failure.error);
       currentTest = null;
       results.push({ name, status: test.errors.length === 0 ? "passed" : "failed", duration: Date.now() - started, errors: test.errors.map(describeError) });
@@ -459,13 +507,15 @@ function createLane(data, replacements) {
     const globals = circusGlobals();
     Object.assign(globalThis, globals);
     globalThis.expect = expect;
+    if (jasmine) Object.assign(globalThis, jasmine.globals());
     expect.setState({ expand: false, testPath });
     let loadError = null;
     try {
       // jest-runner runs setupFiles, then jestAdapter installs the globals,
       // the legacy fake timers and setupFilesAfterEnv, then the test file.
       for (const file of setupFiles) requireModule(file);
-      fakeTimers.useFakeTimers();
+      if (config.fakeTimers === "modern") throw new Error("[runtime lane] modern fake timers are not supported");
+      if (config.fakeTimers === "legacy") fakeTimers.useFakeTimers();
       for (const file of setupFilesAfterEnv) requireModule(file);
       requireModule(testPath);
     } catch (error) {

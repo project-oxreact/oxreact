@@ -1,47 +1,55 @@
 // SPDX-License-Identifier: MIT
-// Keeps the runtime lane honest without React or cargo: it selects exactly
-// the cases cases.json excludes, results.json accounts for each of them,
-// and the harness behaves like the parts of Jest it stands in for.
+// Keeps the runtime lane honest without React or cargo: for every React
+// lane it selects exactly the cases the inventory excludes, the lane's
+// results file accounts for each of them, and the harness behaves like the
+// parts of Jest it stands in for.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { format } from "node:util";
 import { createContext, runInContext } from "node:vm";
 import test from "node:test";
+import { REACT_VERSIONS, readInventory } from "../versions.mjs";
 import { requireSpecifiers, virtualPath } from "./bundle.mjs";
-import { caseResults, excludedCases, namePattern, summarize } from "./select.mjs";
+import { resultsFile } from "./run.mjs";
+import { allCases, caseResults, excludedCases, namePattern, summarize } from "./select.mjs";
 
-const inventory = JSON.parse(readFileSync(new URL("../cases.json", import.meta.url), "utf8"));
-const recorded = JSON.parse(readFileSync(new URL("results.json", import.meta.url), "utf8"));
 const harness = (name) => readFileSync(new URL(`harness/${name}`, import.meta.url), "utf8");
 
-test("the lane selects exactly the excluded cases, never a passing one", () => {
-  const cases = excludedCases(inventory);
-  const excluded = Object.entries(inventory.suites).flatMap(([suite, { excluded }]) => excluded.map(({ name, missingFeature }) => ({ suite, name, missingFeature })));
-  assert.deepEqual(cases, excluded);
-  assert.equal(cases.length, inventory.squarkDom.total - inventory.squarkDom.passed);
-  const pattern = new RegExp(namePattern(cases));
-  for (const { name } of cases) assert.ok(pattern.test(name), name);
-  for (const [suite, { passing }] of Object.entries(inventory.suites)) {
-    for (const name of passing) assert.ok(!pattern.test(name), `${suite}: ${name}`);
-  }
-});
+for (const version of Object.keys(REACT_VERSIONS)) {
+  const inventory = readInventory(version);
+  test(`React ${version}: the lane selects exactly the excluded cases, never a passing one`, () => {
+    const cases = excludedCases(inventory);
+    const excluded = Object.entries(inventory.suites).flatMap(([suite, { excluded }]) => excluded.map(({ name, missingFeature }) => ({ suite, name, missingFeature })));
+    assert.deepEqual(cases, excluded);
+    // React 18.3.1 lists its upstream xit cases as skippedUpstream; they never run.
+    const skipped = Object.values(inventory.suites).reduce((sum, suite) => sum + (suite.skippedUpstream?.length ?? 0), 0);
+    assert.equal(cases.length, inventory.squarkDom.total - inventory.squarkDom.passed - skipped);
+    const pattern = new RegExp(namePattern(cases));
+    for (const { name } of cases) assert.ok(pattern.test(name), name);
+    for (const [suite, { passing }] of Object.entries(inventory.suites)) {
+      for (const name of passing) assert.ok(!pattern.test(name), `${suite}: ${name}`);
+    }
+    assert.equal(allCases(inventory).length, inventory.squarkDom.total - skipped);
+  });
 
-test("results.json reports every excluded case once, with a reason for each failure", () => {
-  const cases = excludedCases(inventory);
-  assert.deepEqual(recorded.cases.map(({ suite, name, missingFeature }) => ({ suite, name, missingFeature })), cases);
-  assert.equal(recorded.reactCommit, inventory.reactCommit);
-  for (const item of recorded.cases) {
-    assert.ok(item.status === "pass" || item.status === "fail", item.name);
-    assert.equal(typeof item.reason === "string" && item.reason !== "", item.status === "fail", item.name);
-  }
-  const pass = recorded.cases.filter(item => item.status === "pass").length;
-  assert.deepEqual([recorded.summary.total, recorded.summary.pass, recorded.summary.fail], [cases.length, pass, cases.length - pass]);
-  for (const [feature, counts] of Object.entries(recorded.summary.byMissingFeature)) {
-    const own = recorded.cases.filter(item => item.missingFeature === feature);
-    assert.deepEqual(counts, { total: own.length, pass: own.filter(item => item.status === "pass").length }, feature);
-  }
-});
+  test(`React ${version}: its results file reports every excluded case once, with a reason for each failure`, () => {
+    const recorded = JSON.parse(readFileSync(resultsFile(version), "utf8"));
+    const cases = excludedCases(inventory);
+    assert.deepEqual(recorded.cases.map(({ suite, name, missingFeature }) => ({ suite, name, missingFeature })), cases);
+    assert.deepEqual([recorded.reactVersion, recorded.reactCommit], [version, inventory.reactCommit]);
+    for (const item of recorded.cases) {
+      assert.ok(item.status === "pass" || item.status === "fail", item.name);
+      assert.equal(typeof item.reason === "string" && item.reason !== "", item.status === "fail", item.name);
+    }
+    const pass = recorded.cases.filter(item => item.status === "pass").length;
+    assert.deepEqual([recorded.summary.total, recorded.summary.pass, recorded.summary.fail], [cases.length, pass, cases.length - pass]);
+    for (const [feature, counts] of Object.entries(recorded.summary.byMissingFeature)) {
+      const own = recorded.cases.filter(item => item.missingFeature === feature);
+      assert.deepEqual(counts, { total: own.length, pass: own.filter(item => item.status === "pass").length }, feature);
+    }
+  });
+}
 
 test("lane results must match the selection exactly", () => {
   const cases = [
@@ -51,14 +59,17 @@ test("lane results must match the selection exactly", () => {
   const ran = [{ suite: "a-test.js", results: [{ name: "a one", status: "passed", errors: [] }] }];
   assert.deepEqual(caseResults(cases, ran).map(item => item.status), ["pass", "fail"]);
   assert.match(caseResults(cases, ran)[1].reason, /^not run/);
-  assert.throws(() => caseResults(cases, [{ suite: "a-test.js", results: [{ name: "a three", status: "passed" }] }]), /not an excluded case/);
+  assert.throws(() => caseResults(cases, [{ suite: "a-test.js", results: [{ name: "a three", status: "passed" }] }]), /not selected/);
   const twice = [{ name: "a one", status: "passed" }, { name: "a one", status: "failed", errors: [] }];
   assert.throws(() => caseResults(cases, [{ suite: "a-test.js", results: twice }]), /ran 2 times/);
+  const same = [cases[0], cases[0]];
+  assert.deepEqual(caseResults(same, [{ suite: "a-test.js", results: twice }]).map(item => item.status), ["pass", "fail"]);
   assert.equal(summarize(["\u001b[31mError: boom\u001b[39m\n    at f (x.js:1:1)\n  detail"]), "Error: boom detail");
 });
 
 test("paths are virtual and require specifiers are literal", () => {
   assert.equal(virtualPath("/src/react", "/src/react/packages/a/b.js"), "/react/packages/a/b.js");
+  assert.equal(virtualPath("/src/react", "/src/react"), "/react");
   assert.throws(() => virtualPath("/src/react", "/elsewhere/c.js"), /outside/);
   assert.deepEqual(requireSpecifiers(`require("a"); require('./b'); require(name); x.require( "c" )`), ["a", "./b", "c"]);
 });
@@ -75,8 +86,22 @@ test("util.format follows Node's rules", () => {
   for (const args of cases) assert.equal(context.util.format(...args), format(...args), JSON.stringify(args.map(String)));
 });
 
+test("Buffer converts as Node's does", () => {
+  const context = createContext({ TextEncoder, TextDecoder, atob, btoa });
+  runInContext(`${harness("node-core.js")}; globalThis.core = createNodeCore({ root: "/react", files: [], sources: {}, env: {}, realTimers: {} });`, context);
+  const { Buffer: Shim } = context.core;
+  for (const [text, encoding] of [["héllo", "utf8"], ["aGk=", "base64"], ["00ff10", "hex"], ["abc", "latin1"]]) {
+    const ours = Shim.from(text, encoding);
+    const node = Buffer.from(text, encoding);
+    assert.deepEqual([...ours], [...node], `${encoding} bytes`);
+    for (const out of ["utf8", "base64", "hex", "latin1"]) assert.equal(ours.toString(out), node.toString(out), `${encoding} as ${out}`);
+  }
+  assert.ok(Shim.isBuffer(Shim.alloc(2)) && !Shim.isBuffer(new Uint8Array(2)));
+  assert.equal(typeof context.core.requireCore("timers").setImmediate, "function");
+});
+
 /** Runs lane.js in a fresh context over a tiny module set with stand-in Jest packages. */
-function laneFor(modules, { inner = [], haste = {} } = {}) {
+function laneFor(modules, { inner = [], haste = {}, runner = "circus", isolation = "isolated" } = {}) {
   const root = "/react";
   const transformed = Object.fromEntries(Object.entries(modules).map(([file, code]) => [`${root}${file}`, code]));
   const stubs = {
@@ -87,16 +112,22 @@ function laneFor(modules, { inner = [], haste = {} } = {}) {
       clearAllMocks() {} resetAllMocks() {} restoreAllMocks() {} } module.exports = { ModuleMocker };`,
     "/react/node_modules/@jest/fake-timers/index.js": `class LegacyFakeTimers { useFakeTimers() { globalThis.fake = true; } clearAllTimers() { globalThis.cleared = (globalThis.cleared ?? 0) + 1; } }
       module.exports = { LegacyFakeTimers };`,
+    "/react/node_modules/jest-jasmine2/build/jasmine/spyRegistry.js": `exports.default = class SpyRegistry {
+      constructor({ currentSpies }) { this.currentSpies = currentSpies; }
+      spyOn(object, name) { const original = object[name]; object[name] = () => "spy"; this.currentSpies().push(() => { object[name] = original; }); }
+      clearSpies() { for (const restore of this.currentSpies()) restore(); }
+      allowRespy() {} };`,
+    "/react/node_modules/jest-jasmine2/build/jasmine/createSpy.js": `exports.default = () => () => "spy";`,
   };
   const data = {
     root,
     sources: stubs,
     transformed,
     inner: inner.map(([dir, request, file]) => [`${root}${dir}`, request, file === null ? null : `${root}${file}`]),
-    outer: Object.keys(stubs).map(file => [`${root}/node_modules/.lane`, file.slice(`${root}/node_modules/`.length, -"/index.js".length), file]),
+    outer: Object.keys(stubs).map(file => [`${root}/node_modules/.lane`, file.slice(`${root}/node_modules/`.length).replace(/(\/index)?\.js$/, ""), file]),
     files: Object.keys(transformed),
     haste: Object.fromEntries(Object.entries(haste).map(([name, dir]) => [name, `${root}${dir}`])),
-    config: { env: {}, testTimeout: 200, setupFiles: [`${root}/setup.js`], setupFilesAfterEnv: [] },
+    config: { env: {}, testTimeout: 200, setupFiles: [`${root}/setup.js`], setupFilesAfterEnv: [], runner, fakeTimers: "legacy", isolation },
   };
   const log = [];
   const context = createContext({ setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, performance, log });
@@ -170,4 +201,45 @@ test("the registry resets, mocks, isolates and resolves as jest-runtime does", a
   assert.equal(context.fake, true, "legacy fake timers are installed before the test file");
   assert.ok(context.cleared >= 1, "resetModules clears fake timers");
   assert.match(lane.harnessErrors.join("\n"), /'unrecorded'/);
+});
+
+test("jasmine2 lanes keep jasmine's hook order, run the spec after a failed hook and clear spies", async () => {
+  const { lane, log, context } = laneFor({
+    "/setup.js": "",
+    "/t-test.js": `
+      jasmine.getEnv().afterEach(() => log.push("root after"));
+      globalThis.target = { method: () => "real" };
+      describe("block", () => {
+        beforeEach(() => { log.push("before"); throw new Error("hook failed"); });
+        afterEach(() => log.push("after 1"));
+        afterEach(() => log.push("after 2"));
+        it("spies", () => { spyOn(target, "method"); log.push(target.method()); });
+      });`,
+  }, { runner: "jasmine2" });
+  const [result] = JSON.parse(JSON.stringify(await lane.runSuite({ testPath: "/react/t-test.js", names: ["block spies"] })));
+  assert.equal(result.status, "failed");
+  assert.match(result.errors[0], /hook failed/);
+  assert.deepEqual([...log], ["before", "spy", "after 2", "after 1", "root after"]);
+  assert.equal(context.target.method(), "real");
+});
+
+test("Jest 26 lanes reuse loaded shared modules inside isolateModules", async () => {
+  const modules = {
+    "/setup.js": "",
+    "/node_modules/dep/index.js": "module.exports = {};",
+    "/t-test.js": `
+      it("isolates", () => {
+        const shared = require("dep");
+        let inner;
+        jest.isolateModules(() => { inner = require("dep"); });
+        globalThis.same = inner === shared;
+      });`,
+  };
+  const inner = [["", "dep", "/node_modules/dep/index.js"]];
+  for (const [isolation, same] of [["shared-first", true], ["isolated", false]]) {
+    const { lane, context } = laneFor(modules, { inner, isolation });
+    const [result] = await lane.runSuite({ testPath: "/react/t-test.js", names: ["isolates"] });
+    assert.equal(result.status, "passed", result.errors.join("\n"));
+    assert.equal(context.same, same, isolation);
+  }
 });

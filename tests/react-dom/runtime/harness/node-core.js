@@ -94,6 +94,38 @@ function createNodeCore({ root, files, sources, env, realTimers }) {
 
   const util = createUtil();
 
+  // Jest's environments give the test realm Node's Buffer. This one holds
+  // bytes and converts UTF-8, Latin-1, hex and base64, which is what the
+  // recorded modules use it for.
+  class Buffer extends Uint8Array {
+    static from(value, encoding) {
+      if (typeof value === "string") {
+        if (encoding === "hex") return new Buffer((value.match(/../g) ?? []).map(byte => Number.parseInt(byte, 16)));
+        if (encoding === "base64") return new Buffer([...globalThis.atob(value)].map(char => char.charCodeAt(0)));
+        if (encoding === "latin1" || encoding === "binary") return new Buffer([...value].map(char => char.charCodeAt(0) & 0xff));
+        return new Buffer(new globalThis.TextEncoder().encode(value));
+      }
+      if (value instanceof ArrayBuffer) return new Buffer(value, encoding, arguments[2]);
+      return new Buffer(value);
+    }
+    static alloc(size, fill = 0) { return new Buffer(size).fill(typeof fill === "number" ? fill : 0); }
+    static allocUnsafe(size) { return new Buffer(size); }
+    static isBuffer(value) { return value instanceof Buffer; }
+    static byteLength(value) { return typeof value === "string" ? new globalThis.TextEncoder().encode(value).length : value.byteLength; }
+    static concat(list) {
+      const out = new Buffer(list.reduce((sum, item) => sum + item.length, 0));
+      let offset = 0;
+      for (const item of list) { out.set(item, offset); offset += item.length; }
+      return out;
+    }
+    toString(encoding = "utf8") {
+      if (encoding === "hex") return [...this].map(byte => byte.toString(16).padStart(2, "0")).join("");
+      if (encoding === "base64") return globalThis.btoa(String.fromCharCode(...this));
+      if (encoding === "latin1" || encoding === "binary") return String.fromCharCode(...this);
+      return new globalThis.TextDecoder().decode(this);
+    }
+  }
+
   function enoent(syscall, file) {
     const error = new Error(`ENOENT: no such file or directory, ${syscall} '${file}'`);
     error.code = "ENOENT";
@@ -157,6 +189,7 @@ function createNodeCore({ root, files, sources, env, realTimers }) {
   ];
   const modules = {
     assert,
+    buffer: { Buffer },
     async_hooks: {
       AsyncLocalStorage: class AsyncLocalStorage {
         run(store, callback, ...args) { const previous = this._store; this._store = store; try { return callback(...args); } finally { this._store = previous; } }
@@ -185,8 +218,22 @@ function createNodeCore({ root, files, sources, env, realTimers }) {
     path,
     process,
     stream: Object.assign(Stream, { Stream, Readable, Writable, Transform: class Transform extends Stream {}, PassThrough: class PassThrough extends Stream {} }),
-    // Jest's legacy fake timers replace the globals, not this module.
-    timers: { ...realTimers },
+    // Jest's legacy fake timers replace the globals, not this module. Its
+    // setImmediate runs the callback in a later task, as Node's does.
+    timers: {
+      ...realTimers,
+      setImmediate(callback, ...args) {
+        const channel = new globalThis.MessageChannel();
+        const immediate = { cancelled: false, ref() { return this; }, unref() { return this; }, hasRef: () => true };
+        channel.port1.onmessage = () => {
+          channel.port1.close();
+          if (!immediate.cancelled) callback(...args);
+        };
+        channel.port2.postMessage(undefined);
+        return immediate;
+      },
+      clearImmediate(immediate) { if (immediate) immediate.cancelled = true; },
+    },
     tty: { isatty: () => false, ReadStream: class ReadStream {}, WriteStream: class WriteStream {} },
     url: {
       URL: globalThis.URL,
@@ -214,7 +261,7 @@ function createNodeCore({ root, files, sources, env, realTimers }) {
     if (!Object.hasOwn(modules, bare)) throw new Error(`The runtime lane has no shim for the Node module '${name}'`);
     return modules[bare];
   }
-  return { process, isCore, requireCore, path, util, EventEmitter };
+  return { process, isCore, requireCore, path, util, EventEmitter, Buffer };
 }
 
 function createPath(cwd) {
