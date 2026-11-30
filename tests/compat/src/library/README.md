@@ -13,6 +13,12 @@ export default {
 };
 ```
 
+An app whose screenshots cannot meet the app tolerance yet for a known engine
+reason adds `screenshotsReportOnly: "<why, naming the issue>"`. Its DOM
+checkpoints still have to match Chromium exactly; its screenshots are
+compared and reported but do not fail the run. The tolerance itself never
+changes per app.
+
 The script returns `{ checkpoints, screenshots }` like the scripts in
 `../scripts/`. `compat.test.mjs` runs every registered app in Chromium on
 `npm test`, and `compare-apps.mjs --apps library` runs them in both engines

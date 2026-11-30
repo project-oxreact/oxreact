@@ -235,12 +235,15 @@ export async function compareAppAcrossEngines({
   }
 
   const allScreenshotsPass = screenshotsPassed === screenshotResults.length;
+  const screenshotsReportOnly = entry?.screenshotsReportOnly ?? null;
   return {
     app: appName,
     mode: modeTag,
     viewport: { width: effectiveWidth, height: effectiveHeight, dpr: effectiveDpr },
-    pass: checkpointsExactMatch && allScreenshotsPass,
+    pass: checkpointsExactMatch && (allScreenshotsPass || screenshotsReportOnly !== null),
     error: null,
+    // Why this app's screenshots are reported but do not decide `pass`.
+    screenshotsReportOnly,
     checkpointsTotal: checkpointResults.length,
     checkpointsPassed,
     checkpointsExactMatch,
@@ -310,7 +313,7 @@ if (isMain) {
       .map((s) => `${s.name}:${s.pass ? "PASS" : "FAIL"}(diff=${(s.diffRatio * 100).toFixed(3)}%,maxDelta=${s.maxDelta})`)
       .join(", ");
     console.log(
-      `compat/${appName} (${res.mode}, ${opts.gpuAdapter}, ${res.viewport.width}x${res.viewport.height}@${res.viewport.dpr}x): ${res.pass ? "PASS" : "FAIL"} | checkpoints ${res.checkpointsPassed}/${res.checkpointsTotal} | screenshots ${res.screenshotsPassed}/${res.screenshotsTotal} [${shots}]${res.error ? ` | error: ${res.error}` : ""}`,
+      `compat/${appName} (${res.mode}, ${opts.gpuAdapter}, ${res.viewport.width}x${res.viewport.height}@${res.viewport.dpr}x): ${res.pass ? "PASS" : "FAIL"} | checkpoints ${res.checkpointsPassed}/${res.checkpointsTotal} | screenshots ${res.screenshotsPassed}/${res.screenshotsTotal}${res.screenshotsReportOnly ? " (report-only)" : ""} [${shots}]${res.error ? ` | error: ${res.error}` : ""}`,
     );
   }
   if (opts.summary) {

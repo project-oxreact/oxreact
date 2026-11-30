@@ -390,9 +390,9 @@ jobs:
           test "${size}" -lt 157286400
 
   interactive-apps-report:
-    name: Interactive and library apps (report-only)
+    name: Interactive apps (shadcn, virtual-list; report-only)
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 40
     # Report-only: a failing app is reported in
     # the summary and the job stays green.
     continue-on-error: true
@@ -475,25 +475,108 @@ jobs:
             --runtime target/debug/squark-runtime \
             --summary target/interactive-apps-report.json
 
-      - name: Run the library app interaction scripts (report-only)
-        run: |
-          timeout 1800 node tests/compat/src/compare-apps.mjs \
-            --apps library \
-            --report-only \
-            --gpu-adapter software \
-            --squark-bin target/debug/squark \
-            --runtime target/debug/squark-runtime \
-            --summary target/library-apps-report.json
-
-      - name: Upload the interactive and library app reports
+      - name: Upload the interactive app report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: interactive-apps-report
           path: |
             target/interactive-apps-report.json
-            target/library-apps-report.json
             tests/results/interactive-apps/
+          if-no-files-found: ignore
+
+  library-apps:
+    name: Library apps against Chromium (lavapipe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Gating: every library the README names has an app here (tests/compat/
+    # src/library/). An app registered with screenshotsReportOnly gates on
+    # its DOM checkpoints and reports its screenshots.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Vulkan loader, Mesa lavapipe ICD, Chromium, and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            vulkan-tools \
+            pkg-config \
+            libfontconfig1-dev \
+            libclang-dev \
+            fonts-dejavu-core \
+            fonts-liberation
+          sudo apt-get install -y --no-install-recommends chromium-browser || \
+          sudo apt-get install -y --no-install-recommends chromium
+
+      - name: Locate lavapipe Vulkan ICD
+        run: |
+          icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
+          if [ -z "$icd" ] || [ ! -r "$icd" ]; then
+            echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
+            exit 1
+          fi
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-26
+        with:
+          toolchain: "1.98.1"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: dev-nodebug
+
+      - name: Refetch the V8 static library after a cache restore
+        # rust-cache keeps v8's build-script output but prunes target/*/gn_out,
+        # where that script downloaded librusty_v8.a. Cargo then treats the
+        # script as fresh and links against a missing file. Dropping v8's
+        # build state makes the script run and download the library again.
+        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Install and build workspace JS dependencies
+        run: |
+          timeout 180 npm ci || timeout 180 npm install
+          timeout 180 npm run build --workspaces --if-present
+
+      - name: Cache the pinned Playwright Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install the pinned reference Chromium
+        run: |
+          node node_modules/playwright-core/cli.js install chromium
+          echo "SQUARK_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          node scripts/chromium-path.mjs --version
+
+      - name: Build squark and squark-runtime
+        run: timeout 1200 cargo build --workspace --bins
+
+      - name: Run the library app interaction scripts
+        run: |
+          timeout 2400 node tests/compat/src/compare-apps.mjs \
+            --apps library \
+            --gpu-adapter software \
+            --squark-bin target/debug/squark \
+            --runtime target/debug/squark-runtime \
+            --summary target/library-apps-report.json
+
+      - name: Upload the library app report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: library-apps-report
+          path: |
+            target/library-apps-report.json
             tests/results/library-apps/
           if-no-files-found: ignore
 
