@@ -3917,6 +3917,7 @@ dependencies = [
  "squark-journal",
  "squark-layout",
  "squark-net",
+ "squark-paint",
  "squark-types",
  "url",
  "v8",
