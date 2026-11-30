@@ -5,9 +5,9 @@
   "pack": {
     "container": "appended-binary",
     "packEntries": 384,
-    "packBytes": 21855570,
+    "packBytes": 21855594,
     "documentScripts": 7,
-    "binaryBytes": 100425074,
+    "binaryBytes": 102358410,
     "crcValid": true,
     "paths": [
       "/Assistant-Regular.woff2",
@@ -404,17 +404,22 @@
   "runtime": {
     "path": "target/dist/squark-runtime",
     "profile": "dist",
-    "bytes": 78568856
+    "bytes": 80502168
   },
   "gpuAdapter": "software",
   "vkIcd": "/usr/share/vulkan/icd.d/lvp_icd.json",
-  "durationMs": 9535.22,
+  "durationMs": 2214.38,
   "startup": {
-    "launchMs": 156.96,
-    "firstFrameMs": 1930.6346429999999
+    "launchMs": 102.49,
+    "firstFrameMs": 1336.370608
   },
   "memory": {
-    "peakRssBytes": 887361536
+    "peakRssBytes": 907100160,
+    "method": "VmHWM",
+    "afterStartup": {
+      "peakRssBytes": 707334144,
+      "method": "VmHWM"
+    }
   },
   "passed": 4,
   "failed": 0,
@@ -450,7 +455,7 @@
       "component": "squark-canvas / squark-dom canvas recorder",
       "pass": true,
       "detail": {
-        "differingPixels": 7345,
+        "differingPixels": 7436,
         "maxDelta": 255,
         "region": {
           "x": 364,
@@ -463,7 +468,7 @@
   ],
   "assets": {
     "status": "passing",
-    "origin": "http://127.0.0.1:40085",
+    "origin": "http://127.0.0.1:39355",
     "packEntries": 384,
     "requests": 9,
     "unserved": [],
@@ -476,7 +481,7 @@
       "https://excalidraw.nyc3.cdn.digitaloceanspaces.com/oss/fonts/Assistant/Assistant-Regular.woff2",
       "https://excalidraw.nyc3.cdn.digitaloceanspaces.com/oss/fonts/Assistant/Assistant-Bold.woff2",
       "https://excalidraw.nyc3.cdn.digitaloceanspaces.com/oss/fonts/Assistant/Assistant-Medium.woff2",
-      "https://queue.simpleanalyticscdn.com/simple.gif?version=cdn_latest_12&hostname=127.0.0.1%3A40085&bot=true&ua=Mozilla%2F5.0%20(X11%3B%20Linux%20x86_64)%20AppleWebKit%2F537.36%20(KHTML%2C%20like%20Gecko)%20HeadlessChrome%2F159.0.0.0%20Safari%2F537.36&https=false&timezone=Asia%2FJerusalem&page_id=9cd77968-dc1e-46c0-99bf-a8da52703a91&session_id=61064883-6166-48d0-83e1-11d3a7a1ae4d&sri=false&mobile=false&brands=%5B%7B%22brand%22%3A%22Chromium%22%2C%22version%22%3A%22159%22%7D%2C%7B%22brand%22%3A%22Not%2FA)Brand%22%2C%22version%22%3A%228%22%7D%5D&os_name=Linux&os_version=&path=%2Findex.html&viewport_width=1280&viewport_height=800&language=en-US&screen_width=1280&screen_height=800&unique=true&id=9cd77968-dc1e-46c0-99bf-a8da52703a91&type=pageview&src=https%3A%2F%2Fscripts.simpleanalyticscdn.com%2Flatest.js&time=1795669253044"
+      "https://queue.simpleanalyticscdn.com/simple.gif?version=cdn_latest_12&hostname=127.0.0.1%3A39355&bot=true&ua=Mozilla%2F5.0%20(X11%3B%20Linux%20x86_64)%20AppleWebKit%2F537.36%20(KHTML%2C%20like%20Gecko)%20HeadlessChrome%2F159.0.0.0%20Safari%2F537.36&https=false&timezone=Asia%2FJerusalem&page_id=53c20b14-6dbb-4001-a066-7f609375e8ab&session_id=fa16cba9-41ed-4e12-815e-319015240865&sri=false&mobile=false&brands=%5B%7B%22brand%22%3A%22Chromium%22%2C%22version%22%3A%22159%22%7D%2C%7B%22brand%22%3A%22Not%2FA)Brand%22%2C%22version%22%3A%228%22%7D%5D&os_name=Linux&os_version=&path=%2Findex.html&viewport_width=1280&viewport_height=800&language=en-US&screen_width=1280&screen_height=800&unique=true&id=53c20b14-6dbb-4001-a066-7f609375e8ab&type=pageview&src=https%3A%2F%2Fscripts.simpleanalyticscdn.com%2Flatest.js&time=1796072975592"
     ],
     "cssRelativeMissing": [],
     "passed": true
@@ -500,7 +505,7 @@
       "ResizeObserver": "function",
       "WebAssembly": "object",
       "WebSocket": "function",
-      "Worker": "undefined",
+      "Worker": "function",
       "createImageBitmap": "function",
       "crypto.subtle": "object",
       "document.body.innerText": "string",
@@ -532,7 +537,7 @@
     "moduleErrorProbe": {
       "moduleRan": "yes",
       "reported": true,
-      "stderrTail": "JavaScript error: Error: squark-module-probe\n    at http://squark.invalid/index.html:1:35\n"
+      "stderrTail": "JavaScript error: Error: squark-module-probe\n    at http://squark.invalid/index.html:1:35\nconsole.error: Error: squark-module-probe\n    at http://squark.invalid/index.html:1:35\n"
     },
     "stderrTail": ""
   },

@@ -500,6 +500,65 @@
       }
     ]
   },
+  "memory": {
+    "status": "passing",
+    "passed": true,
+    "valid": true,
+    "invalidReasons": [],
+    "source": "tests/results/excalidraw/memory.json",
+    "method": "max(VmHWM before quit, VmRSS sampled every 100 ms), from /proc/<pid>/status of the runtime process",
+    "workload": [
+      "startup: launch at 1280x800 and wait for the app shell and a presented frame",
+      "draw: the e2e flow's rectangle, ellipse, arrow, freedraw and text steps, then edit the text",
+      "scenes: open the 10 canonical scenes (tests/excalidraw/fixtures) one after another",
+      "large scene: open the 1,000-element pan scene and pan it with 120 wheel events at 60 Hz"
+    ],
+    "adapter": "AMD Radeon RX 9060 XT (RADV GFX1200)",
+    "runs": 3,
+    "medianPeakBytes": 323022848,
+    "medianPeakMiB": 308.1,
+    "peaksBytes": [
+      330137600,
+      323022848,
+      322301952
+    ],
+    "limitBytes": 436207616,
+    "cpuWeight": 10000,
+    "binary": {
+      "path": "target/excalidraw-native/excalidraw-native",
+      "bytes": 102358410
+    }
+  },
+  "typing": {
+    "status": "passing",
+    "passed": true,
+    "source": "tests/results/excalidraw/typing.json",
+    "definition": "main-thread receipt of a keydown to the return of the surface present of the first frame committed after the document dispatched it",
+    "refreshHz": 60,
+    "adapter": "AMD Radeon RX 9060 XT (RADV GFX1200)",
+    "limitP95Ms": 50,
+    "cpuWeight": 10000,
+    "targets": {
+      "excalidraw": {
+        "status": "passing",
+        "runs": 3,
+        "count": 300,
+        "p50Ms": 25.2,
+        "p95Ms": 31.6,
+        "maxMs": 32.2,
+        "invalidReasons": []
+      },
+      "textarea": {
+        "status": "passing",
+        "runs": 3,
+        "count": 300,
+        "p50Ms": 15.1,
+        "p95Ms": 15.5,
+        "maxMs": 16.3,
+        "invalidReasons": []
+      }
+    }
+  },
   "checks": {
     "checkSh": "passed",
     "lavapipe": "passed"

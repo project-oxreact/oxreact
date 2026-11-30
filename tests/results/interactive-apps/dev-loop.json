@@ -7,63 +7,63 @@
   "gpuAdapter": "software",
   "vkIcd": "/usr/share/vulkan/icd.d/lvp_icd.json",
   "iterations": 3,
-  "mountMs": 475.61,
-  "warmupMs": 187.11,
+  "mountMs": 432.44,
+  "warmupMs": 49.18,
   "fastRefreshKeptState": true,
   "visibleChange": {
-    "diffPixels": 33521,
-    "diffRatio": 0.0327353515625,
-    "maxDelta": 240,
+    "diffPixels": 1609,
+    "diffRatio": 0.0015712890625,
+    "maxDelta": 233,
     "before": "tests/results/interactive-apps/actual/hmr-before.png",
     "after": "tests/results/interactive-apps/actual/hmr-after.png"
   },
   "saveToPresentedMs": {
     "samples": [
-      66.47,
-      69.9,
-      99.12
+      30.16,
+      36.71,
+      52.04
     ],
-    "min": 66.47,
-    "p50": 69.9,
-    "p95": 99.12,
-    "max": 99.12
+    "min": 30.16,
+    "p50": 36.71,
+    "p95": 52.04,
+    "max": 52.04
   },
   "observedSaveToPresentedMs": {
     "samples": [
-      62.73,
-      66.29,
-      70.03
+      30.11,
+      36.53,
+      36.8
     ],
-    "min": 62.73,
-    "p50": 66.29,
-    "p95": 70.03,
-    "max": 70.03
+    "min": 30.11,
+    "p50": 36.53,
+    "p95": 36.8,
+    "max": 36.8
   },
   "passed": true,
   "cases": [
     {
-      "marker": "SQUARK_HMR_2723196_0",
+      "marker": "SQUARK_HMR_1210720_0",
       "frameId": 7,
-      "saveToPresentedMs": 99.12,
-      "saveToCommitMs": 31.27,
-      "commitToPresentedMs": 31.46,
-      "observedSaveToPresentedMs": 62.73
+      "saveToPresentedMs": 52.04,
+      "saveToCommitMs": 24.48,
+      "commitToPresentedMs": 12.05,
+      "observedSaveToPresentedMs": 36.53
     },
     {
-      "marker": "SQUARK_HMR_2723196_1",
-      "frameId": 10,
-      "saveToPresentedMs": 69.9,
-      "saveToCommitMs": 34.1,
-      "commitToPresentedMs": 35.93,
-      "observedSaveToPresentedMs": 70.03
+      "marker": "SQUARK_HMR_1210720_1",
+      "frameId": 9,
+      "saveToPresentedMs": 36.71,
+      "saveToCommitMs": 23.83,
+      "commitToPresentedMs": 12.97,
+      "observedSaveToPresentedMs": 36.8
     },
     {
-      "marker": "SQUARK_HMR_2723196_2",
-      "frameId": 12,
-      "saveToPresentedMs": 66.47,
-      "saveToCommitMs": 39.36,
-      "commitToPresentedMs": 26.93,
-      "observedSaveToPresentedMs": 66.29
+      "marker": "SQUARK_HMR_1210720_2",
+      "frameId": 11,
+      "saveToPresentedMs": 30.16,
+      "saveToCommitMs": 17.26,
+      "commitToPresentedMs": 12.85,
+      "observedSaveToPresentedMs": 30.11
     }
   ]
 }

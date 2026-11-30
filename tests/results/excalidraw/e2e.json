@@ -20,7 +20,7 @@
           "id": "empty-scene",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 2.24,
+          "durationMs": 1.69,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -48,7 +48,7 @@
           "id": "draw-rectangle",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 611.14,
+          "durationMs": 606.75,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -78,7 +78,7 @@
           "id": "draw-ellipse",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 614.48,
+          "durationMs": 596.59,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -109,7 +109,7 @@
           "id": "draw-arrow",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 601.65,
+          "durationMs": 600.52,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -141,7 +141,7 @@
           "id": "draw-freedraw",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 752.72,
+          "durationMs": 736.16,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -174,7 +174,7 @@
           "id": "draw-text",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 944.76,
+          "durationMs": 941.83,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -210,7 +210,7 @@
           "id": "edit-text",
           "feature": "edit the text in the WYSIWYG textarea",
           "status": "pass",
-          "durationMs": 1157.96,
+          "durationMs": 1152.18,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -246,7 +246,7 @@
           "id": "ime-composition",
           "feature": "edit the text in the WYSIWYG textarea, including IME composition",
           "status": "pass",
-          "durationMs": 1032.18,
+          "durationMs": 1037.92,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -282,7 +282,7 @@
           "id": "undo",
           "feature": "undo and redo",
           "status": "pass",
-          "durationMs": 313.17,
+          "durationMs": 310.23,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -318,7 +318,7 @@
           "id": "redo",
           "feature": "undo and redo",
           "status": "pass",
-          "durationMs": 311.54,
+          "durationMs": 309.79,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -354,7 +354,7 @@
           "id": "zoom",
           "feature": "zoom and pan",
           "status": "pass",
-          "durationMs": 415.24,
+          "durationMs": 415.34,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -390,7 +390,7 @@
           "id": "pan",
           "feature": "zoom and pan",
           "status": "pass",
-          "durationMs": 753.79,
+          "durationMs": 763.42,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -426,7 +426,7 @@
           "id": "dark-mode",
           "feature": "toggle dark mode",
           "status": "pass",
-          "durationMs": 311.71,
+          "durationMs": 310.01,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -462,7 +462,7 @@
           "id": "library-sidebar",
           "feature": "open the library sidebar",
           "status": "pass",
-          "durationMs": 440.38,
+          "durationMs": 442.56,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -498,7 +498,7 @@
           "id": "save-file",
           "feature": "save a .excalidraw file and open it again",
           "status": "pass",
-          "durationMs": 738.96,
+          "durationMs": 694.69,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -534,7 +534,7 @@
           "id": "open-file",
           "feature": "save a .excalidraw file and open it again",
           "status": "pass",
-          "durationMs": 2078.35,
+          "durationMs": 2089.35,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -570,7 +570,7 @@
           "id": "export-png",
           "feature": "export PNG and SVG",
           "status": "pass",
-          "durationMs": 911.51,
+          "durationMs": 958.87,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -606,7 +606,7 @@
           "id": "export-svg",
           "feature": "export PNG and SVG",
           "status": "pass",
-          "durationMs": 983.43,
+          "durationMs": 983.23,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -642,7 +642,7 @@
           "id": "paste-image",
           "feature": "paste an image from the clipboard",
           "status": "pass",
-          "durationMs": 1560.36,
+          "durationMs": 1559.26,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -679,7 +679,7 @@
           "id": "restart-persistence",
           "feature": "restart, and the scene comes back from local storage",
           "status": "pass",
-          "durationMs": 854.29,
+          "durationMs": 849.84,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -714,12 +714,12 @@
         }
       ],
       "consoleLog": [
-        "warning: Simple Analytics: Set hostname on 127.0.0.1:40303. See https://docs.simpleanalytics.com/overwrite-domain-name",
+        "warning: Simple Analytics: Set hostname on 127.0.0.1:42099. See https://docs.simpleanalytics.com/overwrite-domain-name",
         "error: Permissions policy violation: unload is not allowed in this document.",
         "error: Permissions policy violation: unload is not allowed in this document.",
         "error: Permissions policy violation: unload is not allowed in this document."
       ],
-      "durationMs": 16366.81
+      "durationMs": 16356.22
     },
     "native": {
       "engine": "native",
@@ -732,7 +732,7 @@
           "id": "empty-scene",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 334.38,
+          "durationMs": 365.47,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -760,7 +760,7 @@
           "id": "draw-rectangle",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 2800,
+          "durationMs": 841.7,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -790,7 +790,7 @@
           "id": "draw-ellipse",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 2642.23,
+          "durationMs": 822.62,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -821,7 +821,7 @@
           "id": "draw-arrow",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 2875.18,
+          "durationMs": 815.27,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -853,7 +853,7 @@
           "id": "draw-freedraw",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 3469.41,
+          "durationMs": 1096.75,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -886,7 +886,7 @@
           "id": "draw-text",
           "feature": "draw the elements",
           "status": "pass",
-          "durationMs": 6628.89,
+          "durationMs": 1569.61,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -922,7 +922,7 @@
           "id": "edit-text",
           "feature": "edit the text in the WYSIWYG textarea",
           "status": "pass",
-          "durationMs": 6348.82,
+          "durationMs": 1881.05,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -958,7 +958,7 @@
           "id": "ime-composition",
           "feature": "edit the text in the WYSIWYG textarea, including IME composition",
           "status": "pass",
-          "durationMs": 2621.24,
+          "durationMs": 1349.62,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -994,7 +994,7 @@
           "id": "undo",
           "feature": "undo and redo",
           "status": "pass",
-          "durationMs": 393.52,
+          "durationMs": 357.04,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1030,7 +1030,7 @@
           "id": "redo",
           "feature": "undo and redo",
           "status": "pass",
-          "durationMs": 487.06,
+          "durationMs": 351.55,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1066,7 +1066,7 @@
           "id": "zoom",
           "feature": "zoom and pan",
           "status": "pass",
-          "durationMs": 986.25,
+          "durationMs": 473.08,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1102,7 +1102,7 @@
           "id": "pan",
           "feature": "zoom and pan",
           "status": "pass",
-          "durationMs": 2436.13,
+          "durationMs": 798.21,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1138,7 +1138,7 @@
           "id": "dark-mode",
           "feature": "toggle dark mode",
           "status": "pass",
-          "durationMs": 421.55,
+          "durationMs": 324.13,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1174,7 +1174,7 @@
           "id": "library-sidebar",
           "feature": "open the library sidebar",
           "status": "pass",
-          "durationMs": 759.83,
+          "durationMs": 459.3,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1210,7 +1210,7 @@
           "id": "save-file",
           "feature": "save a .excalidraw file and open it again",
           "status": "pass",
-          "durationMs": 2933.59,
+          "durationMs": 2009.8,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1246,7 +1246,7 @@
           "id": "open-file",
           "feature": "save a .excalidraw file and open it again",
           "status": "pass",
-          "durationMs": 4268,
+          "durationMs": 2751.47,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1282,7 +1282,7 @@
           "id": "export-png",
           "feature": "export PNG and SVG",
           "status": "pass",
-          "durationMs": 3648.71,
+          "durationMs": 2538.55,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1318,7 +1318,7 @@
           "id": "export-svg",
           "feature": "export PNG and SVG",
           "status": "pass",
-          "durationMs": 3666.2,
+          "durationMs": 2533.04,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1354,7 +1354,7 @@
           "id": "paste-image",
           "feature": "paste an image from the clipboard",
           "status": "pass",
-          "durationMs": 2053.83,
+          "durationMs": 1274.21,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1391,7 +1391,7 @@
           "id": "restart-persistence",
           "feature": "restart, and the scene comes back from local storage",
           "status": "pass",
-          "durationMs": 558.38,
+          "durationMs": 405.34,
           "checkpoint": {
             "dom": {
               "excalidraw": true,
@@ -1430,8 +1430,8 @@
           1,
           2
         ],
-        "firstPressMs": 419.4,
-        "gapMs": 907.9,
+        "firstPressMs": 136.9,
+        "gapMs": 278.1,
         "note": "clickCount carries the press pair; the gap can exceed the 500 ms timing rule"
       },
       "clipboard": {
@@ -1453,15 +1453,15 @@
         ],
         "committed": true
       },
-      "durationMs": 50484.39
+      "durationMs": 23201.37
     }
   },
   "pack": {
     "container": "appended-binary",
     "packEntries": 384,
-    "packBytes": 21855570,
+    "packBytes": 21855594,
     "documentScripts": 7,
-    "binaryBytes": 100425074,
+    "binaryBytes": 102358410,
     "crcValid": true,
     "paths": [
       "/Assistant-Regular.woff2",
@@ -1853,7 +1853,7 @@
   "runtime": {
     "path": "target/dist/squark-runtime",
     "profile": "dist",
-    "bytes": 78568856
+    "bytes": 80502168
   },
   "sameFlow": true,
   "domComparison": {

@@ -1,0 +1,204 @@
+{
+  "status": "measured",
+  "platform": "linux",
+  "method": "max(VmHWM before quit, VmRSS sampled every 100 ms), from /proc/<pid>/status of the runtime process",
+  "workload": [
+    "startup: launch at 1280x800 and wait for the app shell and a presented frame",
+    "draw: the e2e flow's rectangle, ellipse, arrow, freedraw and text steps, then edit the text",
+    "scenes: open the 10 canonical scenes (tests/excalidraw/fixtures) one after another",
+    "large scene: open the 1,000-element pan scene and pan it with 120 wheel events at 60 Hz"
+  ],
+  "window": {
+    "width": 1280,
+    "height": 800,
+    "nested": "Hyprland headless output"
+  },
+  "adapter": "AMD Radeon RX 9060 XT (RADV GFX1200)",
+  "binary": {
+    "path": "target/excalidraw-native/excalidraw-native",
+    "bytes": 102358410
+  },
+  "runtime": {
+    "path": "target/dist/squark-runtime",
+    "profile": "dist",
+    "bytes": 80502168
+  },
+  "cpuWeight": 10000,
+  "runs": 3,
+  "valid": true,
+  "invalidReasons": [],
+  "medianPeakBytes": 323022848,
+  "medianPeakMiB": 308.1,
+  "minPeakBytes": 322301952,
+  "maxPeakBytes": 330137600,
+  "limitBytes": 436207616,
+  "limitMiB": 416,
+  "passed": true,
+  "samples": [
+    {
+      "run": 1,
+      "valid": true,
+      "invalidReasons": [],
+      "peakBytes": 330137600,
+      "peakMiB": 314.8,
+      "method": "max(VmHWM before quit, VmRSS sampled every 100 ms)",
+      "vmHwmBytes": 326131712,
+      "sampledMaxRssBytes": 330137600,
+      "final": {
+        "vmHwmBytes": 326131712,
+        "vmRssBytes": 300199936,
+        "rssAnonBytes": 178462720,
+        "rssFileBytes": 99872768,
+        "rssShmemBytes": 21864448
+      },
+      "phases": [
+        {
+          "id": "startup",
+          "vmHwmBytes": 188698624,
+          "vmRssBytes": 188698624,
+          "atMs": 655.8
+        },
+        {
+          "id": "draw",
+          "vmHwmBytes": 225984512,
+          "vmRssBytes": 225984512,
+          "atMs": 4598.9
+        },
+        {
+          "id": "scenes",
+          "vmHwmBytes": 295829504,
+          "vmRssBytes": 295829504,
+          "atMs": 31387.8
+        },
+        {
+          "id": "large-scene",
+          "vmHwmBytes": 326131712,
+          "vmRssBytes": 300199936,
+          "atMs": 36549.9
+        }
+      ],
+      "adapter": "AMD Radeon RX 9060 XT (RADV GFX1200)",
+      "durationMs": 36620,
+      "loadStart": [
+        0.22,
+        0.86,
+        0.69
+      ],
+      "loadEnd": [
+        0.18,
+        0.77,
+        0.66
+      ]
+    },
+    {
+      "run": 2,
+      "valid": true,
+      "invalidReasons": [],
+      "peakBytes": 323022848,
+      "peakMiB": 308.1,
+      "method": "max(VmHWM before quit, VmRSS sampled every 100 ms)",
+      "vmHwmBytes": 321945600,
+      "sampledMaxRssBytes": 323022848,
+      "final": {
+        "vmHwmBytes": 321945600,
+        "vmRssBytes": 296882176,
+        "rssAnonBytes": 175935488,
+        "rssFileBytes": 99082240,
+        "rssShmemBytes": 21864448
+      },
+      "phases": [
+        {
+          "id": "startup",
+          "vmHwmBytes": 186900480,
+          "vmRssBytes": 186900480,
+          "atMs": 652.3
+        },
+        {
+          "id": "draw",
+          "vmHwmBytes": 222814208,
+          "vmRssBytes": 222814208,
+          "atMs": 4595.6
+        },
+        {
+          "id": "scenes",
+          "vmHwmBytes": 285446144,
+          "vmRssBytes": 285446144,
+          "atMs": 31378.2
+        },
+        {
+          "id": "large-scene",
+          "vmHwmBytes": 321945600,
+          "vmRssBytes": 296882176,
+          "atMs": 36545.2
+        }
+      ],
+      "adapter": "AMD Radeon RX 9060 XT (RADV GFX1200)",
+      "durationMs": 36624.9,
+      "loadStart": [
+        0.18,
+        0.77,
+        0.66
+      ],
+      "loadEnd": [
+        0.25,
+        0.71,
+        0.65
+      ]
+    },
+    {
+      "run": 3,
+      "valid": true,
+      "invalidReasons": [],
+      "peakBytes": 322301952,
+      "peakMiB": 307.4,
+      "method": "max(VmHWM before quit, VmRSS sampled every 100 ms)",
+      "vmHwmBytes": 319934464,
+      "sampledMaxRssBytes": 322301952,
+      "final": {
+        "vmHwmBytes": 319934464,
+        "vmRssBytes": 302280704,
+        "rssAnonBytes": 180924416,
+        "rssFileBytes": 99491840,
+        "rssShmemBytes": 21864448
+      },
+      "phases": [
+        {
+          "id": "startup",
+          "vmHwmBytes": 188043264,
+          "vmRssBytes": 188043264,
+          "atMs": 651.2
+        },
+        {
+          "id": "draw",
+          "vmHwmBytes": 222642176,
+          "vmRssBytes": 222642176,
+          "atMs": 4595.3
+        },
+        {
+          "id": "scenes",
+          "vmHwmBytes": 281497600,
+          "vmRssBytes": 281497600,
+          "atMs": 31433.1
+        },
+        {
+          "id": "large-scene",
+          "vmHwmBytes": 319934464,
+          "vmRssBytes": 302280704,
+          "atMs": 36598
+        }
+      ],
+      "adapter": "AMD Radeon RX 9060 XT (RADV GFX1200)",
+      "durationMs": 36653.3,
+      "loadStart": [
+        0.25,
+        0.71,
+        0.65
+      ],
+      "loadEnd": [
+        0.12,
+        0.62,
+        0.62
+      ]
+    }
+  ]
+}
