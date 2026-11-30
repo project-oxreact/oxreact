@@ -111,6 +111,28 @@ test("trusted pointer moves report movement since the pointer's last position an
   ]);
 });
 
+test("windows, documents and SVG elements have the global event handlers HTML elements have", () => {
+  const global = {};
+  const document = installDOM(global);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  for (const target of [global, document, svg, document.createElement("span")]) {
+    for (const name of ["onload", "onclick", "onpointerdown", "onlostpointercapture", "onkeydown"]) {
+      assert(name in target, `${name} on ${target.constructor.name}`);
+      assert.equal(target[name], null, `${name} on ${target.constructor.name}`);
+    }
+  }
+  const seen = [];
+  global.onload = (event) => seen.push(event.type);
+  svg.onpointerdown = (event) => seen.push(event.type);
+  global.dispatchEvent(new Event("load"));
+  svg.dispatchEvent(new PointerEvent("pointerdown"));
+  assert.deepEqual(seen, ["load", "pointerdown"]);
+  // Window keeps its own onerror, which receives the error's five arguments.
+  global.onerror = (message) => seen.push(message);
+  global.dispatchEvent(new global.ErrorEvent("error", { message: "boom" }));
+  assert.deepEqual(seen, ["load", "pointerdown", "boom"]);
+});
+
 test("UI event constructors have length 1, as WebIDL gives the dictionary a default", () => {
   for (const Type of [UIEvent, FocusEvent, MouseEvent, KeyboardEvent, CompositionEvent, InputEvent, WheelEvent, PointerEvent]) {
     assert.equal(Type.length, 1, Type.name);

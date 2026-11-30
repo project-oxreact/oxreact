@@ -1873,13 +1873,15 @@ export class HTMLElement extends Element {
 }
 reflect(HTMLElement.prototype, { title: "title", lang: "lang", dir: "dir", accessKey: "accesskey" });
 reflect(HTMLElement.prototype, { hidden: "hidden", draggable: "draggable" }, true);
-for (const name of ["click", "dblclick", "input", "change", "focus", "blur", "error", "load", "reset", "submit", "beforeinput",
+// GlobalEventHandlers: HTML and SVG elements, documents and windows share them.
+const globalEventHandlers = ["click", "dblclick", "input", "change", "focus", "blur", "error", "load", "reset", "submit", "beforeinput",
   "focusin", "focusout", "select", "selectionchange", "search", "cancel", "copy", "cut", "paste", "compositionstart", "compositionupdate", "compositionend", "keydown", "keyup", "keypress", "wheel", "touchmove", "mousedown", "mouseup", "mousemove",
   "mouseover", "mouseout", "mouseenter", "mouseleave", "pointerdown", "pointerup", "pointermove", "pointercancel",
   "pointerover", "pointerout", "pointerenter", "pointerleave", "gotpointercapture", "lostpointercapture",
   "dragstart", "drag", "dragenter", "dragleave", "dragover", "drop", "dragend",
   "transitionrun", "transitionstart", "transitionend", "transitioncancel",
-  "animationstart", "animationiteration", "animationend", "animationcancel", "slotchange"]) {
+  "animationstart", "animationiteration", "animationend", "animationcancel"];
+for (const name of [...globalEventHandlers, "slotchange"]) {
   reflectedEvent(HTMLElement.prototype, name);
 }
 
@@ -4027,9 +4029,13 @@ function serializeXML(node: Node): string {
   return children === "" ? xml + "/>" : xml + ">" + children + "</" + name + ">";
 }
 
-for (const name of ["input", "change", "click", "focus", "blur", "copy", "cut", "paste", "selectionchange", "visibilitychange",
-  "slotchange"]) {
+for (const name of [...globalEventHandlers, "visibilitychange", "slotchange"]) {
   reflectedEvent(Document.prototype, name);
+}
+for (const name of globalEventHandlers) {
+  reflectedEvent(SVGElement.prototype, name);
+  // Window keeps its own onerror, which takes the error's five arguments.
+  if (name !== "error") reflectedEvent(Window.prototype, name);
 }
 reflectedEvent(ShadowRoot.prototype, "slotchange");
 
