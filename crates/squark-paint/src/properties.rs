@@ -411,6 +411,24 @@ impl PropertyBuilder {
         (decoration, content)
     }
 
+    /// For each effect node, whether its content paints nothing: the node
+    /// has opacity 0 and no compositor animation that could raise it, or it
+    /// is nested in such a node. Such content still takes hit tests.
+    pub fn hidden_effects(&self) -> Vec<bool> {
+        let mut hidden = vec![false; self.effects.len()];
+        let animated: Vec<EffectId> = self
+            .animations
+            .iter()
+            .filter_map(AnimationTarget::effect)
+            .collect();
+        // A node's parent precedes it, so one pass in order resolves nesting.
+        for (index, node) in self.effects.iter().enumerate().skip(1) {
+            let own = node.opacity == 0.0 && !animated.contains(&EffectId::next(index));
+            hidden[index] = own || hidden[node.parent.0 as usize];
+        }
+        hidden
+    }
+
     pub fn add_transform(
         &mut self,
         mut refs: PropertyRefs,

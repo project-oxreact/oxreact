@@ -553,3 +553,60 @@ fn perspective_hit_testing_projects_onto_the_transformed_quad() {
     assert_eq!(hit(45.0, 20.0), Some(node(2)));
     assert_eq!(hit(60.0, 20.0), None);
 }
+
+#[test]
+fn opacity_zero_paints_nothing_but_still_takes_hits() {
+    use squark_types::fragment::{
+        AnimatedValue, AnimationDirection, AnimationFill, AnimationKeyframe, CompositorAnimation,
+        Easing,
+    };
+    let hidden = |id, children: &[u64], animations: &[CompositorAnimation]| {
+        fragment(
+            id,
+            Some(1),
+            children,
+            PaintValues {
+                opacity: 0.0,
+                animations: Arc::from(animations),
+                ..ink()
+            },
+        )
+    };
+    let fade_in = CompositorAnimation {
+        id: 1,
+        start: std::time::Instant::now(),
+        delay_seconds: 0.0,
+        duration: std::time::Duration::from_secs(1),
+        iterations: 1.0,
+        direction: AnimationDirection::Normal,
+        fill: AnimationFill::Both,
+        keyframes: Box::new([0.0, 1.0].map(|offset| AnimationKeyframe {
+            offset,
+            value: AnimatedValue::Opacity(offset),
+            easing: Easing::Linear,
+        })),
+    };
+    let tree = tree([
+        fragment(1, None, &[2, 4, 5], PaintValues::default()),
+        hidden(2, &[3], &[]),
+        fragment(3, Some(2), &[], ink()),
+        hidden(4, &[], std::slice::from_ref(&fade_in)),
+        fragment(5, Some(1), &[], ink()),
+    ]);
+    let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+    let mut painted: Vec<_> = frame.display_list.iter().map(|item| item.id.0.0).collect();
+    painted.sort_unstable();
+    assert_eq!(
+        painted,
+        [4, 5],
+        "the static opacity-0 box and its child paint nothing"
+    );
+    let mut hits: Vec<_> = frame
+        .hit_test
+        .regions
+        .iter()
+        .map(|region| region.target)
+        .collect();
+    hits.sort_unstable();
+    assert_eq!(hits, [node(2), node(3), node(4), node(5)]);
+}

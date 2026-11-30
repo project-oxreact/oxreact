@@ -50,6 +50,13 @@ impl AnimationTarget {
     }
 }
 
+impl AnimationTarget {
+    /// The effect node whose opacity and filters this target can animate.
+    pub(crate) fn effect(&self) -> Option<EffectId> {
+        self.effect.as_ref().map(|(id, _, _)| *id)
+    }
+}
+
 pub(crate) fn affects_transform(track: &CompositorAnimation) -> bool {
     matches!(
         track.keyframes.first().map(|key| &key.value),

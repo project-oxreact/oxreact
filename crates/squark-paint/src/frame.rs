@@ -341,6 +341,10 @@ pub(crate) fn build_resolved_frame(
     resource_updates: ResourceSeq,
 ) -> Result<Frame, PaintError> {
     let (mut properties, fragments) = prepare(tree)?;
+    // Content under opacity 0 paints nothing, so it gets no items, and the
+    // renderer composites no offscreen group for it. It still takes hits.
+    let hidden = properties.hidden_effects();
+    let paints = |refs: PropertyRefs| !hidden.get(refs.effect.0 as usize).copied().unwrap_or(false);
     let mut display_list = Vec::new();
     let mut hit_regions = Vec::new();
     paint_order(&fragments, tree, |index, phase| {
@@ -348,16 +352,22 @@ pub(crate) fn build_resolved_frame(
         if !fragment.fragment.style.visible {
             return;
         }
-        let mut painter = ItemBuilder::new(fragment, phase, &mut properties, &mut display_list);
-        match phase {
-            Phase::Decoration => {
-                painter.decoration();
-                if let Some(region) = build_hit_region(fragment, mirror, &properties) {
-                    hit_regions.push(region);
-                }
+        let refs = match phase {
+            Phase::Content => fragment.content,
+            Phase::Decoration | Phase::Outline => fragment.decoration,
+        };
+        if paints(refs) {
+            let mut painter = ItemBuilder::new(fragment, phase, &mut properties, &mut display_list);
+            match phase {
+                Phase::Decoration => painter.decoration(),
+                Phase::Content => painter.content(resource_updates),
+                Phase::Outline => painter.outline(),
             }
-            Phase::Content => painter.content(resource_updates),
-            Phase::Outline => painter.outline(),
+        }
+        if matches!(phase, Phase::Decoration)
+            && let Some(region) = build_hit_region(fragment, mirror, &properties)
+        {
+            hit_regions.push(region);
         }
     });
     Ok(Frame {
