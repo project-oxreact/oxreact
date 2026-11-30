@@ -220,6 +220,7 @@ struct Realm {
     media: Global<Function>,
     animation: Global<Function>,
     deliver_resize: Global<Function>,
+    focus_fixup: Global<Function>,
     queue_intersections: Global<Function>,
     pending_records: Global<Function>,
     network: Global<Function>,
@@ -530,6 +531,7 @@ impl<'engine> DocumentRunner<'engine> {
             )
             .map_err(setup)?;
             let flush = function(scope, api, "flushDocument")?;
+            let focus_fixup = function(scope, api, "runFocusFixup")?;
             let finish = function(scope, api, "finishDocumentStartup")?;
             let resize = function(scope, api, "notifyWindowResize")?;
             let scripts = packed
@@ -553,6 +555,7 @@ impl<'engine> DocumentRunner<'engine> {
                 media: Global::new(scope, media),
                 animation: Global::new(scope, animation),
                 deliver_resize: Global::new(scope, deliver_resize),
+                focus_fixup: Global::new(scope, focus_fixup),
                 queue_intersections: Global::new(scope, queue_intersections),
                 pending_records: Global::new(scope, pending_records),
                 network: Global::new(scope, network),
@@ -1081,6 +1084,7 @@ impl<'engine> DocumentRunner<'engine> {
             realm.advance_startup(scope)?;
             realm.layout(scope)?;
             let resize = realm.deliver_resize_observers(scope)?;
+            realm.run_focus_fixup(scope)?;
             let intersections = with_bridge(scope, |bridge| {
                 bridge.engine.intersection_entries(tick.vsync)
             });
@@ -1484,6 +1488,20 @@ impl Realm {
             .ok_or_else(|| setup("cannot encode font resource task"))?;
         call(scope, dispatch, &args).map_err(js_error)?;
         self.tasks.checkpoint_after_startup(scope);
+        Ok(())
+    }
+
+    /// HTML's focus fixup rule, after layout and resize observers: a focused
+    /// element that stopped being focusable is blurred. Blur handlers may
+    /// change the DOM, so the frame lays out again when focus moved.
+    fn run_focus_fixup(&self, scope: &mut PinScope<'_, '_>) -> Result<(), DocumentError> {
+        let fixup = Local::new(scope, &self.focus_fixup);
+        let document = Local::new(scope, &self.document);
+        let moved = call(scope, fixup, &[document.into()]).map_err(js_error)?;
+        if moved.is_true() {
+            self.tasks.checkpoint_after_startup(scope);
+            self.layout(scope)?;
+        }
         Ok(())
     }
 

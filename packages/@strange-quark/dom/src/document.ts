@@ -1535,6 +1535,21 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
 }
 
 /**
+ * HTML's focus fixup rule, which each rendering update runs after layout and
+ * resize observers: when the focused element is no longer focusable (it was
+ * disabled, hidden, made inert or lost its tabindex), the viewport takes
+ * focus. As in Chromium, the element gets trusted blur and focusout with no
+ * related target, and nothing gets focus or focusin. Returns whether focus
+ * moved, so the frame can lay out what the handlers changed.
+ */
+export function runFocusFixup(document: Document): boolean {
+  const active = documents.get(document)?.active ?? null;
+  if (active === null || focusable(active)) return false;
+  focus(document, null, true);
+  return true;
+}
+
+/**
  * Applies a host task: the window gained or lost focus, or was hidden or shown.
  * As in Chromium, losing focus blurs the focused element (blur, focusout) and
  * then the window; regaining it focuses the window and then the element again;

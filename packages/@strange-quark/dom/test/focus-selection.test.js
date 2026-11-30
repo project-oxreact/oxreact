@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installDOM, NodeFilter, Selection } from "@strange-quark/dom";
+import { installDOM, NodeFilter, runFocusFixup, Selection } from "@strange-quark/dom";
 
 test("focus handlers can redirect a pending focus change", () => {
   const document = installDOM({});
@@ -88,4 +88,45 @@ test("TreeWalker distinguishes accepting, skipping and pruning live branches", (
   const appended = root.appendChild(document.createElement("input"));
   assert.equal(walker.nextSibling(), last);
   assert.equal(walker.nextNode(), appended);
+});
+
+test("the focus fixup blurs a focused element that stopped being focusable", () => {
+  const document = installDOM({});
+  const seen = [];
+  for (const type of ["blur", "focusout", "focus", "focusin"]) {
+    document.addEventListener(type, e => seen.push([e.type, e.target.localName, e.relatedTarget, e.isTrusted]), true);
+  }
+  const button = document.body.appendChild(document.createElement("button"));
+  button.focus();
+  assert.equal(runFocusFixup(document), false, "a focusable element keeps focus");
+
+  // As in Chromium, disabling does not blur at once: the next rendering update does.
+  button.disabled = true;
+  assert.equal(document.activeElement, button);
+  seen.length = 0;
+  assert.equal(runFocusFixup(document), true);
+  assert.equal(document.activeElement, document.body);
+  assert.deepEqual(seen, [["blur", "button", null, true], ["focusout", "button", null, true]]);
+  assert.equal(runFocusFixup(document), false, "the viewport stays focused");
+
+  const fieldset = document.body.appendChild(document.createElement("fieldset"));
+  const input = fieldset.appendChild(document.createElement("input"));
+  input.focus();
+  fieldset.setAttribute("disabled", "");
+  assert.equal(runFocusFixup(document), true);
+  assert.equal(document.activeElement, document.body);
+
+  const panel = document.body.appendChild(document.createElement("div"));
+  const field = panel.appendChild(document.createElement("textarea"));
+  field.focus();
+  panel.style.display = "none";
+  assert.equal(runFocusFixup(document), true);
+  assert.equal(document.activeElement, document.body);
+
+  const item = document.body.appendChild(document.createElement("div"));
+  item.tabIndex = 0;
+  item.focus();
+  item.removeAttribute("tabindex");
+  assert.equal(runFocusFixup(document), true);
+  assert.equal(document.activeElement, document.body);
 });
