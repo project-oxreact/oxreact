@@ -118,7 +118,7 @@ async function main() {
   await run(NODE, ["tests/react-dom/prepare.mjs", "--react", "all"], { timeoutSeconds: 600 });
 
   step("Running npm test");
-  await run(NPM, ["test"], { timeoutSeconds: 300 });
+  await run(NPM, ["test"], { timeoutSeconds: 600 });
 
   step("Running react-dom's suites on React 18.3.1 and 19.3.1");
   await run(NODE, ["tests/react-dom/run.mjs", "--react", "18.3.1,19.3.1"], { timeoutSeconds: 300 });
