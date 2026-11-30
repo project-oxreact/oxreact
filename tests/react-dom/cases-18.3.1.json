@@ -1,0 +1,706 @@
+{
+  "reactVersion": "18.3.1",
+  "reactCommit": "f1338f8080abd1386454a10bbf93d67bfe37ce85",
+  "releaseChannel": "stable",
+  "baseline": {
+    "passed": 512,
+    "skippedUpstream": 5,
+    "total": 517
+  },
+  "squarkDom": {
+    "passed": 476,
+    "total": 517
+  },
+  "missingFeatures": {
+    "html-fragment-parser": "Contextual innerHTML parsing through the document engine's parseFragment bridge.",
+    "selector-queries": "querySelector or querySelectorAll through the document engine's selector bridge.",
+    "uncaught-error-console": "Uncaught exceptions from event listeners reach the page's console.error as Error objects; Chromium reports them to DevTools only. React 18's development build rethrows render errors through a listener (invokeGuardedCallbackDev), so React's console assertions see an extra console.error call."
+  },
+  "suites": {
+    "ReactDOMRoot-test.js": {
+      "passing": [
+        "ReactDOMRoot renders children",
+        "ReactDOMRoot warns if you import createRoot from react-dom",
+        "ReactDOMRoot warns if you import hydrateRoot from react-dom",
+        "ReactDOMRoot warns if a callback parameter is provided to render",
+        "ReactDOMRoot warn if a container is passed to root.render(...)",
+        "ReactDOMRoot warn if a container is passed to root.render(...)",
+        "ReactDOMRoot warns if a callback parameter is provided to unmount",
+        "ReactDOMRoot unmounts children",
+        "ReactDOMRoot throws a good message on invalid containers",
+        "ReactDOMRoot warns when rendering with legacy API into createRoot() container",
+        "ReactDOMRoot warns when hydrating with legacy API into createRoot() container",
+        "ReactDOMRoot warns when unmounting with legacy API (no previous content)",
+        "ReactDOMRoot warns when unmounting with legacy API (has previous content)",
+        "ReactDOMRoot warns when passing legacy container to createRoot()",
+        "ReactDOMRoot warns when creating two roots managing the same container",
+        "ReactDOMRoot does not warn when creating second root after first one is unmounted",
+        "ReactDOMRoot warns if creating a root on the document.body",
+        "ReactDOMRoot warns if updating a root that has had its contents removed",
+        "ReactDOMRoot opts-in to concurrent default updates",
+        "ReactDOMRoot unmount is synchronous",
+        "ReactDOMRoot throws if an unmounted root is updated",
+        "ReactDOMRoot warns if root is unmounted inside an effect",
+        "ReactDOMRoot warn if no children passed to hydrateRoot",
+        "ReactDOMRoot warn if JSX passed to createRoot"
+      ],
+      "excluded": [
+        {
+          "name": "ReactDOMRoot supports hydration",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMRoot clears existing children with legacy API",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMRoot clears existing children",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMRoot callback passed to legacy hydrate() API",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMRoot errors if container is a comment node",
+          "missingFeature": "html-fragment-parser"
+        }
+      ]
+    },
+    "ReactDOMAttribute-test.js": {
+      "passing": [
+        "ReactDOM unknown attribute unknown attributes removes values null and undefined",
+        "ReactDOM unknown attribute unknown attributes changes values true, false to null, and also warns once",
+        "ReactDOM unknown attribute unknown attributes removes unknown attributes that were rendered but are now missing",
+        "ReactDOM unknown attribute unknown attributes passes through strings",
+        "ReactDOM unknown attribute unknown attributes coerces numbers to strings",
+        "ReactDOM unknown attribute unknown attributes coerces NaN to strings and warns",
+        "ReactDOM unknown attribute unknown attributes coerces objects to strings and warns",
+        "ReactDOM unknown attribute unknown attributes removes symbols and warns",
+        "ReactDOM unknown attribute unknown attributes removes functions and warns",
+        "ReactDOM unknown attribute unknown attributes allows camelCase unknown attributes and warns"
+      ],
+      "excluded": [
+        {
+          "name": "ReactDOM unknown attribute unknown attributes throws with Temporal-like objects",
+          "missingFeature": "uncaught-error-console"
+        }
+      ]
+    },
+    "ReactDOMComponent-test.js": {
+      "passing": [
+        "ReactDOMComponent updateDOM should handle className",
+        "ReactDOMComponent updateDOM should gracefully handle various style value types",
+        "ReactDOMComponent updateDOM should not update styles when mutating a proxy style object",
+        "ReactDOMComponent updateDOM should throw when mutating style objects",
+        "ReactDOMComponent updateDOM should warn for unknown prop",
+        "ReactDOMComponent updateDOM should group multiple unknown prop warnings together",
+        "ReactDOMComponent updateDOM should warn for onDblClick prop",
+        "ReactDOMComponent updateDOM should warn for unknown string event handlers",
+        "ReactDOMComponent updateDOM should warn for unknown function event handlers",
+        "ReactDOMComponent updateDOM should warn for badly cased React attributes",
+        "ReactDOMComponent updateDOM should not warn for \"0\" as a unitless style value",
+        "ReactDOMComponent updateDOM should warn nicely about NaN in style",
+        "ReactDOMComponent updateDOM throws with Temporal-like objects as style values",
+        "ReactDOMComponent updateDOM should update styles if initially null",
+        "ReactDOMComponent updateDOM should update styles if updated to null multiple times",
+        "ReactDOMComponent updateDOM should allow named slot projection on both web components and regular DOM elements",
+        "ReactDOMComponent updateDOM should skip reserved props on web components",
+        "ReactDOMComponent updateDOM should remove attributes",
+        "ReactDOMComponent updateDOM should remove properties",
+        "ReactDOMComponent updateDOM should not set null/undefined attributes",
+        "ReactDOMComponent updateDOM should apply React-specific aliases to HTML elements",
+        "ReactDOMComponent updateDOM should apply React-specific aliases to SVG elements",
+        "ReactDOMComponent updateDOM should properly update custom attributes on custom elements",
+        "ReactDOMComponent updateDOM should not apply React-specific aliases to custom elements",
+        "ReactDOMComponent updateDOM should clear a single style prop when changing `style`",
+        "ReactDOMComponent updateDOM should reject attribute key injection attack on markup for regular DOM (SSR)",
+        "ReactDOMComponent updateDOM should reject attribute key injection attack on markup for custom elements (SSR)",
+        "ReactDOMComponent updateDOM should reject attribute key injection attack on mount for regular DOM",
+        "ReactDOMComponent updateDOM should reject attribute key injection attack on mount for custom elements",
+        "ReactDOMComponent updateDOM should reject attribute key injection attack on update for regular DOM",
+        "ReactDOMComponent updateDOM should reject attribute key injection attack on update for custom elements",
+        "ReactDOMComponent updateDOM should update arbitrary attributes for tags containing dashes",
+        "ReactDOMComponent updateDOM should clear all the styles when removing `style`",
+        "ReactDOMComponent updateDOM should update styles when `style` changes from null to object",
+        "ReactDOMComponent updateDOM should reset innerHTML when switching from a direct text child to an empty child",
+        "ReactDOMComponent updateDOM should not incur unnecessary DOM mutations for attributes",
+        "ReactDOMComponent updateDOM should not incur unnecessary DOM mutations for string properties",
+        "ReactDOMComponent updateDOM should not incur unnecessary DOM mutations for boolean properties",
+        "ReactDOMComponent updateDOM should ignore attribute list for elements with the \"is\" attribute",
+        "ReactDOMComponent updateDOM should warn about non-string \"is\" attribute",
+        "ReactDOMComponent updateDOM should not update when switching between null/undefined",
+        "ReactDOMComponent updateDOM handles multiple child updates without interference",
+        "ReactDOMComponent createOpenTagMarkup should generate the correct markup with className",
+        "ReactDOMComponent createOpenTagMarkup should escape style names and values",
+        "ReactDOMComponent createContentMarkup should handle dangerouslySetInnerHTML",
+        "ReactDOMComponent mountComponent should work error event on <source> element",
+        "ReactDOMComponent mountComponent should warn for uppercased selfclosing tags",
+        "ReactDOMComponent mountComponent should warn on upper case HTML tags, not SVG nor custom tags",
+        "ReactDOMComponent mountComponent should warn on props reserved for future use",
+        "ReactDOMComponent mountComponent should warn if the tag is unrecognized",
+        "ReactDOMComponent mountComponent should throw on children for void elements",
+        "ReactDOMComponent mountComponent should throw on dangerouslySetInnerHTML for void elements",
+        "ReactDOMComponent mountComponent should treat menuitem as a void element but still create the closing tag",
+        "ReactDOMComponent mountComponent should validate against multiple children props",
+        "ReactDOMComponent mountComponent should validate against use of innerHTML",
+        "ReactDOMComponent mountComponent should validate against use of innerHTML without case sensitivity",
+        "ReactDOMComponent mountComponent should validate use of dangerouslySetInnerHTML",
+        "ReactDOMComponent mountComponent should validate use of dangerouslySetInnerHTML",
+        "ReactDOMComponent mountComponent should allow {__html: null}",
+        "ReactDOMComponent mountComponent should warn about contentEditable and children",
+        "ReactDOMComponent mountComponent should respect suppressContentEditableWarning",
+        "ReactDOMComponent mountComponent should validate against invalid styles",
+        "ReactDOMComponent mountComponent should throw for children on void elements",
+        "ReactDOMComponent mountComponent should support custom elements which extend native elements",
+        "ReactDOMComponent mountComponent should work load and error events on <image> element in SVG",
+        "ReactDOMComponent mountComponent should receive a load event on <link> elements",
+        "ReactDOMComponent mountComponent should receive an error event on <link> elements",
+        "ReactDOMComponent updateComponent should warn against children for void elements",
+        "ReactDOMComponent updateComponent should warn against dangerouslySetInnerHTML for void elements",
+        "ReactDOMComponent updateComponent should validate against multiple children props",
+        "ReactDOMComponent updateComponent should warn about contentEditable and children",
+        "ReactDOMComponent updateComponent should validate against invalid styles",
+        "ReactDOMComponent updateComponent should report component containing invalid styles",
+        "ReactDOMComponent updateComponent should properly escape text content and attributes values",
+        "ReactDOMComponent unmountComponent unmounts children before unsetting DOM node info",
+        "ReactDOMComponent tag sanitization should throw when an invalid tag name is used server-side",
+        "ReactDOMComponent tag sanitization should throw when an attack vector is used server-side",
+        "ReactDOMComponent tag sanitization should throw when an invalid tag name is used",
+        "ReactDOMComponent tag sanitization should throw when an attack vector is used",
+        "ReactDOMComponent nesting validation warns on invalid nesting",
+        "ReactDOMComponent nesting validation warns on invalid nesting at root",
+        "ReactDOMComponent nesting validation warns nicely for table rows",
+        "ReactDOMComponent nesting validation gives useful context in warnings",
+        "ReactDOMComponent nesting validation gives useful context in warnings 2",
+        "ReactDOMComponent nesting validation gives useful context in warnings 3",
+        "ReactDOMComponent nesting validation gives useful context in warnings 4",
+        "ReactDOMComponent nesting validation gives useful context in warnings 5",
+        "ReactDOMComponent nesting validation should warn about incorrect casing on properties (ssr)",
+        "ReactDOMComponent nesting validation should warn about incorrect casing on event handlers (ssr)",
+        "ReactDOMComponent nesting validation should warn about incorrect casing on properties",
+        "ReactDOMComponent nesting validation should warn about incorrect casing on event handlers",
+        "ReactDOMComponent nesting validation should warn about class",
+        "ReactDOMComponent nesting validation should warn about class (ssr)",
+        "ReactDOMComponent nesting validation should warn about props that are no longer supported",
+        "ReactDOMComponent nesting validation should warn about props that are no longer supported without case sensitivity",
+        "ReactDOMComponent nesting validation should warn about props that are no longer supported (ssr)",
+        "ReactDOMComponent nesting validation should warn about props that are no longer supported without case sensitivity (ssr)",
+        "ReactDOMComponent nesting validation gives source code refs for unknown prop warning",
+        "ReactDOMComponent nesting validation gives source code refs for unknown prop warning (ssr)",
+        "ReactDOMComponent nesting validation gives source code refs for unknown prop warning for update render",
+        "ReactDOMComponent nesting validation gives source code refs for unknown prop warning for exact elements",
+        "ReactDOMComponent nesting validation gives source code refs for unknown prop warning for exact elements (ssr)",
+        "ReactDOMComponent nesting validation gives source code refs for unknown prop warning for exact elements in composition",
+        "ReactDOMComponent nesting validation gives source code refs for unknown prop warning for exact elements in composition (ssr)",
+        "ReactDOMComponent nesting validation should suggest property name if available",
+        "ReactDOMComponent nesting validation should suggest property name if available (ssr)",
+        "ReactDOMComponent Attributes with aliases sets aliased attributes on HTML attributes",
+        "ReactDOMComponent Attributes with aliases sets incorrectly cased aliased attributes on HTML attributes with a warning",
+        "ReactDOMComponent Attributes with aliases sets aliased attributes on custom elements",
+        "ReactDOMComponent Attributes with aliases aliased attributes on custom elements with bad casing",
+        "ReactDOMComponent Attributes with aliases updates aliased attributes on custom elements",
+        "ReactDOMComponent Custom attributes allows assignment of custom attributes with string values",
+        "ReactDOMComponent Custom attributes removes custom attributes",
+        "ReactDOMComponent Custom attributes does not assign a boolean custom attributes as a string",
+        "ReactDOMComponent Custom attributes does not assign an implicit boolean custom attributes",
+        "ReactDOMComponent Custom attributes assigns a numeric custom attributes as a string",
+        "ReactDOMComponent Custom attributes will not assign a function custom attributes",
+        "ReactDOMComponent Custom attributes will assign an object custom attributes",
+        "ReactDOMComponent Custom attributes allows cased data attributes",
+        "ReactDOMComponent Custom attributes allows cased custom attributes",
+        "ReactDOMComponent Custom attributes warns on NaN attributes",
+        "ReactDOMComponent Custom attributes removes a property when it becomes invalid",
+        "ReactDOMComponent Custom attributes warns on bad casing of known HTML attributes",
+        "ReactDOMComponent Object stringification allows objects on known properties",
+        "ReactDOMComponent Object stringification should pass objects as attributes if they define toString",
+        "ReactDOMComponent Object stringification passes objects on known SVG attributes if they do not define toString",
+        "ReactDOMComponent Object stringification passes objects on custom attributes if they do not define toString",
+        "ReactDOMComponent Object stringification allows objects that inherit a custom toString method",
+        "ReactDOMComponent Object stringification assigns ajaxify (an important internal FB attribute)",
+        "ReactDOMComponent String boolean attributes does not assign string boolean attributes for custom attributes",
+        "ReactDOMComponent String boolean attributes stringifies the boolean true for allowed attributes",
+        "ReactDOMComponent String boolean attributes stringifies the boolean false for allowed attributes",
+        "ReactDOMComponent String boolean attributes stringifies implicit booleans for allowed attributes",
+        "ReactDOMComponent Boolean attributes warns on the ambiguous string value \"false\"",
+        "ReactDOMComponent Boolean attributes warns on the potentially-ambiguous string value \"true\"",
+        "ReactDOMComponent Custom elements does not strip unknown boolean attributes",
+        "ReactDOMComponent Custom elements does not strip the on* attributes",
+        "ReactDOMComponent receives events in specific order",
+        "ReactDOMComponent iOS Tap Highlight adds onclick handler to elements with onClick prop",
+        "ReactDOMComponent iOS Tap Highlight adds onclick handler to a portal root",
+        "ReactDOMComponent iOS Tap Highlight does not add onclick handler to the React root"
+      ],
+      "excluded": [
+        {
+          "name": "ReactDOMComponent updateDOM should skip dangerouslySetInnerHTML on web components",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent updateDOM should render null and undefined as empty but print other falsy values",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent updateDOM should not reset innerHTML for when children is null",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent updateDOM should empty element when removing innerHTML",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent updateDOM should transition from string content to innerHTML",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent updateDOM should transition from innerHTML to string content",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent updateDOM should transition from innerHTML to children in nested el",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent updateDOM should transition from children to innerHTML in nested el",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent whitespace renders innerHTML and preserves whitespace",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent whitespace render and then updates innerHTML and preserves whitespace",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent Attributes with aliases sets aliased attributes on SVG elements with a warning",
+          "missingFeature": "selector-queries"
+        },
+        {
+          "name": "ReactDOMComponent Custom attributes allows Temporal-like objects as HTML (they are not coerced to strings first)",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMComponent Hyphenated SVG elements the font-face element is not a custom element",
+          "missingFeature": "selector-queries"
+        },
+        {
+          "name": "ReactDOMComponent Hyphenated SVG elements the font-face element does not allow unknown boolean values",
+          "missingFeature": "selector-queries"
+        }
+      ]
+    },
+    "ReactDOMTextComponent-test.js": {
+      "passing": [
+        "ReactDOMTextComponent updates a mounted text component in place",
+        "ReactDOMTextComponent can be toggled in and out of the markup"
+      ],
+      "excluded": [
+        {
+          "name": "ReactDOMTextComponent can reconcile text from pre-rendered markup",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMTextComponent throws for Temporal-like text nodes",
+          "missingFeature": "uncaught-error-console"
+        }
+      ],
+      "skippedUpstream": [
+        "ReactDOMTextComponent can reconcile text merged by Node.normalize() alongside other elements",
+        "ReactDOMTextComponent can reconcile text merged by Node.normalize()",
+        "ReactDOMTextComponent can reconcile text arbitrarily split into multiple nodes",
+        "ReactDOMTextComponent can reconcile text arbitrarily split into multiple nodes on some substitutions only",
+        "ReactDOMTextComponent can unmount normalized text nodes"
+      ]
+    },
+    "ReactDOMEventListener-test.js": {
+      "passing": [
+        "ReactDOMEventListener Propagation should propagate events one level down",
+        "ReactDOMEventListener Propagation should propagate events two levels down",
+        "ReactDOMEventListener Propagation should not get confused by disappearing elements",
+        "ReactDOMEventListener Propagation should batch between handlers from different roots",
+        "ReactDOMEventListener should not fire duplicate events for a React DOM tree",
+        "ReactDOMEventListener should not fire form events twice",
+        "ReactDOMEventListener should not receive submit events if native, interim DOM handler prevents it",
+        "ReactDOMEventListener should dispatch loadstart only for media elements",
+        "ReactDOMEventListener should not attempt to listen to unnecessary events on the top level",
+        "ReactDOMEventListener should dispatch load for embed elements",
+        "ReactDOMEventListener should delegate media events even without a direct listener",
+        "ReactDOMEventListener should delegate dialog events even without a direct listener",
+        "ReactDOMEventListener should bubble non-native bubbling toggle events",
+        "ReactDOMEventListener should bubble non-native bubbling cancel/close events",
+        "ReactDOMEventListener should bubble non-native bubbling media events events",
+        "ReactDOMEventListener should bubble non-native bubbling invalid events",
+        "ReactDOMEventListener should handle non-bubbling capture events correctly",
+        "ReactDOMEventListener should not emulate bubbling of scroll events",
+        "ReactDOMEventListener should not emulate bubbling of scroll events (no own handler)",
+        "ReactDOMEventListener should subscribe to scroll during updates",
+        "ReactDOMEventListener should not subscribe to selectionchange twice"
+      ],
+      "excluded": [
+        {
+          "name": "ReactDOMEventListener should subscribe to scroll during hydration",
+          "missingFeature": "html-fragment-parser"
+        }
+      ]
+    },
+    "ReactDOMEventPropagation-test.js": {
+      "passing": [
+        "ReactDOMEventListener bubbling events onAnimationEnd",
+        "ReactDOMEventListener bubbling events onAnimationIteration",
+        "ReactDOMEventListener bubbling events onAnimationStart",
+        "ReactDOMEventListener bubbling events onAuxClick",
+        "ReactDOMEventListener bubbling events onBlur",
+        "ReactDOMEventListener bubbling events onClick",
+        "ReactDOMEventListener bubbling events onContextMenu",
+        "ReactDOMEventListener bubbling events onCopy",
+        "ReactDOMEventListener bubbling events onCut",
+        "ReactDOMEventListener bubbling events onDoubleClick",
+        "ReactDOMEventListener bubbling events onDrag",
+        "ReactDOMEventListener bubbling events onDragEnd",
+        "ReactDOMEventListener bubbling events onDragEnter",
+        "ReactDOMEventListener bubbling events onDragExit",
+        "ReactDOMEventListener bubbling events onDragLeave",
+        "ReactDOMEventListener bubbling events onDragOver",
+        "ReactDOMEventListener bubbling events onDragStart",
+        "ReactDOMEventListener bubbling events onDrop",
+        "ReactDOMEventListener bubbling events onFocus",
+        "ReactDOMEventListener bubbling events onGotPointerCapture",
+        "ReactDOMEventListener bubbling events onKeyDown",
+        "ReactDOMEventListener bubbling events onKeyPress",
+        "ReactDOMEventListener bubbling events onKeyUp",
+        "ReactDOMEventListener bubbling events onLostPointerCapture",
+        "ReactDOMEventListener bubbling events onMouseDown",
+        "ReactDOMEventListener bubbling events onMouseOut",
+        "ReactDOMEventListener bubbling events onMouseOver",
+        "ReactDOMEventListener bubbling events onMouseUp",
+        "ReactDOMEventListener bubbling events onPaste",
+        "ReactDOMEventListener bubbling events onPointerCancel",
+        "ReactDOMEventListener bubbling events onPointerDown",
+        "ReactDOMEventListener bubbling events onPointerMove",
+        "ReactDOMEventListener bubbling events onPointerOut",
+        "ReactDOMEventListener bubbling events onPointerOver",
+        "ReactDOMEventListener bubbling events onPointerUp",
+        "ReactDOMEventListener bubbling events onReset",
+        "ReactDOMEventListener bubbling events onSubmit",
+        "ReactDOMEventListener bubbling events onTouchCancel",
+        "ReactDOMEventListener bubbling events onTouchEnd",
+        "ReactDOMEventListener bubbling events onTouchMove",
+        "ReactDOMEventListener bubbling events onTouchStart",
+        "ReactDOMEventListener bubbling events onTransitionEnd",
+        "ReactDOMEventListener bubbling events onWheel",
+        "ReactDOMEventListener non-bubbling events that bubble in React onAbort",
+        "ReactDOMEventListener non-bubbling events that bubble in React onCancel",
+        "ReactDOMEventListener non-bubbling events that bubble in React onCanPlay",
+        "ReactDOMEventListener non-bubbling events that bubble in React onCanPlayThrough",
+        "ReactDOMEventListener non-bubbling events that bubble in React onClose",
+        "ReactDOMEventListener non-bubbling events that bubble in React onDurationChange",
+        "ReactDOMEventListener non-bubbling events that bubble in React onEmptied",
+        "ReactDOMEventListener non-bubbling events that bubble in React onEncrypted",
+        "ReactDOMEventListener non-bubbling events that bubble in React onEnded",
+        "ReactDOMEventListener non-bubbling events that bubble in React onError",
+        "ReactDOMEventListener non-bubbling events that bubble in React onInvalid",
+        "ReactDOMEventListener non-bubbling events that bubble in React onLoad",
+        "ReactDOMEventListener non-bubbling events that bubble in React onLoadedData",
+        "ReactDOMEventListener non-bubbling events that bubble in React onLoadedMetadata",
+        "ReactDOMEventListener non-bubbling events that bubble in React onLoadStart",
+        "ReactDOMEventListener non-bubbling events that bubble in React onPause",
+        "ReactDOMEventListener non-bubbling events that bubble in React onPlay",
+        "ReactDOMEventListener non-bubbling events that bubble in React onPlaying",
+        "ReactDOMEventListener non-bubbling events that bubble in React onProgress",
+        "ReactDOMEventListener non-bubbling events that bubble in React onRateChange",
+        "ReactDOMEventListener non-bubbling events that bubble in React onResize",
+        "ReactDOMEventListener non-bubbling events that bubble in React onSeeked",
+        "ReactDOMEventListener non-bubbling events that bubble in React onSeeking",
+        "ReactDOMEventListener non-bubbling events that bubble in React onStalled",
+        "ReactDOMEventListener non-bubbling events that bubble in React onSuspend",
+        "ReactDOMEventListener non-bubbling events that bubble in React onTimeUpdate",
+        "ReactDOMEventListener non-bubbling events that bubble in React onToggle",
+        "ReactDOMEventListener non-bubbling events that bubble in React onVolumeChange",
+        "ReactDOMEventListener non-bubbling events that bubble in React onWaiting",
+        "ReactDOMEventListener non-bubbling events that do not bubble in React onScroll",
+        "ReactDOMEventListener enter/leave events onMouseEnter and onMouseLeave",
+        "ReactDOMEventListener enter/leave events onPointerEnter and onPointerLeave",
+        "ReactDOMEventListener polyfilled events onBeforeInput",
+        "ReactDOMEventListener polyfilled events onChange",
+        "ReactDOMEventListener polyfilled events onCompositionStart",
+        "ReactDOMEventListener polyfilled events onCompositionEnd",
+        "ReactDOMEventListener polyfilled events onCompositionUpdate",
+        "ReactDOMEventListener polyfilled events onSelect"
+      ],
+      "excluded": []
+    },
+    "ReactDOMNestedEvents-test.js": {
+      "passing": [
+        "ReactDOMNestedEvents nested event dispatches should not cause updates to flush"
+      ],
+      "excluded": []
+    },
+    "ReactDOMInput-test.js": {
+      "passing": [
+        "ReactDOMInput should warn for controlled value of 0 with missing onChange",
+        "ReactDOMInput should warn for controlled value of \"\" with missing onChange",
+        "ReactDOMInput should warn for controlled value of \"0\" with missing onChange",
+        "ReactDOMInput should warn for controlled value of false with missing onChange",
+        "ReactDOMInput should warn with checked and no onChange handler with readOnly specified",
+        "ReactDOMInput should not warn about missing onChange in uncontrolled inputs",
+        "ReactDOMInput should not warn with value and onInput handler",
+        "ReactDOMInput should properly control a value even if no event listener exists",
+        "ReactDOMInput should control a value in reentrant events",
+        "ReactDOMInput should control values in reentrant events with different targets",
+        "ReactDOMInput switching text inputs between numeric and string numbers does change the number 2 to \"2.0\" with no change handler",
+        "ReactDOMInput switching text inputs between numeric and string numbers does change the string \"2\" to \"2.0\" with no change handler",
+        "ReactDOMInput switching text inputs between numeric and string numbers changes the number 2 to \"2.0\" using a change handler",
+        "ReactDOMInput does change the string \".98\" to \"0.98\" with no change handler",
+        "ReactDOMInput performs a state change from \"\" to 0",
+        "ReactDOMInput updates the value on radio buttons from \"\" to 0",
+        "ReactDOMInput updates the value on checkboxes from \"\" to 0",
+        "ReactDOMInput distinguishes precision for extra zeroes in string number values",
+        "ReactDOMInput should display `defaultValue` of number 0",
+        "ReactDOMInput only assigns defaultValue if it changes",
+        "ReactDOMInput should display \"true\" for `defaultValue` of `true`",
+        "ReactDOMInput should display \"false\" for `defaultValue` of `false`",
+        "ReactDOMInput should update `defaultValue` for uncontrolled input",
+        "ReactDOMInput should update `defaultValue` for uncontrolled date/time input",
+        "ReactDOMInput should take `defaultValue` when changing to uncontrolled input",
+        "ReactDOMInput should render name attribute if it is supplied",
+        "ReactDOMInput should not render name attribute if it is not supplied",
+        "ReactDOMInput should display \"foobar\" for `defaultValue` of `objToString`",
+        "ReactDOMInput should throw for date inputs if `defaultValue` is an object where valueOf() throws",
+        "ReactDOMInput should throw for text inputs if `defaultValue` is an object where valueOf() throws",
+        "ReactDOMInput should throw for date inputs if `value` is an object where valueOf() throws",
+        "ReactDOMInput should throw for text inputs if `value` is an object where valueOf() throws",
+        "ReactDOMInput should display `value` of number 0",
+        "ReactDOMInput should allow setting `value` to `true`",
+        "ReactDOMInput should allow setting `value` to `false`",
+        "ReactDOMInput should allow setting `value` to `objToString`",
+        "ReactDOMInput should not incur unnecessary DOM mutations",
+        "ReactDOMInput should not incur unnecessary DOM mutations for numeric type conversion",
+        "ReactDOMInput should not incur unnecessary DOM mutations for the boolean type conversion",
+        "ReactDOMInput should properly control a value of number `0`",
+        "ReactDOMInput should properly control 0.0 for a text input",
+        "ReactDOMInput should properly control 0.0 for a number input",
+        "ReactDOMInput should properly transition from an empty value to 0",
+        "ReactDOMInput should properly transition from 0 to an empty value",
+        "ReactDOMInput should properly transition a text input from 0 to an empty 0.0",
+        "ReactDOMInput should properly transition a number input from \"\" to 0",
+        "ReactDOMInput should properly transition a number input from \"\" to \"0\"",
+        "ReactDOMInput should have the correct target value",
+        "ReactDOMInput should restore uncontrolled inputs to last defaultValue upon reset",
+        "ReactDOMInput should not set a value for submit buttons unnecessarily",
+        "ReactDOMInput should remove the value attribute on submit inputs when value is updated to undefined",
+        "ReactDOMInput should remove the value attribute on reset inputs when value is updated to undefined",
+        "ReactDOMInput should set a value on a submit input",
+        "ReactDOMInput should not set an undefined value on a submit input",
+        "ReactDOMInput should not set an undefined value on a reset input",
+        "ReactDOMInput should not set a null value on a submit input",
+        "ReactDOMInput should not set a null value on a reset input",
+        "ReactDOMInput should set a value on a reset input",
+        "ReactDOMInput should set an empty string value on a submit input",
+        "ReactDOMInput should set an empty string value on a reset input",
+        "ReactDOMInput should check the correct radio when the selected name moves",
+        "ReactDOMInput should warn with value and no onChange handler and readOnly specified",
+        "ReactDOMInput should have a this value of undefined if bind is not used",
+        "ReactDOMInput should update defaultValue to empty string",
+        "ReactDOMInput should warn if value is null",
+        "ReactDOMInput should warn if checked and defaultChecked props are specified",
+        "ReactDOMInput should warn if value and defaultValue props are specified",
+        "ReactDOMInput should warn if controlled input switches to uncontrolled (value is undefined)",
+        "ReactDOMInput should warn if controlled input switches to uncontrolled (value is null)",
+        "ReactDOMInput should warn if controlled input switches to uncontrolled with defaultValue",
+        "ReactDOMInput should warn if uncontrolled input (value is undefined) switches to controlled",
+        "ReactDOMInput should warn if uncontrolled input (value is null) switches to controlled",
+        "ReactDOMInput should warn if controlled checkbox switches to uncontrolled (checked is undefined)",
+        "ReactDOMInput should warn if controlled checkbox switches to uncontrolled (checked is null)",
+        "ReactDOMInput should warn if controlled checkbox switches to uncontrolled with defaultChecked",
+        "ReactDOMInput should warn if uncontrolled checkbox (checked is undefined) switches to controlled",
+        "ReactDOMInput should warn if uncontrolled checkbox (checked is null) switches to controlled",
+        "ReactDOMInput should warn if controlled radio switches to uncontrolled (checked is undefined)",
+        "ReactDOMInput should warn if controlled radio switches to uncontrolled (checked is null)",
+        "ReactDOMInput should warn if controlled radio switches to uncontrolled with defaultChecked",
+        "ReactDOMInput should warn if uncontrolled radio (checked is undefined) switches to controlled",
+        "ReactDOMInput should warn if uncontrolled radio (checked is null) switches to controlled",
+        "ReactDOMInput should not warn if radio value changes but never becomes controlled",
+        "ReactDOMInput should not warn if radio value changes but never becomes uncontrolled",
+        "ReactDOMInput should warn if radio checked false changes to become uncontrolled",
+        "ReactDOMInput sets type, step, min, max before value always",
+        "ReactDOMInput sets value properly with type coming later in props",
+        "ReactDOMInput does not raise a validation warning when it switches types",
+        "ReactDOMInput resets value of date/time input to fix bugs in iOS Safari",
+        "ReactDOMInput assigning the value attribute on controlled inputs always sets the attribute when values change on text inputs",
+        "ReactDOMInput assigning the value attribute on controlled inputs does not set the value attribute on number inputs if focused",
+        "ReactDOMInput assigning the value attribute on controlled inputs sets the value attribute on number inputs on blur",
+        "ReactDOMInput assigning the value attribute on controlled inputs an uncontrolled number input will not update the value attribute on blur",
+        "ReactDOMInput assigning the value attribute on controlled inputs an uncontrolled text input will not update the value attribute on blur",
+        "ReactDOMInput setting a controlled input to undefined reverts the value attribute to the initial value",
+        "ReactDOMInput setting a controlled input to undefined preserves the value property",
+        "ReactDOMInput setting a controlled input to null reverts the value attribute to the initial value",
+        "ReactDOMInput setting a controlled input to null preserves the value property",
+        "ReactDOMInput When given a Symbol value treats initial Symbol value as an empty string",
+        "ReactDOMInput When given a Symbol value treats updated Symbol value as an empty string",
+        "ReactDOMInput When given a Symbol value treats initial Symbol defaultValue as an empty string",
+        "ReactDOMInput When given a Symbol value treats updated Symbol defaultValue as an empty string",
+        "ReactDOMInput When given a function value treats initial function value as an empty string",
+        "ReactDOMInput When given a function value treats updated function value as an empty string",
+        "ReactDOMInput When given a function value treats initial function defaultValue as an empty string",
+        "ReactDOMInput When given a function value treats updated function defaultValue as an empty string",
+        "ReactDOMInput checked inputs without a value property does not add \"on\" in absence of value on a checkbox",
+        "ReactDOMInput checked inputs without a value property does not add \"on\" in absence of value on a radio"
+      ],
+      "excluded": [
+        {
+          "name": "ReactDOMInput should render defaultValue for SSR",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMInput should render value for SSR",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMInput should render name attribute if it is supplied for SSR",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMInput should not render name attribute if it is not supplied for SSR",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMInput should control radio buttons",
+          "missingFeature": "selector-queries"
+        },
+        {
+          "name": "ReactDOMInput should control radio buttons if the tree updates during render",
+          "missingFeature": "selector-queries"
+        }
+      ]
+    },
+    "ReactDOMSelect-test.js": {
+      "passing": [
+        "ReactDOMSelect should allow setting `defaultValue`",
+        "ReactDOMSelect should not throw with `defaultValue` and without children",
+        "ReactDOMSelect should not control when using `defaultValue`",
+        "ReactDOMSelect should allow setting `defaultValue` with multiple",
+        "ReactDOMSelect should allow setting `value`",
+        "ReactDOMSelect should default to the first non-disabled option",
+        "ReactDOMSelect should allow setting `value` to __proto__",
+        "ReactDOMSelect should not throw with `value` and without children",
+        "ReactDOMSelect should allow setting `value` with multiple",
+        "ReactDOMSelect should allow setting `value` to __proto__ with multiple",
+        "ReactDOMSelect should not select other options automatically",
+        "ReactDOMSelect should reset child options selected when they are changed and `value` is set",
+        "ReactDOMSelect should allow setting `value` with `objectToString`",
+        "ReactDOMSelect should allow switching to multiple",
+        "ReactDOMSelect should allow switching from multiple",
+        "ReactDOMSelect does not select an item when size is initially set to greater than 1",
+        "ReactDOMSelect should remember value when switching to uncontrolled",
+        "ReactDOMSelect should remember updated value when switching to uncontrolled",
+        "ReactDOMSelect should not control defaultValue if re-adding options",
+        "ReactDOMSelect should support options with dynamic children",
+        "ReactDOMSelect should warn if value is null",
+        "ReactDOMSelect should warn if selected is set on <option>",
+        "ReactDOMSelect should warn if value is null and multiple is true",
+        "ReactDOMSelect should refresh state on change",
+        "ReactDOMSelect should warn if value and defaultValue props are specified",
+        "ReactDOMSelect should not warn about missing onChange in uncontrolled textareas",
+        "ReactDOMSelect should be able to safely remove select onChange",
+        "ReactDOMSelect should select grandchild options nested inside an optgroup",
+        "ReactDOMSelect should allow controlling `value` in a nested render",
+        "ReactDOMSelect should not select first option by default when multiple is set and no defaultValue is set",
+        "ReactDOMSelect When given a Symbol value treats initial Symbol value as an empty string",
+        "ReactDOMSelect When given a Symbol value treats updated Symbol value as an empty string",
+        "ReactDOMSelect When given a Symbol value treats initial Symbol defaultValue as an empty string",
+        "ReactDOMSelect When given a Symbol value treats updated Symbol defaultValue as an empty string",
+        "ReactDOMSelect When given a function value treats initial function value as an empty string",
+        "ReactDOMSelect When given a function value treats initial function defaultValue as an empty string",
+        "ReactDOMSelect When given a function value treats updated function value as an empty string",
+        "ReactDOMSelect When given a function value treats updated function defaultValue as an empty string",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws when given a Temporal.PlainDate-like value (select)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws when given a Temporal.PlainDate-like value (option)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws when given a Temporal.PlainDate-like value (both)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws with updated Temporal.PlainDate-like value (select)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws with updated Temporal.PlainDate-like value (option)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws with updated Temporal.PlainDate-like value (both)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws when given a Temporal.PlainDate-like defaultValue (select)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws when given a Temporal.PlainDate-like defaultValue (option)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws when given a Temporal.PlainDate-like value (both)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws with updated Temporal.PlainDate-like defaultValue (select)",
+        "ReactDOMSelect When given a Temporal.PlainDate-like value throws with updated Temporal.PlainDate-like defaultValue (both)"
+      ],
+      "excluded": [
+        {
+          "name": "ReactDOMSelect should support server-side rendering",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMSelect should support server-side rendering with defaultValue",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMSelect should support server-side rendering with dangerouslySetInnerHTML",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMSelect should support server-side rendering with multiple",
+          "missingFeature": "html-fragment-parser"
+        }
+      ]
+    },
+    "ReactDOMTextarea-test.js": {
+      "passing": [
+        "ReactDOMTextarea should allow setting `defaultValue`",
+        "ReactDOMTextarea should display `defaultValue` of number 0",
+        "ReactDOMTextarea should display \"false\" for `defaultValue` of `false`",
+        "ReactDOMTextarea should display \"foobar\" for `defaultValue` of `objToString`",
+        "ReactDOMTextarea should set defaultValue",
+        "ReactDOMTextarea should not render value as an attribute",
+        "ReactDOMTextarea should display `value` of number 0",
+        "ReactDOMTextarea should update defaultValue to empty string",
+        "ReactDOMTextarea should allow setting `value` to `giraffe`",
+        "ReactDOMTextarea will not initially assign an empty value (covers case where firefox throws a validation error when required attribute is set)",
+        "ReactDOMTextarea should allow setting `value` to `true`",
+        "ReactDOMTextarea should allow setting `value` to `false`",
+        "ReactDOMTextarea should allow setting `value` to `objToString`",
+        "ReactDOMTextarea should take updates to `defaultValue` for uncontrolled textarea",
+        "ReactDOMTextarea should take updates to children in lieu of `defaultValue` for uncontrolled textarea",
+        "ReactDOMTextarea should not incur unnecessary DOM mutations",
+        "ReactDOMTextarea should properly control a value of number `0`",
+        "ReactDOMTextarea should treat children like `defaultValue`",
+        "ReactDOMTextarea should keep value when switching to uncontrolled element if not changed",
+        "ReactDOMTextarea should keep value when switching to uncontrolled element if changed",
+        "ReactDOMTextarea should allow numbers as children",
+        "ReactDOMTextarea should allow booleans as children",
+        "ReactDOMTextarea should allow objects as children",
+        "ReactDOMTextarea should throw with multiple or invalid children",
+        "ReactDOMTextarea should unmount",
+        "ReactDOMTextarea should warn if value is null",
+        "ReactDOMTextarea should warn if value and defaultValue are specified",
+        "ReactDOMTextarea should not warn about missing onChange in uncontrolled textareas",
+        "ReactDOMTextarea does not set textContent if value is unchanged",
+        "ReactDOMTextarea When given a Symbol value treats initial Symbol value as an empty string",
+        "ReactDOMTextarea When given a Symbol value treats initial Symbol children as an empty string",
+        "ReactDOMTextarea When given a Symbol value treats updated Symbol value as an empty string",
+        "ReactDOMTextarea When given a Symbol value treats initial Symbol defaultValue as an empty string",
+        "ReactDOMTextarea When given a Symbol value treats updated Symbol defaultValue as an empty string",
+        "ReactDOMTextarea When given a function value treats initial function value as an empty string",
+        "ReactDOMTextarea When given a function value treats initial function children as an empty string",
+        "ReactDOMTextarea When given a function value treats updated function value as an empty string",
+        "ReactDOMTextarea When given a function value treats initial function defaultValue as an empty string",
+        "ReactDOMTextarea When given a function value treats updated function defaultValue as an empty string"
+      ],
+      "excluded": [
+        {
+          "name": "ReactDOMTextarea should render defaultValue for SSR",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMTextarea should render value for SSR",
+          "missingFeature": "html-fragment-parser"
+        },
+        {
+          "name": "ReactDOMTextarea should throw when value is set to a Temporal-like object",
+          "missingFeature": "uncaught-error-console"
+        }
+      ]
+    }
+  }
+}
