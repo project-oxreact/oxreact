@@ -235,6 +235,36 @@ function report(error: unknown): void {
   else host.console?.error(error);
 }
 
+// A browser invokes the listeners of an event it dispatches itself, such as
+// one for user input, with no script on the stack, so HTML's "clean up after
+// running script" performs a microtask checkpoint after each of them. A
+// listener's own dispatches, and dispatches from microtasks, run with
+// script on the stack and get none.
+let nativeCheckpoint: (() => void) | null = null;
+let listenerDepth = 0;
+
+/** Runs a host task whose dispatches perform a microtask checkpoint after each listener. */
+export function runNativeTask<T>(checkpoint: () => void, task: () => T): T {
+  const previous = nativeCheckpoint;
+  nativeCheckpoint = checkpoint;
+  try {
+    return task();
+  } finally {
+    nativeCheckpoint = previous;
+  }
+}
+
+function cleanUpAfterListener(): void {
+  const checkpoint = nativeCheckpoint;
+  if (listenerDepth !== 0 || checkpoint === null) return;
+  nativeCheckpoint = null;
+  try {
+    checkpoint();
+  } finally {
+    nativeCheckpoint = checkpoint;
+  }
+}
+
 function invoke(path: readonly PathStruct[], index: number, event: Event, state: EventState, capture: boolean): void {
   const struct = path[index];
   for (let preceding = index; preceding >= 0; preceding--) {
@@ -256,6 +286,7 @@ function invoke(path: readonly PathStruct[], index: number, event: Event, state:
     const previous = view?.event;
     // window.event stays out of shadow trees.
     if (view !== undefined && !struct.inShadowTree) view.event = event;
+    listenerDepth++;
     try {
       const callback = listener.callback;
       if (typeof callback === "function") callback.call(target, event);
@@ -263,6 +294,9 @@ function invoke(path: readonly PathStruct[], index: number, event: Event, state:
     } catch (error) {
       report(error);
     } finally {
+      listenerDepth--;
+      // The checkpoint belongs to the callback, so window.event is still set.
+      cleanUpAfterListener();
       if (view !== undefined) view.event = previous;
       state.passive = false;
     }

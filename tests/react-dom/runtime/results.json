@@ -1,0 +1,273 @@
+{
+  "reactVersion": "19.0.0",
+  "reactCommit": "7aa5dda3b3e4c2baa905a59b922ae7ec14734b24",
+  "releaseChannel": "stable",
+  "lane": "squark-js document runner: V8, squark-dom and the StaticDocument engine, one fresh realm per suite",
+  "summary": {
+    "total": 41,
+    "pass": 41,
+    "fail": 0,
+    "byMissingFeature": {
+      "html-fragment-parser": {
+        "total": 31,
+        "pass": 31
+      },
+      "selector-queries": {
+        "total": 8,
+        "pass": 8
+      },
+      "native-event-test-lane": {
+        "total": 2,
+        "pass": 2
+      }
+    }
+  },
+  "cases": [
+    {
+      "suite": "ReactDOMRoot-test.js",
+      "name": "ReactDOMRoot supports hydration",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMRoot-test.js",
+      "name": "ReactDOMRoot clears existing children",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMRoot-test.js",
+      "name": "ReactDOMRoot should not warn if mounting into non-empty node",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMRoot-test.js",
+      "name": "ReactDOMRoot errors if container is a comment node",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should skip dangerouslySetInnerHTML on web components",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should render null and undefined as empty but print other falsy values",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should not reset innerHTML for when children is null",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should empty element when removing innerHTML",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should transition from string content to innerHTML",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should transition from innerHTML to string content",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should transition from innerHTML to children in nested el",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should transition from children to innerHTML in nested el",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent whitespace renders innerHTML and preserves whitespace",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent whitespace render and then updates innerHTML and preserves whitespace",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent Attributes with aliases sets aliased attributes on SVG elements with a warning",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent Custom attributes allows Temporal-like objects as HTML (they are not coerced to strings first)",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent Hyphenated SVG elements the font-face element is not a custom element",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent Hyphenated SVG elements the font-face element does not allow unknown boolean values",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMTextComponent-test.js",
+      "name": "ReactDOMTextComponent can reconcile text from pre-rendered markup",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMEventListener-test.js",
+      "name": "ReactDOMEventListener Propagation should batch between handlers from different roots (discrete)",
+      "missingFeature": "native-event-test-lane",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMEventListener-test.js",
+      "name": "ReactDOMEventListener Propagation should batch between handlers from different roots (continuous)",
+      "missingFeature": "native-event-test-lane",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMEventListener-test.js",
+      "name": "ReactDOMEventListener should subscribe to scroll during hydration",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should render defaultValue for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should render bigint defaultValue for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should render value for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should render bigint value for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should render name attribute if it is supplied for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should not render name attribute if it is not supplied for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should control radio buttons",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should hydrate controlled radio buttons",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should hydrate uncontrolled radio buttons",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should check the correct radio when the selected name moves",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput shouldn't get tricked by changing radio names, part 2",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should control radio buttons if the tree updates during render (case 2; #26876)",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should not warn if radio value changes but never becomes uncontrolled",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMSelect-test.js",
+      "name": "ReactDOMSelect should support server-side rendering",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMSelect-test.js",
+      "name": "ReactDOMSelect should support server-side rendering with defaultValue",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMSelect-test.js",
+      "name": "ReactDOMSelect should support server-side rendering with dangerouslySetInnerHTML",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMSelect-test.js",
+      "name": "ReactDOMSelect should support server-side rendering with multiple",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMTextarea-test.js",
+      "name": "ReactDOMTextarea should render defaultValue for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMTextarea-test.js",
+      "name": "ReactDOMTextarea should render value for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    }
+  ]
+}
