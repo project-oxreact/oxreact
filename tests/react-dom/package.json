@@ -5,6 +5,6 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test": "node --test name-pattern.test.mjs prepare.test.mjs && node prepare.mjs && node run.mjs"
+    "test": "node --test name-pattern.test.mjs prepare.test.mjs runtime/runtime.test.mjs && node prepare.mjs && node run.mjs"
   }
 }

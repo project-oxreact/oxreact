@@ -54,3 +54,69 @@ The upstream tests for batching between different roots use a helper
 that patches jsdom's private implementation objects to simulate native
 dispatch. They need a squark-dom or runtime lane for that helper's
 interaction semantics.
+
+## Runtime lane
+
+The runtime lane runs the 41 excluded cases where the missing features
+exist: in squark-js's V8 realm with squark-dom on the real document engine
+(`StaticDocument`: the mirror, Stylo's selector matching and html5ever's
+fragment parser), with no window or GPU. [runtime/results.json](runtime/results.json)
+lists every case with `pass` or `fail`, the reason for each failure, and
+a count per missing feature.
+
+```sh
+timeout 900 node tests/react-dom/runtime/run.mjs
+```
+
+It needs the prepared React checkout (see Reproduce, or pass `--source`),
+a built squark-dom and a Rust toolchain. It takes about 10 seconds after
+the first `cargo` build of squark-js's tests, and exits non-zero when a
+case's status differs from results.json; `--update` rewrites the file.
+`--all` runs all 561 cases instead, as a control for the harness, and only
+writes `target/react-dom-runtime/report.json`.
+
+The runner has three steps.
+
+1. **Record.** React's upstream jsdom configuration runs the selected
+   cases once, unchanged except for a [transform](runtime/record/transform.cjs)
+   and a [resolver](runtime/record/resolver.cjs) that wrap React's own
+   preprocessor and Jest's default resolver and write down what they
+   return. Every selected case must pass in this run.
+2. **Bundle.** [bundle.mjs](runtime/bundle.mjs) packs the recorded module
+   code and resolutions, the packages Jest runs outside the test realm
+   (`expect`, `jest-mock`, `@jest/fake-timers`) and the harness into one
+   script, with paths under a virtual `/react` root.
+3. **Run.** `cargo test -p squark-js --test document -- --ignored
+   react_dom_lane_tests::react_dom_runtime_lane` evaluates the script in
+   a fresh document runner per suite, at Jest's URL `http://localhost/`,
+   pumps its tasks and frames, and writes the results.
+
+The harness in [runtime/harness](runtime/harness) stands in for Jest, so
+module code and resolution come only from the record:
+[lane.js](runtime/harness/lane.js) is jest-runtime's CommonJS registry
+(`jest.mock` factories, `requireActual`, `resetModules`, `isolateModules`
+and jest-resolve's haste-package fallback), jest-circus's `describe`, `it`
+and hooks with the name filter and 5-second test timeout, and the
+environment's `global`, `process`, `Error.stackTraceLimit` and legacy fake
+timers. [node-core.js](runtime/harness/node-core.js) gives the Node
+built-ins the recorded modules require; `util.format` is a port of Node's.
+[runtime.test.mjs](runtime/runtime.test.mjs), part of this package's
+`npm test`, checks that the lane selects exactly the excluded names and
+that results.json accounts for each of them, and tests the harness
+against Jest's semantics and Node's `util.format`. Run through the same
+harness in Node, the Node lane's 520 cases all pass.
+
+One upstream helper is replaced. `simulateEventDispatch` in
+`internal-test-utils` swaps jsdom's private `dispatchEvent` implementation
+for a fork that awaits a task between listeners. In the lane,
+[driver.js](runtime/harness/driver.js) replaces that export: the host
+hit-tests the node's centre on a presented frame and delivers native
+pointer input, a press and release for `click` and a move onto the node
+and off through the page margin for `mouseout`. squark-dom dispatches the
+events a user's interaction produces. The replacement checks that exactly
+one trusted event of the requested type reached the node.
+
+The harness does not attribute unhandled promise rejections to the
+running test, as jest-circus does, because the realm has no
+`unhandledrejection` event, and its `util.inspect` prints objects in
+Node's style without every detail of Node's.
