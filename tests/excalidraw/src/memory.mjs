@@ -19,11 +19,11 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 
 /**
- * Provisional peak-memory budget: a 296 MiB median peak measured under heavy
- * load, times 1.25, rounded up to 32 MiB. Replace it with the quiet-machine
- * median by the same rule.
+ * Peak-memory budget: the median peak of three runs on a quiet machine
+ * (311.1 and 308.1 MiB in two sets; RX 9060 XT, RADV, 2026-11-30), times
+ * 1.25, rounded up to 32 MiB.
  */
-export const MEMORY_LIMIT_BYTES = 384 * 1024 * 1024;
+export const MEMORY_LIMIT_BYTES = 416 * 1024 * 1024;
 export const MEMORY_RUNS = 3;
 export const PEAK_METHOD = "max(VmHWM before quit, VmRSS sampled every 100 ms)";
 export const MEMORY_WORKLOAD = Object.freeze([

@@ -24,9 +24,9 @@
 // `scripts/measure-excalidraw.sh --typing` writes tests/results/excalidraw/typing.json.
 
 /**
- * Provisional p95 budget for every target: Excalidraw's 32 ms p95 measured
- * under heavy load, times 1.5, rounded up to 5 ms (three 60 Hz refreshes).
- * Replace it with the quiet-machine p95 by the same rule.
+ * p95 budget for every target: Excalidraw's 31.6 ms p95 over 300 keys on a
+ * quiet machine (RX 9060 XT, RADV, 60 Hz, 2026-11-30), times 1.5, rounded
+ * up to 5 ms: three 60 Hz refreshes.
  */
 export const TYPING_P95_LIMIT_MS = 50;
 export const TYPING_KEYS = 100;
