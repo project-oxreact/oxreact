@@ -22,14 +22,15 @@ Stylo's Servo build knows 328 longhands and 75 shorthands, and 88 aliases for th
 | --- | ---: | :---: | --- |
 | [Supported](#supported) | 291 | true | Style computes it, and neither layout nor paint is known to skip it. |
 | [Supported with exceptions](#supported-with-exceptions) | 12 | true | Layout or paint ignores some of its values. |
-| [Ignored by layout](#ignored-by-layout) | 3 | true | Style computes it, but layout does not act on it. |
-| [Ignored by paint](#ignored-by-paint) | 6 | true | Style computes it, but paint does not draw it. |
+| [Ignored by layout](#ignored-by-layout) | 3 | false | Style computes it, but layout does not act on it. |
+| [Ignored by paint](#ignored-by-paint) | 6 | false | Style computes it, but paint does not draw it. |
 | [Dropped by style](#dropped-by-style) | 91 | false | Stylo knows the name but drops the declaration: a preference keeps it off, or the engine keeps it to itself. |
 | [Not known to Stylo](#not-known-to-stylo) | 273 in Chromium | false | Stylo drops it as any browser drops an unknown property. |
 
-`CSS.supports()` answers from Stylo, so it says `true` for a property that layout or paint ignores.
-Values such as `none` that ask for what the engine does anyway are never warned about; the tables
-below list them where they matter.
+`CSS.supports()` and `@supports` answer `false` for a declaration layout or paint ignores, including
+the ignored values of a property supported with exceptions, so an app takes its fallback path.
+Values such as `none` that ask for what the engine does anyway are supported and never warned
+about; the tables below list them where they matter.
 
 ### Supported with exceptions
 
