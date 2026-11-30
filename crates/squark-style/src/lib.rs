@@ -926,23 +926,14 @@ pub fn canvas_rgba8(value: &style::color::AbsoluteColor) -> [u8; 4] {
     .map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-/// What `CSS.supports(condition)` answers in a document at `url`.
+/// What `CSS.supports(condition)` answers in a document at `url`: the same
+/// as an `@supports` rule with that condition.
 fn evaluate_supports(condition: &str, url: &Url, quirks_mode: QuirksMode) -> bool {
     let url = url.clone().into();
-    let mut context = ParserContext::new(
-        Origin::Author,
-        &url,
-        Some(CssRuleType::Style),
-        ParsingMode::DEFAULT,
-        quirks_mode,
-        Default::default(),
-        None,
-        None,
-        Default::default(),
-    );
+    let mut context = support::supports_context(&url, quirks_mode);
     Parser::new(condition)
         .parse_entirely(style::stylesheets::supports_rule::parse_condition_or_declaration)
-        .is_ok_and(|condition| condition.eval(&mut context))
+        .is_ok_and(|condition| support::condition_holds(&condition, &mut context))
 }
 
 /// How many top-level rules Stylo keeps from author CSS, parsed as the
@@ -993,6 +984,14 @@ fn parse_sheet(source: &Source, document: &Document, origin: Origin) -> Document
         quirks,
         AllowImportRules::No,
     );
+    if source
+        .css
+        .as_bytes()
+        .windows(b"@supports".len())
+        .any(|window| window.eq_ignore_ascii_case(b"@supports"))
+    {
+        support::judge_supports_rules(&sheet);
+    }
     DocumentStyleSheet(Arc::new(sheet))
 }
 

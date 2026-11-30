@@ -1161,6 +1161,57 @@ fn css_supports_uses_stylo_for_declarations_and_selectors() {
 }
 
 #[test]
+fn supports_rules_and_css_supports_say_no_to_what_layout_or_paint_ignore() {
+    let mut fixture = Fixture::new(
+        "
+        div { width: 10px }
+        @supports (float: left) { .ignored { width: 20px } }
+        @supports not (float: left) { .fallback { width: 30px } }
+        @media screen {
+            @supports (display: grid) and (not (tab-size: 4)) { .nested { width: 40px } }
+        }
+        .outer { @supports (clip: rect(0, 0, 0, 0)) { width: 50px } }
+        @SUPPORTS (float: none) { .no-op { width: 60px } }
+        ",
+    );
+    let targets = ["ignored", "fallback", "nested", "outer", "no-op"]
+        .map(|class| fixture.element(BODY, "div", &[("class", class)]));
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let frame = input();
+    engine.update_layout(&frame).unwrap();
+    let widths = targets.map(|target| {
+        let QueryValue::Rect(rect) = engine
+            .query(&frame, Query::BoundingRect(id(target)))
+            .unwrap()
+        else {
+            panic!("expected bounds");
+        };
+        rect.size.width
+    });
+    // Floats are not laid out and clips are not painted, so the rules that
+    // ask for them stay off and the fallback applies; a value that asks
+    // for what the engine does anyway is supported.
+    assert_eq!(widths, [10.0, 30.0, 40.0, 10.0, 60.0]);
+
+    let supports = |text: &str| engine.css_supports(&text.encode_utf16().collect::<Vec<_>>());
+    assert!(!supports("(float: left)"));
+    assert!(!supports("float: LEFT !important"));
+    assert!(!supports("(Clip: rect(0, 0, 0, 0))"));
+    assert!(!supports("(display: table-caption)"));
+    assert!(!supports("(display: grid) and (tab-size: 4)"));
+    assert!(supports("(display: grid) or (tab-size: 4)"));
+    assert!(supports("not (float: left)"));
+    assert!(supports("(float: none)"));
+    assert!(supports("(tab-size: 8)"));
+    assert!(supports("(float: inherit)"));
+    assert!(supports("(display: table-cell)"));
+}
+
+#[test]
 #[ignore = "release timing probe"]
 fn markdown_fragment_parse_timing() {
     use std::{fmt::Write, hint::black_box};

@@ -148,6 +148,9 @@ fn table_is_valid_json() {
     assert_eq!(support("color")["support"], "supported");
     assert_eq!(support("float")["support"], "ignored");
     assert_eq!(support("float")["by"], "layout");
+    // CSS.supports and @supports say no to what layout or paint ignores.
+    assert_eq!(support("float")["cssSupports"], false);
+    assert_eq!(support("color")["cssSupports"], true);
     assert_eq!(support("mask-image")["support"], "dropped");
     assert_eq!(support("mask-image")["cssSupports"], false);
     let display = support("display");
@@ -155,4 +158,5 @@ fn table_is_valid_json() {
     assert_eq!(display["gaps"][0]["values"], "keywords");
     assert_eq!(display["gaps"][0]["list"][0], "table-caption");
     assert_eq!(display["gaps"][0]["consumer"], "layout");
+    assert_eq!(display["cssSupports"], true);
 }

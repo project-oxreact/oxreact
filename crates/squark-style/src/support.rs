@@ -12,6 +12,14 @@ use cssparser::{
 };
 use squark_types::NodeId;
 use style::context::QuirksMode;
+use style::parser::ParserContext;
+use style::servo_arc::Arc;
+use style::shared_lock::{Locked, SharedRwLockWriteGuard};
+use style::stylesheets::supports_rule::SupportsCondition;
+use style::stylesheets::{
+    CssRule, CssRuleType, CssRules, Origin, Stylesheet, SupportsRule, UrlExtraData,
+};
+use style_traits::ParsingMode;
 use url::Url;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -425,6 +433,131 @@ fn ignored(property: &str, value: &str) -> Option<Consumer> {
         .map(|gap| gap.consumer)
 }
 
+/// Whether a supports-condition declaration such as `float: left` names a
+/// value layout or paint ignores. Stylo parses those, but answering yes
+/// would send an app down the path for a browser that has the feature.
+fn ignores_declaration(declaration: &str) -> bool {
+    let Some((property, value)) = declaration.split_once(':') else {
+        return false;
+    };
+    let property = property.trim().to_ascii_lowercase();
+    matches!(
+        ignored(&property, value),
+        Some(Consumer::Layout | Consumer::Paint)
+    )
+}
+
+fn names_ignored_declaration(condition: &SupportsCondition) -> bool {
+    match condition {
+        SupportsCondition::Not(inner) | SupportsCondition::Parenthesized(inner) => {
+            names_ignored_declaration(inner)
+        }
+        SupportsCondition::And(all) | SupportsCondition::Or(all) => {
+            all.iter().any(names_ignored_declaration)
+        }
+        SupportsCondition::Declaration(declaration) => ignores_declaration(&declaration.0),
+        _ => false,
+    }
+}
+
+/// What `CSS.supports()` and `@supports` answer: Stylo's verdict, except that
+/// a declaration layout or paint ignores is not supported.
+pub(crate) fn condition_holds(condition: &SupportsCondition, context: &mut ParserContext) -> bool {
+    match condition {
+        SupportsCondition::Not(inner) => !condition_holds(inner, context),
+        SupportsCondition::Parenthesized(inner) => condition_holds(inner, context),
+        SupportsCondition::And(all) => all.iter().all(|inner| condition_holds(inner, context)),
+        SupportsCondition::Or(any) => any.iter().any(|inner| condition_holds(inner, context)),
+        SupportsCondition::Declaration(declaration) => {
+            declaration.eval(context) && !ignores_declaration(&declaration.0)
+        }
+        other => other.eval(context),
+    }
+}
+
+/// Re-judges the `@supports` rules of a freshly parsed sheet whose condition
+/// names an ignored declaration, so each applies exactly when
+/// `CSS.supports()` says its condition holds. Stylo judged them while
+/// parsing, from its parser alone.
+pub(crate) fn judge_supports_rules(sheet: &Stylesheet) {
+    let lock = &sheet.shared_lock;
+    let (rules, url_data, quirks_mode) = {
+        let guard = lock.read();
+        let contents = sheet.contents.read_with(&guard);
+        (
+            contents.rules.clone(),
+            contents.url_data.clone(),
+            contents.quirks_mode,
+        )
+    };
+    let mut context = supports_context(&url_data, quirks_mode);
+    let mut guard = lock.write();
+    judge_rules(&rules, &mut context, &mut guard);
+}
+
+/// The context Stylo evaluates supports conditions in: one that allows
+/// declarations, as a style rule's body does.
+pub(crate) fn supports_context(
+    url_data: &UrlExtraData,
+    quirks_mode: QuirksMode,
+) -> ParserContext<'_> {
+    ParserContext::new(
+        Origin::Author,
+        url_data,
+        Some(CssRuleType::Style),
+        ParsingMode::DEFAULT,
+        quirks_mode,
+        Default::default(),
+        None,
+        None,
+        Default::default(),
+    )
+}
+
+fn judge_rules(
+    rules: &Arc<Locked<CssRules>>,
+    context: &mut ParserContext,
+    guard: &mut SharedRwLockWriteGuard,
+) {
+    let mut nested = Vec::new();
+    let mut style_rules = Vec::new();
+    for rule in &mut rules.write_with(guard).0 {
+        if let CssRule::Supports(supports) = rule
+            && names_ignored_declaration(&supports.condition)
+        {
+            let enabled = condition_holds(&supports.condition, context);
+            if enabled != supports.enabled {
+                *rule = CssRule::Supports(Arc::new(SupportsRule {
+                    condition: supports.condition.clone(),
+                    rules: supports.rules.clone(),
+                    enabled,
+                    source_location: supports.source_location,
+                }));
+            }
+        }
+        match rule {
+            CssRule::Supports(rule) => nested.push(rule.rules.clone()),
+            CssRule::Media(rule) => nested.push(rule.rules.clone()),
+            CssRule::Container(rule) => nested.push(rule.rules.clone()),
+            CssRule::Document(rule) => nested.push(rule.rules.clone()),
+            CssRule::LayerBlock(rule) => nested.push(rule.rules.clone()),
+            CssRule::Scope(rule) => nested.push(rule.rules.clone()),
+            CssRule::StartingStyle(rule) => nested.push(rule.rules.clone()),
+            CssRule::AppearanceBase(rule) => nested.push(rule.rules.clone()),
+            CssRule::Style(rule) => style_rules.push(rule.clone()),
+            _ => {}
+        }
+    }
+    for rule in style_rules {
+        if let Some(rules) = rule.write_with(guard).rules.clone() {
+            nested.push(rules);
+        }
+    }
+    for rules in nested {
+        judge_rules(&rules, context, guard);
+    }
+}
+
 fn matches_engine(property: &str, value: &str) -> bool {
     let named = unaliased(property);
     NO_OPS
@@ -481,7 +614,9 @@ pub struct PropertySupport {
     /// Values that ask for what the engine does anyway, so no warning
     /// names them.
     pub no_ops: Vec<&'static str>,
-    /// What `CSS.supports` answers for the property with a CSS-wide keyword.
+    /// What `CSS.supports` answers for the property with a value other
+    /// than a CSS-wide keyword or a no-op: false when Stylo drops it or
+    /// layout or paint ignores every value.
     pub css_supports: bool,
 }
 
@@ -533,16 +668,19 @@ pub fn properties() -> Vec<PropertySupport> {
                     }
                 }
             }
-            PropertySupport {
-                name,
-                kind,
-                support: support(name),
-                no_ops,
-                css_supports: crate::evaluate_supports(
+            let support = support(name);
+            let css_supports = !matches!(support, Support::Ignored(_))
+                && crate::evaluate_supports(
                     &format!("{name}: inherit"),
                     &table_url(),
                     QuirksMode::NoQuirks,
-                ),
+                );
+            PropertySupport {
+                name,
+                kind,
+                support,
+                no_ops,
+                css_supports,
             }
         })
         .collect();
@@ -726,7 +864,7 @@ p { clear: none; writing-mode: horizontal-tb; }
         let float = property("float");
         assert_eq!(float.support, Support::Ignored(Consumer::Layout));
         assert_eq!(float.no_ops, ["none", "normal"]);
-        assert!(float.css_supports);
+        assert!(!float.css_supports);
         assert_eq!(ignored("float", "left"), Some(Consumer::Layout));
         assert_eq!(ignored("float", "none"), None);
 
@@ -805,10 +943,14 @@ p { clear: none; writing-mode: horizontal-tb; }
             for value in &property.no_ops {
                 assert_eq!(ignored(name, value), None, "{name}: {value}");
             }
-            // Only what Stylo drops is what `CSS.supports` denies.
+            // `CSS.supports` denies what Stylo drops and what layout or
+            // paint ignores whatever the value.
             assert_eq!(
                 property.css_supports,
-                property.support != Support::Dropped,
+                matches!(
+                    property.support,
+                    Support::Supported | Support::Exceptions(_)
+                ),
                 "{name}"
             );
         }
