@@ -86,6 +86,13 @@ place, and the patch is recorded, as `vendor/stylo/PATCHES.md` and `NOTICE`
 do for Stylo. Nothing under the GPL, LGPL or AGPL goes into a crate, a
 package or a build output; a GPL tool that is only run is fine.
 
+Test apps under `apps/` and test fixtures may also use fonts under the SIL
+OFL-1.1, such as KaTeX's, never in a crate or a published package. A
+package that only test apps install and that no build output contains may
+come in under another permissive licence when `scripts/check-licenses.mjs`
+names it, with the licence and the reason, in `APP_ONLY_EXCEPTIONS`; the
+check fails if a workspace outside `apps/` comes to depend on it.
+
 Code copied or forked into the repository keeps its original copyright
 header and is recorded in `NOTICE` with its licence and exact commit.
 `deny.toml` (cargo-deny) and the npm licence check in `scripts/` enforce
