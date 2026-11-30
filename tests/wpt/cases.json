@@ -88,7 +88,5 @@
   "shadow-dom/historical.html",
   "shadow-dom/imperative-slot-api-cross-shadow-root.html",
   "shadow-dom/imperative-slot-api-disconnected.html",
-  "shadow-dom/input-type-radio.html",
-  "uievents/constructors/event-getmodifierstate.html",
-  "uievents/constructors/inputevent-constructor.html"
+  "shadow-dom/input-type-radio.html"
 ]

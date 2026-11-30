@@ -8,7 +8,7 @@
     ".": "./run.mjs"
   },
   "scripts": {
-    "test": "node --experimental-vm-modules --test wpt.test.mjs canvas/canvas.test.mjs ui/actions.test.mjs"
+    "test": "node --experimental-vm-modules --test wpt.test.mjs canvas/canvas.test.mjs ui/actions.test.mjs ui/ui.test.mjs"
   },
   "dependencies": {
     "parse5": "8.1.1"
