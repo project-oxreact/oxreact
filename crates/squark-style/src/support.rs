@@ -419,16 +419,27 @@ fn ignored(property: &str, value: &str) -> Option<Consumer> {
     if dropped_by_style(property) {
         return Some(Consumer::Style);
     }
+    let property = unaliased(property);
     GAPS.iter()
         .find(|gap| gap.properties.contains(&property) && gap.values.matches(value))
         .map(|gap| gap.consumer)
 }
 
 fn matches_engine(property: &str, value: &str) -> bool {
+    let named = unaliased(property);
     NO_OPS
         .iter()
-        .any(|(properties, values)| properties.contains(&property) && values.contains(&value))
+        .any(|(properties, values)| properties.contains(&named) && values.contains(&value))
         || dropped_by_style(property) && DROPPED_NO_OPS.contains(&value)
+}
+
+/// The property an alias such as `-webkit-background-clip` names, which the
+/// gaps list. Other names, known or not, stay as they are.
+fn unaliased(property: &str) -> &str {
+    style::properties::PropertyId::parse_unchecked(property, None)
+        .ok()
+        .and_then(|id| id.non_custom_id())
+        .map_or(property, |id| id.unaliased().name())
 }
 
 /// Whether Stylo knows the property but drops it because its preference is
@@ -480,6 +491,7 @@ pub fn support(property: &str) -> Support {
     if dropped_by_style(property) {
         return Support::Dropped;
     }
+    let property = unaliased(property);
     let gaps: Vec<Gap> = GAPS
         .iter()
         .filter(|gap| gap.properties.contains(&property))
@@ -511,7 +523,7 @@ pub fn properties() -> Vec<PropertySupport> {
             };
             let mut no_ops: Vec<&'static str> = NO_OPS
                 .iter()
-                .filter(|(properties, _)| properties.contains(&name))
+                .filter(|(properties, _)| properties.contains(&unaliased(name)))
                 .flat_map(|(_, values)| values.iter().copied())
                 .collect();
             if dropped_by_style(name) {
@@ -745,6 +757,20 @@ p { clear: none; writing-mode: horizontal-tb; }
         }));
         assert_eq!(ignored("display", "table-caption"), Some(Consumer::Layout));
         assert_eq!(ignored("display", "flex"), None);
+
+        // An alias is judged as the property it names.
+        let clip = property("-webkit-background-clip");
+        assert_eq!(clip.kind, PropertyKind::Alias("background-clip"));
+        assert_eq!(clip.support, property("background-clip").support);
+        assert_eq!(
+            ignored("-webkit-background-clip", "text"),
+            Some(Consumer::Paint)
+        );
+        assert_eq!(
+            property("-webkit-backface-visibility").support,
+            Support::Ignored(Consumer::Paint)
+        );
+        assert_eq!(ignored("-webkit-backface-visibility", "visible"), None);
 
         assert_eq!(property("columns").kind, PropertyKind::Shorthand);
         assert_eq!(
