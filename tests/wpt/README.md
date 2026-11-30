@@ -4,8 +4,10 @@
 The files in `vendor/` (including `vendor/resources/testharness.js`) are
 unmodified upstream WPT files pinned at
 [f4d3f2eba09697ebcb2f338b8f2d709a3ce85217](https://github.com/web-platform-tests/wpt/tree/f4d3f2eba09697ebcb2f338b8f2d709a3ce85217).
-The [BSD 3-Clause licence](vendor/LICENSE.md) applies to those files.
-[cases.json](cases.json) lists all entry points in the subset, and
+The [BSD 3-Clause licence](vendor/LICENSE.md) applies to those files, except
+`vendor/fonts/Ahem.ttf`, which is in the public domain (CC0 where that is not
+recognised), as its name table says.
+[cases.json](cases.json) lists all entry points in the DOM subset, and
 [expected-failures.json](expected-failures.json) maps any known failing file or
 `file::subtest` to its missing feature for test reports.
 
@@ -17,6 +19,19 @@ methods Excalidraw uses, at the same pinned revision, in `cases.json`
 Chromium is the reference, and `--engine native` runs the same files in the
 packed runtime. See
 [canvas/README.md](canvas/README.md).
+
+## UI Events, Pointer Events and observer subsets
+
+[ui/](ui/) runs the UI Events, Pointer Events, ResizeObserver and
+IntersectionObserver subsets, whose pages are in this `vendor/` tree at their
+upstream paths, at the same pinned revision. Chromium runs every case; the
+pure DOM files also run in this Node runner, and the rest in the packed native
+runtime, with `testdriver.js` input performed through CDP and test-control.
+The two `uievents/constructors/` files moved there from `cases.json`. See
+[ui/README.md](ui/README.md).
+
+The page lanes the canvas and UI subsets share (static server, report probe,
+Chromium and native loops) are in [lanes.mjs](lanes.mjs).
 
 ## How it works
 

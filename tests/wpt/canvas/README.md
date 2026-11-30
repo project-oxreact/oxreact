@@ -57,6 +57,10 @@ the vendor trees, launches headless Chromium (`SQUARK_CHROMIUM_PATH` or
 `/usr/bin/chromium`) with the same deterministic flags as the reftests, and
 collects results by appending a collector to `testharnessreport.js` — the first
 script after `testharness.js`, so nothing completes before it is registered.
+The server, the collector and both engines' loops are the page lanes in
+[../lanes.mjs](../lanes.mjs), which the UI Events, Pointer Events and observer
+subsets ([../ui/](../ui/README.md)) share. A summary marks an expected failure
+that passes as `stale`.
 
 The browser is the pinned reference Chromium from `scripts/chromium-path.mjs`
 (`SQUARK_CHROMIUM_PATH`, then Playwright's pinned Chrome for Testing, then the

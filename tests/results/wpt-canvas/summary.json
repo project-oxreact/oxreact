@@ -4,6 +4,7 @@
   "total": 66,
   "passed": 66,
   "failed": 0,
+  "stale": [],
   "passRate": 1,
   "subtestsTotal": 69,
   "subtestsPassed": 69,
@@ -12,7 +13,9 @@
       "file": "element/drawing-images-to-the-canvas/2d.drawImage.3arg.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -21,7 +24,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -29,7 +33,9 @@
       "file": "element/drawing-images-to-the-canvas/2d.drawImage.5arg.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -38,7 +44,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -46,7 +53,9 @@
       "file": "element/drawing-images-to-the-canvas/2d.drawImage.9arg.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -55,7 +64,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -63,7 +73,9 @@
       "file": "element/drawing-images-to-the-canvas/2d.drawImage.alpha.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -72,7 +84,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -80,7 +93,9 @@
       "file": "element/drawing-images-to-the-canvas/2d.drawImage.canvas.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -89,7 +104,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -97,7 +113,9 @@
       "file": "element/drawing-images-to-the-canvas/2d.drawImage.transform.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -106,7 +124,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -114,7 +133,9 @@
       "file": "element/drawing-rectangles-to-the-canvas/2d.clearRect.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -123,7 +144,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -131,7 +153,9 @@
       "file": "element/drawing-rectangles-to-the-canvas/2d.clearRect.transform.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -140,7 +164,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -148,7 +173,9 @@
       "file": "element/drawing-rectangles-to-the-canvas/2d.fillRect.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -157,7 +184,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -165,7 +193,9 @@
       "file": "element/drawing-rectangles-to-the-canvas/2d.fillRect.transform.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -174,7 +204,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -182,7 +213,9 @@
       "file": "element/drawing-rectangles-to-the-canvas/2d.strokeRect.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -191,7 +224,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -199,7 +233,9 @@
       "file": "element/drawing-rectangles-to-the-canvas/2d.strokeRect.clip.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -208,7 +244,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -216,7 +253,9 @@
       "file": "element/fill-and-stroke-styles/2d.fillStyle.default.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -225,7 +264,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -233,7 +273,9 @@
       "file": "element/fill-and-stroke-styles/2d.fillStyle.get.solid.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -242,7 +284,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -250,7 +293,9 @@
       "file": "element/fill-and-stroke-styles/2d.fillStyle.invalidstring.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -259,7 +304,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -267,7 +313,9 @@
       "file": "element/fill-and-stroke-styles/2d.fillStyle.parse.css-color-4-hsl-1.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -276,7 +324,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -284,7 +333,9 @@
       "file": "element/fill-and-stroke-styles/2d.fillStyle.parse.hex3.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -293,7 +344,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -301,7 +353,9 @@
       "file": "element/fill-and-stroke-styles/2d.strokeStyle.default.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -310,7 +364,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -318,7 +373,9 @@
       "file": "element/line-styles/2d.line.cap.round.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -327,7 +384,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -335,7 +393,9 @@
       "file": "element/line-styles/2d.line.defaults.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -344,7 +404,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -352,7 +413,9 @@
       "file": "element/line-styles/2d.line.join.miter.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -361,7 +424,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -369,7 +433,9 @@
       "file": "element/line-styles/2d.line.join.round.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -378,7 +444,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -386,7 +453,9 @@
       "file": "element/line-styles/2d.line.width.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -395,7 +464,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -403,7 +473,9 @@
       "file": "element/line-styles/2d.line.width.scaledefault.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -412,7 +484,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -420,7 +493,9 @@
       "file": "element/path-objects/2d.path.arc.shape.1.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -429,7 +504,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -437,7 +513,9 @@
       "file": "element/path-objects/2d.path.bezierCurveTo.shape.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -446,7 +524,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -454,7 +533,9 @@
       "file": "element/path-objects/2d.path.clip.basic.1.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -463,7 +544,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -471,7 +553,9 @@
       "file": "element/path-objects/2d.path.clip.intersect.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -480,7 +564,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -488,7 +573,9 @@
       "file": "element/path-objects/2d.path.closePath.newline.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -497,7 +584,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -505,7 +593,9 @@
       "file": "element/path-objects/2d.path.ellipse.basics.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -514,7 +604,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -522,7 +613,9 @@
       "file": "element/path-objects/2d.path.fill.overlap.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -531,7 +624,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -539,7 +633,9 @@
       "file": "element/path-objects/2d.path.fill.winding.evenodd.1.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -548,7 +644,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -556,7 +653,9 @@
       "file": "element/path-objects/2d.path.lineTo.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -565,7 +664,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -573,7 +673,9 @@
       "file": "element/path-objects/2d.path.moveTo.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -582,7 +684,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -590,7 +693,9 @@
       "file": "element/path-objects/2d.path.quadraticCurveTo.shape.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -599,7 +704,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -607,7 +713,9 @@
       "file": "element/path-objects/2d.path.rect.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -616,7 +724,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -624,7 +733,9 @@
       "file": "element/path-objects/2d.path.roundrect.1.radius.double.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -633,7 +744,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -641,7 +753,9 @@
       "file": "element/path-objects/2d.path.roundrect.2.radii.1.double.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -650,7 +764,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -658,7 +773,9 @@
       "file": "element/path-objects/2d.path.roundrect.radius.none.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -667,7 +784,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -675,7 +793,9 @@
       "file": "element/path-objects/2d.path.stroke.overlap.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -684,7 +804,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -692,7 +813,9 @@
       "file": "element/path-objects/2d.path.stroke.prune.curve.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -701,7 +824,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -709,7 +833,9 @@
       "file": "element/path-objects/2d.path.stroke.scale1.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -718,7 +844,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -726,7 +853,9 @@
       "file": "element/pixel-manipulation/2d.imageData.create1.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -735,7 +864,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -743,7 +873,9 @@
       "file": "element/pixel-manipulation/2d.imageData.get.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -752,7 +884,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -760,7 +893,9 @@
       "file": "element/pixel-manipulation/2d.imageData.get.order.rgb.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -769,7 +904,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -777,7 +913,9 @@
       "file": "element/pixel-manipulation/2d.imageData.object.properties.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -786,7 +924,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -794,7 +933,9 @@
       "file": "element/pixel-manipulation/2d.imageData.put.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -803,7 +944,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -811,7 +953,9 @@
       "file": "element/pixel-manipulation/2d.imageData.put.dirty.rect1.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -820,7 +964,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -828,7 +973,9 @@
       "file": "element/text/2d.text.align.valid.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -837,7 +984,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -845,7 +993,9 @@
       "file": "element/text/2d.text.baseline.valid.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -854,7 +1004,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -862,7 +1013,9 @@
       "file": "element/text/2d.text.draw.align.center.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -871,7 +1024,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -879,7 +1033,9 @@
       "file": "element/text/2d.text.draw.baseline.alphabetic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -888,7 +1044,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -896,7 +1053,9 @@
       "file": "element/text/2d.text.draw.fill.maxWidth.bound.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -905,7 +1064,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -913,7 +1073,9 @@
       "file": "element/text/2d.text.font.parse.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -922,7 +1084,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -930,7 +1093,9 @@
       "file": "element/text/2d.text.measure.width.space.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -939,7 +1104,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -947,7 +1113,9 @@
       "file": "element/the-canvas-state/2d.state.saverestore.bitmap.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -956,7 +1124,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -964,7 +1133,9 @@
       "file": "element/the-canvas-state/2d.state.saverestore.clip.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -973,7 +1144,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -981,7 +1153,9 @@
       "file": "element/the-canvas-state/2d.state.saverestore.fillStyle.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 4,
       "subtestsPassed": 4,
       "subtests": [
@@ -990,28 +1164,32 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         },
         {
           "name": "save() does not modify fillStyle, for a canvas of size (300, 150).",
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         },
         {
           "name": "save()/restore() restores fillStyle, for a canvas of size (0, 0).",
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         },
         {
           "name": "save() does not modify fillStyle, for a canvas of size (0, 0).",
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -1019,7 +1197,9 @@
       "file": "element/the-canvas-state/2d.state.saverestore.stack.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -1028,7 +1208,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -1036,7 +1217,9 @@
       "file": "element/the-canvas-state/2d.state.saverestore.transformation.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -1045,7 +1228,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -1053,7 +1237,9 @@
       "file": "element/transformations/2d.transformation.order.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -1062,7 +1248,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -1070,7 +1257,9 @@
       "file": "element/transformations/2d.transformation.rotate.radians.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -1079,7 +1268,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -1087,7 +1277,9 @@
       "file": "element/transformations/2d.transformation.scale.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -1096,7 +1288,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -1104,7 +1297,9 @@
       "file": "element/transformations/2d.transformation.setTransform.skewed.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -1113,7 +1308,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -1121,7 +1317,9 @@
       "file": "element/transformations/2d.transformation.transform.multiply.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -1130,7 +1328,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     },
@@ -1138,7 +1337,9 @@
       "file": "element/transformations/2d.transformation.translate.basic.html",
       "status": "ok",
       "harnessStatus": "PASS",
+      "harnessMessage": "",
       "pass": true,
+      "stale": false,
       "subtestsTotal": 1,
       "subtestsPassed": 1,
       "subtests": [
@@ -1147,7 +1348,8 @@
           "status": "PASS",
           "message": "",
           "pass": true,
-          "expected": null
+          "expected": null,
+          "stale": false
         }
       ]
     }

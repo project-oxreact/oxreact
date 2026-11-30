@@ -1,0 +1,239 @@
+{
+  "engine": "node",
+  "revision": "f4d3f2eba09697ebcb2f338b8f2d709a3ce85217",
+  "total": 15,
+  "passed": 15,
+  "failed": 0,
+  "stale": [],
+  "passRate": 1,
+  "subtestsTotal": 135,
+  "subtestsPassed": 131,
+  "cases": [
+    {
+      "file": "uievents/constructors/event-getmodifierstate.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 16,
+      "subtestsPassed": 16,
+      "subtests": []
+    },
+    {
+      "file": "uievents/constructors/inputevent-constructor.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 5,
+      "subtestsPassed": 5,
+      "subtests": []
+    },
+    {
+      "file": "uievents/focusevents/blur-relatedTarget.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 2,
+      "subtestsPassed": 2,
+      "subtests": []
+    },
+    {
+      "file": "uievents/getModifierState.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 7,
+      "subtestsPassed": 7,
+      "subtests": []
+    },
+    {
+      "file": "uievents/historical.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 2,
+      "subtestsPassed": 2,
+      "subtests": []
+    },
+    {
+      "file": "uievents/keyboard/keyboardevent-legacy.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 1,
+      "subtestsPassed": 1,
+      "subtests": []
+    },
+    {
+      "file": "uievents/legacy-domevents-tests/approved/dispatchEvent.click.checkbox.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 2,
+      "subtestsPassed": 2,
+      "subtests": []
+    },
+    {
+      "file": "uievents/legacy-domevents-tests/approved/stopImmediatePropagation.effect.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 1,
+      "subtestsPassed": 1,
+      "subtests": []
+    },
+    {
+      "file": "uievents/legacy-domevents-tests/approved/stopPropagation.deferred.effect.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 1,
+      "subtestsPassed": 1,
+      "subtests": []
+    },
+    {
+      "file": "uievents/legacy-domevents-tests/submissions/Microsoft/converted/EventListener.dispatch.new.event.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 1,
+      "subtestsPassed": 1,
+      "subtests": []
+    },
+    {
+      "file": "uievents/legacy/Event-subclasses-init.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 4,
+      "subtestsPassed": 4,
+      "subtests": []
+    },
+    {
+      "file": "uievents/ui_event_pseudo_target.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 2,
+      "subtestsPassed": 0,
+      "subtests": [
+        {
+          "name": "pseudoTarget on UIEvent.prototype",
+          "status": "FAIL",
+          "message": "assert_true: UIEvent.prototype should expose pseudoTarget expected true got false",
+          "pass": true,
+          "expected": "UIEvent.pseudoTarget is not implemented",
+          "stale": false
+        },
+        {
+          "name": "MouseEvent inherits pseudoTarget",
+          "status": "FAIL",
+          "message": "assert_true: MouseEvent.prototype should inherit pseudoTarget expected true got false",
+          "pass": true,
+          "expected": "UIEvent.pseudoTarget is not implemented",
+          "stale": false
+        }
+      ]
+    },
+    {
+      "file": "pointerevents/persistentDeviceId/pointer-event-has-persistentdeviceid-from-pointer-event-init.tentative.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 2,
+      "subtestsPassed": 0,
+      "subtests": [
+        {
+          "name": "PointerEvent.persistentDeviceId via PointerEventInit",
+          "status": "FAIL",
+          "message": "assert_equals: persistentDeviceId is populated expected (number) 1001 but got (undefined) undefined",
+          "pass": true,
+          "expected": "PointerEvent.persistentDeviceId (tentative) is not implemented",
+          "stale": false
+        },
+        {
+          "name": "No persistentDeviceId in PointerEventInit",
+          "status": "FAIL",
+          "message": "assert_equals: expected (number) 0 but got (undefined) undefined",
+          "pass": true,
+          "expected": "PointerEvent.persistentDeviceId (tentative) is not implemented",
+          "stale": false
+        }
+      ]
+    },
+    {
+      "file": "pointerevents/pointerevent_constructor.https.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 64,
+      "subtestsPassed": 64,
+      "subtests": []
+    },
+    {
+      "file": "pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html",
+      "status": "ok",
+      "harnessStatus": "OK",
+      "pass": true,
+      "stale": false,
+      "staleKeys": [],
+      "subtestsTotal": 25,
+      "subtestsPassed": 25,
+      "subtests": []
+    }
+  ],
+  "status": "passing",
+  "bySubset": {
+    "uievents": {
+      "files": 12,
+      "passed": 12,
+      "subtestsTotal": 44,
+      "subtestsPassed": 42
+    },
+    "pointerevents": {
+      "files": 3,
+      "passed": 3,
+      "subtestsTotal": 91,
+      "subtestsPassed": 89
+    },
+    "resize-observer": {
+      "files": 0,
+      "passed": 0,
+      "subtestsTotal": 0,
+      "subtestsPassed": 0
+    },
+    "intersection-observer": {
+      "files": 0,
+      "passed": 0,
+      "subtestsTotal": 0,
+      "subtestsPassed": 0
+    }
+  }
+}

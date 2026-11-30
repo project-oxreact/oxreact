@@ -110,3 +110,60 @@ test("trusted pointer moves report movement since the pointer's last position an
     ["pointerdown", 0, 0, 20, 20, []],
   ]);
 });
+
+test("windows, documents and SVG elements have the global event handlers HTML elements have", () => {
+  const global = {};
+  const document = installDOM(global);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  for (const target of [global, document, svg, document.createElement("span")]) {
+    for (const name of ["onload", "onclick", "onpointerdown", "onlostpointercapture", "onkeydown"]) {
+      assert(name in target, `${name} on ${target.constructor.name}`);
+      assert.equal(target[name], null, `${name} on ${target.constructor.name}`);
+    }
+  }
+  const seen = [];
+  global.onload = (event) => seen.push(event.type);
+  svg.onpointerdown = (event) => seen.push(event.type);
+  global.dispatchEvent(new Event("load"));
+  svg.dispatchEvent(new PointerEvent("pointerdown"));
+  assert.deepEqual(seen, ["load", "pointerdown"]);
+  // Window keeps its own onerror, which receives the error's five arguments.
+  global.onerror = (message) => seen.push(message);
+  global.dispatchEvent(new global.ErrorEvent("error", { message: "boom" }));
+  assert.deepEqual(seen, ["load", "pointerdown", "boom"]);
+});
+
+test("UI event constructors have length 1, as WebIDL gives the dictionary a default", () => {
+  for (const Type of [UIEvent, FocusEvent, MouseEvent, KeyboardEvent, CompositionEvent, InputEvent, WheelEvent, PointerEvent]) {
+    assert.equal(Type.length, 1, Type.name);
+  }
+});
+
+test("PointerEvent carries tilt, twist and spherical angles, converting a pair given alone", () => {
+  const plain = new PointerEvent("pointerdown");
+  assert.deepEqual(
+    [plain.tiltX, plain.tiltY, plain.twist, plain.tangentialPressure, plain.altitudeAngle, plain.azimuthAngle],
+    [0, 0, 0, 0, Math.PI / 2, 0],
+  );
+  const tilted = new PointerEvent("pointerdown", { tiltX: 0, tiltY: -45, twist: 30, tangentialPressure: 0.5 });
+  assert.deepEqual([tilted.altitudeAngle, tilted.azimuthAngle], [Math.PI / 4, 3 * Math.PI / 2]);
+  assert.deepEqual([tilted.twist, tilted.tangentialPressure], [30, 0.5]);
+  const angled = new PointerEvent("pointerdown", { azimuthAngle: Math.PI, altitudeAngle: Math.PI / 4 });
+  assert.deepEqual([angled.tiltX, angled.tiltY], [-45, 0]);
+  // tiltX is a long: a rounding residue never shows as -0.
+  assert(Object.is(new PointerEvent("pointerdown", { azimuthAngle: Math.PI / 2, altitudeAngle: Math.PI / 4 }).tiltX, 0));
+  // Both pairs given: neither is converted.
+  const both = new PointerEvent("pointerdown", { tiltX: 45, azimuthAngle: Math.PI / 4 });
+  assert.deepEqual([both.tiltX, both.tiltY, both.altitudeAngle, both.azimuthAngle], [45, 0, Math.PI / 2, Math.PI / 4]);
+});
+
+test("PointerEvent keeps the coalesced and predicted events it was given", () => {
+  const first = new PointerEvent("pointermove", { clientX: 1 });
+  const second = new PointerEvent("pointermove", { clientX: 2 });
+  const event = new PointerEvent("pointermove", { coalescedEvents: [first], predictedEvents: [first, second] });
+  assert.deepEqual(event.getCoalescedEvents(), [first]);
+  assert.deepEqual(event.getPredictedEvents(), [first, second]);
+  assert.notEqual(event.getPredictedEvents(), event.getPredictedEvents());
+  assert.deepEqual(new PointerEvent("pointermove").getPredictedEvents(), []);
+  assert.throws(() => new PointerEvent("pointermove", { predictedEvents: [new MouseEvent("mousemove")] }), TypeError);
+});
