@@ -8,7 +8,13 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { isSpdxAllowed } from "../../../scripts/check-licenses.mjs";
+import os from "node:os";
+import {
+  APP_ONLY_EXCEPTIONS,
+  checkWorkspaceLicenses,
+  isSpdxAllowed,
+  workspacesReaching,
+} from "../../../scripts/check-licenses.mjs";
 import {
   chromiumVersion,
   findChromiumPath,
@@ -115,6 +121,74 @@ test("isSpdxAllowed enforces AGENTS.md licence policy", () => {
   assert.equal(isSpdxAllowed("MIT AND GPL-2.0-only"), false);
   assert.equal(isSpdxAllowed(""), false);
   assert.equal(isSpdxAllowed(null), false);
+  assert.equal(isSpdxAllowed("Unlicense"), false);
+});
+
+test("workspacesReaching follows package-lock resolution, links and cycles", () => {
+  const lock = {
+    packages: {
+      "": { devDependencies: { tool: "1" } },
+      "apps/demo": { dependencies: { router: "1", "@scope/lib": "1" } },
+      "packages/lib": { dependencies: { a: "1" } },
+      "node_modules/@scope/lib": { link: true, resolved: "packages/lib" },
+      "node_modules/tool": {},
+      "node_modules/router": { dependencies: { bot: "5" } },
+      "node_modules/bot": { license: "Unlicense" },
+      "node_modules/a": { dependencies: { b: "1" } },
+      "node_modules/b": { dependencies: { a: "1" } },
+    },
+  };
+  assert.deepEqual(workspacesReaching(lock, "bot"), ["apps/demo"]);
+  // A package's own nested copy is found before the hoisted one, and a
+  // dependency cycle on the way still reaches it.
+  lock.packages["node_modules/b"].dependencies.wrap = "1";
+  lock.packages["node_modules/wrap"] = { dependencies: { bot: "4" } };
+  lock.packages["node_modules/wrap/node_modules/bot"] = { license: "Unlicense" };
+  assert.deepEqual(workspacesReaching(lock, "bot"), ["apps/demo", "packages/lib"]);
+  assert.deepEqual(workspacesReaching(lock, "absent"), []);
+});
+
+test("an app-only licence exception holds only while just apps/ reach the package", () => {
+  assert.equal(APP_ONLY_EXCEPTIONS.get("isbot").license, "Unlicense");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "squark-licences-"));
+  const write = (file, value) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), JSON.stringify(value));
+  };
+  try {
+    write("node_modules/isbot/package.json", { name: "isbot", version: "5.2.5", license: "Unlicense" });
+    write("node_modules/router/package.json", { name: "router", version: "1.0.0", license: "MIT" });
+    const lock = {
+      packages: {
+        "": {},
+        "apps/demo": { dependencies: { router: "1" } },
+        "packages/lib": {},
+        "node_modules/router": { dependencies: { isbot: "5" } },
+        "node_modules/isbot": {},
+      },
+    };
+    write("package-lock.json", lock);
+    assert.deepEqual(checkWorkspaceLicenses(root).violations, []);
+
+    lock.packages["packages/lib"].dependencies = { router: "1" };
+    write("package-lock.json", lock);
+    const [violation, ...rest] = checkWorkspaceLicenses(root).violations;
+    assert.deepEqual(rest, []);
+    assert.equal(violation.id, "isbot@5.2.5");
+    assert.match(violation.license, /allowed only for apps\/ but reached from packages\/lib/);
+
+    // The exception names one package under one licence, nothing else.
+    lock.packages["packages/lib"].dependencies = {};
+    write("package-lock.json", lock);
+    write("node_modules/isbot/package.json", { name: "isbot", version: "6.0.0", license: "GPL-3.0-only" });
+    write("node_modules/other/package.json", { name: "other", version: "1.0.0", license: "Unlicense" });
+    assert.deepEqual(
+      checkWorkspaceLicenses(root).violations.map((v) => `${v.id} ${v.license}`).sort(),
+      ["isbot@6.0.0 GPL-3.0-only", "other@1.0.0 Unlicense"],
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("headless Chromium renders smoke/box-and-text.html into target/", async (t) => {

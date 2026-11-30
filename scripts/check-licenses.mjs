@@ -23,6 +23,22 @@ const ALLOWED_LICENSES = new Set([
   "CC-BY-4.0",
 ]);
 
+// Packages allowed under a licence the list above lacks, because only test
+// apps under apps/ install them and no build output contains them. Each
+// names the one licence it is allowed under and why. The check fails if a
+// workspace outside apps/ comes to depend on one.
+export const APP_ONLY_EXCEPTIONS = new Map([
+  [
+    "isbot",
+    {
+      license: "Unlicense",
+      reason:
+        "@tanstack/react-router depends on it for its server renderer only; apps/lib-tanstack-router " +
+        "renders on the client, so its build never imports it.",
+    },
+  ],
+]);
+
 // Parse simple SPDX expressions supporting OR, AND, WITH, parentheses.
 // Returns true iff the licence expression can be satisfied using only ALLOWED_LICENSES.
 export function isSpdxAllowed(raw) {
@@ -85,6 +101,52 @@ function normalizeLicenseField(pkg) {
   return null;
 }
 
+/**
+ * The workspaces (the root as "", or paths such as "apps/lib-x") whose
+ * dependencies, as package-lock.json resolves them, reach the package
+ * `name`.
+ */
+export function workspacesReaching(lock, name) {
+  const packages = lock?.packages ?? {};
+  const resolve = (from, dependency) => {
+    let dir = from;
+    for (;;) {
+      const candidate = dir === "" ? `node_modules/${dependency}` : `${dir}/node_modules/${dependency}`;
+      const entry = packages[candidate];
+      if (entry) return entry.link ? entry.resolved : candidate;
+      if (dir === "") return null;
+      const parent = dir.lastIndexOf("/node_modules/");
+      dir = parent === -1 ? "" : dir.slice(0, parent);
+    }
+  };
+  const isWorkspace = (key) => key === "" || !key.startsWith("node_modules/") && !key.includes("/node_modules/");
+  const isTarget = (key) => key === `node_modules/${name}` || key.endsWith(`/node_modules/${name}`);
+  const reaches = (workspace) => {
+    const seen = new Set([workspace]);
+    const queue = [workspace];
+    while (queue.length > 0) {
+      const key = queue.shift();
+      if (isTarget(key)) return true;
+      const entry = packages[key] ?? {};
+      const names = [
+        ...Object.keys(entry.dependencies ?? {}),
+        ...Object.keys(entry.optionalDependencies ?? {}),
+        ...Object.keys(entry.peerDependencies ?? {}),
+        ...(isWorkspace(key) ? Object.keys(entry.devDependencies ?? {}) : []),
+      ];
+      for (const dependency of names) {
+        const target = resolve(key, dependency);
+        if (target !== null && !seen.has(target)) {
+          seen.add(target);
+          queue.push(target);
+        }
+      }
+    }
+    return false;
+  };
+  return Object.keys(packages).filter(isWorkspace).filter(reaches).sort();
+}
+
 function collectNodeModulesDirs(repoRoot) {
   const dirs = [];
   const rootNm = path.join(repoRoot, "node_modules");
@@ -109,7 +171,7 @@ function collectNodeModulesDirs(repoRoot) {
   return dirs;
 }
 
-function scanNodeModules(nmDir, visited, violations, checked) {
+function scanNodeModules(nmDir, visited, violations, checked, lock) {
   for (const ent of fs.readdirSync(nmDir, { withFileTypes: true })) {
     if (ent.name.startsWith(".")) continue;
     const full = path.join(nmDir, ent.name);
@@ -128,13 +190,23 @@ function scanNodeModules(nmDir, visited, violations, checked) {
     const lic = normalizeLicenseField(pkg);
     const id = `${pkg.name ?? ent.name}@${pkg.version ?? "?"}`;
     checked.push({ id, license: lic });
-    if (!isSpdxAllowed(lic)) {
+    const exception = APP_ONLY_EXCEPTIONS.get(pkg.name);
+    if (exception !== undefined && lic === exception.license) {
+      const outside = workspacesReaching(lock, pkg.name).filter((workspace) => !workspace.startsWith("apps/"));
+      if (outside.length > 0) {
+        violations.push({
+          id,
+          license: `${lic}, allowed only for apps/ but reached from ${outside.map((w) => w || "the root").join(", ")}`,
+          path: full,
+        });
+      }
+    } else if (!isSpdxAllowed(lic)) {
       violations.push({ id, license: lic ?? "(missing)", path: full });
     }
 
     const nested = path.join(full, "node_modules");
     if (fs.existsSync(nested)) {
-      scanNodeModules(nested, visited, violations, checked);
+      scanNodeModules(nested, visited, violations, checked, lock);
     }
   }
 }
@@ -143,8 +215,10 @@ export function checkWorkspaceLicenses(repoRoot) {
   const visited = new Set();
   const violations = [];
   const checked = [];
+  const lockPath = path.join(repoRoot, "package-lock.json");
+  const lock = fs.existsSync(lockPath) ? JSON.parse(fs.readFileSync(lockPath, "utf8")) : {};
   for (const nmDir of collectNodeModulesDirs(repoRoot)) {
-    scanNodeModules(nmDir, visited, violations, checked);
+    scanNodeModules(nmDir, visited, violations, checked, lock);
   }
   return { checked, violations };
 }
