@@ -1315,6 +1315,7 @@ fn run_render(
                 if matches!(&task.input, Input::Wheel { .. }) {
                     timeline.wheel(task.time);
                 }
+                timeline.input(&task, channel.sent_sequence());
                 let result =
                     pipeline.dispatch_input(channel.sender(), task, mouse, snapshot, decision);
                 request_frame = result.is_ok();
@@ -1407,6 +1408,7 @@ fn run_render(
         let animating = latched.animating;
         pending = None;
         retry_start = None;
+        let mut encoded = false;
         if rendered != Some(frame.id) || latched.changed {
             // An rAF loop that changes nothing still commits each tick. Its
             // frame keeps the scene already encoded for the previous one.
@@ -1418,12 +1420,13 @@ fn run_render(
                 gpu.render(frame)
                     .map_err(|error| failure("GpuError", error))?;
                 on_screen = false;
+                encoded = true;
             }
             rendered = Some(frame.id);
             rendered_animating = animating;
         }
         let encode = start.elapsed();
-        timeline.encoded(&mut trace);
+        timeline.encoded(&mut trace, encoded);
         // A frame whose pixels are already on screen presents nothing, so an
         // idle rAF loop does not make the compositor redraw the window.
         // Test control still sees presentations while it waits for them.

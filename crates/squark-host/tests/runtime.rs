@@ -210,6 +210,35 @@ fn a_large_visible_document_reaches_idle_after_late_commits() {
 }
 
 #[test]
+fn the_frame_timeline_attributes_each_typed_key_to_a_presented_frame() {
+    if std::env::var("SQUARK_WINDOW_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let fixtures = pack().parent().unwrap().to_owned();
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/squark-host-typing-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&output).unwrap();
+    let run = timeout::output(
+        Command::new("node")
+            .arg(fixtures.join("typing-timeline-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_squark-runtime"))
+            .arg(fixtures.join("runtime-control.sqpak"))
+            .arg(&output),
+        Duration::from_secs(45),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(output).unwrap();
+    assert!(
+        run.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn screenshot_commits_the_packed_scripts_and_first_animation_frame() {
     if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
         return;

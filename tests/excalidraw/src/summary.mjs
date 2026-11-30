@@ -11,6 +11,10 @@
 //   - scenes (scenes/summary.json): 10 canonical scenes matching Chromium at the app screenshot tolerance;
 //   - pan (pan.json): 1,000-element pan on the host frame timeline (>= 95% fresh
 //     commits meeting the commit deadline);
+//   - memory (memory.json): peak resident memory (VmHWM) of the packed app over
+//     a fixed workload, median of 3 windowed runs, within `limitBytes`;
+//   - typing (typing.json): keydown-to-present latency while typing into
+//     Excalidraw's text tool and a plain <textarea>, p95 within `limitP95Ms`;
 //   - checks: scripts/check.sh and scripts/check-lavapipe.sh.
 //
 // The verdict is "passing" only when every native leg and both checks pass.
@@ -21,6 +25,8 @@ import { fileURLToPath } from "node:url";
 
 import { findChromiumPath, chromiumVersion, pinnedChromium } from "../../../scripts/chromium-path.mjs";
 import { repoRoot } from "./build.mjs";
+import { MEMORY_LIMIT_BYTES } from "./memory.mjs";
+import { TYPING_P95_LIMIT_MS } from "./typing.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const resultsDir = path.join(repoRoot, "tests/results/excalidraw");
@@ -289,6 +295,82 @@ function summarizePan(raw) {
   };
 }
 
+export function summarizeMemory(raw) {
+  if (!raw) {
+    return { status: "not-run", reason: "tests/results/excalidraw/memory.json is missing" };
+  }
+  if (raw.status !== "measured") {
+    return { status: raw.status ?? "not-run", reason: raw.reason ?? null };
+  }
+  const limitBytes = raw.limitBytes ?? MEMORY_LIMIT_BYTES;
+  const valid = raw.valid === true;
+  const passed =
+    valid && Boolean(raw.passed) && typeof raw.medianPeakBytes === "number" && raw.medianPeakBytes <= limitBytes;
+  return {
+    status: passed ? "passing" : valid ? "failing" : "invalid",
+    passed,
+    valid,
+    invalidReasons: Array.isArray(raw.invalidReasons) ? raw.invalidReasons : [],
+    source: "tests/results/excalidraw/memory.json",
+    method: raw.method ?? null,
+    workload: raw.workload ?? null,
+    adapter: raw.adapter ?? null,
+    runs: raw.runs ?? 0,
+    medianPeakBytes: raw.medianPeakBytes ?? null,
+    medianPeakMiB: raw.medianPeakMiB ?? null,
+    peaksBytes: Array.isArray(raw.samples) ? raw.samples.map((run) => run.peakBytes) : [],
+    limitBytes,
+    cpuWeight: raw.cpuWeight ?? null,
+    binary: raw.binary ?? null,
+  };
+}
+
+export function summarizeTyping(raw) {
+  if (!raw) {
+    return { status: "not-run", reason: "tests/results/excalidraw/typing.json is missing" };
+  }
+  if (raw.status !== "measured") {
+    return { status: raw.status ?? "not-run", reason: raw.reason ?? null };
+  }
+  const limitP95Ms = raw.limitP95Ms ?? TYPING_P95_LIMIT_MS;
+  const targets = {};
+  for (const name of ["excalidraw", "textarea"]) {
+    const target = raw.targets?.[name];
+    const valid = target?.valid === true;
+    const passed = valid && Boolean(target.passed) && typeof target.p95Ms === "number" && target.p95Ms <= limitP95Ms;
+    targets[name] = target
+      ? {
+          status: passed ? "passing" : valid ? "failing" : "invalid",
+          runs: target.runs ?? 0,
+          count: target.count ?? 0,
+          p50Ms: target.p50Ms ?? null,
+          p95Ms: target.p95Ms ?? null,
+          maxMs: target.maxMs ?? null,
+          invalidReasons: Array.isArray(target.invalidReasons) ? target.invalidReasons : [],
+        }
+      : { status: "not-run" };
+  }
+  const statuses = Object.values(targets).map((target) => target.status);
+  const passed = statuses.every((status) => status === "passing");
+  return {
+    status: passed
+      ? "passing"
+      : statuses.includes("failing")
+        ? "failing"
+        : statuses.includes("invalid")
+          ? "invalid"
+          : "not-run",
+    passed,
+    source: "tests/results/excalidraw/typing.json",
+    definition: raw.definition ?? null,
+    refreshHz: raw.refreshHz ?? null,
+    adapter: raw.adapter ?? null,
+    limitP95Ms,
+    cpuWeight: raw.cpuWeight ?? null,
+    targets,
+  };
+}
+
 /**
  * Verdict passes only when every native leg and both checks pass.
  * Returns `{ verdict: "passing" | "blocked", blockers: string[] }`.
@@ -343,6 +425,12 @@ export function computeVerdict(report) {
   } else if (report.pan?.reportOnly) {
     blockers.push("pan: report-only (awaiting validated nested-Hyprland benchmark)");
   }
+  if (report.memory?.status !== "passing") {
+    blockers.push(`memory: ${report.memory?.status ?? "missing"}`);
+  }
+  if (report.typing?.status !== "passing") {
+    blockers.push(`typing: ${report.typing?.status ?? "missing"}`);
+  }
   if (report.checks?.checkSh !== "passed") {
     blockers.push(`checks.checkSh: ${report.checks?.checkSh ?? "not-recorded"}`);
   }
@@ -377,6 +465,8 @@ export function generateExcalidrawSummary({
     readJsonIfExists(path.join(inputDir, "scenes/summary-auto.json")),
   );
   const pan = summarizePan(readJsonIfExists(path.join(inputDir, "pan.json")));
+  const memory = summarizeMemory(readJsonIfExists(path.join(inputDir, "memory.json")));
+  const typing = summarizeTyping(readJsonIfExists(path.join(inputDir, "typing.json")));
 
   const report = {
     goal: "Upstream Excalidraw v0.18.1 ships as one native Linux binary with zero source patches",
@@ -393,6 +483,8 @@ export function generateExcalidrawSummary({
     },
     scenes,
     pan,
+    memory,
+    typing,
     checks: {
       checkSh,
       lavapipe,
@@ -422,7 +514,10 @@ if (isMain) {
       `scenes chromium ${report.scenes.chromium?.passed ?? 0}/${report.scenes.chromium?.total ?? 0}, ` +
         `native lavapipe ${report.scenes.nativeByAdapter?.software?.passed ?? 0}/${report.scenes.nativeByAdapter?.software?.total ?? 0}, ` +
         `hardware ${report.scenes.nativeByAdapter?.auto?.passed ?? 0}/${report.scenes.nativeByAdapter?.auto?.total ?? 0}; ` +
-      `pan ${report.pan.status} (${report.pan.onTimeSlots ?? "?"}/${report.pan.slots ?? "?"})`,
+      `pan ${report.pan.status} (${report.pan.onTimeSlots ?? "?"}/${report.pan.slots ?? "?"}); ` +
+      `memory ${report.memory.status} (${report.memory.medianPeakMiB ?? "?"} MiB); ` +
+      `typing ${report.typing.status} (p95 excalidraw ${report.typing.targets?.excalidraw?.p95Ms ?? "?"} ms, ` +
+      `textarea ${report.typing.targets?.textarea?.p95Ms ?? "?"} ms)`,
   );
   if (report.blockers.length > 0) {
     console.log(`blockers: ${report.blockers.join(", ")}`);
