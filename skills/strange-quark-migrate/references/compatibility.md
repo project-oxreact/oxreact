@@ -24,7 +24,7 @@ fallback. Code that calls an API without checking first throws.
 | Workers | Dedicated Web Workers, module and classic, from pack, `blob:` and dev-server URLs (Vite's `?worker` included), each a V8 isolate on its own thread |
 | Network | `fetch`, Headers, Request, Response, AbortController, WebSocket, EventSource. Every host must be listed in `squark.config` `network.allow`; there are no cookies and no CORS |
 | Storage and data | File-backed `localStorage`, IndexedDB (enough for idb-keyval and similar), `structuredClone`, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle` (SHA digests, AES-GCM), Blob, File, FileReader, `blob:` URLs, TextEncoder, TextDecoder (streaming, every WHATWG encoding) |
-| Graphics | `<img>` (PNG, JPEG, WebP, AVIF, GIF), inline SVG, Canvas 2D on Vello (the method set Excalidraw uses: paths, `Path2D`, text, `drawImage`, transforms, clip, dashes, alpha, filter, `getImageData`, `toBlob`), FontFace and `document.fonts` with WOFF2 |
+| Graphics | `<img>` (PNG, JPEG, WebP, GIF; AVIF is not decoded yet), inline SVG, Canvas 2D on Vello (the method set Excalidraw uses: paths, `Path2D`, text, `drawImage`, transforms, clip, dashes, alpha, filter, `getImageData`, `toBlob`), FontFace and `document.fonts` with WOFF2 |
 | Forms | Text, number, password, checkbox, radio and range inputs; textarea; select; button; label; form submit |
 | Files | `<input type=file>` opens a native open dialog. `<a download>` opens a native save dialog. `navigator.clipboard` |
 | Navigation | History API (in memory), `location`, `<a href>` routed to the app or to the system browser |
