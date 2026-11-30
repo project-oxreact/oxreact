@@ -184,12 +184,14 @@ impl Document {
                             && (old.attrs != new.attrs || old.inline != new.inline)
                         {
                             self.selector_dirty.insert(node.id);
+                            self.selector_pending.insert(node.id);
                         }
                         node.dom = dom;
                         continue;
                     }
                     if dom.element().is_some() {
                         self.selector_dirty.insert(dom.id);
+                        self.selector_pending.insert(dom.id);
                     }
                     Slot::Live(Node::new(dom))
                 }
@@ -201,6 +203,7 @@ impl Document {
         for id in &released {
             self.snapshots.remove(id);
             self.selector_dirty.remove(id);
+            self.selector_pending.remove(id);
             self.sheets.remove(&id.raw());
         }
         Ok(FlushReport { applied, released })

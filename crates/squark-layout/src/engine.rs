@@ -736,6 +736,9 @@ impl DocumentEngine for StaticDocument<'_> {
         }
         if let Query::Selector { selector, mode, .. } = query {
             self.restyle_before_read()?;
+            // A batch that only changed detached elements skips the restyle
+            // that would cache their ids and classes.
+            self.document.refresh_selectors();
             return self.document.select(
                 node,
                 selector,

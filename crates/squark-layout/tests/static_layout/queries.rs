@@ -699,6 +699,104 @@ fn matches_selectors_uses_tree_order_and_reads_inline_fragments() {
 }
 
 #[test]
+fn matches_ids_and_classes_given_to_detached_elements_since_the_last_restyle() {
+    let mut f = Fixture::new("div { display: block }");
+    let host = f.element(BODY, "div", &[]);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let frame = input();
+    engine.update_layout(&frame).unwrap();
+
+    // A batch that only builds a detached subtree renders nothing, so it
+    // runs no restyle, the way a code block is rendered before insertion.
+    const NS: u32 = 900;
+    const DIV: u32 = 901;
+    const CLASS: u32 = 902;
+    const ID: u32 = 903;
+    const STYLE: u32 = 904;
+    const OUTER: u32 = 800;
+    const INNER: u32 = 801;
+    let strings: Vec<Vec<u16>> = [
+        "http://www.w3.org/1999/xhtml",
+        "div",
+        "class",
+        "id",
+        "style",
+        "outer",
+        "code",
+        "inner",
+        "width: 30px",
+    ]
+    .iter()
+    .map(|text| text.encode_utf16().collect())
+    .collect();
+    let strings: Vec<&[u16]> = strings.iter().map(Vec::as_slice).collect();
+    engine
+        .flush(DecodedBatch {
+            records: &[
+                record(Opcode::DefineAtom, NS, 0, 4),
+                record(Opcode::DefineAtom, DIV, 1, 1),
+                record(Opcode::DefineAtom, CLASS, 2, 2),
+                record(Opcode::DefineAtom, ID, 3, 2),
+                record(Opcode::DefineAtom, STYLE, 4, 2),
+                record(Opcode::CreateElement, OUTER, DIV, NS),
+                record(Opcode::SetAttr, OUTER, CLASS, 5),
+                record(Opcode::SetAttr, OUTER, STYLE, 8),
+                record(Opcode::CreateElement, INNER, DIV, NS),
+                record(Opcode::SetAttr, INNER, CLASS, 6),
+                record(Opcode::SetAttr, INNER, ID, 7),
+                record(Opcode::Insert, OUTER, INNER, 0),
+            ],
+            strings: &strings,
+            staged_bytes: &[],
+        })
+        .unwrap();
+    let mut select = |scope, selector, mode| {
+        engine
+            .query(
+                &frame,
+                Query::Selector {
+                    scope: id(scope),
+                    selector,
+                    mode,
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        select(OUTER, ".code", SelectMode::First),
+        QueryValue::Node(Some(id(INNER)))
+    );
+    assert_eq!(
+        select(OUTER, "#inner", SelectMode::All),
+        QueryValue::Nodes(vec![id(INNER)])
+    );
+    assert_eq!(
+        select(INNER, ".outer > #inner.code", SelectMode::Match),
+        QueryValue::Bool(true)
+    );
+    assert_eq!(
+        select(INNER, ".outer", SelectMode::Closest),
+        QueryValue::Node(Some(id(OUTER)))
+    );
+
+    // The query leaves the rest of the elements' data to the restyle that
+    // attaching them runs, such as the inline style given while detached.
+    flush(&mut engine, &[record(Opcode::Insert, host, OUTER, 0)]);
+    engine.update_layout(&frame).unwrap();
+    let QueryValue::Rect(rect) = engine
+        .query(&frame, Query::BoundingRect(id(OUTER)))
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(rect.size.width, 30.0);
+}
+
+#[test]
 fn parses_detached_html_in_context_and_round_trips_utf16() {
     let mut f = Fixture::new("");
     let table = f.element(BODY, "table", &[]);
