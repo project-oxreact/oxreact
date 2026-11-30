@@ -1201,3 +1201,60 @@ fn resolves_font_relative_units_against_the_primary_web_font() {
     let late = widths(&engine)[5];
     assert!((late - 78.0).abs() < 0.02, "{late}");
 }
+
+#[test]
+fn canvas_drawing_keeps_the_laid_out_fragments() {
+    let mut fixture = Fixture::new("");
+    let canvas = fixture.element(BODY, "canvas", &[]);
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
+    engine.update_layout(&input()).unwrap();
+    // A relayout builds a new tree before it drops the old one, so the root's
+    // child list moves to a new allocation.
+    let children = |engine: &StaticDocument<'_>| {
+        let (tree, _) = engine.snapshot();
+        tree.nodes[&tree.root].children.as_ptr()
+    };
+    let laid_out = children(&engine);
+
+    let draws = canvas_stream(&[command(1, &[]), command(2, &[])]);
+    for _ in 0..2 {
+        engine
+            .flush(DecodedBatch {
+                records: &[Record {
+                    op: Opcode::CanvasSubmit,
+                    flags: 0,
+                    a: canvas,
+                    b: 1,
+                    c: draws.len() as u32,
+                }],
+                strings: &[],
+                staged_bytes: &[(1, &draws)],
+            })
+            .unwrap();
+        engine.update_layout(&input()).unwrap();
+        assert_eq!(children(&engine), laid_out, "a canvas submit relaid out");
+    }
+
+    engine
+        .flush(DecodedBatch {
+            records: &[Record {
+                op: Opcode::CanvasSize,
+                flags: 0,
+                a: canvas,
+                b: 40,
+                c: 20,
+            }],
+            strings: &[],
+            staged_bytes: &[],
+        })
+        .unwrap();
+    engine.update_layout(&input()).unwrap();
+    assert_ne!(
+        children(&engine),
+        laid_out,
+        "a canvas resize lays out again"
+    );
+}

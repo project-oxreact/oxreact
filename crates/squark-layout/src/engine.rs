@@ -507,7 +507,11 @@ impl DocumentEngine for StaticDocument<'_> {
             let textarea = edit && self.document.html_element(owner) == Some("textarea");
             if textarea {
                 self.edited_textareas.insert(owner);
-            } else {
+            } else if !matches!(record.op, Opcode::CanvasSubmit | Opcode::DefineAtom) {
+                // A canvas's drawing reaches paint as a resource update, and
+                // an atom only names later records. Neither changes style or
+                // layout, so a page that redraws a canvas every frame does
+                // not restyle and lay out every frame.
                 self.changed |= record.op != Opcode::ScrollTo;
                 self.cascade_dirty |= !matches!(
                     record.op,
