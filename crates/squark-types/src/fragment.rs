@@ -124,6 +124,10 @@ pub struct FragmentTree {
     /// Viewport-space caret or preedit bounds of the focused text control.
     pub ime_area: Option<Rect>,
     pub nodes: BTreeMap<FragmentId, Fragment>,
+    /// A process-wide value that changes whenever the engine changes the
+    /// tree, so a painter can reuse what it built from a tree of the same
+    /// generation. Zero means unknown, and a painter builds again.
+    pub generation: u64,
 }
 
 #[derive(Clone, Debug)]

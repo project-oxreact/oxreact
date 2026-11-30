@@ -142,6 +142,7 @@ impl Scene {
                 root: ROOT,
                 ime_area: None,
                 nodes: [(ROOT, root)].into(),
+                generation: 0,
             },
             viewport: Viewport {
                 css,

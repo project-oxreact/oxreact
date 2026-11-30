@@ -1330,3 +1330,51 @@ fn detached_and_reverted_writes_keep_the_laid_out_fragments() {
     flush(&mut engine, &[record(Opcode::Insert, BODY, DETACHED, 0)]);
     assert_ne!(children(&engine), laid_out, "inserting the canvas");
 }
+
+#[test]
+fn the_tree_generation_moves_only_when_paint_input_changes() {
+    const CURSOR: u32 = 900;
+    let mut fixture = Fixture::new("");
+    let canvas = fixture.element(BODY, "canvas", &[]);
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
+    let strings = [units("cursor"), units("move"), units("grab")];
+    let strings: Vec<&[u16]> = strings.iter().map(Vec::as_slice).collect();
+    let flush = |engine: &mut StaticDocument<'_>, records: &[Record]| {
+        if !records.is_empty() {
+            engine
+                .flush(DecodedBatch {
+                    records,
+                    strings: &strings,
+                    staged_bytes: &[],
+                })
+                .unwrap();
+        }
+        engine.update_layout(&input()).unwrap();
+        engine.snapshot().0.generation
+    };
+    let record = |op, a, b, c| Record {
+        op,
+        flags: 0,
+        a,
+        b,
+        c,
+    };
+
+    let laid_out = flush(
+        &mut engine,
+        &[
+            record(Opcode::DefineAtom, CURSOR, 0, 3),
+            record(Opcode::SetStyle, canvas, CURSOR, 1),
+        ],
+    );
+    assert_ne!(laid_out, 0);
+    assert_eq!(flush(&mut engine, &[]), laid_out, "an idle frame");
+    let listened = flush(&mut engine, &[record(Opcode::Listeners, 0, 1, 0)]);
+    assert_ne!(listened, laid_out, "window listeners reach hit regions");
+    assert_eq!(flush(&mut engine, &[]), listened);
+    let restyled = flush(&mut engine, &[record(Opcode::SetStyle, canvas, CURSOR, 2)]);
+    assert_ne!(restyled, listened, "a new cursor");
+}

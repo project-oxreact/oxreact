@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Instant};
 
 use arc_swap::ArcSwapOption;
 use squark_paint::{
-    AnimationSample, CommittedFrame, Damage, FramePublication, HitSnapshot, build_frame,
+    AnimationSample, CommittedFrame, Damage, Frame, FramePublication, HitSnapshot, build_frame,
     build_hit_test, frame_damage, hit_test_tree,
 };
 use squark_types::{
@@ -39,6 +39,8 @@ pub struct Painter {
     mailbox: Arc<FrameMailbox>,
     resources: ResourceSender,
     previous: Option<Arc<CommittedFrame>>,
+    /// The fragment tree generation `previous` was built from.
+    previous_generation: u64,
     scroll: Arc<ScrollOffsets>,
     hit_snapshots: Arc<HitSnapshots>,
 }
@@ -49,6 +51,7 @@ impl Painter {
             mailbox,
             resources,
             previous: None,
+            previous_generation: 0,
             scroll: Arc::default(),
             hit_snapshots: Arc::default(),
         }
@@ -85,16 +88,43 @@ impl FramePainter for Painter {
                 .checked_add(1)
                 .ok_or(PaintError::FrameIdExhausted)?,
         );
-        let mut frame = build_frame(
-            fragments,
-            mirror,
-            self.resources.watermark(),
-            tick.viewport.scale,
-        )?;
         let viewport = tick.viewport;
-        if let Some(previous) = &self.previous {
-            frame.damage = frame_damage(previous, viewport, &frame);
-        }
+        let watermark = self.resources.watermark();
+        let frame = match &self.previous {
+            // The engine has not changed the tree since the previous commit,
+            // so its paint would be the same. Only the resource prefix moves,
+            // as when a canvas draws.
+            Some(previous)
+                if fragments.generation != 0
+                    && fragments.generation == self.previous_generation
+                    && previous.viewport == viewport =>
+            {
+                let built = &previous.frame;
+                Frame {
+                    display_list: Arc::clone(&built.display_list),
+                    property_trees: built.property_trees.clone(),
+                    hit_test: built.hit_test.clone(),
+                    resource_updates: watermark,
+                    damage: if built.resource_updates == watermark {
+                        Damage::Rects {
+                            base: previous.id,
+                            rects: Box::new([]),
+                        }
+                    } else {
+                        Damage::Full
+                    },
+                    ime_area: built.ime_area,
+                }
+            }
+            previous => {
+                let mut frame = build_frame(fragments, mirror, watermark, tick.viewport.scale)?;
+                if let Some(previous) = previous {
+                    frame.damage = frame_damage(previous, viewport, &frame);
+                }
+                frame
+            }
+        };
+        self.previous_generation = fragments.generation;
         let frame = Arc::new(CommittedFrame {
             id,
             viewport,

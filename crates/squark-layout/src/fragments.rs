@@ -134,6 +134,7 @@ pub(crate) fn emit(
             root: root_id,
             ime_area: None,
             nodes: emit.nodes,
+            generation: 0,
         },
         margins: emit.margins,
         editing: emit.editing,
@@ -300,6 +301,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 root: id,
                 nodes: self.nodes,
                 ime_area: None,
+                generation: 0,
             },
             self.editing.remove(&old.owner),
         )

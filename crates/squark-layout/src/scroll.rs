@@ -32,7 +32,10 @@ impl ScrollState {
         self.positions.remove(&owner);
     }
 
-    pub fn apply_compositor(&mut self, tree: &mut FragmentTree, offsets: &[ScrollOffset]) {
+    /// Publishes compositor offsets newer than the document's, and tells
+    /// whether there were any.
+    pub fn apply_compositor(&mut self, tree: &mut FragmentTree, offsets: &[ScrollOffset]) -> bool {
+        let mut applied = false;
         for scroll in offsets {
             let ScrollOffset {
                 owner,
@@ -51,8 +54,10 @@ impl ScrollState {
                 self.positions
                     .insert(owner, Position { offset, generation });
                 self.publish(tree, owner);
+                applied = true;
             }
         }
+        applied
     }
 
     /// A changed scrollport can constrain an existing offset. The clamp is

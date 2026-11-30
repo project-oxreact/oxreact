@@ -96,6 +96,7 @@ fn tree(x: f32) -> FragmentTree {
         root: ROOT,
         ime_area: None,
         nodes: [(ROOT, viewport), (BOX, child)].into(),
+        generation: 0,
     }
 }
 
@@ -435,4 +436,56 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     );
     assert!(!compositor.latch_scroll());
     assert!(!compositor.mark_presented());
+}
+
+#[test]
+fn an_unchanged_tree_reuses_its_paint_and_follows_new_resources() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(mailbox.clone(), sender.clone());
+    let tick = tick(1, 1);
+    let generation = |generation| FragmentTree {
+        generation,
+        ..tree(10.0)
+    };
+    let mut commit = |tree: &FragmentTree| {
+        painter.commit(&tick, tree, &Mirror).unwrap();
+        mailbox.take_latest().unwrap()
+    };
+
+    let first = commit(&generation(7));
+    let same = commit(&generation(7));
+    assert!(Arc::ptr_eq(
+        &first.frame.display_list,
+        &same.frame.display_list
+    ));
+    assert_eq!(
+        same.frame.damage,
+        Damage::Rects {
+            base: first.id,
+            rects: Box::new([]),
+        }
+    );
+
+    sender
+        .send(ResourceUpdate::ResizeCanvas {
+            id: TARGET,
+            size: [1, 1],
+        })
+        .unwrap();
+    let drawn = commit(&generation(7));
+    assert!(Arc::ptr_eq(
+        &first.frame.display_list,
+        &drawn.frame.display_list
+    ));
+    assert_eq!(drawn.frame.resource_updates, sender.watermark());
+    assert_eq!(drawn.frame.damage, Damage::Full);
+
+    for tree in [generation(8), generation(0), generation(0)] {
+        let rebuilt = commit(&tree);
+        assert!(!Arc::ptr_eq(
+            &first.frame.display_list,
+            &rebuilt.frame.display_list
+        ));
+    }
 }

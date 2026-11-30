@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
 
@@ -50,6 +51,8 @@ pub struct StaticDocument<'pack> {
     layout_input: Option<(Viewport, MediaState)>,
     scroll: crate::scroll::ScrollState,
     changed: bool,
+    /// Paint input changed outside the tree, such as window listeners.
+    repaint: bool,
     edited_textareas: BTreeSet<NodeId>,
     cascade_dirty: bool,
     reveal_caret: BTreeSet<NodeId>,
@@ -103,6 +106,7 @@ impl<'pack> StaticDocument<'pack> {
             layout_input: None,
             scroll: Default::default(),
             changed: true,
+            repaint: false,
             edited_textareas: BTreeSet::new(),
             cascade_dirty: true,
             reveal_caret: BTreeSet::new(),
@@ -113,6 +117,7 @@ impl<'pack> StaticDocument<'pack> {
                 root: FragmentId(0),
                 ime_area: None,
                 nodes: BTreeMap::new(),
+                generation: 0,
             },
         })
     }
@@ -342,6 +347,8 @@ impl<'pack> StaticDocument<'pack> {
         }
         self.edited_textareas.clear();
         self.apply_scroll_commands(input, false);
+        self.snapshot.generation = next_generation();
+        self.repaint = false;
         if let Some(start) = start {
             eprintln!(
                 "squark-engine frame={} style_us=0 layout_us={} fragments={} scope=textarea",
@@ -409,11 +416,14 @@ impl<'pack> StaticDocument<'pack> {
         })
     }
 
-    fn apply_scroll_commands(&mut self, input: &FrameInput<'_>, new_layout: bool) {
+    /// Applies scroll offsets, caret reveals and scroll commands to the
+    /// tree, and tells whether any of them changed it.
+    fn apply_scroll_commands(&mut self, input: &FrameInput<'_>, new_layout: bool) -> bool {
         if new_layout {
             self.scroll.reindex(&self.snapshot);
         }
-        self.scroll
+        let mut changed = self
+            .scroll
             .apply_compositor(&mut self.snapshot, input.scroll.offsets);
         if new_layout {
             self.scroll.restore_offsets(&mut self.snapshot);
@@ -456,9 +466,11 @@ impl<'pack> StaticDocument<'pack> {
                 ),
             };
             self.scroll.scroll_to(&mut self.snapshot, node, offset);
+            changed = true;
         }
         self.reveal_caret.clear();
         for command in self.document.take_scroll_commands() {
+            changed = true;
             match command {
                 ScrollCommand::To(mut owner, offset) => {
                     let element = self.document.html_element(owner);
@@ -478,8 +490,17 @@ impl<'pack> StaticDocument<'pack> {
                 }
             }
         }
-        self.snapshot.ime_area = self.ime_area();
+        let ime_area = self.ime_area();
+        changed |= ime_area != self.snapshot.ime_area;
+        self.snapshot.ime_area = ime_area;
+        changed
     }
+}
+
+/// A fragment tree generation no other tree in the process has had.
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 enum ResourceMutation<'a> {
@@ -511,6 +532,9 @@ impl DocumentEngine for StaticDocument<'_> {
             let textarea = edit && self.document.html_element(owner) == Some("textarea");
             if textarea {
                 self.edited_textareas.insert(owner);
+            } else if record.op == Opcode::Listeners && owner.is_none() {
+                // Hit regions combine the window's listeners with the target's.
+                self.repaint = true;
             } else if record.op == Opcode::FontFace {
                 self.changed = true;
                 self.cascade_dirty = true;
@@ -554,7 +578,9 @@ impl DocumentEngine for StaticDocument<'_> {
         let layout_input = (viewport, input.media);
         if !animated && !self.changed && self.layout_input == Some(layout_input) {
             if self.edited_textareas.is_empty() {
-                self.apply_scroll_commands(input, false);
+                if self.apply_scroll_commands(input, false) | std::mem::take(&mut self.repaint) {
+                    self.snapshot.generation = next_generation();
+                }
                 return Ok(());
             }
             if self.update_edited_textareas(input)? {
@@ -601,6 +627,8 @@ impl DocumentEngine for StaticDocument<'_> {
         self.changed = false;
         self.edited_textareas.clear();
         self.apply_scroll_commands(input, true);
+        self.snapshot.generation = next_generation();
+        self.repaint = false;
         Ok(())
     }
 

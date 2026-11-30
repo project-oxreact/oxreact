@@ -339,6 +339,7 @@ impl Engine {
                 root: FragmentId(0),
                 ime_area: None,
                 nodes: BTreeMap::new(),
+                generation: 0,
             },
         }
     }
