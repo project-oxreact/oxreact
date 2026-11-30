@@ -632,19 +632,23 @@ Direct mode, accessibility and the devtools client (§5, §16) have no crate or 
 
 ### Testing
 
-- **react-dom’s own test suite** runs against squark-dom, adapted from its jsdom environment (`tests/react-dom`). It is pinned to React 19.0.0; the aim is to run it on every React release.
+- **react-dom’s own test suite** runs against squark-dom, adapted from its jsdom environment (`tests/react-dom`), from unmodified checkouts of React 18.3.1, 19.0.0 and 19.3.1. Cases that need the document engine’s parser and selector bridges, or native event dispatch, run in a runtime lane: squark-js’s document runner with the real engine and no GPU.
 
 - **Web Platform Tests**: pinned subsets for DOM and Canvas 2D (`tests/wpt`). UI Events, Pointer Events, ResizeObserver, IntersectionObserver and CSS layout and painting are to follow.
 
 - **Reftests** render each HTML/CSS case in Strange Quark and the pinned headless Chromium and compare pixels with a per-test tolerance for antialiasing.
 
-- **Compat suite**: the apps in `apps/` (a counter, TodoMVC, shadcn/ui and a virtual list) run in both engines with the same interaction scripts, comparing DOM state and screenshots. Excalidraw has its own end-to-end flow in `tests/excalidraw`. Storybooks of Radix, Mantine, MUI and TanStack Table are planned.
+- **Compat suite**: the apps in `apps/` (a counter, TodoMVC, shadcn/ui, a virtual list, the Monaco and xterm.js workbench, and one `lib-*` app per supported library) run in both engines with the same interaction scripts, comparing DOM state and screenshots. Excalidraw has its own end-to-end flow in `tests/excalidraw`. Storybooks of Radix, Mantine, MUI and TanStack Table are planned.
+
+- **Budgets**: a release keeps Excalidraw’s startup under 1,500 ms, its packed binary under 150 MiB, 95% of pan frames on time, its peak resident memory over a reference workload under a set limit, and the p95 time from a keydown to the presented frame that shows it under a set limit (`tests/excalidraw/src/summary.mjs`).
+
+- **Support table**: `docs/support.md` is generated from `squark-style`’s support tables and the names squark-dom defines on `window`, and checks in `cargo test` and `npm test` fail when it is stale.
 
 - **GPU determinism**: CI (`.github/workflows/ci.yml`) renders on Mesa’s lavapipe software adapter for stable pixels. Its macOS and Windows jobs build and run the tests without a GPU. Runs on real Metal, Vulkan and Direct3D 12 hardware are made by hand and recorded in `tests/results/`; a nightly hardware job is planned.
 
 ### Observability
 
-- **Frame timeline**: `SQUARK_FRAME_TIMELINE` records per-frame samples, and debug builds write a puffin trace when `SQUARK_PUFFIN_TRACE` is set. One span per step in §3, and Tracy in profiling builds, are planned.
+- **Frame timeline**: `SQUARK_FRAME_TIMELINE` records per-frame samples, including whether a frame drew new pixels, and each input with the last frame tick sent before it, so the first presented frame that can show an input is known. Debug builds write a puffin trace when `SQUARK_PUFFIN_TRACE` is set. One span per step in §3, and Tracy in profiling builds, are planned.
 
 - **Forced-layout detector** (planned): a read that forces layout during React’s render phase, or inside an interleaved write-read loop, logs both JS stack traces.
 
