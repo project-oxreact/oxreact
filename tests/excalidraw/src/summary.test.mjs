@@ -9,7 +9,7 @@ import test from "node:test";
 import { repoRoot } from "./build.mjs";
 import { compareCheckpoints } from "./flow/state.mjs";
 import { scratchTempDir } from "./platform.mjs";
-import { computeVerdict, generateExcalidrawSummary, summarizeMemory, summarizeTyping } from "./summary.mjs";
+import { computeVerdict, generateExcalidrawSummary, summarizeMemory, summarizeTyping, withoutHome } from "./summary.mjs";
 
 function passingE2eLeg() {
   return {
@@ -288,4 +288,13 @@ test("generateExcalidrawSummary folds memory.json and typing.json into the verdi
   } finally {
     fs.rmSync(inputDir, { recursive: true, force: true });
   }
+});
+
+test("reports write the home directory as ~", () => {
+  const home = path.join(path.sep, "home", "demo");
+  assert.equal(withoutHome(path.join(home, ".cache", "chrome"), home), `~${path.sep}.cache${path.sep}chrome`);
+  assert.equal(withoutHome(home, home), "~");
+  assert.equal(withoutHome(path.join(path.sep, "usr", "bin", "chromium"), home), path.join(path.sep, "usr", "bin", "chromium"));
+  assert.equal(withoutHome(`${home}2${path.sep}chrome`, home), `${home}2${path.sep}chrome`);
+  assert.equal(withoutHome(null, home), null);
 });

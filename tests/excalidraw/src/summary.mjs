@@ -20,6 +20,7 @@
 // The verdict is "passing" only when every native leg and both checks pass.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -375,6 +376,16 @@ export function summarizeTyping(raw) {
  * Verdict passes only when every native leg and both checks pass.
  * Returns `{ verdict: "passing" | "blocked", blockers: string[] }`.
  */
+/**
+ * `file` with the home directory written as `~`, so a committed report does
+ * not carry the name of the account that recorded it.
+ */
+export function withoutHome(file, home = os.homedir()) {
+  if (typeof file !== "string" || !home) return file;
+  if (file === home) return "~";
+  return file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file;
+}
+
 export function computeVerdict(report) {
   const blockers = [];
   if (report.packaging?.status !== "passing") {
@@ -471,7 +482,7 @@ export function generateExcalidrawSummary({
   const report = {
     goal: "Upstream Excalidraw v0.18.1 ships as one native Linux binary with zero source patches",
     referenceChromium: {
-      path: findChromiumPath(),
+      path: withoutHome(findChromiumPath()),
       version: chromiumVersion(),
       playwright: pinnedChromium(),
     },
