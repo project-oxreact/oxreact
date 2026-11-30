@@ -111,6 +111,12 @@ test("trusted pointer moves report movement since the pointer's last position an
   ]);
 });
 
+test("UI event constructors have length 1, as WebIDL gives the dictionary a default", () => {
+  for (const Type of [UIEvent, FocusEvent, MouseEvent, KeyboardEvent, CompositionEvent, InputEvent, WheelEvent, PointerEvent]) {
+    assert.equal(Type.length, 1, Type.name);
+  }
+});
+
 test("PointerEvent carries tilt, twist and spherical angles, converting a pair given alone", () => {
   const plain = new PointerEvent("pointerdown");
   assert.deepEqual(

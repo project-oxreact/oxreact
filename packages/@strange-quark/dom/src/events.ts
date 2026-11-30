@@ -551,7 +551,8 @@ export class UIEvent extends Event {
   #view: EventTarget | null;
   #detail: number;
 
-  constructor(type: string, init?: UIInit | null) {
+  // A defaulted dictionary keeps the constructor's length at 1, as WebIDL has it.
+  constructor(type: string, init: UIInit | null = {}) {
     if (arguments.length === 0) throw new TypeError("UIEvent requires a type");
     super(type, init);
     this.#view = windowView(init?.view);
@@ -572,7 +573,7 @@ export class UIEvent extends Event {
 }
 
 export class FocusEvent extends UIEvent {
-  constructor(type: string, init?: FocusInit) {
+  constructor(type: string, init: FocusInit | null = {}) {
     if (arguments.length === 0) throw new TypeError("FocusEvent requires a type");
     super(type, init);
     events.get(this)!.relatedTarget = init?.relatedTarget ?? null;
