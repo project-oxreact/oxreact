@@ -61,18 +61,32 @@ includes apps built with Vite, Rsbuild, webpack or Parcel. `squark build`
 packs that output. For Vite 6, 7 and 8 apps, `squark dev` adds live reload
 with HMR and React Fast Refresh.
 
-The first release targets these libraries. Each one is checked against
-Chromium before it is called supported.
+These libraries are supported. Each one is checked by an app in
+[`apps/`](apps/) whose interaction script runs unchanged in Strange Quark
+and in the pinned Chromium: the DOM state at every checkpoint must match
+exactly, and screenshots must stay within a 0.5% tolerance. CI runs the
+library apps on every push.
 
-| Kind | Libraries |
-| --- | --- |
-| State and data | Redux, Zustand, Jotai, TanStack Query, SWR |
-| Routing (library mode) | React Router, TanStack Router |
-| Styling | Tailwind CSS v4, CSS Modules, emotion, styled-components |
-| UI | Radix UI, shadcn/ui, Floating UI |
-| Forms | React Hook Form, Formik |
-| Canvas | Canvas 2D, as used by Excalidraw |
-| Editors and content | Monaco Editor, xterm.js, KaTeX, marked, DOMPurify |
+| Kind | Libraries | Checked by |
+| --- | --- | --- |
+| State and data | Redux, Zustand, Jotai, TanStack Query, SWR | `lib-redux`, `lib-zustand`, `lib-jotai`, `lib-tanstack-query`, `lib-swr` |
+| Routing (library mode) | React Router, TanStack Router | `lib-react-router`, `lib-tanstack-router` |
+| Styling | Tailwind CSS v4, CSS Modules, emotion, styled-components | `shadcn`, `lib-css-modules`, `lib-emotion`, `lib-styled-components` |
+| UI | Radix UI, shadcn/ui, Floating UI | `shadcn`, `lib-floating-ui` |
+| Forms | React Hook Form, Formik | `shadcn`, `lib-formik` |
+| Canvas | Canvas 2D, as used by Excalidraw | Excalidraw's end-to-end flow |
+| Editors and content | Monaco Editor, xterm.js, KaTeX, marked, DOMPurify | `workbench`, static layout tests (KaTeX), `lib-markdown` |
+
+`workbench` is a small code workbench with Monaco and an xterm.js terminal.
+Its DOM state matches Chromium at every checkpoint, but its screenshots
+still differ in glyph positions, so they are reported rather than
+enforced. KaTeX has no app yet, because its fonts' licence still has to
+be cleared for the test suite; static layout tests cover its tables and
+`vertical-align`.
+
+The [support table](docs/support.md), generated from the code, lists every
+CSS property and Web API interface and says which ones Strange Quark
+implements.
 
 Desktop apps whose UI is React and whose backend is Rust can keep that
 backend: its commands become **native modules**, linked into the app's own
@@ -252,7 +266,7 @@ Linux verdict:
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Packaging & no patches | **Passing**: one PE32+ x86-64 GUI executable, `dist\excalidraw.exe`, **90.8 MiB** (`95,169,906` bytes, limit 150 MiB). `vendor/excalidraw` clean; isolated launch verified. Its DLL imports are not checked yet | [`tests/results/excalidraw/packaging-windows.json`](tests/results/excalidraw/packaging-windows.json) |
+| Packaging & no patches | **Passing**: one PE32+ x86-64 GUI executable, `dist\excalidraw.exe`, **90.8 MiB** (`95,169,906` bytes, limit 150 MiB). `vendor/excalidraw` clean; isolated launch verified. The packaging check now reads its DLL imports: the 0.2.0 executables need the Visual C++ runtime (`VCRUNTIME140.dll`), which the next release links statically | [`tests/results/excalidraw/packaging-windows.json`](tests/results/excalidraw/packaging-windows.json) |
 | End-to-end flow (20 steps) | **Passing**: Chromium **20/20**. Native **20/20** headless and **20/20** in real windows on Direct3D 12, with **20/20** DOM checkpoints matched in each | [`tests/results/excalidraw/e2e-windows.json`](tests/results/excalidraw/e2e-windows.json), [`tests/results/excalidraw/e2e-windowed-windows.json`](tests/results/excalidraw/e2e-windowed-windows.json) |
 
 ## What works
@@ -264,10 +278,12 @@ Linux verdict:
   and transitions, CSS-in-JS, and live reload with `squark dev`.
 - **Excalidraw's platform:** Canvas 2D, fonts, storage, clipboard and file
   dialogs.
+- **Library apps** for every library named above, plus `apps/workbench`:
+  Monaco editing, completion, hover, find, the context menu and the diff
+  editor, and an xterm.js terminal, each checked against Chromium.
 - **A full desktop IDE** (React 19, Monaco, xterm.js, KaTeX, a Tauri 2 Rust
-  backend) runs with its backend linked in as native modules: editing,
-  completion, hover and the diff editor in Monaco, a terminal on a real PTY,
-  git, search, plots, tab drag and drop, and its menu's accelerators.
+  backend) runs with its backend linked in as native modules, including a
+  terminal on a real PTY, git, search, plots and tab drag and drop.
 - **Platform features those apps rely on:** Web Workers, HTML drag and drop,
   Range and Selection with caret hit testing, custom elements and Shadow
   DOM, constructable stylesheets, CSS tables, `@font-face` weights and
@@ -283,8 +299,7 @@ Linux verdict:
 
 ## Next
 
-- Windows: check the executable's DLL imports in the packaging check, and
-  match Chromium's `<input>` widths in Segoe UI.
+- Windows: match Chromium's `<input>` widths in Segoe UI.
 - More platforms: Android and iOS.
 - Direct mode: a React host that writes journal records directly, without
   react-dom and squark-dom, for apps that want less memory per node.
@@ -331,6 +346,8 @@ The documentation is also published as a website, at
 
 - [Configuration and CLI reference](docs/configuration.md): every
   `squark.config` option, command, flag and environment variable.
+- [Support table](docs/support.md): every CSS property, at-rule and Web
+  API interface, as the code classifies it.
 - [Native modules](docs/native-modules.md): calling Rust from your app,
   menus, window control, and porting a Tauri 2 app.
 - [Migrating an existing app](docs/migrating.md): running the migration

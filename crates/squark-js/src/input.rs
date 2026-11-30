@@ -123,7 +123,21 @@ struct Reply {
 
 pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> Option<()> {
     let callback = Function::new(scope, input_result)?;
-    set(scope, host, "inputResult", callback.into())
+    set(scope, host, "inputResult", callback.into())?;
+    let checkpoint = Function::new(scope, microtask_checkpoint)?;
+    set(scope, host, "microtaskCheckpoint", checkpoint.into())
+}
+
+/// squark-dom calls this after each listener of host input, when the only
+/// script on the stack is its own dispatch, as a browser's event loop runs
+/// microtasks after each such callback. A checkpoint already in progress
+/// makes this a no-op.
+fn microtask_checkpoint(
+    scope: &mut PinScope<'_, '_>,
+    _: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    scope.perform_microtask_checkpoint();
 }
 
 fn input_result(

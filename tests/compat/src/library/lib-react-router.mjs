@@ -7,7 +7,7 @@
 // compare the path, search and hash rather than the origin.
 
 import assert from "node:assert/strict";
-import { createRecorder, selectOption, waitFor } from "../scripts/library-kit.mjs";
+import { createRecorder, selectOption, waitFor } from "../scripts/library-helpers.mjs";
 
 function snapshot(driver) {
   return driver.eval(`(() => {
@@ -52,7 +52,7 @@ function snapshot(driver) {
 }
 
 async function runReactRouterScript(driver, { screenshotDir = null } = {}) {
-  const { record, snap, checkpoints, screenshots } = createRecorder(driver, { screenshotDir, snapshot });
+  const { record, snap, checkpoints, screenshots } = createRecorder(driver, { screenshotDir, snapshot, settle: true });
   const settle = async (expr) => {
     await waitFor(driver, `${expr} && document.querySelector('[data-testid="nav-state"]')?.textContent === "idle"`, {
       what: expr,

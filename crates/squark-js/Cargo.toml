@@ -36,3 +36,4 @@ path = "tests/v8_embedding.rs"
 [dev-dependencies]
 squark-compositor = { version = "=0.2.0", path = "../squark-compositor" }
 squark-layout = { version = "=0.2.0", path = "../squark-layout" }
+squark-paint = { version = "=0.2.0", path = "../squark-paint" }

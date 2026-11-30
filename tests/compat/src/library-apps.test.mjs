@@ -44,6 +44,11 @@ test("rejects a name that does not match the file, a missing app and a bad viewp
     );
     assert.throws(() => validateLibraryApp({ ...good, libraries: [] }, "lib-demo.mjs", root), /libraries/);
     assert.throws(() => validateLibraryApp({ ...good, width: 0 }, "lib-demo.mjs", root), /width/);
+    validateLibraryApp({ ...good, screenshotsReportOnly: "Text rounding differs (issue 12)." }, "lib-demo.mjs", root);
+    assert.throws(
+      () => validateLibraryApp({ ...good, screenshotsReportOnly: " " }, "lib-demo.mjs", root),
+      /screenshotsReportOnly must say why/,
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

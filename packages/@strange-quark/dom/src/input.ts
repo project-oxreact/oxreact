@@ -9,7 +9,7 @@ import {
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
-  dispatchTrustedEvent, DOMException, KeyboardEvent, MouseEvent, PointerEvent, setPointerSamples, WheelEvent,
+  dispatchTrustedEvent, DOMException, KeyboardEvent, MouseEvent, PointerEvent, runNativeTask, setPointerSamples, WheelEvent,
 } from "./events.js";
 import type { MouseInit } from "./events.js";
 import { noteUserActivation } from "./activation.js";
@@ -520,6 +520,8 @@ export function installInput(document: Document, host: {
   os?: string;
   inputResult(id: number, defaultPrevented: boolean): void;
   postTask?(callback: () => void): void;
+  /** Runs the realm's microtasks; each listener of host input is followed by one. */
+  microtaskCheckpoint?(): void;
 }) {
   const postTask = host.postTask?.bind(host) ?? ((callback: () => void) => void Promise.resolve().then(callback));
   const controller = new InputController(document, host.os, { postTask });
@@ -527,8 +529,11 @@ export function installInput(document: Document, host: {
   for (const [name, value] of Object.entries({ setPointerCapture, releasePointerCapture, hasPointerCapture })) {
     Object.defineProperty(Element.prototype, name, { value, configurable: true, writable: true });
   }
+  const checkpoint = host.microtaskCheckpoint?.bind(host);
   return (message: InputMessage): void => {
-    const prevented = controller.dispatch(message);
+    const prevented = checkpoint === undefined
+      ? controller.dispatch(message)
+      : runNativeTask(checkpoint, () => controller.dispatch(message));
     host.inputResult(message.id, prevented);
   };
 }

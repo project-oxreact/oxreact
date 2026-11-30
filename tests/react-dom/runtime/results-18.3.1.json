@@ -1,0 +1,246 @@
+{
+  "reactVersion": "18.3.1",
+  "reactCommit": "f1338f8080abd1386454a10bbf93d67bfe37ce85",
+  "releaseChannel": "stable",
+  "lane": "squark-js document runner: V8, squark-dom and the StaticDocument engine, one fresh realm per suite",
+  "summary": {
+    "total": 36,
+    "pass": 33,
+    "fail": 3,
+    "byMissingFeature": {
+      "html-fragment-parser": {
+        "total": 28,
+        "pass": 28
+      },
+      "uncaught-error-console": {
+        "total": 3,
+        "pass": 0
+      },
+      "selector-queries": {
+        "total": 5,
+        "pass": 5
+      }
+    }
+  },
+  "cases": [
+    {
+      "suite": "ReactDOMRoot-test.js",
+      "name": "ReactDOMRoot supports hydration",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMRoot-test.js",
+      "name": "ReactDOMRoot clears existing children with legacy API",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMRoot-test.js",
+      "name": "ReactDOMRoot clears existing children",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMRoot-test.js",
+      "name": "ReactDOMRoot callback passed to legacy hydrate() API",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMRoot-test.js",
+      "name": "ReactDOMRoot errors if container is a comment node",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMAttribute-test.js",
+      "name": "ReactDOM unknown attribute unknown attributes throws with Temporal-like objects",
+      "missingFeature": "uncaught-error-console",
+      "status": "fail",
+      "reason": "Error: expect(received).toThrowError(expected) Expected message: \"prod message\" Received message: \"format.replace is not a function\""
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should skip dangerouslySetInnerHTML on web components",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should render null and undefined as empty but print other falsy values",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should not reset innerHTML for when children is null",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should empty element when removing innerHTML",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should transition from string content to innerHTML",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should transition from innerHTML to string content",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should transition from innerHTML to children in nested el",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent updateDOM should transition from children to innerHTML in nested el",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent whitespace renders innerHTML and preserves whitespace",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent whitespace render and then updates innerHTML and preserves whitespace",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent Attributes with aliases sets aliased attributes on SVG elements with a warning",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent Custom attributes allows Temporal-like objects as HTML (they are not coerced to strings first)",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent Hyphenated SVG elements the font-face element is not a custom element",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMComponent-test.js",
+      "name": "ReactDOMComponent Hyphenated SVG elements the font-face element does not allow unknown boolean values",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMTextComponent-test.js",
+      "name": "ReactDOMTextComponent can reconcile text from pre-rendered markup",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMTextComponent-test.js",
+      "name": "ReactDOMTextComponent throws for Temporal-like text nodes",
+      "missingFeature": "uncaught-error-console",
+      "status": "fail",
+      "reason": "Error: Expected test not to call console.error(). If the warning is expected, test for it explicitly by: 1. Using the .toErrorDev() matcher, or..."
+    },
+    {
+      "suite": "ReactDOMEventListener-test.js",
+      "name": "ReactDOMEventListener should subscribe to scroll during hydration",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should render defaultValue for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should render value for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should render name attribute if it is supplied for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should not render name attribute if it is not supplied for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should control radio buttons",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMInput-test.js",
+      "name": "ReactDOMInput should control radio buttons if the tree updates during render",
+      "missingFeature": "selector-queries",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMSelect-test.js",
+      "name": "ReactDOMSelect should support server-side rendering",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMSelect-test.js",
+      "name": "ReactDOMSelect should support server-side rendering with defaultValue",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMSelect-test.js",
+      "name": "ReactDOMSelect should support server-side rendering with dangerouslySetInnerHTML",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMSelect-test.js",
+      "name": "ReactDOMSelect should support server-side rendering with multiple",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMTextarea-test.js",
+      "name": "ReactDOMTextarea should render defaultValue for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMTextarea-test.js",
+      "name": "ReactDOMTextarea should render value for SSR",
+      "missingFeature": "html-fragment-parser",
+      "status": "pass"
+    },
+    {
+      "suite": "ReactDOMTextarea-test.js",
+      "name": "ReactDOMTextarea should throw when value is set to a Temporal-like object",
+      "missingFeature": "uncaught-error-console",
+      "status": "fail",
+      "reason": "Error: expect(received).toThrowError(expected) Expected message: \"prod message\" Received message: \"format.replace is not a function\""
+    }
+  ]
+}
