@@ -5,8 +5,8 @@
   "lane": "squark-js document runner: V8, squark-dom and the StaticDocument engine, one fresh realm per suite",
   "summary": {
     "total": 41,
-    "pass": 40,
-    "fail": 1,
+    "pass": 41,
+    "fail": 0,
     "byMissingFeature": {
       "html-fragment-parser": {
         "total": 31,
@@ -18,7 +18,7 @@
       },
       "native-event-test-lane": {
         "total": 2,
-        "pass": 1
+        "pass": 2
       }
     }
   },
@@ -141,8 +141,7 @@
       "suite": "ReactDOMEventListener-test.js",
       "name": "ReactDOMEventListener Propagation should batch between handlers from different roots (discrete)",
       "missingFeature": "native-event-test-lane",
-      "status": "fail",
-      "reason": "Error: expect(received).toBe(expected) // Object.is equality Expected: \"1\" Received: \"Child\""
+      "status": "pass"
     },
     {
       "suite": "ReactDOMEventListener-test.js",

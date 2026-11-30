@@ -113,8 +113,9 @@ for a fork that awaits a task between listeners. In the lane,
 hit-tests the node's centre on a presented frame and delivers native
 pointer input, a press and release for `click` and a move onto the node
 and off through the page margin for `mouseout`. squark-dom dispatches the
-events a user's interaction produces. The replacement checks that exactly
-one trusted event of the requested type reached the node.
+events a user's interaction produces and runs a microtask checkpoint after
+each listener, as Chromium does. The replacement checks that exactly one
+trusted event of the requested type reached the node.
 
 The harness does not attribute unhandled promise rejections to the
 running test, as jest-circus does, because the realm has no
