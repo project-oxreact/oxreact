@@ -1,0 +1,124 @@
+/* SPDX-License-Identifier: MIT */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+}
+
+.shell {
+  padding: 20px 40px;
+}
+
+h1 {
+  margin: 0 0 12px 0;
+  font-size: 20px;
+}
+
+.card {
+  width: 600px;
+  padding: 16px 20px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 38px;
+}
+
+.label {
+  width: 80px;
+  flex: none;
+  color: #475569;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="number"],
+input:not([type]),
+select {
+  width: 200px;
+  font: inherit;
+  padding: 5px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+input.invalid {
+  border-color: #dc2626;
+  background: #fef2f2;
+}
+
+.error {
+  color: #b91c1c;
+}
+
+.choices {
+  display: flex;
+  gap: 16px;
+}
+
+.choices label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+button {
+  font: inherit;
+  padding: 6px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+button.primary {
+  border-color: #1d4ed8;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+button:disabled {
+  opacity: 0.6;
+}
+
+.meta {
+  color: #64748b;
+}
+
+.status {
+  margin: 12px 0 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+
+.status.ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.status.error {
+  background: #fee2e2;
+  color: #991b1b;
+}
