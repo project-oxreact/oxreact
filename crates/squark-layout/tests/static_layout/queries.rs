@@ -1933,3 +1933,113 @@ fn measures_and_hits_editor_tokens_preserved_spaces_and_rtl_lines() {
         Some((rtl + 1, 2))
     );
 }
+
+#[test]
+fn maps_the_align_attribute_of_table_parts_to_text_align() {
+    let mut fixture = Fixture::new(
+        "body { margin: 0; font: 20px/30px monospace }
+         table { border-spacing: 0 }
+         td, th { width: 60px; padding: 0 }",
+    );
+    let table = fixture.element(BODY, "table", &[]);
+    let body = fixture.element(table, "tbody", &[]);
+    let row = fixture.element(body, "tr", &[]);
+    let mut cells = Vec::new();
+    let mut spans = Vec::new();
+    for align in [
+        "left",
+        "CENTER",
+        "right",
+        "middle",
+        "absmiddle",
+        "justify",
+        "bogus",
+        "",
+    ] {
+        let attrs: &[(&str, &str)] = if align.is_empty() {
+            &[]
+        } else {
+            &[("align", align)]
+        };
+        let cell = fixture.element(row, "td", attrs);
+        let span = fixture.element(cell, "span", &[]);
+        fixture.text(span, "ab");
+        cells.push(cell);
+        spans.push(span);
+    }
+    let centered_row = fixture.element(body, "tr", &[("align", "center")]);
+    let inherited = fixture.element(centered_row, "td", &[]);
+    let header = fixture.element(centered_row, "th", &[]);
+    let left_header = fixture.element(centered_row, "th", &[("align", "left")]);
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
+    let style = |engine: &mut StaticDocument<'_>, node| {
+        let QueryValue::String(value) = engine
+            .query(
+                &input(),
+                Query::ComputedStyle {
+                    node: id(node),
+                    pseudo: None,
+                    property: "text-align",
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected computed style");
+        };
+        value
+    };
+    let offset = |engine: &mut StaticDocument<'_>, index: usize| {
+        let mut rect = |node| {
+            let QueryValue::Rect(rect) = engine
+                .query(&input(), Query::BoundingRect(id(node)))
+                .unwrap()
+            else {
+                panic!("expected a rect");
+            };
+            rect
+        };
+        rect(spans[index]).origin.x - rect(cells[index]).origin.x
+    };
+    // What Chromium's getComputedStyle reports for the same markup.
+    let expected = [
+        "-webkit-left",
+        "-webkit-center",
+        "-webkit-right",
+        "-webkit-center",
+        "center",
+        "justify",
+        "start",
+        "start",
+    ];
+    for (&cell, value) in cells.iter().zip(expected) {
+        assert_eq!(style(&mut engine, cell), value, "cell {cell}");
+    }
+    assert_eq!(style(&mut engine, inherited), "-webkit-center");
+    assert_eq!(style(&mut engine, header), "-webkit-center");
+    assert_eq!(style(&mut engine, left_header), "-webkit-left");
+
+    // Two 12px glyphs in a 60px cell: flush left, centred, flush right.
+    assert_eq!(offset(&mut engine, 0), 0.0);
+    assert_eq!(offset(&mut engine, 1), 18.0);
+    assert_eq!(offset(&mut engine, 2), 36.0);
+
+    // Changing the attribute restyles the cell.
+    let align: Vec<_> = "align".encode_utf16().collect();
+    let right: Vec<_> = "right".encode_utf16().collect();
+    engine
+        .flush(DecodedBatch {
+            records: &[
+                record(Opcode::DefineAtom, 1000, 0, 2),
+                record(Opcode::SetAttr, cells[0], 1000, 1),
+            ],
+            strings: &[&align, &right],
+            staged_bytes: &[],
+        })
+        .unwrap();
+    engine.update_layout(&input()).unwrap();
+    assert_eq!(style(&mut engine, cells[0]), "-webkit-right");
+    assert_eq!(offset(&mut engine, 0), 36.0);
+}
