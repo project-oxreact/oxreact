@@ -332,7 +332,7 @@ The two modes differ in one layer. Direct mode replaces react-dom and squark-dom
 
 ## §6 Style
 
-Stylo parses and computes nearly every property Firefox supports, so the cascade is not the limit. What Strange Quark can show is limited by what layout and paint implement. The support table below is about those.
+Stylo parses and computes nearly every property Firefox supports, so the cascade is not the limit. What Strange Quark can show is limited by what layout and paint implement. The support table below is about those. [The generated support table](support.md) lists every property, at-rule and Web API interface as the code classifies it, and a check fails when it falls out of date.
 
 Five sources feed one cascade, which has four consumers. Inline styles arrive as SET_STYLE records; React writes custom properties with `setProperty` and everything else by assignment, and both produce the same record. Stylesheets from CSS-in-JS arrive as SHEET_INSERT records, one per `insertRule`.
 
@@ -343,8 +343,8 @@ Five sources feed one cascade, which has four consumers. Inline styles arrive as
 | Selectors, cascade | Everything Stylo supports, including `:has()`, `:is()`, `:where()`, `:focus-visible`, `@layer`, `@supports`, `@property` |  |  |
 | Values | Custom properties, `calc()` `min()` `max()` `clamp()`, `color-mix()`, `oklch()` `oklab()` `lab()`, `rem` `dvh` `svh` `lvh` |  |  |
 | Layout | block, inline, inline-block, flex, grid, table (CSS Tables 3 column widths, cell alignment, anonymous boxes), `contents`, all `position` values, overflow, `aspect-ratio`, `gap`, `z-index`, `contain` | Container queries (needs style and layout to interleave), floats, collapsed table borders, captions and `<col>` widths, subgrid, anchor positioning | Multi-column, vertical writing modes, regions, shapes |
-| Text | `font-*`, variable fonts, `@font-face` (WOFF2, TTF, OTF) with weight, style and `unicode-range` matching, synthetic bold and italic (`font-synthesis`), font-relative units (`ex`, `ch`, `cap`, `ic`) from the primary font, `line-height`, spacing, `white-space`, `word-break`, `overflow-wrap`, `text-overflow: ellipsis`, `-webkit-line-clamp`, decorations, `text-shadow`, bidi | `hyphens`, `text-wrap: balance \| pretty`, ruby | Vertical text |
-| Paint | Backgrounds with linear, radial and conic gradients; borders (solid, dashed, dotted, double); `border-radius`; `box-shadow`; `outline`; `opacity`; 2D and 3D transforms; `filter`; `backdrop-filter`; `mix-blend-mode`; `clip-path`; `accent-color`; `cursor`; `pointer-events` | `mask-image`, `border-image`, `background-blend-mode` |  |
+| Text | `font-*`, variable fonts, `@font-face` (WOFF2, TTF, OTF) with weight, style and `unicode-range` matching, synthetic bold and italic (`font-synthesis`), font-relative units (`ex`, `ch`, `cap`, `ic`) from the primary font, `line-height`, spacing, `white-space`, `word-break`, `overflow-wrap`, `text-overflow: ellipsis`, decorations, `text-shadow`, bidi | `-webkit-line-clamp`, `hyphens`, `text-wrap: balance \| pretty`, ruby | Vertical text |
+| Paint | Backgrounds with linear, radial and conic gradients; borders (solid, dashed, dotted, double); `border-radius`; `box-shadow`; `outline`; `opacity`; 2D and 3D transforms; `filter`; `backdrop-filter`; `mix-blend-mode`; `clip-path`; `cursor`; `pointer-events` | `accent-color`, `mask-image`, `border-image`, `background-blend-mode` |  |
 | Motion | Transitions, `@keyframes`, `will-change`. The compositor runs `transform`, `opacity` and `filter`; the document thread runs the rest | Scroll-driven animations, view transitions |  |
 | Media queries | Width, height, orientation, `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-contrast`, resolution, `hover`, `pointer` |  | Print, `@page` |
 
