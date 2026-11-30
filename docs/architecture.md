@@ -602,11 +602,15 @@ strange-quark/
 │  ├─ squark-canvas/       Canvas 2D command playback on the GPU (Vello)
 │  ├─ squark-assets/       asset pack (.sqpak) reader, initial document, image and SVG decode
 │  ├─ squark-net/          fetch, WebSocket, EventSource, host allowlist (tokio)
+│  ├─ squark-native/       native modules: commands, events, managed state, menus
+│  ├─ squark-native-macros/ the export and handlers! macros
+│  ├─ squark-tauri/        optional Tauri 2 compatibility module (with squark-tauri-macros)
 │  ├─ squark-types/        types shared across crates, one module per seam
 │  └─ squark-cli/          squark pack | inspect | dev | build | screenshot
 ├─ packages/
 │  ├─ strange-quark/               npm entry: squark CLI shim, config types
 │  ├─ @strange-quark/dom/          JS DOM, CSSOM, events, Web API facades, journal encoder
+│  ├─ @strange-quark/tauri/        optional Tauri 2 frontend shim over native modules
 │  └─ @strange-quark/vite-plugin/  Vite dev-server plugin and launcher for squark dev
 ├─ npm/            per-platform runtime packages (cli-<os>-<cpu>)
 ├─ apps/           test apps: counter, todomvc, shadcn, virtual-list, excalidraw
@@ -620,7 +624,7 @@ strange-quark/
    └─ excalidraw/  Excalidraw end-to-end flow and scenes
 ```
 
-Direct mode, accessibility, native modules and the devtools client (§5, §13, §16) have no crate or package yet.
+Direct mode, accessibility and the devtools client (§5, §16) have no crate or package yet. Native modules (§13) live in `squark-native` and `squark-native-macros`; Tauri compatibility is the optional `squark-tauri` crate and `@strange-quark/tauri` package, which core crates never reference.
 
 ## §16 Testing and observability
 

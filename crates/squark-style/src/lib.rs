@@ -2,7 +2,7 @@
 //! Static UA and author cascade. Stylesheet metadata preserves tree order.
 
 mod media;
-mod support;
+pub mod support;
 pub use support::{Consumer, CssWarning};
 
 use std::collections::{BTreeMap, HashSet};
@@ -406,21 +406,11 @@ impl<'a> Cascade<'a> {
     }
 
     pub fn css_supports(&self, condition: &[u16]) -> bool {
-        let url = self.document_url.clone().into();
-        let mut context = ParserContext::new(
-            Origin::Author,
-            &url,
-            Some(CssRuleType::Style),
-            ParsingMode::DEFAULT,
+        evaluate_supports(
+            &String::from_utf16_lossy(condition),
+            &self.document_url,
             self.media.quirks_mode,
-            Default::default(),
-            None,
-            None,
-            Default::default(),
-        );
-        Parser::new(&String::from_utf16_lossy(condition))
-            .parse_entirely(style::stylesheets::supports_rule::parse_condition_or_declaration)
-            .is_ok_and(|condition| condition.eval(&mut context))
+        )
     }
 
     /// Every author stylesheet source: the document's, then each shadow root's.
@@ -934,6 +924,46 @@ pub fn canvas_rgba8(value: &style::color::AbsoluteColor) -> [u8; 4] {
         color.alpha,
     ]
     .map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// What `CSS.supports(condition)` answers in a document at `url`.
+fn evaluate_supports(condition: &str, url: &Url, quirks_mode: QuirksMode) -> bool {
+    let url = url.clone().into();
+    let mut context = ParserContext::new(
+        Origin::Author,
+        &url,
+        Some(CssRuleType::Style),
+        ParsingMode::DEFAULT,
+        quirks_mode,
+        Default::default(),
+        None,
+        None,
+        Default::default(),
+    );
+    Parser::new(condition)
+        .parse_entirely(style::stylesheets::supports_rule::parse_condition_or_declaration)
+        .is_ok_and(|condition| condition.eval(&mut context))
+}
+
+/// How many top-level rules Stylo keeps from author CSS, parsed as the
+/// cascade parses a stylesheet.
+fn author_rule_count(css: &str, url: Url) -> usize {
+    let Some(root) = NodeId::new(1, 0) else {
+        return 0;
+    };
+    let Ok(document) = Document::new(root, QuirksMode::NoQuirks) else {
+        return 0;
+    };
+    let source = Source {
+        css: css.into(),
+        url,
+        media: String::new(),
+        inline_owner: None,
+        owner: None,
+    };
+    let sheet = parse_sheet(&source, &document, Origin::Author);
+    let guard = document.style_lock().read();
+    sheet.0.contents.read_with(&guard).rules(&guard).len()
 }
 
 fn parse_sheet(source: &Source, document: &Document, origin: Origin) -> DocumentStyleSheet {

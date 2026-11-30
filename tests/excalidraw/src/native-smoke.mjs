@@ -22,6 +22,7 @@ import { PNG } from "pngjs";
 
 import { SquarkDriver } from "../../compat/src/squark-driver.mjs";
 import { auditAssets } from "./assets.mjs";
+import { memorySnapshot } from "./memory.mjs";
 import { platformSuffix, repoRelative } from "./platform.mjs";
 import {
   assertSubmoduleClean,
@@ -47,34 +48,6 @@ const shotsDir = path.join(resultsDir, "actual", suffix ? suffix.slice(1) : "");
 const defaultReportPath = path.join(resultsDir, `excalidraw-native${suffix}.json`);
 
 const runtime = resolveRuntime();
-
-/** Peak resident set of a live process, in bytes, where the host reports it. */
-function peakRssBytes(pid) {
-  if (!pid) return null;
-  if (process.platform === "linux") {
-    try {
-      const status = fs.readFileSync(`/proc/${pid}/status`, "utf8");
-      const match = status.match(/^VmHWM:\s+(\d+) kB$/m);
-      return match ? Number(match[1]) * 1024 : null;
-    } catch {
-      return null;
-    }
-  }
-  if (process.platform === "darwin") {
-    try {
-      // `ps` reports resident set in KiB; it is current RSS, not peak, but it
-      // is the best figure macOS exposes to an unprivileged process.
-      const kib = Number.parseInt(
-        execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim(),
-        10,
-      );
-      return Number.isFinite(kib) ? kib * 1024 : null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
 
 /** Installed before any app script so startup exceptions are observable. */
 const PROBE = `<script>
@@ -417,7 +390,8 @@ export async function runExcalidrawNative({
     };
   });
   const startup = { launchMs: null, firstFrameMs: null };
-  let peakRss = null;
+  let memoryAfterStartup = null;
+  let memory = null;
   const started = performance.now();
   let driver = null;
   let stderr = "";
@@ -445,7 +419,7 @@ export async function runExcalidrawNative({
     await sleep(1_000);
     const firstFrame = await driver.nextPresented().catch(() => null);
     startup.firstFrameMs = firstFrame?.presentedAtMs ?? null;
-    peakRss = peakRssBytes(driver._child?.pid);
+    memoryAfterStartup = memorySnapshot(driver._child?.pid);
     const mounted = await runCheck(
       checks,
       "app mounts",
@@ -544,6 +518,8 @@ export async function runExcalidrawNative({
     }
   } finally {
     stderr = driver?.stderrText?.() ?? "";
+    // The whole run's peak, read before the process exits.
+    memory = memorySnapshot(driver?._child?.pid);
     await driver?.close().catch(() => undefined);
   }
 
@@ -559,7 +535,7 @@ export async function runExcalidrawNative({
     vkIcd: effectiveVkIcd,
     durationMs: Number((performance.now() - started).toFixed(2)),
     startup,
-    memory: { peakRssBytes: peakRss },
+    memory: { ...memory, afterStartup: memoryAfterStartup },
     passed: checks.filter((check) => check.pass).length,
     failed: checks.filter((check) => !check.pass).length,
     checks,
@@ -603,8 +579,12 @@ if (isMain) {
       `(${report.durationMs} ms, adapter ${report.gpuAdapter}, ICD ${report.vkIcd ?? "system"}, ` +
       `runtime ${(report.runtime.bytes / 1024 / 1024).toFixed(1)} MiB ${report.runtime.profile}, ` +
       `binary ${(report.pack.binaryBytes / 1024 / 1024).toFixed(1)} MiB, ` +
-      `first frame ${report.startup.firstFrameMs ?? "?"} ms, peak RSS ` +
-      `${report.memory.peakRssBytes ? (report.memory.peakRssBytes / 1024 / 1024).toFixed(0) + " MiB" : "?"}); ` +
+      `first frame ${report.startup.firstFrameMs ?? "?"} ms, ` +
+      (report.memory.peakRssBytes
+        ? `peak RSS ${(report.memory.peakRssBytes / 1024 / 1024).toFixed(0)} MiB); `
+        : report.memory.residentBytes
+          ? `RSS ${(report.memory.residentBytes / 1024 / 1024).toFixed(0)} MiB at exit, not a peak); `
+          : "peak RSS ?); ") +
       `module errors reported: ${report.diagnostics.moduleErrorsReported}; ` +
       `missing APIs: ${report.diagnostics.missingApis.map((api) => api.name).join(", ") || "none"}`,
   );

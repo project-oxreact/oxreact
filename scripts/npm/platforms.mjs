@@ -119,6 +119,24 @@ export const JS_PACKAGES = [
       "package.json",
     ],
   },
+  {
+    // The optional Tauri 2 frontend shim: a squark.config helper and the
+    // classic script `squark build` and `squark dev` load from node_modules.
+    id: "tauri",
+    packageName: "@strange-quark/tauri",
+    dir: "packages/@strange-quark/tauri",
+    scoped: true,
+    expectedFiles: [
+      "LICENSE",
+      "README.md",
+      "dist/config.d.ts",
+      "dist/config.js",
+      "dist/index.d.ts",
+      "dist/index.js",
+      "dist/tauri.classic.js",
+      "package.json",
+    ],
+  },
 ];
 
 export function expectedFilesForPlatform(target) {

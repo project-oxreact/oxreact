@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // End-to-end local install smoke test:
-//   1. Packs Strange Quark, @strange-quark/vite-plugin, and the host platform package
-//      into tarballs in a temp directory.
+//   1. Packs Strange Quark, @strange-quark/vite-plugin, @strange-quark/tauri, and the
+//      host platform package into tarballs in a temp directory.
 //   2. Installs those tarballs into a fresh temp project via `npm install`.
 //   3. Runs `npx --no-install squark --help` with SQUARK_BIN unset and a clean PATH
 //      so the shim must resolve the installed platform package binary.
-//   4. Checks that `squark-runtime` sits beside `squark` and JS imports load cleanly.
+//   4. Checks that `squark-runtime` sits beside `squark`, JS imports load cleanly, and
+//      the Tauri shim is installed where `squark build` looks for preludes.
 //
 // Usage:
 //   node scripts/npm/smoke-test.mjs [--manifest <file>] [--keep-temp]
@@ -83,6 +84,7 @@ export function runSmokeTest({
 
   let strangeQuarkDir = path.join(repoRoot, "packages/strange-quark");
   let vitePluginDir = path.join(repoRoot, "packages/@strange-quark/vite-plugin");
+  let tauriDir = path.join(repoRoot, "packages/@strange-quark/tauri");
   let platformDir = path.join(repoRoot, host.dir);
 
   if (manifestPath && fs.existsSync(manifestPath)) {
@@ -90,6 +92,7 @@ export function runSmokeTest({
     const byName = new Map(manifest.packages.map((p) => [p.name, p]));
     if (byName.has("strange-quark")) strangeQuarkDir = byName.get("strange-quark").dir;
     if (byName.has("@strange-quark/vite-plugin")) vitePluginDir = byName.get("@strange-quark/vite-plugin").dir;
+    if (byName.has("@strange-quark/tauri")) tauriDir = byName.get("@strange-quark/tauri").dir;
     if (byName.has(host.packageName)) {
       const entry = byName.get(host.packageName);
       if (!entry.staged) {
@@ -123,6 +126,7 @@ export function runSmokeTest({
     const platformTgz = packTarball(platformDir, tarballsDir, npmEnv);
     const strangeQuarkTgz = packTarball(strangeQuarkDir, tarballsDir, npmEnv);
     const vitePluginTgz = packTarball(vitePluginDir, tarballsDir, npmEnv);
+    const tauriTgz = packTarball(tauriDir, tarballsDir, npmEnv);
 
     fs.writeFileSync(
       path.join(projectDir, "package.json"),
@@ -142,6 +146,7 @@ export function runSmokeTest({
         platformTgz,
         strangeQuarkTgz,
         vitePluginTgz,
+        tauriTgz,
       ],
       { cwd: projectDir, env: npmEnv },
     );
@@ -230,7 +235,9 @@ export function runSmokeTest({
       }
     }
 
-    // Verify ESM exports from Strange Quark and @strange-quark/vite-plugin.
+    // Verify ESM exports from Strange Quark, @strange-quark/vite-plugin and
+    // @strange-quark/tauri, and that the prelude tauri() names is installed
+    // where squark build resolves it: node_modules/<file>.
     runChecked(
       process.execPath,
       [
@@ -238,11 +245,20 @@ export function runSmokeTest({
         "-e",
         `
         import assert from "node:assert/strict";
+        import fs from "node:fs";
+        import path from "node:path";
         import { defineConfig } from "strange-quark";
         import vitePkg from "@strange-quark/vite-plugin/package.json" with { type: "json" };
-        const cfg = defineConfig({ name: "smoke-app", window: { width: 800, height: 600 } });
+        import { installTauri } from "@strange-quark/tauri";
+        import { tauri } from "@strange-quark/tauri/config";
+        const cfg = defineConfig({ name: "smoke-app", window: { width: 800, height: 600 }, ...tauri({ module: "app" }) });
         assert.equal(cfg.name, "smoke-app");
         assert.equal(vitePkg.name, "@strange-quark/vite-plugin");
+        assert.equal(typeof installTauri, "function");
+        const [shim] = cfg.preludes;
+        assert.deepEqual(shim.globals, { __STRANGE_QUARK_TAURI__: { module: "app" } });
+        const shimSource = fs.readFileSync(path.join("node_modules", shim.file), "utf8");
+        assert.ok(shimSource.includes("installTauriFromConfig(globalThis);"), "tauri.classic.js is not the built shim");
         `,
       ],
       { cwd: projectDir, env: cleanEnv },
@@ -254,6 +270,7 @@ export function runSmokeTest({
         path.basename(platformTgz),
         path.basename(strangeQuarkTgz),
         path.basename(vitePluginTgz),
+        path.basename(tauriTgz),
       ],
       helpFirstLine: helpRes.stdout.trim().split("\n")[0],
       tmpRoot: keepTemp ? tmpRoot : null,

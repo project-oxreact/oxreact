@@ -1,0 +1,164 @@
+/* SPDX-License-Identifier: MIT */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: system-ui, sans-serif;
+}
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100vh;
+  padding: 16px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.actions button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #0f172a;
+  font: 600 13px/18px system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.panes {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 16px;
+  flex: 1;
+  min-height: 0;
+}
+
+.editor {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #1e293b;
+  font: 11px/16px monospace;
+  resize: none;
+  overflow: hidden;
+}
+
+.preview {
+  padding: 4px 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 14px;
+  line-height: 20px;
+  overflow: hidden;
+}
+
+.preview h1,
+.preview h2,
+.preview h3 {
+  margin: 10px 0 6px;
+  line-height: 1.25;
+}
+
+.preview h1 {
+  font-size: 22px;
+}
+
+.preview h2 {
+  font-size: 18px;
+}
+
+.preview h3 {
+  font-size: 16px;
+}
+
+.preview p,
+.preview ul,
+.preview ol,
+.preview table,
+.preview pre,
+.preview blockquote,
+.preview form {
+  margin: 0 0 10px;
+}
+
+.preview ul,
+.preview ol {
+  padding-left: 22px;
+}
+
+.preview code {
+  font-family: monospace;
+  font-size: 12px;
+  background: #f1f5f9;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.preview pre {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+.preview pre code {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.preview table {
+  border-spacing: 0;
+}
+
+.preview th,
+.preview td {
+  padding: 3px 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.preview th {
+  background: #f1f5f9;
+}
+
+.preview blockquote {
+  padding: 2px 12px;
+  border-left: 3px solid #94a3b8;
+  color: #475569;
+}
+
+.preview a {
+  color: #2563eb;
+}
+
+.footer {
+  min-height: 20px;
+  font-size: 12px;
+  line-height: 16px;
+  color: #475569;
+}

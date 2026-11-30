@@ -1,0 +1,6 @@
+[
+  { "id": 1, "title": "Ship the compat suite", "tag": "release" },
+  { "id": 2, "title": "Fix the focus ring", "tag": "bug" },
+  { "id": 3, "title": "Document the pack format", "tag": "docs" },
+  { "id": 4, "title": "Cut the next release", "tag": "release" }
+]

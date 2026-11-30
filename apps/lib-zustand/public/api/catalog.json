@@ -1,0 +1,6 @@
+[
+  { "id": "p1", "name": "Notebook", "price": 450 },
+  { "id": "p2", "name": "Fountain pen", "price": 1800 },
+  { "id": "p3", "name": "Ink bottle", "price": 750 },
+  { "id": "p4", "name": "Desk lamp", "price": 3200 }
+]

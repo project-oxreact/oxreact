@@ -99,7 +99,8 @@ export function stagePackages({
 
   const manifestPackages = [];
 
-  // 1. JS packages (`strange-quark` and `@strange-quark/vite-plugin`).
+  // 1. JS packages (`strange-quark`, `@strange-quark/vite-plugin` and
+  //    `@strange-quark/tauri`).
   for (const jsPkg of JS_PACKAGES) {
     const srcDir = path.join(repoRoot, jsPkg.dir);
     const distDir = path.join(srcDir, "dist");

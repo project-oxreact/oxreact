@@ -44,6 +44,9 @@ export class Navigator {
   readonly language = "en-US";
   readonly languages = Object.freeze([this.language]);
   readonly maxTouchPoints = 0;
+  // As WorkerNavigator does. The host does not watch connectivity yet, so
+  // no online or offline event fires.
+  readonly onLine = true;
   constructor(token: symbol, clipboard: EventTarget, host: Pick<Host, "os" | "arch">) {
     if (token !== navigatorToken) throw new TypeError("Illegal constructor");
     const identity = navigatorIdentity(host.os, host.arch);

@@ -4013,6 +4013,7 @@ version = "0.2.0"
 dependencies = [
  "cssparser",
  "euclid",
+ "serde_json",
  "squark-assets",
  "squark-journal",
  "squark-mirror",

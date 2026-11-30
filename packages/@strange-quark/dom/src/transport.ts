@@ -304,7 +304,7 @@ export function installTransport<T extends TransportHost>(global: Record<Propert
     return id;
   }
   const release = (id: number) => { listeners.delete(id); };
-  const { Request, Response, Blob, File, fetch } = createFetch(host, subscribe, release);
+  const { Request, Response, Blob, File, fetch } = createFetch(host, subscribe, release, global);
   const WebSocket = createWebSocket(host, Blob, subscribe, release);
   const EventSource = createEventSource(host, fetch, global as unknown as Timers);
   Object.assign(global, { fetch, Headers, Request, Response, Blob, File, WebSocket, CloseEvent, EventSource });

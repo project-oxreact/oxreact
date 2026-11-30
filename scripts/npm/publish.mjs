@@ -3,7 +3,9 @@
 // Publishes the staged packages under target/npm/stage/ (scripts/npm/stage.mjs)
 // to npm: the six platform packages first, so `strange-quark`'s
 // optionalDependencies resolve the moment it appears, then
-// @strange-quark/vite-plugin, then strange-quark.
+// @strange-quark/vite-plugin, then strange-quark, then @strange-quark/tauri.
+// Nothing depends on the optional Tauri shim, so it goes last: a failure to
+// publish it cannot hold back strange-quark.
 //
 // A version npm already has is skipped, so a release that failed part-way can
 // be run again. A prerelease version (one with a "-", such as 0.2.0-rc.1) goes
@@ -32,7 +34,7 @@ function runNpm(args, options = {}) {
 export function publishOrder(stageDir) {
   return [
     ...PLATFORM_TARGETS.map((target) => path.join(stageDir, `cli-${target.id}`)),
-    ...["vite-plugin", "strange-quark"].map((id) => {
+    ...["vite-plugin", "strange-quark", "tauri"].map((id) => {
       if (!JS_PACKAGES.some((pkg) => pkg.id === id)) throw new Error(`unknown JS package ${id}`);
       return path.join(stageDir, id);
     }),

@@ -38,7 +38,7 @@ function writeSyntheticBinaries(targetDir, targets, { useHostDist = false } = {}
 
 test("syncVersions --check passes on the repository manifests, workspace pins, and LICENSE copies", () => {
   const result = syncVersions({ repoRoot: REPO_ROOT, check: true });
-  assert.equal(result.packages, 8);
+  assert.equal(result.packages, 9);
   assert.equal(result.version, REPO_VERSION);
   assert.ok(result.workspaceRefsChecked >= 1, "expected tests/dev workspace ref to be checked");
 });
@@ -50,6 +50,7 @@ test("syncVersions keeps internal workspace dependency pins in sync and catches 
     const dirsToCopy = [
       "packages/strange-quark",
       "packages/@strange-quark/vite-plugin",
+      "packages/@strange-quark/tauri",
       "tests/dev",
       ...PLATFORM_TARGETS.map((t) => t.dir),
     ];
@@ -88,7 +89,7 @@ test("syncVersions keeps internal workspace dependency pins in sync and catches 
       ),
     );
 
-    // Syncing to a new version updates all 8 packages AND tests/dev/package.json.
+    // Syncing to a new version updates all 9 packages AND tests/dev/package.json.
     const updated = syncVersions({ repoRoot: tmp, version: "0.2.0", check: false });
     assert.equal(updated.version, "0.2.0");
     assert.ok(updated.updated.includes("tests/dev/package.json"));
@@ -118,6 +119,7 @@ test("syncVersions handles CRLF Cargo.lock and Cargo.toml and preserves their li
     const dirsToCopy = [
       "packages/strange-quark",
       "packages/@strange-quark/vite-plugin",
+      "packages/@strange-quark/tauri",
       ...PLATFORM_TARGETS.map((t) => t.dir),
     ];
     for (const rel of dirsToCopy) {
@@ -197,7 +199,7 @@ test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an
     });
 
     assert.equal(manifest.version, "0.2.0-rc.1");
-    assert.equal(manifest.packages.length, 8);
+    assert.equal(manifest.packages.length, 9);
     assert.ok(manifest.packages.every((p) => p.staged));
     assert.ok(fs.existsSync(manifestPath));
 
@@ -219,7 +221,7 @@ test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an
     // Confirm verifyPackages runs npm pack --dry-run --json on every package and passes.
     const verified = verifyPackages({ repoRoot: REPO_ROOT, manifestPath, requireAll: true });
     assert.equal(verified.version, "0.2.0-rc.1");
-    assert.equal(verified.checked.length, 8);
+    assert.equal(verified.checked.length, 9);
     assert.equal(verified.skipped.length, 0);
 
     // Inject an unexpected file into one staged package and verify it is caught.
@@ -227,6 +229,21 @@ test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an
     assert.throws(
       () => verifyPackages({ repoRoot: REPO_ROOT, manifestPath, requireAll: true }),
       /unexpected file\(s\) in tarball: bin\/stray\.txt/,
+    );
+    fs.rmSync(path.join(stageDir, "cli-linux-x64/bin/stray.txt"));
+
+    // The Tauri shim ships with its classic script, at the path squark build
+    // resolves in node_modules.
+    const tauriEntry = manifest.packages.find((p) => p.name === "@strange-quark/tauri");
+    assert.ok(tauriEntry.expectedFiles.includes("dist/tauri.classic.js"));
+    const tauriPkgPath = path.join(stageDir, "tauri/package.json");
+    const tauriPkg = JSON.parse(fs.readFileSync(tauriPkgPath, "utf8"));
+    assert.equal(tauriPkg.version, "0.2.0-rc.1");
+    delete tauriPkg.exports["./classic"];
+    fs.writeFileSync(tauriPkgPath, JSON.stringify(tauriPkg));
+    assert.throws(
+      () => verifyPackages({ repoRoot: REPO_ROOT, manifestPath, requireAll: true }),
+      /@strange-quark\/tauri .*exports\["\.\/classic"\] must be "\.\/dist\/tauri\.classic\.js"/,
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

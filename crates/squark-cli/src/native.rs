@@ -181,7 +181,38 @@ fn write_if_changed(path: &Path, contents: &[u8]) -> Result<(), CliError> {
     })
 }
 
-/// Build the app runtime for `native.crate`, returning the executable.
+/// Copies the checkout's build settings into the runtime build directory.
+/// The checkout pins the toolchain and every dependency version the runtime
+/// is tested with; the app's own dependencies then join the lockfile, so an
+/// existing Cargo.lock is kept. Its `.cargo/config.toml` carries the
+/// compiler flags release builds use, such as Windows' static C runtime.
+fn copy_build_settings(source: &Path, dir: &Path) -> Result<(), CliError> {
+    let read = |name: &str| {
+        fs::read(source.join(name)).map_err(|error| CliError::Io {
+            path: source.join(name),
+            source: error,
+        })
+    };
+    write_if_changed(
+        &dir.join("rust-toolchain.toml"),
+        &read("rust-toolchain.toml")?,
+    )?;
+    if !dir.join("Cargo.lock").is_file() {
+        write_if_changed(&dir.join("Cargo.lock"), &read("Cargo.lock")?)?;
+    }
+    let config = Path::new(".cargo").join("config.toml");
+    if source.join(&config).is_file() {
+        let bytes = read(".cargo/config.toml")?;
+        let cargo_dir = dir.join(".cargo");
+        fs::create_dir_all(&cargo_dir).map_err(|error| CliError::Io {
+            path: cargo_dir.clone(),
+            source: error,
+        })?;
+        write_if_changed(&dir.join(config), &bytes)?;
+    }
+    Ok(())
+}
+
 /// The `channel` a rust-toolchain.toml pins, if any.
 fn toolchain_channel(text: &str) -> Option<String> {
     let mut in_toolchain = false;
@@ -273,19 +304,7 @@ pub fn build_native_runtime(
         .as_bytes(),
     )?;
     write_if_changed(&dir.join("main.rs"), RUNTIME_MAIN.as_bytes())?;
-    // The checkout pins the toolchain and every dependency version the
-    // runtime is tested with; the app's own dependencies join the lockfile.
-    for name in ["rust-toolchain.toml", "Cargo.lock"] {
-        let target = dir.join(name);
-        if name == "Cargo.lock" && target.is_file() {
-            continue;
-        }
-        let bytes = fs::read(source.join(name)).map_err(|error| CliError::Io {
-            path: source.join(name),
-            source: error,
-        })?;
-        write_if_changed(&target, &bytes)?;
-    }
+    copy_build_settings(&source, &dir)?;
 
     let target_dir = dir.join("target");
     eprintln!(
@@ -426,6 +445,40 @@ mod tests {
                 .get_envs()
                 .any(|(name, value)| { name == "RUSTUP_TOOLCHAIN" && value.is_none() })
         );
+    }
+
+    #[test]
+    fn copies_the_checkouts_toolchain_lockfile_and_cargo_config() {
+        let source = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(source.path().join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
+        fs::write(source.path().join("Cargo.lock"), "checkout lock").unwrap();
+        fs::create_dir(source.path().join(".cargo")).unwrap();
+        fs::write(source.path().join(".cargo/config.toml"), "crt-static").unwrap();
+
+        super::copy_build_settings(source.path(), dir.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("rust-toolchain.toml")).unwrap(),
+            "[toolchain]\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".cargo/config.toml")).unwrap(),
+            "crt-static"
+        );
+
+        // The app's dependencies join an existing lockfile, which is kept.
+        fs::write(dir.path().join("Cargo.lock"), "app lock").unwrap();
+        super::copy_build_settings(source.path(), dir.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Cargo.lock")).unwrap(),
+            "app lock"
+        );
+
+        // A checkout without a cargo config still builds.
+        fs::remove_dir_all(source.path().join(".cargo")).unwrap();
+        let fresh = tempfile::tempdir().unwrap();
+        super::copy_build_settings(source.path(), fresh.path()).unwrap();
+        assert!(!fresh.path().join(".cargo").exists());
     }
 
     #[test]

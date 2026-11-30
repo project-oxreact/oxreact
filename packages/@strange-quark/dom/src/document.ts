@@ -1535,6 +1535,21 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
 }
 
 /**
+ * HTML's focus fixup rule, which each rendering update runs after layout and
+ * resize observers: when the focused element is no longer focusable (it was
+ * disabled, hidden, made inert or lost its tabindex), the viewport takes
+ * focus. As in Chromium, the element gets trusted blur and focusout with no
+ * related target, and nothing gets focus or focusin. Returns whether focus
+ * moved, so the frame can lay out what the handlers changed.
+ */
+export function runFocusFixup(document: Document): boolean {
+  const active = documents.get(document)?.active ?? null;
+  if (active === null || focusable(active)) return false;
+  focus(document, null, true);
+  return true;
+}
+
+/**
  * Applies a host task: the window gained or lost focus, or was hidden or shown.
  * As in Chromium, losing focus blurs the focused element (blur, focusout) and
  * then the window; regaining it focuses the window and then the element again;
@@ -4736,6 +4751,20 @@ export function bootstrapDocument(
   return document;
 }
 
+/**
+ * Gives each interface prototype that lacks one the @@toStringTag Web IDL
+ * defines, the interface's name, so Object.prototype.toString names DOM
+ * objects as Chromium does ("[object HTMLUnknownElement]", "[object Text]").
+ */
+function tagInterfaces(interfaces: Record<string, unknown>): void {
+  for (const [name, type] of Object.entries(interfaces)) {
+    if (typeof type !== "function" || typeof type.prototype !== "object" || type.prototype === null) continue;
+    if (!Object.hasOwn(type.prototype, Symbol.toStringTag)) {
+      Object.defineProperty(type.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    }
+  }
+}
+
 /** Installs the Node-test realm around a supplied document or an empty HTML tree. */
 export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Document, options?: { url?: string }): Document {
   const document = supplied ?? createDocument(new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES));
@@ -4746,18 +4775,22 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   observeListenerFlags(state.view, flags => state.journal?.record(Opcode.Listeners, 0, flags, 0));
   if (options?.url !== undefined) state.url = options.url;
   installCustomElements(global, document);
-  Object.assign(global, {
-    window: global, self: global, opener: null, Window, document, Node, Element, CharacterData, Text, Comment, DocumentFragment,
+  const interfaces = {
+    Window, Node, Element, CharacterData, Text, Comment, DocumentFragment,
     Document, XMLDocument, DOMParser, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
     PointerEvent, WheelEvent, InputEvent, SubmitEvent, ErrorEvent, ProgressEvent,
     CSSStyleSheet, CSSRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
     SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
     AbstractRange, NodeRange, StaticRange, Range,
-    getSelection: () => document.getSelection(),
     AbortController, AbortSignal, DOMException, NodeList, HTMLCollection, DOMTokenList, MutationObserver, MutationRecord, CSSStyleDeclaration,
     HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLBRElement,
     HTMLButtonElement, HTMLFormElement, HTMLFormControlsCollection, RadioNodeList, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement,
     HTMLTemplateElement, ShadowRoot, HTMLSlotElement,
+  };
+  tagInterfaces(interfaces);
+  Object.assign(global, interfaces, {
+    window: global, self: global, opener: null, document,
+    getSelection: () => document.getSelection(),
   });
   for (const type of elementInterfaces) global[type.name] = type;
   function Image(width?: number, height?: number): HTMLImageElement {

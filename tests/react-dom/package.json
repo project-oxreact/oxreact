@@ -5,6 +5,10 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test": "node --test name-pattern.test.mjs prepare.test.mjs runtime/runtime.test.mjs && node prepare.mjs && node run.mjs"
+    "test": "node --test name-pattern.test.mjs prepare.test.mjs run.test.mjs versions.test.mjs runtime/runtime.test.mjs && node prepare.mjs && node run.mjs",
+    "test:all": "node --test name-pattern.test.mjs prepare.test.mjs run.test.mjs versions.test.mjs runtime/runtime.test.mjs && node prepare.mjs --react all && node run.mjs --react all"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
   }
 }
