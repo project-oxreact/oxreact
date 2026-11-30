@@ -1,0 +1,5 @@
+[
+  { "id": 1, "name": "Engine", "open": 4 },
+  { "id": 2, "name": "Docs", "open": 1 },
+  { "id": 3, "name": "Website", "open": 0 }
+]

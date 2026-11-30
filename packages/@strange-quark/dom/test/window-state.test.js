@@ -48,3 +48,15 @@ test("visibility changes fire visibilitychange and update visibilityState", () =
   dispatchWindowState(document, true, true);
   assert.deepEqual(seen, ["hidden", "visible"]);
 });
+
+test("visibilitychange bubbles from the document to window", () => {
+  // TanStack Query and RTK Query listen for it on window, as Chromium allows.
+  const { global, document } = setup();
+  const seen = [];
+  global.addEventListener("visibilitychange", event => {
+    seen.push(`${event.target === document ? "document" : "other"}:${document.visibilityState}`);
+  });
+  dispatchWindowState(document, true, false);
+  dispatchWindowState(document, true, true);
+  assert.deepEqual(seen, ["document:hidden", "document:visible"]);
+});
