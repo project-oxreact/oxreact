@@ -343,7 +343,14 @@ fn gradient(item: Instance, point: vec2f, pixel: f32) -> vec4f {
     let span = item.extra.y;
     t = select(1.0, (t - item.extra.x) / max(span, 1e-10), span > 0.0);
     if (item.flags.w & 4u) != 0u && span > 0.0 { t = fract(t); }
-    let texel = item.texels.xy + vec2f(0.5 + clamp(t, 0.0, 1.0) * (item.texels.z - 1.0), 0.5);
+    var along = clamp(t, 0.0, 1.0) * (item.texels.z - 1.0);
+    // A CSS gradient's ramp holds the gradient sampled once per texel. Read
+    // the first texel at or past the pixel's position instead of blending
+    // two, as Chromium evaluates the gradient at each pixel center: a pixel
+    // center exactly on a hard stop then takes the color after the stop
+    // rather than a blend of both sides.
+    if (item.flags.w & 8u) != 0u { along = ceil(along); }
+    let texel = item.texels.xy + vec2f(0.5 + along, 0.5);
     let color = textureSampleLevel(image, linear_sampler, texel / vec2f(textureDimensions(image)), 0.0);
     return color * aa(rounded_distance(point, item.shape, item.radii), pixel);
 }

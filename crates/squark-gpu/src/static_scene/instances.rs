@@ -26,6 +26,12 @@ use super::{
 };
 use crate::{Error, SCENE_FORMAT, extent};
 
+/// Reads the first gradient ramp texel at or past a pixel instead of blending
+/// two. A CSS gradient's ramp samples the gradient per texel, so this matches
+/// Chromium's per-pixel evaluation at hard stops; a ramp resource with a few
+/// texels to interpolate keeps the linear blend.
+const UNBLENDED_RAMP: u32 = 8;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(super) struct Instance {
@@ -65,6 +71,8 @@ impl Instance {
         self.period[2] = 1.0;
     }
 
+    /// `flags.w`: geometry kind in bits 0-1, repeating in bit 2, and
+    /// [`UNBLENDED_RAMP`] in bit 3.
     fn gradient(
         &mut self,
         shape: RoundedRect,
@@ -341,6 +349,7 @@ impl Prepared {
                                 scale,
                             );
                             draw.gradient(shape, ramp.geometry, ramp.range, ramp.repeating);
+                            draw.flags[3] |= UNBLENDED_RAMP;
                             draw.tile(ramp.tile);
                             draw.texels = [0.0, ramp.row as f32, RAMP_WIDTH as f32, 1.0];
                             scene.push(draw, props.effect, 2, scissor);

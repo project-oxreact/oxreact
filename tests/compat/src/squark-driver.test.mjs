@@ -93,6 +93,23 @@ test("SquarkDriver covers drag, wheel, type, press, modifiers, and JSON-RPC erro
   }
 });
 
+test("SquarkDriver.contextClick presses and releases the secondary button", async () => {
+  const sock = tempSock("context");
+  const server = await startMockTestControlServer(sock);
+  const driver = await SquarkDriver.connect({ socketPath: sock });
+  try {
+    await driver.contextClick({ x: 40, y: 30 });
+    const pointerCalls = server.calls.filter((c) => c.method === "input.pointer").map((c) => c.params);
+    assert.deepEqual(pointerCalls, [
+      { kind: "down", x: 40, y: 30, button: 2, buttons: 2, modifiers: 0, pointerId: 1, clickCount: 1 },
+      { kind: "up", x: 40, y: 30, button: 2, buttons: 0, modifiers: 0, pointerId: 1, clickCount: 1 },
+    ]);
+  } finally {
+    await driver.close();
+    await server.close();
+  }
+});
+
 test("SquarkDriver.launch spawns a process with --test-control and shuts down on app.quit", async () => {
   const screenshotDir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-driver-spawn-"));
   const driver = await SquarkDriver.launch({

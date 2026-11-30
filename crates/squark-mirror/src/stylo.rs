@@ -1096,6 +1096,7 @@ impl Document {
         let structural_edits = std::mem::take(&mut self.structural_edits);
         let relocated = std::mem::take(&mut self.relocated);
         let selector_dirty = std::mem::take(&mut self.selector_dirty);
+        self.selector_pending.clear();
         if reset {
             self.snapshots.clear();
             for node in self.live_nodes_mut() {
@@ -1364,10 +1365,12 @@ impl Document {
         }
     }
 
-    /// Populate cached `id` and `class` atoms for selector queries on a
-    /// document that has not run a full style pass.
+    /// Populate cached `id` and `class` atoms for selector queries on
+    /// elements that changed since the last style pass, such as detached
+    /// elements, which a restyle does not reach. The next restyle still
+    /// refreshes their other selector data.
     pub fn refresh_selectors(&mut self) {
-        for id in std::mem::take(&mut self.selector_dirty) {
+        for id in std::mem::take(&mut self.selector_pending) {
             if let Some(super::Slot::Live(node)) = self.slots.get_mut(&id.slot())
                 && node.id == id
                 && let Some(element) = node.dom.element()

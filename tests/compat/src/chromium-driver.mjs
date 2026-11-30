@@ -176,6 +176,14 @@ export class ChromiumDriver extends AppDriver {
     }
   }
 
+  async contextClick(target) {
+    if (typeof target === "string") {
+      await this._page.locator(target).first().click({ button: "right" });
+    } else {
+      await this._page.mouse.click(target.x, target.y, { button: "right" });
+    }
+  }
+
   async move(x, y) {
     await this._page.mouse.move(x, y);
   }

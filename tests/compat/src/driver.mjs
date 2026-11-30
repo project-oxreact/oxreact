@@ -17,6 +17,14 @@ export class AppDriver {
     throw new Error("AppDriver.dblclick not implemented");
   }
 
+  /**
+   * Presses and releases the secondary (right) button, which opens a context menu.
+   * @param {string | { x: number, y: number }} _target
+   */
+  async contextClick(_target) {
+    throw new Error("AppDriver.contextClick not implemented");
+  }
+
   /** @param {number} _x @param {number} _y */
   async move(_x, _y) {
     throw new Error("AppDriver.move not implemented");
