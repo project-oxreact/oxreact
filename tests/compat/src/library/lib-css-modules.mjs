@@ -40,7 +40,7 @@ async function snapshot(driver) {
 }
 
 async function run(driver, { screenshotDir = null } = {}) {
-  const { checkpoints, screenshots, record, snap } = createRecorder(driver, screenshotDir, snapshot);
+  const { checkpoints, screenshots, record, snap } = createRecorder(driver, { screenshotDir, snapshot });
 
   await driver.waitForSelector('[data-testid="shell"]');
   await driver.waitForIdle();

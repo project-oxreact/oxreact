@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Helpers shared by the library compat scripts in ../library/. They use only
-// the AppDriver contract, so a script runs unchanged on ChromiumDriver and
-// SquarkDriver.
+// Helpers shared by the library compat scripts in ../library/ and the
+// workbench script. They use only the AppDriver contract, so a script runs
+// unchanged on ChromiumDriver and SquarkDriver.
 
 import path from "node:path";
 
@@ -67,10 +67,16 @@ export async function blurActive(driver) {
 
 /**
  * Collects checkpoints and screenshots the way compare-apps.mjs expects:
- * `record(name)` stores `snapshot(driver)` under `name`, `snap(name)` writes
- * `<screenshotDir>/<name>.png`.
+ * `record(name)` stores `snapshot(driver)`, which must be plain JSON, under
+ * `name`; `snap(name)` writes `<screenshotDir>/<name>.png`.
+ *
+ * With `settle`, each screenshot first parks the pointer in a corner, drops
+ * focus and waits for the frame, so neither a hover style nor a caret
+ * depends on where the last interaction ended. A call can opt out with
+ * `snap(name, { park: false })` or `{ blur: false }` where moving the pointer
+ * or blurring would change what the app shows.
  */
-export function createRecorder(driver, screenshotDir, snapshot) {
+export function createRecorder(driver, { screenshotDir = null, snapshot, settle = false }) {
   const checkpoints = [];
   const screenshots = {};
   return {
@@ -81,11 +87,35 @@ export function createRecorder(driver, screenshotDir, snapshot) {
       checkpoints.push({ name, state });
       return state;
     },
-    async snap(name) {
+    async snap(name, { park = settle, blur = settle } = {}) {
       if (!screenshotDir) return;
+      if (park) await driver.move(1, 1);
+      if (blur) await blurActive(driver);
+      if (settle) await driver.waitForIdle();
       const file = path.join(screenshotDir, `${name}.png`);
       await driver.screenshot(file);
       screenshots[name] = file;
     },
   };
+}
+
+/** Polls `expr` (a JavaScript expression) until it evaluates truthy. */
+export async function waitFor(driver, expr, { timeoutMs = 10_000, what = expr } = {}) {
+  await waitForExpr(driver, `!!(${expr})`, { timeoutMs, intervalMs: 25, what });
+}
+
+/**
+ * Selects an option of a `<select>` the way Playwright's selectOption does:
+ * sets the value, then dispatches bubbling `input` and `change` events.
+ */
+export async function selectOption(driver, selector, value) {
+  const ok = await driver.eval(`(() => {
+    const select = document.querySelector(${JSON.stringify(selector)});
+    if (!select) return false;
+    select.value = ${JSON.stringify(value)};
+    select.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    return select.value === ${JSON.stringify(value)};
+  })()`);
+  if (!ok) throw new Error(`could not select ${value} in ${selector}`);
 }

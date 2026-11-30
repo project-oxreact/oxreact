@@ -9,7 +9,7 @@
 // fixed sizes, so they are whole pixels in both engines.
 
 import assert from "node:assert/strict";
-import { createRecorder, waitFor } from "../scripts/library-kit.mjs";
+import { createRecorder, waitFor } from "../scripts/library-helpers.mjs";
 
 function snapshot(driver) {
   return driver.eval(`(() => {
@@ -74,7 +74,7 @@ const placementIs = (id, placement) =>
   `document.querySelector('[data-testid="${id}"]').dataset.placement === ${JSON.stringify(placement)}`;
 
 async function runFloatingUiScript(driver, { screenshotDir = null } = {}) {
-  const { record, snap, checkpoints, screenshots } = createRecorder(driver, { screenshotDir, snapshot });
+  const { record, snap, checkpoints, screenshots } = createRecorder(driver, { screenshotDir, snapshot, settle: true });
 
   await driver.waitForSelector('[data-testid="popover"][data-placement]');
   await settle(driver, `${placementIs("popover", "top")} && ${placementIs("side", "right")}`);
