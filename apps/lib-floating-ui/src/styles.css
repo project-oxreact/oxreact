@@ -1,0 +1,182 @@
+/* SPDX-License-Identifier: MIT */
+/* Every box has a fixed size, so the positions Floating UI computes are
+   whole pixels that do not depend on font metrics. */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  line-height: 16px;
+}
+
+.shell {
+  position: relative;
+  width: 800px;
+  height: 600px;
+}
+
+h1 {
+  position: absolute;
+  left: 20px;
+  top: 12px;
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+}
+
+h2 {
+  height: 16px;
+  margin: 0 0 8px 0;
+  font-size: 13px;
+  line-height: 16px;
+  color: #475569;
+}
+
+.lab {
+  position: absolute;
+  width: 360px;
+}
+
+.scroll-lab {
+  left: 20px;
+  top: 50px;
+}
+
+.scroller {
+  width: 360px;
+  height: 240px;
+  overflow: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.track {
+  position: relative;
+  height: 900px;
+  background: repeating-linear-gradient(#ffffff 0 40px, #f1f5f9 40px 80px);
+}
+
+button {
+  font: inherit;
+  border: 1px solid #94a3b8;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #0f172a;
+  padding: 0;
+}
+
+.anchor {
+  position: absolute;
+  top: 160px;
+  left: 230px;
+  width: 120px;
+  height: 32px;
+  border-color: #2563eb;
+  background: #dbeafe;
+}
+
+.popover,
+.side {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+.popover {
+  width: 170px;
+  height: 56px;
+  gap: 4px;
+}
+
+.side {
+  width: 150px;
+  height: 40px;
+}
+
+.arrow {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: #1e293b;
+  transform: rotate(45deg);
+}
+
+.resize-lab {
+  left: 420px;
+  top: 50px;
+  height: 140px;
+}
+
+.box {
+  position: absolute;
+  left: 20px;
+  top: 40px;
+  width: 120px;
+  height: 40px;
+  padding: 12px;
+  border: 1px solid #16a34a;
+  border-radius: 6px;
+  background: #dcfce7;
+}
+
+.box.wide {
+  width: 260px;
+}
+
+.grow {
+  position: absolute;
+  left: 20px;
+  top: 100px;
+  width: 80px;
+  height: 30px;
+}
+
+.tools {
+  left: 420px;
+  top: 330px;
+  height: 90px;
+}
+
+.tool {
+  position: absolute;
+  top: 50px;
+  width: 80px;
+  height: 32px;
+}
+
+[data-testid="save"] {
+  left: 20px;
+}
+
+[data-testid="edge"] {
+  right: 0;
+  width: 70px;
+}
+
+.tooltip {
+  width: 140px;
+  height: 28px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #ffffff;
+  text-align: center;
+  white-space: nowrap;
+}
