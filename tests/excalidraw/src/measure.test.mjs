@@ -9,8 +9,11 @@ import {
   formatPanResult,
   formatPanSeries,
   medianOf,
+  nestedScriptPath,
   panDriverPath,
   parseStartupProfile,
+  runCount,
+  selectedMeasurements,
   summarizePhaseMedians,
   thousandElements,
 } from "./measure.mjs";
@@ -173,4 +176,26 @@ test("thousandElements builds 1,000 deterministic scene elements", () => {
   assert.equal(elements.length, 1000);
   assert.equal(elements[0].id, "element-0");
   assert.equal(elements[999].id, "element-999");
+});
+
+test("selectedMeasurements runs the flags named, or all three", () => {
+  assert.deepEqual([...selectedMeasurements([])], ["startup", "pan", "memory"]);
+  assert.deepEqual([...selectedMeasurements(["--report-only-pan"])], ["startup", "pan", "memory"]);
+  assert.deepEqual([...selectedMeasurements(["--memory"])], ["memory"]);
+  assert.deepEqual([...selectedMeasurements(["--memory", "--memory-runs", "5", "--pan"])], ["pan", "memory"]);
+});
+
+test("runCount reads a positive run count or falls back", () => {
+  assert.equal(runCount(["--memory-runs", "5"], "--memory-runs", 3), 5);
+  assert.equal(runCount(["--memory"], "--memory-runs", 3), 3);
+  assert.equal(runCount(["--memory-runs"], "--memory-runs", 3), 3);
+  assert.throws(() => runCount(["--memory-runs", "0"], "--memory-runs", 3), /positive integer/);
+  assert.throws(() => runCount(["--memory-runs", "two"], "--memory-runs", 3), /positive integer/);
+});
+
+test("the nested Hyprland runner is an executable script", () => {
+  assert.equal(fs.existsSync(nestedScriptPath), true);
+  if (process.platform !== "win32") {
+    assert.ok(fs.statSync(nestedScriptPath).mode & 0o111, "scripts/nested-hyprland.sh must be executable");
+  }
 });
