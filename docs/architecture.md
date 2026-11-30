@@ -453,6 +453,8 @@ squark-dom implements what React and popular libraries actually call, in tiers. 
 
 ### Library compatibility
 
+Each library the README names has an app in `apps/` (`lib-*`, `shadcn`, `workbench`) whose interaction script runs in both engines in CI; the DOM state must match Chromium at every checkpoint (§16).
+
 | Library | What it touches | Status |
 | --- | --- | --- |
 | Redux, Zustand, Jotai, TanStack Query, SWR | Plain JS, `fetch`, focus and visibility events | TIER 1 |
@@ -465,10 +467,10 @@ squark-dom implements what React and popular libraries actually call, in tiers. 
 | Recharts, visx | SVG elements, `getBBox`, text measurement | TIER 1 |
 | Motion (Framer Motion) | rAF and style writes; `element.animate()` for hardware-accelerated values | TIER 1 for rAF animations; WAAPI is tier 2. |
 | Chart.js, Konva | Canvas 2D | TIER 1 Canvas 2D is built, as Excalidraw uses it; these libraries are not checked yet. |
-| Monaco Editor | Range and caret hit testing, Selection, `MouseEvent.pageX`, the editor worker, `@font-face`, Shadow DOM for its context menu | TIER 1 Checked in a full IDE (editing, completion, hover, diff editor) and against Chromium. |
-| xterm.js | Hidden-textarea input, `document.hasFocus`, character measurement, ResizeObserver | TIER 1 Checked in a full IDE with a real PTY. |
-| KaTeX | `@font-face` weights and styles, inline tables, fractional `vertical-align` | TIER 1 Formulas within 0.2% of Chromium's pixels; the √ stroke is slightly heavier. |
-| marked, DOMPurify | `document.implementation`, NodeIterator, `<template>` | TIER 1 DOMPurify sanitizes its XSS test payloads exactly as in Chromium. |
+| Monaco Editor | Range and caret hit testing, Selection, `MouseEvent.pageX`, the editor worker, `@font-face`, Shadow DOM for its context menu, `execCommand('copy')` | TIER 1 Checked by `apps/workbench` against Chromium (editing, completion, hover, find, context menu, diff editor): DOM state matches; glyph positions still differ slightly because inline text widths are not rounded to 1/64 px. |
+| xterm.js | Hidden-textarea input, `document.hasFocus`, character measurement, ResizeObserver | TIER 1 Checked by `apps/workbench` against Chromium, and in a full IDE with a real PTY. Without `OffscreenCanvas` it measures cells from a DOM span, 7.8125 px wide against Chromium's 7.8. |
+| KaTeX | `@font-face` weights and styles, inline tables, fractional `vertical-align` | TIER 1 Formulas within 0.2% of Chromium's pixels; the √ stroke is slightly heavier. No compat app yet: its fonts are under the SIL OFL, which the test suite does not allow yet. |
+| marked, DOMPurify | `document.implementation`, NodeIterator, `<template>`, the `align` attribute of table cells | TIER 1 DOMPurify sanitizes its XSS test payloads exactly as in Chromium (`apps/lib-markdown`). |
 | Lexical, Slate, ProseMirror, TipTap | `contenteditable`, Selection, Range, `beforeinput` | LATER The hardest gap. Needs a full editing host. |
 | three.js, react-three-fiber | WebGL | NO Use `<GpuView>` (§13, planned), or the WebGPU renderer once `navigator.gpu` lands. |
 
@@ -613,7 +615,7 @@ strange-quark/
 │  ├─ @strange-quark/tauri/        optional Tauri 2 frontend shim over native modules
 │  └─ @strange-quark/vite-plugin/  Vite dev-server plugin and launcher for squark dev
 ├─ npm/            per-platform runtime packages (cli-<os>-<cpu>)
-├─ apps/           test apps: counter, todomvc, shadcn, virtual-list, excalidraw
+├─ apps/           test apps: counter, todomvc, shadcn, virtual-list, workbench, one lib-* app per library, excalidraw
 ├─ vendor/         Excalidraw (submodule) and patched Stylo
 ├─ scripts/        check.sh, check.mjs and other tooling
 └─ tests/
