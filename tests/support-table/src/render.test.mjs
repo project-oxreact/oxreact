@@ -15,7 +15,7 @@ const css = {
       { consumer: "layout", values: "keywords", list: ["table-caption", "table-column"] },
       { consumer: "layout", values: "containing", list: ["ruby"] },
     ], cssSupports: true },
-    { name: "float", kind: "longhand", support: "ignored", by: "layout", noOps: ["none", "normal"], cssSupports: true },
+    { name: "float", kind: "longhand", support: "ignored", by: "layout", noOps: ["none", "normal"], cssSupports: false },
     { name: "mask-image", kind: "longhand", support: "dropped", noOps: ["none", "auto", "normal"], cssSupports: false },
     { name: "zoom", kind: "longhand", support: "dropped", noOps: ["1", "none", "auto", "normal"], cssSupports: false },
   ],
@@ -61,15 +61,16 @@ test("each property lands in the class the code gave it", () => {
   assert.doesNotMatch(section(page, "### Supported"), /`background-clip`/);
 });
 
-test("the summary counts classes, and CSS.supports follows Stylo", () => {
+test("the summary counts classes, and CSS.supports says no to what is ignored", () => {
   const page = renderPage({ css, chromium, squark });
   assert.match(page, /\| \[Supported\]\(#supported\) \| 1 \| true \|/);
   assert.match(page, /\| \[Supported with exceptions\]\(#supported-with-exceptions\) \| 2 \| true \|/);
-  assert.match(page, /\| \[Ignored by layout\]\(#ignored-by-layout\) \| 1 \| true \|/);
+  assert.match(page, /\| \[Ignored by layout\]\(#ignored-by-layout\) \| 1 \| false \|/);
   assert.match(page, /\| \[Dropped by style\]\(#dropped-by-style\) \| 2 \| false \|/);
   assert.match(page, /\| \[Ignored by paint\]\(#ignored-by-paint\) \| 0 \| – \|/);
   assert.match(section(page, "### Ignored by paint"), /\nNone\.\n/);
   assert.match(page, /knows 6 longhands and 0 shorthands, and 1 alias for them/);
+  assert.match(page, /`CSS.supports\(\)` and `@supports` answer `false` for a declaration layout or paint ignores/);
   assert.match(page, /\| \[Not known to Stylo\]\(#not-known-to-stylo\) \| 1 in Chromium \| false \|/);
   assert.match(section(page, "### Not known to Stylo"), /`accent-color`/);
   assert.match(section(page, "### Not known to Stylo"), /still names `-webkit-line-clamp`/);

@@ -140,9 +140,10 @@ function cssSection(css, chromium) {
     `| [Not known to Stylo](#not-known-to-stylo) | ${count(unknown.length)} in Chromium | false | ` +
       "Stylo drops it as any browser drops an unknown property. |",
     "",
-    "`CSS.supports()` answers from Stylo, so it says `true` for a property that layout or paint ignores.",
-    "Values such as `none` that ask for what the engine does anyway are never warned about; the tables",
-    "below list them where they matter.",
+    "`CSS.supports()` and `@supports` answer `false` for a declaration layout or paint ignores, including",
+    "the ignored values of a property supported with exceptions, so an app takes its fallback path.",
+    "Values such as `none` that ask for what the engine does anyway are supported and never warned",
+    "about; the tables below list them where they matter.",
     "",
   ];
 
