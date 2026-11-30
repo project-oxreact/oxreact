@@ -92,7 +92,9 @@ export class IntersectionObserverEntry {
 }
 
 function margins(input: unknown): Length[] {
-  const parts = String(input).trim().split(/\s+/);
+  // An empty margin list is a margin of zero on every side.
+  const text = String(input).trim();
+  const parts = text === "" ? ["0px"] : text.split(/\s+/);
   if (parts.length > 4) throw new DOMException("Expected one to four root margins", "SyntaxError");
   const values = parts.map(part => {
     const match = /^([+-]?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?)(px|%)$/i.exec(part);
@@ -107,7 +109,11 @@ function margins(input: unknown): Length[] {
 
 function thresholds(input: number | Iterable<number>): readonly number[] {
   const values = typeof input === "object" ? Array.from(input, Number) : [Number(input)];
-  if (values.some(value => !Number.isFinite(value) || value < 0 || value > 1)) {
+  // WebIDL's double rejects NaN and infinities before the range check.
+  if (values.some(value => !Number.isFinite(value))) {
+    throw new TypeError("IntersectionObserver thresholds must be finite numbers");
+  }
+  if (values.some(value => value < 0 || value > 1)) {
     throw new RangeError("IntersectionObserver thresholds must be between 0 and 1");
   }
   return Object.freeze(values.length === 0 ? [0] : values.sort((a, b) => a - b));
