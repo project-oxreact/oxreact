@@ -110,3 +110,32 @@ test("trusted pointer moves report movement since the pointer's last position an
     ["pointerdown", 0, 0, 20, 20, []],
   ]);
 });
+
+test("PointerEvent carries tilt, twist and spherical angles, converting a pair given alone", () => {
+  const plain = new PointerEvent("pointerdown");
+  assert.deepEqual(
+    [plain.tiltX, plain.tiltY, plain.twist, plain.tangentialPressure, plain.altitudeAngle, plain.azimuthAngle],
+    [0, 0, 0, 0, Math.PI / 2, 0],
+  );
+  const tilted = new PointerEvent("pointerdown", { tiltX: 0, tiltY: -45, twist: 30, tangentialPressure: 0.5 });
+  assert.deepEqual([tilted.altitudeAngle, tilted.azimuthAngle], [Math.PI / 4, 3 * Math.PI / 2]);
+  assert.deepEqual([tilted.twist, tilted.tangentialPressure], [30, 0.5]);
+  const angled = new PointerEvent("pointerdown", { azimuthAngle: Math.PI, altitudeAngle: Math.PI / 4 });
+  assert.deepEqual([angled.tiltX, angled.tiltY], [-45, 0]);
+  // tiltX is a long: a rounding residue never shows as -0.
+  assert(Object.is(new PointerEvent("pointerdown", { azimuthAngle: Math.PI / 2, altitudeAngle: Math.PI / 4 }).tiltX, 0));
+  // Both pairs given: neither is converted.
+  const both = new PointerEvent("pointerdown", { tiltX: 45, azimuthAngle: Math.PI / 4 });
+  assert.deepEqual([both.tiltX, both.tiltY, both.altitudeAngle, both.azimuthAngle], [45, 0, Math.PI / 2, Math.PI / 4]);
+});
+
+test("PointerEvent keeps the coalesced and predicted events it was given", () => {
+  const first = new PointerEvent("pointermove", { clientX: 1 });
+  const second = new PointerEvent("pointermove", { clientX: 2 });
+  const event = new PointerEvent("pointermove", { coalescedEvents: [first], predictedEvents: [first, second] });
+  assert.deepEqual(event.getCoalescedEvents(), [first]);
+  assert.deepEqual(event.getPredictedEvents(), [first, second]);
+  assert.notEqual(event.getPredictedEvents(), event.getPredictedEvents());
+  assert.deepEqual(new PointerEvent("pointermove").getPredictedEvents(), []);
+  assert.throws(() => new PointerEvent("pointermove", { predictedEvents: [new MouseEvent("mousemove")] }), TypeError);
+});

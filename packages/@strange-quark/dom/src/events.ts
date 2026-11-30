@@ -713,15 +713,80 @@ export class MouseEvent extends UIEvent {
 }
 
 type PointerInit = MouseInit & {
-  pointerId?: number; width?: number; height?: number; pressure?: number; pointerType?: string; isPrimary?: boolean;
+  pointerId?: number; width?: number; height?: number; pressure?: number; tangentialPressure?: number;
+  tiltX?: number; tiltY?: number; twist?: number; altitudeAngle?: number; azimuthAngle?: number;
+  pointerType?: string; isPrimary?: boolean;
+  coalescedEvents?: Iterable<PointerEvent>; predictedEvents?: Iterable<PointerEvent>;
 };
 const coalescedEvents = new WeakMap<PointerEvent, PointerEvent[]>();
+const predictedEvents = new WeakMap<PointerEvent, PointerEvent[]>();
+
+const HALF_PI = Math.PI / 2;
+
+// Pointer Events 3's conversions between the tilt and spherical angle pairs.
+function tiltToSpherical(tiltX: number, tiltY: number): [altitude: number, azimuth: number] {
+  const radX = tiltX * Math.PI / 180;
+  const radY = tiltY * Math.PI / 180;
+  const edge = Math.abs(tiltX) === 90 || Math.abs(tiltY) === 90;
+  let azimuth = 0;
+  if (tiltX === 0) {
+    if (tiltY > 0) azimuth = HALF_PI;
+    else if (tiltY < 0) azimuth = 3 * HALF_PI;
+  } else if (tiltY === 0) {
+    if (tiltX < 0) azimuth = Math.PI;
+  } else if (!edge) {
+    azimuth = Math.atan2(Math.tan(radY), Math.tan(radX));
+    if (azimuth < 0) azimuth += 2 * Math.PI;
+  }
+  let altitude: number;
+  if (edge) altitude = 0;
+  else if (tiltX === 0) altitude = HALF_PI - Math.abs(radY);
+  else if (tiltY === 0) altitude = HALF_PI - Math.abs(radX);
+  else altitude = Math.atan(1 / Math.hypot(Math.tan(radX), Math.tan(radY)));
+  return [altitude, azimuth];
+}
+
+function sphericalToTilt(altitude: number, azimuth: number): [tiltX: number, tiltY: number] {
+  let radX = 0;
+  let radY = 0;
+  if (altitude === 0) {
+    if (azimuth === 0 || azimuth === 2 * Math.PI) radX = HALF_PI;
+    else if (azimuth === HALF_PI) radY = HALF_PI;
+    else if (azimuth === Math.PI) radX = -HALF_PI;
+    else if (azimuth === 3 * HALF_PI) radY = -HALF_PI;
+    else if (azimuth > 0 && azimuth < HALF_PI) [radX, radY] = [HALF_PI, HALF_PI];
+    else if (azimuth > HALF_PI && azimuth < Math.PI) [radX, radY] = [-HALF_PI, HALF_PI];
+    else if (azimuth > Math.PI && azimuth < 3 * HALF_PI) [radX, radY] = [-HALF_PI, -HALF_PI];
+    else if (azimuth > 3 * HALF_PI && azimuth < 2 * Math.PI) [radX, radY] = [HALF_PI, -HALF_PI];
+  } else {
+    const tan = Math.tan(altitude);
+    radX = Math.atan(Math.cos(azimuth) / tan);
+    radY = Math.atan(Math.sin(azimuth) / tan);
+  }
+  // tiltX and tiltY are `long`s: whole degrees, and never -0.
+  return [Math.round(radX * 180 / Math.PI) | 0, Math.round(radY * 180 / Math.PI) | 0];
+}
+
+function pointerEvents(list: Iterable<PointerEvent> | undefined, member: string): PointerEvent[] {
+  if (list === undefined) return [];
+  const events = [...list];
+  for (const event of events) {
+    if (!(event instanceof PointerEvent)) throw new TypeError(`PointerEventInit.${member} must hold PointerEvents`);
+  }
+  return events;
+}
 
 export class PointerEvent extends MouseEvent {
   readonly pointerId: number;
   readonly width: number;
   readonly height: number;
   readonly pressure: number;
+  readonly tangentialPressure: number;
+  readonly tiltX: number;
+  readonly tiltY: number;
+  readonly twist: number;
+  readonly altitudeAngle: number;
+  readonly azimuthAngle: number;
   readonly pointerType: string;
   readonly isPrimary: boolean;
 
@@ -733,11 +798,31 @@ export class PointerEvent extends MouseEvent {
     this.width = Number(init.width ?? 1);
     this.height = Number(init.height ?? 1);
     this.pressure = Number(init.pressure ?? 0);
+    this.tangentialPressure = Number(init.tangentialPressure ?? 0);
+    this.twist = Number(init.twist) | 0;
     this.pointerType = String(init.pointerType ?? "");
     this.isPrimary = Boolean(init.isPrimary);
+    const hasTilt = init.tiltX !== undefined || init.tiltY !== undefined;
+    const hasAngle = init.altitudeAngle !== undefined || init.azimuthAngle !== undefined;
+    let tiltX = Number(init.tiltX) | 0;
+    let tiltY = Number(init.tiltY) | 0;
+    let altitude = init.altitudeAngle === undefined ? HALF_PI : Number(init.altitudeAngle);
+    let azimuth = init.azimuthAngle === undefined ? 0 : Number(init.azimuthAngle);
+    // One pair given alone sets the other; both or neither keep their own values.
+    if (hasTilt && !hasAngle) [altitude, azimuth] = tiltToSpherical(tiltX, tiltY);
+    else if (hasAngle && !hasTilt) [tiltX, tiltY] = sphericalToTilt(altitude, azimuth);
+    this.tiltX = tiltX;
+    this.tiltY = tiltY;
+    this.altitudeAngle = altitude;
+    this.azimuthAngle = azimuth;
+    const coalesced = pointerEvents(init.coalescedEvents, "coalescedEvents");
+    if (coalesced.length !== 0) coalescedEvents.set(this, coalesced);
+    const predicted = pointerEvents(init.predictedEvents, "predictedEvents");
+    if (predicted.length !== 0) predictedEvents.set(this, predicted);
   }
 
   getCoalescedEvents(): PointerEvent[] { return coalescedEvents.get(this)?.slice() ?? []; }
+  getPredictedEvents(): PointerEvent[] { return predictedEvents.get(this)?.slice() ?? []; }
 }
 
 export function setPointerSamples(event: PointerEvent, samples: PointerEvent[], times: readonly number[], target: EventTarget): void {
