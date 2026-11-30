@@ -120,7 +120,7 @@ jobs:
   js-and-reftests:
     name: Node packages, licence check & Chromium reftests
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -179,8 +179,8 @@ jobs:
       - name: Prepare the React 18.3.1, 19.0.0 and 19.3.1 test checkouts (on cache miss)
         run: timeout 600 node tests/react-dom/prepare.mjs --react all
 
-      - name: Run npm test (R1/R3, DOM and Canvas WPT, React suites)
-        run: timeout 600 npm test
+      - name: Run npm test (R1/R3, DOM, Canvas and UI WPT, React suites)
+        run: timeout 780 npm test
 
       - name: Run react-dom's suites on React 18.3.1 and 19.3.1
         run: timeout 300 node tests/react-dom/run.mjs --react 18.3.1,19.3.1
@@ -604,6 +604,95 @@ jobs:
           path: |
             target/library-apps-report.json
             tests/results/library-apps/
+          if-no-files-found: ignore
+
+  wpt-ui-native:
+    name: UI Events, Pointer Events and observer WPT in the runtime (lavapipe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Gating: each file must give the results tests/wpt/ui/expected-failures.json
+    # records, and an expected failure that passes fails the run. Chromium
+    # verifies the same files inside npm test.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Vulkan loader, Mesa lavapipe ICD, Chromium, and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            vulkan-tools \
+            pkg-config \
+            libfontconfig1-dev \
+            libclang-dev \
+            fonts-dejavu-core \
+            fonts-liberation
+          sudo apt-get install -y --no-install-recommends chromium-browser || \
+          sudo apt-get install -y --no-install-recommends chromium
+
+      - name: Locate lavapipe Vulkan ICD
+        run: |
+          icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
+          if [ -z "$icd" ] || [ ! -r "$icd" ]; then
+            echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
+            exit 1
+          fi
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-26
+        with:
+          toolchain: "1.98.1"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: dev-nodebug
+
+      - name: Refetch the V8 static library after a cache restore
+        # rust-cache keeps v8's build-script output but prunes target/*/gn_out,
+        # where that script downloaded librusty_v8.a. Cargo then treats the
+        # script as fresh and links against a missing file. Dropping v8's
+        # build state makes the script run and download the library again.
+        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Install and build workspace JS dependencies
+        run: |
+          timeout 180 npm ci || timeout 180 npm install
+          timeout 180 npm run build --workspaces --if-present
+
+      - name: Cache the pinned Playwright Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install the pinned reference Chromium
+        run: |
+          node node_modules/playwright-core/cli.js install chromium
+          echo "SQUARK_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          node scripts/chromium-path.mjs --version
+
+      - name: Build squark and squark-runtime
+        run: timeout 1200 cargo build --workspace --bins
+
+      - name: Run the UI Events, Pointer Events and observer WPT native lane
+        env:
+          SQUARK_GPU_ADAPTER: software
+        run: timeout 1800 node tests/wpt/ui/run.mjs --engine native
+
+      - name: Upload the UI WPT results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wpt-ui-native
+          path: tests/results/wpt-ui/
           if-no-files-found: ignore
 
   excalidraw-submodule-clean:

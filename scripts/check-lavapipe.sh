@@ -106,4 +106,12 @@ timeout 900 node tests/reftests/src/cli.mjs \
   --runtime target/debug/squark-runtime \
   --min-pass-rate 0.90
 
+echo "==> React apps and library apps against Chromium (DOM compared at every checkpoint)"
+timeout 2400 node tests/compat/src/compare-apps.mjs \
+  --apps counter,todomvc,shadcn,library \
+  --gpu-adapter software \
+  --squark-bin target/debug/squark \
+  --runtime target/debug/squark-runtime
+echo "==> UI Events, Pointer Events and observer WPT in the runtime"
+SQUARK_GPU_ADAPTER=software timeout 1800 node tests/wpt/ui/run.mjs --engine native
 echo "==> lavapipe check passed; log: ${LOG}"
