@@ -23,6 +23,9 @@ pub(crate) struct FrameClock {
     last_vsync: Option<Instant>,
     last_capped_target: Option<Instant>,
     minimum_interval: Option<Duration>,
+    /// The last tick presented nothing, so no compositor frame callback
+    /// will pace the next one.
+    unpresented: bool,
     sequence: u64,
 }
 
@@ -37,6 +40,7 @@ impl FrameClock {
             last_vsync: None,
             last_capped_target: None,
             minimum_interval: None,
+            unpresented: false,
             sequence: 0,
         }
     }
@@ -94,7 +98,13 @@ impl FrameClock {
         }
     }
 
+    /// A tick whose frame was already on screen skipped its present.
+    pub fn skipped_present(&mut self) {
+        self.unpresented = true;
+    }
+
     pub fn presented(&mut self, at: Instant, encode: Duration) {
+        self.unpresented = false;
         self.encode = (self.encode * 3 + encode) / 4;
         let previous = self.last_present.replace(at);
         if self.self_paced
@@ -109,7 +119,7 @@ impl FrameClock {
     }
 
     pub fn next_redraw(&self, tick: FrameTick, now: Instant) -> Instant {
-        if self.self_paced || self.minimum_interval.is_some() {
+        if self.self_paced || self.minimum_interval.is_some() || self.unpresented {
             tick.present_at.max(now)
         } else {
             now
@@ -240,6 +250,22 @@ mod tests {
             Duration::from_millis(10)
         );
         assert_eq!(FrameClock::new(false).next_redraw(first, now), now);
+    }
+
+    #[test]
+    fn a_skipped_present_paces_the_next_redraw_by_the_clock() {
+        let now = Instant::now();
+        let mut clock = FrameClock::new(false);
+        let tick = clock.tick(now, viewport(1));
+        assert_eq!(clock.next_redraw(tick, now), now);
+        clock.skipped_present();
+        assert_eq!(clock.next_redraw(tick, now), tick.present_at);
+        assert_eq!(
+            clock.next_redraw(tick, tick.present_at + DEFAULT_REFRESH),
+            tick.present_at + DEFAULT_REFRESH
+        );
+        clock.presented(now, Duration::from_millis(1));
+        assert_eq!(clock.next_redraw(tick, now), now);
     }
 
     #[test]

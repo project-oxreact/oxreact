@@ -1226,6 +1226,8 @@ fn run_render(
     let mut viewport = Some(first.viewport);
     let mut rendered = None;
     let mut rendered_animating = false;
+    // Whether the surface already shows the scene last rendered.
+    let mut on_screen = false;
     let mut presented = false;
     let mut retry_start = None;
     let mut document_redraw = false;
@@ -1262,6 +1264,7 @@ fn run_render(
         match request {
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Command::Viewport(next)) => {
+                on_screen = false;
                 retry_start = None;
                 document_redraw = false;
                 wake_after_latch = false;
@@ -1275,6 +1278,7 @@ fn run_render(
                 }
             }
             Ok(Command::Occluded) => {
+                on_screen = false;
                 retry_start = None;
                 wake_after_latch = false;
                 clock.reset();
@@ -1413,13 +1417,19 @@ fn run_render(
                 puffin::profile_scope!("prepare and encode scene");
                 gpu.render(frame)
                     .map_err(|error| failure("GpuError", error))?;
+                on_screen = false;
             }
             rendered = Some(frame.id);
             rendered_animating = animating;
         }
         let encode = start.elapsed();
         timeline.encoded(&mut trace);
-        let submitted = {
+        // A frame whose pixels are already on screen presents nothing, so an
+        // idle rAF loop does not make the compositor redraw the window.
+        // Test control still sees presentations while it waits for them.
+        let skip =
+            presented && on_screen && probes.is_empty() && idle.is_none() && capture.is_none();
+        let submitted = skip || {
             let _startup =
                 (!presented).then(|| squark_gpu::StartupSpan::new("first-surface-present"));
             #[cfg(debug_assertions)]
@@ -1435,7 +1445,7 @@ fn run_render(
             })
             .map_err(|error| failure("GpuError", error))?
         };
-        timeline.finish_frame(trace, submitted);
+        timeline.finish_frame(trace, submitted && !skip);
         if !submitted {
             clock.reset();
             let retry = Instant::now() + DEFAULT_REFRESH;
@@ -1450,8 +1460,14 @@ fn run_render(
             continue;
         }
         let presented_at = Instant::now();
-        clock.presented(presented_at, encode);
-        if let Some(publication) = publication
+        if skip {
+            clock.skipped_present();
+        } else {
+            clock.presented(presented_at, encode);
+            on_screen = true;
+        }
+        if !skip
+            && let Some(publication) = publication
             && presentations
                 .back()
                 .is_none_or(|previous| previous.frame != frame_id)
