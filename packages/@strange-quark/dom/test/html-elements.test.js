@@ -37,6 +37,33 @@ test("createElement returns the HTML interface for each tag and leaves unimpleme
   assert(document.body instanceof global.HTMLBodyElement, "the initial tree uses the same interfaces");
 });
 
+test("DOM objects name their interface to Object.prototype.toString like Chromium", () => {
+  const global = {};
+  const document = installDOM(global);
+  const objects = [
+    // React warns about an unknown tag by this name.
+    [document.createElement("menuitem"), "HTMLUnknownElement"],
+    [document.createElement("input"), "HTMLInputElement"],
+    [document.createElement("x-y"), "HTMLElement"],
+    [document.createElementNS("http://www.w3.org/2000/svg", "svg"), "SVGSVGElement"],
+    [document.createElementNS("urn:other", "div"), "Element"],
+    [document.createTextNode("a"), "Text"],
+    [document.createComment("a"), "Comment"],
+    [document.createDocumentFragment(), "DocumentFragment"],
+    [document, "Document"],
+    [document.body.childNodes, "NodeList"],
+    [document.body.classList, "DOMTokenList"],
+    [new global.Event("x"), "Event"],
+    [new global.MouseEvent("click"), "MouseEvent"],
+    [new global.AbortController().signal, "AbortSignal"],
+  ];
+  for (const [object, name] of objects) assert.equal(Object.prototype.toString.call(object), `[object ${name}]`, name);
+  for (const name of ["EventTarget", "Node", "Element", "HTMLElement", "HTMLUnknownElement", "Event"]) {
+    assert.deepEqual(Object.getOwnPropertyDescriptor(global[name].prototype, Symbol.toStringTag),
+      { value: name, writable: false, enumerable: false, configurable: true }, name);
+  }
+});
+
 test("element interfaces reflect their attributes like Chromium", () => {
   const global = {};
   const document = installDOM(global, undefined, { url: "https://example.test/dir/page" });
