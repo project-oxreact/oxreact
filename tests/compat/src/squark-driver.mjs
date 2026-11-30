@@ -444,6 +444,22 @@ export class SquarkDriver extends AppDriver {
     await this.click(pt, { clickCount: 2 });
   }
 
+  async contextClick(target) {
+    const pt = await this._resolvePoint(target);
+    for (const [kind, buttons] of [["down", 2], ["up", 0]]) {
+      await this.request("input.pointer", {
+        kind,
+        x: pt.x,
+        y: pt.y,
+        button: 2,
+        buttons,
+        modifiers: 0,
+        pointerId: 1,
+        clickCount: 1,
+      });
+    }
+  }
+
   async move(x, y) {
     await this.request("input.pointer", {
       kind: "move",
