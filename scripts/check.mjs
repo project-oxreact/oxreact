@@ -123,6 +123,9 @@ async function main() {
   step("Running react-dom's suites on React 18.3.1 and 19.3.1");
   await run(NODE, ["tests/react-dom/run.mjs", "--react", "18.3.1,19.3.1"], { timeoutSeconds: 300 });
 
+  step("Running the excluded react-dom cases in the runtime lane");
+  await run(NODE, ["tests/react-dom/runtime/run.mjs", "--react", "all"], { timeoutSeconds: 900 });
+
   console.log("==> All checks passed.");
 }
 

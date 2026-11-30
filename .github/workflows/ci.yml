@@ -29,7 +29,7 @@ jobs:
   rust-check:
     name: Rust build, lint, test & cargo-deny
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -79,6 +79,32 @@ jobs:
 
       - name: Test workspace (no window system)
         run: timeout 300 cargo test --workspace --no-fail-fast
+
+      # The react-dom cases the Node lane excludes need the document engine's
+      # parser and selector bridges, so they run in squark-js's document
+      # runner. It needs no GPU, but it does need the three React checkouts.
+      - name: Cache unmodified React 18.3.1 test checkout
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/react-18.3.1
+          key: react-v18.3.1-f1338f8080abd1386454a10bbf93d67bfe37ce85-${{ runner.os }}
+
+      - name: Cache unmodified React 19.0.0 test checkout
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/react-19.0.0
+          key: react-v19.0.0-7aa5dda3b3e4c2baa905a59b922ae7ec14734b24-${{ runner.os }}
+
+      - name: Cache unmodified React 19.3.1 test checkout
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/react-19.3.1
+          key: react-v19.3.1-61aa00df822d0eb76d0362eb8b6fdd3527693efe-${{ runner.os }}
+
+      - name: Run the excluded react-dom cases in the runtime lane
+        run: |
+          timeout 600 node tests/react-dom/prepare.mjs --react all
+          timeout 900 node tests/react-dom/runtime/run.mjs --react all
 
       - name: Install cargo-deny
         uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
