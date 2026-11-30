@@ -1258,3 +1258,75 @@ fn canvas_drawing_keeps_the_laid_out_fragments() {
         "a canvas resize lays out again"
     );
 }
+
+#[test]
+fn detached_and_reverted_writes_keep_the_laid_out_fragments() {
+    const CURSOR: u32 = 900;
+    const CANVAS: u32 = 901;
+    const HTML: u32 = 902;
+    const DETACHED: u32 = 500;
+    let mut fixture = Fixture::new("");
+    let canvas = fixture.element(BODY, "canvas", &[]);
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
+    let children = |engine: &StaticDocument<'_>| {
+        let (tree, _) = engine.snapshot();
+        tree.nodes[&tree.root].children.as_ptr()
+    };
+    let record = |op, a, b, c| Record {
+        op,
+        flags: 0,
+        a,
+        b,
+        c,
+    };
+    let strings = [
+        units("cursor"),
+        units(""),
+        units("move"),
+        units("canvas"),
+        units("http://www.w3.org/1999/xhtml"),
+    ];
+    let strings: Vec<&[u16]> = strings.iter().map(Vec::as_slice).collect();
+    let flush = |engine: &mut StaticDocument<'_>, records: &[Record]| {
+        engine
+            .flush(DecodedBatch {
+                records,
+                strings: &strings,
+                staged_bytes: &[],
+            })
+            .unwrap();
+        engine.update_layout(&input()).unwrap();
+    };
+
+    flush(
+        &mut engine,
+        &[
+            record(Opcode::DefineAtom, CURSOR, 0, 3),
+            record(Opcode::DefineAtom, CANVAS, 3, 1),
+            record(Opcode::DefineAtom, HTML, 4, 4),
+            record(Opcode::SetStyle, canvas, CURSOR, 2),
+        ],
+    );
+    let laid_out = children(&engine);
+    flush(
+        &mut engine,
+        &[
+            record(Opcode::SetStyle, canvas, CURSOR, 1),
+            record(Opcode::SetStyle, canvas, CURSOR, 2),
+        ],
+    );
+    assert_eq!(children(&engine), laid_out, "a reverted style write");
+    flush(
+        &mut engine,
+        &[
+            record(Opcode::CreateElement, DETACHED, CANVAS, HTML),
+            record(Opcode::CanvasSize, DETACHED, 40, 20),
+        ],
+    );
+    assert_eq!(children(&engine), laid_out, "a detached canvas");
+    flush(&mut engine, &[record(Opcode::Insert, BODY, DETACHED, 0)]);
+    assert_ne!(children(&engine), laid_out, "inserting the canvas");
+}

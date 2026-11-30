@@ -498,6 +498,10 @@ impl DocumentEngine for StaticDocument<'_> {
                     record: None,
                     reason: error.to_string(),
                 })?;
+        // A batch that only touched detached nodes, or reverted its own
+        // writes, leaves style and layout as they were. Font faces change
+        // the engine's fonts rather than the mirror.
+        let rendered = self.document.batch_rendered();
         for record in batch.records {
             let owner = NodeId::from_raw(record.a);
             let edit = matches!(
@@ -507,7 +511,10 @@ impl DocumentEngine for StaticDocument<'_> {
             let textarea = edit && self.document.html_element(owner) == Some("textarea");
             if textarea {
                 self.edited_textareas.insert(owner);
-            } else if !matches!(record.op, Opcode::CanvasSubmit | Opcode::DefineAtom) {
+            } else if record.op == Opcode::FontFace {
+                self.changed = true;
+                self.cascade_dirty = true;
+            } else if rendered && !matches!(record.op, Opcode::CanvasSubmit | Opcode::DefineAtom) {
                 // A canvas's drawing reaches paint as a resource update, and
                 // an atom only names later records. Neither changes style or
                 // layout, so a page that redraws a canvas every frame does

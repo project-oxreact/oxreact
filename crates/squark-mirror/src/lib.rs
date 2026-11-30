@@ -41,6 +41,8 @@ pub struct Document {
     relocated: BTreeSet<NodeId>,
     selector_dirty: BTreeSet<NodeId>,
     restyled_elements: usize,
+    /// Whether the last applied batch changed what the document renders.
+    batch_rendered: bool,
     motion: motion::Motion,
     /// The cascade data of each shadow root's stylesheets, which squark-style
     /// builds and Stylo reads for the elements of that shadow tree.
@@ -124,7 +126,7 @@ struct DomNode {
     descendants: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum NodeKind {
     Document,
     Doctype(Box<[u16]>),
@@ -143,7 +145,7 @@ enum NodeKind {
     Text(Box<[u16]>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Element {
     name: LocalName,
     namespace: Namespace,
@@ -209,6 +211,37 @@ impl DomNode {
             _ => None,
         }
     }
+
+    /// Whether two states of a node hold the same content and links. The
+    /// dirty bits only record that a change was applied, not what it was.
+    fn same_content(&self, other: &Self) -> bool {
+        let Self {
+            id,
+            kind,
+            parent,
+            prev,
+            next,
+            children,
+            template_content,
+            shadow_root,
+            assigned_slot,
+            list,
+            listeners,
+            dirty: _,
+            descendants: _,
+        } = self;
+        *id == other.id
+            && *kind == other.kind
+            && *parent == other.parent
+            && *prev == other.prev
+            && *next == other.next
+            && *children == other.children
+            && *template_content == other.template_content
+            && *shadow_root == other.shadow_root
+            && *assigned_slot == other.assigned_slot
+            && *list == other.list
+            && *listeners == other.listeners
+    }
 }
 
 impl Node {
@@ -269,6 +302,7 @@ impl Document {
             relocated: BTreeSet::new(),
             selector_dirty: BTreeSet::new(),
             restyled_elements: 0,
+            batch_rendered: false,
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
         })
@@ -506,6 +540,14 @@ impl Document {
 
     pub fn restyled_elements(&self) -> usize {
         self.restyled_elements
+    }
+
+    /// Whether the last applied batch changed what the document renders: a
+    /// node connected before or after it, a style sheet, focus or an image
+    /// source. Writes to detached nodes, and writes the same batch reverts,
+    /// such as a style property cleared and set back, change nothing.
+    pub fn batch_rendered(&self) -> bool {
+        self.batch_rendered
     }
 
     pub fn focused(&self) -> Option<NodeId> {

@@ -126,6 +126,10 @@ impl Document {
             relocated,
             ..
         } = changes;
+        self.batch_rendered = !sheets.is_empty()
+            || focused != self.focused
+            || !image_sources.is_empty()
+            || self.renders(&slots);
         self.atoms.extend(atoms);
         self.sheets.extend(sheets);
         self.window_listeners = listeners;
@@ -200,6 +204,40 @@ impl Document {
             self.sheets.remove(&id.raw());
         }
         Ok(FlushReport { applied, released })
+    }
+
+    /// Whether staged nodes differ from their current state where the
+    /// document renders them: on a node connected before or after the batch.
+    fn renders(&self, slots: &BTreeMap<u32, Slot<DomNode>>) -> bool {
+        let staged = |id: NodeId| match slots.get(&id.slot()) {
+            Some(Slot::Live(dom)) if dom.id == id => Some(dom),
+            None => self.node(id).map(|node| &node.dom),
+            _ => None,
+        };
+        let connected_after = |id: NodeId| {
+            std::iter::successors(Some(id), |&id| {
+                let node = staged(id)?;
+                node.parent.or_else(|| shadow_host(node))
+            })
+            .any(|id| id == self.root)
+        };
+        slots.iter().any(|(slot, entry)| {
+            let prior = match self.slots.get(slot) {
+                Some(Slot::Live(node)) => Some(&node.dom),
+                _ => None,
+            };
+            match (entry, prior) {
+                (Slot::Live(dom), Some(prior)) if prior.id == dom.id => {
+                    !prior.same_content(dom)
+                        && (self.is_connected(dom.id) || connected_after(dom.id))
+                }
+                (Slot::Live(dom), prior) => {
+                    connected_after(dom.id)
+                        || prior.is_some_and(|prior| self.is_connected(prior.id))
+                }
+                (_, prior) => prior.is_some_and(|prior| self.is_connected(prior.id)),
+            }
+        })
     }
 
     fn snapshot_changes(&mut self, slots: &BTreeMap<u32, Slot<DomNode>>) {
@@ -1045,6 +1083,61 @@ mod tests {
             Err(ReplayError::Journal(_))
         ));
         assert!(doc.text(NodeId::from_raw(TEXT)).is_none());
+    }
+
+    #[test]
+    fn reports_batches_that_change_the_rendered_document() {
+        const DIV: u32 = 8;
+        const TITLE: u32 = 9;
+        const CURSOR: u32 = 10;
+        const DETACHED: u32 = 4;
+        let (mut doc, mut decoder) = setup();
+        let mut apply = |records: &[(Opcode, u32, Operand<'_>, Operand<'_>)]| {
+            let mut writer = BatchWriter::new();
+            for &(op, a, b, c) in records {
+                writer.record(op, 0, a, b, c).unwrap();
+            }
+            doc.apply_journal(&mut decoder, &writer.finish()[0])
+                .unwrap();
+            doc.batch_rendered()
+        };
+        let style = |id, value| (Opcode::SetStyle, id, CURSOR.into(), value);
+        let attr = |id, value| (Opcode::SetAttr, id, TITLE.into(), value);
+
+        assert!(apply(&[
+            (Opcode::DefineAtom, DIV, "div".into(), 1.into()),
+            (Opcode::DefineAtom, TITLE, "title".into(), 2.into()),
+            (Opcode::DefineAtom, CURSOR, "cursor".into(), 3.into()),
+            (Opcode::CreateElement, CHILD, DIV.into(), 0.into()),
+            (Opcode::Insert, ROOT, CHILD.into(), 0.into()),
+            style(CHILD, "move".into()),
+        ]));
+        assert!(
+            !apply(&[style(CHILD, "".into()), style(CHILD, "move".into())]),
+            "a property cleared and set back in one batch"
+        );
+        assert!(
+            !apply(&[
+                attr(CHILD, "a".into()),
+                (Opcode::RemoveAttr, CHILD, TITLE.into(), 0.into())
+            ]),
+            "an attribute added and removed in one batch"
+        );
+        assert!(apply(&[style(CHILD, "grab".into())]));
+
+        assert!(
+            !apply(&[
+                (Opcode::CreateElement, DETACHED, DIV.into(), 0.into()),
+                attr(DETACHED, "a".into()),
+                style(DETACHED, "move".into()),
+            ]),
+            "a detached element"
+        );
+        assert!(apply(&[(Opcode::Insert, CHILD, DETACHED.into(), 0.into())]));
+        assert!(apply(&[attr(DETACHED, "b".into())]));
+        assert!(apply(&[(Opcode::Remove, CHILD, DETACHED.into(), 0.into())]));
+        assert!(!apply(&[attr(DETACHED, "c".into())]));
+        assert!(!apply(&[(Opcode::Release, DETACHED, 0.into(), 0.into())]));
     }
 
     #[test]

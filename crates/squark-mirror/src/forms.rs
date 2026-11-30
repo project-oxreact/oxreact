@@ -115,7 +115,7 @@ impl Element {
 }
 
 /// The journaled editing operands. The displayed value is still SET_VALUE.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextEdit {
     pub start: u32,
     pub end: u32,
