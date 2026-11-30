@@ -2,12 +2,16 @@
 //! Source-located declarations whose effect the current consumers skip:
 //! ones Stylo drops because a preference keeps the property off, ones layout
 //! or paint ignore, and rules Stylo drops for a selector it cannot parse.
+//!
+//! The same tables classify every property Stylo knows for the support
+//! table (`docs/support.md`), so the page and the warnings cannot disagree.
 
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser,
 };
 use squark_types::NodeId;
+use style::context::QuirksMode;
 use url::Url;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -142,11 +146,10 @@ impl<'i> QualifiedRuleParser<'i> for Scan<'_> {
         let start = input.position();
         while input.next().is_ok() {}
         let selector = input.slice_from(start).trim();
-        // Stylo has no ::-webkit-scrollbar pseudo-elements, and one selector
-        // it cannot parse drops the whole rule, other selectors included.
-        if selector
-            .to_ascii_lowercase()
-            .contains("::-webkit-scrollbar")
+        let lowercase = selector.to_ascii_lowercase();
+        if DROPPED_SELECTORS
+            .iter()
+            .any(|dropped| lowercase.contains(dropped))
         {
             self.warnings.push(CssWarning {
                 stylesheet: self.url.clone(),
@@ -212,8 +215,193 @@ impl RuleBodyItemParser<'_, (), ()> for Scan<'_> {
     }
 }
 
+/// Selectors Stylo cannot parse. One drops the whole rule, the other
+/// selectors in its list included. Stylo has no `::-webkit-scrollbar`
+/// pseudo-elements.
+pub const DROPPED_SELECTORS: &[&str] = &["::-webkit-scrollbar"];
+
+/// The values of a property that a [`Gap`] covers, compared lowercased and
+/// without `!important`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Values {
+    /// Every value but the ones that ask for what the engine does anyway
+    /// ([`PropertySupport::no_ops`]).
+    All,
+    /// Exactly one of these keywords.
+    Keywords(&'static [&'static str]),
+    /// Every value but these keywords.
+    Except(&'static [&'static str]),
+    /// Any value that contains one of these tokens.
+    Containing(&'static [&'static str]),
+}
+
+impl Values {
+    fn matches(self, value: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Keywords(keywords) => keywords.contains(&value),
+            Self::Except(keywords) => !keywords.contains(&value),
+            Self::Containing(tokens) => tokens.iter().any(|token| value.contains(token)),
+        }
+    }
+}
+
+/// Declarations Stylo computes but layout or paint ignore. The dev build
+/// warns about each, and the support table lists them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Gap {
+    pub properties: &'static [&'static str],
+    pub values: Values,
+    pub consumer: Consumer,
+}
+
+const fn gap(properties: &'static [&'static str], values: Values, consumer: Consumer) -> Gap {
+    Gap {
+        properties,
+        values,
+        consumer,
+    }
+}
+
+/// Checked in order; the first gap that matches a declaration names its
+/// consumer.
+pub const GAPS: &[Gap] = &[
+    gap(
+        &[
+            "float",
+            "clear",
+            "shape-outside",
+            "shape-margin",
+            "shape-image-threshold",
+            "container",
+            "container-type",
+            "container-name",
+            "anchor-name",
+            "position-anchor",
+            "position-area",
+            "column-width",
+            "column-count",
+            "columns",
+            "column-fill",
+            "column-span",
+            "hyphens",
+            "-webkit-line-clamp",
+            "line-clamp",
+        ],
+        Values::All,
+        Consumer::Layout,
+    ),
+    gap(
+        &["tab-size", "-moz-tab-size"],
+        Values::All,
+        Consumer::Layout,
+    ),
+    gap(&["writing-mode"], Values::All, Consumer::Layout),
+    // Layout builds tables, but not their captions or column widths.
+    gap(
+        &["display"],
+        Values::Keywords(&["table-caption", "table-column", "table-column-group"]),
+        Consumer::Layout,
+    ),
+    gap(
+        &["display"],
+        Values::Containing(&["ruby"]),
+        Consumer::Layout,
+    ),
+    gap(
+        &[
+            "grid-template",
+            "grid-template-columns",
+            "grid-template-rows",
+        ],
+        Values::Containing(&["subgrid"]),
+        Consumer::Layout,
+    ),
+    gap(
+        &["text-wrap", "text-wrap-style"],
+        Values::Keywords(&["balance", "pretty", "stable"]),
+        Consumer::Layout,
+    ),
+    gap(
+        &["background-attachment"],
+        Values::Except(&["scroll"]),
+        Consumer::Paint,
+    ),
+    gap(
+        &["background-clip"],
+        Values::Keywords(&["text"]),
+        Consumer::Paint,
+    ),
+    gap(
+        &["background-blend-mode"],
+        Values::Except(&["normal"]),
+        Consumer::Paint,
+    ),
+    gap(
+        &[
+            "mask",
+            "mask-image",
+            "mask-position",
+            "mask-repeat",
+            "mask-size",
+            "border-image",
+            "border-image-source",
+            "border-image-slice",
+            "border-image-width",
+            "backface-visibility",
+            "transform-box",
+            "clip",
+        ],
+        Values::All,
+        Consumer::Paint,
+    ),
+    gap(
+        &["filter", "backdrop-filter"],
+        Values::Containing(&["url("]),
+        Consumer::Paint,
+    ),
+    gap(
+        &["clip-path"],
+        Values::Containing(&["url(", "path(", "shape(", "margin-box"]),
+        Consumer::Paint,
+    ),
+];
+
+/// Values that ask for what the engine does anyway, so leaving them out
+/// changes nothing: the keyword that turns an unsupported feature off, or
+/// its initial value.
+const NO_OPS: &[(&[&str], &[&str])] = &[
+    (&["hyphens"], &["none", "manual"]),
+    (&["column-width", "column-count", "columns"], &["auto"]),
+    (&["clip"], &["auto"]),
+    (&["transform-box"], &["border-box"]),
+    (&["backface-visibility"], &["visible"]),
+    (&["writing-mode"], &["horizontal-tb"]),
+    (&["text-orientation"], &["mixed"]),
+    (&["zoom"], &["1", "100%"]),
+    (&["tab-size", "-moz-tab-size"], &["8"]),
+    (
+        &[
+            "float",
+            "clear",
+            "shape-outside",
+            "container-type",
+            "container-name",
+            "container",
+        ],
+        &["none", "normal"],
+    ),
+    (
+        &["mask", "mask-image", "border-image", "border-image-source"],
+        &["none"],
+    ),
+];
+
+/// Values of a property Stylo drops that usually name its initial value, so
+/// dropping them changes nothing.
+const DROPPED_NO_OPS: &[&str] = &["none", "auto", "normal"];
+
 fn ignored(property: &str, value: &str) -> Option<Consumer> {
-    use Consumer::{Layout, Paint, Style};
     let value = value.to_ascii_lowercase();
     let value = value
         .split_once('!')
@@ -229,101 +417,29 @@ fn ignored(property: &str, value: &str) -> Option<Consumer> {
         return None;
     }
     if dropped_by_style(property) {
-        return Some(Style);
+        return Some(Consumer::Style);
     }
-    Some(match (property, value) {
-        (
-            "float"
-            | "clear"
-            | "shape-outside"
-            | "shape-margin"
-            | "shape-image-threshold"
-            | "container"
-            | "container-type"
-            | "container-name"
-            | "anchor-name"
-            | "position-anchor"
-            | "position-area"
-            | "column-width"
-            | "column-count"
-            | "columns"
-            | "column-fill"
-            | "column-span"
-            | "hyphens"
-            | "-webkit-line-clamp"
-            | "line-clamp",
-            _,
-        ) => Layout,
-        ("tab-size" | "-moz-tab-size", _) => Layout,
-        ("writing-mode", _) => Layout,
-        // Layout builds tables, but not their captions or column widths.
-        ("display", "table-caption" | "table-column" | "table-column-group") => Layout,
-        ("display", value) if value.contains("ruby") => Layout,
-        ("grid-template" | "grid-template-columns" | "grid-template-rows", value)
-            if value.contains("subgrid") =>
-        {
-            Layout
-        }
-        ("text-wrap" | "text-wrap-style", "balance" | "pretty" | "stable") => Layout,
-        ("background-attachment", value) if value != "scroll" => Paint,
-        ("background-clip", "text") => Paint,
-        ("background-blend-mode", value) if value != "normal" => Paint,
-        (
-            "mask"
-            | "mask-image"
-            | "mask-position"
-            | "mask-repeat"
-            | "mask-size"
-            | "border-image"
-            | "border-image-source"
-            | "border-image-slice"
-            | "border-image-width"
-            | "backface-visibility"
-            | "transform-box"
-            | "clip",
-            _,
-        ) => Paint,
-        ("filter" | "backdrop-filter", value) if value.contains("url(") => Paint,
-        ("clip-path", value)
-            if ["url(", "path(", "shape(", "margin-box"]
-                .iter()
-                .any(|token| value.contains(token)) =>
-        {
-            Paint
-        }
-        _ => return None,
-    })
+    let property = unaliased(property);
+    GAPS.iter()
+        .find(|gap| gap.properties.contains(&property) && gap.values.matches(value))
+        .map(|gap| gap.consumer)
 }
 
-/// Values that ask for what the engine does anyway, so leaving them out
-/// changes nothing: the keyword that turns an unsupported feature off, or
-/// its initial value.
 fn matches_engine(property: &str, value: &str) -> bool {
-    matches!(
-        (property, value),
-        ("hyphens", "none" | "manual")
-            | ("column-width" | "column-count" | "columns", "auto")
-            | ("clip", "auto")
-            | ("transform-box", "border-box")
-            | ("backface-visibility", "visible")
-            | ("writing-mode", "horizontal-tb")
-            | ("text-orientation", "mixed")
-            | ("zoom", "1" | "100%")
-            | ("tab-size" | "-moz-tab-size", "8")
-            | (
-                "float"
-                    | "clear"
-                    | "shape-outside"
-                    | "container-type"
-                    | "container-name"
-                    | "container",
-                "none" | "normal",
-            )
-            | (
-                "mask" | "mask-image" | "border-image" | "border-image-source",
-                "none"
-            )
-    ) || dropped_by_style(property) && matches!(value, "none" | "auto" | "normal")
+    let named = unaliased(property);
+    NO_OPS
+        .iter()
+        .any(|(properties, values)| properties.contains(&named) && values.contains(&value))
+        || dropped_by_style(property) && DROPPED_NO_OPS.contains(&value)
+}
+
+/// The property an alias such as `-webkit-background-clip` names, which the
+/// gaps list. Other names, known or not, stay as they are.
+fn unaliased(property: &str) -> &str {
+    style::properties::PropertyId::parse_unchecked(property, None)
+        .ok()
+        .and_then(|id| id.non_custom_id())
+        .map_or(property, |id| id.unaliased().name())
 }
 
 /// Whether Stylo knows the property but drops it because its preference is
@@ -332,6 +448,184 @@ fn matches_engine(property: &str, value: &str) -> bool {
 fn dropped_by_style(property: &str) -> bool {
     style::properties::PropertyId::parse_unchecked(property, None)
         .is_ok_and(|id| !id.enabled_for_all_content())
+}
+
+/// How far the engine supports a property, as the dev-build warnings judge
+/// its declarations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Support {
+    /// Style computes it and neither layout nor paint is known to skip it.
+    Supported,
+    /// Supported, but layout or paint ignores the values these gaps cover.
+    Exceptions(Vec<Gap>),
+    /// Layout or paint ignores every value but the no-ops.
+    Ignored(Consumer),
+    /// Stylo knows the property but drops it because its preference is off.
+    Dropped,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PropertyKind {
+    Longhand,
+    Shorthand,
+    /// Another name for the property it names.
+    Alias(&'static str),
+}
+
+/// One property Stylo's Servo build knows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PropertySupport {
+    pub name: &'static str,
+    pub kind: PropertyKind,
+    pub support: Support,
+    /// Values that ask for what the engine does anyway, so no warning
+    /// names them.
+    pub no_ops: Vec<&'static str>,
+    /// What `CSS.supports` answers for the property with a CSS-wide keyword.
+    pub css_supports: bool,
+}
+
+/// The support of a property, from the same tables the warnings use.
+pub fn support(property: &str) -> Support {
+    crate::enable_preferences();
+    if dropped_by_style(property) {
+        return Support::Dropped;
+    }
+    let property = unaliased(property);
+    let gaps: Vec<Gap> = GAPS
+        .iter()
+        .filter(|gap| gap.properties.contains(&property))
+        .copied()
+        .collect();
+    if let Some(gap) = gaps.iter().find(|gap| gap.values == Values::All) {
+        Support::Ignored(gap.consumer)
+    } else if gaps.is_empty() {
+        Support::Supported
+    } else {
+        Support::Exceptions(gaps)
+    }
+}
+
+/// Every property Stylo's Servo build knows, in name order, with the
+/// support the warnings judge it by.
+pub fn properties() -> Vec<PropertySupport> {
+    use style::properties::NonCustomPropertyId;
+    crate::enable_preferences();
+    let mut properties: Vec<_> = NonCustomPropertyId::iter()
+        .map(|id| {
+            let name = id.name();
+            let kind = if id.as_alias().is_some() {
+                PropertyKind::Alias(id.unaliased().name())
+            } else if id.as_shorthand().is_some() {
+                PropertyKind::Shorthand
+            } else {
+                PropertyKind::Longhand
+            };
+            let mut no_ops: Vec<&'static str> = NO_OPS
+                .iter()
+                .filter(|(properties, _)| properties.contains(&unaliased(name)))
+                .flat_map(|(_, values)| values.iter().copied())
+                .collect();
+            if dropped_by_style(name) {
+                for value in DROPPED_NO_OPS {
+                    if !no_ops.contains(value) {
+                        no_ops.push(value);
+                    }
+                }
+            }
+            PropertySupport {
+                name,
+                kind,
+                support: support(name),
+                no_ops,
+                css_supports: crate::evaluate_supports(
+                    &format!("{name}: inherit"),
+                    &table_url(),
+                    QuirksMode::NoQuirks,
+                ),
+            }
+        })
+        .collect();
+    properties.sort_by_key(|property| property.name);
+    properties
+}
+
+/// The document the support table judges declarations and rules in.
+fn table_url() -> Url {
+    Url::parse("https://app.invalid/").expect("static URL")
+}
+
+/// Whether Stylo keeps an at-rule in an author stylesheet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AtRuleSupport {
+    pub name: &'static str,
+    /// The rule this was judged by.
+    pub example: &'static str,
+    pub kept: bool,
+}
+
+/// One rule per at-rule, each valid where a browser supports it.
+const AT_RULES: &[(&str, &str)] = &[
+    ("@import", "@import url(other.css);"),
+    (
+        "@namespace",
+        "@namespace svg url(http://www.w3.org/2000/svg);",
+    ),
+    ("@media", "@media (min-width: 1px) { a { color: red } }"),
+    ("@supports", "@supports (color: red) { a { color: red } }"),
+    ("@layer", "@layer base { a { color: red } }"),
+    (
+        "@container",
+        "@container (min-width: 1px) { a { color: red } }",
+    ),
+    ("@scope", "@scope (.card) { a { color: red } }"),
+    ("@starting-style", "@starting-style { a { opacity: 0 } }"),
+    ("@keyframes", "@keyframes fade { from { opacity: 0 } }"),
+    (
+        "@-webkit-keyframes",
+        "@-webkit-keyframes fade { from { opacity: 0 } }",
+    ),
+    (
+        "@property",
+        "@property --size { syntax: '<length>'; inherits: false; initial-value: 0px }",
+    ),
+    (
+        "@font-face",
+        "@font-face { font-family: Demo; src: url(demo.woff2) }",
+    ),
+    (
+        "@font-feature-values",
+        "@font-feature-values Demo { @styleset { fancy: 1 } }",
+    ),
+    (
+        "@font-palette-values",
+        "@font-palette-values --warm { font-family: Demo }",
+    ),
+    (
+        "@counter-style",
+        "@counter-style thumbs { system: cyclic; symbols: x; suffix: ' ' }",
+    ),
+    ("@page", "@page { margin: 1cm }"),
+    (
+        "@position-try",
+        "@position-try --below { top: anchor(bottom) }",
+    ),
+    ("@view-transition", "@view-transition { navigation: auto }"),
+    ("@custom-media", "@custom-media --narrow (max-width: 30em);"),
+];
+
+/// Which at-rules Stylo keeps when it parses an author stylesheet the way the
+/// cascade does.
+pub fn at_rules() -> Vec<AtRuleSupport> {
+    crate::enable_preferences();
+    AT_RULES
+        .iter()
+        .map(|&(name, example)| AtRuleSupport {
+            name,
+            example,
+            kept: crate::author_rule_count(example, table_url()) > 0,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -418,5 +712,124 @@ p { clear: none; writing-mode: horizontal-tb; }
             ["table-caption", "table-column", "table-column-group"]
                 .map(|value| (value.to_owned(), Consumer::Layout))
         );
+    }
+
+    fn property(name: &str) -> PropertySupport {
+        properties()
+            .into_iter()
+            .find(|property| property.name == name)
+            .unwrap_or_else(|| panic!("Stylo's Servo build knows {name}"))
+    }
+
+    #[test]
+    fn classifies_known_properties_as_the_warnings_judge_them() {
+        let float = property("float");
+        assert_eq!(float.support, Support::Ignored(Consumer::Layout));
+        assert_eq!(float.no_ops, ["none", "normal"]);
+        assert!(float.css_supports);
+        assert_eq!(ignored("float", "left"), Some(Consumer::Layout));
+        assert_eq!(ignored("float", "none"), None);
+
+        // Stylo keeps masking behind a preference, so the cascade never
+        // sees it and `CSS.supports` says no.
+        let mask = property("mask-image");
+        assert_eq!(mask.support, Support::Dropped);
+        assert!(!mask.css_supports);
+        assert_eq!(
+            ignored("mask-image", "url(fade.svg)"),
+            Some(Consumer::Style)
+        );
+        assert_eq!(ignored("mask-image", "none"), None);
+
+        let color = property("color");
+        assert_eq!(color.support, Support::Supported);
+        assert!(color.css_supports);
+        assert_eq!(ignored("color", "red"), None);
+
+        let display = property("display");
+        let Support::Exceptions(gaps) = &display.support else {
+            panic!("display has exceptions, not {:?}", display.support);
+        };
+        assert!(gaps.contains(&Gap {
+            properties: &["display"],
+            values: Values::Keywords(&["table-caption", "table-column", "table-column-group"]),
+            consumer: Consumer::Layout,
+        }));
+        assert_eq!(ignored("display", "table-caption"), Some(Consumer::Layout));
+        assert_eq!(ignored("display", "flex"), None);
+
+        // An alias is judged as the property it names.
+        let clip = property("-webkit-background-clip");
+        assert_eq!(clip.kind, PropertyKind::Alias("background-clip"));
+        assert_eq!(clip.support, property("background-clip").support);
+        assert_eq!(
+            ignored("-webkit-background-clip", "text"),
+            Some(Consumer::Paint)
+        );
+        assert_eq!(
+            property("-webkit-backface-visibility").support,
+            Support::Ignored(Consumer::Paint)
+        );
+        assert_eq!(ignored("-webkit-backface-visibility", "visible"), None);
+
+        assert_eq!(property("columns").kind, PropertyKind::Shorthand);
+        assert_eq!(
+            property("word-wrap").kind,
+            PropertyKind::Alias("overflow-wrap")
+        );
+    }
+
+    #[test]
+    fn every_class_agrees_with_the_warnings() {
+        // A value no gap and no no-op names stands for any value.
+        let any = "x-any-value";
+        for property in properties() {
+            let name = property.name;
+            match &property.support {
+                Support::Supported => assert_eq!(ignored(name, any), None, "{name}"),
+                Support::Ignored(consumer) => {
+                    assert_eq!(ignored(name, any), Some(*consumer), "{name}")
+                }
+                Support::Dropped => assert_eq!(ignored(name, any), Some(Consumer::Style), "{name}"),
+                Support::Exceptions(gaps) => {
+                    for gap in gaps {
+                        let example = match gap.values {
+                            Values::Keywords(values) | Values::Containing(values) => values[0],
+                            Values::Except(_) => any,
+                            Values::All => unreachable!("{name} would be ignored"),
+                        };
+                        assert_eq!(ignored(name, example), Some(gap.consumer), "{name}");
+                    }
+                }
+            }
+            for value in &property.no_ops {
+                assert_eq!(ignored(name, value), None, "{name}: {value}");
+            }
+            // Only what Stylo drops is what `CSS.supports` denies.
+            assert_eq!(
+                property.css_supports,
+                property.support != Support::Dropped,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn at_rules_follow_the_servo_build_and_its_preferences() {
+        let kept = |name: &str| {
+            at_rules()
+                .into_iter()
+                .find(|rule| rule.name == name)
+                .unwrap()
+                .kept
+        };
+        assert!(kept("@media"));
+        assert!(kept("@layer"));
+        assert!(kept("@property"));
+        assert!(kept("@keyframes"));
+        // The cascade parses author sheets without loading imports.
+        assert!(!kept("@import"));
+        // Only Gecko builds parse container rules.
+        assert!(!kept("@container"));
     }
 }

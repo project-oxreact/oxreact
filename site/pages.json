@@ -5,6 +5,7 @@
     { "source": "docs/configuration.md", "slug": "configuration", "nav": "Configuration and CLI" },
     { "source": "docs/native-modules.md", "slug": "native-modules", "nav": "Native modules" },
     { "source": "docs/migrating.md", "slug": "migrating", "nav": "Migrating an app" },
+    { "source": "docs/support.md", "slug": "support", "nav": "Support table" },
     { "source": "docs/architecture.md", "slug": "architecture", "nav": "Architecture" },
     { "source": "CHANGELOG.md", "slug": "changelog", "nav": "Changelog" }
   ],
