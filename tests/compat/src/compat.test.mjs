@@ -10,7 +10,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
-import { APP_SCREENSHOT_TOLERANCE } from "./compare-apps.mjs";
+import { APP_SCREENSHOT_TOLERANCE, expandAppNames, resultsGroup } from "./compare-apps.mjs";
+import { LIBRARY_APPS } from "./library-apps.mjs";
 import { runCounterScript } from "./scripts/counter.mjs";
 import { runShadcnScript } from "./scripts/shadcn.mjs";
 import { runTodoMvcScript } from "./scripts/todomvc.mjs";
@@ -20,8 +21,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 const screenshotDir = path.join(repoRoot, "tests/results/compat/actual");
 
-function buildApp(appName) {
-  const appDir = path.join(repoRoot, "apps", appName);
+function buildApp(appName, dir = path.join("apps", appName)) {
+  const appDir = path.join(repoRoot, dir);
   // Run vite's script with this Node: `.bin/vite` is a `.cmd` shim on Windows,
   // which execFile cannot start.
   const viteBin = path.join(repoRoot, "node_modules/vite/bin/vite.js");
@@ -152,4 +153,41 @@ test("apps/virtual-list builds with TanStack Virtual (10k rows) and passes Chrom
 
 test("the app screenshot tolerance matches specification", () => {
   assert.deepEqual(APP_SCREENSHOT_TOLERANCE, { maxChannelDelta: 8, maxDiffRatio: 0.005 });
+});
+
+for (const [name, app] of Object.entries(LIBRARY_APPS)) {
+  test(`${app.dir} (${app.libraries.join(", ")}) builds and passes its script in Chromium`, async () => {
+    const distDir = buildApp(name, app.dir);
+    const width = app.width ?? 800;
+    const height = app.height ?? 600;
+    const driver = await ChromiumDriver.launch({
+      distDir,
+      width,
+      height,
+      timeoutMs: app.timeoutMs ?? 30_000,
+    });
+    try {
+      const result = await app.script(driver, {
+        screenshotDir: path.join(repoRoot, "tests/results/compat/actual", name),
+      });
+      assert.ok(result.checkpoints.length > 0, `${name} records no checkpoints`);
+      assert.ok(Object.keys(result.screenshots).length > 0, `${name} takes no screenshots`);
+      for (const file of Object.values(result.screenshots)) assertValidPng(file, width, height);
+      assert.deepEqual(driver.pageErrors, []);
+      assert.deepEqual(driver.consoleErrors, []);
+    } finally {
+      await driver.close();
+    }
+  });
+}
+
+test("library apps report under their own results group", () => {
+  assert.equal(resultsGroup("counter"), "react-apps");
+  assert.equal(resultsGroup("shadcn"), "interactive-apps");
+  for (const name of Object.keys(LIBRARY_APPS)) assert.equal(resultsGroup(name), "library-apps");
+  assert.deepEqual(expandAppNames(["counter", "library"], { "lib-a": {}, "lib-b": {} }), [
+    "counter",
+    "lib-a",
+    "lib-b",
+  ]);
 });

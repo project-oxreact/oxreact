@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { comparePngBuffers } from "../../reftests/src/compare.mjs";
 import { launchable } from "../../excalidraw/src/build.mjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
+import { LIBRARY_APPS } from "./library-apps.mjs";
 import { SquarkDriver } from "./squark-driver.mjs";
 import { runCounterScript } from "./scripts/counter.mjs";
 import { runShadcnScript } from "./scripts/shadcn.mjs";
@@ -46,7 +47,21 @@ export const INTERACTIVE_APPS = {
   "virtual-list": { dir: "apps/virtual-list", script: runVirtualListScript },
 };
 
-export const APPS = { ...REACT_APPS, ...INTERACTIVE_APPS };
+export { LIBRARY_APPS };
+
+export const APPS = { ...REACT_APPS, ...INTERACTIVE_APPS, ...LIBRARY_APPS };
+
+/** Where an app's screenshots and diffs go under tests/results/. */
+export function resultsGroup(appName) {
+  if (appName in LIBRARY_APPS) return "library-apps";
+  if (appName in INTERACTIVE_APPS) return "interactive-apps";
+  return "react-apps";
+}
+
+/** Expands the group name `library` in an `--apps` list to every library app. */
+export function expandAppNames(names, libraryApps = LIBRARY_APPS) {
+  return names.flatMap((name) => (name === "library" ? Object.keys(libraryApps) : [name]));
+}
 
 function defaultSquarkBin() {
   return process.env.SQUARK_BIN || path.join(repoRoot, "target/debug/squark");
@@ -63,11 +78,11 @@ export async function compareAppAcrossEngines({
   runtimeBin = defaultRuntimeBin(),
   gpuAdapter = process.env.SQUARK_GPU_ADAPTER || "auto",
   headless = true,
-  width = 800,
-  height = 600,
+  width = APPS[appName]?.width ?? 800,
+  height = APPS[appName]?.height ?? 600,
   dpr = 1,
-  outDir = path.join(repoRoot, "tests/results", appName in INTERACTIVE_APPS ? "interactive-apps" : "react-apps", appName),
-  timeoutMs = 30_000,
+  outDir = path.join(repoRoot, "tests/results", resultsGroup(appName), appName),
+  timeoutMs = APPS[appName]?.timeoutMs ?? 30_000,
 }) {
   const entry = APPS[appName];
   const runScript = scriptFn ?? entry?.script;
@@ -248,7 +263,7 @@ function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--apps" && argv[i + 1]) opts.apps = argv[++i].split(",").filter(Boolean);
+    if (a === "--apps" && argv[i + 1]) opts.apps = expandAppNames(argv[++i].split(",").filter(Boolean));
     else if (a === "--squark-bin" && argv[i + 1]) opts.squarkBin = argv[++i];
     else if (a === "--runtime" && argv[i + 1]) opts.runtimeBin = argv[++i];
     else if (a === "--gpu-adapter" && argv[i + 1]) opts.gpuAdapter = argv[++i];

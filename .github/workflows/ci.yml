@@ -375,9 +375,9 @@ jobs:
           test "${size}" -lt 157286400
 
   interactive-apps-report:
-    name: Interactive apps (shadcn, virtual-list; report-only)
+    name: Interactive and library apps (report-only)
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 75
     # Report-only: a failing app is reported in
     # the summary and the job stays green.
     continue-on-error: true
@@ -460,14 +460,26 @@ jobs:
             --runtime target/debug/squark-runtime \
             --summary target/interactive-apps-report.json
 
-      - name: Upload the interactive app report
+      - name: Run the library app interaction scripts (report-only)
+        run: |
+          timeout 1800 node tests/compat/src/compare-apps.mjs \
+            --apps library \
+            --report-only \
+            --gpu-adapter software \
+            --squark-bin target/debug/squark \
+            --runtime target/debug/squark-runtime \
+            --summary target/library-apps-report.json
+
+      - name: Upload the interactive and library app reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: interactive-apps-report
           path: |
             target/interactive-apps-report.json
+            target/library-apps-report.json
             tests/results/interactive-apps/
+            tests/results/library-apps/
           if-no-files-found: ignore
 
   excalidraw-submodule-clean:
