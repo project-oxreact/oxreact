@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: MIT */
+.base {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+
+.primary {
+  composes: base;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.danger {
+  composes: base;
+  composes: raised from "./shared.module.css";
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.ghost {
+  composes: base;
+  background: transparent;
+  border-color: var(--border);
+  color: var(--fg);
+}
+
+.ghost[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}

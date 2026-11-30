@@ -128,7 +128,9 @@ td, th { display: table-cell; padding: 1px; }
 thead, tbody, tfoot, table > tr { vertical-align: middle; }
 tr, td, th { vertical-align: inherit; }
 thead, tbody, tfoot, tr { border-color: inherit; }
-th { font-weight: bold; text-align: center; }
+/* Centred unless an ancestor aligns the text, as the HTML rendering rules
+   and Chromium's -internal-center say. */
+th { font-weight: bold; text-align: -moz-center-or-inherit; }
 
 [dir="rtl" i] { direction: rtl; unicode-bidi: isolate; }
 [dir="ltr" i] { direction: ltr; unicode-bidi: isolate; }
