@@ -1,0 +1,15 @@
+{
+  "name": "strange-quark-site",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Builds the Strange Quark documentation site; see site/README.md.",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "node build.mjs --serve",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "pagefind": "1.6.0"
+  }
+}

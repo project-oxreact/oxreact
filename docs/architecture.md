@@ -1,4 +1,4 @@
-# Strange Quark
+# Strange Quark architecture
 
 *Architecture map · design proposal · rev 0.1*
 

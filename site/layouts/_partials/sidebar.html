@@ -1,0 +1,26 @@
+{{- /* SPDX-License-Identifier: MIT */ -}}
+{{- $build := hugo.Data.build -}}
+{{- $current := .RelPermalink -}}
+<nav class="sidebar" aria-label="Documentation">
+<p class="logo"><a href="{{ site.Home.RelPermalink }}">Strange Quark</a></p>
+<p class="version">{{ $build.version }}</p>
+<h3>Quick search</h3>
+<form class="search" action="{{ "search/" | relURL }}" method="get" role="search">
+<input type="search" name="q" aria-label="Search the documentation"><input type="submit" value="Go">
+</form>
+<h3>Contents</h3>
+<ul class="toc">
+{{- range $build.nav }}
+{{- with site.GetPage .path }}
+{{- $here := eq .RelPermalink $current }}
+<li{{ if $here }} class="current"{{ end }}><a href="{{ .RelPermalink }}">{{ .LinkTitle }}</a>
+{{- if $here }}
+{{- with .Fragments.Headings }}{{ partial "sections.html" . }}{{ end }}
+{{- end }}
+</li>
+{{- else }}
+{{- errorf "sidebar: no page at %q" .path }}
+{{- end }}
+{{- end }}
+</ul>
+</nav>

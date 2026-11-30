@@ -1,0 +1,18 @@
+{{- /* SPDX-License-Identifier: MIT */ -}}
+{{- /* Images under the media directory are copied to /media/; any other
+       relative image would be missing from the site, so it stops the build. */ -}}
+{{- $build := hugo.Data.build -}}
+{{- $dest := .Destination -}}
+{{- $u := urls.Parse $dest -}}
+{{- $src := $dest -}}
+{{- if not $u.IsAbs -}}
+  {{- $path := path.Clean (path.Join (path.Dir .Page.Params.source) $u.Path) -}}
+  {{- $prefix := printf "%s/" $build.media -}}
+  {{- if and $build.media (hasPrefix $path $prefix) -}}
+    {{- $src = printf "media/%s" (strings.TrimPrefix $prefix $path) | relURL -}}
+  {{- else -}}
+    {{- errorf "%s: image %q is not under %s, so the site would not have it" .Page.Params.source $dest $prefix -}}
+  {{- end -}}
+{{- end -}}
+<img src="{{ $src }}" alt="{{ .PlainText }}"{{ with .Title }} title="{{ . }}"{{ end }} loading="lazy">
+{{- /* chomp trailing newline */ -}}

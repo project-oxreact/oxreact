@@ -326,6 +326,9 @@ builds the stripped runtime that `squark build` packs by default, in
 
 ## Documentation
 
+The documentation is also published as a website, at
+[project-strange-quark.github.io/strange-quark](https://project-strange-quark.github.io/strange-quark/).
+
 - [Configuration and CLI reference](docs/configuration.md): every
   `squark.config` option, command, flag and environment variable.
 - [Native modules](docs/native-modules.md): calling Rust from your app,

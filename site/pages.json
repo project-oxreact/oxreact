@@ -1,0 +1,12 @@
+{
+  "repo": "https://github.com/project-strange-quark/strange-quark",
+  "pages": [
+    { "source": "README.md", "slug": "", "nav": "Overview" },
+    { "source": "docs/configuration.md", "slug": "configuration", "nav": "Configuration and CLI" },
+    { "source": "docs/native-modules.md", "slug": "native-modules", "nav": "Native modules" },
+    { "source": "docs/migrating.md", "slug": "migrating", "nav": "Migrating an app" },
+    { "source": "docs/architecture.md", "slug": "architecture", "nav": "Architecture" },
+    { "source": "CHANGELOG.md", "slug": "changelog", "nav": "Changelog" }
+  ],
+  "media": "docs/media"
+}

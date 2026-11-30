@@ -1,0 +1,29 @@
+{{- /* SPDX-License-Identifier: MIT */ -}}
+{{- /* Rewrites a link written for GitHub. A relative path is resolved
+       against the source file's directory: a page on this site becomes its
+       URL here, and any other repository path a GitHub link at the built
+       commit. Absolute URLs and #anchors stay as written. */ -}}
+{{- $build := hugo.Data.build -}}
+{{- $dest := .Destination -}}
+{{- $u := urls.Parse $dest -}}
+{{- $href := $dest -}}
+{{- if or $u.IsAbs (hasPrefix $dest "//") (hasPrefix $dest "#") -}}
+{{- else if hasPrefix $dest "/" -}}
+  {{- errorf "%s: link %q starts with /; write it relative to the file, as GitHub resolves it" .Page.Params.source $dest -}}
+{{- else -}}
+  {{- $source := .Page.Params.source -}}
+  {{- $path := path.Clean (path.Join (path.Dir $source) $u.Path) -}}
+  {{- if or (eq $path "..") (hasPrefix $path "../") -}}
+    {{- errorf "%s: link %q leaves the repository" $source $dest -}}
+  {{- end -}}
+  {{- $fragment := cond (eq $u.Fragment "") "" (printf "#%s" $u.Fragment) -}}
+  {{- with index $build.pages $path -}}
+    {{- with site.GetPage . -}}
+      {{- $href = printf "%s%s" .RelPermalink $fragment -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $href = printf "%s/blob/%s/%s%s" $build.repo $build.commit $path $fragment -}}
+  {{- end -}}
+{{- end -}}
+<a href="{{ $href }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text }}</a>
+{{- /* chomp trailing newline */ -}}

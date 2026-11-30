@@ -1,0 +1,12 @@
+{{- /* SPDX-License-Identifier: MIT */ -}}
+{{ define "main" }}
+<h1>Search</h1>
+<noscript><p>Search needs JavaScript. Every page is listed under Contents.</p></noscript>
+<form class="search-page" action="{{ .RelPermalink }}" method="get" role="search">
+<input type="search" name="q" id="search-q" aria-label="Search the documentation">
+<input type="submit" value="Search">
+</form>
+<p id="search-status"></p>
+<ul id="search-results" class="search-results"></ul>
+<script type="module" src="{{ "search.js" | relURL }}"></script>
+{{ end }}

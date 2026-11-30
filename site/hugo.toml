@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+# The documentation site. Its pages are generated into .gen/ by lib/sync.mjs
+# from the markdown that site/pages.json lists; build.mjs runs everything.
+
+baseURL = "https://project-strange-quark.github.io/strange-quark/"
+locale = "en"
+title = "Strange Quark documentation"
+disableKinds = ["taxonomy", "term", "rss", "sitemap"]
+enableGitInfo = false
+enableRobotsTXT = false
+noBuildLock = true
+timeZone = "UTC"
+
+[markup.goldmark.parser]
+  # The docs link to headings by GitHub's anchors.
+  autoIDType = "github"
+
+[markup.goldmark.renderer]
+  # As on GitHub, raw HTML in the markdown is kept.
+  unsafe = true
+
+[markup.goldmark.extensions.typographer]
+  # GitHub prints quotes and dashes as typed.
+  disable = true
+
+[markup.highlight]
+  noClasses = true
+  style = "friendly"
+
+[[module.mounts]]
+  source = "content"
+  target = "content"
+[[module.mounts]]
+  source = ".gen/content"
+  target = "content"
+[[module.mounts]]
+  source = "static"
+  target = "static"
+[[module.mounts]]
+  source = ".gen/static"
+  target = "static"
+[[module.mounts]]
+  source = ".gen/data"
+  target = "data"
+[[module.mounts]]
+  source = "layouts"
+  target = "layouts"

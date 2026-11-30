@@ -1,0 +1,20 @@
+{{- /* SPDX-License-Identifier: MIT */ -}}
+{{- $build := hugo.Data.build -}}
+<!DOCTYPE html>
+<html lang="en" data-base="{{ site.Home.RelPermalink }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ .Title | plainify }} — Strange Quark {{ $build.version }} documentation</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="{{ "style.css" | relURL }}">
+</head>
+<body>
+<div class="document">
+{{ partial "sidebar.html" . }}
+<main class="body">
+{{ block "main" . }}{{ end }}
+</main>
+</div>
+</body>
+</html>

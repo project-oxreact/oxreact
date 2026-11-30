@@ -1,0 +1,12 @@
+{{- /* SPDX-License-Identifier: MIT */ -}}
+{{- $build := hugo.Data.build -}}
+<article data-pagefind-body>
+<h1>{{ .Title }}</h1>
+{{ .Content }}
+</article>
+{{ partial "pager.html" . }}
+<footer class="footer">
+<a href="{{ $build.repo }}/blob/{{ $build.commit }}/{{ .Params.source }}">Page source</a>: <code>{{ .Params.source }}</code>
+at <a href="{{ $build.repo }}/commit/{{ $build.commit }}"><code>{{ substr $build.commit 0 12 }}</code></a>.
+Generated from the repository's markdown with Hugo; search by Pagefind.
+</footer>

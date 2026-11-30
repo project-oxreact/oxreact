@@ -32,7 +32,7 @@ you can.
 | engine | `crates/squark-mirror`, `crates/squark-style`, `crates/squark-layout`, `crates/squark-text`, `crates/squark-assets`, and code forked from Blitz |
 | gpu | `crates/squark-paint`, `crates/squark-compositor`, `crates/squark-gpu` (with `shaders/*.wgsl`), `crates/squark-canvas`, `crates/squark-host` (with the `squark-runtime` binary that wires the areas together) |
 | tools | `crates/squark-cli`, `packages/strange-quark`, `packages/@strange-quark/vite-plugin`, the optional compatibility modules (`packages/@strange-quark/tauri`, `crates/squark-tauri`, `crates/squark-tauri-macros`), `npm/` (the per-platform binary packages), `tests/`, `apps/`, `vendor/`, `.github/`, `scripts/`, `deny.toml`, the root `Cargo.toml` and `package.json`, `rust-toolchain.toml` |
-| docs | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `NOTICE`, `AGENTS.md`, `docs/`, `skills/` |
+| docs | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `NOTICE`, `AGENTS.md`, `docs/`, `skills/`, `site/` (the documentation site) |
 
 **Shared types.** `crates/squark-types` holds one module per seam between
 areas. A change to a module affects both sides of its seam: the commit body
@@ -121,6 +121,9 @@ these rules.
   binary with the pack appended.
 - `scripts/npm/README.md` says how the npm packages are staged, checked
   and released.
+- `node site/build.mjs` builds the documentation site from the markdown
+  that `site/pages.json` lists, and fails on a broken link or anchor. A doc
+  joins the site by a line in that file; `site/README.md` has the rules.
 - Build output goes under `target/`, `build/` or `dist/`, never into git.
 
 ## Working rules

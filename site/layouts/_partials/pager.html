@@ -1,0 +1,15 @@
+{{- /* SPDX-License-Identifier: MIT */ -}}
+{{- $nav := hugo.Data.build.nav -}}
+{{- $current := .RelPermalink -}}
+{{- $at := -1 -}}
+{{- range $i, $entry := $nav }}{{ with site.GetPage $entry.path }}{{ if eq .RelPermalink $current }}{{ $at = $i }}{{ end }}{{ end }}{{ end -}}
+{{- if ge $at 0 }}
+<nav class="pager" aria-label="Previous and next page">
+{{- if gt $at 0 }}{{ with site.GetPage (index $nav (sub $at 1)).path }}
+<a class="prev" rel="prev" href="{{ .RelPermalink }}">« {{ .LinkTitle }}</a>
+{{- end }}{{ end }}
+{{- if lt $at (sub (len $nav) 1) }}{{ with site.GetPage (index $nav (add $at 1)).path }}
+<a class="next" rel="next" href="{{ .RelPermalink }}">{{ .LinkTitle }} »</a>
+{{- end }}{{ end }}
+</nav>
+{{- end }}

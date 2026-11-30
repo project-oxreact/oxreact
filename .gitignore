@@ -7,3 +7,4 @@ tests/results/**/actual/
 tests/results/**/diff/
 .DS_Store
 tests/vite-*/.tmp-*/
+/site/.gen/

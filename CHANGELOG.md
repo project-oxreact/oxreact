@@ -14,6 +14,9 @@ one version number.
 
 ### Added
 
+- A documentation website, built with Hugo from the repository's markdown on
+  every push to `main` and published on GitHub Pages. It has a search, and
+  fails its build on a broken link or anchor (`site/`).
 - [Migrating an existing app](docs/migrating.md), a guide to the migration
   skill for the person running it.
 
