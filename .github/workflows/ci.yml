@@ -4,15 +4,16 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ["**/*.md", "docs/**", "LICENSE", "NOTICE"]
+    paths-ignore: ["**/*.md", "docs/**", "site/**", "LICENSE", "NOTICE"]
   pull_request:
     branches: [main]
-    paths-ignore: ["**/*.md", "docs/**", "LICENSE", "NOTICE"]
+    paths-ignore: ["**/*.md", "docs/**", "site/**", "LICENSE", "NOTICE"]
 
 concurrency:
   # A newer push supersedes an older run on every ref, main included. The
   # newest commit's run is the one that matters, and a run per push cost
-  # about 46 runner-minutes. Docs-only pushes do not run CI at all.
+  # about 46 runner-minutes. Docs-only pushes do not run CI at all; the docs
+  # site has its own workflow, docs.yml.
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
