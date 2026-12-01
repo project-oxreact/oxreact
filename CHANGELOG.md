@@ -12,9 +12,14 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
-The 0.3 work puts a test behind every compatibility claim: an app for each
+## [0.3.0] - 2026-12-01
+
+0.3.0 puts a test behind every compatibility claim: an app for each
 library the README names, react-dom's own suite on three React versions,
-and a support table generated from the code.
+and a support table generated from the code. Frames that change nothing
+are no longer rendered again, which cuts idle CPU, memory and typing
+latency. Its GPU, window and native-module tests pass on Linux, macOS and
+Windows.
 
 ### Added
 
@@ -309,6 +314,7 @@ Windows (x64, arm64).
 - `--third-party-notices` on every runtime and app, and
   `THIRD_PARTY_NOTICES.txt` in every binary package.
 
-[Unreleased]: https://github.com/project-strange-quark/strange-quark/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/project-strange-quark/strange-quark/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/project-strange-quark/strange-quark/releases/tag/v0.1.0

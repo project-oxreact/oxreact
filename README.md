@@ -18,16 +18,17 @@ Strange Quark takes the app you already build for the browser and turns it into
 a single native binary. Your components, hooks and npm libraries run
 unmodified, on the real `react-dom`.
 
-> **Status: v0.2.0, for Linux, macOS and Windows.** It builds upstream
+> **Status: v0.3.0, for Linux, macOS and Windows.** It builds upstream
 > [Excalidraw](https://github.com/excalidraw/excalidraw) v0.18.1 into one
 > native app without changing a line of its source, and the app passes the
 > same end-to-end flow as Chromium on Linux (Vulkan), macOS (Metal) and
-> Windows (Direct3D 12). 0.2.0 adds what larger desktop apps need: native
-> modules that link the app's Rust into its runtime, optional Tauri 2
-> compatibility, window menus, Web Workers, Shadow DOM, CSS tables, Range and
-> Selection. See the [changelog](CHANGELOG.md), [Excalidraw](#excalidraw) for
-> the measurements, [Platforms](#platforms), [What works](#what-works) and
-> [Next](#next).
+> Windows (Direct3D 12). 0.3.0 puts a test behind each compatibility claim:
+> an app for every library named below, checked against Chromium, and
+> react-dom's own suite on React 18.3.1, 19.0.0 and 19.3.1. It also stops
+> rendering frames that change nothing, so an idle Excalidraw uses less than
+> a tenth of the CPU it did. See the [changelog](CHANGELOG.md),
+> [Excalidraw](#excalidraw) for the measurements, [Platforms](#platforms),
+> [What works](#what-works) and [Next](#next).
 
 ## How it works
 
@@ -120,7 +121,7 @@ data mode. Then build it with Strange Quark.
 - **React Native.** Strange Quark runs `react-dom` apps.
 - **WebGL and three.js.** A native GPU view is planned instead.
 - **iframes, service workers, `document.write`, and cross-origin
-  navigation.** iframes are designed but come after 0.2.0.
+  navigation.** iframes are designed but not built yet.
 - **`contenteditable` rich-text editors** (Lexical, Slate, ProseMirror,
   TipTap). They need a full editing host, which comes later. A plain
   `<textarea>` and `<input>` are supported.
@@ -141,8 +142,8 @@ undefined, as in a browser that lacks it, so your app's fallback path runs.
 | Platform | GPU | `squark build` output | Status |
 | --- | --- | --- | --- |
 | Linux x64 and arm64, glibc 2.35+ (Wayland and X11) | Vulkan | `dist/<name>` | Excalidraw passes on x64, and CI runs the GPU tests on every push. arm64 is built for release but not yet tested on hardware |
-| macOS 12+ (Apple Silicon and Intel) | Metal | `dist/<name>.app`, signed ad hoc | Excalidraw passes. 0.2.0's GPU, window and native-module tests pass on Apple Silicon |
-| Windows 10+ (x64 and arm64) | Direct3D 12 | `dist\<name>.exe` | Excalidraw passes on x64 with an NVIDIA GPU. 0.2.0's tests, native modules (MSVC) and `squark dev` pass on arm64 in a VM without a GPU |
+| macOS 12+ (Apple Silicon and Intel) | Metal | `dist/<name>.app`, signed ad hoc | Excalidraw passes. 0.3.0's GPU, window and native-module tests pass on Apple Silicon, and the library apps match every DOM checkpoint on Metal |
+| Windows 10+ (x64 and arm64) | Direct3D 12 | `dist\<name>.exe` | Excalidraw passes on x64 with an NVIDIA GPU. 0.3.0's tests, native modules (MSVC) and `squark dev` pass on arm64 in a VM without a GPU, and its executables need no Visual C++ runtime |
 | Android, iOS, embedded Linux | | | Planned |
 
 On Linux, glibc 2.35 or newer means Ubuntu 22.04, Debian 12, Fedora 36 or
@@ -267,7 +268,7 @@ Linux verdict:
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Packaging & no patches | **Passing**: one PE32+ x86-64 GUI executable, `dist\excalidraw.exe`, **90.8 MiB** (`95,169,906` bytes, limit 150 MiB). `vendor/excalidraw` clean; isolated launch verified. The packaging check now reads its DLL imports: the 0.2.0 executables need the Visual C++ runtime (`VCRUNTIME140.dll`), which the next release links statically | [`tests/results/excalidraw/packaging-windows.json`](tests/results/excalidraw/packaging-windows.json) |
+| Packaging & no patches | **Passing**: one PE32+ x86-64 GUI executable, `dist\excalidraw.exe`, **90.8 MiB** (`95,169,906` bytes, limit 150 MiB). `vendor/excalidraw` clean; isolated launch verified. The packaging check now reads its DLL imports: the 0.2.0 executables need the Visual C++ runtime (`VCRUNTIME140.dll`), which 0.3.0 links statically | [`tests/results/excalidraw/packaging-windows.json`](tests/results/excalidraw/packaging-windows.json) |
 | End-to-end flow (20 steps) | **Passing**: Chromium **20/20**. Native **20/20** headless and **20/20** in real windows on Direct3D 12, with **20/20** DOM checkpoints matched in each | [`tests/results/excalidraw/e2e-windows.json`](tests/results/excalidraw/e2e-windows.json), [`tests/results/excalidraw/e2e-windowed-windows.json`](tests/results/excalidraw/e2e-windowed-windows.json) |
 
 ## What works
