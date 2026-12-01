@@ -188,7 +188,9 @@ fn parsed_name(name: QualName) -> ParsedName {
     ParsedName {
         namespace: name.ns.to_string(),
         local: name.local.to_string(),
-        prefix: name.prefix.map(|p| p.to_string()),
+        // html5ever adjusts a foreign element's `xmlns` attribute to an empty
+        // prefix; the DOM gives it none, so it serializes as `xmlns`.
+        prefix: name.prefix.filter(|p| !p.is_empty()).map(|p| p.to_string()),
     }
 }
 

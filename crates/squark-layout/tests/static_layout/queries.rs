@@ -863,6 +863,40 @@ fn parses_detached_html_in_context_and_round_trips_utf16() {
     assert_eq!(attrs[0].0.prefix.as_deref(), Some("xlink"));
     assert_eq!(comment, &[0xd801]);
     assert_eq!(text, &[0xd800, 0xdb80, 0xdc00]);
+
+    // KaTeX's MathML: `xmlns` on a foreign element is in the XMLNS namespace
+    // with no prefix, and `xmlns:xlink` keeps its prefix.
+    let math = parse(
+        form_context,
+        "<math xmlns='http://www.w3.org/1998/Math/MathML'><mi>x</mi></math>\
+         <svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'></svg>",
+    );
+    let [
+        ParsedNode::Element {
+            name: math,
+            attrs: math_attrs,
+            ..
+        },
+        ParsedNode::Element {
+            attrs: svg_attrs, ..
+        },
+    ] = &math[..]
+    else {
+        panic!("{math:?}");
+    };
+    assert_eq!(math.namespace, "http://www.w3.org/1998/Math/MathML");
+    let xmlns = &math_attrs[0].0;
+    assert_eq!(
+        (
+            xmlns.namespace.as_str(),
+            xmlns.local.as_str(),
+            xmlns.prefix.as_deref()
+        ),
+        ("http://www.w3.org/2000/xmlns/", "xmlns", None)
+    );
+    assert_eq!(svg_attrs[0].0.prefix, None);
+    assert_eq!(svg_attrs[1].0.prefix.as_deref(), Some("xmlns"));
+    assert_eq!(svg_attrs[1].0.local, "xlink");
 }
 
 #[test]
