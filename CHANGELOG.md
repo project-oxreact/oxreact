@@ -71,8 +71,8 @@ Windows.
 - **Windows DLL imports in the packaging check.** It reads the import and
   delay-load tables and passes only when every DLL is part of Windows
   (`node tests/excalidraw/src/windows-dlls.mjs <file.exe>`).
-- `@strange-quark/tauri` is published with the other npm packages from the
-  next release on.
+- `@strange-quark/tauri` is on npm, published with the other packages, so a
+  Tauri app adds it like any other dependency instead of from a checkout.
 - The compat drivers can right-click (`contextClick`).
 - A documentation website, built with Hugo from the repository's markdown on
   every push to `main` and published on GitHub Pages. It has a search, and

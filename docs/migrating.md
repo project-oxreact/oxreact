@@ -300,8 +300,7 @@ optional compatibility module:
   window-state, custom URI schemes and `convertFileSrc` in iframes. The
   shim rejects those calls, so the app's error path runs.
 - **Watch for:** menus work through their accelerators, but Linux doesn't
-  draw a menu bar yet. `@strange-quark/tauri` is not on npm yet, so it is
-  added from the checkout.
+  draw a menu bar yet.
 
 The report compares against the original Tauri app, which renders through
 the system WebView.

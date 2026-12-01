@@ -248,9 +248,8 @@ export default defineConfig({
 The step-by-step port, with the table of Tauri features and their
 equivalents, is in the migration skill's
 [Tauri reference](../skills/strange-quark-migrate/references/tauri.md).
-`@strange-quark/tauri` is not on npm yet: add it from the checkout, for
-example `"@strange-quark/tauri": "file:../strange-quark/packages/@strange-quark/tauri"`,
-after `npm run build --workspace packages/@strange-quark/tauri` there.
+Add `@strange-quark/tauri` to the frontend's devDependencies at the same
+version as `strange-quark` (`npm install -D @strange-quark/tauri`).
 
 ## Platform notes
 
