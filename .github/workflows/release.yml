@@ -155,7 +155,7 @@ jobs:
       # skips versions npm already has, so a failed release can run again, and
       # sends prereleases to the "next" dist-tag. NPM_TOKEN is only needed
       # for a package's first publish, before npm lets it have a trusted
-      # publisher: @strange-quark/tauri's is the next release
+      # publisher; all nine packages have been published since 0.3.0
       # (scripts/npm/README.md).
       - name: Publish
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish

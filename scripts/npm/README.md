@@ -73,13 +73,11 @@ registry shows only a `0.0.0-stage` placeholder version, which then stays in
 the package's version list. For 0.1.0 all eight packages were live within
 seven minutes.
 
-`@strange-quark/tauri` is not on npm yet, so the next release is its
-first publish and needs the token path above: steps 2 to 4 for that tag,
-then step 5 for `@strange-quark/tauri`. The packages that already have a
-trusted publisher keep it. `publish.mjs` publishes `@strange-quark/tauri`
-last, so a missing or rejected token fails the release only after the other
-eight packages are out, and re-running the workflow once the secret is in
-place publishes just that package.
+`@strange-quark/tauri` was first published in 0.3.0, through the token
+path above, so all nine packages now exist on npm and every one of them can
+have a trusted publisher (step 5). A package added later starts on the token
+path again. Because `publish.mjs` skips versions npm already has, re-running
+the workflow after a rejected token publishes only what is missing.
 
 npm restricts tokens that bypass 2FA: since July 2026 they cannot change
 package settings such as trusted publishers (do that on the website), and
