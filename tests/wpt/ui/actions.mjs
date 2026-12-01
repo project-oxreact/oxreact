@@ -398,10 +398,10 @@ export function chromiumBackend(page, cdp) {
         else if (event.kind === "up") type = touchPoints.length === 0 ? "touchEnd" : "touchMove";
         if (event.kind === "move" && touchPoints.length === 0) return;
         await cdp.send("Input.dispatchTouchEvent", { type, touchPoints, modifiers });
-        // CDP can deliver scripted moves fast enough to fling the scroller
-        // into the next WPT gesture. Give Chromium a frame interval between
-        // touch samples so consecutive swipes start from their own offsets.
-        if (event.kind === "move") await sleep(MOVE_STEP_MS);
+        // Pace single-finger swipes so their momentum does not carry into
+        // the next gesture. Send a multi-finger gesture's contact moves
+        // together so Chromium does not interpret them as separate motions.
+        if (event.kind === "move" && touchPoints.length === 1) await sleep(MOVE_STEP_MS);
         return;
       }
       const type = { down: "mousePressed", up: "mouseReleased", move: "mouseMoved" }[event.kind];
