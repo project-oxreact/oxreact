@@ -21,6 +21,8 @@ function failures(summary) {
       .map((entry) => ({
         file: entry.file,
         error: entry.error,
+        harnessStatus: entry.harnessStatus,
+        harnessMessage: entry.harnessMessage,
         stale: entry.stale,
         subtests: entry.subtests.filter((subtest) => !subtest.pass || subtest.stale),
       })),
