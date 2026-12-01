@@ -21,7 +21,7 @@ pub(crate) struct FrameClock {
     encode: Duration,
     last_present: Option<Instant>,
     last_vsync: Option<Instant>,
-    last_capped_target: Option<Instant>,
+    last_target: Option<Instant>,
     minimum_interval: Option<Duration>,
     /// The last tick presented nothing, so no compositor frame callback
     /// will pace the next one.
@@ -38,7 +38,7 @@ impl FrameClock {
             encode: Duration::from_millis(2),
             last_present: None,
             last_vsync: None,
-            last_capped_target: None,
+            last_target: None,
             minimum_interval: None,
             unpresented: false,
             sequence: 0,
@@ -69,26 +69,31 @@ impl FrameClock {
     pub fn reset(&mut self) {
         self.interval = self.nominal;
         self.last_present = None;
-        self.last_capped_target = None;
+        self.last_target = None;
     }
 
     pub fn tick(&mut self, vsync: Instant, viewport: Viewport) -> FrameTick {
         self.sequence += 1;
         let vsync = self.last_vsync.map_or(vsync, |last| last.max(vsync));
         self.last_vsync = Some(vsync);
-        let mut present_at = vsync + self.interval;
-        if self.minimum_interval.is_some() {
+        let interval = if self.unpresented {
+            self.nominal
+        } else {
+            self.interval
+        };
+        let mut present_at = vsync + interval;
+        if self.minimum_interval.is_some() || self.unpresented {
             // Keep the cadence anchored across ordinary event-loop jitter,
             // while starting a fresh interval after a stall or an idle gap.
-            if let Some(previous) = self.last_capped_target
+            if let Some(previous) = self.last_target
                 && vsync >= previous
-                && vsync - previous < self.interval / 2
+                && vsync - previous < interval / 2
             {
-                present_at = previous + self.interval;
+                present_at = previous + interval;
             }
-            self.last_capped_target = Some(present_at);
         }
-        let lead = self.encode.clamp(self.interval / 8, self.interval / 2);
+        self.last_target = Some(present_at);
+        let lead = self.encode.clamp(interval / 8, interval / 2);
         FrameTick {
             sequence: self.sequence,
             vsync,
@@ -101,6 +106,7 @@ impl FrameClock {
     /// A tick whose frame was already on screen skipped its present.
     pub fn skipped_present(&mut self) {
         self.unpresented = true;
+        self.last_present = None;
     }
 
     pub fn presented(&mut self, at: Instant, encode: Duration) {
@@ -279,6 +285,35 @@ mod tests {
         );
         clock.presented(now, Duration::from_millis(1));
         assert_eq!(clock.next_redraw(tick, now), now);
+    }
+
+    #[test]
+    fn skipped_presents_keep_display_cadence_across_redraw_jitter() {
+        let start = Instant::now();
+        let refresh = Duration::from_nanos(8_333_333);
+        let mut clock = FrameClock::new(true);
+        clock.refresh(refresh);
+        clock.presented(start, Duration::from_millis(1));
+        clock.presented(start + Duration::from_millis(9), Duration::from_millis(1));
+        let first = clock.tick(start + Duration::from_millis(9), viewport(1));
+        clock.skipped_present();
+
+        for step in 1..=5 {
+            let previous_target = first.present_at + refresh * (step - 1);
+            let wake = previous_target + Duration::from_micros(600);
+            let tick = clock.tick(wake, viewport(1));
+            assert_eq!(tick.present_at, previous_target + refresh);
+            assert_eq!(clock.next_redraw(tick, wake), tick.present_at);
+            clock.skipped_present();
+        }
+
+        let wake = start + Duration::from_secs(1);
+        let after_idle = clock.tick(wake, viewport(1));
+        assert_eq!(after_idle.present_at, wake + refresh);
+
+        clock.reset();
+        let wake = after_idle.present_at + Duration::from_micros(200);
+        assert_eq!(clock.tick(wake, viewport(2)).present_at, wake + refresh);
     }
 
     #[test]
