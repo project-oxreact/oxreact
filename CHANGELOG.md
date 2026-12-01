@@ -26,6 +26,11 @@ and a support table generated from the code.
   checkpoint matches and every screenshot is within the app tolerance, on
   Mesa's lavapipe and on a Radeon GPU. CI gates on them, and on the shadcn
   app, which covers Tailwind, Radix, shadcn/ui and React Hook Form.
+- **A KaTeX app.** `apps/lib-katex` renders a gallery of formulas with
+  `renderToString` and a live preview with `katex.render`, using KaTeX's
+  own fonts. Every DOM checkpoint matches Chromium; its screenshots, 0.56
+  to 0.57% off, are reported but not enforced while glyph positions still
+  differ.
 - **A reference app for Monaco and xterm.js.** `apps/workbench` edits
   files in Monaco (completion, hover, find, the context menu in its shadow
   root, the diff editor) and runs a small shell in an xterm.js terminal.
@@ -82,6 +87,12 @@ and a support table generated from the code.
 - A focused element that is disabled, hidden or made inert loses focus at
   the next rendering update, with `blur` and `focusout`, as HTML's focus
   fixup rule says. The body becomes the active element.
+- `CSS.supports()` and `@supports` answer `false` for a declaration that
+  layout or paint ignores, such as `float: left`, `clip: rect(…)`,
+  `border-image: …` or `display: table-caption`, so an app takes its
+  fallback path. They used to answer from Stylo's parser alone. A value
+  that asks for what the engine does anyway, such as `float: none`, is
+  still supported. Chromium answers `true` for these declarations.
 - CSS warnings judge a property alias as the property it names, so
   `-webkit-backface-visibility`, `-webkit-border-image`,
   `-webkit-background-clip: text`, `-webkit-filter: url()` and
@@ -109,6 +120,21 @@ and a support table generated from the code.
   and a pixel on a hard stop takes the colour after it.
 - The Excalidraw native smoke test reported current memory as peak; it now
   reads the peak.
+- Setting a border longhand through `element.style`, such as
+  `style.borderBottomWidth`, took no effect.
+- A style attribute that `element.style` creates is added to the attribute
+  list when something reads it, as in Chromium, so attributes set in
+  between serialize before it.
+- `innerHTML` of parsed MathML and SVG wrote `:xmlns="…"` for the `xmlns`
+  attribute.
+- `getComputedStyle` spells `font-family` names as Chromium does, quoting
+  names with spaces, and writes used lengths with six significant digits
+  (`18px`, not `17.999998px`).
+- A negative inline margin pulls the content after it back, as KaTeX's
+  root indices need; it was treated as zero.
+- Computed font sizes keep their exact value, as in Chromium, instead of
+  snapping to 1/60 px (`16.94px`, not `16.9333px`). The vendored Stylo
+  carries this as a recorded patch.
 
 ## [0.2.0] - 2026-11-28
 
