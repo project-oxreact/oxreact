@@ -4,7 +4,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor/stylo"]
+exclude = ["vendor/parley_engine", "vendor/stylo"]
 
 [workspace.package]
 version = "0.2.0"
@@ -37,6 +37,7 @@ html5ever = "=0.40.1"
 xml5ever = "=0.40.0"
 
 [patch.crates-io]
+parley_engine = { path = "vendor/parley_engine" }
 stylo = { path = "vendor/stylo" }
 
 [workspace.lints.rust]

@@ -23,6 +23,11 @@ values/specified/ui.rs and values/specified/font.rs;
 vendor/stylo/PATCHES.md describes the changes, and the patched files stay
 under MPL-2.0.
 
+Linebender Parley Engine 0.13.0, used under MIT, in vendor/parley_engine.
+Commit 32a137efbb228ad0b1c6a46b979dfb55d4584eae. The original MIT and
+Apache-2.0 licence texts remain with the source. See
+vendor/parley_engine/PATCHES.md for the local macOS font metrics change.
+
 Bundled reftest fonts under tests/reftests/cases/r1/_assets/fonts/, with
 copies of LiberationSans-Regular and Assistant-Regular under
 tests/reftests/cases/r3-canvas/_assets/fonts/ (used only by the test suite,
