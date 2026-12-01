@@ -54,6 +54,43 @@ test("CSSStyleDeclaration reads and writes every border longhand", () => {
   assert.equal(style.cssText, "border-top-color: red; border-left-width: 3px;");
 });
 
+test("a style attribute the CSSOM creates joins the attribute list when it is read", () => {
+  const document = createDocument(new Journal());
+  // Each case and the markup Chromium serializes after it.
+  const cases = {
+    plain: [(s) => { s.style.color = "red"; s.className = "a"; }, '<span class="a" style="color: red;"></span>'],
+    getStyle: [(s) => { s.style.color = "red"; s.getAttribute("style"); s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    getClass: [(s) => { s.style.color = "red"; s.getAttribute("class"); s.className = "a"; }, '<span class="a" style="color: red;"></span>'],
+    getStyleNS: [(s) => { s.style.color = "red"; s.getAttributeNS(null, "style"); s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    hasStyle: [(s) => { s.style.color = "red"; s.hasAttribute("style"); s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    attributes: [(s) => { s.style.color = "red"; s.attributes.length; s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    hasAttributes: [(s) => { s.style.color = "red"; s.hasAttributes(); s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    names: [(s) => { s.style.color = "red"; s.getAttributeNames(); s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    clone: [(s) => { s.style.color = "red"; s.cloneNode(); s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    cloneResult: [(s) => { s.style.color = "red"; s.className = "a"; return s.cloneNode().outerHTML; }, '<span class="a" style="color: red;"></span>'],
+    cssomRead: [(s) => { s.style.color = "red"; s.style.color; s.style.cssText; s.className = "a"; }, '<span class="a" style="color: red;"></span>'],
+    existing: [(s) => { s.setAttribute("style", "color: red"); s.style.color = "blue"; s.className = "a"; }, '<span style="color: blue;" class="a"></span>'],
+    removed: [(s) => {
+      s.style.color = "red"; s.getAttribute("style"); s.removeAttribute("style"); s.style.color = "blue"; s.className = "a";
+    }, '<span class="a" style="color: blue;"></span>'],
+    emptied: [(s) => { s.style.color = "red"; s.style.removeProperty("color"); s.className = "a"; }, '<span class="a" style=""></span>'],
+    between: [(s) => { s.style.color = "red"; s.id = "x"; s.style.color = "blue"; s.className = "a"; }, '<span id="x" class="a" style="color: blue;"></span>'],
+    outer: [(s) => { s.style.color = "red"; s.outerHTML; s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    getNode: [(s) => { s.style.color = "red"; s.getAttributeNode("style"); s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    toggleOther: [(s) => { s.style.color = "red"; s.toggleAttribute("hidden"); s.className = "a"; }, '<span hidden="" class="a" style="color: red;"></span>'],
+    setStyleAttr: [(s) => {
+      s.style.color = "red"; s.setAttribute("title", "t"); s.setAttribute("style", "color: blue"); s.className = "a";
+    }, '<span title="t" style="color: blue" class="a"></span>'],
+    dataset: [(s) => { s.style.color = "red"; s.dataset.x; s.className = "a"; }, '<span style="color: red;" class="a"></span>'],
+    removeOther: [(s) => { s.style.color = "red"; s.removeAttribute("title"); s.className = "a"; }, '<span class="a" style="color: red;"></span>'],
+    setNS: [(s) => { s.style.color = "red"; s.setAttributeNS(null, "title", "t"); }, '<span title="t" style="color: red;"></span>'],
+  };
+  for (const [name, [run, expected]] of Object.entries(cases)) {
+    const span = document.createElement("span");
+    assert.equal(run(span) ?? span.outerHTML, expected, name);
+  }
+});
+
 test("form prototype accessors keep live and default state separate", () => {
   const document = installDOM({});
   const input = document.createElement("input");

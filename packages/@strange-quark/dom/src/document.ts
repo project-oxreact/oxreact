@@ -1030,11 +1030,14 @@ export class Element extends ParentNode {
   get style(): CSSStyleDeclaration {
     let style = styles.get(this);
     if (style === undefined) {
+      // The CSSOM reads and writes the attribute without synchronizing it.
+      const current = () => nodeState(this).attributes?.get(STYLE_KEY)?.value ?? null;
       style = new CSSStyleDeclaration({
-        read: () => this.getAttributeNS(null, "style"),
+        read: current,
         commit: (text, changes) => {
-          const oldValue = this.getAttributeNS(null, "style");
+          const oldValue = current();
           storeAttribute(this, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text });
+          if (oldValue === null) unsyncedStyles.add(this);
           const journal = journalFor(this);
           if (journal !== null) {
             for (const [name, declaration] of changes) {
@@ -1055,24 +1058,30 @@ export class Element extends ParentNode {
   set style(value: string) { this.style.cssText = value; }
 
   get attributes(): NamedNodeMap {
+    unsyncedStyles.delete(this);
     let map = attributeLists.get(this);
     if (map === undefined) attributeLists.set(this, map = new NamedNodeMap(namedNodeMapToken, this));
     return map;
   }
 
   getAttributeNames(): string[] { return [...this.attributes].map(({ name }) => name); }
-  hasAttributes(): boolean { return (nodeState(this).attributes?.size ?? 0) > 0; }
+  hasAttributes(): boolean {
+    unsyncedStyles.delete(this);
+    return (nodeState(this).attributes?.size ?? 0) > 0;
+  }
   hasAttribute(name: string): boolean { return this.getAttribute(name) !== null; }
   hasAttributeNS(namespace: string | null, localName: string): boolean { return this.getAttributeNS(namespace, localName) !== null; }
 
   #namedAttribute(name: string): Attribute | undefined {
     name = this.#normalName(name);
+    if (name === "style") unsyncedStyles.delete(this);
     for (const attribute of nodeState(this).attributes?.values() ?? []) if (attribute.name === name) return attribute;
   }
 
   getAttribute(qualifiedName: string): string | null { return this.#namedAttribute(qualifiedName)?.value ?? null; }
   getAttributeNS(namespace: string | null, localName: string): string | null {
-    return nodeState(this).attributes?.get(attributeKey(namespace, localName))?.value ?? null;
+    const key = attributeKey(namespace, localName);
+    return attributesFor(this, key)?.get(key)?.value ?? null;
   }
 
   setAttribute(name: string, value: string): void {
@@ -1088,7 +1097,8 @@ export class Element extends ParentNode {
     name = String(name);
     value = String(value);
     const { localName, prefix } = qualifiedName(namespace, name);
-    const previous = nodeState(this).attributes?.get(attributeKey(namespace, localName));
+    const key = attributeKey(namespace, localName);
+    const previous = attributesFor(this, key)?.get(key);
     writeAttribute(this, previous === undefined ? { name, localName, prefix, namespaceURI: namespace, value } : { ...previous, value });
   }
 
@@ -1098,7 +1108,8 @@ export class Element extends ParentNode {
   }
 
   removeAttributeNS(namespace: string | null, localName: string): void {
-    const attribute = nodeState(this).attributes?.get(attributeKey(namespace, localName));
+    const key = attributeKey(namespace, localName);
+    const attribute = attributesFor(this, key)?.get(key);
     if (attribute !== undefined) eraseAttribute(this, attribute);
   }
 
@@ -1109,7 +1120,8 @@ export class Element extends ParentNode {
 
   getAttributeNodeNS(namespace: string | null, localName: string): Attr | null {
     namespace = namespace == null || namespace === "" ? null : String(namespace);
-    const attribute = nodeState(this).attributes?.get(attributeKey(namespace, String(localName)));
+    const key = attributeKey(namespace, String(localName));
+    const attribute = attributesFor(this, key)?.get(key);
     return attribute === undefined ? null : attrNode(this, attribute);
   }
 
@@ -1269,6 +1281,7 @@ const namedNodeMapToken = Symbol("NamedNodeMap constructor");
 const namedNodeMapOwners = new WeakMap<NamedNodeMap, Element>();
 
 function attributeRecords(element: Element): Attribute[] {
+  unsyncedStyles.delete(element);
   return [...(nodeState(element).attributes?.values() ?? [])];
 }
 
@@ -3985,7 +3998,7 @@ function htmlChildren(node: Element): string {
 function htmlStartTag(node: Element): string {
   const name = node.prefix === null ? node.localName : node.prefix + ":" + node.localName;
   let html = "<" + name;
-  for (const attribute of nodeState(node).attributes?.values() ?? []) {
+  for (const attribute of attributeRecords(node)) {
     html += " " + attribute.name + '="' + htmlEscape(attribute.value, true) + '"';
   }
   return html + ">";
@@ -4022,7 +4035,7 @@ function serializeXML(node: Node): string {
   if (!(node instanceof Element)) return "";
   const name = node.prefix === null ? node.localName : node.prefix + ":" + node.localName;
   let xml = "<" + name;
-  for (const attribute of nodeState(node).attributes?.values() ?? []) {
+  for (const attribute of attributeRecords(node)) {
     xml += " " + attribute.name + '="' + xmlEscape(attribute.value, true) + '"';
   }
   const children = xmlChildren(node);
@@ -4244,8 +4257,31 @@ function attributeAtomFor(journal: Journal, attribute: Attribute): number {
     journal.intern(AtomKind.QualifiedAttribute, attributeKey(attribute.namespaceURI, attribute.name));
 }
 
+const STYLE_KEY = attributeKey(null, "style");
+
+// Chromium keeps a style attribute that the CSSOM created out of the element's
+// attribute list until something reads the attribute or the whole list, so
+// an attribute added in between comes first: KaTeX sets a symbol's margin
+// before its class and Chromium serializes `class` before `style`. These
+// elements hold such an attribute, which stays last until it is read.
+const unsyncedStyles = new WeakSet<Element>();
+
+/** The element's attributes, with the style attribute read when `key` names it. */
+function attributesFor(element: Element, key: string): Map<string, Attribute> | undefined {
+  if (key === STYLE_KEY) unsyncedStyles.delete(element);
+  return nodeState(element).attributes;
+}
+
 function storeAttribute(element: Element, attribute: Attribute): void {
-  (nodeState(element).attributes ??= new Map()).set(attributeKey(attribute.namespaceURI, attribute.localName), attribute);
+  const attributes = nodeState(element).attributes ??= new Map();
+  const key = attributeKey(attribute.namespaceURI, attribute.localName);
+  const added = !attributes.has(key);
+  attributes.set(key, attribute);
+  const style = attributes.get(STYLE_KEY);
+  if (added && key !== STYLE_KEY && style !== undefined && unsyncedStyles.has(element)) {
+    attributes.delete(STYLE_KEY);
+    attributes.set(STYLE_KEY, style);
+  }
 }
 
 function writeAttribute(element: Element, attribute: Attribute, initial = false): void {
@@ -4300,7 +4336,7 @@ function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade
     clone = targetDoc[createElementInternal](source.localName, source.namespaceURI, source.prefix);
     const definition = upgrade ? lookupDefinition(targetDoc, source.namespaceURI, source.localName) : null;
     if (definition !== null) enqueueUpgrade(clone as Element, definition);
-    for (const attribute of nodeState(source).attributes?.values() ?? []) writeAttribute(clone as Element, { ...attribute }, true);
+    for (const attribute of attributeRecords(source)) writeAttribute(clone as Element, { ...attribute }, true);
     if (source instanceof HTMLInputElement && clone instanceof HTMLInputElement) source[cloneInput](clone);
     const shadow = nodeState(source).shadow;
     if (shadow !== undefined && shadowState(shadow).clonable) {
