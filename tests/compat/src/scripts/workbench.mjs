@@ -227,7 +227,8 @@ export async function runWorkbenchScript(driver, { screenshotDir = null } = {}) 
   await settle(driver);
   const menu = await record("context-menu", { menu: MENU });
   assert.equal(menu.menu.inShadowRoot, "open");
-  assert.deepEqual(menu.menu.items[0], { label: "Change All Occurrences", keybinding: "Ctrl+F2" });
+  const changeAllKeybinding = process.platform === "darwin" ? "⌘F2" : "Ctrl+F2";
+  assert.deepEqual(menu.menu.items[0], { label: "Change All Occurrences", keybinding: changeAllKeybinding });
   await snap("workbench-context-menu");
   await driver.click(await driver.eval(menuItemPoint("Change All Occurrences")));
   await waitFor(driver, `(${MENU}) === null && window.__workbench.editor().selections === 2`, "all occurrences selected");
