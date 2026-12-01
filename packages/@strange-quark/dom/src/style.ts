@@ -12,8 +12,11 @@ type InlineStyle = {
 const properties = new Set(`
   align-content align-items align-self animation animation-delay animation-duration animation-name
   appearance aspect-ratio background background-color background-image background-position
-  background-repeat background-size border border-bottom border-color border-left border-radius
-  border-right border-style border-top border-width bottom box-shadow box-sizing caret-color
+  background-repeat background-size border border-bottom border-bottom-color border-bottom-left-radius
+  border-bottom-right-radius border-bottom-style border-bottom-width border-color border-left
+  border-left-color border-left-style border-left-width border-radius border-right border-right-color
+  border-right-style border-right-width border-style border-top border-top-color border-top-left-radius
+  border-top-right-radius border-top-style border-top-width border-width bottom box-shadow box-sizing caret-color
   clear clip clip-path color column-gap contain content cursor direction display filter flex flex-basis
   flex-direction flex-flow flex-grow flex-shrink flex-wrap float font font-family font-size
   font-style font-variant font-weight gap grid grid-area grid-auto-columns grid-auto-flow

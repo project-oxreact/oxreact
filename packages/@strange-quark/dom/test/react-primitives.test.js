@@ -30,6 +30,30 @@ test("CSSStyleDeclaration emits a shared important flag and reflects style attri
   assert.equal(style.item(2), "display");
 });
 
+test("CSSStyleDeclaration reads and writes every border longhand", () => {
+  const element = createDocument(new Journal()).createElement("span");
+  const style = element.style;
+  // KaTeX draws fraction bars and array rules through these setters.
+  style.borderBottomWidth = "0.04em";
+  style.borderRightStyle = "solid";
+  style.setProperty("border-right-width", "0.04em");
+  style.borderTopLeftRadius = "2px";
+  assert.equal(
+    element.getAttribute("style"),
+    "border-bottom-width: 0.04em; border-right-style: solid; border-right-width: 0.04em; border-top-left-radius: 2px;",
+  );
+  assert.equal(style.borderBottomWidth, "0.04em");
+  assert.equal(style.getPropertyValue("border-right-style"), "solid");
+  for (const side of ["Top", "Right", "Bottom", "Left"]) {
+    for (const part of ["Width", "Style", "Color"]) assert.ok(`border${side}${part}` in style, `border${side}${part}`);
+  }
+  for (const corner of ["TopLeft", "TopRight", "BottomRight", "BottomLeft"]) assert.ok(`border${corner}Radius` in style);
+  element.setAttribute("style", "border-top-color: red; border-left-width: 3px");
+  assert.equal(style.length, 2);
+  assert.equal(style.borderTopColor, "red");
+  assert.equal(style.cssText, "border-top-color: red; border-left-width: 3px;");
+});
+
 test("form prototype accessors keep live and default state separate", () => {
   const document = installDOM({});
   const input = document.createElement("input");
