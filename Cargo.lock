@@ -4051,6 +4051,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "parley",
+ "parley_engine",
  "skrifa 0.44.0",
  "squark-assets",
  "squark-types",

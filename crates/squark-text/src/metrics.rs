@@ -144,6 +144,18 @@ impl FontMetricsSource {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_primary_font<T>(
+        &self,
+        font: &Font,
+        size: f32,
+        read: impl FnOnce(&FontRef<'_>, &[NormalizedCoord]) -> T,
+    ) -> Option<T> {
+        let primary = self.lock().primary(&Query::new(font, size, false, true))?;
+        let face = FontRef::from_index(primary.blob.data(), primary.index).ok()?;
+        Some(read(&face, &primary.coords))
+    }
+
     /// Follows a new set of web fonts. Answers given so far are checked
     /// again by the next `revalidate`.
     pub(crate) fn set_faces(&self, set: Arc<FaceSet>) {

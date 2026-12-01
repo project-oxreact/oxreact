@@ -1013,6 +1013,65 @@ fn measures_svg_objects_and_shapes_canvas_text_with_font_environment() {
     assert_eq!(empty.font_ascent, result.font_ascent);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn uses_blinks_macos_courier_ascent_for_line_boxes_and_canvas() {
+    // Chromium 159 tries Courier first for generic monospace on macOS. Its
+    // font ascent increases by two CSS pixels at both of these sizes.
+    let mut fixture = Fixture::new(
+        "body { margin: 0 }
+         #code { font: 12px/20px monospace }
+         #measure { display: inline-block; font: 13px monospace }",
+    );
+    let line = fixture.element(BODY, "div", &[]);
+    let code = fixture.element(line, "span", &[("id", "code")]);
+    fixture.text(code, "code");
+    let measure = fixture.element(BODY, "span", &[("id", "measure")]);
+    fixture.text(measure, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+
+    for (node, height) in [(code, 14.0), (measure, 15.0)] {
+        let QueryValue::Rect(rect) = engine
+            .query(&input(), Query::BoundingRect(id(node)))
+            .unwrap()
+        else {
+            panic!("expected bounding rect");
+        };
+        assert_eq!(rect.size.height, height);
+    }
+
+    for (font_css, ascent, descent) in [
+        ("12px monospace", 11.0, 3.0),
+        ("13px monospace", 12.0, 3.0),
+        ("13px Helvetica", 12.0, 3.0),
+        ("12px Times", 11.0, 3.0),
+        ("2px Courier", 1.5078125, 0.4921875),
+        ("3px Courier", 2.26171875, 0.73828125),
+    ] {
+        for text in ["gA", "🦀", ""] {
+            let units: Vec<_> = text.encode_utf16().collect();
+            let metrics = engine
+                .measure_text(MeasureText {
+                    font_css,
+                    direction: Direction::Ltr,
+                    text: &units,
+                    font_environment: Some(id(BODY)),
+                    letter_spacing: 0.0,
+                    word_spacing: 0.0,
+                })
+                .unwrap();
+            assert_eq!(
+                (metrics.font_ascent, metrics.font_descent),
+                (ascent, descent),
+                "{font_css} with {text:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn orders_scrolling_per_owner_and_clamps_to_current_layout() {
     use squark_types::ScrollOffset;

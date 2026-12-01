@@ -55,10 +55,20 @@ struct CanvasFontMetrics {
 }
 
 impl CanvasFontMetrics {
-    fn new(font: &FontRef<'_>, px: f32, coords: &[NormalizedCoord]) -> Self {
+    fn new(font: &FontRef<'_>, px: f32, coords: &[NormalizedCoord], canvas: bool) -> Self {
         let metrics = font.metrics(Size::new(px), coords);
-        let ascent = metrics.ascent.round();
-        let descent = metrics.descent.abs().round();
+        let ascent = metrics.ascent;
+        let descent = metrics.descent.abs();
+        // Blink's Canvas font cache requests fractional metrics for tiny
+        // faces before the macOS compatibility adjustment is applied.
+        let subpixel =
+            cfg!(target_os = "macos") && canvas && (ascent < 3.0 || ascent + descent < 2.0);
+        let (ascent, descent) = if subpixel {
+            (ascent, descent)
+        } else {
+            (ascent.round(), descent.round())
+        };
+        let ascent = platform_font_ascent(font, ascent, descent);
         let (typo_ascent, typo_descent) = font
             .os2()
             .ok()
@@ -97,6 +107,18 @@ impl CanvasFontMetrics {
             CanvasBaseline::Bottom => -self.em_descent,
         }
     }
+}
+
+fn platform_font_ascent(_font: &FontRef<'_>, ascent: f32, _descent: f32) -> f32 {
+    #[cfg(target_os = "macos")]
+    let ascent = ascent
+        + _font
+            .localized_strings(StringId::FAMILY_NAME)
+            .find(|name| name.chars().next().is_some())
+            .map_or(0.0, |name| {
+                parley_engine::FontMetrics::macos_ascent_increase(name.chars(), ascent, _descent)
+            });
+    ascent
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -242,11 +264,21 @@ fn control_metrics_from_font(
         .charmap()
         .map('x')
         .and_then(|gid| glyph_metrics.advance_width(gid));
-    let x_height = metrics
-        .x_height
-        .filter(|&x| x > 0.0)
-        .unwrap_or(metrics.ascent * 0.56);
-    let rounded_ascent = metrics.ascent.round();
+    let rounded_descent = metrics.descent.abs().round();
+    let rounded_ascent = match platform {
+        ControlMetricsPlatform::Apple => {
+            platform_font_ascent(font, metrics.ascent.round(), rounded_descent)
+        }
+        ControlMetricsPlatform::Windows | ControlMetricsPlatform::Other => metrics.ascent.round(),
+    };
+    let x_height = metrics.x_height.filter(|&x| x > 0.0).unwrap_or_else(|| {
+        let ascent = if rounded_ascent != metrics.ascent.round() {
+            rounded_ascent
+        } else {
+            metrics.ascent
+        };
+        ascent * 0.56
+    });
 
     // `SimpleFontData::PlatformInit`: the average is Skia's `fAvgCharWidth`
     // (the OS/2 `xAvgCharWidth`) when non-zero, else the `'x'` glyph's advance
@@ -293,7 +325,7 @@ fn control_metrics_from_font(
     let (ascent, height) = authored_line.unwrap_or_else(|| {
         (
             rounded_ascent,
-            rounded_ascent + metrics.descent.abs().round() + metrics.leading.round(),
+            rounded_ascent + rounded_descent + metrics.leading.round(),
         )
     });
 
@@ -465,7 +497,11 @@ impl Fonts {
             .iter()
             .map(|coord| NormalizedCoord::from_bits(coord.to_bits()))
             .collect();
-        let metrics = CanvasFontMetrics::new(&font, run.font_size(), &coords);
+        let metrics = CanvasFontMetrics::new(&font, run.font_size(), &coords, true);
+        #[cfg(target_os = "macos")]
+        let metrics = self
+            .primary_canvas_font_metrics(css, run.font_size())
+            .unwrap_or(metrics);
         let width = f64::from(layout.full_width());
         let rtl = matches!(request.direction, Direction::Rtl);
         let shift = match request.align {
@@ -536,6 +572,10 @@ impl Fonts {
         let mut style = crate::style(NodeId::NONE, css);
         style.letter_spacing = request.letter_spacing;
         style.word_spacing = request.word_spacing;
+        #[cfg(target_os = "macos")]
+        let primary_metrics = canvas
+            .then(|| self.primary_canvas_font_metrics(css, style.font_size))
+            .flatten();
         let layout = self.shape_plain(&text, style, request.direction, canvas);
         let mut result = TextMetrics {
             width: if empty {
@@ -568,7 +608,9 @@ impl Fonts {
             let coords = location.as_slice();
             if first {
                 first = false;
-                let metrics = CanvasFontMetrics::new(&font, run.font_size(), coords);
+                let metrics = CanvasFontMetrics::new(&font, run.font_size(), coords, canvas);
+                #[cfg(target_os = "macos")]
+                let metrics = primary_metrics.unwrap_or(metrics);
                 result.font_ascent = f64::from(metrics.ascent);
                 result.font_descent = f64::from(metrics.descent);
                 result.em_ascent = f64::from(metrics.em_ascent);
@@ -620,6 +662,20 @@ impl Fonts {
         }
         result
     }
+
+    // Blink bases Canvas font metrics and alignment on the primary face,
+    // even when some or all of the glyphs came from a fallback face.
+    #[cfg(target_os = "macos")]
+    fn primary_canvas_font_metrics(
+        &self,
+        css: &ComputedValues,
+        size: f32,
+    ) -> Option<CanvasFontMetrics> {
+        self.metrics
+            .with_primary_font(css.get_font(), size, |font, coords| {
+                CanvasFontMetrics::new(font, size, coords, true)
+            })
+    }
 }
 
 #[cfg(test)]
@@ -628,6 +684,26 @@ mod tests {
 
     const LIBERATION_MONO: &[u8] =
         include_bytes!("../../../tests/reftests/cases/r1/_assets/fonts/LiberationMono-Regular.ttf");
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_ascent_uses_the_exact_blink_family_names() {
+        for family in ["Times", "Helvetica", "Courier"] {
+            let adjustment =
+                parley_engine::FontMetrics::macos_ascent_increase(family.chars(), 9.0, 3.0);
+            assert_eq!(adjustment, 2.0, "{family}");
+        }
+        for family in [
+            "Times New Roman",
+            "Helvetica Neue",
+            "Courier New",
+            "courier",
+        ] {
+            let adjustment =
+                parley_engine::FontMetrics::macos_ascent_increase(family.chars(), 9.0, 3.0);
+            assert_eq!(adjustment, 0.0, "{family}");
+        }
+    }
 
     #[test]
     fn control_metrics_platform_branches_match_blink_rules() {

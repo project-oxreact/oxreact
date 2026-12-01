@@ -18,6 +18,9 @@ swash = "=0.2.10"
 url = "2.5"
 wuff = { version = "=0.2.9", default-features = false, features = ["brotli"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+parley_engine = { version = "=0.13.0", features = ["macos-legacy-ascent"] }
+
 [lints]
 workspace = true
 
