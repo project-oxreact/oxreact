@@ -224,7 +224,7 @@ One interface over the engines Strange Quark can embed.
 
 ## §3 Frame lifecycle
 
-A frame starts at vsync. The document thread runs steps 1 to 9 and must commit before a deadline. The render thread and the GPU finish the frame while the document thread moves on to the next one.
+The frame clock schedules ticks at the display cadence. The document thread has until the commit deadline for steps 1 to 9. The render thread and GPU can finish a frame while the document thread moves on to the next tick.
 
 The budgets below are for 60 Hz. They are targets for a mid-range laptop, not measurements. At 120 Hz the frame is 8.3 ms, and the commit deadline is computed per display from the render and GPU times of recent frames.
 
@@ -246,7 +246,9 @@ The budgets below are for 60 Hz. They are targets for a mid-range laptop, not me
 | 14 | Execute | GPU | ~2 ms | Vello compute, effect surfaces, tile passes, composite. |
 | 15 | Present | GPU | vsync | The frame reaches the screen. |
 
-**Missed deadline.** The compositor presents the previous frame again, with current scroll offsets and compositor animations applied, so the screen keeps moving. The late frame shows at the following vsync. Only content changes are delayed.
+Canvas drawing and batches that leave rendered state unchanged can skip style and layout. When the fragment tree and viewport are unchanged, the painter reuses the display list, property trees and hit-test tree. The render thread skips encoding and presenting a scene that can be reused and is already on screen. When a present is skipped, a timer keeps the next requested tick paced at the display's nominal refresh rate.
+
+**Missed deadline.** The compositor keeps the previous commit and applies current scroll offsets and compositor animations. It presents again when those change the scene. A late commit can appear on a later tick.
 
 **Forced layout.** A layout read in step 2 or 3 runs steps 4 to 6 early for the dirty subtree only. When step 4 comes, there is less left to do. Interleaving writes and reads in a loop repeats that work, which the planned forced-layout detector reports (§16).
 
@@ -374,7 +376,7 @@ The layout tree is built from the mirror and computed styles: `display: none` pr
 
 Paint records display items. Every item points at nodes in four property trees: transform, clip, effect and scroll. Because scroll offsets, sticky offsets and compositor animations are values in those trees, the render thread can change them every frame without asking the document thread to repaint.
 
-Render thread work happens in order for each frame, then one submission runs five GPU passes in dependency order. Vello runs before the tile passes because its coverage textures are inputs to them.
+When a scene needs encoding, render thread work follows the order in §3, then one submission runs five GPU passes in dependency order. Vello runs before the tile passes because its coverage textures are inputs to them.
 
 The shaders are in `crates/squark-gpu/shaders/`. One shader, `static.wgsl`, draws every item kind in the table below except effect groups, and picks the kind per instance. `effects.wgsl` runs effect groups. Both include `text_coverage.wgsl`, which matches Chromium’s text antialiasing. `hello.wgsl` serves only the `squark-hello` demo.
 
@@ -388,7 +390,7 @@ The shaders are in `crates/squark-gpu/shaders/`. One shader, `static.wgsl`, draw
 | Text run | text fragments | R8 mask atlas for regular glyphs, RGBA8 atlas for color glyphs. Glyph positions snap to device pixels along the baseline. |
 | Path | inline SVG, `clip-path: path()`, Canvas 2D | Vello compute renders coverage into a texture, then the item shader samples it. Canvas 2D commands run in squark-canvas, also on Vello. GLES targets lack compute and use Vello’s hybrid CPU/GPU renderer. |
 | Clip | `overflow`, rounded overflow, `clip-path` | Scissor for axis-aligned rects; an SDF test inside the item shader for one rounded rect; a mask texture otherwise. |
-| Effect group | `opacity` over overlapping content, `filter`, `mix-blend-mode`, `backdrop-filter` | Offscreen surface, filter passes (separable Gaussian, color matrix), composited with the blend mode. Opacity on a single item folds into its color and allocates nothing. |
+| Effect group | `opacity` over overlapping content, `filter`, `mix-blend-mode`, `backdrop-filter` | Offscreen surface, filter passes (separable Gaussian, color matrix), composited with the blend mode. Opacity on a single item folds into its color and allocates nothing. Paint omits content under zero opacity when no compositor animation can raise it. Its hit regions stay. |
 | Transform | `transform`, scroll and sticky offsets | A transform tree node. Instances carry a node index into a storage buffer of 4×4 matrices. |
 
 **Batching.** Items are in stacking order. Adjacent items share a draw when they use the same pipeline and bind group. An item may join an earlier batch out of order if its bounds overlap nothing drawn in between, which keeps text and boxes from splitting into hundreds of draws. Opaque items skip that check: they draw front to back with a depth test, so hidden pixels cost a depth comparison instead of a fragment shader.

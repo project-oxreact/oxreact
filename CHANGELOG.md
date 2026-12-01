@@ -77,6 +77,16 @@ and a support table generated from the code.
 
 ### Changed
 
+- **Less rendering work for unchanged frames.** Idle windows reuse the
+  encoded scene and skip presenting it again while animation callbacks
+  stay paced to the display. Canvas drawing and batches that leave rendered
+  state unchanged skip style and layout. Unchanged fragment trees reuse
+  their paint. Content that stays at `opacity: 0` skips paint and still
+  receives pointer events. With 1,000 Excalidraw elements, idle CPU fell
+  from 8.2% to 0.4% of one core on Linux (Radeon RX 9060 XT, nested Hyprland
+  at 60 Hz) and from 46.4% to 3.6% on macOS (Apple M4 Pro, Metal). On the
+  Mac, Excalidraw's peak RSS fell from 639 to 443 MiB and its p95
+  keydown-to-present latency fell from 96.8 to 21.7 ms.
 - **Windows:** executables link the C runtime statically, so an app no
   longer needs the Visual C++ redistributable (`VCRUNTIME140.dll`), which
   the 0.2.0 executables imported. `squark build` applies the same setting
