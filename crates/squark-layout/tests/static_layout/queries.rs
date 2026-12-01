@@ -1413,6 +1413,40 @@ fn spells_computed_font_family_names_as_chromium_does() {
 }
 
 #[test]
+fn spells_used_lengths_with_six_significant_digits() {
+    let mut fixture = Fixture::new(
+        "body { margin: 0 }
+         .r { position: relative; top: calc(100px / 3); left: calc(-1.716 * 16.94px);
+              padding-left: calc(10px / 3); margin-top: 0.1234567px }",
+    );
+    let node = fixture.element(BODY, "div", &[("class", "r")]);
+    fixture.text(node, "r");
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
+    // What Chromium's getComputedStyle reports for the same rules.
+    for (property, expected) in [
+        ("top", "33.3333px"),
+        ("left", "-29.069px"),
+        ("padding-left", "3.33333px"),
+        ("margin-top", "0.123457px"),
+    ] {
+        let result = engine
+            .query(
+                &input(),
+                Query::ComputedStyle {
+                    node: id(node),
+                    pseudo: None,
+                    property,
+                },
+            )
+            .unwrap();
+        assert_eq!(result, QueryValue::String(expected.into()), "{property}");
+    }
+}
+
+#[test]
 fn applies_chromium_ua_list_markers_and_horizontal_rule_style() {
     let mut fixture = Fixture::new("body { color: red; margin: 0 }");
     let outer = fixture.element(BODY, "ul", &[]);

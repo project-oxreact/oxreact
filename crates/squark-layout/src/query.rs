@@ -597,6 +597,7 @@ fn used_value(
 ) -> Option<String> {
     use crate::css::stylo::{BoxSizing as CssBoxSizing, InsetVal, Position as CssPosition};
     use style::{properties::LonghandId::*, values::computed::CSSPixelLength};
+    use style_traits::ToCss;
     let box_rect = fragment.border_box;
     let containing = fragment
         .containing_block
@@ -746,5 +747,6 @@ fn used_value(
         }
         _ => return None,
     };
-    Some(format!("{}px", if value == 0.0 { 0.0 } else { value }))
+    // Six significant digits, as Chromium and Stylo write CSS numbers.
+    Some(CSSPixelLength::new(if value == 0.0 { 0.0 } else { value }).to_css_string())
 }
