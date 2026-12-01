@@ -1,6 +1,6 @@
 {
   "name": "@strange-quark/cli-win32-arm64",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Native squark CLI and squark-runtime binaries for Windows arm64.",
   "keywords": [
     "strange-quark",

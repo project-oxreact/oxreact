@@ -16,9 +16,9 @@ base64 = "0.22"
 encoding_rs = "0.8"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 ring = "0.17"
-squark-assets = { version = "=0.2.0", path = "../squark-assets" }
+squark-assets = { version = "=0.3.0", path = "../squark-assets" }
 squark-journal.workspace = true
-squark-net = { version = "=0.2.0", path = "../squark-net" }
+squark-net = { version = "=0.3.0", path = "../squark-net" }
 squark-types.workspace = true
 percent-encoding = "2.3"
 data-url = "0.3.2"
@@ -34,6 +34,6 @@ name = "v8_embedding"
 path = "tests/v8_embedding.rs"
 
 [dev-dependencies]
-squark-compositor = { version = "=0.2.0", path = "../squark-compositor" }
-squark-layout = { version = "=0.2.0", path = "../squark-layout" }
-squark-paint = { version = "=0.2.0", path = "../squark-paint" }
+squark-compositor = { version = "=0.3.0", path = "../squark-compositor" }
+squark-layout = { version = "=0.3.0", path = "../squark-layout" }
+squark-paint = { version = "=0.3.0", path = "../squark-paint" }
