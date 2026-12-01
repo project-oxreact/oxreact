@@ -123,7 +123,7 @@ pub fn runtime_manifest(
     let parley_engine = source.join("vendor/parley_engine");
     let parley_patch = if parley_engine.join("Cargo.toml").is_file() {
         format!(
-            "parley_engine = {{ path = {} }}\n",
+            "parley_engine = {{ path = \"{}\" }}\n",
             toml_path(&parley_engine)
         )
     } else {
@@ -553,7 +553,7 @@ mod tests {
         fs::create_dir_all(&parley_engine).unwrap();
         fs::write(parley_engine.join("Cargo.toml"), "").unwrap();
         let updated = runtime_manifest(source.path(), &app, "demo", &[], true);
-        let path = toml_path(&parley_engine);
+        let path = serde_json::to_string(parley_engine.to_str().unwrap()).unwrap();
         assert!(updated.contains(&format!("parley_engine = {{ path = {path} }}")));
     }
 
