@@ -1428,7 +1428,8 @@ fn negative_inline_margins_pull_the_following_content_back() {
     let radical = fixture.element(first, "span", &[]);
     fixture.text(radical, "c");
     let second = fixture.element(BODY, "div", &[]);
-    fixture.text(second, "xy");
+    let preceding = fixture.element(second, "span", &[]);
+    fixture.text(preceding, "xy");
     fixture.element(second, "span", &[("class", "space")]);
     let pulled = fixture.element(second, "span", &[]);
     fixture.text(pulled, "z");
@@ -1436,20 +1437,20 @@ fn negative_inline_margins_pull_the_following_content_back() {
     let (send, _updates) = resource_channel();
     let mut engine =
         StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
-    let mut left = |node| {
+    let mut bounds = |node| {
         let QueryValue::Rect(rect) = engine
             .query(&input(), Query::BoundingRect(id(node)))
             .unwrap()
         else {
             panic!("expected a rect");
         };
-        rect.origin.x
+        rect
     };
-    // 12px glyphs: `ab` starts after the 6px margin and `c` at 6 + 24 - 18.
-    assert_eq!(left(root), 6.0);
-    assert_eq!(left(radical), 12.0);
-    // `z` starts at 24 - 12, over `y`.
-    assert_eq!(left(pulled), 12.0);
+    // Measure the glyphs since the generic monospace font varies by platform.
+    let root = bounds(root);
+    assert_eq!(root.origin.x, 6.0);
+    assert_eq!(bounds(radical).origin.x, root.max_x() - 18.0);
+    assert_eq!(bounds(pulled).origin.x, bounds(preceding).max_x() - 12.0);
 }
 
 #[test]
@@ -2321,7 +2322,7 @@ fn maps_the_align_attribute_of_table_parts_to_text_align() {
         };
         value
     };
-    let offset = |engine: &mut StaticDocument<'_>, index: usize| {
+    let horizontal_space = |engine: &mut StaticDocument<'_>, index: usize| {
         let mut rect = |node| {
             let QueryValue::Rect(rect) = engine
                 .query(&input(), Query::BoundingRect(id(node)))
@@ -2331,7 +2332,9 @@ fn maps_the_align_attribute_of_table_parts_to_text_align() {
             };
             rect
         };
-        rect(spans[index]).origin.x - rect(cells[index]).origin.x
+        let text = rect(spans[index]);
+        let cell = rect(cells[index]);
+        (text.origin.x - cell.origin.x, cell.max_x() - text.max_x())
     };
     // What Chromium's getComputedStyle reports for the same markup.
     let expected = [
@@ -2351,10 +2354,15 @@ fn maps_the_align_attribute_of_table_parts_to_text_align() {
     assert_eq!(style(&mut engine, header), "-webkit-center");
     assert_eq!(style(&mut engine, left_header), "-webkit-left");
 
-    // Two 12px glyphs in a 60px cell: flush left, centred, flush right.
-    assert_eq!(offset(&mut engine, 0), 0.0);
-    assert_eq!(offset(&mut engine, 1), 18.0);
-    assert_eq!(offset(&mut engine, 2), 36.0);
+    // Compare the space on both sides of the text. The platform's monospace
+    // glyph widths determine how much space is available in each cell.
+    let (left, right) = horizontal_space(&mut engine, 0);
+    assert_eq!(left, 0.0);
+    assert!(right > 0.0);
+    let (left, right) = horizontal_space(&mut engine, 1);
+    assert!(left > 0.0 && (left - right).abs() < 0.01);
+    let (left, right) = horizontal_space(&mut engine, 2);
+    assert!(left > 0.0 && right.abs() < 0.01);
 
     // Changing the attribute restyles the cell.
     let align: Vec<_> = "align".encode_utf16().collect();
@@ -2371,5 +2379,6 @@ fn maps_the_align_attribute_of_table_parts_to_text_align() {
         .unwrap();
     engine.update_layout(&input()).unwrap();
     assert_eq!(style(&mut engine, cells[0]), "-webkit-right");
-    assert_eq!(offset(&mut engine, 0), 36.0);
+    let (left, right) = horizontal_space(&mut engine, 0);
+    assert!(left > 0.0 && right.abs() < 0.01);
 }
