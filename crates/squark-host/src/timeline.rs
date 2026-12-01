@@ -28,6 +28,9 @@ pub(crate) struct FrameSample {
     deadline_ns: u64,
     present_at_ns: u64,
     latch_ns: u64,
+    /// A Windows winit alarm woke the renderer for this commit deadline.
+    #[cfg(windows)]
+    pub deadline_wake: bool,
     frame_id: Option<u64>,
     commit_sequence: Option<u64>,
     paint_start_ns: Option<u64>,
@@ -165,6 +168,8 @@ impl Timeline {
             deadline_ns: self.ns(tick.commit_deadline),
             present_at_ns: self.ns(tick.present_at),
             latch_ns: self.ns(Instant::now()),
+            #[cfg(windows)]
+            deadline_wake: false,
             frame_id: None,
             commit_sequence: None,
             paint_start_ns: None,

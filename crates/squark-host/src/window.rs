@@ -113,6 +113,8 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         ime: ImeState::default(),
         control_ime_pending: false,
         redraw_at: None,
+        #[cfg(windows)]
+        commit_deadline: None,
         occluded: false,
         shown: false,
         error: None,
@@ -191,6 +193,8 @@ impl WindowSettings {
 enum Event {
     FirstPresent,
     RequestRedraw(Instant),
+    #[cfg(windows)]
+    WakeRenderAt(Instant),
     Presented,
     ImeArea(Option<CursorArea>),
     Fullscreen {
@@ -211,6 +215,8 @@ enum Command {
         at: Instant,
         refresh: Duration,
     },
+    #[cfg(windows)]
+    WakeRender,
     Occluded,
     Demand,
     Input {
@@ -294,6 +300,8 @@ struct App {
     ime: ImeState,
     control_ime_pending: bool,
     redraw_at: Option<Instant>,
+    #[cfg(windows)]
+    commit_deadline: Option<Instant>,
     occluded: bool,
     shown: bool,
     error: Option<HostError>,
@@ -872,6 +880,8 @@ impl ApplicationHandler<Event> for App {
             Event::RequestRedraw(at) if !self.occluded => {
                 self.redraw_at = Some(self.redraw_at.map_or(at, |pending| at.min(pending)));
             }
+            #[cfg(windows)]
+            Event::WakeRenderAt(at) => self.commit_deadline = Some(at),
             Event::Presented => self.refresh_cursor(),
             Event::ImeArea(area) => self.ime_area(area),
             Event::Fullscreen { id, enter } => self.set_fullscreen(id, enter),
@@ -903,17 +913,22 @@ impl ApplicationHandler<Event> for App {
         if !self.control_ime_pending {
             self.flush_ime();
         }
-        if let Some(at) = self.redraw_at {
-            if at > Instant::now() {
-                events.set_control_flow(ControlFlow::WaitUntil(at));
-                return;
-            }
+        let now = Instant::now();
+        #[cfg(windows)]
+        if self.commit_deadline.is_some_and(|at| at <= now) {
+            self.commit_deadline = None;
+            self.send(Command::WakeRender);
+        }
+        if self.redraw_at.is_some_and(|at| at <= now) {
             self.redraw_at = None;
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
         }
-        events.set_control_flow(ControlFlow::Wait);
+        let next = self.redraw_at;
+        #[cfg(windows)]
+        let next = next.into_iter().chain(self.commit_deadline).min();
+        events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
@@ -1241,6 +1256,8 @@ fn run_render(
     let mut probes: Vec<PresentationProbe> = Vec::new();
     let mut capture: Option<Capture> = None;
     let mut last_ime_area = None;
+    #[cfg(windows)]
+    let mut scheduled_deadline = None;
     loop {
         if capture.as_mut().is_some_and(|capture| {
             capture.complete(current_viewport_frame(pipeline, viewport), gpu)
@@ -1265,6 +1282,8 @@ fn run_render(
         };
         let mut request_frame = false;
         let committed = matches!(&request, Ok(Command::Committed));
+        #[cfg(windows)]
+        let deadline_wake = matches!(&request, Ok(Command::WakeRender));
         match request {
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Command::Viewport(next)) => {
@@ -1360,6 +1379,8 @@ fn run_render(
                     break;
                 }
             }
+            #[cfg(windows)]
+            Ok(Command::WakeRender) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         request_frame |= pipeline.input.poll();
@@ -1379,10 +1400,27 @@ fn run_render(
             committed || retry_start.is_some_and(|at| Instant::now() >= at)
         };
         if !ready {
+            // Windows channel timeouts can overshoot a whole frame. Winit's
+            // WaitUntil uses a high-resolution timer and can wake the renderer
+            // at the deadline while its channel remains responsive to input.
+            #[cfg(windows)]
+            if presented && scheduled_deadline != Some(tick.commit_deadline) {
+                if proxy
+                    .send_event(Event::WakeRenderAt(tick.commit_deadline))
+                    .is_err()
+                {
+                    break;
+                }
+                scheduled_deadline = Some(tick.commit_deadline);
+            }
             continue;
         }
         let start = Instant::now();
         let mut trace = timeline.latch(tick);
+        #[cfg(windows)]
+        if let Some(sample) = &mut trace {
+            sample.deadline_wake = deadline_wake;
+        }
         let latched = {
             let _startup = (!presented)
                 .then(|| squark_gpu::StartupSpan::new("first-resource-drain-and-latch"));
