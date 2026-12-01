@@ -7,7 +7,7 @@
     "packEntries": 384,
     "packBytes": 21855594,
     "documentScripts": 7,
-    "binaryBytes": 102358410,
+    "binaryBytes": 102378890,
     "crcValid": true,
     "paths": [
       "/Assistant-Regular.woff2",
@@ -404,20 +404,20 @@
   "runtime": {
     "path": "target/dist/squark-runtime",
     "profile": "dist",
-    "bytes": 80502168
+    "bytes": 80522648
   },
   "gpuAdapter": "software",
   "vkIcd": "/usr/share/vulkan/icd.d/lvp_icd.json",
-  "durationMs": 2214.38,
+  "durationMs": 2211.04,
   "startup": {
-    "launchMs": 102.49,
-    "firstFrameMs": 1336.370608
+    "launchMs": 102.82,
+    "firstFrameMs": 1350.490428
   },
   "memory": {
-    "peakRssBytes": 907100160,
+    "peakRssBytes": 906612736,
     "method": "VmHWM",
     "afterStartup": {
-      "peakRssBytes": 707334144,
+      "peakRssBytes": 705667072,
       "method": "VmHWM"
     }
   },
@@ -455,7 +455,7 @@
       "component": "squark-canvas / squark-dom canvas recorder",
       "pass": true,
       "detail": {
-        "differingPixels": 7436,
+        "differingPixels": 7592,
         "maxDelta": 255,
         "region": {
           "x": 364,
@@ -468,7 +468,7 @@
   ],
   "assets": {
     "status": "passing",
-    "origin": "http://127.0.0.1:39355",
+    "origin": "http://127.0.0.1:37625",
     "packEntries": 384,
     "requests": 9,
     "unserved": [],
@@ -481,7 +481,7 @@
       "https://excalidraw.nyc3.cdn.digitaloceanspaces.com/oss/fonts/Assistant/Assistant-Regular.woff2",
       "https://excalidraw.nyc3.cdn.digitaloceanspaces.com/oss/fonts/Assistant/Assistant-Bold.woff2",
       "https://excalidraw.nyc3.cdn.digitaloceanspaces.com/oss/fonts/Assistant/Assistant-Medium.woff2",
-      "https://queue.simpleanalyticscdn.com/simple.gif?version=cdn_latest_12&hostname=127.0.0.1%3A39355&bot=true&ua=Mozilla%2F5.0%20(X11%3B%20Linux%20x86_64)%20AppleWebKit%2F537.36%20(KHTML%2C%20like%20Gecko)%20HeadlessChrome%2F159.0.0.0%20Safari%2F537.36&https=false&timezone=Asia%2FJerusalem&page_id=53c20b14-6dbb-4001-a066-7f609375e8ab&session_id=fa16cba9-41ed-4e12-815e-319015240865&sri=false&mobile=false&brands=%5B%7B%22brand%22%3A%22Chromium%22%2C%22version%22%3A%22159%22%7D%2C%7B%22brand%22%3A%22Not%2FA)Brand%22%2C%22version%22%3A%228%22%7D%5D&os_name=Linux&os_version=&path=%2Findex.html&viewport_width=1280&viewport_height=800&language=en-US&screen_width=1280&screen_height=800&unique=true&id=53c20b14-6dbb-4001-a066-7f609375e8ab&type=pageview&src=https%3A%2F%2Fscripts.simpleanalyticscdn.com%2Flatest.js&time=1796072975592"
+      "https://queue.simpleanalyticscdn.com/simple.gif?version=cdn_latest_12&hostname=127.0.0.1%3A37625&bot=true&ua=Mozilla%2F5.0%20(X11%3B%20Linux%20x86_64)%20AppleWebKit%2F537.36%20(KHTML%2C%20like%20Gecko)%20HeadlessChrome%2F159.0.0.0%20Safari%2F537.36&https=false&timezone=Asia%2FJerusalem&page_id=cda1c5f5-bffb-4570-8430-70c75af41b40&session_id=fba0899f-abad-45e5-a812-b8195993deaa&sri=false&mobile=false&brands=%5B%7B%22brand%22%3A%22Chromium%22%2C%22version%22%3A%22159%22%7D%2C%7B%22brand%22%3A%22Not%2FA)Brand%22%2C%22version%22%3A%228%22%7D%5D&os_name=Linux&os_version=&path=%2Findex.html&viewport_width=1280&viewport_height=800&language=en-US&screen_width=1280&screen_height=800&unique=true&id=cda1c5f5-bffb-4570-8430-70c75af41b40&type=pageview&src=https%3A%2F%2Fscripts.simpleanalyticscdn.com%2Flatest.js&time=1796085900135"
     ],
     "cssRelativeMissing": [],
     "passed": true
