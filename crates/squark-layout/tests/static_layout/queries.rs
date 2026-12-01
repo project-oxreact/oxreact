@@ -1453,6 +1453,46 @@ fn negative_inline_margins_pull_the_following_content_back() {
 }
 
 #[test]
+fn keeps_fractional_font_sizes_unquantized() {
+    // KaTeX's 1.21em of a 14px paragraph. Gecko snaps font sizes to 1/60 px
+    // (16.9333px); Chromium keeps the float, and em lengths follow it.
+    let mut fixture = Fixture::new(
+        "p { font-size: 14px }
+         .katex { font: normal 1.21em serif; line-height: 1.2 }
+         .strut { display: inline-block; vertical-align: -0.686em }
+         .script { font-size: 0.7em }",
+    );
+    let paragraph = fixture.element(BODY, "p", &[]);
+    let katex = fixture.element(paragraph, "span", &[("class", "katex")]);
+    let strut = fixture.element(katex, "span", &[("class", "strut")]);
+    let script = fixture.element(katex, "span", &[("class", "script")]);
+    fixture.text(script, "x");
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
+    // What Chromium's getComputedStyle reports for the same rules.
+    for (node, property, expected) in [
+        (katex, "font-size", "16.94px"),
+        (katex, "line-height", "20.328px"),
+        (strut, "vertical-align", "-11.6208px"),
+        (script, "font-size", "11.858px"),
+    ] {
+        let result = engine
+            .query(
+                &input(),
+                Query::ComputedStyle {
+                    node: id(node),
+                    pseudo: None,
+                    property,
+                },
+            )
+            .unwrap();
+        assert_eq!(result, QueryValue::String(expected.into()), "{property}");
+    }
+}
+
+#[test]
 fn spells_used_lengths_with_six_significant_digits() {
     let mut fixture = Fixture::new(
         "body { margin: 0 }

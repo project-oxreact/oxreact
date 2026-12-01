@@ -12,3 +12,12 @@ guards on `PointerEvents` variants for the SVG keywords. Chromium accepts
 these values on HTML as well as SVG and preserves them in computed style.
 For example, a `var()` that resolves to `all` must override an inherited
 `none`. The embedding renderer remains responsible for hit-test semantics.
+
+## Keep computed font sizes unquantized in Servo builds
+
+In `values/specified/font.rs`, `FontSize::to_computed_value_against` calls
+`quantize_font_size` only in Gecko builds. Gecko snaps a computed font size
+to whole app units (1/60 px); Chromium keeps the float. KaTeX sizes its
+formulas at 1.21em, so under a 14px paragraph Chromium computes 16.94px
+where the snapped size is 16.9333px, and every em length below it, such as
+KaTeX's fractional `vertical-align`, differed from Chromium's.

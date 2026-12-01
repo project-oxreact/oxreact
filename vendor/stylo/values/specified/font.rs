@@ -988,7 +988,11 @@ impl FontSize {
                     }
                 },
             };
-        let size = NonNegative(Self::quantize_font_size(size));
+        // Servo builds keep the float, as Chromium does: 1.21em of 14px
+        // computes to 16.94px, not 16.9333px (1016 app units).
+        #[cfg(feature = "gecko")]
+        let size = Self::quantize_font_size(size);
+        let size = NonNegative(size);
         computed::FontSize {
             computed_size: size,
             used_size: size,
