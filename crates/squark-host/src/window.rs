@@ -1197,6 +1197,10 @@ fn run_render(
     system: WindowSystem,
 ) -> Result<(), HostError> {
     let mut clock = FrameClock::new(system.self_paced);
+    // AppKit redraws arrive after our timer fires. Submission intervals
+    // include that delay and feeding them back into the clock compounds it.
+    #[cfg(target_os = "macos")]
+    clock.use_nominal_pacing();
     let mut timeline = Timeline::new();
     clock.limit_refresh(timeline.cadence_limit()?);
     clock.refresh(services.initial_refresh);

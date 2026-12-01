@@ -16,6 +16,9 @@ pub(crate) struct FrameClock {
     /// Redraws wait for the clock's next present time instead of the
     /// compositor's frame callback (X11, macOS and Windows).
     self_paced: bool,
+    /// Use the monitor's reported cadence rather than estimating it from
+    /// successive submissions on a platform whose redraws already use our timer.
+    nominal_pacing: bool,
     nominal: Duration,
     interval: Duration,
     encode: Duration,
@@ -33,6 +36,7 @@ impl FrameClock {
     pub fn new(self_paced: bool) -> Self {
         Self {
             self_paced,
+            nominal_pacing: false,
             nominal: DEFAULT_REFRESH,
             interval: DEFAULT_REFRESH,
             encode: Duration::from_millis(2),
@@ -43,6 +47,11 @@ impl FrameClock {
             unpresented: false,
             sequence: 0,
         }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub fn use_nominal_pacing(&mut self) {
+        self.nominal_pacing = true;
     }
 
     pub fn refresh(&mut self, nominal: Duration) {
@@ -82,7 +91,7 @@ impl FrameClock {
             self.interval
         };
         let mut present_at = vsync + interval;
-        if self.minimum_interval.is_some() || self.unpresented {
+        if self.nominal_pacing || self.minimum_interval.is_some() || self.unpresented {
             // Keep the cadence anchored across ordinary event-loop jitter,
             // while starting a fresh interval after a stall or an idle gap.
             if let Some(previous) = self.last_target
@@ -114,6 +123,7 @@ impl FrameClock {
         self.encode = (self.encode * 3 + encode) / 4;
         let previous = self.last_present.replace(at);
         if self.self_paced
+            && !self.nominal_pacing
             && self.minimum_interval.is_none()
             && let Some(previous) = previous
         {
@@ -314,6 +324,41 @@ mod tests {
         clock.reset();
         let wake = after_idle.present_at + Duration::from_micros(200);
         assert_eq!(clock.tick(wake, viewport(2)).present_at, wake + refresh);
+    }
+
+    #[test]
+    fn nominal_pacing_keeps_real_presents_in_phase_across_redraw_jitter() {
+        let start = Instant::now();
+        let refresh = Duration::from_nanos(8_333_333);
+        let encode = Duration::from_millis(1);
+        let mut clock = FrameClock::new(true);
+        clock.use_nominal_pacing();
+        clock.refresh(refresh);
+
+        // The gap includes the cost of delivering our own redraw. It must
+        // not become the estimate of the display's refresh period.
+        clock.presented(start, encode);
+        let last_present = start + Duration::from_millis(11);
+        clock.presented(last_present, encode);
+        let first = clock.tick(last_present, viewport(1));
+        assert_eq!(first.present_at - first.vsync, refresh);
+
+        for step in 1..=5 {
+            let previous_target = first.present_at + refresh * (step - 1);
+            let wake = previous_target + Duration::from_micros(1800);
+            let tick = clock.tick(wake, viewport(1));
+            assert_eq!(tick.present_at, previous_target + refresh);
+            assert_eq!(clock.next_redraw(tick, wake), tick.present_at);
+            clock.presented(tick.commit_deadline + encode, encode);
+        }
+
+        let slower = Duration::from_nanos(16_666_667);
+        clock.refresh(slower);
+        let resized = start + Duration::from_millis(100);
+        assert_eq!(
+            clock.tick(resized, viewport(2)).present_at,
+            resized + slower
+        );
     }
 
     #[test]
