@@ -75,14 +75,13 @@ library apps on every push.
 | UI | Radix UI, shadcn/ui, Floating UI | `shadcn`, `lib-floating-ui` |
 | Forms | React Hook Form, Formik | `shadcn`, `lib-formik` |
 | Canvas | Canvas 2D, as used by Excalidraw | Excalidraw's end-to-end flow |
-| Editors and content | Monaco Editor, xterm.js, KaTeX, marked, DOMPurify | `workbench`, static layout tests (KaTeX), `lib-markdown` |
+| Editors and content | Monaco Editor, xterm.js, KaTeX, marked, DOMPurify | `workbench`, `lib-katex`, `lib-markdown` |
 
-`workbench` is a small code workbench with Monaco and an xterm.js terminal.
-Its DOM state matches Chromium at every checkpoint, but its screenshots
-still differ in glyph positions, so they are reported rather than
-enforced. KaTeX has no app yet, because its fonts' licence still has to
-be cleared for the test suite; static layout tests cover its tables and
-`vertical-align`.
+`workbench` is a small code workbench with Monaco and an xterm.js terminal,
+and `lib-katex` renders a gallery of KaTeX formulas and a live preview of
+a formula typed into a textarea. Their DOM state matches Chromium at every
+checkpoint, but their screenshots still differ in glyph positions (KaTeX's
+by 0.56 to 0.57%), so they are reported rather than enforced.
 
 The [support table](docs/support.md), generated from the code, lists every
 CSS property and Web API interface and says which ones Strange Quark
