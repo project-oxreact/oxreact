@@ -145,6 +145,14 @@ and a support table generated from the code.
 - Computed font sizes keep their exact value, as in Chromium, instead of
   snapping to 1/60 px (`16.94px`, not `16.9333px`). The vendored Stylo
   carries this as a recorded patch.
+- On macOS, Times, Helvetica and Courier get the same ascent adjustment
+  as in Chromium, so line heights, baselines, form controls and Canvas
+  font boxes match. The library apps and the workbench now match all 160
+  DOM checkpoints on Metal. Parley's engine crate is vendored with the
+  adjustment in `vendor/parley_engine` (see [NOTICE](NOTICE)).
+- On macOS, animations that present every frame ran at about 70 frames
+  per second on a 120 Hz display, including in 0.2.0. They now run at
+  the display rate.
 
 ## [0.2.0] - 2026-11-28
 
