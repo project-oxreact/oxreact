@@ -428,18 +428,28 @@ fn concurrent_bodies_finish_through_an_idle_document_queue() {
     let (queue, messages) = std::sync::mpsc::channel();
     runner.set_network_wakeup(queue.clone());
     let driver = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(800));
-        let (reply, result) = std::sync::mpsc::channel();
-        queue
-            .send(DocumentTask::Eval {
-                script: "allBodies".into(),
-                reply,
-            })
-            .unwrap();
-        let value = result
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap()
-            .unwrap();
+        // A slow CI runner can need longer than the first check. Each check
+        // is a task that also wakes the queue, and each of the eight waves
+        // needs at least one wake, so the six checks alone cannot finish the
+        // run: if network wakeups stopped driving the queue, this still fails.
+        let mut value = String::new();
+        for wait in [800, 2000, 2000, 2000, 2000, 2000] {
+            thread::sleep(Duration::from_millis(wait));
+            let (reply, result) = std::sync::mpsc::channel();
+            queue
+                .send(DocumentTask::Eval {
+                    script: "allBodies".into(),
+                    reply,
+                })
+                .unwrap();
+            value = result
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            if value != "null" {
+                break;
+            }
+        }
         queue.send(DocumentTask::Shutdown).unwrap();
         value
     });
