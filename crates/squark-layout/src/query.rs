@@ -477,6 +477,9 @@ pub(crate) fn computed_style(
         first
             .and_then(|fragment| used_value(geometry, &css, physical, fragment))
             .unwrap_or_else(|| {
+                if longhand == LonghandId::FontFamily {
+                    return chromium_font_family(&css.get_font().font_family);
+                }
                 chromium_spelling(
                     longhand,
                     css.computed_value_to_string(PropertyDeclarationId::Longhand(longhand)),
@@ -527,6 +530,63 @@ fn chromium_spelling(longhand: style::properties::LonghandId, value: String) -> 
         Some(keyword @ ("left" | "center" | "right")) => format!("-webkit-{keyword}"),
         _ => value,
     }
+}
+
+/// Spells a computed `font-family` the way Chromium does. Stylo writes a
+/// family name as a sequence of identifiers wherever it can, so
+/// `"Times New Roman"` comes out bare. Chromium writes a name bare only when
+/// it is one CSS identifier other than a CSS-wide keyword, `default` or a
+/// generic family's name in any case, and quotes it otherwise. Servo builds
+/// of Stylo also read a bare `math` as a family name where Chromium reads
+/// the generic family; Stylo does not keep whether such a name was quoted.
+fn chromium_font_family(family: &style::values::computed::font::FontFamily) -> String {
+    use style::values::computed::font::{FontFamilyNameSyntax, SingleFontFamily};
+    use style_traits::ToCss;
+    const RESERVED: [&str; 13] = [
+        "initial",
+        "inherit",
+        "unset",
+        "revert",
+        "revert-layer",
+        "default",
+        "serif",
+        "sans-serif",
+        "cursive",
+        "fantasy",
+        "monospace",
+        "system-ui",
+        "math",
+    ];
+    let is_identifier = |name: &str| {
+        let start = |c: char| c.is_ascii_alphabetic() || c == '_' || !c.is_ascii();
+        let mut chars = name.strip_prefix('-').unwrap_or(name).chars();
+        chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit() || c == '-')
+    };
+    family
+        .families
+        .iter()
+        .map(|single| match single {
+            SingleFontFamily::FamilyName(family) => {
+                let name = family.name.to_string();
+                if family.syntax == FontFamilyNameSyntax::Identifiers
+                    && name.eq_ignore_ascii_case("math")
+                {
+                    return "math".into();
+                }
+                let bare = is_identifier(&name)
+                    && !RESERVED.iter().any(|word| name.eq_ignore_ascii_case(word));
+                let mut family = family.clone();
+                family.syntax = if bare {
+                    FontFamilyNameSyntax::Identifiers
+                } else {
+                    FontFamilyNameSyntax::Quoted
+                };
+                family.to_css_string()
+            }
+            SingleFontFamily::Generic(_) => single.to_css_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn used_value(

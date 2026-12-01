@@ -1380,6 +1380,39 @@ fn measures_table_rows_and_sections_from_their_tracks() {
 }
 
 #[test]
+fn spells_computed_font_family_names_as_chromium_does() {
+    let mut fixture = Fixture::new(
+        ".a { font-family: KaTeX_Main, math, Times New Roman, serif }
+         .b { font-family: \"Inter\", \"Font Awesome 6\", 'serif', -apple-system, \"--x\", \"default\", Arial, \"SANS-serif\", Math }
+         .c { font-family: \"a\\\"b\", 'Segoe UI Emoji', monospace, \"_x1\", \"1x\", \"-1x\", \"é\" }",
+    );
+    let nodes = ["a", "b", "c"].map(|class| fixture.element(BODY, "div", &[("class", class)]));
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
+    // What Chromium's getComputedStyle reports for the same rules.
+    let expected = [
+        r#"KaTeX_Main, math, "Times New Roman", serif"#,
+        r#"Inter, "Font Awesome 6", "serif", -apple-system, "--x", "default", Arial, "SANS-serif", math"#,
+        r#""a\"b", "Segoe UI Emoji", monospace, _x1, "1x", "-1x", é"#,
+    ];
+    for (node, expected) in nodes.into_iter().zip(expected) {
+        let result = engine
+            .query(
+                &input(),
+                Query::ComputedStyle {
+                    node: id(node),
+                    pseudo: None,
+                    property: "font-family",
+                },
+            )
+            .unwrap();
+        assert_eq!(result, QueryValue::String(expected.into()));
+    }
+}
+
+#[test]
 fn applies_chromium_ua_list_markers_and_horizontal_rule_style() {
     let mut fixture = Fixture::new("body { color: red; margin: 0 }");
     let outer = fixture.element(BODY, "ul", &[]);
