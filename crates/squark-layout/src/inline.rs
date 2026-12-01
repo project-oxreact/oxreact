@@ -549,7 +549,7 @@ impl BoxTree<'_> {
                         id: usize::from(child) as u64,
                         kind,
                         index,
-                        width: width.max(0.0),
+                        width,
                         height: 0.0,
                         baseline: Some(0.0),
                         vertical_align: parley::VerticalAlign::BASELINE,
@@ -656,7 +656,7 @@ impl BoxTree<'_> {
                     width: if self[child].marker_outside {
                         0.0
                     } else {
-                        (computed.size.width + margin.left + margin.right).max(0.0)
+                        computed.size.width + margin.left + margin.right
                     },
                     height,
                     baseline,

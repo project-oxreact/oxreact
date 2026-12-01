@@ -1413,6 +1413,46 @@ fn spells_computed_font_family_names_as_chromium_does() {
 }
 
 #[test]
+fn negative_inline_margins_pull_the_following_content_back() {
+    // KaTeX's patterns: a root index is an inline with margin-left 0.28em and
+    // margin-right -0.56em, and `\!` is an empty inline-block with a negative
+    // margin-right. Chromium lets both pull what follows back.
+    let mut fixture = Fixture::new(
+        "body { margin: 0; font: 20px/30px monospace }
+         .root { margin-left: 6px; margin-right: -18px }
+         .space { display: inline-block; width: 0; margin-right: -12px }",
+    );
+    let first = fixture.element(BODY, "div", &[]);
+    let root = fixture.element(first, "span", &[("class", "root")]);
+    fixture.text(root, "ab");
+    let radical = fixture.element(first, "span", &[]);
+    fixture.text(radical, "c");
+    let second = fixture.element(BODY, "div", &[]);
+    fixture.text(second, "xy");
+    fixture.element(second, "span", &[("class", "space")]);
+    let pulled = fixture.element(second, "span", &[]);
+    fixture.text(pulled, "z");
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
+    let mut left = |node| {
+        let QueryValue::Rect(rect) = engine
+            .query(&input(), Query::BoundingRect(id(node)))
+            .unwrap()
+        else {
+            panic!("expected a rect");
+        };
+        rect.origin.x
+    };
+    // 12px glyphs: `ab` starts after the 6px margin and `c` at 6 + 24 - 18.
+    assert_eq!(left(root), 6.0);
+    assert_eq!(left(radical), 12.0);
+    // `z` starts at 24 - 12, over `y`.
+    assert_eq!(left(pulled), 12.0);
+}
+
+#[test]
 fn spells_used_lengths_with_six_significant_digits() {
     let mut fixture = Fixture::new(
         "body { margin: 0 }
