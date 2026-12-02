@@ -7,6 +7,7 @@
     { "source": "docs/migrating.md", "slug": "migrating", "nav": "Migrating an app" },
     { "source": "docs/support.md", "slug": "support", "nav": "Support table" },
     { "source": "docs/architecture.md", "slug": "architecture", "nav": "Architecture" },
+    { "source": "docs/excalidraw.md", "slug": "excalidraw", "nav": "Excalidraw measurements" },
     { "source": "CHANGELOG.md", "slug": "changelog", "nav": "Changelog" }
   ],
   "media": "docs/media"
