@@ -1,14 +1,16 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Workbench
 
-A small code workbench, written as an ordinary React 19 + Vite app, that
-shows Strange Quark running [Monaco Editor](https://github.com/microsoft/monaco-editor)
+A code workbench, written as an ordinary React 19 + Vite app, that shows
+Strange Quark running [Monaco Editor](https://github.com/microsoft/monaco-editor)
 and [xterm.js](https://xtermjs.org) natively. It is the open-source evidence
 for what the README says about both libraries.
 
-- **Explorer and tabs** over an in-memory project (`main.ts`, `greet.ts`,
-  `config.json`, `README.md`), one Monaco model per file. Switching tabs
-  swaps the editor's model and restores the cursor.
+- **Explorer and tabs** over an in-memory TypeScript project (`beacon`:
+  `src/index.ts`, `src/router.ts`, `src/routes/health.ts`, `src/format.ts`,
+  `tests/router.test.ts`, `package.json`, `tsconfig.json`, `README.md`), one
+  Monaco model per file. Switching tabs swaps the editor's model and restores
+  the cursor.
 - **Monaco** from `monaco-editor`'s tree-shakeable ESM entry with every
   editor feature, bundled by Vite. Its editor worker is a module worker
   (`?worker` import, `worker.format: "es"`); there is no CDN loader.
@@ -17,11 +19,12 @@ for what the README says about both libraries.
   the context menu (which Monaco renders in a shadow root) offers Change
   All Occurrences, Ctrl+S saves, and **Compare with saved** opens the diff
   editor between the file and its last saved text.
-- **xterm.js** with the fit addon, connected to a shell written in
-  TypeScript (`src/shell.ts`), not a PTY, so the same app runs in Chromium:
-  `help`, `ls`, `cat <file>` (the editor's live text), `echo`, `history`,
-  `clear`, line editing with Left/Right/Home/End, history with Up/Down,
-  and Ctrl+C.
+- **xterm.js** with the fit addon, connected to an in-process demo shell
+  written in TypeScript (`src/shell.ts`), **not a real PTY**, over the
+  in-memory files so the exact same app runs in both Strange Quark and
+  Chromium: `help`, `ls [dir]`, `cat <file>` (the editor's live text),
+  `echo`, `history`, `clear`, line editing with Left/Right/Home/End,
+  history with Up/Down, and Ctrl+C.
 - **A status bar** with the cursor position, unsaved files, the diff's
   change count, the terminal's size and the language.
 

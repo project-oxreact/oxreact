@@ -11,59 +11,156 @@ export interface WorkspaceFile {
 
 export const INITIAL_FILES: readonly WorkspaceFile[] = [
   {
-    path: "main.ts",
+    path: "src/index.ts",
     language: "typescript",
-    content: `import { greet } from "./greet";
-import config from "./config.json";
+    content: `import { createRouter } from "./router";
+import { healthCheck } from "./routes/health";
+import { formatDuration } from "./format";
 
-interface Workspace {
+export interface ServiceConfig {
   name: string;
-  files: string[];
+  port: number;
+  region: string;
 }
 
-export function describe(workspace: Workspace): string {
-  const count = workspace.files.length;
-  return \`\${workspace.name} has \${count} files\`;
+export function describeService(config: ServiceConfig): string {
+  return \`\${config.name} listening on :\${config.port} (\${config.region})\`;
 }
 
-const workspace: Workspace = { name: config.name, files: ["main.ts", "greet.ts"] };
-console.log(greet("Ada"));
-console.log(describe(workspace));
+const config: ServiceConfig = { name: "beacon", port: 8080, region: "eu-west-1" };
+const router = createRouter();
+router.get("/health", () => healthCheck(config.name));
+
+console.log(describeService(config));
+console.log("ready in", formatDuration(42));
 `,
   },
   {
-    path: "greet.ts",
+    path: "src/router.ts",
     language: "typescript",
-    content: `export function greet(name: string): string {
-  return \`Hello, \${name}!\`;
+    content: `export type Handler = () => { status: number; body: Record<string, unknown> };
+
+export interface Router {
+  get(path: string, handler: Handler): void;
+  match(path: string): Handler | undefined;
+  routes(): string[];
 }
 
-export function farewell(name: string): string {
-  return \`Goodbye, \${name}.\`;
+export function createRouter(): Router {
+  const table = new Map<string, Handler>();
+  return {
+    get(path, handler) {
+      table.set(path, handler);
+    },
+    match(path) {
+      return table.get(path);
+    },
+    routes() {
+      return [...table.keys()];
+    },
+  };
 }
 `,
   },
   {
-    path: "config.json",
+    path: "src/routes/health.ts",
+    language: "typescript",
+    content: `export interface HealthResponse {
+  status: number;
+  body: {
+    ok: boolean;
+    service: string;
+    checks: string[];
+  };
+}
+
+export function healthCheck(service: string): HealthResponse {
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      service,
+      checks: ["router", "storage", "metrics"],
+    },
+  };
+}
+`,
+  },
+  {
+    path: "src/format.ts",
+    language: "typescript",
+    content: `export function formatDuration(ms: number): string {
+  if (ms < 1000) return \`\${ms}ms\`;
+  return \`\${(ms / 1000).toFixed(2)}s\`;
+}
+
+export function formatLog(level: "info" | "warn", message: string): string {
+  return \`[\${level.toUpperCase()}] \${message}\`;
+}
+`,
+  },
+  {
+    path: "tests/router.test.ts",
+    language: "typescript",
+    content: `import { createRouter } from "../src/router";
+import { healthCheck } from "../src/routes/health";
+
+const router = createRouter();
+router.get("/health", () => healthCheck("beacon"));
+
+const handler = router.match("/health");
+if (!handler) throw new Error("expected /health route");
+
+const response = handler();
+if (response.status !== 200) throw new Error("expected HTTP 200");
+`,
+  },
+  {
+    path: "package.json",
     language: "json",
     content: `{
-  "name": "demo-workspace",
-  "version": "1.0.0",
+  "name": "beacon",
+  "version": "1.2.0",
   "private": true,
-  "editor": { "tabSize": 2, "wordWrap": false }
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "test": "node --test tests/*.test.ts"
+  }
+}
+`,
+  },
+  {
+    path: "tsconfig.json",
+    language: "json",
+    content: `{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true
+  },
+  "include": ["src", "tests"]
 }
 `,
   },
   {
     path: "README.md",
     language: "markdown",
-    content: `# Demo workspace
+    content: `# beacon
 
-A small in-memory project for the workbench app.
+A small in-memory TypeScript service opened by Strange Quark Workbench.
 
-- \`main.ts\` prints a greeting
-- \`greet.ts\` exports \`greet\` and \`farewell\`
-- \`config.json\` names the workspace
+## Layout
+
+- \`src/index.ts\` boots the service and registers routes
+- \`src/router.ts\` maps paths to handlers
+- \`src/routes/health.ts\` returns the \`/health\` payload
+- \`src/format.ts\` formats durations and log lines
+- \`tests/router.test.ts\` checks route dispatch
+
+> Files live in memory and the terminal runs an in-process demo shell (not a PTY).
 `,
   },
 ];

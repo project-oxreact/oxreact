@@ -4,7 +4,27 @@ import { useEffect, useRef } from "react";
 
 const ROW_COUNT = 10_000;
 const ROW_HEIGHT = 40;
-const CATEGORIES = ["Canvas", "Layout", "Style", "Text", "GPU", "Events"];
+
+const LEVELS = ["INFO", "INFO", "DEBUG", "INFO", "WARN", "INFO"] as const;
+const SERVICES = ["gateway", "worker", "storage", "auth", "scheduler", "sync"] as const;
+const MESSAGES = [
+  "Synced shard",
+  "Pool warm on node",
+  "Cache hit in region",
+  "Verified token",
+  "Compacted segment",
+  "Flushed metrics",
+  "Rebalanced group",
+  "Health check ok",
+] as const;
+
+function formatTimestamp(index: number): string {
+  const totalSec = 14 * 3600 + 22 * 60 + index;
+  const hours = Math.floor(totalSec / 3600) % 24;
+  const minutes = Math.floor(totalSec / 60) % 60;
+  const seconds = totalSec % 60;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
 
 interface FrameTimelineProbe {
   start(): void;
@@ -101,7 +121,7 @@ export function App() {
   return (
     <main className="shell">
       <header className="header">
-        <h1 className="title">TanStack Virtual 10k Rows</h1>
+        <h1 className="title">System Logs</h1>
         <div className="stats">
           <span className="badge" data-testid="row-count">
             {ROW_COUNT.toLocaleString("en-US")} rows
@@ -110,7 +130,7 @@ export function App() {
             {items.length} mounted
           </span>
           <span className="badge" data-testid="first-visible-row">
-            top #{firstVisible}
+            line #{firstVisible + 1}
           </span>
         </div>
       </header>
@@ -123,21 +143,29 @@ export function App() {
             position: "relative",
           }}
         >
-          {items.map((row) => (
-            <div
-              key={row.key}
-              data-testid="virtual-row"
-              data-index={row.index}
-              className={`row ${row.index % 2 === 0 ? "even" : "odd"}`}
-              style={{
-                transform: `translateY(${row.start}px)`,
-              }}
-            >
-              <span className="row-id">#{row.index}</span>
-              <span className="row-label">Scene element record {row.index}</span>
-              <span className="row-tag">{CATEGORIES[row.index % CATEGORIES.length]}</span>
-            </div>
-          ))}
+          {items.map((row) => {
+            const level = LEVELS[row.index % LEVELS.length];
+            const service = SERVICES[row.index % SERVICES.length];
+            const message = MESSAGES[row.index % MESSAGES.length];
+            return (
+              <div
+                key={row.key}
+                data-testid="virtual-row"
+                data-index={row.index}
+                className={`row ${row.index % 2 === 0 ? "even" : "odd"}`}
+                style={{
+                  transform: `translateY(${row.start}px)`,
+                }}
+              >
+                <span className="row-time">{formatTimestamp(row.index)}</span>
+                <span className={`row-level level-${level.toLowerCase()}`}>{level}</span>
+                <span className="row-service">{service}</span>
+                <span className="row-label">
+                  {message} #{row.index + 1}
+                </span>
+              </div>
+            );
+          })}
         </div>
       </div>
     </main>

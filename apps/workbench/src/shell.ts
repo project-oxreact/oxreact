@@ -9,13 +9,13 @@ export interface ShellHost {
   read(path: string): string | undefined;
 }
 
-const PROMPT = "\x1b[1;32mdemo\x1b[0m:\x1b[1;34m~\x1b[0m$ ";
+const PROMPT = "\x1b[1;32mbeacon\x1b[0m:\x1b[1;34m~\x1b[0m$ ";
 
 const HELP = [
   "Commands:",
   "  help            show this list",
-  "  ls              list the workspace's files",
-  "  cat <file>      print a file",
+  "  ls [dir]        list files in the in-memory workspace",
+  "  cat <file>      print a file's live contents",
   "  echo <text>     print text",
   "  history         list earlier commands",
   "  clear           clear the screen",
@@ -32,7 +32,7 @@ export class Shell {
   constructor(private readonly host: ShellHost) {}
 
   start(): void {
-    this.host.write("Workbench shell. Type \x1b[1mhelp\x1b[0m for commands.\r\n");
+    this.host.write("Workbench shell (in-memory files, not a PTY). Type \x1b[1mhelp\x1b[0m for commands.\r\n");
     this.host.write(PROMPT);
   }
 
@@ -168,11 +168,15 @@ export class Shell {
     switch (name) {
       case "help":
         return HELP;
-      case "ls":
-        return this.host.files().map((path) => {
+      case "ls": {
+        const prefix = args[0] ? args[0].replace(/\/+$/, "") + "/" : "";
+        const matching = this.host.files().filter((path) => !prefix || path.startsWith(prefix));
+        if (matching.length === 0) return [`ls: ${args[0]}: No such file or directory`];
+        return matching.map((path) => {
           const size = String(this.host.read(path)?.length ?? 0).padStart(5);
           return `${size}  ${path}`;
         });
+      }
       case "cat": {
         if (args.length === 0) return ["cat: missing file operand"];
         return args.flatMap((path) => {

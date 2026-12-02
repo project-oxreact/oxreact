@@ -13,7 +13,7 @@ body {
 }
 
 .shell {
-  max-width: 720px;
+  max-width: 740px;
   margin: 24px auto;
   padding: 0 20px;
 }
@@ -33,7 +33,7 @@ body {
 
 .stats {
   display: flex;
-  gap: 12px;
+  gap: 8px;
   font-size: 12px;
   color: #475569;
 }
@@ -62,10 +62,10 @@ body {
   height: 40px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 16px;
+  gap: 10px;
+  padding: 0 14px;
   border-bottom: 1px solid #f1f5f9;
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .row.even {
@@ -76,18 +76,50 @@ body {
   background: #f8fafc;
 }
 
-.row-id {
+.row-time {
+  font-size: 12px;
+  color: #64748b;
+  width: 64px;
+  flex: none;
+}
+
+.row-level {
+  font-size: 11px;
   font-weight: 600;
-  color: #2563eb;
-  width: 72px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  width: 48px;
+  text-align: center;
+  flex: none;
+}
+
+.level-info {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.level-debug {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.level-warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.row-service {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  width: 70px;
+  flex: none;
 }
 
 .row-label {
   flex: 1;
   color: #0f172a;
-}
-
-.row-tag {
-  font-size: 12px;
-  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

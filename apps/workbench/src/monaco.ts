@@ -52,36 +52,36 @@ interface Completion {
 /** The completions the provider offers, in this order, in every TypeScript file. */
 export const COMPLETIONS: readonly Completion[] = [
   {
-    label: "greet",
+    label: "createRouter",
     kind: monaco.languages.CompletionItemKind.Function,
-    detail: "(name: string): string",
-    documentation: "Returns a greeting for name.",
-    insertText: "greet(${1:name})",
-    snippet: true,
-  },
-  {
-    label: "farewell",
-    kind: monaco.languages.CompletionItemKind.Function,
-    detail: "(name: string): string",
-    documentation: "Returns a farewell for name.",
-    insertText: "farewell(${1:name})",
-    snippet: true,
-  },
-  {
-    label: "describe",
-    kind: monaco.languages.CompletionItemKind.Function,
-    detail: "(workspace: Workspace): string",
-    documentation: "Summarises a workspace in one line.",
-    insertText: "describe(${1:workspace})",
-    snippet: true,
-  },
-  {
-    label: "workspace",
-    kind: monaco.languages.CompletionItemKind.Variable,
-    detail: "const workspace: Workspace",
-    documentation: "The workspace main.ts describes.",
-    insertText: "workspace",
+    detail: "(): Router",
+    documentation: "Creates an in-memory HTTP route table.",
+    insertText: "createRouter()",
     snippet: false,
+  },
+  {
+    label: "healthCheck",
+    kind: monaco.languages.CompletionItemKind.Function,
+    detail: "(service: string): HealthResponse",
+    documentation: "Builds the /health readiness payload for a service.",
+    insertText: "healthCheck(${1:service})",
+    snippet: true,
+  },
+  {
+    label: "formatDuration",
+    kind: monaco.languages.CompletionItemKind.Function,
+    detail: "(ms: number): string",
+    documentation: "Formats a duration in milliseconds or seconds.",
+    insertText: "formatDuration(${1:ms})",
+    snippet: true,
+  },
+  {
+    label: "describeService",
+    kind: monaco.languages.CompletionItemKind.Function,
+    detail: "(config: ServiceConfig): string",
+    documentation: "Formats the startup summary line for a service.",
+    insertText: "describeService(${1:config})",
+    snippet: true,
   },
   {
     label: "log",
@@ -114,10 +114,26 @@ monaco.languages.registerCompletionItemProvider("typescript", {
 
 /** What the hover provider shows for each identifier it knows. */
 export const HOVERS: Readonly<Record<string, { signature: string; doc: string }>> = {
-  greet: { signature: "function greet(name: string): string", doc: "Returns a greeting for **name**." },
-  farewell: { signature: "function farewell(name: string): string", doc: "Returns a farewell for **name**." },
-  describe: { signature: "function describe(workspace: Workspace): string", doc: "Summarises a workspace in one line." },
-  Workspace: { signature: "interface Workspace", doc: "A named set of files." },
+  createRouter: {
+    signature: "function createRouter(): Router",
+    doc: "Creates an in-memory HTTP route table.",
+  },
+  healthCheck: {
+    signature: "function healthCheck(service: string): HealthResponse",
+    doc: "Builds the `/health` readiness payload for **service**.",
+  },
+  formatDuration: {
+    signature: "function formatDuration(ms: number): string",
+    doc: "Formats a duration in milliseconds or seconds.",
+  },
+  describeService: {
+    signature: "function describeService(config: ServiceConfig): string",
+    doc: "Formats the startup summary line for **config**.",
+  },
+  ServiceConfig: {
+    signature: "interface ServiceConfig",
+    doc: "Runtime configuration for the beacon service.",
+  },
 };
 
 monaco.languages.registerHoverProvider("typescript", {
