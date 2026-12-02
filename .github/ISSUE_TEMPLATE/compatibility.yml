@@ -1,0 +1,29 @@
+name: Web API / CSS / library compatibility
+description: Request a missing Web API, CSS property, or report a React library incompatibility
+title: "[Compat]: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing, check the generated [support table](https://project-strange-quark.github.io/strange-quark/support/)
+        to see whether the CSS property or Web API is already classified.
+  - type: input
+    id: target
+    attributes:
+      label: CSS property, Web API, or npm package
+      placeholder: "e.g., DOMPoint / CSS tab-size / @tanstack/react-table"
+    validations:
+      required: true
+  - type: textarea
+    id: usage
+    attributes:
+      label: What app or library needs it?
+      description: Explain how it is used in practice and what fails or falls back today.
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: Spec / Chromium behavior
+      description: Link to MDN, WPT, or describe the expected behavior in Chromium.

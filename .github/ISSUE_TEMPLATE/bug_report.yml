@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a rendering difference, crash, CLI bug, or unexpected behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in Strange Quark! Please include a minimal
+        reproduction and compare with Chromium when reporting visual or DOM
+        differences.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead (Chromium is the reference for DOM/CSS/layout behavior).
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal React component, HTML/CSS snippet, or command sequence.
+      placeholder: |
+        1. Create a Vite React app with ...
+        2. Run `npx squark build` and launch `./dist/my-app`
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Strange Quark version
+      description: Output of `npx squark --version` or git commit hash.
+      placeholder: "0.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux (Wayland)
+        - Linux (X11)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows (x64)
+        - Windows (arm64)
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: GPU, Node.js, and React versions
+      placeholder: "AMD RX 9060 XT (RADV), Node 22.18.0, React 19.0.0"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console output or screenshots
+      description: Run with `SQUARK_CONSOLE=1` to see JS console output, and attach screenshots if visual.
+      render: shell
