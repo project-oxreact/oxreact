@@ -47,9 +47,9 @@ const MIME = {
 // before the load event the harness waits for.
 export const REPORT_PROBE = `
 ;(function () {
-  // Pages can replace the entire body, including testharness's HTML results container.
-  // The automation runner collects the completion callback directly.
-  setup({ output: false });
+  // This test replaces its body on each drag and detaches testharness's results
+  // container. Other pointer pages use the space occupied by the HTML report.
+  if (location.pathname === "/selection/anchor-removal.html") setup({ output: false });
   window.__squarkWpt = { done: false, tests: [], harnessStatus: null, harnessMessage: "" };
   add_completion_callback(function (tests, harnessStatus) {
     window.__squarkWpt.done = true;
