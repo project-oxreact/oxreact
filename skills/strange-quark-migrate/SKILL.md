@@ -219,7 +219,7 @@ Choose the verdict by these rules, not by how the migration felt:
   - the app cannot be built or started;
   - the app's primary purpose depends on something Strange Quark does not
     support, and no change on the app's side fixes it (a WebGL scene, a
-    `contenteditable` editor, an iframe-based core, a required native
+    `contenteditable` editor, an iframe that must load an external site, a required native
     integration);
   - a core flow crashes.
 

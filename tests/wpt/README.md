@@ -23,11 +23,12 @@ packed runtime. See
 ## UI Events, Pointer Events and observer subsets
 
 [ui/](ui/) runs the UI Events, Pointer Events, ResizeObserver and
-IntersectionObserver subsets, whose pages are in this `vendor/` tree at their
+IntersectionObserver and iframe subsets, whose pages are in this `vendor/` tree at their
 upstream paths, at the same pinned revision. Chromium runs every case; the
 pure DOM files also run in this Node runner, and the rest in the packed native
 runtime, with `testdriver.js` input performed through CDP and test-control.
-The two `uievents/constructors/` files moved there from `cases.json`. See
+Custom element lifecycle tests that construct iframe documents use these page
+lanes. The two `uievents/constructors/` files moved there from `cases.json`. See
 [ui/README.md](ui/README.md).
 
 The page lanes the canvas and UI subsets share (static server, report probe,

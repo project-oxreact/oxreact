@@ -27,6 +27,7 @@ fallback. Code that calls an API without checking first throws.
 | Graphics | `<img>` (PNG, JPEG, WebP, GIF; AVIF is not decoded yet), inline SVG, Canvas 2D on Vello (the method set Excalidraw uses: paths, `Path2D`, text, `drawImage`, transforms, clip, dashes, alpha, filter, `getImageData`, `toBlob`), FontFace and `document.fonts` with WOFF2 |
 | Forms | Text, number, password, checkbox, radio and range inputs; textarea; select; button; label; form submit |
 | Files | `<input type=file>` opens a native open dialog. `<a download>` opens a native save dialog. `navigator.clipboard` |
+| Iframes | Same-origin `about:blank`, `srcdoc` and app HTML documents, including React portals, child DOM access and frame messaging. Sandboxed frames and external pages load as empty opaque content |
 | Windows | App routes open in independent native windows. The opener and returned proxy exchange structured-cloned messages |
 | Navigation | History API (in memory), `location`, `<a href>` routed to the app or to the system browser |
 | WebAssembly | Yes, through V8 |
@@ -44,8 +45,6 @@ These are undefined or ignored today, and a later release may add them:
 - `contenteditable`, so Lexical, Slate, ProseMirror, TipTap and other
   rich-text editors do not work
 - Drops from other apps (files from the desktop) and painted drag images
-- iframes and nested browsing contexts, designed for after 0.2.0.
-  `HTMLIFrameElement` exists, but loads nothing.
 - A drawn menu bar on Linux: menus set by native modules or the page work
   through their accelerators only
 - Visible scrollbars: scrolling works, but none is drawn

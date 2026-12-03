@@ -73,7 +73,7 @@ its optional Tauri compatibility module:
 | `RunEvent::Exit` cleanup | `Module::on_exit` | mechanical |
 | `plugin-updater`, tray, global shortcuts, deep links, window-state | Not available; the shim rejects them, so the app's error path runs | stub |
 | Native menus (`tauri::menu` builders, `set_menu`, `on_menu_event`) | `squark-tauri`'s `menu`, `AppHandle::set_menu`, `Module::on_menu`. Accelerators run when the page leaves the key alone, as in Chromium. No bar is drawn on Linux yet, so the menu's items are reachable only by their accelerators | behavioural |
-| Custom URI schemes, `convertFileSrc` loads in iframes | Not available: Strange Quark has no iframes | stub |
+| Custom URI schemes, `convertFileSrc` loads in iframes | Custom-scheme documents load as empty opaque content | stub |
 | `tauri.conf.json` window size and title | `squark.config.ts` `window` | mechanical |
 
 4. **Configure the build.** Add `@strange-quark/tauri` to the frontend's
@@ -111,6 +111,6 @@ its optional Tauri compatibility module:
 
 - The core's work depends on something with no equivalent: a Tauri plugin
   the app cannot do without, or a frontend built on WebGL,
-  `contenteditable` or iframes.
+  `contenteditable` or external sites embedded in iframes.
 - The core cannot build with the Strange Quark toolchain or links something
   the target platform lacks.

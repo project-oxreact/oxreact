@@ -86,7 +86,12 @@ impl Fixture {
     }
 }
 
-fn pointer(origin: Instant, target: NodeId, kind: PointerKind, request: u32) -> InputTask {
+pub(super) fn pointer(
+    origin: Instant,
+    target: NodeId,
+    kind: PointerKind,
+    request: u32,
+) -> InputTask {
     let button = if matches!(kind, PointerKind::Down | PointerKind::Up) {
         0
     } else {
@@ -139,7 +144,7 @@ fn wheel(origin: Instant, target: NodeId, request: u32) -> InputTask {
     }
 }
 
-fn key_task(origin: Instant, key: &str, code: &str, request: u32) -> InputTask {
+pub(super) fn key_task(origin: Instant, key: &str, code: &str, request: u32) -> InputTask {
     InputTask {
         document: squark_types::DocumentId::ROOT,
         request,

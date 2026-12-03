@@ -54,7 +54,8 @@ only needed to [build Strange Quark from source](#building-from-source)).
 | Client-rendered **React 18.3 / 19** SPAs (Vite, webpack, Parcel, Rsbuild) | **Meta-frameworks** with a server: Next.js (including static export), Remix, React Router framework mode, TanStack Start |
 | Unmodified `react-dom` and common state, routing, styling, UI, form, and Canvas 2D npm libraries | **React Native** (Strange Quark targets `react-dom`) |
 | Live reload + React Fast Refresh (`squark dev` with Vite 6, 7, and 8) | **WebGL / three.js** (a native GPU view is planned instead) |
-| Optional Rust **native modules** (file system, PTY, SQLite, or a Tauri 2 backend), several app windows, and native menu bars on macOS and Windows | **`iframes`**, **`contenteditable` rich-text editors** (Lexical, Slate, ProseMirror, TipTap), service workers and visible scrollbars |
+| Optional Rust **native modules** (file system, PTY, SQLite, or a Tauri 2 backend), several app windows, and native menu bars on macOS and Windows | **`contenteditable` rich-text editors** (Lexical, Slate, ProseMirror, TipTap), service workers and visible scrollbars |
+| Same-origin iframes for React portals, inline previews and packaged HTML pages | External pages and sandboxed iframe content |
 
 Strange Quark reports features honestly: APIs it does not implement stay
 undefined, and `CSS.supports()` / `@supports` answer `false` for ignored CSS

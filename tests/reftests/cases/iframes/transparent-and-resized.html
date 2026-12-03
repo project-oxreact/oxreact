@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<!-- reftest: {"width":180,"height":120} -->
+<style>
+  body { margin: 0; background: #acf }
+  iframe { display: block; width: 45px; height: 25px; border: 2px solid #083 }
+  #preview { background: #fea }
+</style>
+<iframe title="Transparent blank"></iframe>
+<iframe id="preview" title="Resized preview" srcdoc="<style>body { margin: 0 } aside { position: fixed; right: 0; bottom: 0; width: 50vw; height: 50vh; background: #704 }</style><aside></aside>"></iframe>
+<script>
+  const preview = document.querySelector("#preview");
+  preview.style.width = "120px";
+  preview.style.height = "60px";
+</script>

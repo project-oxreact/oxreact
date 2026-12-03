@@ -246,6 +246,7 @@ test("focus in a shadow tree shows as its host and delegatesFocus forwards host 
   const input = root.appendChild(document.createElement("input"));
   const events = [];
   for (const type of ["focus", "focusin"]) host.addEventListener(type, event => events.push([type, event.target]));
+  assert.equal(document.defaultView, null, "standalone documents can manage local focus");
   host.focus();
   assert.equal(document.activeElement, host);
   assert.equal(root.activeElement, input);

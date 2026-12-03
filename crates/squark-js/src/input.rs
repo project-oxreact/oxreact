@@ -29,6 +29,15 @@ pub struct InputResult {
     pub default_prevented: bool,
 }
 
+impl InputResult {
+    pub(crate) fn discarded(request: u32) -> Self {
+        Self {
+            request,
+            default_prevented: true,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct QueuedInput {
     pub task: InputTask,

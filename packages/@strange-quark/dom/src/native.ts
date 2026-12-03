@@ -5,7 +5,7 @@
 // under `Symbol.for("strange-quark.native")`, where `@strange-quark/native` and
 // `@strange-quark/tauri` find it. It exists only in the native runtime.
 
-import { Document, menuEdit } from "./document.js";
+import { Document, editFocusedDocument } from "./document.js";
 import { DOMException } from "./events.js";
 
 type NativeHost = {
@@ -191,7 +191,7 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
         }
       }
     } else if (kind === "edit" && global.document instanceof Document) {
-      menuEdit(global.document, String(first), (global.performance as { now(): number }).now());
+      editFocusedDocument(global.document, String(first), (global.performance as { now(): number }).now());
     } else if (kind === "menu") {
       const id = String(first);
       const click = menuClicks.get(id);

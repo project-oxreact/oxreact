@@ -180,11 +180,11 @@
     },
     {
       "id": "iframe",
-      "status": "tier2",
+      "status": "limited",
       "label": "iframe",
       "pattern": "(<iframe\\b|createElement\\(\\s*['\"]iframe['\"])",
       "where": "code",
-      "note": "Designed, but after 0.2.0. HTMLIFrameElement exists, but an <iframe> loads nothing and fires no load event."
+      "note": "Same-origin app HTML, srcdoc and about:blank work. Check whether the app needs a sandboxed document or an external URL. Both load as empty opaque content."
     },
     {
       "id": "web-workers",

@@ -8,7 +8,8 @@ use crate::{CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, hit::
 
 pub fn frame_damage(previous: &CommittedFrame, viewport: Viewport, next: &Frame) -> Damage {
     let old = &previous.frame;
-    if previous.viewport != viewport
+    if old.focus != next.focus
+        || previous.viewport != viewport
         || old.property_trees != next.property_trees
         || old.resource_updates != next.resource_updates
     {
