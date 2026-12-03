@@ -130,6 +130,13 @@ impl<'pack> StaticDocument<'pack> {
         self
     }
 
+    /// Select the same scrollbar visibility as the host's rendering mode.
+    pub fn with_visible_scrollbars(mut self, visible: bool) -> Self {
+        self.layout.hide_scrollbars = !visible;
+        self.changed = true;
+        self
+    }
+
     pub fn with_image_frame_demand(mut self, demand: FrameDemand) -> Self {
         self.font_loads.set_frame_demand(demand.clone());
         self.image_loads.set_frame_demand(demand);

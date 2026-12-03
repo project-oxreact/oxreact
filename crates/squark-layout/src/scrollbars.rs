@@ -299,8 +299,22 @@ pub(crate) fn layout(
     document: &Document,
     cascade: &Cascade<'_>,
     viewport: Size,
-    theme: ScrollbarTheme,
+    theme: Option<ScrollbarTheme>,
 ) {
+    let layout_root = |tree: &mut BoxTree<'_>| {
+        taffy::compute_root_layout(
+            tree,
+            root,
+            taffy::Size {
+                width: AvailableSpace::Definite(viewport.width),
+                height: AvailableSpace::Definite(viewport.height),
+            },
+        );
+    };
+    let Some(theme) = theme else {
+        layout_root(tree);
+        return;
+    };
     let mut parents = vec![None; tree.boxes.len()];
     for (i, node) in tree.boxes.iter().enumerate() {
         for &child in &node.children {
@@ -332,14 +346,7 @@ pub(crate) fn layout(
     // must not keep the document thread in layout.
     let mut remaining = candidates.len().saturating_mul(3);
     loop {
-        taffy::compute_root_layout(
-            tree,
-            root,
-            taffy::Size {
-                width: AvailableSpace::Definite(viewport.width),
-                height: AvailableSpace::Definite(viewport.height),
-            },
-        );
+        layout_root(tree);
         if remaining == 0 {
             break;
         }

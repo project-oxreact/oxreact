@@ -211,3 +211,35 @@ fn standard_overrides_and_small_boxes_bound_the_used_gutter() {
         }
     }
 }
+
+#[test]
+fn hidden_scrollbars_keep_the_full_port_and_scrollable_contents() {
+    let mut fixture = Fixture::new(
+        "#port {width:100px;height:80px;overflow:auto}
+        #port::-webkit-scrollbar {width:23px;height:11px}
+        #port div {width:150px;height:160px}",
+    );
+    let port = fixture.element(BODY, "div", &[("id", "port")]);
+    fixture.element(port, "div", &[]);
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    for (visible, width, height) in [(false, 100.0, 80.0), (true, 77.0, 69.0)] {
+        engine = engine.with_visible_scrollbars(visible);
+        engine
+            .update_layout(&input(ScrollbarTheme::Fluent))
+            .unwrap();
+        let scroll = find(engine.snapshot().0, port).scroll.unwrap();
+        assert_eq!(
+            (scroll.scrollport.size.width, scroll.scrollport.size.height),
+            (width, height)
+        );
+        assert_eq!(
+            (scroll.content.size.width, scroll.content.size.height),
+            (150.0, 160.0)
+        );
+        assert!(scroll.scroll_x && scroll.scroll_y);
+    }
+}

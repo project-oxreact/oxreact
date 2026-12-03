@@ -65,6 +65,7 @@ pub struct LayoutEngine {
     anonymous: std::collections::BTreeSet<squark_types::fragment::FragmentId>,
     flows: text_flow::Flows,
     scrollbar_theme: squark_types::engine::ScrollbarTheme,
+    hide_scrollbars: bool,
     measure_timings: bool,
 }
 
@@ -100,7 +101,7 @@ impl LayoutEngine {
             document,
             cascade,
             viewport,
-            self.scrollbar_theme,
+            (!self.hide_scrollbars).then_some(self.scrollbar_theme),
         );
         tree.lines.finish_layout();
         let taffy_done = self.measure_timings.then(std::time::Instant::now);
