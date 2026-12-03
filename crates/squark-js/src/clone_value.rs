@@ -27,7 +27,7 @@ fn blob<'s>(
 struct Prototypes {
     blob: v8::Global<Object>,
     file: v8::Global<Object>,
-    uncloneable: Vec<v8::Global<Object>>,
+    uncloneable: v8::Global<v8::Private>,
 }
 
 pub(crate) fn prepare(scope: &mut PinScope<'_, '_>) -> Option<()> {
@@ -39,10 +39,17 @@ pub(crate) fn prepare(scope: &mut PinScope<'_, '_>) -> Option<()> {
     };
     let blob = prototype("Blob")?;
     let file = prototype("File")?;
-    let uncloneable = ["EventTarget", "Event", "CryptoKey"]
-        .into_iter()
-        .map(prototype)
-        .collect::<Option<Vec<_>>>()?;
+    let prototypes = ["EventTarget", "Event", "CryptoKey"].map(prototype);
+    let name = v8::String::new(scope, "squark.uncloneable")?;
+    let key = v8::Private::for_api(scope, Some(name));
+    let brand = v8::Boolean::new(scope, true);
+    for prototype in prototypes {
+        let prototype = Local::new(scope, prototype?);
+        if !prototype.set_private(scope, key, brand.into())? {
+            return None;
+        }
+    }
+    let uncloneable = v8::Global::new(scope, key);
     scope.set_context_slot(Prototypes {
         blob,
         file,
@@ -91,18 +98,15 @@ impl v8::ValueSerializerImpl for Serializer {
             return Some(false);
         }
         if let Some(prototypes) = scope.context_slot::<Prototypes>() {
+            let brand = Local::new(scope, &prototypes.uncloneable);
             let mut parent = object.get_prototype(scope);
             while let Some(object) = parent.and_then(|value| Local::<Object>::try_from(value).ok())
             {
-                if prototypes
-                    .uncloneable
-                    .iter()
-                    .any(|prototype| Local::new(scope, prototype) == object)
-                {
-                    return Some(true);
-                }
                 if object.is_proxy() {
                     break;
+                }
+                if object.has_private(scope, brand)? {
+                    return Some(true);
                 }
                 parent = object.get_prototype(scope);
             }
@@ -229,22 +233,13 @@ fn decode<'s>(
     reader.read_value(context)
 }
 
-/// A value serialized in one isolate for another, with the contents of the
-/// ArrayBuffers it transferred. The sender's buffers are detached.
-#[derive(Debug)]
-pub(crate) struct Message {
-    data: Vec<u8>,
-    buffers: Vec<Vec<u8>>,
-}
+pub(crate) use squark_types::host::ClonedMessage as Message;
 
 #[cfg(test)]
-impl Message {
-    /// Bytes no serializer wrote, as a damaged message would carry.
-    pub(crate) fn unreadable() -> Self {
-        Self {
-            data: vec![0xff, 0x0f, 0x01],
-            buffers: Vec::new(),
-        }
+pub(crate) fn unreadable_message() -> Message {
+    Message {
+        data: vec![0xff, 0x0f, 0x01],
+        buffers: Vec::new(),
     }
 }
 

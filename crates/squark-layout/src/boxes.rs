@@ -112,7 +112,7 @@ impl Builder<'_, '_> {
                 if style.size == taffy::Size::AUTO && size.ratio.is_some() {
                     style.size.width = Dimension::percent(1.0);
                 }
-            } else if !matches!(replacement, Replacement::Canvas(_)) {
+            } else if !matches!(replacement, Replacement::Canvas(_) | Replacement::IFrame) {
                 let dimension = |name| {
                     self.attribute(owner, name)
                         .and_then(|value| value.trim().parse::<u32>().ok())
@@ -127,7 +127,11 @@ impl Builder<'_, '_> {
             }
             return self.tree.add(
                 owner,
-                FragmentKind::Replaced,
+                if matches!(replacement, Replacement::IFrame) {
+                    FragmentKind::EmbeddedDocument
+                } else {
+                    FragmentKind::Replaced
+                },
                 Some(css),
                 style,
                 Content::Replaced(size, replacement),
@@ -879,8 +883,10 @@ impl Builder<'_, '_> {
     }
 
     fn is_replaced(&self, owner: NodeId) -> bool {
-        matches!(self.document.html_element(owner), Some("img" | "canvas"))
-            || self.document.is_svg_root(owner)
+        matches!(
+            self.document.html_element(owner),
+            Some("img" | "canvas" | "iframe")
+        ) || self.document.is_svg_root(owner)
     }
 
     fn replacement(&mut self, owner: NodeId) -> Option<(IntrinsicSize, Replacement)> {
@@ -905,6 +911,17 @@ impl Builder<'_, '_> {
                 Replacement::EmptyImage
             };
             Some((IntrinsicSize::dimensions(extent, extent), replacement))
+        } else if self.document.html_element(owner) == Some("iframe") {
+            // No natural aspect ratio: specifying one dimension leaves the
+            // other at the default object size.
+            Some((
+                IntrinsicSize {
+                    width: None,
+                    height: None,
+                    ratio: None,
+                },
+                Replacement::IFrame,
+            ))
         } else if let Some(size) = self.document.canvas_bitmap_size(owner) {
             Some((
                 IntrinsicSize::dimensions(size[0] as f32, size[1] as f32),

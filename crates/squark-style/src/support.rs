@@ -289,8 +289,6 @@ pub const GAPS: &[Gap] = &[
             "column-width",
             "column-count",
             "columns",
-            "scrollbar-gutter",
-            "scrollbar-width",
             "column-fill",
             "column-span",
             "hyphens",
@@ -305,7 +303,6 @@ pub const GAPS: &[Gap] = &[
         Values::All,
         Consumer::Layout,
     ),
-    gap(&["scrollbar-color"], Values::All, Consumer::Paint),
     gap(&["writing-mode"], Values::All, Consumer::Layout),
     // Layout builds tables, but not their captions or column widths.
     gap(
@@ -383,15 +380,7 @@ pub const GAPS: &[Gap] = &[
 const NO_OPS: &[(&[&str], &[&str])] = &[
     (&["hyphens"], &["none", "manual"]),
     (&["column-width", "column-count", "columns"], &["auto"]),
-    (
-        &[
-            "clip",
-            "scrollbar-gutter",
-            "scrollbar-width",
-            "scrollbar-color",
-        ],
-        &["auto"],
-    ),
+    (&["clip"], &["auto"]),
     (&["transform-box"], &["border-box"]),
     (&["backface-visibility"], &["visible"]),
     (&["writing-mode"], &["horizontal-tb"]),
@@ -825,8 +814,6 @@ p { clear: none; writing-mode: horizontal-tb; }
                 ("writing-mode", "vertical-rl", 8, 13, Consumer::Style),
                 ("tab-size", "4", 12, 9, Consumer::Layout),
                 ("scroll-behavior", "smooth", 13, 9, Consumer::Style),
-                ("scrollbar-width", "thin", 13, 34, Consumer::Layout),
-                ("scrollbar-color", "red blue", 13, 57, Consumer::Paint),
                 ("mask-image", "url(fade.svg)", 14, 3, Consumer::Style),
                 (
                     ".list, .list::-webkit-scrollbar-track-piece",

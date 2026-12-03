@@ -79,6 +79,22 @@ impl TileCache {
         if a.property_trees == b.property_trees && same_items(old, frame) {
             return vec![Update::Keep; self.tiles.len()];
         }
+        if let Some(damage) = scrollbar_state_damage(old, frame) {
+            return self
+                .tiles
+                .iter()
+                .map(|tile| {
+                    if damage
+                        .iter()
+                        .any(|area| intersection(tile.area, *area).is_some())
+                    {
+                        Update::Rasterize
+                    } else {
+                        Update::Keep
+                    }
+                })
+                .collect();
+        }
         if let Some(motion) = scroll_motion(old, frame) {
             return self
                 .tiles
@@ -150,11 +166,11 @@ fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Option<PixelRe
     (right > x && bottom > y).then(|| [x, y, right - x, bottom - y])
 }
 
-#[derive(Clone, Copy)]
 struct Motion {
     port: PixelRect,
     common: PixelRect,
     delta: [i64; 2],
+    chrome: Vec<PixelRect>,
 }
 
 impl Motion {
@@ -174,24 +190,91 @@ impl Motion {
             port,
             common,
             delta,
+            chrome: Vec::new(),
         })
     }
 
-    fn update(self, tile: PixelRect) -> Update {
+    fn update(&self, tile: PixelRect) -> Update {
+        let hits_chrome = |area| {
+            self.chrome
+                .iter()
+                .any(|bar| intersection(area, *bar).is_some())
+        };
+        if hits_chrome(tile) {
+            return Update::Rasterize;
+        }
         let Some(part) = intersection(tile, self.port) else {
             return Update::Keep;
         };
         if intersection(tile, self.common) != Some(part) {
             return Update::Rasterize;
         }
+        let source = [
+            (i64::from(part[0]) - self.delta[0]) as u32,
+            (i64::from(part[1]) - self.delta[1]) as u32,
+        ];
+        if hits_chrome([source[0], source[1], part[2], part[3]]) {
+            return Update::Rasterize;
+        }
         Update::Shift {
-            source: [
-                (i64::from(part[0]) - self.delta[0]) as u32,
-                (i64::from(part[1]) - self.delta[1]) as u32,
-            ],
+            source,
             destination: part,
         }
     }
+}
+
+/// A hover or fade changes pixels inside the retained chrome item, including
+/// pixels its previous thumb covered. Effects can spread ink beyond that item.
+fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option<Vec<PixelRect>> {
+    let a = &old.frame.property_trees;
+    let b = &next.frame.property_trees;
+    if !same_items(old, next)
+        || a.transforms != b.transforms
+        || a.clips != b.clips
+        || a.effects != b.effects
+        || a.effects.len() != 1
+        || a.scrolls.len() != b.scrolls.len()
+    {
+        return None;
+    }
+    let mut slots = Vec::new();
+    for (i, (before, after)) in a.scrolls.iter().zip(&*b.scrolls).enumerate() {
+        if before == after {
+            continue;
+        }
+        let mut geometry = after.clone();
+        geometry.scrollbar_interaction = before.scrollbar_interaction;
+        if &geometry != before {
+            return None;
+        }
+        slots.push((ScrollId(i as u32), before, after));
+    }
+    if slots.is_empty() {
+        return None;
+    }
+    let world = world_transforms(b);
+    let mut damage = Vec::new();
+    let fringe = (1.0 / next.viewport.scale) as f32;
+    for item in next.frame.display_list.iter() {
+        if let Primitive::Scrollbar { scroll, bar } = &item.primitive
+            && slots.iter().any(|(id, a, b)| {
+                id == scroll
+                    && a.scrollbar_interaction[bar.slot()] != b.scrollbar_interaction[bar.slot()]
+            })
+        {
+            let rect = project_bounds(item.bounds, world[item.properties.transform.0 as usize])?;
+            let ink = Rect::new(
+                rect.origin.x - fringe,
+                rect.origin.y - fringe,
+                rect.size.width + 2. * fringe,
+                rect.size.height + 2. * fringe,
+            );
+            if let Some(area) = pixel_bounds(ink, next.viewport, false) {
+                damage.push(area);
+            }
+        }
+    }
+    Some(damage)
 }
 
 /// A scrollport can move already-composited pixels when only its content
@@ -204,6 +287,7 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     let b = &next.frame.property_trees;
     if a.transforms != b.transforms
         || a.clips != b.clips
+        || a.effects != b.effects
         || a.scrolls.len() != b.scrolls.len()
         || a.transforms.iter().any(|node| node.sticky.is_some())
     {
@@ -222,6 +306,7 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     let mut geometry = scroller.clone();
     geometry.initial_offset = previous.initial_offset;
     geometry.generation = previous.generation;
+    geometry.scrollbar_interaction = previous.scrollbar_interaction;
     if &geometry != previous {
         return None;
     }
@@ -249,7 +334,7 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     {
         return None;
     }
-    let motion = Motion::new(port_pixels, delta.map(|n| n.round() as i64))?;
+    let mut motion = Motion::new(port_pixels, delta.map(|n| n.round() as i64))?;
 
     let moving = |mut transform: TransformId| {
         while transform != TransformId(0) {
@@ -308,6 +393,14 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
                 bounds.size.width + 2.0 * fringe,
                 bounds.size.height + 2.0 * fringe,
             );
+            // The chrome is stationary but its pixels change with the thumb.
+            // Neither a source nor a destination containing it can be copied.
+            if matches!(&item.primitive, Primitive::Scrollbar { scroll, .. } if *scroll == id) {
+                if let Some(area) = pixel_bounds(ink, next.viewport, false) {
+                    motion.chrome.push(area);
+                }
+                continue;
+            }
             if let Some(overlap) = ink.intersection(&port)
                 && overlap.size.width > 0.0
                 && overlap.size.height > 0.0

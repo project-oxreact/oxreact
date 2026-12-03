@@ -29,6 +29,9 @@ use crate::{
     wasm, worker,
 };
 
+#[derive(Clone)]
+pub(super) struct RelatedRealms(pub(super) Global<Object>);
+
 pub(super) struct RealmInit<'pack, 'engine> {
     pub(super) options: DocumentOptions,
     pub(super) packed: &'pack [u8],
@@ -40,6 +43,7 @@ pub(super) struct RealmInit<'pack, 'engine> {
 }
 
 pub(super) struct DocumentIsolate<'engine> {
+    pub(super) frames: Option<Box<super::frames::FrameTree<'engine>>>,
     v8: v8::OwnedIsolate,
     // Context bindings point into these allocations. Drop the isolate first.
     bridges: BTreeMap<ContextKey, Pin<Box<RefCell<Bridge<'engine>>>>>,
@@ -50,6 +54,7 @@ impl<'engine> DocumentIsolate<'engine> {
         Self {
             v8: v8::Isolate::new(Default::default()),
             bridges: BTreeMap::new(),
+            frames: None,
         }
     }
 
@@ -90,7 +95,13 @@ impl<'engine> DocumentIsolate<'engine> {
         v8::scope!(let scope, &mut self.v8);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
-        let realm = init.install(scope, child, |scope, bridge| {
+        if self.frames.is_some() {
+            let null = v8::null(scope);
+            let object = v8::Object::with_prototype_and_properties(scope, null.into(), &[], &[]);
+            let tables = RelatedRealms(Global::new(scope, object));
+            scope.set_context_slot(tables);
+        }
+        let realm = init.install(scope, child, None, |scope, bridge| {
             let key = ContextKey::current(scope).expect("installed context slots");
             let bridge = self
                 .bridges
@@ -99,6 +110,13 @@ impl<'engine> DocumentIsolate<'engine> {
             // SAFETY: The allocation stays pinned until context slots are
             // cleared or the window disposes the isolate.
             unsafe { bindings::register(scope, bridge) };
+        });
+        let realm = realm.and_then(|realm| {
+            if let Some(tree) = self.frames.as_deref() {
+                // SAFETY: the boxed tree keeps this address until the window is disposed.
+                unsafe { tree.install(scope, &realm) }?;
+            }
+            Ok(realm)
         });
         if realm.is_err() {
             let key = ContextKey::current(scope);
@@ -111,10 +129,36 @@ impl<'engine> DocumentIsolate<'engine> {
         realm
     }
 
+    pub(super) fn commit_window(
+        &self,
+        root: ContextKey,
+        tick: &squark_types::render::FrameTick,
+    ) -> Result<squark_types::render::FrameId, DocumentError> {
+        let mut bridge = self.bridges[&root].borrow_mut();
+        let Bridge {
+            engine, painter, ..
+        } = &mut *bridge;
+        let (fragments, mirror) = engine.snapshot();
+        let mut commit = |children: &[squark_types::render::EmbeddedDocument<'_>]| {
+            painter.commit_documents(tick, fragments, mirror, children)
+        };
+        match &self.frames {
+            Some(tree) => tree.with_snapshots(commit),
+            None => commit(&[]),
+        }
+        .map_err(DocumentError::Paint)
+    }
+
     pub(super) fn retire(&mut self, mut realm: Realm) {
         let key = realm.key;
         self.enter(&mut realm, |scope, _| {
-            scope.get_current_context().detach_global();
+            if ContextKey::current(scope) != Some(key) {
+                return;
+            }
+            let context = scope.get_current_context();
+            if context.get_microtask_queue().is_some() {
+                context.detach_global();
+            }
             scope.clear_context_slots();
         });
         self.bridges.remove(&key);
@@ -122,10 +166,11 @@ impl<'engine> DocumentIsolate<'engine> {
 }
 
 impl<'engine> RealmInit<'_, 'engine> {
-    fn install(
+    pub(super) fn install(
         self,
         scope: &mut PinScope<'_, '_>,
         child: bool,
+        blank: Option<&super::frames::FrameWindow>,
         register: impl FnOnce(&mut PinScope<'_, '_>, Bridge<'engine>),
     ) -> Result<Realm, DocumentError> {
         let RealmInit {
@@ -139,7 +184,10 @@ impl<'engine> RealmInit<'_, 'engine> {
         } = self;
         let shutdown = sources.shutdown.clone();
         shutdown.check()?;
-        let packed = PackedDocument::read(packed).map_err(setup)?;
+        let packed = match blank {
+            Some(blank) => PackedDocument::blank(super::frames::ROOT, blank.quirks),
+            None => PackedDocument::read(packed).map_err(setup)?,
+        };
         let url = Url::parse(&options.url).map_err(setup)?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(setup("packed document URL must be HTTP or HTTPS"));
@@ -148,6 +196,8 @@ impl<'engine> RealmInit<'_, 'engine> {
         let task_clock = Rc::clone(&clock);
         let origin = options.time_origin;
         let host = install_task_host(scope, move || millis(task_clock(), origin)).map_err(setup)?;
+        crate::broadcast::install(scope, host, url.origin(), sources.origins.broadcast.clone())
+            .ok_or_else(|| setup("broadcast bindings"))?;
         network::install(scope, host, url.clone(), &sources, true)
             .ok_or_else(|| setup("failed to install networking bindings"))?;
         canvas::install(scope, host, sources.canvas.take())
@@ -162,11 +212,24 @@ impl<'engine> RealmInit<'_, 'engine> {
         platform::install(scope, host, sources.host_requests.take())
             .ok_or_else(|| setup("failed to install host services"))?;
         let dev = sources.dev;
-        native::install(scope, host, sources.native.take())
-            .ok_or_else(|| setup("failed to install native module bindings"))?;
+        native::install(
+            scope,
+            host,
+            sources.native.take(),
+            if child {
+                None
+            } else {
+                sources.window_context.clone()
+            },
+        )
+        .ok_or_else(|| setup("failed to install native module bindings"))?;
         let console = bindings::console_enabled(dev, options.test_control);
         worker::install(scope, host, &sources, console)
             .ok_or_else(|| setup("failed to install worker bindings"))?;
+        if !child && let Some(context) = sources.window_context.take() {
+            crate::windows::install(scope, host, context, url.origin().ascii_serialization())
+                .ok_or_else(|| setup("failed to install window bindings"))?;
+        }
         loader::install(scope, url, sources);
         bindings::install(scope, host, console)
             .ok_or_else(|| setup("failed to install native bindings"))?;
@@ -184,6 +247,12 @@ impl<'engine> RealmInit<'_, 'engine> {
         set(scope, global, "__squark", host.into())
             .ok_or_else(|| setup("failed to install __squark"))?;
         set_viewport(scope, global, options.initial_tick.viewport)?;
+        if let Some(tables) = scope.context_slot::<RelatedRealms>().cloned() {
+            let module = runtime_module(scope, "squark-runtime:///related-realms.js")?;
+            let install = function(scope, module, "installRelatedRealms")?;
+            let tables = Local::new(scope, tables.0);
+            call(scope, install, &[tables.into()]).map_err(setup)?;
+        }
         let api = runtime_module(scope, RUNTIME_ENTRY)?;
         let journal_module = runtime_module(scope, RUNTIME_JOURNAL)?;
         let constructor = function(scope, journal_module, "Journal")?;
@@ -194,6 +263,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         let replay = function(scope, api, "bootstrapDocument")?;
         let (document, decoder) =
             bootstrap::replay_document(scope, &packed, replay, journal).map_err(setup)?;
+        let document_id = painter.document_id();
         let bridge = Bridge {
             shutdown,
             engine,
@@ -217,7 +287,11 @@ impl<'engine> RealmInit<'_, 'engine> {
                 .set_media_state(&bridge.input.tick.viewport, &bridge.input.media);
         });
         let dom_options = Object::new(scope);
-        let url = v8::String::new(scope, &options.url).ok_or_else(|| setup("document URL"))?;
+        if let Some(blank) = blank {
+            blank.set_options(scope, dom_options, &options.url)?;
+        }
+        let display_url = blank.map_or(options.url.as_str(), |frame| frame.url.as_str());
+        let url = v8::String::new(scope, display_url).ok_or_else(|| setup("document URL"))?;
         set(scope, dom_options, "url", url.into()).ok_or_else(|| setup("document URL"))?;
         let install = function(scope, api, "installDOM")?;
         call(
@@ -277,12 +351,15 @@ impl<'engine> RealmInit<'_, 'engine> {
             .ok()
             .map(|workers| Global::new(scope, workers));
         let install_navigation = function(scope, api, "installNavigation")?;
-        call(
+        let navigation = call(
             scope,
             install_navigation,
             &[global.into(), document.into(), host.into()],
         )
         .map_err(setup)?;
+        let navigation = Local::<Function>::try_from(navigation)
+            .ok()
+            .map(|f| Global::new(scope, f));
         let install_network = function(scope, api, "installNetworking")?;
         let network = call(
             scope,
@@ -358,8 +435,10 @@ impl<'engine> RealmInit<'_, 'engine> {
             })
             .collect();
         Ok(Realm {
+            document_id,
             key: ContextKey::current(scope).unwrap(),
             context: Global::new(scope, context),
+            navigation,
             tasks,
             flush: Global::new(scope, flush),
             finish: Global::new(scope, finish),
@@ -395,7 +474,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             scripts,
             pending: None,
             started: false,
-            document_id: packed.header.document_node_id,
+            document_node: packed.header.document_node_id,
             origin,
             clock,
             test_control: options.test_control,
@@ -411,8 +490,17 @@ fn guard_child_bindings(scope: &mut PinScope<'_, '_>, host: Local<Object>) -> Op
         let key = keys.get_index(scope, index)?;
         let value = host.get(scope, key)?;
         if value.is_function() {
+            let generation =
+                v8::BigInt::new_from_u64(scope, ContextKey::current(scope)?.generation());
+            let layout = matches!(
+                key.to_rust_string_lossy(scope).as_str(),
+                "query" | "queryNumber" | "matchMedia" | "scrollOffset"
+            );
+            let layout = v8::Boolean::new(scope, layout);
+            let data =
+                v8::Array::new_with_elements(scope, &[value, generation.into(), layout.into()]);
             let guarded = Function::builder(call_child_binding)
-                .data(value)
+                .data(data.into())
                 .build(scope)?;
             host.set(scope, key, guarded.into())?;
         }
@@ -425,11 +513,25 @@ fn call_child_binding(
     args: v8::FunctionCallbackArguments,
     mut result: v8::ReturnValue,
 ) {
-    if scope.get_current_context().get_microtask_queue().is_none() {
+    let data = Local::<v8::Array>::try_from(args.data()).unwrap();
+    let generation = data
+        .get_index(scope, 1)
+        .and_then(|v| Local::<v8::BigInt>::try_from(v).ok())
+        .map(|v| v.u64_value().0);
+    if ContextKey::current(scope).map(ContextKey::generation) != generation
+        || scope.get_current_context().get_microtask_queue().is_none()
+        || super::frames::retired(scope)
+    {
         bindings::throw(scope, "document has been removed", false);
         return;
     }
-    let binding = Local::<Function>::try_from(args.data()).unwrap();
+    if data.get_index(scope, 2).unwrap().is_true()
+        && let Err(error) = super::frame_viewport::sync(scope)
+    {
+        bindings::throw(scope, &error.to_string(), false);
+        return;
+    }
+    let binding = Local::<Function>::try_from(data.get_index(scope, 0).unwrap()).unwrap();
     let values: Vec<_> = (0..args.length()).map(|i| args.get(i)).collect();
     if let Some(value) = binding.call(scope, args.this().into(), &values) {
         result.set(value);

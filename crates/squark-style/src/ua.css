@@ -45,6 +45,7 @@ a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer; }
 
 hr { margin-block: .5em; margin-inline: auto; border: 1px inset; color: gray; overflow: hidden; }
 canvas { overflow: clip; }
+iframe { border: 2px inset; overflow: clip; }
 svg|svg:not(:root) { overflow: hidden; }
 button, input, select, textarea {
   appearance: auto;

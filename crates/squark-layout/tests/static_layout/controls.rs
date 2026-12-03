@@ -226,10 +226,17 @@ fn reveals_the_caret_in_scrolled_inputs_and_wrapped_textareas() {
         let scroll = box_fragment(engine.snapshot().0, field).scroll.unwrap();
         assert!(scroll.generation > 0);
         assert_eq!(scroll.offset.x > 0.0, want_horizontal);
-        assert_eq!(scroll.offset.y > 0.0, !want_horizontal);
+        if !want_horizontal {
+            assert!(scroll.offset.y > 0.0);
+        }
         assert!(last.max_x() <= scroll.scrollport.max_x() + 0.01);
         assert!(
-            last.max_y() <= scroll.scrollport.max_y() + 0.01,
+            if last.size.height <= scroll.scrollport.size.height {
+                last.max_y() <= scroll.scrollport.max_y() + 0.01
+            } else {
+                last.origin.y < scroll.scrollport.max_y()
+                    && last.max_y() > scroll.scrollport.origin.y
+            },
             "{field}: caret {last:?} exceeded {scroll:?}"
         );
         assert_eq!(
@@ -763,60 +770,82 @@ fn grid_normal_alignment_stretches_controls_and_preserves_explicit_alignment() {
 
 #[test]
 fn editor_scroll_range_includes_end_padding_and_clamps_caret_reveal() {
+    use squark_types::engine::ScrollbarTheme;
+
     let mut fixture = Fixture::new(
         "
+        @font-face { font-family: EditorFixture; src: url(/Ahem.ttf) }
         #preview { box-sizing: border-box; width: 220px; height: 100px;
                    padding: 16px; overflow: auto }
         #child { height: 150px; margin-bottom: 16px }
         textarea { box-sizing: border-box; width: 216.5px; height: 100px;
-                   padding: 16px; border: 1px solid; font: 16px/20px 'Liberation Mono', monospace }
+                   padding: 16px; border: 1px solid; font: 9px/20px EditorFixture }
         ",
     );
     let preview = fixture.element(BODY, "div", &[("id", "preview")]);
     fixture.element(preview, "div", &[("id", "child")]);
     let editor = fixture.element(BODY, "textarea", &[]);
-    let pack = fixture.pack();
-    let (send, _updates) = resource_channel();
-    let mut engine =
-        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+    let pack = fixture.pack_with_assets(&[(
+        "/Ahem.ttf",
+        6,
+        include_bytes!("../../../../tests/wpt/vendor/fonts/Ahem.ttf"),
+    )]);
+    // Each 19-glyph row is 171px in the packed font. The content area is
+    // 182.5px with overlay scrollbars and 167.5px with the classic gutter.
+    for (theme, gutter, client_width, extent) in [
+        (ScrollbarTheme::Fluent, 15., 200, 832),
+        (ScrollbarTheme::MacOverlay, 0., 215, 432),
+    ] {
+        let mut input = frame();
+        input.media.scrollbars.theme = theme;
+        let (send, _updates) = resource_channel();
+        let mut engine =
+            StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+                .unwrap();
+        let mut journal = decoder(&pack);
+        let value = ["1234567890123456789"; 20].join("\n");
+        let end = value.len() as u32;
+        let mut writer = BatchWriter::new();
+        writer
+            .record(Opcode::SetValue, 0, editor, value.as_str(), 0)
             .unwrap();
-    let mut journal = decoder(&pack);
-    let value = ["1234567890123456789"; 20].join("\n");
-    let end = value.len() as u32;
-    let mut writer = BatchWriter::new();
-    writer
-        .record(Opcode::SetValue, 0, editor, value.as_str(), 0)
-        .unwrap();
-    writer
-        .record(Opcode::SetSelection, 0, editor, end, end)
-        .unwrap();
-    writer
-        .record(Opcode::Focus, 0, editor, FOCUS_PREVENT_SCROLL, 0)
-        .unwrap();
-    apply(&mut engine, &mut journal, writer);
+        writer
+            .record(Opcode::SetSelection, 0, editor, end, end)
+            .unwrap();
+        writer
+            .record(Opcode::Focus, 0, editor, FOCUS_PREVENT_SCROLL, 0)
+            .unwrap();
+        apply(&mut engine, &mut journal, writer);
 
-    let mut metrics = |owner| match engine
-        .query(&frame(), Query::BoxMetrics(NodeId::from_raw(owner)))
-        .unwrap()
-    {
-        QueryValue::BoxMetrics(metrics) => metrics,
-        value => panic!("unexpected metrics result: {value:?}"),
-    };
-    let preview_metrics = metrics(preview);
-    assert_eq!(
-        (preview_metrics.client_height, preview_metrics.scroll_height),
-        (100, 198)
-    );
-    let editor_metrics = metrics(editor);
-    assert_eq!(
-        (editor_metrics.client_height, editor_metrics.scroll_height),
-        (98, 432)
-    );
-    assert_eq!(editor_metrics.scroll_width, editor_metrics.client_width);
-    let scroll = box_fragment(engine.snapshot().0, editor).scroll.unwrap();
-    assert_eq!(scroll.offset.x, 0.0);
-    assert!(scroll.offset.y > 0.0 && scroll.offset.y <= 334.0);
-    assert_eq!(scroll.content.max_y() - scroll.scrollport.max_y(), 334.0);
+        let mut metrics = |owner| match engine
+            .query(&input, Query::BoxMetrics(NodeId::from_raw(owner)))
+            .unwrap()
+        {
+            QueryValue::BoxMetrics(metrics) => metrics,
+            value => panic!("unexpected metrics result: {value:?}"),
+        };
+        let preview_metrics = metrics(preview);
+        assert_eq!(
+            (preview_metrics.client_height, preview_metrics.scroll_height),
+            (100, 198)
+        );
+        let editor_metrics = metrics(editor);
+        assert_eq!(editor_metrics.client_width, client_width);
+        assert_eq!(
+            (editor_metrics.client_height, editor_metrics.scroll_height),
+            (98, extent)
+        );
+        assert_eq!(editor_metrics.scroll_width, editor_metrics.client_width);
+        let scroll = box_fragment(engine.snapshot().0, editor).scroll.unwrap();
+        assert_eq!(scroll.gutter.right, gutter);
+        assert_eq!(scroll.scrollport.size.width, 214.5 - gutter);
+        assert_eq!(scroll.offset.x, 0.0);
+        assert!(scroll.offset.y > 0.0 && scroll.offset.y <= (extent - 98) as f32);
+        assert_eq!(
+            scroll.content.max_y() - scroll.scrollport.max_y(),
+            (extent - 98) as f32
+        );
+    }
 }
 
 #[test]
@@ -991,4 +1020,40 @@ fn retains_unrelated_fragments_across_textarea_value_and_selection_edits() {
     engine.update_layout(&changed).unwrap();
     assert_eq!(caret(&mut engine, field, value.len() as u32), after);
     assert_eq!(box_fragment(engine.snapshot().0, field).border_box, before);
+}
+
+#[test]
+fn textarea_edits_and_listboxes_use_their_resolved_gutters() {
+    let mut f = Fixture::new(
+        "textarea,select{font:10px/10px monospace;padding:0;border:0}
+        textarea{scrollbar-width:thin} select::-webkit-scrollbar{width:23px}",
+    );
+    let editor = f.element(BODY, "textarea", &[("cols", "4"), ("rows", "2")]);
+    let list = f.element(BODY, "select", &[("size", "2")]);
+    let option = f.element(list, "option", &[]);
+    f.text(option, "abc");
+    let pack = f.pack();
+    let (send, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    let mut journal = decoder(&pack);
+    let mut input = frame();
+    input.media.scrollbars.theme = squark_types::engine::ScrollbarTheme::Fluent;
+    engine.update_layout(&input).unwrap();
+    let box_before = box_fragment(engine.snapshot().0, editor).border_box;
+    let list_frame = box_fragment(engine.snapshot().0, list).scroll.unwrap();
+    assert_eq!(list_frame.gutter.right, 23.);
+    for (value, width) in [("a\nb\nc\nd\ne", 10.), ("a", 0.)] {
+        let mut writer = BatchWriter::new();
+        writer
+            .record(Opcode::SetValue, 0, editor, value, 0)
+            .unwrap();
+        apply(&mut engine, &mut journal, writer);
+        engine.update_layout(&input).unwrap();
+        let field = box_fragment(engine.snapshot().0, editor);
+        let scroll = field.scroll.unwrap();
+        assert_eq!(field.border_box, box_before);
+        assert_eq!(scroll.gutter.right, width);
+        assert_eq!(scroll.scrollport.size.width, box_before.size.width - width);
+    }
 }

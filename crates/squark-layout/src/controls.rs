@@ -497,6 +497,14 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
         control.intrinsic,
         control.metrics,
     );
+    let gutter = tree[id].gutter;
+    let mut intrinsic = intrinsic;
+    if kind == Kind::Multiline {
+        intrinsic.width = (intrinsic.width - gutter.left - gutter.right).max(0.0);
+    }
+    if matches!(kind, Kind::List | Kind::Multiline) {
+        intrinsic.height = (intrinsic.height - gutter.bottom).max(0.0);
+    }
     let calcs = tree.calcs.clone();
     let resolve = |handle, basis| calcs.resolve(handle, basis);
     let style = &tree[id].style;
@@ -573,6 +581,25 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
         } else {
             baseline + line as f32 * row_step - measured.baselines.first.unwrap_or_default()
         };
+        if kind == Kind::Multiline
+            && let Content::Inline(inline) = &tree[child].content
+            && let Some(layout) = &inline.layout
+        {
+            let origin = squark_types::Point {
+                x: padding.left,
+                y: padding.top,
+            };
+            let port = squark_types::Rect::new(origin.x, origin.y, width, height);
+            let content = crate::editing::overflow(layout, origin, port, false);
+            let rect = taffy::Rect {
+                left: (content.origin.x - padding.left).min(0.0),
+                top: 0.0,
+                right: content.max_x() + padding.right,
+                bottom: content.max_y() + padding.bottom,
+            };
+            output.scrollable_overflow_rect =
+                taffy::ScrollableOverflow::new(rect, output.scrollable_overflow_rect.is_reversed());
+        }
         tree[child].layout = Layout {
             size: measured.size,
             location: taffy::Point { x, y },
@@ -592,6 +619,24 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
 }
 
 impl Control {
+    pub(crate) fn set_textarea_gutter(
+        &mut self,
+        css: &Css,
+        theme: squark_types::engine::ScrollbarTheme,
+    ) {
+        use style::values::specified::{box_::Overflow, ui::ScrollbarWidth};
+        let standard = match css.get_scrollbar_width() {
+            ScrollbarWidth::None => 0.0,
+            width => theme.gutter(*width == ScrollbarWidth::Thin),
+        };
+        if matches!(css.get_overflow_y(), Overflow::Scroll | Overflow::Auto) {
+            self.intrinsic.width += standard - 15.0;
+        }
+        if *css.get_overflow_x() == Overflow::Scroll {
+            self.intrinsic.height += standard;
+        }
+    }
+
     pub(crate) fn selected_rows(&self) -> impl Iterator<Item = usize> + '_ {
         self.rows
             .iter()

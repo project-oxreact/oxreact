@@ -6,6 +6,7 @@ use super::*;
 
 fn input(target: NodeId, time: Instant, request: u32, input: Input) -> InputTask {
     InputTask {
+        document: squark_types::DocumentId::ROOT,
         request,
         target,
         related: NodeId::from_raw(0),
@@ -375,6 +376,7 @@ fn radix_traps_focus_in_a_portal_and_dismisses_on_escape_and_outside_pointer() {
             Input::Pointer {
                 kind: PointerKind::Down,
                 boundary_update: false,
+                scrollbar: false,
                 click_count: None,
                 id: 1,
                 device: PointerType::Mouse,
@@ -573,7 +575,7 @@ fn tab_uses_positive_order_then_document_order_and_escape_clears_search() {
 
 fn sample(owner: NodeId, left: f32, top: f32, generation: u64) -> ScrollOffset {
     ScrollOffset {
-        owner,
+        owner: squark_types::DocumentId::ROOT.node(owner),
         offset: Point { x: left, y: top },
         generation,
     }
@@ -749,6 +751,7 @@ fn pointer_selects_text_using_the_engine_caret_geometry() {
             Input::Pointer {
                 kind,
                 boundary_update: false,
+                scrollbar: false,
                 click_count: None,
                 id: 1,
                 device: PointerType::Mouse,
@@ -920,5 +923,55 @@ fn container_gutters_reflow_after_dom_and_stylesheet_edits() {
             )
             .unwrap(),
         "[[100,80,100],[77,69,100],[95,80,100],[100,80,100],[100,80,100]]"
+    );
+}
+
+#[test]
+fn scroll_into_view_aligns_with_the_usable_viewport() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner.eval(r#"
+        document.body.replaceChildren();
+        document.documentElement.style.cssText = 'overflow:scroll;scrollbar-gutter:stable both-edges';
+        document.body.style.cssText = 'margin:0;width:2000px;height:2000px';
+        globalThis.edge = document.body.appendChild(document.createElement('div'));
+        edge.style.cssText = 'position:absolute;left:1200px;top:1200px;width:40px;height:20px';
+        globalThis.port = document.body.appendChild(document.createElement('div'));
+        port.style.cssText = 'position:fixed;inset:0';
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 0)).unwrap();
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        edge.scrollIntoView({block:'end',inline:'end'});
+        const target = edge.getBoundingClientRect(), bounds = port.getBoundingClientRect();
+        [target.right === bounds.right, target.bottom === bounds.bottom, scrollY > 0];
+    "#
+            )
+            .unwrap(),
+        "[true,true,true]"
+    );
+}
+
+#[test]
+fn serializes_and_validates_inline_scrollbar_declarations() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r##"
+        const el = document.createElement('div');
+        el.setAttribute('style', 'scrollbar-gutter: both-edges stable; scrollbar-width: huge');
+        el.style.scrollbarWidth = 'thin';
+        el.style.scrollbarWidth = 'auto thin';
+        el.style.scrollbarColor = '#FF0000 #00FF00';
+        [el.style.scrollbarWidth, el.style.scrollbarGutter, el.style.scrollbarColor]
+    "##
+            )
+            .unwrap(),
+        r#"["thin","stable both-edges","rgb(255, 0, 0) rgb(0, 255, 0)"]"#
     );
 }

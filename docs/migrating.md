@@ -261,14 +261,14 @@ Full playbook: [`references/remix-react-router.md`](../skills/strange-quark-migr
     `<a download>`; Strange Quark shows native dialogs for both, but the app
     gets file contents, not paths;
   - `clipboard` becomes `navigator.clipboard`;
-  - `shell.openExternal` becomes `window.open`, which opens the system
-    browser;
+  - `shell.openExternal` becomes `window.open` for external URLs. App routes
+    can open in a separate native window. See [opening app windows](native-modules.md#opening-app-windows).
   - electron-store becomes `localStorage` or IndexedDB; existing user data
     is not carried over;
   - window size and title move to `squark.config.ts`.
 - **Stubbed:** arbitrary file-system access, spawning processes, native
   addons, `Tray`, `globalShortcut`, `autoUpdater`, notifications, deep
-  links, and more than one window. If the app's real work needs one of
+  links. If the app's real work needs one of
   these, write it as a [native module](native-modules.md) instead, or
   expect *partially viable* or *blocked*.
 - **Watch for:** an app whose main job is file-system or process work in
@@ -288,6 +288,8 @@ optional compatibility module:
 - **Kept:**
   - the frontend runs unchanged, through `@strange-quark/tauri`, which
     provides the surface `@tauri-apps/api` and the official plugins call;
+  - labeled `WebviewWindow` instances open app routes and support lookup,
+    targeted events, title changes, zoom and close handling;
   - the Rust core's commands, `State`, events, menus, and the dialog and
     opener plugins compile unchanged as a
     [native module](native-modules.md#tauri-apps) against the
@@ -315,8 +317,9 @@ It goes the same way as Electron:
 - **Replaced:** each typed RPC call to the Bun side gets a web equivalent
   from the Electron list above.
 - **Stubbed:** Bun-side file access, `Bun.spawn`, `bun:sqlite`, tray,
-  menus and the updater. More than one `BrowserView` or window counts
-  against the verdict, since Strange Quark has one window.
+  menus and the updater. Separate windows can load routes in the packed
+  app and exchange messages through `postMessage`. Check embedded
+  `BrowserView` layout and separate HTML entries individually.
 
 Full playbook: [`references/electrobun.md`](../skills/strange-quark-migrate/references/electrobun.md).
 

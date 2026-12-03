@@ -45,13 +45,23 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
     crate::process_start();
     let viewport = screenshot_viewport(&request)?;
     let pack = Arc::new(open_pack(&request.input)?);
+    let label = crate::native::primary_label(crate::document::manifest(&pack)?.as_ref()).to_owned();
     initialize_v8();
     let (document, render, hits) = pipeline::connect();
     let pending_canvas = document.pending_canvas();
     let shutdown = DocumentShutdown::default();
     let (tasks, document_tasks) = mpsc::channel();
+    let media = desktop_media(None);
+    #[cfg(target_os = "macos")]
+    let media = {
+        let mut media = media;
+        if std::env::var("SQUARK_TEST_CLASSIC_SCROLLBARS").as_deref() == Ok("1") {
+            media.scrollbars.theme = squark_types::engine::ScrollbarTheme::MacLegacy;
+        }
+        media
+    };
     tasks
-        .send(DocumentTask::Media(desktop_media(None)))
+        .send(DocumentTask::Media(media))
         .map_err(|error| failure("ThreadError", error))?;
     let clipboard = MemoryClipboard::default();
     let service_clipboard = clipboard.clone();
@@ -101,8 +111,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
                     (document_tasks, wake_tasks),
                     document,
                     HostRuntime {
-                        location: None,
-                        window_context: None,
+                        document: None,
                         test_control: true,
                         clipboard: ClipboardMode::Memory(service_clipboard),
                         file_dialogs: FileDialogMode::Queued(service_file_dialogs),
@@ -124,6 +133,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
             })
             .map_err(|error| failure("ThreadError", error))?;
         let mut session = Session {
+            label,
             viewport,
             hits,
             render,
@@ -171,6 +181,7 @@ enum Event {
 }
 
 struct Session {
+    label: String,
     viewport: Viewport,
     hits: Arc<HitSnapshots>,
     render: RenderPipeline,
@@ -338,7 +349,7 @@ impl Session {
                 Request::WindowList {} => control::send(
                     reply,
                     Ok(json!({"windows": [{
-                        "windowId": AppWindowId::PRIMARY.to_string(), "label": "main", "focused": true, "ready": true
+                        "windowId": AppWindowId::PRIMARY.to_string(), "label": self.label, "focused": true, "ready": true
                     }]})),
                 ),
                 Request::OpenWindow { .. } => {
@@ -483,7 +494,7 @@ impl Session {
         let id = frame.id;
         let ime_area = frame
             .frame
-            .ime_area
+            .window_ime_area()
             .and_then(|rect| CursorArea::new(rect, frame.viewport.scale));
         let scene = self
             .gpu

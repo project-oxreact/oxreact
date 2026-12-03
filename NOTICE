@@ -19,7 +19,8 @@ and crates/squark-layout/src/css.rs.
 
 Servo Stylo 0.24.0, used under MPL-2.0, in vendor/stylo. Commit
 32359dc3f17780ee269980cb7a3a7f8597a1dc0e. Local patches cover SVG pointer events, font sizing, the
-scrollbar-gutter longhand and WebKit scrollbar part selectors and matching.
+scrollbar-gutter longhand, WebKit scrollbar part selectors and matching, and
+viewport unit resolution with unconditional root scrollbar gutters.
 vendor/stylo/PATCHES.md lists the affected files. They remain under MPL-2.0.
 
 Linebender Parley Engine 0.13.0, used under MIT, in vendor/parley_engine.
@@ -38,8 +39,9 @@ licence texts, OFL-*.txt:
 
 web-platform-tests contributors, used under the 3-Clause BSD licence.
 Commit f4d3f2eba09697ebcb2f338b8f2d709a3ce85217.
-Unmodified DOM, UI Events, Pointer Events, ResizeObserver and
-IntersectionObserver test files and their licence are in tests/wpt/vendor/, and
+Unmodified DOM, iframe messaging, UI Events, Pointer Events, ResizeObserver,
+IntersectionObserver, CSS Scrollbars and CSS Overflow gutter tests and their
+licence are in tests/wpt/vendor/, and
 the Canvas 2D subset with a copy of the licence is in tests/wpt/canvas/vendor/.
 Its test font, tests/wpt/canvas/vendor/fonts/CanvasTest.ttf, is
 Copyright (c) 2010 Philip Taylor, under the MIT licence. The Ahem test font,

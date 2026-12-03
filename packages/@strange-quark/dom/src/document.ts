@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import { shared, sharedSymbol } from "./related-realms.js";
+
 import { canvasContext, canvasDataURL, canvasToBlob, resizeCanvas } from "./canvas.js";
 import type { CanvasRenderingContext2D } from "./canvas.js";
 
@@ -14,6 +16,7 @@ import {
 import { dataset, DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import { reflectedEvent } from "./handlers.js";
 import { FileList, fileList } from "./file-list.js";
+import { editingState, inputMode, isEditable, setEditingState } from "./editing/host.js";
 import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
@@ -61,6 +64,7 @@ type Attribute = {
 };
 
 type NodeState = {
+  interfaces: Map<string, Function>;
   id: number;
   type: number;
   owner: Document | null;
@@ -79,7 +83,20 @@ type NodeState = {
   /** The slot whose assign() lists this slottable. */
   manualSlot?: HTMLSlotElement | null;
 };
-const nodes = new WeakMap<Node, NodeState>();
+const nodes = shared("document.nodes", () => new WeakMap<Node, NodeState>());
+const nodeInterfaces = new Map<string, Function>();
+const interfaceNames = new WeakMap<Function, string>();
+
+/** Web IDL accepts a wrapper created in a different same-origin realm. */
+function implementsNode<T>(value: unknown, type: Function & { prototype: T }): value is T {
+  if (value instanceof type) return true;
+  const interfaces = nodes.get(value as Node)?.interfaces;
+  if (!interfaces || interfaces === nodeInterfaces) return false;
+  const name = interfaceNames.get(type);
+  const foreign = name && interfaces.get(name);
+  return !!foreign && value instanceof foreign;
+}
+
 const noChildren: readonly Node[] = [];
 
 type Allocator = { nextSlot: number };
@@ -90,9 +107,9 @@ type NodeTracker = {
   index: Map<number, TrackedNode>;
   decodingImages?: Set<HTMLImageElement>;
 };
-const runtimeNodes = new WeakMap<Journal, NodeTracker>();
+const runtimeNodes = shared("document.runtimeNodes", () => new WeakMap<Journal, NodeTracker>());
 
-const cleanupNodes = new FinalizationRegistry<TrackedNode>(
+const cleanupNodes = shared("document.cleanupNodes", () => new FinalizationRegistry<TrackedNode>(
   ({ id, tracker: { index, journal } }) => {
     // Mirror release detaches children. A parent and child retain each other
     // in JS, so an unreachable child can release its unreachable ancestors first.
@@ -108,7 +125,7 @@ const cleanupNodes = new FinalizationRegistry<TrackedNode>(
       index.delete(node.id);
     }
   },
-);
+));
 
 function rememberNode(journal: Journal | null, state: NodeState, node: Node, finalize: boolean): void {
   if (journal === null) return;
@@ -119,7 +136,7 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
   state.tracked = tracked;
   tracker.index.set(id, tracked);
   // The document belongs to the engine until the isolate is torn down.
-  if (finalize) cleanupNodes.register(node, tracked);
+  if (finalize) cleanupNodes.register(node, tracked, node);
 }
 
 type DocumentState = {
@@ -129,9 +146,15 @@ type DocumentState = {
   html: boolean;
   contentType: string;
   view: EventTarget | null;
+  frames?: FrameList;
+  frameNetwork?: FrameNetwork;
+  loaded?: () => void;
+  parsed?: boolean;
+  fallbackBase?: string;
+  baseElements?: boolean;
   loadScript?: (script: HTMLScriptElement) => void;
   platform?: PlatformActions;
-  navigateLink?: (url: string, blank: boolean) => void;
+  navigateLink?: (url: string, target: string, rel: string) => void;
   active: HTMLElement | null;
   focusChain: Element[];
   focusRevision: number;
@@ -162,7 +185,7 @@ export function installPlatformActions(document: Document, actions: PlatformActi
   documents.get(document)!.platform = actions;
 }
 
-export function installLinkNavigation(document: Document, navigate: (url: string, blank: boolean) => void): void {
+export function installLinkNavigation(document: Document, navigate: (url: string, target: string, rel: string) => void): void {
   documents.get(document)!.navigateLink = navigate;
 }
 
@@ -170,7 +193,7 @@ export function openExternal(document: Document, url: string): void {
   documents.get(document)!.platform?.openExternal?.(url);
 }
 
-const documents = new WeakMap<Document, DocumentState>();
+const documents = shared("document.documents", () => new WeakMap<Document, DocumentState>());
 let realmDocument: Document | undefined;
 
 function nodeState(node: Node): NodeState { return nodes.get(node)!; }
@@ -178,7 +201,7 @@ function nodeState(node: Node): NodeState { return nodes.get(node)!; }
 export function childrenOf(node: Node): readonly Node[] { return nodeState(node).children ?? noChildren; }
 
 function ownerOf(node: Node): Document {
-  return node instanceof Document ? node : nodeState(node).owner!;
+  return implementsNode(node, Document) ? node : nodeState(node).owner!;
 }
 
 export function defaultDocument(): Document {
@@ -262,7 +285,7 @@ export class Node extends EventTarget {
       },
     });
     if (node !== this) aliasEventTarget(this, node);
-    const state = { id, type, owner, parent: null, value };
+    const state = { id, type, owner, parent: null, value, interfaces: nodeInterfaces };
     nodes.set(node, state);
     if (owner !== null) rememberNode(documents.get(owner)!.journal, state, node, true);
     return node;
@@ -273,11 +296,11 @@ export class Node extends EventTarget {
   }
 
   override [defaultPassive](): boolean {
-    return this instanceof Document || this instanceof Element && this.ownerDocument.body === this;
+    return implementsNode(this, Document) || implementsNode(this, Element) && this.ownerDocument.body === this;
   }
 
   override [eventParent](event: Event, _origin: EventTarget): EventTarget | null {
-    if (this instanceof Document) return event.type === "load" ? null : this.defaultView;
+    if (implementsNode(this, Document)) return event.type === "load" ? null : this.defaultView;
     return nodeState(this).assignedSlot ?? this.parentNode;
   }
 
@@ -300,12 +323,23 @@ export class Node extends EventTarget {
 
   get ownerDocument(): Document | null { return nodeState(this).owner; }
   get parentNode(): Node | null { return nodeState(this).parent; }
-  get parentElement(): Element | null { return this.parentNode instanceof Element ? this.parentNode : null; }
+  get parentElement(): Element | null { return implementsNode(this.parentNode, Element) ? this.parentNode : null; }
   get firstChild(): Node | null { return childrenOf(this)[0] ?? null; }
   get lastChild(): Node | null { return childrenOf(this).at(-1) ?? null; }
   get nextSibling(): Node | null { return sibling(this, 1); }
   get previousSibling(): Node | null { return sibling(this, -1); }
-  get isConnected(): boolean { return shadowIncludingRoot(this) instanceof Document; }
+  get baseURI(): string {
+    const doc = ownerOf(this), state = documents.get(doc)!;
+    const fallback = state.fallbackBase ?? doc.URL;
+    if (state.baseElements) {
+      for (const node of descendants(doc)) {
+        if (node instanceof HTMLElement && node.localName === "base" && node.hasAttribute("href"))
+          return frameURL(node.getAttribute("href")!, fallback)?.href ?? fallback;
+      }
+    }
+    return fallback;
+  }
+  get isConnected(): boolean { return implementsNode(shadowIncludingRoot(this), Document); }
 
   get childNodes(): NodeList<Node> {
     let list = nodeLists.get(this);
@@ -368,13 +402,13 @@ export class Node extends EventTarget {
       return this.nodeValue;
     }
     const text: string[] = [];
-    for (const node of descendants(this)) if (node instanceof Text) text.push(node.data);
+    for (const node of descendants(this)) if (implementsNode(node, Text)) text.push(node.data);
     return text.join("");
   }
 
   set textContent(value: string | null) {
     if (this.nodeValue !== null) this.nodeValue = value;
-    else if (this instanceof Element || this instanceof DocumentFragment) {
+    else if (implementsNode(this, Element) || implementsNode(this, DocumentFragment)) {
       const text = value == null ? "" : String(value);
       this.replaceChildren(...(text === "" ? [] : [text]));
     }
@@ -404,7 +438,7 @@ export class Node extends EventTarget {
 
   normalize(): void {
     for (let child = this.firstChild; child !== null;) {
-      if (!(child instanceof Text)) {
+      if (!implementsNode(child, Text)) {
         child.normalize();
         child = child.nextSibling;
         continue;
@@ -416,7 +450,7 @@ export class Node extends EventTarget {
         continue;
       }
       const merged: Text[] = [];
-      for (let next = child.nextSibling; next instanceof Text; next = next.nextSibling) merged.push(next);
+      for (let next = child.nextSibling; implementsNode(next, Text); next = next.nextSibling) merged.push(next);
       if (merged.length !== 0) {
         let length = child.length;
         replaceCharacterData(child, length, 0, merged.map(text => text.data).join(""));
@@ -432,8 +466,8 @@ export class Node extends EventTarget {
   }
 
   cloneNode(deep = false): Node {
-    if (this instanceof ShadowRoot) fail("NotSupportedError", "A shadow root cannot be cloned");
-    if (this instanceof Attr) return cloneNodeInto(this, this.ownerDocument, false);
+    if (implementsNode(this, ShadowRoot)) fail("NotSupportedError", "A shadow root cannot be cloned");
+    if (implementsNode(this, Attr)) return cloneNodeInto(this, this.ownerDocument, false);
     return cloneNodeInto(this, ownerOf(this), Boolean(deep), !inTemplateContents(this));
   }
 }
@@ -546,7 +580,7 @@ abstract class ParentNode extends Node {
   get children(): HTMLCollection<Element> {
     let list = elementLists.get(this);
     if (list === undefined) {
-      list = new HTMLCollection(() => childrenOf(this).filter((child) => child instanceof Element));
+      list = new HTMLCollection(() => childrenOf(this).filter((child) => implementsNode(child, Element)));
       elementLists.set(this, list);
     }
     return list;
@@ -571,7 +605,7 @@ function collection(node: Node, key: string, filter: (element: Element) => boole
   let list = cache.get(key);
   if (list === undefined) {
     list = new HTMLCollection(() => [...descendants(node)].filter(
-      (child): child is Element => child instanceof Element && filter(child),
+      (child): child is Element => implementsNode(child, Element) && filter(child),
     ));
     cache.set(key, list);
   }
@@ -610,7 +644,7 @@ function convertNodes(context: Node, values: (Node | string)[]): Node[] {
 
 function neighborElement(node: Node, direction: number): Element | null {
   for (let candidate = sibling(node, direction); candidate !== null; candidate = sibling(candidate, direction)) {
-    if (candidate instanceof Element) return candidate;
+    if (implementsNode(candidate, Element)) return candidate;
   }
   return null;
 }
@@ -671,7 +705,7 @@ function replaceCharacterData(node: Node, offset: number, count: number, data: s
   const oldValue = state.value!;
   state.value = oldValue.slice(0, offset) + data + oldValue.slice(offset + count);
   journalFor(node)?.record(Opcode.SetText, nodeId(node), state.value, 0);
-  if (node instanceof Text && node.parentNode instanceof HTMLStyleElement) syncStyleText(node.parentNode, true);
+  if (implementsNode(node, Text) && implementsNode(node.parentNode, HTMLStyleElement)) syncStyleText(node.parentNode, true);
   queueMutation(node, { type: "characterData", oldValue });
   rangesReplaceData(node, offset, count, data.length);
 }
@@ -703,9 +737,9 @@ export class Text extends CharacterData {
 
   get wholeText(): string {
     let first: Text = this;
-    while (first.previousSibling instanceof Text) first = first.previousSibling;
+    while (implementsNode(first.previousSibling, Text)) first = first.previousSibling;
     let value = "";
-    for (let node: Node | null = first; node instanceof Text; node = node.nextSibling) value += node.data;
+    for (let node: Node | null = first; implementsNode(node, Text); node = node.nextSibling) value += node.data;
     return value;
   }
 }
@@ -737,7 +771,7 @@ export class DocumentType extends Node {
 
 function byId(parent: Node, id: string): Element | null {
   if (id === "") return null;
-  for (const node of descendants(parent)) if (node instanceof Element && node.getAttributeNS(null, "id") === id) return node;
+  for (const node of descendants(parent)) if (implementsNode(node, Element) && node.getAttributeNS(null, "id") === id) return node;
   return null;
 }
 
@@ -764,7 +798,7 @@ type ShadowRootState = ShadowRootInit & {
   adopted: AdoptedSheets;
   styleSheets?: StyleSheetList;
 };
-const shadowStates = new WeakMap<ShadowRoot, ShadowRootState>();
+const shadowStates = shared("document.shadowStates", () => new WeakMap<ShadowRoot, ShadowRootState>());
 const shadowToken = Symbol("ShadowRoot constructor");
 
 function shadowState(root: ShadowRoot): ShadowRootState { return shadowStates.get(root)!; }
@@ -795,7 +829,7 @@ export class ShadowRoot extends DocumentFragment {
 
   override [eventParent](event: Event, origin: EventTarget): EventTarget | null {
     // A non-composed event stops at the root of the tree it started in.
-    if (!event.composed && origin instanceof Node && rootOf(origin) === this) return null;
+    if (!event.composed && implementsNode(origin, Node) && rootOf(origin) === this) return null;
     return shadowState(this).host;
   }
 
@@ -882,9 +916,9 @@ function htmlWithShadowRoots(node: Element | ShadowRoot, options?: GetHTMLOption
         (shadow.serializable ? ` shadowrootserializable=""` : "") + (shadow.clonable ? ` shadowrootclonable=""` : "") +
         ">" + children(shadow) + "</template>";
     }
-    const content = parent instanceof TemplateElement ? parent.content ?? parent : parent;
+    const content = implementsNode(parent, TemplateElement) ? parent.content ?? parent : parent;
     for (const child of childrenOf(content)) {
-      if (!(child instanceof Element)) {
+      if (!implementsNode(child, Element)) {
         html += serializeHTML(child);
         continue;
       }
@@ -960,7 +994,7 @@ export class Element extends ParentNode {
 
   get innerHTML(): string { return documents.get(this.ownerDocument)!.html ? htmlChildren(this) : xmlChildren(this); }
   set innerHTML(value: string) {
-    const target = this instanceof TemplateElement ? this.content ?? this : this;
+    const target = implementsNode(this, TemplateElement) ? this.content ?? this : this;
     const html = value == null ? "" : String(value);
     if (html === "") {
       target.replaceChildren();
@@ -970,7 +1004,7 @@ export class Element extends ParentNode {
   }
 
   insertAdjacentElement(position: string, element: Element): Element | null {
-    if (!(element instanceof Element)) throw new TypeError("Expected an Element");
+    if (!implementsNode(element, Element)) throw new TypeError("Expected an Element");
     const target = adjacentPosition(this, position);
     if (target === null) return null;
     target.parent.insertBefore(element, target.before);
@@ -984,12 +1018,12 @@ export class Element extends ParentNode {
 
   insertAdjacentHTML(position: string, html: string): void {
     const target = adjacentPosition(this, position);
-    if (target === null || target.parent instanceof Document) {
+    if (target === null || implementsNode(target.parent, Document)) {
       fail("NoModificationAllowedError", "The position has no element or fragment parent");
     }
     const document = this.ownerDocument;
     const parent = target.parent;
-    const context = parent instanceof Element && parent !== document.documentElement ?
+    const context = implementsNode(parent, Element) && parent !== document.documentElement ?
       parent : document.body ?? document.createElement("body");
     mutate(parent, parseMarkup(context, String(html)), target.before);
   }
@@ -1034,6 +1068,10 @@ export class Element extends ParentNode {
       const current = () => nodeState(this).attributes?.get(STYLE_KEY)?.value ?? null;
       style = new CSSStyleDeclaration({
         read: current,
+        specified: (name, value) => {
+          const host = documents.get(this.ownerDocument)?.cssom;
+          return host?.cssSpecifiedValue ? host.cssSpecifiedValue(name, value) : value;
+        },
         commit: (text, changes) => {
           const oldValue = current();
           storeAttribute(this, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text });
@@ -1126,7 +1164,7 @@ export class Element extends ParentNode {
   }
 
   setAttributeNode(attr: Attr): Attr | null {
-    if (!(attr instanceof Attr)) throw new TypeError("Expected an Attr");
+    if (!implementsNode(attr, Attr)) throw new TypeError("Expected an Attr");
     const state = attrStates.get(attr)!;
     if (state.element === this) return attr;
     if (state.element !== null) fail("InUseAttributeError", "The attribute is in use by another element");
@@ -1151,7 +1189,7 @@ export class Element extends ParentNode {
   setAttributeNodeNS(attr: Attr): Attr | null { return this.setAttributeNode(attr); }
 
   removeAttributeNode(attr: Attr): Attr {
-    if (!(attr instanceof Attr)) throw new TypeError("Expected an Attr");
+    if (!implementsNode(attr, Attr)) throw new TypeError("Expected an Attr");
     const state = attrStates.get(attr)!;
     const attribute = state.element === this ? nodeState(this).attributes?.get(state.key) : undefined;
     if (attribute === undefined) fail("NotFoundError", "The attribute is not on this element");
@@ -1206,8 +1244,8 @@ reflect(Element.prototype, { slot: "slot" });
 // Attr nodes are created on demand and stay the same object while their
 // attribute is on the element. A removed attribute's node keeps its last value.
 type AttrState = { element: Element | null; key: string; detached: Attribute };
-const attrStates = new WeakMap<Attr, AttrState>();
-const attrNodes = new WeakMap<Element, Map<string, Attr>>();
+const attrStates = shared("document.attrStates", () => new WeakMap<Attr, AttrState>());
+const attrNodes = shared("document.attrNodes", () => new WeakMap<Element, Map<string, Attr>>());
 const attrToken = Symbol("Attr constructor");
 
 function attrCache(element: Element): Map<string, Attr> {
@@ -1375,7 +1413,7 @@ export class NamedNodeMap implements Iterable<Attr> {
 }
 Object.defineProperty(NamedNodeMap.prototype, Symbol.toStringTag, { value: "NamedNodeMap", configurable: true });
 
-const attributeChanged = Symbol("attribute changed");
+const attributeChanged: unique symbol = sharedSymbol("document.attributeChanged") as typeof attributeChanged;
 
 export function stateOn(element: Element, mask: number, enabled: boolean): void {
   journalFor(element)?.record(Opcode.SetState, nodeId(element), enabled ? mask : 0, mask);
@@ -1393,12 +1431,12 @@ type TextControl = HTMLInputElement | HTMLTextAreaElement;
 const editableInputTypes = new Set(["text", "search", "url", "tel", "password", "email", "number"]);
 
 function textControl(element: EventTarget | null): element is TextControl {
-  return element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement && editableInputTypes.has(element.type);
+  return implementsNode(element, HTMLTextAreaElement) || implementsNode(element, HTMLInputElement) && editableInputTypes.has(element.type);
 }
 
 function formControl(element: Element): element is HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement | HTMLSelectElement {
-  return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
-    element instanceof HTMLButtonElement || element instanceof HTMLSelectElement;
+  return implementsNode(element, HTMLInputElement) || implementsNode(element, HTMLTextAreaElement) ||
+    implementsNode(element, HTMLButtonElement) || implementsNode(element, HTMLSelectElement);
 }
 
 export function disabledControl(element: Element): boolean {
@@ -1413,7 +1451,7 @@ export function disabledControl(element: Element): boolean {
 }
 
 function naturalTabIndex(element: HTMLElement): number {
-  return formControl(element) || element instanceof HTMLIFrameElement ||
+  return formControl(element) || implementsNode(element, HTMLIFrameElement) ||
     (element.localName === "a" || element.localName === "area") && element.hasAttribute("href") ||
     editableHost(element) ? 0 : -1;
 }
@@ -1438,7 +1476,7 @@ function renderedStyle(element: Element, property: "display" | "visibility"): st
 /** The nearest element among the flat tree ancestors. */
 function flatParentElement(node: Node): Element | null {
   for (let parent = flatTreeParent(node); parent !== null; parent = flatTreeParent(parent)) {
-    if (parent instanceof Element) return parent;
+    if (implementsNode(parent, Element)) return parent;
   }
   return null;
 }
@@ -1457,7 +1495,7 @@ function displayed(element: Element, known: Map<Element, boolean>): boolean {
 }
 
 function focusable(element: HTMLElement, known = new Map<Element, boolean>()): boolean {
-  if (!element.isConnected || disabledControl(element) || element instanceof HTMLInputElement && element.type === "hidden") return false;
+  if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
   if (!/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && naturalTabIndex(element) < 0) return false;
   return displayed(element, known) && !["hidden", "collapse"].includes(renderedStyle(element, "visibility"));
 }
@@ -1466,7 +1504,7 @@ function focusable(element: HTMLElement, known = new Map<Element, boolean>()): b
 export function elementChain(target: Node | null): Element[] {
   const chain: Element[] = [];
   for (let node = target; node !== null; node = flatTreeParent(node)) {
-    if (node instanceof Element) chain.push(node);
+    if (implementsNode(node, Element)) chain.push(node);
   }
   return chain;
 }
@@ -1492,7 +1530,7 @@ function focusDelegate(host: Element, known = new Map<Element, boolean>()): HTML
   }
   for (const node of descendants(shadow)) {
     if (node instanceof HTMLElement && focusable(node, known) && !delegatesFocus(node)) return node;
-    if (node instanceof Element && delegatesFocus(node)) {
+    if (implementsNode(node, Element) && delegatesFocus(node)) {
       const inner = focusDelegate(node, known);
       if (inner !== null) return inner;
     }
@@ -1665,14 +1703,14 @@ export function noteKeyboardModality(document: Document): void {
 /** A focus navigation scope owner: a shadow host, or a slot in a shadow tree. */
 function scopeOwner(element: Element): boolean {
   return nodeState(element).shadow !== undefined ||
-    element instanceof HTMLSlotElement && nodeState(rootOf(element)).host !== undefined;
+    implementsNode(element, HTMLSlotElement) && nodeState(rootOf(element)).host !== undefined;
 }
 
 /** Children in the flat tree, which is also how focus navigation scopes nest. */
 function flatChildren(node: Node): readonly Node[] {
   const shadow = nodeState(node).shadow;
   if (shadow !== undefined) return childrenOf(shadow);
-  if (node instanceof HTMLSlotElement && nodeState(rootOf(node)).host !== undefined) {
+  if (implementsNode(node, HTMLSlotElement) && nodeState(rootOf(node)).host !== undefined) {
     const assigned = slotState(node).assigned;
     if (assigned.length !== 0) return assigned;
   }
@@ -1705,7 +1743,7 @@ function navigationOrder(owner: Node, known: Map<Element, boolean>): HTMLElement
   const pending = [...flatChildren(owner)].reverse();
   while (pending.length !== 0) {
     const node = pending.pop()!;
-    if (!(node instanceof Element)) continue;
+    if (!implementsNode(node, Element)) continue;
     const owns = scopeOwner(node);
     if (node instanceof HTMLElement) {
       const attribute = tabindexAttribute(node);
@@ -1734,7 +1772,7 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
   const previous = documents.get(document)!.active;
   const radioGroups = new Map<string, Map<HTMLFormElement | null, HTMLInputElement>>();
   for (const node of order) {
-    if (!(node instanceof HTMLInputElement) || node.type !== "radio" || node.name === "") continue;
+    if (!implementsNode(node, HTMLInputElement) || node.type !== "radio" || node.name === "") continue;
     let groups = radioGroups.get(node.name);
     if (groups === undefined) radioGroups.set(node.name, groups = new Map());
     const form = node.form;
@@ -1743,7 +1781,7 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
       groups.set(form, node);
     }
   }
-  const stops = order.filter(node => !(node instanceof HTMLInputElement) || node.type !== "radio" ||
+  const stops = order.filter(node => !implementsNode(node, HTMLInputElement) || node.type !== "radio" ||
     node.name === "" || radioGroups.get(node.name)!.get(node.form) === node);
   const step = backwards ? -1 : 1;
   const index = previous === null ? -1 : stops.indexOf(previous);
@@ -1818,6 +1856,12 @@ export class HTMLElement extends Element {
     markCustom(this, definition);
   }
 
+  get contentEditable(): string { return editingState(this); }
+  set contentEditable(value: string) { setEditingState(this, value); }
+  get isContentEditable(): boolean { return isEditable(this); }
+  get inputMode(): string { return inputMode(this); }
+  set inputMode(value: string) { this.setAttribute("inputmode", String(value)); }
+
   get innerText(): string {
     const bindings = documents.get(this.ownerDocument)!.bindings;
     return renderedInnerText(this, bindings === undefined ?
@@ -1874,12 +1918,13 @@ export class HTMLElement extends Element {
   }
 
   [attributeChanged](name: string, _oldValue?: string | null): void {
-    if (name === "disabled" && (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement ||
-      this instanceof HTMLSelectElement || this instanceof HTMLOptionElement || this instanceof HTMLButtonElement ||
+    if (name === "href" && this.localName === "base") documents.get(this.ownerDocument)!.baseElements = true;
+    if (name === "disabled" && (implementsNode(this, HTMLInputElement) || implementsNode(this, HTMLTextAreaElement) ||
+      implementsNode(this, HTMLSelectElement) || implementsNode(this, HTMLOptionElement) || implementsNode(this, HTMLButtonElement) ||
       this.localName === "fieldset" || this.localName === "optgroup")) {
       stateOn(this, ElementState.Disabled, this.hasAttribute(name));
     }
-    if (name === "readonly" && (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement)) {
+    if (name === "readonly" && (implementsNode(this, HTMLInputElement) || implementsNode(this, HTMLTextAreaElement))) {
       stateOn(this, ElementState.ReadOnly, this.hasAttribute(name));
     }
   }
@@ -1902,10 +1947,10 @@ export function formFor(element: HTMLElement): HTMLFormElement | null {
   const explicit = element.getAttribute("form");
   if (explicit !== null) {
     const form = element.isConnected && element.ownerDocument.getElementById(explicit);
-    return form instanceof HTMLFormElement ? form : null;
+    return implementsNode(form, HTMLFormElement) ? form : null;
   }
   for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
-    if (parent instanceof HTMLFormElement) return parent;
+    if (implementsNode(parent, HTMLFormElement)) return parent;
   }
   return null;
 }
@@ -1951,7 +1996,7 @@ export function queueDocumentTask(document: Document, task: () => void): void {
 }
 
 function selectRange(element: TextControl, start: number, end: number, direction?: string): void {
-  if (element instanceof HTMLInputElement && !selectionTypes.has(element.type)) {
+  if (implementsNode(element, HTMLInputElement) && !selectionTypes.has(element.type)) {
     fail("InvalidStateError", "The input type does not support selection");
   }
   setTextSelection(element, start >>> 0, end >>> 0, direction);
@@ -1970,11 +2015,12 @@ function moveCaret(element: TextControl, value: string): void {
 const inputTypes = new Set("button checkbox color date datetime-local email file hidden image month number password radio range reset search submit tel text time url week".split(" "));
 const attrValueTypes = new Set(["button", "hidden", "image", "reset", "submit", "checkbox", "radio"]);
 
-const userValue = Symbol("user value");
-const userChecked = Symbol("user checked");
-const cloneInput = Symbol("clone input state");
-const resetControl = Symbol("reset control");
-const openFile = Symbol("open file picker");
+const userValue: unique symbol = sharedSymbol("document.userValue") as typeof userValue;
+const userChecked: unique symbol = sharedSymbol("document.userChecked") as typeof userChecked;
+const cloneInput: unique symbol = sharedSymbol("document.cloneInput") as typeof cloneInput;
+const copiedInputState: unique symbol = sharedSymbol("document.copiedInputState") as typeof copiedInputState;
+const resetControl: unique symbol = sharedSymbol("document.resetControl") as typeof resetControl;
+const openFile: unique symbol = sharedSymbol("document.openFile") as typeof openFile;
 
 export class HTMLInputElement extends HTMLElement {
   #value: string | null = null;
@@ -2096,10 +2142,15 @@ export class HTMLInputElement extends HTMLElement {
   }
 
   [cloneInput](copy: HTMLInputElement): void {
-    copy.#value = this.#value;
-    copy.#checked = this.#checked;
-    if (this.#value !== null) writeValue(copy, copy.value);
-    if (this.#checked !== null) stateOn(copy, ElementState.Checked, copy.checked);
+    // The copy can belong to a different realm's HTMLInputElement class.
+    copy[copiedInputState](this.#value, this.#checked);
+  }
+
+  [copiedInputState](value: string | null, checked: boolean | null): void {
+    this.#value = value;
+    this.#checked = checked;
+    if (value !== null) writeValue(this, this.value);
+    if (checked !== null) stateOn(this, ElementState.Checked, this.checked);
   }
 
   [resetControl](): void {
@@ -2115,7 +2166,7 @@ export class HTMLInputElement extends HTMLElement {
     if (this.type !== "radio" || this.name === "") return;
     const form = this.form;
     for (const sibling of descendants(this.getRootNode())) {
-      if (sibling !== this && sibling instanceof HTMLInputElement && sibling.type === "radio" &&
+      if (sibling !== this && implementsNode(sibling, HTMLInputElement) && sibling.type === "radio" &&
           sibling.name === this.name && sibling.form === form) yield sibling;
     }
   }
@@ -2207,12 +2258,12 @@ reflect(HTMLTextAreaElement.prototype, { disabled: "disabled", readOnly: "readon
 
 function selectFor(option: HTMLOptionElement): HTMLSelectElement | null {
   const parent = option.parentElement;
-  return parent instanceof HTMLSelectElement ? parent :
-    parent?.localName === "optgroup" && parent.parentElement instanceof HTMLSelectElement ? parent.parentElement : null;
+  return implementsNode(parent, HTMLSelectElement) ? parent :
+    parent?.localName === "optgroup" && implementsNode(parent.parentElement, HTMLSelectElement) ? parent.parentElement : null;
 }
 
-const selectionState = Symbol("set selectedness");
-const resetOption = Symbol("reset option");
+const selectionState: unique symbol = sharedSymbol("document.selectionState") as typeof selectionState;
+const resetOption: unique symbol = sharedSymbol("document.resetOption") as typeof resetOption;
 
 export class HTMLOptionElement extends HTMLElement {
   #selected: boolean | null = null;
@@ -2256,7 +2307,7 @@ reflect(HTMLOptionElement.prototype, { disabled: "disabled" }, true);
 
 export class HTMLSelectElement extends HTMLElement {
   #options = new NodeList(() => [...descendants(this)].filter(
-    (option): option is HTMLOptionElement => option instanceof HTMLOptionElement && selectFor(option) === this,
+    (option): option is HTMLOptionElement => implementsNode(option, HTMLOptionElement) && selectFor(option) === this,
   ));
   declare name: string;
   declare disabled: boolean;
@@ -2320,17 +2371,17 @@ type FormControl = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | 
 
 function associatedControls(form: HTMLFormElement): FormControl[] {
   return [...descendants(form.getRootNode())].filter((node): node is FormControl =>
-    node instanceof Element && formControl(node) && node.form === form);
+    implementsNode(node, Element) && formControl(node) && node.form === form);
 }
 
 export class RadioNodeList extends NodeList<FormControl> {
   get value(): string {
-    for (const item of this) if (item instanceof HTMLInputElement && item.type === "radio" && item.checked) return item.value;
+    for (const item of this) if (implementsNode(item, HTMLInputElement) && item.type === "radio" && item.checked) return item.value;
     return "";
   }
   set value(value: string) {
     value = String(value);
-    for (const item of this) if (item instanceof HTMLInputElement && item.type === "radio" && item.value === value) {
+    for (const item of this) if (implementsNode(item, HTMLInputElement) && item.type === "radio" && item.value === value) {
       item.checked = true;
       return;
     }
@@ -2341,7 +2392,7 @@ export class HTMLFormControlsCollection extends HTMLCollection<FormControl, Form
   constructor(token: symbol, form: HTMLFormElement) {
     if (token !== formControlsToken) throw new TypeError("Illegal constructor");
     const controls = () => associatedControls(form).filter(
-      control => !(control instanceof HTMLInputElement && control.type === "image"));
+      control => !(implementsNode(control, HTMLInputElement) && control.type === "image"));
     super(controls, name => {
       const matches = () => controls().filter(control => control.id === name || getFormName(control) === name);
       const entries = name ? matches() : [];
@@ -2373,14 +2424,14 @@ export function formDataEntries(form: HTMLFormElement, submitter: HTMLInputEleme
   for (const control of associatedControls(form)) {
     if (disabledControl(control)) continue;
     const name = getFormName(control);
-    if (control instanceof HTMLInputElement && control.type === "image") {
+    if (implementsNode(control, HTMLInputElement) && control.type === "image") {
       if (control === submitter) entries.push([name ? name + ".x" : "x", "0"], [name ? name + ".y" : "y", "0"]);
       continue;
     }
     if (name === "") continue;
-    if (control instanceof HTMLButtonElement) {
+    if (control.localName === "button") {
       if (control === submitter) entries.push([name, control.getAttribute("value") ?? ""]);
-    } else if (control instanceof HTMLInputElement) {
+    } else if (implementsNode(control, HTMLInputElement)) {
       if (["button", "reset", "submit"].includes(control.type) && control !== submitter) continue;
       if (["checkbox", "radio"].includes(control.type) && !control.checked) continue;
       if (control.type === "file") {
@@ -2388,14 +2439,14 @@ export function formDataEntries(form: HTMLFormElement, submitter: HTMLInputEleme
         if (files.length === 0) entries.push([name, emptyFile()]);
         else for (const file of files) entries.push([name, file]);
       } else entries.push([name, control.value]);
-    } else if (control instanceof HTMLSelectElement) {
+    } else if (implementsNode(control, HTMLSelectElement)) {
       for (const option of control.options) {
         if (option.selected && !option.disabled &&
             !(option.parentElement?.localName === "optgroup" && option.parentElement.hasAttribute("disabled"))) {
           entries.push([name, option.value]);
         }
       }
-    } else entries.push([name, control.value]);
+    } else if (implementsNode(control, HTMLTextAreaElement)) entries.push([name, control.value]);
   }
   return entries;
 }
@@ -2418,8 +2469,8 @@ export class HTMLFormElement extends HTMLElement {
   reset(): void {
     if (!dispatchTrustedEvent(this, new Event("reset", { bubbles: true, cancelable: true }))) return;
     for (const node of descendants(this.getRootNode())) {
-      if ((node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ||
-          node instanceof HTMLSelectElement) && node.form === this) node[resetControl]();
+      if ((implementsNode(node, HTMLInputElement) || implementsNode(node, HTMLTextAreaElement) ||
+          implementsNode(node, HTMLSelectElement)) && node.form === this) node[resetControl]();
     }
   }
 
@@ -2442,7 +2493,7 @@ export class HTMLLabelElement extends HTMLElement {
       return control !== null && labelable(control) ? control : null;
     }
     for (const descendant of descendants(this)) {
-      if (descendant instanceof Element && labelable(descendant)) return descendant;
+      if (implementsNode(descendant, Element) && labelable(descendant)) return descendant;
     }
     return null;
   }
@@ -2455,13 +2506,13 @@ export class HTMLLabelElement extends HTMLElement {
 reflect(HTMLLabelElement.prototype, { htmlFor: "for" });
 
 function labelable(element: Element): element is HTMLElement {
-  return formControl(element) ? !(element instanceof HTMLInputElement && element.type === "hidden") :
+  return formControl(element) ? !(implementsNode(element, HTMLInputElement) && element.type === "hidden") :
     element instanceof HTMLElement && ["meter", "output", "progress"].includes(element.localName);
 }
 
 function isSubmitter(element: unknown): element is HTMLButtonElement | HTMLInputElement {
-  return element instanceof HTMLButtonElement && element.type === "submit" ||
-    element instanceof HTMLInputElement && (element.type === "submit" || element.type === "image");
+  return implementsNode(element, HTMLButtonElement) && element.type === "submit" ||
+    implementsNode(element, HTMLInputElement) && (element.type === "submit" || element.type === "image");
 }
 
 function submitForm(form: HTMLFormElement, submitter: HTMLElement | null, time?: number): void {
@@ -2489,33 +2540,33 @@ function toggling(input: HTMLInputElement, event: MouseEvent): (canceled: boolea
 
 function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolean) => void) | undefined {
   if (disabledControl(element)) return () => {};
-  if (element instanceof HTMLInputElement && (element.type === "checkbox" || element.type === "radio")) {
+  if (implementsNode(element, HTMLInputElement) && (element.type === "checkbox" || element.type === "radio")) {
     return toggling(element, event);
   }
   const platform = documents.get(element.ownerDocument)?.platform;
-  if (element instanceof HTMLInputElement && element.type === "file" && platform?.open !== undefined) {
+  if (implementsNode(element, HTMLInputElement) && element.type === "file" && platform?.open !== undefined) {
     const open = platform.open;
     return canceled => { if (!canceled) void element[openFile](open).catch(platform.report); };
   }
-  if (element instanceof HTMLAnchorElement && element.hasAttribute("href")) {
+  if (implementsNode(element, HTMLAnchorElement) && element.hasAttribute("href")) {
     return canceled => {
       if (canceled || !element.hasAttribute("href")) return;
       const url = element.href;
       const name = element.getAttribute("download");
       if (name !== null && url.startsWith("blob:")) platform?.save?.(url, name);
-      else documents.get(element.ownerDocument)!.navigateLink?.(url, lowerAscii(element.getAttribute("target") ?? "") === "_blank");
+      else documents.get(element.ownerDocument)!.navigateLink?.(url, element.getAttribute("target") ?? "", element.getAttribute("rel") ?? "");
     };
   }
   if (isSubmitter(element)) {
     return canceled => { if (!canceled && element.form !== null) submitForm(element.form, element, event.timeStamp); };
   }
-  if ((element instanceof HTMLButtonElement || element instanceof HTMLInputElement) && element.type === "reset") {
+  if ((implementsNode(element, HTMLButtonElement) || implementsNode(element, HTMLInputElement)) && element.type === "reset") {
     return canceled => { if (!canceled) element.form?.reset(); };
   }
-  if (element instanceof HTMLLabelElement) {
+  if (implementsNode(element, HTMLLabelElement)) {
     const target = event.target;
-    for (let child = target instanceof Node ? target : null; child !== null && child !== element; child = child.parentNode) {
-      if (child instanceof Element && (labelable(child) || child instanceof HTMLAnchorElement ||
+    for (let child = implementsNode(target, Node) ? target : null; child !== null && child !== element; child = child.parentNode) {
+      if (implementsNode(child, Element) && (labelable(child) || implementsNode(child, HTMLAnchorElement) ||
           child.hasAttribute("contenteditable"))) return undefined;
     }
     return canceled => {
@@ -2551,7 +2602,7 @@ function implicitSubmit(element: HTMLInputElement, time: number): void {
     isSubmitter(node) && node.form === form);
   if (submitter !== undefined) {
     if (!disabledControl(submitter)) keyClick(submitter, time);
-  } else if (!controls.some(node => node instanceof HTMLInputElement && node !== element &&
+  } else if (!controls.some(node => implementsNode(node, HTMLInputElement) && node !== element &&
       node.form === form && editableInputTypes.has(node.type))) {
     submitForm(form, null, time);
   }
@@ -2792,7 +2843,7 @@ function editText(control: TextControl, range: { start: number; end: number }, d
 
 export function clipboardSelection(document: Document, target: Element): string {
   if (target !== focusedElement(document) || !textControl(target) ||
-      target instanceof HTMLInputElement && target.type === "password") return "";
+      implementsNode(target, HTMLInputElement) && target.type === "password") return "";
   const { start, end } = selectionFor(target);
   return target.value.slice(start, end);
 }
@@ -2832,7 +2883,7 @@ function editControl(control: TextControl, key: string, time: number, text: stri
       inputType = "deleteContentForward";
       break;
     case "Enter":
-      if (!(control instanceof HTMLTextAreaElement)) return false;
+      if (!implementsNode(control, HTMLTextAreaElement)) return false;
       data = "\n";
       inputType = "insertLineBreak";
       break;
@@ -2861,7 +2912,7 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent): void {
   const { start, end, direction } = selectionFor(control);
   const focus = direction === "backward" ? start : end;
   const anchor = direction === "backward" ? end : start;
-  const multiline = control instanceof HTMLTextAreaElement;
+  const multiline = implementsNode(control, HTMLTextAreaElement);
   const root = event.ctrlKey || event.metaKey;
   let next: number;
   switch (event.key) {
@@ -2894,7 +2945,7 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent): void {
 }
 
 export function spaceActivates(target: Element | null): target is HTMLElement {
-  return target instanceof HTMLButtonElement || target instanceof HTMLInputElement &&
+  return implementsNode(target, HTMLButtonElement) || implementsNode(target, HTMLInputElement) &&
     ["button", "submit", "reset", "radio", "checkbox"].includes(target.type);
 }
 
@@ -2915,7 +2966,7 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
   if (key.type === "keydown" && key.key === "Escape" && !key.ctrlKey && !key.altKey && !key.metaKey) {
     const session = compositions.get(document);
     if (session !== undefined) inputComposition(document, nodeId(session.control), "end", "", null, time);
-    else if (!key.isComposing && target instanceof HTMLInputElement && target.type === "search" && editable(target) &&
+    else if (!key.isComposing && implementsNode(target, HTMLInputElement) && target.type === "search" && editable(target) &&
         target.value !== "" && target[userValue]("")) {
       dispatchTrustedEvent(target, new Event("input", { bubbles: true, composed: true }), time);
       dispatchTrustedEvent(target, new Event("search", { bubbles: true }), time);
@@ -2950,11 +3001,11 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
     return false;
   }
   if (target !== focusedElement(document) || !target.isConnected || disabledControl(target)) return false;
-  if (!modifiers && key.type === "keydown" && key.key === "Enter" && target instanceof HTMLInputElement &&
+  if (!modifiers && key.type === "keydown" && key.key === "Enter" && implementsNode(target, HTMLInputElement) &&
       editableInputTypes.has(target.type)) {
     implicitSubmit(target, time);
   } else if (!modifiers && spaceActivates(target) &&
-      (key.type === "keydown" && key.key === "Enter" && !(target instanceof HTMLInputElement && ["radio", "checkbox"].includes(target.type)) ||
+      (key.type === "keydown" && key.key === "Enter" && !(implementsNode(target, HTMLInputElement) && ["radio", "checkbox"].includes(target.type)) ||
        key.type === "keyup" && key.key === " ")) {
     keyClick(target, time);
   } else if (key.type === "keydown" && textControl(target) && !target.readOnly) {
@@ -3002,6 +3053,7 @@ type SheetOwner = HTMLStyleElement | HTMLLinkElement;
 type SheetHost = {
   query(kind: number, id: number): unknown;
   cssParseRule(rule: string): string | null;
+  cssSpecifiedValue?(name: string, value: string): string | null;
 };
 type SheetBacking = {
   count: number;
@@ -3014,10 +3066,10 @@ type SheetBacking = {
   /** Bumped for each fetch of a link's stylesheet, so stale load events are dropped. */
   loads?: number;
 };
-const sheetBackings = new WeakMap<SheetOwner, SheetBacking>();
+const sheetBackings = shared("document.sheetBackings", () => new WeakMap<SheetOwner, SheetBacking>());
 
 function styleText(owner: HTMLStyleElement): string {
-  return [...owner.childNodes].filter(child => child instanceof Text).map(child => child.data).join("");
+  return [...owner.childNodes].filter(child => implementsNode(child, Text)).map(child => child.data).join("");
 }
 
 function isCSS(owner: HTMLStyleElement): boolean {
@@ -3025,7 +3077,7 @@ function isCSS(owner: HTMLStyleElement): boolean {
 }
 
 function isSheetOwner(node: Node): node is SheetOwner {
-  return node instanceof HTMLStyleElement || node instanceof HTMLLinkElement;
+  return implementsNode(node, HTMLStyleElement) || implementsNode(node, HTMLLinkElement);
 }
 
 function backing(owner: SheetOwner): SheetBacking {
@@ -3126,7 +3178,7 @@ function syncLinkSheet(link: HTMLLinkElement): void {
 function attachedSheet(owner: SheetOwner): CSSStyleSheet | null {
   if (!owner.isConnected) return null;
   const state = backing(owner);
-  if (owner instanceof HTMLStyleElement) {
+  if (implementsNode(owner, HTMLStyleElement)) {
     if (!isCSS(owner)) return null;
   } else {
     const rel = lowerAscii(owner.rel).split(/[\t\n\f\r ]+/);
@@ -3150,7 +3202,7 @@ export function installCSSOM(document: Document, host: SheetHost, packedLinks: r
   documents.get(document)!.cssom = host;
   for (const [id, href] of packedLinks) {
     const node = connectedInputTarget(document, id);
-    if (!(node instanceof HTMLLinkElement)) continue;
+    if (!implementsNode(node, HTMLLinkElement)) continue;
     const state = backing(node);
     state.href = href;
     state.packedLink = node.getAttribute("href") ?? "";
@@ -3158,9 +3210,192 @@ export function installCSSOM(document: Document, host: SheetHost, packedLinks: r
   }
 }
 
+type FrameWindow = Window & { document: Document };
+type FrameNetwork = {
+  fetch: import("./fetch.js").Fetch;
+  post: (callback: () => void) => void;
+  script: (element: HTMLScriptElement) => Promise<void>;
+};
+export function installFrameNetwork(document: Document, services: FrameNetwork): void {
+  documents.get(document)!.frameNetwork = services;
+}
+
+type FrameContent = {
+  window: FrameWindow;
+  write?: (parsed: ParsedHtmlDocument, active: () => boolean) => Promise<void>;
+};
+type FrameList = {
+  global: Record<PropertyKey, unknown>;
+  attach: (id: number, element: HTMLIFrameElement, base: string, url: string, quirks: QuirksMode, opaque: boolean, reuse: boolean) => FrameContent;
+  loads: Map<HTMLIFrameElement, AbortController>;
+  opaque: Set<HTMLIFrameElement>;
+  initial: Set<HTMLIFrameElement>;
+  detach: (id: number) => void;
+  windows: Map<HTMLIFrameElement, FrameWindow>;
+  names: Map<HTMLIFrameElement, { value: string }>;
+  properties: Map<string, () => FrameWindow>;
+};
+
+function updateFrameProperties(list: FrameList, document: Document): void {
+  // Tree order can differ from connection order after insertBefore.
+  const properties = new Map<string, FrameWindow>();
+  let index = 0;
+  for (const node of shadowIncludingDescendants(document)) {
+    if (!implementsNode(node, HTMLIFrameElement)) continue;
+    const window = list.windows.get(node);
+    if (!window) continue;
+    properties.set(String(index++), window);
+    const name = list.names.get(node)?.value;
+    if (name && !properties.has(name) && !/^(0|[1-9][0-9]*)$/.test(name)) properties.set(name, window);
+  }
+  for (const [key, get] of list.properties) {
+    if (Object.getOwnPropertyDescriptor(list.global, key)?.get === get) delete list.global[key];
+  }
+  list.properties.clear();
+  for (const [key, window] of properties) {
+    if (key in list.global) continue;
+    const get = () => window;
+    Object.defineProperty(list.global, key, { get, configurable: true, enumerable: true });
+    list.properties.set(key, get);
+  }
+}
+
+function frameURL(value: string, base: string): { href: string; origin: string; username: string; password: string } | null {
+  const URL = (globalThis as { URL?: new (value: string, base: string) =>
+    { href: string; origin: string; username: string; password: string } }).URL;
+  try { return URL ? new URL(value, base) : null; } catch { return null; }
+}
+
+function navigateFrame(frame: HTMLIFrameElement, connected: boolean): void {
+  const document = frame.ownerDocument;
+  const state = documents.get(document)!;
+  const list = state.frames;
+  if (!list || !frame.isConnected) return;
+  if (connected ? list.windows.has(frame) : !list.windows.has(frame)) return;
+  if (connected) list.names.set(frame, { value: frame.getAttribute("name") ?? "" });
+  list.loads.get(frame)?.abort();
+  const controller = new AbortController();
+  list.loads.set(frame, controller);
+  const active = () => list.loads.get(frame) === controller;
+  const base = document.baseURI;
+  const inline = frame.getAttribute("srcdoc");
+  const src = frame.getAttribute("src")?.trim() || "about:blank";
+  const target = inline !== null ? "about:srcdoc" : src === "about:blank" ? src : frameURL(src, base)?.href;
+  const origin = frameURL(state.fallbackBase ?? document.URL, base)?.origin;
+  const allowed = (url: string) => {
+    const parsed = frameURL(url, base);
+    return parsed && parsed.origin === origin && /^https?:/.test(parsed.href) && !parsed.username && !parsed.password;
+  };
+  const opaque = frame.hasAttribute("sandbox") || !target ||
+    (inline === null && target !== "about:blank" && !allowed(target));
+  const install = (url: string, quirks: QuirksMode, denied: boolean, reuse = false) => {
+    const content = list.attach(nodeId(frame), frame, /^https?:/.test(url) ? url : base, url, quirks, denied, reuse);
+    list.windows.set(frame, content.window);
+    if (!denied && !reuse) {
+      const name = list.names.get(frame)!;
+      Object.defineProperty(content.window, "name", {
+        configurable: true, enumerable: true,
+        get: () => name.value,
+        set: value => {
+          name.value = String(value);
+          if (list.names.get(frame) === name) updateFrameProperties(list, document);
+        },
+      });
+    }
+    if (denied) { list.initial.delete(frame); list.opaque.add(frame); } else list.opaque.delete(frame);
+    updateFrameProperties(list, document);
+    return content;
+  };
+  const finish = () => {
+    if (!active()) return;
+    try { dispatchTrustedEvent(frame, new Event("load")); }
+    finally {
+      if (active()) list.loads.delete(frame);
+      completeDocument(document);
+    }
+  };
+  if (connected || opaque) install("about:blank", 2, opaque);
+  if (connected && !opaque && target === "about:blank") { finish(); return; }
+  if (connected && !opaque) list.initial.add(frame);
+  state.frameNetwork!.post(() => {
+    if (!active()) return;
+    void (async () => {
+      try {
+        if (opaque) return;
+        const reuse = list.initial.has(frame);
+        if (target === "about:blank") { install(target, 2, false); return; }
+        let url = target!;
+        let html = inline;
+        if (html === null) {
+          const response = await state.frameNetwork!.fetch(url, { signal: controller.signal });
+          if (!active()) return;
+          if (!response.ok || !allowed(response.url) ||
+              response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "text/html") {
+            controller.abort();
+            install("about:blank", 2, true);
+            return;
+          }
+          url = response.url;
+          html = await response.text();
+        }
+        if (!active()) return;
+        const parsed = state.bindings!.parseHtml!(html);
+        list.initial.delete(frame);
+        const content = install(url, parsed.quirksMode, false, reuse);
+        await content.write!(parsed, active);
+      } catch (error) {
+        if (active()) {
+          install("about:blank", 2, true);
+          if (error instanceof Error && error.name !== "TypeError") (list.global.reportError as Function)?.(error);
+        }
+      } finally { finish(); }
+    })();
+  });
+}
+
+function connectFrame(frame: HTMLIFrameElement): void { navigateFrame(frame, true); }
+
+function disconnectFrame(frame: HTMLIFrameElement): void {
+  const document = frame.ownerDocument;
+  const list = documents.get(document)?.frames;
+  if (!list?.windows.delete(frame)) return;
+  list.loads.get(frame)?.abort();
+  list.loads.delete(frame);
+  list.names.delete(frame);
+  list.opaque.delete(frame);
+  list.initial.delete(frame);
+  list.detach(nodeId(frame));
+  updateFrameProperties(list, document);
+  completeDocument(document);
+}
+
+/** Connect the replayed tree before running entry scripts. */
+export function installFrames(global: Record<PropertyKey, unknown>, document: Document,
+  attach: FrameList["attach"], detach: FrameList["detach"], dimension?: (width: boolean) => number): void {
+  if (dimension) {
+    for (const key of ["innerWidth", "innerHeight"]) Object.defineProperty(global, key, {
+      get: () => dimension(key === "innerWidth"), configurable: true, enumerable: true,
+      set: value => Object.defineProperty(global, key, { value, writable: true, configurable: true, enumerable: true }),
+    });
+  }
+  const list: FrameList = { global, attach, detach, windows: new Map(), names: new Map(), properties: new Map(), loads: new Map(), opaque: new Set(), initial: new Set() };
+  documents.get(document)!.frames = list;
+  Object.defineProperties(global, {
+    frames: { get: () => global, configurable: true, enumerable: true },
+    length: { get: () => list.windows.size, configurable: true, enumerable: true },
+  });
+  for (const node of shadowIncludingDescendants(document)) {
+    if (implementsNode(node, HTMLIFrameElement)) connectFrame(node);
+  }
+}
+
 export class HTMLIFrameElement extends HTMLElement {
-  get contentDocument(): null { return null; }
-  get contentWindow(): null { return null; }
+  get contentWindow(): FrameWindow | null { return documents.get(this.ownerDocument)?.frames?.windows.get(this) ?? null; }
+  get contentDocument(): Document | null { return documents.get(this.ownerDocument)?.frames?.opaque.has(this) ? null : this.contentWindow?.document ?? null; }
+  override [attributeChanged](name: string, oldValue?: string | null): void {
+    super[attributeChanged](name, oldValue);
+    if (name === "srcdoc" || name === "sandbox" || (name === "src" && !this.hasAttribute("srcdoc"))) navigateFrame(this, false);
+  }
 }
 reflect(HTMLIFrameElement.prototype, { src: "src", srcdoc: "srcdoc", name: "name", width: "width", height: "height", allow: "allow" });
 reflect(HTMLIFrameElement.prototype, { allowFullscreen: "allowfullscreen" }, true);
@@ -3174,7 +3409,7 @@ export function resolvedURL(element: Element, attribute: string): string {
   const raw = element.getAttribute(attribute);
   if (raw === null) return "";
   const URL = (globalThis as { URL?: new (url: string, base: string) => { href: string } }).URL;
-  try { return URL === undefined ? raw : new URL(raw, element.ownerDocument.URL).href; }
+  try { return URL === undefined ? raw : new URL(raw, element.ownerDocument.baseURI).href; }
   catch { return raw; }
 }
 
@@ -3214,8 +3449,8 @@ export function canvasJournal(node: HTMLCanvasElement | Document): Journal | nul
   return journalFor(node);
 }
 
-const imageSourceChanged = Symbol("image source changed");
-const finishImage = Symbol("finish image");
+const imageSourceChanged: unique symbol = sharedSymbol("document.imageSourceChanged") as typeof imageSourceChanged;
+const finishImage: unique symbol = sharedSymbol("document.finishImage") as typeof finishImage;
 
 export class HTMLImageElement extends HTMLElement {
   #generation = 0;
@@ -3297,7 +3532,7 @@ export function dispatchImageResult(document: Document, id: number, generation: 
   const journal = journalFor(document);
   if (journal === null) return false;
   const node = runtimeNodes.get(journal)?.index.get(id)?.ref.deref();
-  return node instanceof HTMLImageElement && node.ownerDocument === document && node[finishImage](generation, size);
+  return implementsNode(node, HTMLImageElement) && node.ownerDocument === document && node[finishImage](generation, size);
 }
 
 Object.defineProperty(HTMLImageElement.prototype, Symbol.toStringTag, { value: "HTMLImageElement", configurable: true });
@@ -3309,7 +3544,7 @@ export class HTMLAnchorElement extends HTMLElement {
 }
 reflect(HTMLAnchorElement.prototype, { target: "target", download: "download", rel: "rel", name: "name" });
 
-const parserInsertedScripts = new WeakSet<HTMLScriptElement>();
+const parserInsertedScripts = shared("document.parserInsertedScripts", () => new WeakSet<HTMLScriptElement>());
 
 export class HTMLScriptElement extends HTMLElement {
   get src(): string { return resolvedURL(this, "src"); }
@@ -3352,36 +3587,40 @@ export function defineElementInterface(type: typeof HTMLElement, ...localNames: 
 
 function treeChanged(parent: Node, child: Node, inserted: boolean): void {
   for (let node: Node | null = parent; node !== null; node = node.parentNode) {
-    if (node instanceof HTMLSelectElement) {
+    if (implementsNode(node, HTMLSelectElement)) {
       node.updateSelection();
       break;
     }
   }
   if (inserted) {
     insertedIntoSlots(parent, child);
-    const connected = customElementsActive && child.isConnected;
-    if (child instanceof HTMLInputElement) child.syncRadioGroup();
-    if (child instanceof HTMLStyleElement) syncStyleText(child);
-    if (child instanceof HTMLLinkElement) syncLinkSheet(child);
-    if (child instanceof HTMLScriptElement && child.isConnected && !parserInsertedScripts.has(child)) {
+    const connected = customElementsActive.enabled && child.isConnected;
+    if (implementsNode(child, HTMLInputElement)) child.syncRadioGroup();
+    if (implementsNode(child, HTMLStyleElement)) syncStyleText(child);
+    if (implementsNode(child, HTMLLinkElement)) syncLinkSheet(child);
+    if (implementsNode(child, HTMLScriptElement) && child.isConnected && !parserInsertedScripts.has(child)) {
       documents.get(child.ownerDocument)?.loadScript?.(child);
     }
+    if (implementsNode(child, HTMLIFrameElement)) connectFrame(child);
     customElementInserted(child, connected);
     for (const node of shadowIncludingDescendants(child)) {
-      if (node instanceof HTMLInputElement && node.type === "radio") node.syncRadioGroup();
-      if (node instanceof HTMLStyleElement) syncStyleText(node);
-      if (node instanceof HTMLLinkElement) syncLinkSheet(node);
-      if (node instanceof HTMLScriptElement && node.isConnected && !parserInsertedScripts.has(node)) {
+      if (implementsNode(node, HTMLInputElement) && node.type === "radio") node.syncRadioGroup();
+      if (implementsNode(node, HTMLStyleElement)) syncStyleText(node);
+      if (implementsNode(node, HTMLLinkElement)) syncLinkSheet(node);
+      if (implementsNode(node, HTMLScriptElement) && node.isConnected && !parserInsertedScripts.has(node)) {
         documents.get(node.ownerDocument)?.loadScript?.(node);
       }
+      if (implementsNode(node, HTMLIFrameElement)) connectFrame(node);
       customElementInserted(node, connected);
     }
   } else {
     removedFromSlots(parent, child);
-    const parentConnected = customElementsActive && parent.isConnected;
+    const parentConnected = customElementsActive.enabled && parent.isConnected;
+    if (implementsNode(child, HTMLIFrameElement)) disconnectFrame(child);
     if (isSheetOwner(child)) removeSheet(child);
     customElementRemoved(child, parentConnected);
     for (const node of shadowIncludingDescendants(child)) {
+      if (implementsNode(node, HTMLIFrameElement)) disconnectFrame(node);
       if (isSheetOwner(node)) removeSheet(node);
       customElementRemoved(node, parentConnected);
     }
@@ -3405,7 +3644,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
 // assigned nodes to the engine whenever they change.
 
 type SlotState = { assigned: Node[]; manual: Node[] };
-const slotStates = new WeakMap<Element, SlotState>();
+const slotStates = shared("document.slotStates", () => new WeakMap<Element, SlotState>());
 const noSlotState: SlotState = { assigned: [], manual: [] };
 
 function slotState(slot: HTMLSlotElement): SlotState {
@@ -3415,13 +3654,13 @@ function slotState(slot: HTMLSlotElement): SlotState {
 }
 
 function isSlottable(node: Node): node is Element | Text {
-  return node instanceof Element || node instanceof Text;
+  return implementsNode(node, Element) || implementsNode(node, Text);
 }
 
 /** The slots of a tree in tree order. A shadow root keeps them until a slot moves. */
 function slotsIn(root: Node): HTMLSlotElement[] {
-  const collect = () => [root, ...descendants(root)].filter((node): node is HTMLSlotElement => node instanceof HTMLSlotElement);
-  return root instanceof ShadowRoot ? shadowState(root).slots ??= collect() : collect();
+  const collect = () => [root, ...descendants(root)].filter((node): node is HTMLSlotElement => implementsNode(node, HTMLSlotElement));
+  return implementsNode(root, ShadowRoot) ? shadowState(root).slots ??= collect() : collect();
 }
 
 function slotName(slot: Element): string { return slot.getAttributeNS(null, "name") ?? ""; }
@@ -3436,7 +3675,7 @@ function findSlot(slottable: Node, open = false): HTMLSlotElement | null {
   if (state.slotAssignment === "manual") {
     return slotsIn(shadow).find(slot => (slotStates.get(slot) ?? noSlotState).manual.includes(slottable)) ?? null;
   }
-  const name = slottable instanceof Element ? slottable.getAttributeNS(null, "slot") ?? "" : "";
+  const name = implementsNode(slottable, Element) ? slottable.getAttributeNS(null, "slot") ?? "" : "";
   return slotsIn(shadow).find(slot => slotName(slot) === name) ?? null;
 }
 
@@ -3456,7 +3695,7 @@ function findFlattenedSlottables(slot: HTMLSlotElement): Node[] {
   if (nodeState(rootOf(slot)).host === undefined) return [];
   const slottables = findSlottables(slot);
   const nodes = slottables.length !== 0 ? slottables : childrenOf(slot).filter(isSlottable);
-  return nodes.flatMap(node => node instanceof HTMLSlotElement && nodeState(rootOf(node)).host !== undefined ?
+  return nodes.flatMap(node => implementsNode(node, HTMLSlotElement) && nodeState(rootOf(node)).host !== undefined ?
     findFlattenedSlottables(node) : [node]);
 }
 
@@ -3490,7 +3729,7 @@ function assignASlot(slottable: Node): void {
 }
 
 function hasSlot(node: Node): boolean {
-  return node instanceof HTMLSlotElement || [...descendants(node)].some(child => child instanceof HTMLSlotElement);
+  return implementsNode(node, HTMLSlotElement) || [...descendants(node)].some(child => implementsNode(child, HTMLSlotElement));
 }
 
 /** DOM's insertion steps for slots: the node's own slot, an emptied slot's fallback, and moved slots. */
@@ -3498,8 +3737,8 @@ function insertedIntoSlots(parent: Node, child: Node): void {
   const shadow = nodeState(parent).shadow;
   if (shadow !== undefined && shadowState(shadow).slotAssignment === "named" && isSlottable(child)) assignASlot(child);
   const root = rootOf(parent);
-  if (!(root instanceof ShadowRoot)) return;
-  if (parent instanceof HTMLSlotElement && slotState(parent).assigned.length === 0) signalSlotChange(parent);
+  if (!implementsNode(root, ShadowRoot)) return;
+  if (implementsNode(parent, HTMLSlotElement) && slotState(parent).assigned.length === 0) signalSlotChange(parent);
   if (hasSlot(child)) {
     shadowState(root).slots = undefined;
     assignSlottablesForTree(root);
@@ -3510,8 +3749,8 @@ function removedFromSlots(parent: Node, child: Node): void {
   const assigned = nodeState(child).assignedSlot;
   if (assigned) assignSlottables(assigned);
   const root = rootOf(parent);
-  if (!(root instanceof ShadowRoot)) return;
-  if (parent instanceof HTMLSlotElement && slotState(parent).assigned.length === 0) signalSlotChange(parent);
+  if (!implementsNode(root, ShadowRoot)) return;
+  if (implementsNode(parent, HTMLSlotElement) && slotState(parent).assigned.length === 0) signalSlotChange(parent);
   if (hasSlot(child)) {
     shadowState(root).slots = undefined;
     assignSlottablesForTree(root);
@@ -3526,9 +3765,9 @@ function slotAttributeChanged(element: Element, name: string, oldValue: string |
     const assigned = nodeState(element).assignedSlot;
     if (assigned) assignSlottables(assigned);
     assignASlot(element);
-  } else if (name === "name" && element instanceof HTMLSlotElement) {
+  } else if (name === "name" && implementsNode(element, HTMLSlotElement)) {
     const root = rootOf(element);
-    if (root instanceof ShadowRoot) assignSlottablesForTree(root);
+    if (implementsNode(root, ShadowRoot)) assignSlottablesForTree(root);
   }
 }
 
@@ -3542,13 +3781,13 @@ export class HTMLSlotElement extends HTMLElement {
   }
 
   assignedElements(options?: AssignedNodesOptions): Element[] {
-    return this.assignedNodes(options).filter((node): node is Element => node instanceof Element);
+    return this.assignedNodes(options).filter((node): node is Element => implementsNode(node, Element));
   }
 
   /** Manual slot assignment: the slot's assigned nodes are these, while they are its host's children. */
   assign(...nodes: (Element | Text)[]): void {
     for (const node of nodes) {
-      if (!(node instanceof Element) && !(node instanceof Text)) {
+      if (!implementsNode(node, Element) && !implementsNode(node, Text)) {
         throw new TypeError("Failed to execute 'assign' on 'HTMLSlotElement': The provided value is not of type '(Element or Text)'.");
       }
     }
@@ -3585,7 +3824,7 @@ reflect(HTMLSlotElement.prototype, { name: "name" });
 Object.defineProperty(HTMLSlotElement.prototype, Symbol.toStringTag, { value: "HTMLSlotElement", configurable: true });
 htmlElementTypes.set("slot", HTMLSlotElement);
 
-const templateContents = new WeakMap<TemplateElement, DocumentFragment>();
+const templateContents = shared("document.templateContents", () => new WeakMap<TemplateElement, DocumentFragment>());
 
 export class HTMLTemplateElement extends HTMLElement {
   get content(): DocumentFragment | undefined { return templateContents.get(this); }
@@ -3668,7 +3907,7 @@ function constructCustomElement(document: Document, definition: CustomElementDef
   }
 }
 
-const createElementInternal = Symbol("create element");
+const createElementInternal: unique symbol = sharedSymbol("document.createElementInternal") as typeof createElementInternal;
 
 export class Document extends ParentNode {
   constructor(journal: Journal | null = realmDocument === undefined ? new Journal() : journalFor(realmDocument), id = 0,
@@ -3735,7 +3974,7 @@ export class Document extends ParentNode {
   }
 
   get documentElement(): Element | null { return this.firstElementChild; }
-  get doctype(): DocumentType | null { return childrenOf(this).find((child) => child instanceof DocumentType) ?? null; }
+  get doctype(): DocumentType | null { return childrenOf(this).find((child) => implementsNode(child, DocumentType)) ?? null; }
   get head(): Element | null { return this.#htmlChild("head"); }
   get body(): Element | null { return this.#htmlChild("body") ?? this.#htmlChild("frameset"); }
   get scripts(): HTMLCollection<HTMLScriptElement> {
@@ -3744,7 +3983,7 @@ export class Document extends ParentNode {
 
   #titleElement(): Element | undefined {
     for (const node of descendants(this)) {
-      if (node instanceof Element && node.namespaceURI === HTML_NAMESPACE && node.localName === "title") return node;
+      if (implementsNode(node, Element) && node.namespaceURI === HTML_NAMESPACE && node.localName === "title") return node;
     }
   }
   get title(): string {
@@ -3790,7 +4029,7 @@ export class Document extends ParentNode {
     const id = allocate(this);
     recordElement(this, id, name, namespace);
     const element = createElementObject(name, namespace, id, this, prefix, override);
-    if (element instanceof TemplateElement) {
+    if (implementsNode(element, TemplateElement)) {
       const contents = new DocumentFragment(this, undefined, id);
       templateContents.set(element, contents);
       nodeState(contents).templateContent = true;
@@ -3845,16 +4084,16 @@ export class Document extends ParentNode {
 
   importNode<T extends Node>(node: T, deep = false): T {
     expectNode(node);
-    if (node instanceof Document) fail("NotSupportedError", "Cannot import a Document");
-    if (node instanceof ShadowRoot) fail("NotSupportedError", "Cannot import a shadow root");
+    if (implementsNode(node, Document)) fail("NotSupportedError", "Cannot import a Document");
+    if (implementsNode(node, ShadowRoot)) fail("NotSupportedError", "Cannot import a shadow root");
     return cloneNodeInto(node, this, Boolean(deep)) as T;
   }
 
   adoptNode<T extends Node>(node: T): T {
     expectNode(node);
-    if (node instanceof Document) fail("NotSupportedError", "Cannot adopt a Document");
-    if (node instanceof ShadowRoot) fail("HierarchyRequestError", "Cannot adopt a shadow root");
-    if (node instanceof Attr) {
+    if (implementsNode(node, Document)) fail("NotSupportedError", "Cannot adopt a Document");
+    if (implementsNode(node, ShadowRoot)) fail("HierarchyRequestError", "Cannot adopt a shadow root");
+    if (implementsNode(node, Attr)) {
       node.ownerElement?.removeAttributeNode(node);
       nodeState(node).owner = this;
       return node;
@@ -3969,7 +4208,7 @@ export class DOMImplementation {
     if (arguments.length < 2) throw new TypeError("createDocument requires a namespace and a qualified name");
     namespace = namespace == null || namespace === "" ? null : String(namespace);
     const name = qualified === null ? "" : String(qualified);
-    if (doctype !== null && !(doctype instanceof DocumentType)) throw new TypeError("Expected a DocumentType");
+    if (doctype !== null && !implementsNode(doctype, DocumentType)) throw new TypeError("Expected a DocumentType");
     const contentType = namespace === HTML_NAMESPACE ? "application/xhtml+xml" :
       namespace === SVG_NAMESPACE ? "image/svg+xml" : "application/xml";
     const document = new XMLDocument(null, 0, 0, null, false, contentType);
@@ -4001,7 +4240,7 @@ function htmlEscape(value: string, attribute: boolean): string {
 }
 
 function htmlChildren(node: Element): string {
-  const parent = node instanceof TemplateElement ? node.content ?? node : node;
+  const parent = implementsNode(node, TemplateElement) ? node.content ?? node : node;
   return [...parent.childNodes].map(serializeHTML).join("");
 }
 
@@ -4015,13 +4254,13 @@ function htmlStartTag(node: Element): string {
 }
 
 function serializeHTML(node: Node): string {
-  if (node instanceof Text) {
+  if (implementsNode(node, Text)) {
     const parent = node.parentElement;
     return parent?.namespaceURI === HTML_NAMESPACE && rawText.has(parent.localName) ? node.data : htmlEscape(node.data, false);
   }
-  if (node instanceof Comment) return "<!--" + node.data + "-->";
-  if (node instanceof DocumentType) return "<!DOCTYPE " + node.name + ">";
-  if (!(node instanceof Element)) return "";
+  if (implementsNode(node, Comment)) return "<!--" + node.data + "-->";
+  if (implementsNode(node, DocumentType)) return "<!DOCTYPE " + node.name + ">";
+  if (!implementsNode(node, Element)) return "";
   const name = node.prefix === null ? node.localName : node.prefix + ":" + node.localName;
   const html = htmlStartTag(node);
   return node.namespaceURI === HTML_NAMESPACE && voidElements.has(node.localName) ?
@@ -4034,15 +4273,15 @@ function xmlEscape(value: string, attribute: boolean): string {
 }
 
 function xmlChildren(node: Element): string {
-  const parent = node instanceof TemplateElement ? node.content ?? node : node;
+  const parent = implementsNode(node, TemplateElement) ? node.content ?? node : node;
   return [...parent.childNodes].map(serializeXML).join("");
 }
 
 function serializeXML(node: Node): string {
-  if (node instanceof Text) return xmlEscape(node.data, false);
-  if (node instanceof Comment) return "<!--" + node.data + "-->";
-  if (node instanceof DocumentType) return "<!DOCTYPE " + node.name + ">";
-  if (!(node instanceof Element)) return "";
+  if (implementsNode(node, Text)) return xmlEscape(node.data, false);
+  if (implementsNode(node, Comment)) return "<!--" + node.data + "-->";
+  if (implementsNode(node, DocumentType)) return "<!DOCTYPE " + node.name + ">";
+  if (!implementsNode(node, Element)) return "";
   const name = node.prefix === null ? node.localName : node.prefix + ":" + node.localName;
   let xml = "<" + name;
   for (const attribute of attributeRecords(node)) {
@@ -4141,7 +4380,7 @@ type AdoptedSheets = {
 const adoptedLists = new WeakMap<Document | ShadowRoot, AdoptedSheets>();
 
 function adoptedOf(scope: Document | ShadowRoot): AdoptedSheets {
-  return scope instanceof ShadowRoot ? shadowState(scope).adopted : documentAdopted(scope);
+  return implementsNode(scope, ShadowRoot) ? shadowState(scope).adopted : documentAdopted(scope);
 }
 
 function documentAdopted(document: Document): AdoptedSheets {
@@ -4241,7 +4480,7 @@ function adoptedSheets(scope: Document | ShadowRoot): AdoptedSheets {
 installShadowTrees({
   root: target => nodes.has(target as Node) ? rootOf(target as Node) : null,
   host: node => nodes.has(node as Node) ? nodeState(node as Node).host ?? null : null,
-  closed: root => root instanceof ShadowRoot && shadowState(root).mode === "closed",
+  closed: root => implementsNode(root, ShadowRoot) && shadowState(root).mode === "closed",
   includes: (ancestor, node) => nodes.has(node as Node) && shadowIncludingContains(ancestor as Node, node as Node),
   assigned: node => nodes.has(node as Node) && Boolean(nodeState(node as Node).assignedSlot),
 });
@@ -4333,21 +4572,21 @@ function unlink(parent: Node, child: Node, suppressObserver = false, syncText = 
   journal?.record(Opcode.Remove, nodeId(parent), nodeId(child), 0);
   if (!suppressObserver) queueMutation(parent, { type: "childList", added: [], removed: [child], previous, next });
   treeChanged(parent, child, false);
-  if (syncText && parent instanceof HTMLStyleElement && child instanceof Text) syncStyleText(parent, true);
+  if (syncText && implementsNode(parent, HTMLStyleElement) && implementsNode(child, Text)) syncStyleText(parent, true);
 }
 
 function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade = true): Node {
   let clone: Node;
-  if (source instanceof Attr) {
+  if (implementsNode(source, Attr)) {
     const { name, localName, prefix, namespaceURI, value } = source;
     return createAttr(targetDoc, { name, localName, prefix, namespaceURI, value });
   }
-  if (source instanceof Element) {
+  if (implementsNode(source, Element)) {
     clone = targetDoc[createElementInternal](source.localName, source.namespaceURI, source.prefix);
     const definition = upgrade ? lookupDefinition(targetDoc, source.namespaceURI, source.localName) : null;
     if (definition !== null) enqueueUpgrade(clone as Element, definition);
     for (const attribute of attributeRecords(source)) writeAttribute(clone as Element, { ...attribute }, true);
-    if (source instanceof HTMLInputElement && clone instanceof HTMLInputElement) source[cloneInput](clone);
+    if (implementsNode(source, HTMLInputElement) && implementsNode(clone, HTMLInputElement)) source[cloneInput](clone);
     const shadow = nodeState(source).shadow;
     if (shadow !== undefined && shadowState(shadow).clonable) {
       const { mode, delegatesFocus, slotAssignment, serializable, declarative } = shadowState(shadow);
@@ -4355,21 +4594,21 @@ function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade
       shadowState(root).declarative = declarative;
       for (const child of childrenOf(shadow)) root.appendChild(cloneNodeInto(child, targetDoc, true, upgrade));
     }
-  } else if (source instanceof Text) clone = targetDoc.createTextNode(source.data);
-  else if (source instanceof Comment) clone = targetDoc.createComment(source.data);
-  else if (source instanceof DocumentType) {
+  } else if (implementsNode(source, Text)) clone = targetDoc.createTextNode(source.data);
+  else if (implementsNode(source, Comment)) clone = targetDoc.createComment(source.data);
+  else if (implementsNode(source, DocumentType)) {
     const id = allocate(targetDoc);
     journalFor(targetDoc)?.record(Opcode.CreateNode, id, NodeType.DocumentType, source.name);
     clone = new DocumentType(id, targetDoc, source.name, source.publicId, source.systemId);
-  } else if (source instanceof Document) {
+  } else if (implementsNode(source, Document)) {
     const { journal, quirks, allocator, html, contentType } = documents.get(source)!;
-    clone = source instanceof XMLDocument
+    clone = implementsNode(source, XMLDocument)
       ? new XMLDocument(journal, 0, quirks, allocator, html, contentType)
       : new Document(journal, 0, quirks, allocator, html, contentType);
   } else clone = targetDoc.createDocumentFragment();
   if (deep) {
     for (const child of source.childNodes) clone.appendChild(cloneNodeInto(child, targetDoc, true, upgrade));
-    if (source instanceof TemplateElement && clone instanceof TemplateElement && source.content && clone.content) {
+    if (implementsNode(source, TemplateElement) && implementsNode(clone, TemplateElement) && source.content && clone.content) {
       for (const child of source.content.childNodes) clone.content.appendChild(cloneNodeInto(child, targetDoc, true, false));
     }
   }
@@ -4381,35 +4620,35 @@ function recordSubtree(journal: Journal, allocateId: () => number, node: Node,
   const id = allocateId();
   onNode?.(node, id, parentId);
   const state = nodeState(node);
-  if (node instanceof Element) {
+  if (implementsNode(node, Element)) {
     const tag = journal.intern(AtomKind.Tag, node.localName);
     const ns = node.namespaceURI === null ? 0 : journal.intern(AtomKind.Namespace, node.namespaceURI);
     journal.record(Opcode.CreateElement, id, tag, ns);
     for (const attribute of state.attributes?.values() ?? []) {
       journal.record(Opcode.SetAttr, id, attributeAtomFor(journal, attribute), attribute.value);
     }
-    if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) {
+    if (implementsNode(node, HTMLInputElement) || implementsNode(node, HTMLTextAreaElement) || implementsNode(node, HTMLSelectElement)) {
       const value = node.value;
       if (value !== "") journal.record(Opcode.SetValue, id, value, 0);
     }
-    if (node instanceof HTMLInputElement) {
+    if (implementsNode(node, HTMLInputElement)) {
       if (node.checked) journal.record(Opcode.SetState, id, ElementState.Checked, ElementState.Checked);
       if (node.indeterminate) journal.record(Opcode.SetState, id, ElementState.Indeterminate, ElementState.Indeterminate);
     }
-    if (node instanceof HTMLOptionElement && node.selected) {
+    if (implementsNode(node, HTMLOptionElement) && node.selected) {
       journal.record(Opcode.SetState, id, ElementState.Selected, ElementState.Selected);
     }
     if (node instanceof HTMLElement) {
-      if (node.hasAttribute("disabled") && (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ||
-          node instanceof HTMLSelectElement || node instanceof HTMLOptionElement || node instanceof HTMLButtonElement ||
+      if (node.hasAttribute("disabled") && (implementsNode(node, HTMLInputElement) || implementsNode(node, HTMLTextAreaElement) ||
+          implementsNode(node, HTMLSelectElement) || implementsNode(node, HTMLOptionElement) || implementsNode(node, HTMLButtonElement) ||
           node.localName === "fieldset" || node.localName === "optgroup")) {
         journal.record(Opcode.SetState, id, ElementState.Disabled, ElementState.Disabled);
       }
-      if (node.hasAttribute("readonly") && (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement)) {
+      if (node.hasAttribute("readonly") && (implementsNode(node, HTMLInputElement) || implementsNode(node, HTMLTextAreaElement))) {
         journal.record(Opcode.SetState, id, ElementState.ReadOnly, ElementState.ReadOnly);
       }
     }
-    if (node instanceof TemplateElement && node.content !== undefined) {
+    if (implementsNode(node, TemplateElement) && node.content !== undefined) {
       const contentId = allocateId();
       onNode?.(node.content, contentId, 0);
       journal.record(Opcode.CreateNode, contentId, NodeType.DocumentFragment, id);
@@ -4427,13 +4666,13 @@ function recordSubtree(journal: Journal, allocateId: () => number, node: Node,
         journal.record(Opcode.Insert, rootId, childId, 0);
       }
     }
-  } else if (node instanceof Text) {
+  } else if (implementsNode(node, Text)) {
     journal.record(Opcode.CreateText, id, node.data, 0);
-  } else if (node instanceof Comment) {
+  } else if (implementsNode(node, Comment)) {
     journal.record(Opcode.CreateNode, id, NodeType.Comment, node.data);
-  } else if (node instanceof DocumentType) {
+  } else if (implementsNode(node, DocumentType)) {
     journal.record(Opcode.CreateNode, id, NodeType.DocumentType, node.name);
-  } else if (node instanceof DocumentFragment) {
+  } else if (implementsNode(node, DocumentFragment)) {
     journal.record(Opcode.CreateNode, id, NodeType.DocumentFragment, NO_STRING);
   }
   for (const child of childrenOf(node)) {
@@ -4450,7 +4689,7 @@ function setOwnerSubtree(targetDoc: Document, root: Node): void {
     const state = nodeState(current);
     state.owner = targetDoc;
     for (const child of state.children ?? noChildren) pending.push(child);
-    if (current instanceof TemplateElement && current.content !== undefined) pending.push(current.content);
+    if (implementsNode(current, TemplateElement) && current.content !== undefined) pending.push(current.content);
     if (state.shadow !== undefined) pending.push(state.shadow);
   }
 }
@@ -4465,11 +4704,11 @@ function demoteSubtree(sourceJournal: Journal, targetDoc: Document, root: Node):
       if (id !== 0 && childId !== 0) sourceJournal.record(Opcode.Remove, id, childId, 0);
       detachAndRelease(child);
     }
-    if (node instanceof TemplateElement && node.content !== undefined) {
+    if (implementsNode(node, TemplateElement) && node.content !== undefined) {
       detachAndRelease(node.content);
     }
     if (state.shadow !== undefined) detachAndRelease(state.shadow);
-    if (id !== 0 && !(node instanceof Document)) {
+    if (id !== 0 && !implementsNode(node, Document)) {
       if (state.tracked !== undefined) {
         cleanupNodes.unregister(node);
         tracker?.index.delete(id);
@@ -4488,7 +4727,10 @@ function adoptSubtree(targetDoc: Document, root: Node): void {
   if (oldDocument === targetDoc) return;
   const sourceJournal = journalFor(root);
   const targetJournal = journalFor(targetDoc);
-  if (sourceJournal === null && targetJournal !== null) {
+  if (sourceJournal !== null && sourceJournal !== targetJournal) {
+    demoteSubtree(sourceJournal, targetDoc, root);
+  }
+  if (targetJournal !== null && sourceJournal !== targetJournal) {
     recordSubtree(targetJournal, () => allocate(targetDoc), root, (node, id, parentId) => {
       const state = nodeState(node);
       state.owner = targetDoc;
@@ -4498,28 +4740,24 @@ function adoptSubtree(targetDoc: Document, root: Node): void {
     });
     // Slots list their assigned nodes once every node has an id.
     for (const node of shadowIncludingDescendants(root)) {
-      if (!(node instanceof HTMLSlotElement)) continue;
+      if (!implementsNode(node, HTMLSlotElement)) continue;
       const assigned = slotStates.get(node)?.assigned ?? [];
       if (assigned.length === 0) continue;
       targetJournal.record(Opcode.AssignSlot, nodeId(node), 0, 0);
       for (const slotted of assigned) targetJournal.record(Opcode.AssignSlot, nodeId(node), nodeId(slotted), 0);
     }
-  } else if (sourceJournal !== null && targetJournal === null) {
-    demoteSubtree(sourceJournal, targetDoc, root);
   } else if (sourceJournal === targetJournal) {
     setOwnerSubtree(targetDoc, root);
-  } else {
-    fail("WrongDocumentError", "Nodes use different journal sessions");
   }
   for (const node of [root, ...shadowIncludingDescendants(root)]) {
     // Adopted stylesheets belong to their document, so a moved shadow root drops them.
-    if (node instanceof ShadowRoot) shadowState(node).adopted.replace([]);
-    if (customElementsActive) customElementAdopted(node, oldDocument, targetDoc);
+    if (implementsNode(node, ShadowRoot)) shadowState(node).adopted.replace([]);
+    if (customElementsActive.enabled) customElementAdopted(node, oldDocument, targetDoc);
   }
 }
 
 function mutate(parent: Node, incoming: readonly Node[], before: Node | null, removed: readonly Node[] = []): void {
-  if (!(parent instanceof ParentNode)) fail("HierarchyRequestError", "This node cannot have children");
+  if (!implementsNode(parent, ParentNode)) fail("HierarchyRequestError", "This node cannot have children");
   if (before !== null) {
     expectNode(before);
     if (before.parentNode !== parent) fail("NotFoundError", "The reference node is not a child");
@@ -4529,15 +4767,11 @@ function mutate(parent: Node, incoming: readonly Node[], before: Node | null, re
   const children = new Set<Node>();
   for (const child of incoming) {
     expectNode(child);
-    if (shadowIncludingContains(child, parent) || child instanceof Document ||
-        child instanceof DocumentType && !(parent instanceof Document) || child instanceof Attr) {
+    if (shadowIncludingContains(child, parent) || implementsNode(child, Document) ||
+        implementsNode(child, DocumentType) && !implementsNode(parent, Document) || implementsNode(child, Attr)) {
       fail("HierarchyRequestError", "Cannot insert an ancestor or this node kind into its descendant");
     }
-    const childJournal = journalFor(child);
-    if (childJournal !== journal && childJournal !== null && journal !== null) {
-      fail("WrongDocumentError", "Nodes use different journal sessions");
-    }
-    for (const item of child instanceof DocumentFragment ? child.childNodes : [child]) {
+    for (const item of implementsNode(child, DocumentFragment) ? child.childNodes : [child]) {
       children.delete(item);
       children.add(item);
     }
@@ -4546,13 +4780,13 @@ function mutate(parent: Node, incoming: readonly Node[], before: Node | null, re
   const replacing = new Set([...removed, ...children]);
   let reference = before;
   while (reference !== null && replacing.has(reference)) reference = reference.nextSibling;
-  if (parent instanceof Document) {
+  if (implementsNode(parent, Document)) {
     const remaining = [...parent.childNodes].filter((child) => !replacing.has(child));
     remaining.splice(reference === null ? remaining.length : remaining.indexOf(reference), 0, ...children);
-    const root = remaining.findIndex((child) => child instanceof Element);
-    const doctype = remaining.findIndex((child) => child instanceof DocumentType);
-    if (remaining.some((child, index) => child instanceof Text ||
-        child instanceof Element && index !== root || child instanceof DocumentType && index !== doctype) ||
+    const root = remaining.findIndex((child) => implementsNode(child, Element));
+    const doctype = remaining.findIndex((child) => implementsNode(child, DocumentType));
+    if (remaining.some((child, index) => implementsNode(child, Text) ||
+        implementsNode(child, Element) && index !== root || implementsNode(child, DocumentType) && index !== doctype) ||
         root !== -1 && doctype > root) {
       fail("HierarchyRequestError", "Invalid document children");
     }
@@ -4560,7 +4794,7 @@ function mutate(parent: Node, incoming: readonly Node[], before: Node | null, re
 
   for (const child of removed) unlink(parent, child, true, false);
   for (const fragment of incoming) {
-    if (fragment instanceof DocumentFragment && fragment.hasChildNodes()) {
+    if (implementsNode(fragment, DocumentFragment) && fragment.hasChildNodes()) {
       const detached = [...fragment.childNodes];
       for (const child of detached) unlink(fragment, child, true);
       queueMutation(fragment, { type: "childList", added: [], removed: detached, previous: null, next: null });
@@ -4574,7 +4808,7 @@ function mutate(parent: Node, incoming: readonly Node[], before: Node | null, re
     journal?.record(Opcode.Insert, nodeId(parent), nodeId(child), reference === null ? 0 : nodeId(reference));
     treeChanged(parent, child, true);
   }
-  if (parent instanceof HTMLStyleElement && (added.some(node => node instanceof Text) || removed.some(node => node instanceof Text))) {
+  if (implementsNode(parent, HTMLStyleElement) && (added.some(node => implementsNode(node, Text)) || removed.some(node => implementsNode(node, Text)))) {
     syncStyleText(parent, true);
   }
   if (added.length !== 0 || removed.length !== 0) {
@@ -4596,7 +4830,7 @@ function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
     journal?.record(Opcode.Insert, id, childId, 0);
     treeChanged(parent, child, true);
   }
-  if (parent instanceof HTMLStyleElement && (added.some(node => node instanceof Text) || removed.some(node => node instanceof Text))) {
+  if (implementsNode(parent, HTMLStyleElement) && (added.some(node => implementsNode(node, Text)) || removed.some(node => implementsNode(node, Text)))) {
     syncStyleText(parent, true);
   }
   if (added.length !== 0 || removed.length !== 0) {
@@ -4657,7 +4891,7 @@ function insert(parent: Node, child: Node, before: Node | null): void {
   childState.parent = parent;
   if (childState.tracked !== undefined) childState.tracked.parent = parentState.id;
 
-  const owner = parent instanceof Document ? parent : parent.ownerDocument;
+  const owner = implementsNode(parent, Document) ? parent : parent.ownerDocument;
   if (owner !== child.ownerDocument) {
     const pending = [child];
     while (pending.length !== 0) {
@@ -4672,7 +4906,7 @@ function insert(parent: Node, child: Node, before: Node | null): void {
 }
 
 function applyAttribute(node: Node, atom: JournalAtom, value: string | null): void {
-  if (!(node instanceof Element)) {
+  if (!implementsNode(node, Element)) {
     throw new Error("Journal attributes require an element");
   }
   let name = atom.text;
@@ -4692,7 +4926,7 @@ function applyAttribute(node: Node, atom: JournalAtom, value: string | null): vo
     const prefix = namespace !== "" && name.includes(":") ? name.slice(0, name.indexOf(":")) : null;
     storeAttribute(node, { name, localName, value, namespaceURI: namespace || null, prefix });
   }
-  if (node instanceof HTMLImageElement && namespace === "" && localName === "src") node[imageSourceChanged]();
+  if (implementsNode(node, HTMLImageElement) && namespace === "" && localName === "src") node[imageSourceChanged]();
 }
 
 export function createDocument(journal: Journal): Document {
@@ -4720,7 +4954,7 @@ export function bootstrapDocument(
   const sheetOwners = documents.get(document)!.sheetOwners;
   const add = (id: number, node: Node) => {
     byId.set(id, node);
-    if (node instanceof Document) rememberNode(journal, nodeState(node), node, false);
+    if (implementsNode(node, Document)) rememberNode(journal, nodeState(node), node, false);
     allocator.nextSlot = Math.max(allocator.nextSlot, (id & MAX_SLOT) + 1);
   };
   const node = (id: number) => byId.get(id)!;
@@ -4756,7 +4990,7 @@ export function bootstrapDocument(
             const created = new DocumentFragment(document, a);
             if (c !== NO_STRING) {
               const template = node(c);
-              if (!(template instanceof TemplateElement) || templateContents.has(template)) {
+              if (!implementsNode(template, TemplateElement) || templateContents.has(template)) {
                 throw new Error("Invalid owner of a template content fragment");
               }
               templateContents.set(template, created);
@@ -4810,7 +5044,7 @@ export function bootstrapDocument(
   }
 
   for (const owner of descendants(document)) {
-    if (owner instanceof HTMLStyleElement) {
+    if (implementsNode(owner, HTMLStyleElement)) {
       const state = backing(owner);
       state.text = styleText(owner);
       state.raw ||= state.text !== "";
@@ -4835,7 +5069,7 @@ function tagInterfaces(interfaces: Record<string, unknown>): void {
 }
 
 /** Installs the Node-test realm around a supplied document or an empty HTML tree. */
-export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Document, options?: { url?: string }): Document {
+export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Document, options?: { url?: string; fallbackBase?: string; parent?: FrameWindow; top?: FrameWindow; frameElement?: HTMLIFrameElement }): Document {
   const document = supplied ?? createDocument(new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES));
   realmDocument = document;
   const state = documents.get(document)!;
@@ -4843,6 +5077,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   state.view = installWindowEventTarget(global);
   observeListenerFlags(state.view, flags => state.journal?.record(Opcode.Listeners, 0, flags, 0));
   if (options?.url !== undefined) state.url = options.url;
+  state.fallbackBase = options?.fallbackBase;
   installCustomElements(global, document);
   const interfaces = {
     Window, Node, Element, CharacterData, Text, Comment, DocumentFragment,
@@ -4857,6 +5092,12 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     HTMLTemplateElement, ShadowRoot, HTMLSlotElement,
   };
   tagInterfaces(interfaces);
+  for (const [name, type] of Object.entries({ ...interfaces, ParentNode })) {
+    if (typeof type === "function" && (type === Node || type.prototype instanceof Node)) {
+      nodeInterfaces.set(name, type);
+      interfaceNames.set(type, name);
+    }
+  }
   Object.assign(global, interfaces, {
     window: global, self: global, opener: null, document,
     getSelection: () => document.getSelection(),
@@ -4872,8 +5113,9 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   Image.prototype = HTMLImageElement.prototype;
   global.Image = Image;
   Object.defineProperties(global, {
-    parent: { get: () => global, configurable: true, enumerable: true },
-    top: { get: () => global, configurable: true, enumerable: true },
+    frameElement: { get: () => options?.frameElement ?? null, configurable: true, enumerable: true },
+    parent: { get: () => options?.parent ?? global, configurable: true, enumerable: true },
+    top: { get: () => options?.top ?? global, configurable: true, enumerable: true },
   });
   if (global.reportError === undefined) {
     const host = global.__squark as {
@@ -4902,6 +5144,10 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       report(error);
     };
   }
+  if (options?.frameElement && options.url === "about:blank" && !document.documentElement) {
+    const html = document.appendChild(document.createElement("html"));
+    html.append(document.createElement("head"), document.createElement("body"));
+  }
   if (supplied === undefined) {
     const id = allocate(document);
     journalFor(document)?.record(Opcode.CreateNode, id, NodeType.DocumentType, "html");
@@ -4911,6 +5157,8 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   }
   return document;
 }
+
+export function fallbackBaseURL(document: Document): string { return documents.get(document)!.fallbackBase ?? document.URL; }
 
 export function setDocumentURL(document: Document, url: string): void {
   documents.get(document)!.url = url;
@@ -4923,9 +5171,17 @@ export function finishDocumentStartup(document: Document): void {
   state.ready = "interactive";
   dispatchTrustedEvent(document, new Event("readystatechange"));
   dispatchTrustedEvent(document, new Event("DOMContentLoaded", { bubbles: true }));
+  state.parsed = true;
+  completeDocument(document);
+}
+
+function completeDocument(document: Document): void {
+  const state = documents.get(document)!;
+  if (!state.parsed || state.ready !== "interactive" || state.frames?.loads.size) return;
   state.ready = "complete";
   dispatchTrustedEvent(document, new Event("readystatechange"));
   if (state.view !== null) dispatchTrustedEvent(state.view, new Event("load"));
+  state.loaded?.();
 }
 
 
@@ -5012,13 +5268,13 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
     return node.kind === "text" ? new Text(node.value, document) : new Comment(node.value, document);
   }
   const element = document[createElementInternal](node.localName, node.namespace, node.prefix);
-  if (markScripts && element instanceof HTMLScriptElement) parserInsertedScripts.add(element);
+  if (markScripts && implementsNode(element, HTMLScriptElement)) parserInsertedScripts.add(element);
   for (const attr of node.attrs) {
     writeAttribute(element, {
       name: qualified(attr), localName: attr.localName, namespaceURI: attr.namespace, prefix: attr.prefix, value: attr.value,
     }, true);
   }
-  const target = element instanceof TemplateElement ? element.content! : element;
+  const target = implementsNode(element, TemplateElement) ? element.content! : element;
   const parent = nodeState(target);
   // Each child is new, detached and already belongs to this document.
   for (const child of node.children) {
@@ -5026,8 +5282,55 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
     const childId = linkFreshChild(target, parent, item);
     journal?.record(Opcode.Insert, parent.id, childId, 0);
   }
-  if (element instanceof HTMLSelectElement) element.updateSelection();
+  if (implementsNode(element, HTMLSelectElement)) element.updateSelection();
   return element;
+}
+
+/** Disassociate a retired Document while keeping its JS tree readable. */
+export function retireFrameDocument(document: Document): void {
+  const state = documents.get(document)!;
+  state.view = null;
+  state.journal = null;
+  for (const load of state.frames?.loads.values() ?? []) load.abort();
+  state.frames?.loads.clear();
+  state.loaded?.();
+  state.frames?.windows.clear();
+  state.frames?.names.clear();
+  if (state.frames) updateFrameProperties(state.frames, document);
+  state.frames = undefined;
+}
+
+/** Replay in parser order, pausing at blocking scripts before inserting their following siblings. */
+export function frameWriter(document: Document) {
+  const state = documents.get(document)!;
+  return async (parsed: ParsedHtmlDocument, active: () => boolean): Promise<void> => {
+    const deferred: HTMLScriptElement[] = [];
+    function* insert(parent: Node, items: readonly ParsedNode[]): Generator<HTMLScriptElement> {
+      for (const item of items) {
+        if (!active()) return;
+        const shallow = item.kind === "element" && item.localName !== "template" ? { ...item, children: [] } : item;
+        const node = materialize(document, state.journal, shallow, true);
+        parent.appendChild(node);
+        if (item.kind !== "element" || implementsNode(node, TemplateElement)) continue;
+        yield* insert(node, item.children);
+        if (implementsNode(node, HTMLScriptElement)) yield node;
+      }
+    }
+    for (const script of insert(document, parsed.nodes)) {
+      const type = script.getAttribute("type")?.trim().toLowerCase();
+      if (type && !["module", "text/javascript", "application/javascript"].includes(type)) continue;
+      if (type === "module" || (script.hasAttribute("defer") && script.hasAttribute("src"))) deferred.push(script);
+      else await state.frameNetwork!.script(script);
+    }
+    for (const script of deferred) {
+      if (!active()) return;
+      await state.frameNetwork!.script(script);
+    }
+    if (!active()) return;
+    const done = new Promise<void>(resolve => { state.loaded = resolve; });
+    finishDocumentStartup(document);
+    await done;
+  };
 }
 
 function materializeDocument(document: Document, parsed: readonly ParsedNode[], markScripts: boolean): void {
@@ -5112,7 +5415,7 @@ function selectDetached(node: Node, selector: string, mode: string): { result: u
     idToNode.set(id, item);
     if (item === node) scopeId = id;
   };
-  if (root instanceof Document) {
+  if (implementsNode(root, Document)) {
     track(root, 1);
     for (const child of childrenOf(root)) {
       const childId = recordSubtree(tempJournal, allocateTemp, child, track, 1);
@@ -5146,12 +5449,12 @@ function lookupElement(scope: Node, id: number | null, detachedNodes?: Map<numbe
   if (id === null) return null;
   if (detachedNodes !== undefined) {
     const node = detachedNodes.get(id);
-    return node instanceof Element ? node : null;
+    return implementsNode(node, Element) ? node : null;
   }
   const journal = journalFor(scope);
   if (journal === null) return null;
   const node = runtimeNodes.get(journal)?.index.get(id)?.ref.deref();
-  return node instanceof Element ? node : null;
+  return implementsNode(node, Element) ? node : null;
 }
 
 export class DOMRect {
@@ -5180,7 +5483,7 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
   global.DOMRect = DOMRect;
   installRangeGeometry(global);
   global.getComputedStyle = function getComputedStyle(element: Element, pseudo: string | null = null): CSSStyleDeclaration {
-    if (!(element instanceof Element)) throw new TypeError("Expected an Element");
+    if (!implementsNode(element, Element)) throw new TypeError("Expected an Element");
     const selector = pseudo === null || pseudo === "" ? null : String(pseudo);
     return computedStyle(property => nativeRead(element, 4, { property, pseudo: selector }) as string);
   };

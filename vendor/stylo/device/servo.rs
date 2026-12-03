@@ -58,6 +58,8 @@ pub trait FontMetricsProvider: Debug + Sync {
 pub(super) struct ExtraDeviceData {
     /// Data which Stylo uses to evaluate media queries
     media_data: MediaData,
+    /// Space unconditionally reserved for viewport scrollbars, in CSS pixels.
+    viewport_scrollbars: Size2D<f32, CSSPixel>,
     /// An implementation of a trait which implements support for querying font metrics.
     #[ignore_malloc_size_of = "Owned by embedder"]
     font_metrics_provider: Box<dyn FontMetricsProvider>,
@@ -117,6 +119,7 @@ impl Device {
             submit_string,
             extra: ExtraDeviceData {
                 media_data,
+                viewport_scrollbars: Size2D::zero(),
                 font_metrics_provider,
             },
         }
@@ -214,6 +217,14 @@ impl Device {
         )
     }
 
+    /// Set the space occupied by unconditional scrollbars on the root element.
+    /// The media query viewport still includes this space.
+    pub fn set_viewport_scrollbars(&mut self, size: Size2D<f32, CSSPixel>) -> bool {
+        let changed = self.extra.viewport_scrollbars != size;
+        self.extra.viewport_scrollbars = size;
+        changed
+    }
+
     /// Like the above, but records that we've used viewport units.
     pub fn au_viewport_size_for_viewport_unit_resolution(
         &self,
@@ -222,7 +233,11 @@ impl Device {
         self.used_viewport_size.store(true, Ordering::Relaxed);
         // Servo doesn't have dynamic UA interfaces that affect the viewport,
         // so we can just ignore the ViewportVariant.
-        self.au_viewport_size()
+        let viewport = self.extra.media_data.viewport_size - self.extra.viewport_scrollbars;
+        Size2D::new(
+            Au::from_f32_px(viewport.width.max(0.0)),
+            Au::from_f32_px(viewport.height.max(0.0)),
+        )
     }
 
     /// Returns the number of app units per device pixel we're using currently.

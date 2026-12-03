@@ -105,6 +105,9 @@ The app handle also gives you:
 | --- | --- |
 | `app.state::<T>()`, `app.manage(value)` | Read or add managed state at run time |
 | `app.window().set_title(..)`, `.set_zoom(..)`, `.close()`, `.relaunch()`, `.exit(code)` | Control the window and the process |
+| `app.create_window(options).await` | Open the app entry or an app route and return its window handle after first presentation |
+| `app.window_by_label("editor")` | Look up the live window with this label |
+| `app.window().emit(event, payload)` | Deliver a module event to the calling window. `app.emit` reaches all attached windows |
 | `app.window().set_menu(Some(menu))` | Set the window's menu (see [Menus](#menus)) |
 | `app.dialog(DialogRequest::PickFiles { .. })` | Open a native file, folder or save dialog. It blocks the calling thread until the user answers, so call it from a sync command or `spawn_blocking`, never from an async command. Returns absolute paths, or `None` if cancelled |
 | `app.open_url(url)` | Open an `http`, `https` or `mailto` URL in the system's handler |
@@ -179,6 +182,74 @@ if (native) {
 | `window.setMenu(template)` | Sets the window's menu from an Electron-style template, or removes it with `null` |
 | `onMenu(callback)` | Hears activated menu commands by id; returns an unsubscribe function |
 
+## Opening app windows
+
+`window.open("/editor", "editor")` opens the packed app at that route in a
+new native window. The child runs the entry scripts in its own V8 isolate
+and sees `/editor` in `location.pathname` from startup. A live named window
+in the same opener group can be reused. Pass `"_blank"` to create a fresh
+window each time. The pack supports its entry URL and same-origin SPA
+routes. A second HTML file in the pack cannot be opened as a document.
+
+Strange Quark deliberately gives same-origin callers a **message-only window
+proxy**. Its API is `postMessage`, `focus`, `close` and `closed`. Synchronous
+access to another window’s DOM through `proxy.document` is unavailable.
+The child can reply to `event.source` or address its opener directly.
+
+```js
+// In the original window
+window.addEventListener("message", event => {
+  if (event.origin === location.origin && event.source === editor) {
+    console.log(event.data);
+  }
+});
+const editor = window.open("/editor", "editor");
+
+// In the editor after startup
+window.opener?.postMessage({ ready: true }, location.origin);
+```
+
+`postMessage` uses structured clone and supports ArrayBuffer transfers.
+`noopener` and `noreferrer` open a separate window with a null opener and
+return `null` to the caller. A new `about:blank` document is unsupported.
+External HTTP and HTTPS links use the system browser.
+
+Within one app window, a same-origin iframe can post to its parent or a
+sibling. A message from a child's own timer or message handler carries the
+child's Window as `event.source`, so the receiver can reply with
+`event.source.postMessage(reply, event.origin)`. Strange Quark uses V8's
+entered or microtask context to identify the sender. If a parent calls a
+child-defined function synchronously and that function posts to a sibling,
+the sibling sees the parent as `event.source`. Chromium reports the child.
+A reply through `event.source` therefore goes to different windows in this
+nested case.
+
+Same-origin windows share localStorage and IndexedDB. A new auxiliary window
+receives a snapshot of its opener’s sessionStorage. Each window can then
+edit its own session independently. A localStorage change fires a storage
+event in peer documents. For transient communication, use a named
+BroadcastChannel. Dedicated workers can join these channels too. Object
+URLs work across same-origin windows until revoked or their creating realm
+is destroyed.
+
+Rust commands receive an `App` bound to the caller. A menu or close hook
+receives the window that triggered it. A captured `Window` keeps its
+original ID when focus changes or another window reuses its label.
+
+```rust
+let editor = app.create_window(squark_native::WindowOptions {
+    label: Some("editor".into()),
+    url: Some("/editor".into()),
+    title: Some("Draft".into()),
+    ..Default::default()
+}).await?;
+editor.emit("draft-ready", 42).map_err(|e| e.to_string())?;
+```
+
+`editor.request_close()` runs the window’s close handlers.
+`editor.close()` closes it directly. On Linux and Windows the process
+exits after the last window closes.
+
 ## Menus
 
 A module (`app.window().set_menu(...)`) or the page (`window.setMenu(...)`)
@@ -213,9 +284,11 @@ native.onMenu((id) => console.log("menu", id));
 - An activated command reaches every module's `on_menu` handler and the
   page's `onMenu` listeners; an item with a `click` callback also runs it.
 
-The menu bar itself is not drawn yet on any platform: menus work through
-their accelerators. Linux will get a drawn bar, and macOS and Windows the OS
-menu bar, in a later release.
+Windows attaches the menu bar to its owning native window. On macOS the
+menu bar shows the key window’s items beside the named application menu.
+After the last window closes, New Window (Cmd+N) opens another window and
+Quit (Cmd+Q) exits. Quit asks every live window to close and honors a veto
+before closing any of them. Linux menu commands support accelerators.
 
 ## Tauri apps
 
@@ -244,6 +317,29 @@ export default defineConfig({
   },
 });
 ```
+
+Use `tauri({ module: "app", label: "workbench" })` to set the primary
+label. Each window’s Tauri metadata reports its own label.
+
+```ts
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+
+const editor = new WebviewWindow("editor", { url: "/editor", title: "Draft" });
+await editor.once("tauri://created", () => console.log("Editor is visible"));
+await editor.once("tauri://error", event => console.error(event.payload));
+```
+
+`WebviewWindow.getByLabel` and `getAll` look up live windows. Title, zoom,
+focus, close and destroy address the handle’s label. A duplicate label or
+unsupported URL rejects creation. Labels become available again after
+close. `emit` reaches all listeners for an event. `emitTo("editor", …)`
+selects listeners registered for that label and global event listeners,
+even when a listener was registered from a different window.
+
+On the Rust side, use `WebviewWindowBuilder::new(&app, label,
+WebviewUrl::App(path))` and `.build()` in a blocking command. In async
+work use `.build_async().await`. Menu and close hooks run on the event
+loop, so spawn the async operation from those hooks.
 
 The step-by-step port, with the table of Tauri features and their
 equivalents, is in the migration skill's

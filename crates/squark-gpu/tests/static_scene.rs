@@ -412,6 +412,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
     assert!(scene.render(&mut gpu, before_free).is_err());
     assert!(
         gpu.apply_resources([ResourceMessage {
+            document: squark_types::DocumentId::ROOT,
             seq: ResourceSeq(freed.0 + 2),
             update: ResourceUpdate::Free {
                 key: ResourceKey::Glyph(glyph)
@@ -943,6 +944,7 @@ fn paints_resource_gradients_background_tiles_and_preserved_depth() {
     let items = Arc::get_mut(&mut frame.frame.display_list).unwrap();
     let rect = Rect::new(0.0, 19.0, 20.0, 10.0);
     items.push(DisplayItem {
+        document: squark_types::DocumentId::ROOT,
         id: ItemId(ROOT, 0),
         bounds: rect,
         properties: PropertyRefs::default(),
@@ -973,11 +975,28 @@ fn paints_resource_gradients_background_tiles_and_preserved_depth() {
 #[test]
 fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
     let Some(mut gpu) = gpu() else { return };
-    let mut scene = Scene::new([60, 58], 1.0, PaintValues::default());
+    let mut scene = Scene::new([65, 118], 1.0, PaintValues::default());
     let mut scroller_style = PaintValues::default();
     scroller_style.box_paint.overflow = [Overflow::Hidden, Overflow::Auto];
-    let scrollport = Rect::new(5.0, 5.0, 40.0, 40.0);
-    let scroller = scene.add(ROOT, scrollport, scroller_style);
+    scroller_style.box_paint.scrollbars =
+        Some(Arc::new(squark_types::fragment::ScrollbarAppearance {
+            theme: squark_types::engine::ScrollbarTheme::Fluent,
+            overlay: false,
+            left: false,
+            thin: false,
+            thickness: [0., 15.],
+            colors: None,
+            custom: None,
+        }));
+    let scrollport = Rect::new(5.0, 5.0, 40.0, 105.0);
+    let mut fixed = PaintValues::default();
+    fixed.stacking.position = PositionKind::Fixed;
+    fixed.properties.clip = Some(Clip {
+        reference_box: GeometryBox::Border,
+        shape: ClipShape::Box,
+    });
+    let ancestor = scene.add(ROOT, Rect::new(0., 0., 55., 100.), fixed).id;
+    let scroller = scene.add(ancestor, Rect::new(5., 5., 55., 105.), scroller_style);
     let scroll_owner = scroller.owner;
     let parent = scroller.id;
     scroller.scroll = Some(ScrollFrame {
@@ -985,9 +1004,9 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
         offset: Point::default(),
         generation: 0,
         scrollport,
-        content: Rect::new(5.0, 5.0, 40.0, 120.0),
+        content: Rect::new(5.0, 5.0, 40.0, 520.0),
         gutter: Edges {
-            right: 8.0,
+            right: 15.0,
             ..Default::default()
         },
         scroll_x: true,
@@ -1008,22 +1027,32 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
     });
 
     let mut frame = scene.commit(ResourceSeq(0));
-    let mut draw = |frame: &CommittedFrame| Pixels {
-        width: 60,
-        data: gpu.render_rgba(frame).unwrap(),
+    let mut draw = |frame: &CommittedFrame| {
+        assert_tiles_equal(&mut gpu, frame);
+        let pixels = Pixels {
+            width: 65,
+            data: gpu.render_rgba(frame).unwrap(),
+        };
+        assert_eq!(pixels.at(57, 42), WHITE, "the fixed ancestor clips the bar");
+        assert!(
+            squark_paint::HitSnapshot::new(frame)
+                .scrollbar_at(point(57., 42.))
+                .is_none()
+        );
+        pixels
     };
     let before = draw(&frame);
     assert_eq!(before.at(8, 8), WHITE);
     assert_eq!(before.at(8, 16), RED);
-    assert_eq!(before.at(40, 8), [193, 193, 193, 255]);
-    assert_eq!(before.at(40, 22), [241, 241, 241, 255]);
+    assert_eq!(before.at(52, 29), [139, 139, 139, 255]);
+    assert_eq!(before.at(52, 42), [252, 252, 252, 255]);
 
     frame.frame.property_trees.scrolls[1].initial_offset.y = 30.0;
     let scrolled = draw(&frame);
     assert_eq!(scrolled.at(8, 8), RED);
     assert_eq!(scrolled.at(8, 16), WHITE);
-    assert_eq!(scrolled.at(40, 8), [241, 241, 241, 255]);
-    assert_eq!(scrolled.at(40, 22), [193, 193, 193, 255]);
+    assert_eq!(scrolled.at(52, 24), [252, 252, 252, 255]);
+    assert_eq!(scrolled.at(52, 42), [139, 139, 139, 255]);
 
     frame.frame.property_trees.scrolls[1].initial_offset.y = 60.0;
     let past_container = draw(&frame);
@@ -1520,6 +1549,37 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
     frame.frame.property_trees.scrolls[1].generation = 2;
     assert_tiles_equal(&mut gpu, &frame);
     assert_eq!(gpu.tile_stats().rasterized, 6);
+
+    // A diagonal scroll can copy an overlay out of the rightmost column
+    // into the middle tile. The left tile's source and destination are clear.
+    let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+    Arc::make_mut(&mut root.style).box_paint.scrollbars =
+        Some(Arc::new(squark_types::fragment::ScrollbarAppearance {
+            theme: squark_types::engine::ScrollbarTheme::MacOverlay,
+            overlay: true,
+            left: false,
+            thin: false,
+            thickness: [0., 15.],
+            colors: None,
+            custom: None,
+        }));
+    let port = root.scroll.as_mut().unwrap();
+    port.scroll_x = true;
+    port.content.size.width = 1500.;
+    let mut frame = scene.commit(ResourceSeq(0));
+    let scroll = &mut frame.frame.property_trees.scrolls[1];
+    scroll.scrollbar_interaction[1].overlay_opacity = 1.;
+    gpu.render_cached(&frame).unwrap();
+    frame.frame.property_trees.scrolls[1].initial_offset = Point { x: 64., y: 40. };
+    assert_tiles_equal(&mut gpu, &frame);
+    assert_eq!(
+        gpu.tile_stats(),
+        TileStats {
+            rasterized: 5,
+            shifted: 1,
+            reused: 0
+        }
+    );
 }
 
 #[test]
@@ -1948,6 +2008,212 @@ fn clipped_opacity_groups_composite_inside_their_clip_and_keep_nested_blur() {
 }
 
 #[test]
+fn custom_scrollbar_thumb_paints_the_chromium_interaction_colors() {
+    use squark_types::fragment::{
+        ScrollbarAppearance, ScrollbarPart as Part, ScrollbarPartState as State, ScrollbarPartStyle,
+    };
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    let mut style = PaintValues::default();
+    let mut parts = Box::new(std::array::from_fn(|_| {
+        std::array::from_fn(|_| [None, None, None])
+    }));
+    parts[1][Part::Thumb as usize] =
+        [color(1., 0., 0.), color(0., 1., 0.), color(1., 1., 0.)].map(|background| {
+            Some(ScrollbarPartStyle {
+                background,
+                radii: Default::default(),
+                border: Default::default(),
+                widths: [0.; 4],
+                length: 17.,
+            })
+        });
+    style.box_paint.scrollbars = Some(Arc::new(ScrollbarAppearance {
+        theme: squark_types::engine::ScrollbarTheme::Fluent,
+        overlay: false,
+        left: false,
+        thin: false,
+        thickness: [0., 23.],
+        colors: None,
+        custom: Some(parts),
+    }));
+    let mut scene = Scene::new([120, 120], 1., style);
+    let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+    root.scroll = Some(ScrollFrame {
+        owner: root.owner,
+        offset: Point::default(),
+        generation: 0,
+        scrollport: Rect::new(0., 0., 97., 120.),
+        content: Rect::new(0., 0., 97., 520.),
+        gutter: Edges {
+            right: 23.,
+            ..Default::default()
+        },
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+    });
+    let mut frame = scene.commit(ResourceSeq(0));
+    for (state, rgba) in [
+        (State::Rest, RED),
+        (State::Hover, [0, 255, 0, 255]),
+        (State::Pressed, [255, 255, 0, 255]),
+    ] {
+        let interaction = &mut frame.frame.property_trees.scrolls[1].scrollbar_interaction[1];
+        interaction.part = Some(Part::Thumb);
+        interaction.state = state;
+        assert_tiles_equal(&mut gpu, &frame);
+        let pixels = Pixels {
+            width: 120,
+            data: gpu.render_rgba(&frame).unwrap(),
+        };
+        assert_eq!(pixels.at(110, 8), rgba);
+    }
+    frame.frame.property_trees.scrolls[1].initial_offset.y = 400.;
+    assert_tiles_equal(&mut gpu, &frame);
+    let pixels = Pixels {
+        width: 120,
+        data: gpu.render_rgba(&frame).unwrap(),
+    };
+    assert_ne!(pixels.at(110, 8), [255, 255, 0, 255]);
+    assert_eq!(pixels.at(110, 115), [255, 255, 0, 255]);
+}
+
+#[test]
+fn mac_legacy_scrollbars_inset_the_knob_and_respect_authored_track_colors() {
+    use squark_types::{engine::ScrollbarTheme, fragment::ScrollbarAppearance};
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    for colors in [None, Some([color(1., 0., 0.), color(0., 0., 1.)])] {
+        let mut style = PaintValues::default();
+        style.box_paint.scrollbars = Some(Arc::new(ScrollbarAppearance {
+            theme: ScrollbarTheme::MacLegacy,
+            overlay: false,
+            thin: false,
+            left: false,
+            thickness: [0., 15.],
+            colors,
+            custom: None,
+        }));
+        let mut scene = Scene::new([120, 105], 1., style);
+        let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+        root.scroll = Some(ScrollFrame {
+            owner: root.owner,
+            offset: Point::default(),
+            generation: 0,
+            scrollport: Rect::new(0., 0., 105., 105.),
+            content: Rect::new(0., 0., 105., 520.),
+            gutter: Edges {
+                right: 15.,
+                ..Default::default()
+            },
+            scroll_x: false,
+            scroll_y: true,
+            clip_x: true,
+            clip_y: true,
+        });
+        let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        let (thumb, track, edge) = if colors.is_some() {
+            (RED, BLUE, BLUE)
+        } else {
+            (
+                [193, 193, 193, 255],
+                [250, 250, 250, 255],
+                [232, 232, 232, 255],
+            )
+        };
+        assert_eq!(pixels.at(105, 10), edge);
+        assert_eq!(pixels.at(109, 10), thumb);
+        assert_eq!(pixels.at(116, 10), thumb);
+        pixels.near(117, 10, track, 1);
+        pixels.near(112, 20, track, 1);
+    }
+}
+
+#[test]
+fn sibling_documents_draw_and_retire_their_own_image_and_canvas_versions() {
+    let Some(mut gpu) = gpu() else { return };
+    let (root, queue) = resource_channel();
+    let left = root.child_document().unwrap();
+    let right = root.child_document().unwrap();
+    let left_id = left.document();
+    let right_id = right.document();
+    let canvas = NodeId::new(2, 0).unwrap();
+    let image = ImageKey(1);
+    let rect = [0., 0., 2., 2.];
+    for (document, color) in [(&left, RED), (&right, BLUE)] {
+        document
+            .send(ResourceUpdate::PutImage {
+                key: image,
+                bitmap: Bitmap {
+                    size: [2, 2],
+                    stride: 8,
+                    format: BitmapFormat::Rgba8SrgbPremultiplied,
+                    pixels: color.repeat(4).into(),
+                },
+            })
+            .unwrap();
+        document
+            .send(ResourceUpdate::ResizeCanvas {
+                id: canvas,
+                size: [2, 2],
+            })
+            .unwrap();
+        document
+            .send(ResourceUpdate::SubmitCanvas {
+                id: canvas,
+                stream: canvas_stream(&[canvas_draw_image(0, image.0 as u32, rect, rect)]),
+            })
+            .unwrap();
+    }
+    let visible = root.watermark();
+    let mut scene = Scene::new([4, 2], 1., solid(color(1., 1., 1.)));
+    canvas_fragment(&mut scene, canvas, Rect::new(0., 0., 2., 2.), [2, 2]);
+    canvas_fragment(&mut scene, canvas, Rect::new(2., 0., 2., 2.), [2, 2]);
+    let mut frame = scene.commit(visible);
+    for item in Arc::get_mut(&mut frame.frame.display_list).unwrap() {
+        if matches!(item.primitive, squark_paint::Primitive::Image(_)) {
+            item.document = if item.bounds.origin.x == 0. {
+                left_id
+            } else {
+                right_id
+            };
+        }
+    }
+    left.send(ResourceUpdate::ResizeCanvas {
+        id: canvas,
+        size: [1, 1],
+    })
+    .unwrap();
+    drop(left);
+    let retired = gpu.drain_resources(&queue).unwrap();
+    let rendered = gpu.render_rgba(&frame).unwrap();
+    assert_eq!(&rendered[..16], [RED, RED, BLUE, BLUE].concat());
+    assert_eq!(
+        gpu.read_document_canvas(left_id, canvas, visible, None)
+            .unwrap()
+            .rgba,
+        RED.repeat(4)
+    );
+    assert_eq!(
+        gpu.read_document_canvas(left_id, canvas, retired, None)
+            .unwrap()
+            .size,
+        [0, 0]
+    );
+    gpu.retire_resources(retired).unwrap();
+    assert_eq!(
+        gpu.read_document_canvas(right_id, canvas, retired, None)
+            .unwrap()
+            .rgba,
+        BLUE.repeat(4)
+    );
+}
+
+#[test]
 fn drag_image_overlay_composites_translucently_without_invalidating_tiles() {
     let Some(mut gpu) = gpu() else { return };
     let mut scene = Scene::new([160, 120], 1.0, PaintValues::default());
@@ -2056,4 +2322,56 @@ fn drag_image_overlay_composites_translucently_without_invalidating_tiles() {
     };
     assert_eq!(gpu.tile_stats().rasterized, 0);
     assert_eq!(cleared.data, baseline.data);
+}
+
+#[test]
+fn mac_overlay_knob_contrasts_with_its_owner_and_expands_over_content() {
+    use squark_types::{engine::ScrollbarTheme, fragment::ScrollbarAppearance};
+    let Some(mut gpu) = gpu() else { return };
+    for (background, knob) in [(0., 128), (1., 127)] {
+        let mut style = solid(color(background, background, background));
+        style.box_paint.scrollbars = Some(Arc::new(ScrollbarAppearance {
+            theme: ScrollbarTheme::MacOverlay,
+            overlay: true,
+            thin: false,
+            left: false,
+            thickness: [15., 15.],
+            colors: None,
+            custom: None,
+        }));
+        let mut scene = Scene::new([120, 120], 1., style);
+        let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+        root.scroll = Some(ScrollFrame {
+            owner: root.owner,
+            offset: Point { x: 0., y: 30. },
+            generation: 1,
+            scrollport: Rect::new(0., 0., 120., 120.),
+            content: Rect::new(0., 0., 250., 520.),
+            gutter: Default::default(),
+            scroll_x: true,
+            scroll_y: true,
+            clip_x: true,
+            clip_y: true,
+        });
+        let mut frame = scene.commit(ResourceSeq(0));
+        frame.frame.property_trees.scrolls[1].scrollbar_interaction[1].overlay_opacity = 1.;
+        assert_tiles_equal(&mut gpu, &frame);
+        let pixels = Pixels {
+            width: 120,
+            data: gpu.render_rgba(&frame).unwrap(),
+        };
+        let bg = (background * 255.) as u8;
+        assert_eq!(pixels.at(110, 14), [bg, bg, bg, 255]);
+        assert_eq!(pixels.at(115, 14), [knob, knob, knob, 255]);
+        assert_eq!(pixels.at(115, 30), [bg, bg, bg, 255]);
+        frame.frame.property_trees.scrolls[1].scrollbar_interaction[1].expansion = 1.;
+        assert_tiles_equal(&mut gpu, &frame);
+        let pixels = Pixels {
+            width: 120,
+            data: gpu.render_rgba(&frame).unwrap(),
+        };
+        assert_ne!(pixels.at(104, 14), [bg, bg, bg, 255]);
+        assert_eq!(pixels.at(109, 14), pixels.at(115, 14));
+        assert_ne!(pixels.at(115, 14), pixels.at(118, 14));
+    }
 }

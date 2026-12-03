@@ -94,6 +94,7 @@ fn pointer(origin: Instant, target: NodeId, kind: PointerKind, request: u32) -> 
     };
     let buttons = u16::from(kind == PointerKind::Down);
     InputTask {
+        document: squark_types::DocumentId::ROOT,
         request,
         target,
         related: NONE,
@@ -102,6 +103,7 @@ fn pointer(origin: Instant, target: NodeId, kind: PointerKind, request: u32) -> 
         input: Input::Pointer {
             kind,
             boundary_update: false,
+            scrollbar: false,
             click_count: None,
             id: 1,
             device: PointerType::Mouse,
@@ -120,6 +122,7 @@ fn pointer(origin: Instant, target: NodeId, kind: PointerKind, request: u32) -> 
 
 fn wheel(origin: Instant, target: NodeId, request: u32) -> InputTask {
     InputTask {
+        document: squark_types::DocumentId::ROOT,
         request,
         target,
         related: NONE,
@@ -138,6 +141,7 @@ fn wheel(origin: Instant, target: NodeId, request: u32) -> InputTask {
 
 fn key_task(origin: Instant, key: &str, code: &str, request: u32) -> InputTask {
     InputTask {
+        document: squark_types::DocumentId::ROOT,
         request,
         target: BODY,
         related: NONE,
@@ -300,6 +304,7 @@ fn zoom_keys_preserve_the_logical_key_physical_code_and_modifiers() {
             let mut expected = Vec::new();
             for (kind, event) in [(KeyKind::Down, "keydown"), (KeyKind::Up, "keyup")] {
                 fixture.input(InputTask {
+                    document: squark_types::DocumentId::ROOT,
                     request: 1,
                     target: NONE,
                     related: NONE,
@@ -555,6 +560,7 @@ fn channel_coalesces_moves_and_returns_wheel_decisions() {
     next_tick.viewport.css.width = 480.;
     for i in [2, 3] {
         send.send(DocumentTask::Input {
+            coordinates: None,
             task: pointer(fixture.origin, target, PointerKind::Move, i),
             reply: None,
         })
@@ -562,6 +568,7 @@ fn channel_coalesces_moves_and_returns_wheel_decisions() {
     }
     for kind in [PointerKind::Down, PointerKind::Up] {
         send.send(DocumentTask::Input {
+            coordinates: None,
             task: pointer(
                 fixture.origin,
                 target,
@@ -573,16 +580,19 @@ fn channel_coalesces_moves_and_returns_wheel_decisions() {
         .unwrap();
     }
     send.send(DocumentTask::Input {
+        coordinates: None,
         task: pointer(fixture.origin, stale, PointerKind::Move, 6),
         reply: Some(reply.clone()),
     })
     .unwrap();
     send.send(DocumentTask::Input {
+        coordinates: None,
         task: wheel(fixture.origin, target, 7),
         reply: Some(reply.clone()),
     })
     .unwrap();
     send.send(DocumentTask::Input {
+        coordinates: None,
         task: wheel(fixture.origin, target, 8),
         reply: None,
     })
@@ -726,8 +736,12 @@ fn boundary_updates_do_not_coalesce_with_physical_moves() {
         {
             *boundary_update = request == 2;
         }
-        send.send(DocumentTask::Input { task, reply: None })
-            .unwrap();
+        send.send(DocumentTask::Input {
+            task,
+            reply: None,
+            coordinates: None,
+        })
+        .unwrap();
     }
     send.send(tick(fixture.origin, 2, 16).into()).unwrap();
     let mut send = Some(send);
@@ -759,6 +773,7 @@ fn frame_coalescing_carries_moves_across_channel_drains() {
     let (reply, response) = mpsc::channel();
     for i in 1..=70 {
         send.send(DocumentTask::Input {
+            coordinates: None,
             task: pointer(fixture.origin, BODY, PointerKind::Move, i),
             reply: None,
         })
@@ -929,6 +944,7 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
     fixture.trace.borrow_mut().clear();
 
     let move_at = |origin, target, x, y, buttons, ms| InputTask {
+        document: squark_types::DocumentId::ROOT,
         request: ms as u32,
         target,
         related: NONE,
@@ -937,6 +953,7 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
         input: Input::Pointer {
             kind: PointerKind::Move,
             boundary_update: false,
+            scrollbar: false,
             click_count: None,
             id: 1,
             device: PointerType::Mouse,
@@ -985,6 +1002,7 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
 
     // External drop reaches the same document through Input::Drop.
     let hover = InputTask {
+        document: squark_types::DocumentId::ROOT,
         request: 50,
         target: zone,
         related: NONE,
@@ -997,6 +1015,7 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
     };
     assert!(fixture.input(hover).default_prevented);
     let drop_task = InputTask {
+        document: squark_types::DocumentId::ROOT,
         request: 51,
         target: zone,
         related: NONE,
@@ -1017,5 +1036,36 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
     assert_eq!(
         fixture.eval("dropped"),
         r#"["readme.txt","text/plain",777,"hello drop"]"#
+    );
+}
+
+#[test]
+fn native_scrollbar_press_dispatches_to_owner_and_preserves_focus() {
+    let mut fixture = Fixture::script(
+        r#"
+      const field = document.body.appendChild(document.createElement("input"));
+      field.id = "field"; field.focus();
+      const bar = document.body.appendChild(document.createElement("button"));
+      bar.id = "bar";
+      globalThis.events = [];
+      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "gotpointercapture"]) {
+        bar.addEventListener(type, event => {
+          events.push(event.type);
+          if (event.type === "pointerdown") bar.setPointerCapture(event.pointerId);
+        });
+      }
+    "#,
+    );
+    let target = fixture.node("bar");
+    for (i, kind) in [PointerKind::Down, PointerKind::Up].into_iter().enumerate() {
+        let mut task = pointer(fixture.origin, target, kind, i as u32 + 1);
+        if let Input::Pointer { scrollbar, .. } = &mut task.input {
+            *scrollbar = true;
+        }
+        fixture.input(task);
+    }
+    assert_eq!(
+        fixture.eval("[events,document.activeElement.id]"),
+        r#"[["pointerdown","mousedown","pointerup","mouseup"],"field"]"#
     );
 }

@@ -18,12 +18,53 @@ pub struct DecodedBatch<'a> {
     pub staged_bytes: &'a [(u32, &'a [u8])],
 }
 
+/// Child CSS pixels map to the parent viewport through the iframe's content plane.
+#[derive(Clone, Debug)]
+pub struct IntersectionEmbedding {
+    pub to_parent: [[f32; 4]; 4],
+    pub viewport: Option<Rect>,
+    pub overflow: Vec<IntersectionClip>,
+    pub parent_viewport: Rect,
+}
+
+/// An ancestor's scrollport before transforms, and its plane in the parent viewport.
+#[derive(Clone, Debug)]
+pub struct IntersectionClip {
+    pub rect: Rect,
+    pub axes: [bool; 2],
+    pub to_parent: [[f32; 4]; 4],
+}
+
 pub trait DocumentEngine {
     fn flush(&mut self, batch: DecodedBatch<'_>) -> Result<FlushReport, EngineError>;
     fn update_layout(&mut self, input: &FrameInput<'_>) -> Result<(), EngineError>;
     fn resize_entries(&mut self, deeper_than: u32) -> ResizeDelivery;
     fn intersection_entries(&mut self, now: Instant) -> Vec<IntersectionEntry>;
+    /// Geometry for implicit-root intersection observations in an embedded document.
+    fn intersection_embedding(&self, _owner: NodeId) -> Option<IntersectionEmbedding> {
+        None
+    }
+    fn observes_outer_viewport(&self) -> bool {
+        false
+    }
+    fn embedded_intersections(
+        &mut self,
+        now: Instant,
+        _ancestors: &[IntersectionEmbedding],
+    ) -> Vec<IntersectionEntry> {
+        self.intersection_entries(now)
+    }
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead);
+    /// Content rectangle of an iframe in the last layout, before transforms.
+    fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
+        self.snapshot()
+            .0
+            .nodes
+            .values()
+            .filter(|f| f.owner == owner)
+            .find_map(|f| f.embedded_viewport())
+    }
+
     fn query(
         &mut self,
         input: &FrameInput<'_>,
@@ -118,6 +159,11 @@ pub trait DocumentEngine {
     /// Drain image resource completions keyed by the committed src generation.
     fn take_image_events(&mut self) -> Vec<ImageEvent> {
         Vec::new()
+    }
+
+    /// Parse one inline declaration and serialize its specified value for CSSOM.
+    fn specified_value(&self, _name: &str, _value: &str) -> Option<String> {
+        None
     }
 
     fn parse_rule(&self, _text: &[u16]) -> Option<Vec<u16>> {
@@ -352,6 +398,8 @@ pub enum Query<'a> {
     BoundingRect(NodeId),
     ClientRects(NodeId),
     BoxMetrics(NodeId),
+    /// The usable scrollport in client coordinates, when the owner can scroll.
+    Scrollport(NodeId),
     ComputedStyle {
         node: NodeId,
         pseudo: Option<Pseudo>,

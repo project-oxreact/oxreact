@@ -71,6 +71,7 @@ export interface SquarkPrelude {
 }
 
 export interface SquarkConfig {
+  primaryWindowLabel?: string;
   name?: string;
   /** App icon file relative to the config file (PNG recommended; `.icns` and `.ico` pass through). */
   icon?: string;
@@ -89,6 +90,7 @@ export interface ResolvedSquarkConfig {
   icon: string | null;
   configPath: string | null;
   window: {
+    label?: string;
     title: string;
     width: number;
     height: number;
@@ -291,6 +293,7 @@ export async function resolveConfig(
     icon: raw.icon ?? null,
     configPath,
     window: {
+      ...(raw.primaryWindowLabel !== undefined && {label: raw.primaryWindowLabel}),
       title,
       width: raw.window?.width ?? 1280,
       height: raw.window?.height ?? 800,

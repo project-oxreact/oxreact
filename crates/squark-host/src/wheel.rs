@@ -9,7 +9,7 @@ use squark_compositor::ScrollOffsets;
 use squark_js::document::{DocumentError, DocumentTask, InputResult};
 use squark_paint::{HitSnapshot, hit_test};
 use squark_types::{
-    NodeId,
+    DocumentNode,
     host::{DeltaMode, Input, InputTask, ListenerFlags},
 };
 
@@ -22,7 +22,7 @@ pub(crate) struct InputQueue {
 
 struct Wheel {
     snapshot: Arc<HitSnapshot>,
-    chain: Box<[NodeId]>,
+    chain: Box<[DocumentNode]>,
     delta: [f64; 2],
     mode: DeltaMode,
     request: u32,
@@ -48,8 +48,10 @@ impl InputQueue {
         // decision; wheels make their own below.
         let mut reply = decision;
         let mut wheel = None;
-        if let (Input::Wheel { css, delta, mode }, Some(snapshot)) = (&task.input, snapshot)
-            && let Some(hit) = hit_test(&snapshot, *css)
+        if let (Input::Wheel { css, delta, mode }, Some(snapshot)) =
+            (&task.input, snapshot.as_ref())
+            && let Some(hit) = hit_test(snapshot, *css)
+            && hit.document == task.document
             && hit.target == task.target
         {
             let decision = if hit.listeners.bits() & ListenerFlags::NON_PASSIVE_WHEEL.bits() != 0 {
@@ -60,7 +62,7 @@ impl InputQueue {
                 None
             };
             wheel = Some(Wheel {
-                snapshot,
+                snapshot: Arc::clone(snapshot),
                 chain: hit.scroll_chain,
                 delta: [delta[0], delta[1]],
                 mode: *mode,
@@ -70,7 +72,11 @@ impl InputQueue {
         }
 
         tasks
-            .send(DocumentTask::Input { task, reply })
+            .send(DocumentTask::Input {
+                task,
+                reply,
+                coordinates: snapshot.map(|s| s as Arc<dyn squark_types::render::InputCoordinates>),
+            })
             .map_err(|_| failure("DocumentError", "document thread closed"))?;
         if let Some(wheel) = wheel {
             if wheel.decision.is_some() {

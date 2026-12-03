@@ -26,6 +26,13 @@ export type WorkerPacket =
 
 type WorkerOptions = { type?: unknown; name?: unknown };
 
+// The intrinsic getter checks the ArrayBuffer internal slot across realms.
+const getByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")!.get!;
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  try { getByteLength.call(value); return true; }
+  catch { return false; }
+}
+
 /**
  * Validates postMessage's transfer argument as Chromium does. ArrayBuffers
  * move to the other thread; MessagePorts stay in their realm.
@@ -44,7 +51,7 @@ export function transferList(options: unknown, owner: string, MessagePort: unkno
   }
   const buffers: ArrayBuffer[] = [];
   items.forEach((item, index) => {
-    if (item instanceof ArrayBuffer) {
+    if (isArrayBuffer(item)) {
       if (buffers.includes(item)) throw fail(`ArrayBuffer at index ${index} is a duplicate of an earlier ArrayBuffer.`);
       if (item.detached) throw fail(`ArrayBuffer at index ${index} is already detached.`);
       buffers.push(item);
@@ -70,7 +77,7 @@ export function cloneError(error: unknown, owner: string): unknown {
  * that delivers their packets. Without a host there is no Worker, so feature
  * detection sees a browser without workers.
  */
-export function installWorkers(global: Record<PropertyKey, unknown>, document: { readonly URL: string }, host: WorkerHost): ((packet: WorkerPacket) => void) | undefined {
+export function installWorkers(global: Record<PropertyKey, unknown>, document: { readonly URL: string; readonly baseURI?: string }, host: WorkerHost): ((packet: WorkerPacket) => void) | undefined {
   if (typeof host.workerStart !== "function") return undefined;
   const workers = new Map<number, Worker>();
   let nextId = 0;
@@ -85,9 +92,9 @@ export function installWorkers(global: Record<PropertyKey, unknown>, document: {
         throw new TypeError(`Failed to construct 'Worker': Failed to read the 'type' property from 'WorkerOptions': The provided value '${type}' is not a valid enum value of type WorkerType.`);
       }
       const name = options?.name === undefined ? "" : String(options.name);
-      const parsed = host.parseURL(String(url), document.URL);
+      const parsed = host.parseURL(String(url), document.baseURI ?? document.URL);
       if (parsed === undefined) throw new DOMException(`Failed to construct 'Worker': '${String(url)}' is not a valid URL.`, "SyntaxError");
-      const origin = host.parseURL(document.URL)?.origin;
+      const origin = host.parseURL(document.baseURI ?? document.URL)?.origin;
       const sameOrigin = ["http:", "https:", "blob:"].includes(parsed.protocol) && parsed.origin === origin;
       if (!sameOrigin && parsed.protocol !== "data:") {
         throw new DOMException(`Failed to construct 'Worker': Script at '${parsed.href}' cannot be accessed from origin '${origin}'.`, "SecurityError");

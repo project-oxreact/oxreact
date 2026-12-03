@@ -244,6 +244,8 @@ pub fn append_pack_to_binary(
 /// Window defaults written to `/__squark/manifest.json`.
 #[derive(Clone, Debug, Serialize)]
 pub struct PackWindow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub title: String,
     pub width: u32,
     pub height: u32,

@@ -25,8 +25,10 @@ impl BoxIndex {
         let mut pending = vec![tree.root];
         while let Some(id) = pending.pop() {
             let fragment = &tree.nodes[&id];
-            if matches!(fragment.kind, FragmentKind::Box | FragmentKind::Replaced)
-                && !anonymous.contains(&id)
+            if matches!(
+                fragment.kind,
+                FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument
+            ) && !anonymous.contains(&id)
             {
                 boxes.entry(fragment.owner).or_default().push(id);
             }
@@ -81,14 +83,7 @@ impl<'a> Geometry<'a> {
     }
 
     pub fn document_point(&self, fragment: &Fragment, point: Point) -> Option<Point> {
-        use euclid::default::Transform3D;
-        let m = self.client_transform(fragment);
-        // Invert the projection on the plane of the text itself, which
-        // can be tilted in 3D while the input point only has viewport x/y.
-        let plane = Transform3D::<f32>::new(
-            m.m11, m.m12, 0.0, m.m14, m.m21, m.m22, 0.0, m.m24, 0.0, 0.0, 1.0, 0.0, m.m41, m.m42,
-            0.0, m.m44,
-        );
+        let plane = self.client_plane(fragment);
         let point = plane
             .inverse()?
             .transform_point2d(euclid::point2(point.x, point.y))?;
@@ -96,6 +91,15 @@ impl<'a> Geometry<'a> {
             x: point.x,
             y: point.y,
         })
+    }
+
+    /// The projection on the fragment's own plane, including a 3D tilt.
+    pub(crate) fn client_plane(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
+        let m = self.client_transform(fragment);
+        euclid::default::Transform3D::new(
+            m.m11, m.m12, 0.0, m.m14, m.m21, m.m22, 0.0, m.m24, 0.0, 0.0, 1.0, 0.0, m.m41, m.m42,
+            0.0, m.m44,
+        )
     }
 
     fn client_transform(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
@@ -128,9 +132,7 @@ impl<'a> Geometry<'a> {
                         .then_translate(euclid::vec3(origin.x, origin.y, 0.0));
                 }
             }
-            if item.style.stacking.display != DisplayKind::Inline
-                || item.kind == FragmentKind::Replaced
-            {
+            if item.style.stacking.display != DisplayKind::Inline || item.kind.is_replaced() {
                 let props = &item.style.properties;
                 let reference = transform_reference_box(item);
                 let origin = reference_point(reference, props.transform_origin);
@@ -221,14 +223,30 @@ impl<'a> Geometry<'a> {
         let origin = offset_parent
             .and_then(|id| self.boxes(id).next())
             .map_or(Point::default(), |f| inset(f.border_box, f.border).origin);
-        let inline = first.style.stacking.display == DisplayKind::Inline
-            && first.kind != FragmentKind::Replaced;
+        let inline =
+            first.style.stacking.display == DisplayKind::Inline && !first.kind.is_replaced();
         let html_root = self.document.html_element(owner) == Some("html")
             && self.document.quirks() != style::context::QuirksMode::Quirks;
         let quirks_body = self.document.html_element(owner) == Some("body")
             && self.document.quirks() == style::context::QuirksMode::Quirks;
         let client = if html_root || quirks_body {
-            self.viewport().border_box
+            let viewport = self.viewport();
+            let mut rect = viewport.border_box;
+            if let Some(scroll) = viewport.scroll {
+                use squark_types::fragment::Overflow;
+                let shows = |overflow, extent: f32, port: f32| {
+                    overflow == Overflow::Scroll
+                        || overflow == Overflow::Auto && extent > port + 0.001
+                };
+                let [x, y] = viewport.style.box_paint.overflow;
+                if shows(y, scroll.content.size.height, scroll.scrollport.size.height) {
+                    rect.size.width -= scroll.gutter.right;
+                }
+                if shows(x, scroll.content.size.width, scroll.scrollport.size.width) {
+                    rect.size.height -= scroll.gutter.bottom;
+                }
+            }
+            rect
         } else {
             usable_padding_box(first)
         };
@@ -258,7 +276,13 @@ impl<'a> Geometry<'a> {
             scroll_width: if inline {
                 0
             } else {
-                round((scroll.max_x() - client.origin.x).max(client.size.width))
+                if self.document.computed_style(owner).is_some_and(|css| {
+                    *css.get_direction() == style::computed_values::direction::T::Rtl
+                }) {
+                    round((client.max_x() - scroll.origin.x).max(client.size.width))
+                } else {
+                    round((scroll.max_x() - client.origin.x).max(client.size.width))
+                }
             },
             scroll_height: if inline {
                 0
@@ -324,33 +348,43 @@ impl<'a> Geometry<'a> {
             };
             let old = frame.offset;
             let port = frame.scrollport;
-            let nearest = |min: f32, max: f32, low: f32, high: f32| {
-                if min < low && max > high {
-                    0.0
-                } else if min < low {
-                    min - low
+            // Keyboard focus keeps a partially visible inline target in place.
+            // In the block direction Chromium reveals the clipped edge. A
+            // completely offscreen target is centered along the affected axis.
+            let align = |start: f32, end: f32, origin: f32, size: f32, old: f32, block: bool| {
+                let low = origin + old;
+                let high = low + size;
+                if end <= low || start >= high {
+                    ((start + end - size) * 0.5 - origin).round()
+                } else if block && start < low && end < high {
+                    start - origin
+                } else if block && end > high && start > low {
+                    end - origin - size
                 } else {
-                    (max - high).max(0.0)
+                    old
                 }
             };
-            // Focusing uses center alignment in the block direction and nearest inline.
             let x = if frame.scroll_x {
-                old.x
-                    + nearest(
-                        target.origin.x,
-                        target.max_x(),
-                        port.origin.x + old.x,
-                        port.max_x() + old.x,
-                    )
+                align(
+                    target.origin.x,
+                    target.max_x(),
+                    port.origin.x,
+                    port.size.width,
+                    old.x,
+                    false,
+                )
             } else {
                 old.x
             };
-            let outside =
-                target.origin.y < port.origin.y + old.y || target.max_y() > port.max_y() + old.y;
-            let y = if !frame.scroll_y {
-                old.y
-            } else if outside {
-                (target.origin.y + target.max_y() - port.origin.y - port.max_y()) / 2.0
+            let y = if frame.scroll_y {
+                align(
+                    target.origin.y,
+                    target.max_y(),
+                    port.origin.y,
+                    port.size.height,
+                    old.y,
+                    true,
+                )
             } else {
                 old.y
             };
@@ -676,7 +710,7 @@ fn used_value(
         }
         Width | Height
             if fragment.style.stacking.display != DisplayKind::Inline
-                || fragment.kind == FragmentKind::Replaced =>
+                || fragment.kind.is_replaced() =>
         {
             let size = if *css.get_box_sizing() == CssBoxSizing::BorderBox {
                 box_rect.size

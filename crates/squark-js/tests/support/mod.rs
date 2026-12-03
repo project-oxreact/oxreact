@@ -13,7 +13,11 @@ pub fn initialize_v8() {
     });
 }
 
-type Modules = HashMap<String, v8::Global<v8::Module>>;
+#[derive(Default)]
+struct Modules {
+    urls: HashMap<i32, url::Url>,
+    definitions: HashMap<url::Url, v8::Global<v8::Module>>,
+}
 
 fn compile<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -46,13 +50,29 @@ fn resolve<'s>(
     context: v8::Local<'s, v8::Context>,
     specifier: v8::Local<'s, v8::String>,
     _attributes: v8::Local<'s, v8::FixedArray>,
-    _referrer: v8::Local<'s, v8::Module>,
+    referrer: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Module>> {
     // SAFETY: V8 supplied this entered context to its module resolution callback.
     v8::callback_scope!(unsafe scope, context);
     let name = specifier.to_rust_string_lossy(scope);
-    let dependency = scope.get_slot::<Modules>()?.get(&name)?.clone();
-    Some(v8::Local::new(scope, dependency))
+    let modules = scope.get_slot::<Modules>()?;
+    let url = modules.urls.get(&referrer.script_id()?)?.join(&name).ok()?;
+    if let Some(existing) = modules.definitions.get(&url).cloned() {
+        return Some(v8::Local::new(scope, existing));
+    }
+    let path = url.to_file_path().ok()?;
+    let source = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "Cannot read {}: {error}. Build @strange-quark/dom before running V8 tests.",
+            path.display()
+        )
+    });
+    let module = compile(scope, url.as_str(), &source);
+    let global = v8::Global::new(scope, module);
+    let modules = scope.get_slot_mut::<Modules>()?;
+    modules.urls.insert(module.script_id()?, url.clone());
+    modules.definitions.insert(url, global);
+    Some(module)
 }
 
 pub fn export<'s>(
@@ -70,20 +90,11 @@ pub fn load_dom_fixture<'s>(
     source: &str,
 ) -> v8::Local<'s, v8::Object> {
     let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/@strange-quark/dom/dist");
-    let definitions: Modules = ["index.js", "canvas.js", "canvas-path.js", "canvas-matrix.js", "canvas-stream.js", "image-bitmap.js", "fetch.js", "file-reader.js", "file-list.js", "form-data.js", "platform.js", "fullscreen.js", "activation.js", "clipboard.js", "fonts.js", "indexed-db.js", "web-crypto.js", "wasm.js", "network.js", "navigation.js", "scroll.js", "tree-walker.js", "stylesheet.js", "observers.js", "media.js", "input.js", "document.js", "inner-text.js", "journal.js", "collections.js", "events.js", "timing.js", "style.js", "css-namespace.js", "mutation.js", "abort.js", "console.js", "native.js", "range.js", "selection.js", "drag.js", "custom-elements.js", "html-elements.js", "performance.js", "handlers.js", "url.js", "transport.js", "navigator-identity.js", "worker.js"]
-        .into_iter()
-        .map(|name| {
-            let path = dist.join(name);
-            let source = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-                panic!("Cannot read {}: {error}. Run npm run build --workspace @strange-quark/dom from the repository root.", path.display());
-            });
-            let specifier = format!("./{name}");
-            let module = compile(scope, &specifier, &source);
-            (specifier, v8::Global::new(scope, module))
-        })
-        .collect();
-    scope.set_slot(definitions);
-    let fixture = compile(scope, name, source);
+    let url = url::Url::from_file_path(dist.join(name)).unwrap();
+    let fixture = compile(scope, url.as_str(), source);
+    let mut modules = Modules::default();
+    modules.urls.insert(fixture.script_id().unwrap(), url);
+    scope.set_slot(modules);
     assert_eq!(fixture.instantiate_module(scope, resolve), Some(true));
     let evaluated = v8::Local::<v8::Promise>::try_from(fixture.evaluate(scope).unwrap()).unwrap();
     assert_eq!(evaluated.state(), v8::PromiseState::Fulfilled);

@@ -163,6 +163,7 @@ pub(crate) fn project(
             ..Default::default()
         },
         box_paint: BoxPaintValues {
+            scrollbars: None,
             background_clip: clip(background.background_clip.0[bottom_layer]),
             backgrounds: backgrounds.into_boxed_slice(),
             overflow: [
@@ -233,7 +234,7 @@ fn repetition(value: BackgroundRepeatKeyword) -> Repeat {
     }
 }
 
-fn overflow(value: CssOverflow) -> Overflow {
+pub(crate) fn overflow(value: CssOverflow) -> Overflow {
     match value {
         CssOverflow::Visible => Overflow::Visible,
         CssOverflow::Clip => Overflow::Clip,
@@ -526,7 +527,7 @@ fn position2d(value: &style::values::computed::Position) -> Position2D {
     }
 }
 
-fn radius(value: &style::values::computed::border::BorderCornerRadius) -> Position2D {
+pub(crate) fn radius(value: &style::values::computed::border::BorderCornerRadius) -> Position2D {
     let value = &value.0;
     Position2D {
         x: length_percentage(&value.width.0),
@@ -534,7 +535,7 @@ fn radius(value: &style::values::computed::border::BorderCornerRadius) -> Positi
     }
 }
 
-fn border_style(value: style::values::specified::border::BorderStyle) -> BorderStyle {
+pub(crate) fn border_style(value: style::values::specified::border::BorderStyle) -> BorderStyle {
     use style::values::specified::border::BorderStyle as Css;
     match value {
         Css::None => BorderStyle::None,

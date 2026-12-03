@@ -283,6 +283,7 @@ mod tests {
 
     fn task(request: u32, time: Instant, input: Input) -> InputTask {
         InputTask {
+            document: squark_types::DocumentId::ROOT,
             request,
             target: NodeId::NONE,
             related: NodeId::NONE,
@@ -357,6 +358,7 @@ mod tests {
         let pointer = |kind| Input::Pointer {
             kind,
             boundary_update: false,
+            scrollbar: false,
             click_count: None,
             id: 1,
             device: PointerType::Mouse,

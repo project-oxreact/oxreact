@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import { shared, sharedSymbol } from "./related-realms.js";
+
 import { ListenerFlags } from "./journal.js";
 
 const legacyCodes: Record<string, number> = {
@@ -21,10 +23,10 @@ export class DOMException extends Error {
   }
 }
 
-export const eventParent = Symbol("event parent");
-export const eventActivation = Symbol("event activation");
-export const defaultPassive = Symbol("default passive listener");
-const dispatch = Symbol("dispatch event");
+export const eventParent: unique symbol = sharedSymbol("events.eventParent") as typeof eventParent;
+export const eventActivation: unique symbol = sharedSymbol("events.eventActivation") as typeof eventActivation;
+export const defaultPassive: unique symbol = sharedSymbol("events.defaultPassive") as typeof defaultPassive;
+const dispatch: unique symbol = sharedSymbol("events.dispatch") as typeof dispatch;
 
 type EventInit = { bubbles?: boolean; cancelable?: boolean; composed?: boolean };
 /** One entry of an event's path, as DOM's dispatch algorithm builds it. */
@@ -56,7 +58,7 @@ type EventState = {
   passive: boolean;
   time: number;
 };
-const events = new WeakMap<Event, EventState>();
+const events = shared("events.events", () => new WeakMap<Event, EventState>());
 
 export class Event {
   static readonly NONE = 0;
@@ -194,12 +196,13 @@ type Listener = {
 };
 // Most DOM nodes never receive a listener. This marks their EventTarget
 // identity until the first registration needs a private map.
-const emptyListeners = new Map<string, Listener[]>();
-const listeners = new WeakMap<EventTarget, Map<string, Listener[]>>();
+const emptyListeners = shared("events.emptyListeners", () => new Map<string, Listener[]>());
+const listeners = shared("events.listeners", () => new WeakMap<EventTarget, Map<string, Listener[]>>());
 
-export const listenerFlagsChanged = Symbol("listener flags changed");
-const listenerReports = new WeakMap<EventTarget, (flags: number) => void>();
-const listenerFlags = new WeakMap<EventTarget, number>();
+export const messageListenersChanged: unique symbol = sharedSymbol("events.messageListenersChanged") as typeof messageListenersChanged;
+export const listenerFlagsChanged: unique symbol = sharedSymbol("events.listenerFlagsChanged") as typeof listenerFlagsChanged;
+const listenerReports = shared("events.listenerReports", () => new WeakMap<EventTarget, (flags: number) => void>());
+const listenerFlags = shared("events.listenerFlags", () => new WeakMap<EventTarget, number>());
 
 export function observeListenerFlags(target: EventTarget, report: (flags: number) => void): void {
   listenerReports.set(target, report);
@@ -208,6 +211,10 @@ export function observeListenerFlags(target: EventTarget, report: (flags: number
 }
 
 function updateListenerFlags(target: EventTarget, type: string): void {
+  if ((type === "message" || type === "messageerror") && target[messageListenersChanged]) {
+    const groups = listeners.get(target)!;
+    target[messageListenersChanged](Boolean(groups.get("message")?.length || groups.get("messageerror")?.length));
+  }
   if (type !== "wheel" && type !== "touchmove") return;
   const groups = listeners.get(target)!;
   const blocking = (type: string) => groups.get(type)?.some(listener => !listener.passive) ?? false;
@@ -361,6 +368,7 @@ export class EventTarget {
     listeners.set(this, emptyListeners);
   }
 
+  declare [messageListenersChanged]?: (active: boolean) => void;
   [listenerFlagsChanged](flags: number): void { listenerReports.get(this)?.(flags); }
 
   /** DOM's "get the parent", given the first invocation target of the event's path. */
@@ -554,12 +562,18 @@ export class Window extends EventTarget {
   override [defaultPassive](): boolean { return true; }
 }
 
+const installedWindows = new WeakSet<object>();
+
 /** Applies EventTarget behavior to the realm's existing global object. */
 export function installWindowEventTarget(global: object, prototype: object = Window.prototype): EventTarget {
   const target = global as EventTarget;
   Object.setPrototypeOf(target, prototype);
-  listeners.set(target, emptyListeners);
-  listenerFlags.delete(target);
+  if (!installedWindows.has(target)) {
+    installedWindows.add(target);
+    listeners.set(target, emptyListeners);
+    listenerFlags.delete(target);
+    listenerReports.delete(target);
+  }
   for (const key of ["addEventListener", "removeEventListener", "dispatchEvent"] as const) {
     Object.defineProperty(target, key, {
       value: EventTarget.prototype[key].bind(target), configurable: true, writable: true,

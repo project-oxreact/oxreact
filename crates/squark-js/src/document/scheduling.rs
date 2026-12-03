@@ -21,6 +21,9 @@ impl<'engine> DocumentRunner<'engine> {
         initial: InitialViewport,
     ) -> Result<ChildDocumentId, DocumentError> {
         self.shutdown.check()?;
+        sources.origins = self.origins.clone();
+        sources.blobs = self.blobs.clone();
+        sources.session = self.session.clone();
         sources.native = None;
         sources.host_requests = None;
         sources.shutdown = self.shutdown.clone();
@@ -79,6 +82,7 @@ impl<'engine> DocumentRunner<'engine> {
                 }
             }
         });
+        self.sync_frame_tree();
         let count = 1 + self.children.len();
         let limit = (MAX_TASKS / count).max(1);
         let first = self.next_turn % count;
@@ -101,6 +105,7 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     pub(super) fn realms_wakeup(&mut self, include_idle: bool) -> Option<Duration> {
+        self.sync_frame_tree();
         std::iter::once(&mut self.realm)
             .chain(&mut self.children)
             .filter_map(|realm| {
@@ -111,9 +116,13 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     pub(super) fn run_idle(&mut self) -> Result<(), DocumentError> {
+        self.sync_frame_tree();
         let mut budget = MAX_IDLE_PERIOD_MS;
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             self.isolate.enter(realm, |scope, realm| {
+                if !realm.is_active(scope) {
+                    return Ok(());
+                }
                 realm.dispatch_media(scope)?;
                 if realm.request_frame_if_needed(scope) {
                     budget = TASK_BUDGET.as_secs_f64() * 1000.0;
@@ -131,6 +140,9 @@ impl<'engine> DocumentRunner<'engine> {
                 break;
             }
             self.isolate.enter(realm, |scope, realm| {
+                if !realm.is_active(scope) {
+                    return;
+                }
                 if let Err(error) = realm
                     .tasks
                     .run_idle(scope, remaining.as_secs_f64() * 1000.0)
@@ -144,6 +156,7 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     pub(super) fn animation_callbacks(&mut self, tick: FrameTick) -> Result<(), DocumentError> {
+        self.sync_frame_tree();
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             self.isolate
                 .enter(realm, |scope, realm| realm.animation_callbacks(scope, tick))?;
@@ -161,6 +174,11 @@ impl Realm {
         child: Option<ChildDocumentId>,
     ) {
         let queued = Arc::clone(&self.network_queued);
+        let broadcasts = sender.clone();
+        crate::broadcast::set_waker(scope, move || {
+            let _ =
+                broadcasts.send(child.map_or(DocumentTask::NetworkReady, DocumentTask::ChildReady));
+        });
         let network_sender = sender.clone();
         network::set_waker(scope, move || {
             if !queued.swap(true, Ordering::AcqRel) {
@@ -187,7 +205,7 @@ impl Realm {
     }
 
     fn wakeup(&self, scope: &mut PinScope<'_, '_>, include_idle: bool) -> Option<Duration> {
-        if self.tasks.has_posted_tasks(scope) {
+        if crate::broadcast::pending(scope) || self.tasks.has_posted_tasks(scope) {
             return Some(Duration::ZERO);
         }
         let now = millis((self.clock)(), self.origin);
@@ -213,6 +231,9 @@ impl Realm {
         scope: &mut PinScope<'_, '_>,
         tick: FrameTick,
     ) -> Result<(), DocumentError> {
+        if !self.is_active(scope) {
+            return Ok(());
+        }
         if std::mem::take(&mut self.viewport_changed) {
             let global = scope.get_current_context().global(scope);
             let resize = Local::new(scope, &self.resize);

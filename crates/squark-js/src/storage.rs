@@ -19,7 +19,23 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 use crate::shutdown::STORAGE_CLOSE_BUDGET;
 
-type Entries = Vec<(Vec<u16>, Vec<u16>)>;
+pub(crate) type Entries = squark_types::host::StorageEntries;
+
+#[derive(Clone, Default, Debug)]
+pub(crate) struct StorageAreas(Arc<Mutex<HashMap<String, Arc<Mutex<OriginStorage>>>>>);
+
+impl StorageAreas {
+    pub(crate) fn area(&self, origin: String) -> Arc<Mutex<OriginStorage>> {
+        self.0.lock().unwrap().entry(origin).or_default().clone()
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct OriginStorage {
+    pub(crate) idb: crate::idb_coordinator::Coordinator,
+    pub(crate) entries: Entries,
+    pub(crate) databases: HashMap<Vec<u16>, (u32, Option<Vec<u8>>)>,
+}
 
 #[derive(Clone)]
 pub(crate) struct Storage(Arc<StorageInner>);
@@ -38,6 +54,11 @@ pub(crate) enum Change {
     Clear,
 }
 
+pub(crate) enum Mutation {
+    Unchanged,
+    Changed { old_value: Option<Vec<u16>> },
+}
+
 enum WriterMessage {
     Change(Change),
     Flush {
@@ -47,10 +68,17 @@ enum WriterMessage {
 }
 
 impl Storage {
-    pub(crate) fn new(app: &str, root: Option<&Path>) -> Option<Self> {
+    pub(crate) fn new(app: &str, root: Option<&Path>, origin: &str) -> Option<Self> {
         let root = root.map(Path::to_owned).or_else(data_directory)?;
         let app = hex(app.as_bytes());
-        let root = match canonical_root(&root.join(format!("app-{app}"))) {
+        // Preserve the deployed pack's existing directory and on-disk format.
+        // A dev server or a different frame origin has its own storage key.
+        let mut root = root.join(format!("app-{app}"));
+        if origin != "http://squark.invalid" {
+            let hash = ring::digest::digest(&ring::digest::SHA256, origin.as_bytes());
+            root = root.join(format!("origin-{}", hex(hash.as_ref())));
+        }
+        let root = match canonical_root(&root) {
             Ok(root) => root,
             Err(error) => {
                 eprintln!("squark localStorage root could not be canonicalized: {error}");
@@ -94,7 +122,7 @@ impl Storage {
         }
     }
 
-    pub(crate) fn commit(&self, change: Change) -> io::Result<()> {
+    pub(crate) fn commit(&self, change: Change) -> io::Result<Mutation> {
         let mut cache = self
             .0
             .entries
@@ -103,11 +131,13 @@ impl Storage {
         let entries = cache
             .as_mut()
             .map_err(|error| io::Error::other(error.clone()))?;
-        apply_change(entries, &change);
-        if let Err(error) = self.0.writer.send(WriterMessage::Change(change)) {
+        let mutation = apply_change(entries, &change);
+        if matches!(mutation, Mutation::Changed { .. })
+            && let Err(error) = self.0.writer.send(WriterMessage::Change(change))
+        {
             eprintln!("squark localStorage change queue failed: {error}");
         }
-        Ok(())
+        Ok(mutation)
     }
 
     pub(crate) fn flush(&self, deadline: Instant) -> io::Result<()> {
@@ -357,18 +387,34 @@ fn read_local_storage(root: &Path) -> io::Result<Entries> {
     }
 }
 
-fn apply_change(entries: &mut Entries, change: &Change) {
-    match change {
+pub(crate) fn apply_change(entries: &mut Entries, change: &Change) -> Mutation {
+    let old_value = match change {
         Change::Set(key, value) => {
             if let Some((_, old)) = entries.iter_mut().find(|(name, _)| name == key) {
-                *old = value.clone();
+                if old == value {
+                    return Mutation::Unchanged;
+                }
+                Some(std::mem::replace(old, value.clone()))
             } else {
                 entries.push((key.clone(), value.clone()));
+                None
             }
         }
-        Change::Remove(key) => entries.retain(|(name, _)| name != key),
-        Change::Clear => entries.clear(),
-    }
+        Change::Remove(key) => {
+            let Some(index) = entries.iter().position(|(name, _)| name == key) else {
+                return Mutation::Unchanged;
+            };
+            Some(entries.remove(index).1)
+        }
+        Change::Clear => {
+            if entries.is_empty() {
+                return Mutation::Unchanged;
+            }
+            entries.clear();
+            None
+        }
+    };
+    Mutation::Changed { old_value }
 }
 
 fn persist_local_storage(root: &Path, changes: &[Change], deadline: Instant) -> io::Result<()> {

@@ -30,6 +30,7 @@ pub struct RawAssetConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawSquarkConfig {
+    pub primary_window_label: Option<String>,
     pub name: Option<String>,
     pub icon: Option<String>,
     #[serde(default)]
@@ -224,6 +225,7 @@ impl ProjectConfig {
     pub fn pack_window(&self) -> crate::pack::PackWindow {
         let (width, height) = self.window_size();
         crate::pack::PackWindow {
+            label: self.raw.primary_window_label.clone(),
             title: self.window_title(),
             width,
             height,
@@ -668,6 +670,7 @@ mod tests {
               "name": "demo",
               "icon": "./assets/app.png",
               "network": {"allow": ["https://api.example.test"]},
+              "primaryWindowLabel": "notebook",
               "window": {"width": 1024, "height": 768, "resizable": false, "icon": "./assets/win.png"},
               "build": {"distDir": "build", "entryHtml": "app.html"}
             }"#,
@@ -675,6 +678,7 @@ mod tests {
         .unwrap();
         assert_eq!(raw.icon.as_deref(), Some("./assets/app.png"));
         assert_eq!(raw.network.allow, ["https://api.example.test"]);
+        assert_eq!(raw.primary_window_label.as_deref(), Some("notebook"));
         assert_eq!(raw.window.width, Some(1024));
         assert_eq!(raw.window.resizable, Some(false));
         assert_eq!(raw.window.icon.as_deref(), Some("./assets/win.png"));

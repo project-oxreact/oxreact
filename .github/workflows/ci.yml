@@ -687,12 +687,22 @@ jobs:
           SQUARK_GPU_ADAPTER: software
         run: timeout 1800 node tests/wpt/ui/run.mjs --engine native
 
+      - name: Compare native scrollbar painting, input and WPT reference pairs
+        env:
+          SQUARK_GPU_TESTS: "1"
+          SQUARK_GPU_ADAPTER: software
+        run: |
+          timeout 180 node --test tests/reftests/src/scrollbar-{paint,input}.test.mjs
+          timeout 600 node tests/wpt/scrollbars/run.mjs --engine native
+
       - name: Upload the UI WPT results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wpt-ui-native
-          path: tests/results/wpt-ui/
+          path: |
+            tests/results/wpt-ui/
+            target/wpt-scrollbars/native/
           if-no-files-found: ignore
 
   excalidraw-submodule-clean:
@@ -822,3 +832,8 @@ jobs:
 
       - name: Test workspace (no window system, no GPU tests)
         run: cargo test --workspace --no-fail-fast
+
+      - name: Exercise Win32 menu routing on two hidden windows
+        env:
+          SQUARK_WINDOW_TESTS: "1"
+        run: node scripts/with-timeout.mjs 90 cargo test --locked -p squark-host --lib hidden_windows_keep_separate_menu_bindings

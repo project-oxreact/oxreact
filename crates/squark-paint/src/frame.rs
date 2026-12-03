@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use std::{collections::HashSet, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+    time::Instant,
+};
 
 use color::{ColorSpaceTag as Tag, DynamicColor};
 use squark_types::{
@@ -23,8 +27,21 @@ pub struct Frame {
     pub hit_test: HitTestTree,
     pub resource_updates: ResourceSeq,
     pub damage: Damage,
-    /// Native IME candidate area in viewport CSS coordinates.
-    pub ime_area: Option<Rect>,
+    /// Editing geometry in the focused document's viewport CSS coordinates.
+    pub ime_area: Option<(squark_types::DocumentId, Rect)>,
+}
+
+impl Frame {
+    /// Project the caret after the compositor has sampled scrolling and transforms.
+    pub fn window_ime_area(&self) -> Option<Rect> {
+        let (document, area) = self.ime_area?;
+        if document == squark_types::DocumentId::ROOT {
+            return Some(area);
+        }
+        let space = self.hit_test.document_spaces.get(&document)?;
+        let world = crate::world_transforms(&self.property_trees);
+        crate::project_bounds(area, world[space.0 as usize])
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +72,7 @@ pub struct ItemId(pub FragmentId, pub u32);
 
 #[derive(Debug, PartialEq)]
 pub struct DisplayItem {
+    pub document: squark_types::DocumentId,
     pub id: ItemId,
     pub bounds: Rect,
     pub properties: PropertyRefs,
@@ -313,7 +331,7 @@ pub enum Primitive {
     },
     Scrollbar {
         scroll: ScrollId,
-        axis: ScrollAxis,
+        bar: crate::Scrollbar,
     },
     Shadow {
         shape: RoundedRect,
@@ -337,46 +355,41 @@ pub enum Primitive {
     Path(PathPaint),
 }
 
+#[cfg(test)]
 pub(crate) fn build_resolved_frame(
     tree: &FragmentTree,
     mirror: &dyn MirrorRead,
     resource_updates: ResourceSeq,
 ) -> Result<Frame, PaintError> {
-    let (mut properties, fragments) = prepare(tree)?;
-    // Content under opacity 0 paints nothing, so it gets no items, and the
-    // renderer composites no offscreen group for it. It still takes hits.
-    let hidden = properties.hidden_effects();
-    let paints = |refs: PropertyRefs| !hidden.get(refs.effect.0 as usize).copied().unwrap_or(false);
-    let mut display_list = Vec::new();
-    let mut hit_regions = Vec::new();
-    paint_order(&fragments, tree, |index, phase| {
-        let fragment = &fragments[index];
-        if !fragment.fragment.style.visible {
-            return;
-        }
-        let refs = match phase {
-            Phase::Content => fragment.content,
-            Phase::Decoration | Phase::Outline => fragment.decoration,
-        };
-        if paints(refs) {
-            let mut painter = ItemBuilder::new(fragment, phase, &mut properties, &mut display_list);
-            match phase {
-                Phase::Decoration => painter.decoration(),
-                Phase::Content => painter.content(resource_updates),
-                Phase::Outline => painter.outline(),
-            }
-        }
-        if matches!(phase, Phase::Decoration)
-            && let Some(region) = build_hit_region(fragment, mirror, &properties)
-        {
-            hit_regions.push(region);
-        }
-    });
+    build_resolved_documents::<crate::shared::Mirror<'_>>(
+        tree,
+        mirror,
+        resource_updates,
+        BTreeMap::new(),
+    )
+}
+
+pub(crate) fn build_resolved_documents<M: MirrorRead>(
+    tree: &FragmentTree,
+    mirror: &dyn MirrorRead,
+    resource_updates: ResourceSeq,
+    children: BTreeMap<squark_types::DocumentNode, (FragmentTree, M)>,
+) -> Result<Frame, PaintError> {
+    let mut paint = WindowPaint {
+        properties: PropertyBuilder::new(),
+        display_list: Vec::new(),
+        hit_regions: Vec::new(),
+        document_spaces: BTreeMap::new(),
+        resource_updates,
+        children,
+    };
+    paint.document(tree, mirror, PropertyRefs::default(), true)?;
     Ok(Frame {
-        display_list: Arc::new(display_list),
-        property_trees: properties.finish(),
+        display_list: Arc::new(paint.display_list),
+        property_trees: paint.properties.finish(),
         hit_test: HitTestTree {
-            regions: hit_regions.into(),
+            regions: paint.hit_regions.into(),
+            document_spaces: Arc::new(paint.document_spaces),
         },
         resource_updates,
         damage: Damage::Full,
@@ -384,32 +397,123 @@ pub(crate) fn build_resolved_frame(
     })
 }
 
+struct WindowPaint<M> {
+    properties: PropertyBuilder,
+    display_list: Vec<DisplayItem>,
+    hit_regions: Vec<HitRegion>,
+    document_spaces: BTreeMap<squark_types::DocumentId, crate::TransformId>,
+    resource_updates: ResourceSeq,
+    children: BTreeMap<squark_types::DocumentNode, (FragmentTree, M)>,
+}
+
+impl<M: MirrorRead> WindowPaint<M> {
+    fn document(
+        &mut self,
+        tree: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        viewport: PropertyRefs,
+        pickable: bool,
+    ) -> Result<(), PaintError> {
+        self.document_spaces
+            .insert(tree.document, viewport.transform);
+        self.properties.document = tree.document;
+        self.properties.viewport = viewport;
+        let fragments = prepare(tree, &mut self.properties)?;
+        let hidden = self.properties.hidden_effects();
+        let mut result = Ok(());
+        paint_order(&fragments, tree, |index, phase| {
+            let paint = &fragments[index];
+            let fragment = paint.fragment;
+            if !fragment.style.visible || result.is_err() {
+                return;
+            }
+            let refs = match phase {
+                Phase::Content => paint.content,
+                _ => paint.decoration,
+            };
+            if !hidden[refs.effect.0 as usize] {
+                let mut painter =
+                    ItemBuilder::new(paint, phase, &mut self.properties, &mut self.display_list);
+                match phase {
+                    Phase::Decoration => painter.decoration(),
+                    Phase::Content => painter.content(self.resource_updates),
+                    Phase::Outline => painter.outline(),
+                    Phase::Chrome => painter.scrollbars(),
+                }
+            }
+            if pickable {
+                append_hit_regions(
+                    &mut self.hit_regions,
+                    phase,
+                    paint,
+                    mirror,
+                    &self.properties,
+                );
+            }
+            if matches!(phase, Phase::Content)
+                && fragment.kind == FragmentKind::EmbeddedDocument
+                && let Some((child, child_mirror)) =
+                    self.children.remove(&tree.document.node(fragment.owner))
+            {
+                let content = RoundedRect::new(fragment.border_box, fragment.style.radii)
+                    .inset(fragment.border)
+                    .inset(fragment.padding);
+                if content.rect.size.width > 0.0 && content.rect.size.height > 0.0 {
+                    let clipped = self
+                        .properties
+                        .add_clip(refs, ClipShape::RoundedRect(content));
+                    let origin = content.rect.origin;
+                    let space = self.properties.add_transform(
+                        clipped,
+                        fragment.owner,
+                        crate::properties::translation(origin.x, origin.y, 0.0),
+                    );
+                    result = self.document(
+                        &child,
+                        &child_mirror,
+                        space,
+                        pickable && fragment.style.pointer_events,
+                    );
+                    self.properties.document = tree.document;
+                    self.properties.viewport = viewport;
+                }
+            }
+        });
+        result
+    }
+}
+
 /// Rebuild the synchronous hit-test view from the current layout snapshot.
 pub(crate) fn build_resolved_hit_test(
     tree: &FragmentTree,
     mirror: &dyn MirrorRead,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
-    let (properties, fragments) = prepare(tree)?;
+    let mut properties = PropertyBuilder::new();
+    properties.document = tree.document;
+    let fragments = prepare(tree, &mut properties)?;
     let mut regions = Vec::new();
     paint_order(&fragments, tree, |index, phase| {
         let fragment = &fragments[index];
-        if matches!(phase, Phase::Decoration)
-            && fragment.fragment.style.visible
-            && let Some(region) = build_hit_region(fragment, mirror, &properties)
-        {
-            regions.push(region);
+        if fragment.fragment.style.visible {
+            append_hit_regions(&mut regions, phase, fragment, mirror, &properties);
         }
     });
     Ok((
         HitTestTree {
             regions: regions.into(),
+            document_spaces: Arc::new(BTreeMap::from([(
+                tree.document,
+                properties.viewport.transform,
+            )])),
         },
         properties.finish(),
     ))
 }
 
-fn prepare(tree: &FragmentTree) -> Result<(PropertyBuilder, Vec<PaintFragment<'_>>), PaintError> {
-    let mut properties = PropertyBuilder::new();
+fn prepare<'a>(
+    tree: &'a FragmentTree,
+    properties: &mut PropertyBuilder,
+) -> Result<Vec<PaintFragment<'a>>, PaintError> {
     let mut fragments = Vec::new();
     let mut visited = HashSet::new();
     let mut pending = vec![(tree.root, None)];
@@ -424,7 +528,7 @@ fn prepare(tree: &FragmentTree) -> Result<(PropertyBuilder, Vec<PaintFragment<'_
         if fragment.style.display == Display::None {
             continue;
         }
-        let inherited = parent.map_or(PropertyRefs::default(), |id| properties.descendants(id));
+        let inherited = parent.map_or(properties.viewport, |id| properties.descendants(id));
         let (decoration, content) = properties.add(fragment, inherited);
         fragments.push(PaintFragment {
             fragment,
@@ -439,7 +543,69 @@ fn prepare(tree: &FragmentTree) -> Result<(PropertyBuilder, Vec<PaintFragment<'_
                 .map(|child| (*child, Some(id))),
         );
     }
-    Ok((properties, fragments))
+    Ok(fragments)
+}
+
+fn append_hit_regions(
+    regions: &mut Vec<HitRegion>,
+    phase: Phase,
+    paint: &PaintFragment<'_>,
+    mirror: &dyn MirrorRead,
+    properties: &PropertyBuilder,
+) {
+    if matches!(phase, Phase::Decoration) {
+        regions.extend(build_hit_region(paint, mirror, properties));
+    } else if matches!(phase, Phase::Chrome) {
+        let fragment = paint.fragment;
+        let viewport = fragment.kind == FragmentKind::Viewport;
+        let scroll = properties.descendants(fragment.id).scroll;
+        for (bounds, bar) in scrollbar_items(fragment) {
+            let target = if viewport {
+                mirror.document_element()
+            } else {
+                element_target(mirror, fragment.owner)
+            };
+            let target = target.unwrap_or(fragment.owner);
+            regions.push(HitRegion {
+                document: properties.document,
+                target,
+                props: paint.decoration,
+                shape: RoundedRect::new(bounds, Default::default()),
+                pointer_events: fragment.style.pointer_events,
+                cursor: Default::default(),
+                listeners: crate::hit::listeners(mirror, target),
+                scroll_chain: properties.scroll_chain(scroll),
+                scrollbar: Some(crate::ScrollbarRegion {
+                    scroll,
+                    bar,
+                    viewport,
+                }),
+            });
+        }
+    }
+}
+
+fn scrollbar_items(fragment: &Fragment) -> impl Iterator<Item = (Rect, crate::Scrollbar)> + '_ {
+    [
+        Some(ScrollAxis::Horizontal),
+        Some(ScrollAxis::Vertical),
+        None,
+    ]
+    .into_iter()
+    .filter_map(|axis| {
+        let appearance = fragment.style.scrollbars.as_ref()?;
+        if axis.is_none() && appearance.overlay {
+            return None;
+        }
+        let bar = crate::Scrollbar {
+            dark_surface: appearance.overlay
+                && crate::scrollbar::dark_background(fragment.style.background),
+            appearance: appearance.clone(),
+            axis,
+        };
+        let bounds = bar.bounds(fragment.scroll?.scrollport);
+        (bounds.size.width > 0. && bounds.size.height > 0.).then_some((bounds, bar))
+    })
 }
 
 fn build_hit_region(
@@ -453,6 +619,7 @@ fn build_hit_region(
     }
     let target = element_target(mirror, fragment.owner)?;
     Some(HitRegion {
+        document: properties.document,
         target,
         props: paint.decoration,
         shape: RoundedRect::new(fragment.border_box, fragment.style.radii),
@@ -460,6 +627,7 @@ fn build_hit_region(
         pointer_events: fragment.style.pointer_events,
         listeners: crate::hit::listeners(mirror, target),
         scroll_chain: properties.scroll_chain(paint.content.scroll),
+        scrollbar: None,
     })
 }
 
@@ -484,6 +652,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             Phase::Decoration => (0, paint.decoration),
             Phase::Content => (1, paint.content),
             Phase::Outline => (2, paint.decoration),
+            Phase::Chrome => (1 << 31, paint.decoration),
         };
         Self {
             fragment,
@@ -502,13 +671,14 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn push_with(&mut self, properties: PropertyRefs, bounds: Rect, primitive: Primitive) {
         if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
             self.list.push(DisplayItem {
+                document: self.properties.document,
                 id: ItemId(self.fragment.id, self.slot),
                 bounds,
                 properties,
                 primitive,
             });
         }
-        self.slot += 3; // Disjoint stable paint slots for decoration, content and outline.
+        self.slot += 3; // Chrome uses the upper half of the slot space.
     }
 
     fn area(&self, area: BoxArea) -> RoundedRect {
@@ -726,7 +896,6 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     }
 
     fn outline(&mut self) {
-        self.scrollbars();
         if !matches!(self.fragment.kind, FragmentKind::Line | FragmentKind::Text)
             && let Some(outline) = self.fragment.style.outline
             && outline.side.visible()
@@ -744,66 +913,9 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     }
 
     fn scrollbars(&mut self) {
-        let Some(frame) = self.fragment.scroll else {
-            return;
-        };
-        let [top, right, bottom, left] = frame.gutter;
-        let horizontal_gutter = if bottom > 0.0 { bottom } else { top };
-        let vertical_gutter = if right > 0.0 { right } else { left };
         let scroll = self.properties.descendants(self.fragment.id).scroll;
-        let port = frame.scrollport;
-        let content = frame.content;
-        let horizontal = frame.wheel_axes[0]
-            && horizontal_gutter > 0.0
-            && (frame.force_scrollbars[0]
-                || content.origin.x < port.origin.x
-                || content.max_x() > port.max_x());
-        let vertical = frame.wheel_axes[1]
-            && vertical_gutter > 0.0
-            && (frame.force_scrollbars[1]
-                || content.origin.y < port.origin.y
-                || content.max_y() > port.max_y());
-        if horizontal {
-            let y = if bottom > 0.0 {
-                port.max_y() - horizontal_gutter
-            } else {
-                port.origin.y
-            };
-            let occupied = if vertical { vertical_gutter } else { 0.0 };
-            let x = if right > 0.0 { 0.0 } else { occupied };
-            self.push(
-                Rect::new(
-                    port.origin.x + x,
-                    y,
-                    port.size.width - occupied,
-                    horizontal_gutter,
-                ),
-                Primitive::Scrollbar {
-                    scroll,
-                    axis: ScrollAxis::Horizontal,
-                },
-            );
-        }
-        if vertical {
-            let x = if right > 0.0 {
-                port.max_x() - vertical_gutter
-            } else {
-                port.origin.x
-            };
-            let occupied = if horizontal { horizontal_gutter } else { 0.0 };
-            let y = if bottom > 0.0 { 0.0 } else { occupied };
-            self.push(
-                Rect::new(
-                    x,
-                    port.origin.y + y,
-                    vertical_gutter,
-                    port.size.height - occupied,
-                ),
-                Primitive::Scrollbar {
-                    scroll,
-                    axis: ScrollAxis::Vertical,
-                },
-            );
+        for (bounds, bar) in scrollbar_items(self.fragment) {
+            self.push(bounds, Primitive::Scrollbar { scroll, bar });
         }
     }
 }

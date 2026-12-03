@@ -433,6 +433,12 @@ Consider a click on a span inside a button, on a 2× display. Release produces p
 | Web Workers | One thread per `new Worker`, created on demand, each with its own V8 isolate and event loop and no DOM | The worker's JS heap | Structured-clone messages (ArrayBuffers transferred) that wake the other side's loop |
 | Native modules (§13) | Sync commands on the IO pool's blocking threads, async commands on the IO runtime; no threads of their own | The app's module state | Replies and events, coalesced into the document's task queue |
 
+Each native window owns a document thread with its own V8 isolate, a render
+thread, a surface, a compositor and input state. The app shares the pack,
+wgpu device and queue, and managed native module state. The main thread
+routes input and lifecycle requests by stable window ID. A window can close
+while other windows continue to render.
+
 **Frame handoff.** The mailbox holds one frame. A newer commit replaces one the render thread has not taken yet. Resource updates (new glyphs, decoded images, freed textures) travel in a separate ordered queue, so dropping a frame never drops an upload or frees a texture early.
 
 **Why three threads.** macOS and iOS require the event loop on the main thread. Synchronous layout reads must be answered on the thread that asks, so style and layout live with JavaScript. Present and scrolling must not stall when JavaScript runs long, so they get their own thread.
@@ -537,7 +543,7 @@ Native modules are built (`squark-native`, below). `<GpuView>` and `@strange-qua
 
 Strange Quark's own API knows no other shell. Compatibility with one is an optional module an app opts into. For Tauri 2 there are two halves: the `squark-tauri` crate gives a Tauri backend's commands the API they were written against (an app builds its backend with `squark_tauri` named `tauri`), and the `@strange-quark/tauri` package supplies `window.__TAURI_INTERNALS__` over native modules through squark.config's generic `preludes`, so the frontend runs without source changes. Apps that do not use them never install or link them.
 
-**Window menus.** A module (`app.window().set_menu(menu)`) or the page (`window.setMenu(template)` on the native API, in Electron's template shape) sets the window's menu: commands with ids, labels with `&` mnemonics, accelerators in Electron's and Tauri's syntax, check items, submenus, separators and standard roles. Activating a command sends its id to `Module::on_menu` handlers and to the page's `onMenu` listeners. A key goes to the page first, and a matching accelerator runs only if the page did not cancel the keydown (§17). Editing roles register no accelerators, since their keys are the page's own default actions. Linux windows have no menu bar to put the menu in, and the bar Strange Quark will draw needs frame documents, which are deferred past 0.2.0. Until then a Linux menu works through its accelerators and is not visible. macOS and Windows will use the OS menu bar.
+**Window menus.** A module (`app.window().set_menu(menu)`) or the page (`window.setMenu(template)` on the native API, in Electron's template shape) sets the window's menu: commands with ids, labels with `&` mnemonics, accelerators in Electron's and Tauri's syntax, check items, submenus, separators and standard roles. Activating a command sends its id to `Module::on_menu` handlers and to the page's `onMenu` listeners. A key goes to the page first, and a matching accelerator runs only if the page did not cancel the keydown (§17). Editing roles register no accelerators, since their keys are the page's own default actions. Windows attaches the OS menu to each window. On macOS the application menu stays available after the last window closes, and the rest of the menu bar follows the key window. Quit checks every window’s close handler before closing any window. Linux supports menu accelerators.
 
 Linking the app's Rust into its runtime was chosen over a sidecar process, a JavaScript backend on host APIs, and Wasm modules because it adds the least to the binary and to memory: the runtime's std, tokio, TLS and serde are shared, and there is no second process, isolate or serialization hop.
 
@@ -707,8 +713,6 @@ Libraries branch on `navigator.userAgent`, `CSS.supports` and `'ontouchstart' in
 App code is trusted and bundled, as in Electron without remote content, so no site isolation is needed. Network hosts are allowlisted in config (`network.allow`), and native modules in `native.modules` (§13); a native module is trusted app code with the user's full permissions, like a Tauri command.
 
 ### Open questions
-
-- One JS realm per window, or one realm with a document per window?
 
 - Answered: Canvas 2D moved into v1, ahead of `contenteditable`, because Excalidraw draws with it.
 

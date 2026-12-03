@@ -116,6 +116,13 @@ pub enum FragmentKind {
     After,
     Marker,
     Replaced,
+    EmbeddedDocument,
+}
+
+impl FragmentKind {
+    pub fn is_replaced(self) -> bool {
+        matches!(self, Self::Replaced | Self::EmbeddedDocument)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +156,24 @@ pub struct Fragment {
     pub sticky: Option<StickyConstraints>,
     pub content: FragmentContent,
     pub style: Arc<PaintValues>,
+}
+
+impl Fragment {
+    /// The iframe viewport before ancestor transforms and scrolling. Consumers
+    /// position child content at this origin and clip it to this content box.
+    pub fn embedded_viewport(&self) -> Option<Rect> {
+        if self.kind != FragmentKind::EmbeddedDocument {
+            return None;
+        }
+        let left = self.border.left + self.padding.left;
+        let top = self.border.top + self.padding.top;
+        Some(Rect::new(
+            self.border_box.origin.x + left,
+            self.border_box.origin.y + top,
+            (self.border_box.size.width - left - self.border.right - self.padding.right).max(0.0),
+            (self.border_box.size.height - top - self.border.bottom - self.padding.bottom).max(0.0),
+        ))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -400,8 +425,69 @@ pub enum OverscrollBehavior {
     None,
 }
 
+/// Physical scrollbar parts in CSS paint order. Button names refer to their
+/// position on the track and their scroll action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScrollbarPart {
+    Base,
+    Track,
+    Thumb,
+    StartDecrement,
+    StartIncrement,
+    EndDecrement,
+    EndIncrement,
+    Corner,
+}
+
+impl ScrollbarPart {
+    pub const ALL: [Self; 8] = [
+        Self::Base,
+        Self::Track,
+        Self::Thumb,
+        Self::StartDecrement,
+        Self::StartIncrement,
+        Self::EndDecrement,
+        Self::EndIncrement,
+        Self::Corner,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ScrollbarPartState {
+    #[default]
+    Rest,
+    Hover,
+    Pressed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollbarPartStyle {
+    pub background: PaintColor,
+    pub radii: [Position2D; 4],
+    pub border: [BorderSide; 4],
+    pub widths: [f32; 4],
+    /// Used main-axis size of a button or minimum thumb length.
+    pub length: f32,
+}
+
+pub type ScrollbarPartStyles = [[Option<ScrollbarPartStyle>; 3]; 8];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollbarAppearance {
+    pub theme: crate::engine::ScrollbarTheme,
+    pub overlay: bool,
+    pub left: bool,
+    pub thin: bool,
+    /// Physical horizontal and vertical thickness. Zero suppresses that bar.
+    pub thickness: [f32; 2],
+    pub colors: Option<[PaintColor; 2]>,
+    /// Horizontal and vertical pseudo styles, including hover and press.
+    pub custom: Option<Box<[ScrollbarPartStyles; 2]>>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BoxPaintValues {
+    pub scrollbars: Option<Arc<ScrollbarAppearance>>,
     /// This background has been propagated to the viewport and is drawn there.
     pub background_propagated: bool,
     pub background_clip: BackgroundClip,

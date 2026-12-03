@@ -14,9 +14,9 @@ use squark_types::{
     NodeId, Point, Rect,
     engine::{
         AnimationEvent, ColorScheme, DecodedBatch, DocumentEngine, EngineError, FaceId,
-        FlushReport, FrameInput, IntersectionEntry, IntersectionOptions, MeasureText, MediaState,
-        ParsedDocument, ParsedNode, PointerMedia, Query, QueryValue, ResizeBox, ResizeDelivery,
-        SelectMode, TextMetrics,
+        FlushReport, FrameInput, IntersectionEmbedding, IntersectionEntry, IntersectionOptions,
+        MeasureText, MediaState, ParsedDocument, ParsedNode, PointerMedia, Query, QueryValue,
+        ResizeBox, ResizeDelivery, SelectMode, TextMetrics,
     },
     fragment::{FragmentId, FragmentTree, MirrorRead},
     journal::Opcode,
@@ -390,11 +390,26 @@ impl<'pack> StaticDocument<'pack> {
         Ok(true)
     }
 
+    fn resolve_viewport_units(&mut self) {
+        let gutter = if self.layout.hide_scrollbars {
+            squark_types::Size::default()
+        } else {
+            crate::scrollbars::viewport_unit_gutter(
+                &self.document,
+                &self.cascade,
+                self.layout.scrollbar_theme,
+            )
+        };
+        self.cascade
+            .set_viewport_scrollbars(&mut self.document, gutter);
+    }
+
     fn restyle_before_read(&mut self) -> Result<(), EngineError> {
         if self.cascade_dirty {
             self.cascade
                 .restyle(&mut self.document)
                 .map_err(|error| EngineError::Resource(error.to_string()))?;
+            self.resolve_viewport_units();
             self.cascade_dirty = false;
         }
         Ok(())
@@ -631,8 +646,9 @@ impl DocumentEngine for StaticDocument<'_> {
         self.restyle_for_font_metrics()?;
         self.font_loads
             .start_used(&self.document, self.cascade.resources())?;
-        let layout_start = self.measure_timings.then(Instant::now);
         self.layout.scrollbar_theme = input.media.scrollbars.theme;
+        self.resolve_viewport_units();
+        let layout_start = self.measure_timings.then(Instant::now);
         let mut snapshot = self
             .layout
             .layout(&self.document, &self.cascade, viewport.css);
@@ -667,6 +683,12 @@ impl DocumentEngine for StaticDocument<'_> {
         (&self.snapshot, &self.document)
     }
 
+    fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
+        self.geometry()
+            .boxes(owner)
+            .find_map(|f| f.embedded_viewport())
+    }
+
     fn resize_entries(&mut self, deeper_than: u32) -> ResizeDelivery {
         let geometry = Geometry {
             document: &self.document,
@@ -680,15 +702,35 @@ impl DocumentEngine for StaticDocument<'_> {
         self.observers.resize_entries(&geometry, scale, deeper_than)
     }
 
+    fn intersection_embedding(&self, owner: NodeId) -> Option<IntersectionEmbedding> {
+        Some(crate::observers::embedding(&self.geometry(), owner))
+    }
+    fn observes_outer_viewport(&self) -> bool {
+        self.observers
+            .intersection
+            .iter()
+            .any(|obs| obs.options.root.is_none())
+    }
     fn intersection_entries(&mut self, now: Instant) -> Vec<IntersectionEntry> {
+        self.embedded_intersections(now, &[])
+    }
+    fn embedded_intersections(
+        &mut self,
+        now: Instant,
+        ancestors: &[IntersectionEmbedding],
+    ) -> Vec<IntersectionEntry> {
         let geometry = Geometry {
             document: &self.document,
             tree: &self.snapshot,
             index: &self.boxes,
             margins: &self.layout.margins,
         };
-        self.observers
-            .intersection_entries(&geometry, self.time_origin.unwrap_or(now), now)
+        self.observers.intersection_entries(
+            &geometry,
+            self.time_origin.unwrap_or(now),
+            now,
+            ancestors,
+        )
     }
 
     fn observe_resize(&mut self, observer: u32, target: NodeId, kind: ResizeBox) {
@@ -735,6 +777,7 @@ impl DocumentEngine for StaticDocument<'_> {
         let node = match query {
             Query::BoundingRect(id)
             | Query::ClientRects(id)
+            | Query::Scrollport(id)
             | Query::BoxMetrics(id)
             | Query::SvgBBox(id)
             | Query::SvgComputedTextLength(id)
@@ -804,6 +847,21 @@ impl DocumentEngine for StaticDocument<'_> {
                     Query::BoundingRect(_) => QueryValue::Rect(query::bounding(rects.into_iter())),
                     _ => QueryValue::Rects(rects),
                 }
+            }
+            Query::Scrollport(_) => {
+                let geometry = self.geometry();
+                let fragment = if node == self.document.root() {
+                    Some(geometry.viewport())
+                } else {
+                    geometry.boxes(node).next()
+                };
+                fragment
+                    .and_then(|f| {
+                        f.scroll
+                            .filter(|s| s.scroll_x || s.scroll_y)
+                            .map(|s| geometry.client_rect(f, s.scrollport))
+                    })
+                    .map_or(QueryValue::Void, QueryValue::Rect)
             }
             Query::BoxMetrics(_) => QueryValue::BoxMetrics(self.geometry().box_metrics(node)),
             Query::ComputedStyle {
@@ -891,6 +949,10 @@ impl DocumentEngine for StaticDocument<'_> {
         StaticDocument::take_image_events(self)
     }
 
+    fn specified_value(&self, name: &str, value: &str) -> Option<String> {
+        self.cascade.specified_value(&self.document, name, value)
+    }
+
     fn parse_rule(&self, text: &[u16]) -> Option<Vec<u16>> {
         self.cascade.parse_rule(&self.document, text)
     }
@@ -908,7 +970,9 @@ impl DocumentEngine for StaticDocument<'_> {
             .cascade
             .set_media(&self.document, viewport_media(viewport, media));
         let preferences_changed = self.cascade.set_preferences(media);
-        if device_changed || preferences_changed {
+        let theme_changed = self.layout.scrollbar_theme != media.scrollbars.theme;
+        self.layout.scrollbar_theme = media.scrollbars.theme;
+        if device_changed || preferences_changed || theme_changed {
             self.changed = true;
             self.cascade_dirty = true;
         }

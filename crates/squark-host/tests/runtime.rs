@@ -188,6 +188,27 @@ fn wayland_presents_through_fifty_native_resizes() {
 }
 
 #[test]
+fn labeled_commands_address_live_native_windows() {
+    if std::env::var("SQUARK_WINDOW_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let pack = pack();
+    let run = timeout::output(
+        Command::new("node")
+            .arg(pack.with_file_name("labeled-windows-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_squark-runtime"))
+            .arg(pack),
+        Duration::from_secs(35),
+    )
+    .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn windows_present_on_one_device_and_outlive_the_primary() {
     if std::env::var("SQUARK_WINDOW_TESTS").as_deref() != Ok("1") {
         return;
@@ -352,15 +373,14 @@ fn windowed_canvas_readback_runs_between_commits() {
     }
 }
 
-#[test]
-fn scrollbar_visibility_switch_selects_the_client_area() {
+fn scrollbar_driver(script: &str) {
     if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
         return;
     }
     let fixture = pack().with_file_name("runtime-control.sqpak");
     let run = timeout::output(
         Command::new("node")
-            .arg(fixture.with_file_name("scrollbar-mode.mjs"))
+            .arg(fixture.with_file_name(script))
             .arg(env!("CARGO_BIN_EXE_squark-runtime"))
             .arg(fixture),
         Duration::from_secs(45),
@@ -371,6 +391,16 @@ fn scrollbar_visibility_switch_selects_the_client_area() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+#[test]
+fn scrollbar_visibility_switch_selects_the_client_area() {
+    scrollbar_driver("scrollbar-mode.mjs");
+}
+
+#[test]
+fn frame_scrollbar_capture_and_wheel_chaining_use_the_presented_owner() {
+    scrollbar_driver("frame-scroll-input.mjs");
 }
 
 #[test]

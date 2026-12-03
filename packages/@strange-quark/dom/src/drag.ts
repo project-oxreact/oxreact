@@ -191,11 +191,11 @@ export class DragController {
         (image?.element as Element | undefined) ?? source,
         hotspotX,
         hotspotY,
-        init.clientX,
-        init.clientY,
+        init.screenX ?? init.clientX,
+        init.screenY ?? init.clientY,
       );
     } else {
-      this.#host.dragImageMove?.(init.clientX, init.clientY);
+      this.#host.dragImageMove?.(init.screenX ?? init.clientX, init.screenY ?? init.clientY);
     }
     this.#step(hit, init, time);
     return true;

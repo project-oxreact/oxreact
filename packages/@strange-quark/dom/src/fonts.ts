@@ -81,7 +81,7 @@ export function installFonts(global: Record<PropertyKey, unknown>, document: Doc
         if (value !== undefined) values[name] = String(value);
       }
       const id = ++next;
-      states.set(this, { id, family: String(family), source: data, baseUrl: document.URL, values, status: "unloaded", automatic: false });
+      states.set(this, { id, family: String(family), source: data, baseUrl: document.baseURI, values, status: "unloaded", automatic: false });
       known.set(id, this);
       define(this);
       if (typeof data !== "string") void this.load().catch(() => {});

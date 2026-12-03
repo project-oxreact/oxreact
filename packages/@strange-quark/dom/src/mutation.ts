@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import { shared } from "./related-realms.js";
+
 import { NodeList } from "./collections.js";
 import type { Node } from "./document.js";
 import { dispatchTrustedEvent, Event } from "./events.js";
@@ -57,8 +59,8 @@ type Registration = {
   source?: Registration;
 };
 
-const states = new WeakMap<MutationObserver, ObserverState>();
-const observed = new WeakMap<Node, Set<Registration>>();
+const states = shared("mutation.states", () => new WeakMap<MutationObserver, ObserverState>());
+const observed = shared("mutation.observed", () => new WeakMap<Node, Set<Registration>>());
 const pending = new Set<MutationObserver>();
 // DOM's signal slots: slots whose assigned nodes changed, notified with the
 // mutation observers.

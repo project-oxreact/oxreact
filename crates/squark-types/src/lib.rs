@@ -18,5 +18,5 @@ pub mod render;
 pub mod scroll;
 
 pub use geometry::{Point, Rect, Size};
-pub use id::NodeId;
+pub use id::{DocumentId, DocumentNode, NodeId};
 pub use scroll::ScrollOffset;

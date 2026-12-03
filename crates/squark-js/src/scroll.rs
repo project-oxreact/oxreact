@@ -22,7 +22,7 @@ impl ScrollState {
     ) -> Vec<ScrollOffset> {
         let mut accepted = Vec::new();
         for &sample in offsets {
-            if sample.owner.is_none()
+            if sample.owner.node.is_none()
                 || !sample.offset.x.is_finite()
                 || !sample.offset.y.is_finite()
             {
@@ -51,7 +51,7 @@ impl ScrollState {
     pub fn offset(&self, owner: squark_types::NodeId) -> Option<ScrollOffset> {
         let index = self
             .offsets
-            .binary_search_by_key(&owner, |entry| entry.owner)
+            .binary_search_by_key(&owner, |entry| entry.owner.node)
             .ok()?;
         Some(self.offsets[index])
     }
@@ -72,7 +72,7 @@ pub(crate) fn samples<'s>(
     Some(
         array(scope, samples, |scope, sample| {
             let value = Object::new(scope);
-            let target = v8::Integer::new_from_unsigned(scope, sample.owner.raw());
+            let target = v8::Integer::new_from_unsigned(scope, sample.owner.node.raw());
             let x = v8::Number::new(scope, sample.offset.x.into());
             let y = v8::Number::new(scope, sample.offset.y.into());
             set(scope, value, "target", target.into())?;

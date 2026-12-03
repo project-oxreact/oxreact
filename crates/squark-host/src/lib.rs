@@ -13,6 +13,7 @@ mod menu;
 mod native;
 mod pipeline;
 mod runtime;
+mod scrollbar_input;
 mod scrollbars;
 mod services;
 mod timeline;
@@ -117,8 +118,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
                         &pack,
                         document.painter,
                         document::DocumentChannels {
-                            location: None,
-                            window_context: None,
+                            document: None,
                             resources: document.resources,
                             host_requests: host_service.sender(),
                             canvas: document.canvas,

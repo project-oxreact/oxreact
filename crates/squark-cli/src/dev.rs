@@ -631,6 +631,7 @@ mod tests {
             client: "/@vite/client",
             refresh: "/@react-refresh",
             window: crate::pack::PackWindow {
+                label: Some("notebook".into()),
                 width: 800,
                 height: 600,
                 title: "Counter".to_owned(),
@@ -734,6 +735,7 @@ mod tests {
         assert_eq!(manifest["dev"]["entry"], "/src/main.tsx");
         assert_eq!(manifest["dev"]["client"], "/@vite/client");
         assert_eq!(manifest["dev"]["refresh"], "/@react-refresh");
+        assert_eq!(manifest["window"]["label"], "notebook");
         assert_eq!(manifest["window"]["width"], 800);
         assert_eq!(manifest["window"]["resizable"], false);
         assert_eq!(

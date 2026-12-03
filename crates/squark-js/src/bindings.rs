@@ -100,7 +100,7 @@ impl Bridge<'_> {
                 .values()
                 .filter_map(|fragment| fragment.scroll)
                 .map(|frame| ScrollOffset {
-                    owner: frame.owner,
+                    owner: self.painter.document_id().node(frame.owner),
                     offset: frame.offset,
                     generation: frame.generation,
                 })
@@ -482,6 +482,7 @@ fn prepare_query(
         10 => Query::SheetRules(id),
         11 => Query::CaretRect(id, unsigned(arg)?),
         13 => Query::SheetLoaded(id),
+        16 => Query::Scrollport(id),
         14 => {
             let range = Local::<v8::Array>::try_from(arg).ok()?;
             let start = unsigned(range.get_index(scope, 0)?)?;

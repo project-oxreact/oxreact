@@ -448,7 +448,7 @@ fn resolves_geometry_and_styles_after_scroll() {
         StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
             .unwrap();
     let offsets = [squark_types::ScrollOffset {
-        owner: id(scroller),
+        owner: squark_types::DocumentId::ROOT.node(id(scroller)),
         offset: Point { x: 0.0, y: 45.0 },
         generation: 1,
     }];
@@ -585,7 +585,7 @@ fn focuses_once_and_keeps_prevent_scroll_and_fixed_geometry() {
         QueryValue::Rect(Rect::new(0.0, 40.0, 50.0, 20.0))
     );
     let offsets = [squark_types::ScrollOffset {
-        owner: id(scroller),
+        owner: squark_types::DocumentId::ROOT.node(id(scroller)),
         offset: Point { x: 0.0, y: 80.0 },
         generation: 2,
     }];
@@ -603,6 +603,42 @@ fn focuses_once_and_keeps_prevent_scroll_and_fixed_geometry() {
             .unwrap(),
         QueryValue::Rect(Rect::new(0.0, 60.0, 50.0, 20.0))
     );
+}
+
+#[test]
+fn focus_respects_the_visible_port_on_each_axis() {
+    for (x, y, expected_x, expected_y) in [(230, 200, 0.0, 9.0), (343, 223, 232.0, 128.0)] {
+        let mut f = Fixture::new(&format!(
+            "body {{ margin: 0 }} #scroller {{ width: 358px; height: 238px; overflow: scroll }}
+             #track {{ position: relative; width: 1000px; height: 1000px }}
+             button {{ position: absolute; left: {x}px; top: {y}px; width: 120px; height: 32px }}"
+        ));
+        let scroller = f.element(BODY, "div", &[("id", "scroller")]);
+        let track = f.element(scroller, "div", &[("id", "track")]);
+        let button = f.element(track, "button", &[]);
+        let pack = f.pack();
+        let (send, _updates) = resource_channel();
+        let mut engine =
+            StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+                .unwrap()
+                .with_visible_scrollbars(true);
+        let frame = input();
+        flush(&mut engine, &[record(Opcode::Focus, button, 0, 0)]);
+        engine
+            .query(&frame, Query::FocusScroll(id(button)))
+            .unwrap();
+        assert_eq!(
+            engine
+                .query(&frame, Query::BoundingRect(id(button)))
+                .unwrap(),
+            QueryValue::Rect(Rect::new(
+                x as f32 - expected_x,
+                y as f32 - expected_y,
+                120.0,
+                32.0
+            )),
+        );
+    }
 }
 
 #[test]
@@ -1092,7 +1128,7 @@ fn orders_scrolling_per_owner_and_clamps_to_current_layout() {
         StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
             .unwrap();
     let offset_at = |y, generation| ScrollOffset {
-        owner: id(scroller),
+        owner: squark_types::DocumentId::ROOT.node(id(scroller)),
         offset: Point { x: 0.0, y },
         generation,
     };
@@ -2028,7 +2064,7 @@ fn text_rects_and_carets_follow_transforms_and_scroll_offsets() {
     let pack = f.pack();
     let (mut engine, _updates) = text_engine(&pack);
     let offsets = [squark_types::ScrollOffset {
-        owner: id(scroller),
+        owner: squark_types::DocumentId::ROOT.node(id(scroller)),
         offset: Point { x: 0.0, y: 50.0 },
         generation: 1,
     }];

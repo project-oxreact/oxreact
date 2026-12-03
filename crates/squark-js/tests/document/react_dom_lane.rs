@@ -105,6 +105,7 @@ impl Host<'_> {
         self.request += 1;
         let pressed = kind == PointerKind::Down;
         let task = InputTask {
+            document: squark_types::DocumentId::ROOT,
             request: self.request,
             target,
             related: NodeId::NONE,
@@ -113,6 +114,7 @@ impl Host<'_> {
             input: Input::Pointer {
                 kind,
                 boundary_update: false,
+                scrollbar: false,
                 click_count: None,
                 id: 1,
                 device: PointerType::Mouse,

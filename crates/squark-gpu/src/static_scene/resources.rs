@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::mpsc, time::Duration};
 
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use squark_types::{
-    NodeId,
+    DocumentId, NodeId,
     render::{
         Bitmap, BitmapFormat, FontInstanceId, ImageKey, ResourceKey, ResourceMessage, ResourceSeq,
         ResourceUpdate,
@@ -43,11 +43,11 @@ pub(super) struct Resource {
 pub(super) struct Resources {
     watermark: ResourceSeq,
     floor: ResourceSeq,
-    entries: HashMap<ResourceKey, Resource>,
-    fonts: HashMap<FontInstanceId, squark_canvas::Font>,
-    canvases: HashMap<NodeId, Vec<Resource>>,
-    canvas_states: HashMap<NodeId, squark_canvas::Context>,
-    canvas_renderer: Option<squark_canvas::Renderer>,
+    entries: HashMap<(DocumentId, ResourceKey), Resource>,
+    fonts: HashMap<(DocumentId, FontInstanceId), squark_canvas::Font>,
+    canvases: HashMap<(DocumentId, NodeId), Vec<Resource>>,
+    canvas_states: HashMap<(DocumentId, NodeId), squark_canvas::Context>,
+    canvas_renderers: HashMap<DocumentId, squark_canvas::Renderer>,
     pages: Vec<Page>,
     belt: StagingBelt,
 }
@@ -61,7 +61,7 @@ impl Resources {
             fonts: HashMap::new(),
             canvases: HashMap::new(),
             canvas_states: HashMap::new(),
-            canvas_renderer: None,
+            canvas_renderers: HashMap::new(),
             pages: Vec::new(),
             belt: StagingBelt::new(device.clone(), 1024 * 1024),
         }
@@ -112,23 +112,38 @@ impl Resources {
         Ok(())
     }
 
-    pub fn get(&self, key: ResourceKey, prefix: ResourceSeq) -> Result<&Resource, Error> {
+    pub fn get(
+        &self,
+        document: DocumentId,
+        key: ResourceKey,
+        prefix: ResourceSeq,
+    ) -> Result<&Resource, Error> {
         self.entries
-            .get(&key)
+            .get(&(document, key))
             .filter(|value| value.born <= prefix && value.freed.is_none_or(|seq| prefix < seq))
             .ok_or_else(|| format!("missing render resource {key:?} at prefix {}", prefix.0).into())
     }
 
-    pub fn canvas(&self, id: NodeId, prefix: ResourceSeq) -> Option<&Resource> {
+    pub fn canvas(
+        &self,
+        document: DocumentId,
+        id: NodeId,
+        prefix: ResourceSeq,
+    ) -> Option<&Resource> {
         self.canvases
-            .get(&id)?
+            .get(&(document, id))?
             .iter()
             .rev()
             .find(|version| version.born <= prefix && version.freed.is_none_or(|seq| prefix < seq))
     }
 
-    pub fn canvas_bitmap(&self, id: NodeId, prefix: ResourceSeq) -> Option<&wgpu::Texture> {
-        self.canvas(id, prefix)?
+    pub fn canvas_bitmap(
+        &self,
+        document: DocumentId,
+        id: NodeId,
+        prefix: ResourceSeq,
+    ) -> Option<&wgpu::Texture> {
+        self.canvas(document, id, prefix)?
             .levels
             .first()
             .map(|item| &item.texture)
@@ -175,7 +190,11 @@ impl Resources {
         encoder: &mut Option<wgpu::CommandEncoder>,
         message: ResourceMessage,
     ) -> Result<(), Error> {
-        let ResourceMessage { seq, update } = message;
+        let ResourceMessage {
+            document,
+            seq,
+            update,
+        } = message;
         if self.watermark.0.checked_add(1) != Some(seq.0) {
             return Err(format!(
                 "resource queue gap after {}, received {}",
@@ -184,6 +203,26 @@ impl Resources {
             .into());
         }
         let (key, bitmap, bearing) = match update {
+            ResourceUpdate::RetireDocument => {
+                for ((owner, _), resource) in &mut self.entries {
+                    if *owner == document {
+                        resource.freed.get_or_insert(seq);
+                    }
+                }
+                for ((owner, _), versions) in &mut self.canvases {
+                    if *owner == document
+                        && let Some(latest) = versions.last_mut()
+                    {
+                        latest.freed.get_or_insert(seq);
+                    }
+                }
+                self.canvas_states
+                    .retain(|(owner, _), _| *owner != document);
+                self.fonts.retain(|(owner, _), _| *owner != document);
+                self.canvas_renderers.remove(&document);
+                self.watermark = seq;
+                return Ok(());
+            }
             ResourceUpdate::PutFont {
                 id,
                 bytes,
@@ -191,12 +230,12 @@ impl Resources {
                 size_bits,
                 coords,
             } => {
-                if self.fonts.contains_key(&id) {
+                if self.fonts.contains_key(&(document, id)) {
                     return Err(format!("duplicate immutable canvas font {id:?}").into());
                 }
                 let font =
                     squark_canvas::Font::new(bytes, index, f32::from_bits(size_bits), coords)?;
-                self.fonts.insert(id, font);
+                self.fonts.insert((document, id), font);
                 self.watermark = seq;
                 return Ok(());
             }
@@ -212,14 +251,14 @@ impl Resources {
             } => {
                 if let Some(version) = self
                     .canvases
-                    .get_mut(&id)
+                    .get_mut(&(document, id))
                     .and_then(|items| items.last_mut())
                     && version.freed.is_none()
                 {
                     version.freed = Some(seq);
                 }
-                self.canvas_states.remove(&id);
-                if let Some(renderer) = &mut self.canvas_renderer {
+                self.canvas_states.remove(&(document, id));
+                if let Some(renderer) = self.canvas_renderers.get_mut(&document) {
                     renderer.forget(squark_canvas::Source::Canvas(id));
                 }
                 self.watermark = seq;
@@ -228,13 +267,13 @@ impl Resources {
             ResourceUpdate::Free { key } => {
                 let value = self
                     .entries
-                    .get_mut(&key)
+                    .get_mut(&(document, key))
                     .filter(|value| value.freed.is_none())
                     .ok_or_else(|| format!("free of missing render resource {key:?}"))?;
                 value.freed = Some(seq);
                 if let ResourceKey::Image(key) = key
                     && let Ok(id) = u32::try_from(key.0)
-                    && let Some(renderer) = &mut self.canvas_renderer
+                    && let Some(renderer) = self.canvas_renderers.get_mut(&document)
                 {
                     renderer.forget(squark_canvas::Source::Decoded(id));
                 }
@@ -242,7 +281,7 @@ impl Resources {
                 return Ok(());
             }
             ResourceUpdate::ResizeCanvas { id, size } => {
-                self.resize_canvas(device, id, size, seq);
+                self.resize_canvas(device, document, id, size, seq);
                 self.watermark = seq;
                 return Ok(());
             }
@@ -250,12 +289,12 @@ impl Resources {
                 // Images uploaded earlier in the prefix must reach the GPU
                 // before the canvas samples them.
                 self.flush_uploads(queue, encoder);
-                self.submit_canvas(device, queue, effects, id, seq, &stream)?;
+                self.submit_canvas(device, queue, effects, (document, id), seq, &stream)?;
                 self.watermark = seq;
                 return Ok(());
             }
         };
-        if self.entries.contains_key(&key) {
+        if self.entries.contains_key(&(document, key)) {
             return Err(format!("duplicate immutable render resource {key:?}").into());
         }
         let glyph = matches!(key, ResourceKey::Glyph(_));
@@ -287,7 +326,7 @@ impl Resources {
             }
         }
         self.entries.insert(
-            key,
+            (document, key),
             Resource {
                 levels,
                 bearing,
@@ -303,23 +342,30 @@ impl Resources {
     fn resize_canvas(
         &mut self,
         device: &wgpu::Device,
+        document: DocumentId,
         id: NodeId,
         size: [u32; 2],
         seq: ResourceSeq,
     ) {
         self.canvas_states
-            .insert(id, squark_canvas::Context::default());
+            .insert((document, id), squark_canvas::Context::default());
         let target = crate::validate_extent(device, size)
             .is_ok()
             .then(|| texture(device, size, crate::SCENE_FORMAT));
-        self.add_canvas_version(id, seq, target);
+        self.add_canvas_version(document, id, seq, target);
     }
 
-    fn add_canvas_version(&mut self, id: NodeId, seq: ResourceSeq, bitmap: Option<wgpu::Texture>) {
-        if let Some(renderer) = &mut self.canvas_renderer {
+    fn add_canvas_version(
+        &mut self,
+        document: DocumentId,
+        id: NodeId,
+        seq: ResourceSeq,
+        bitmap: Option<wgpu::Texture>,
+    ) {
+        if let Some(renderer) = self.canvas_renderers.get_mut(&document) {
             renderer.forget(squark_canvas::Source::Canvas(id));
         }
-        let versions = self.canvases.entry(id).or_default();
+        let versions = self.canvases.entry((document, id)).or_default();
         if let Some(previous) = versions.last_mut().filter(|v| v.freed.is_none()) {
             previous.freed = Some(seq);
         }
@@ -346,11 +392,13 @@ impl Resources {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         effects: &Effects,
-        id: NodeId,
+        owner: (DocumentId, NodeId),
         seq: ResourceSeq,
         stream: &[u8],
     ) -> Result<(), Error> {
+        let (document, id) = owner;
         let inputs = CanvasInputs {
+            document,
             entries: &self.entries,
             fonts: &self.fonts,
             canvases: &self.canvases,
@@ -362,13 +410,15 @@ impl Resources {
         let Some(bitmap) = inputs.canvas(id) else {
             return Ok(());
         };
-        let renderer = match &mut self.canvas_renderer {
-            Some(renderer) => renderer,
-            slot => slot.insert(squark_canvas::Renderer::new(device, queue)?),
+        let renderer = match self.canvas_renderers.entry(document) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(squark_canvas::Renderer::new(device, queue)?)
+            }
         };
-        let state = self.canvas_states.entry(id).or_default();
+        let state = self.canvas_states.entry((document, id)).or_default();
         if let Some(texture) = renderer.submit(id, state, &bitmap.texture, stream, &inputs)? {
-            self.add_canvas_version(id, seq, Some(texture));
+            self.add_canvas_version(document, id, seq, Some(texture));
         }
         Ok(())
     }
@@ -532,9 +582,10 @@ impl Resources {
 }
 
 struct CanvasInputs<'a> {
-    entries: &'a HashMap<ResourceKey, Resource>,
-    fonts: &'a HashMap<FontInstanceId, squark_canvas::Font>,
-    canvases: &'a HashMap<NodeId, Vec<Resource>>,
+    document: DocumentId,
+    entries: &'a HashMap<(DocumentId, ResourceKey), Resource>,
+    fonts: &'a HashMap<(DocumentId, FontInstanceId), squark_canvas::Font>,
+    canvases: &'a HashMap<(DocumentId, NodeId), Vec<Resource>>,
     prefix: ResourceSeq,
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
@@ -544,7 +595,7 @@ struct CanvasInputs<'a> {
 impl CanvasInputs<'_> {
     fn canvas(&self, id: NodeId) -> Option<&Placement> {
         self.canvases
-            .get(&id)?
+            .get(&(self.document, id))?
             .iter()
             .rev()
             .find(|version| self.live(version))?
@@ -559,7 +610,7 @@ impl CanvasInputs<'_> {
 
 impl squark_canvas::Inputs for CanvasInputs<'_> {
     fn font(&self, id: FontInstanceId) -> Option<squark_canvas::Font> {
-        self.fonts.get(&id).cloned()
+        self.fonts.get(&(self.document, id)).cloned()
     }
 
     fn image(&self, source: squark_canvas::Source) -> Option<squark_canvas::Image> {
@@ -568,7 +619,7 @@ impl squark_canvas::Inputs for CanvasInputs<'_> {
             squark_canvas::Source::Decoded(id) => {
                 let entry = self
                     .entries
-                    .get(&ResourceKey::Image(ImageKey(u64::from(id))))?;
+                    .get(&(self.document, ResourceKey::Image(ImageKey(u64::from(id)))))?;
                 if !self.live(entry) {
                     return None;
                 }
@@ -728,7 +779,12 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(gpu.drain_resources(&updates).unwrap(), prefix);
-            let drawn = &gpu.resources.canvas(canvas, prefix).unwrap().levels[0].texture;
+            let drawn = &gpu
+                .resources
+                .canvas(DocumentId::ROOT, canvas, prefix)
+                .unwrap()
+                .levels[0]
+                .texture;
             readback_rgba(gpu.device(), gpu.queue(), drawn).unwrap()
         };
         let fill = render(&mut gpu, 0);

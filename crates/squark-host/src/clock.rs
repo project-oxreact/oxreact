@@ -438,7 +438,9 @@ mod tests {
         channel
             .sender()
             .send(DocumentTask::Input {
+                coordinates: None,
                 task: InputTask {
+                    document: squark_types::DocumentId::ROOT,
                     request: 7,
                     target: NodeId::NONE,
                     related: NodeId::NONE,

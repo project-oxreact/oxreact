@@ -42,6 +42,7 @@ pub(crate) fn connect() -> (DocumentPipeline, RenderPipeline, Arc<HitSnapshots>)
         hits: Arc::clone(&hits),
         mouse: PresentedMouse::default(),
         receiver,
+        bars: crate::scrollbar_input::ScrollbarInput::new(Arc::clone(&scroll)),
         input: InputQueue::new(scroll),
     };
     (document, render, hits)
@@ -59,7 +60,10 @@ impl DocumentPipeline {
         Arc::clone(&self.pending_canvas)
     }
 
-    pub fn with_canvas(mut self, send: impl Fn(ReadCanvas) -> bool + Send + 'static) -> Self {
+    pub fn with_canvas(
+        mut self,
+        send: impl Fn(ReadCanvas) -> bool + Send + Sync + 'static,
+    ) -> Self {
         self.canvas = Some(Backend::new(
             self.resources.clone(),
             Arc::clone(&self.pending_canvas),
@@ -75,6 +79,7 @@ pub(crate) struct RenderPipeline {
     mouse: PresentedMouse,
     receiver: mpsc::Receiver<ResourceMessage>,
     pub input: InputQueue,
+    bars: crate::scrollbar_input::ScrollbarInput,
 }
 
 pub(crate) struct LatchedFrame<'a> {
@@ -119,7 +124,14 @@ impl RenderPipeline {
         // blocked inside its readback call and has no committed frame.
         let pixels = renderer
             .apply_resources(self.receiver.try_iter().take(pending as usize))
-            .and_then(|_| renderer.read_canvas(request.id, request.through, request.region))
+            .and_then(|_| {
+                renderer.read_document_canvas(
+                    request.document,
+                    request.id,
+                    request.through,
+                    request.region,
+                )
+            })
             .map_err(|error| error.to_string());
         let _ = request.reply.send(pixels);
     }
@@ -152,10 +164,17 @@ impl RenderPipeline {
             .hits
             .latest()
             .expect("a presentation published its hits");
-        let boundary = self.mouse.boundary_update(&snapshot, time);
-        let boundary_updated = boundary.is_some();
+        let bar_changed = self.bars.presented(&snapshot);
+        let (hover, press) = self.bars.targets();
+        self.compositor.set_scrollbar_targets(hover, press);
+        let boundary = if press.is_some() {
+            None
+        } else {
+            self.mouse.boundary_update(&snapshot, time)
+        };
+        let boundary_updated = boundary.is_some() || bar_changed;
         if let Some(task) = boundary {
-            self.input.dispatch(tasks, task, None, None)?;
+            self.input.dispatch(tasks, task, Some(snapshot), None)?;
         }
         Ok(Presentation {
             published_hits: true,
@@ -172,6 +191,16 @@ impl RenderPipeline {
         snapshot: Option<Arc<HitSnapshot>>,
         decision: Option<mpsc::Sender<Result<InputResult, DocumentError>>>,
     ) -> Result<(), HostError> {
+        if matches!(task.input, squark_types::host::Input::Pointer { .. })
+            && let Some(hits) = snapshot.clone().or_else(|| self.hits.latest())
+        {
+            let deliver = self.bars.pointer(&mut task, mouse.is_some(), &hits);
+            let (hover, pressed) = self.bars.targets();
+            self.compositor.set_scrollbar_targets(hover, pressed);
+            if !deliver {
+                return Ok(());
+            }
+        }
         self.mouse.record(&mut task, mouse);
         self.input.dispatch(tasks, task, snapshot, decision)
     }
@@ -208,13 +237,17 @@ impl RenderPipeline {
         {
             return Ok(None);
         }
+        let repeat = self
+            .hits
+            .latest()
+            .is_some_and(|snapshot| self.bars.repeat(&snapshot, tick.vsync));
         let scrolled = self.compositor.latch_scroll();
         let animation = self.compositor.latch_animations(tick.vsync);
         let overlay_changed = self.compositor.latch_overlay(applied);
         Ok(self.current().map(|frame| LatchedFrame {
             frame,
             changed: scrolled || animation.changed || overlay_changed,
-            animating: animation.running,
+            animating: animation.running || repeat,
             repaints,
         }))
     }
@@ -325,6 +358,167 @@ mod tests {
     }
 
     #[test]
+    fn held_button_repeats_on_the_frame_clock_and_blur_releases_capture() {
+        use squark_types::{engine::ScrollbarTheme, fragment::FragmentKind};
+        use std::time::Duration;
+        let (mut document, mut render, hits) = connect();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-control.sqpak");
+        let pack = crate::document::open_pack(&fixture).unwrap();
+        let mut engine = StaticDocument::from_pack(
+            &pack,
+            url::Url::parse("http://squark.invalid/").unwrap(),
+            document.resources.clone(),
+        )
+        .unwrap()
+        .with_visible_scrollbars(true);
+        let viewport = squark_types::render::Viewport {
+            css: Size {
+                width: 160.,
+                height: 120.,
+            },
+            device: [160, 120],
+            scale: 1.,
+            epoch: 1,
+        };
+        let tick = crate::static_tick(viewport);
+        let mut input = FrameInput {
+            tick,
+            media: Default::default(),
+            scroll: Default::default(),
+        };
+        input.media.scrollbars.theme = ScrollbarTheme::Fluent;
+        engine.update_layout(&input).unwrap();
+        let (tree, mirror) = engine.snapshot();
+        let mut tree = tree.clone();
+        let owner = tree
+            .nodes
+            .values_mut()
+            .find(|n| n.kind != FragmentKind::Viewport && n.style.box_paint.scrollbars.is_some())
+            .unwrap();
+        let owner_id = owner.id;
+        // Give the fixture enough button travel to exercise multiple repeats.
+        let scroll = owner.scroll.as_mut().unwrap();
+        scroll.scrollport.size.height = 100.;
+        scroll.content.size.height = 500.;
+        let point = Point {
+            x: scroll.scrollport.max_x() + 5.,
+            y: scroll.scrollport.max_y() - 6.,
+        };
+        let commit = |render: &mut RenderPipeline, doc: &mut DocumentPipeline, tree: &_| {
+            doc.painter.commit(&tick, tree, mirror).unwrap();
+            render
+                .compositor
+                .adopt_latest(viewport, doc.resources.watermark())
+                .unwrap();
+        };
+        commit(&mut render, &mut document, &tree);
+        // Keep the receiver alive for real dispatch and presented scroll echoes.
+        let (tasks, received) = mpsc::channel();
+        let now = tick.vsync;
+        render.mark_presented(1, now, &tasks).unwrap();
+        let snapshot = hits.latest().unwrap();
+        let hit = snapshot.scrollbar_at(point).unwrap();
+        assert_eq!(
+            hit.part,
+            Some(squark_types::fragment::ScrollbarPart::EndIncrement)
+        );
+        let id = hit.node.owner;
+        let mut router = InputRouter::default();
+        let mut press = |render: &mut RenderPipeline| {
+            let snap = hits.latest().unwrap();
+            let task = router.synthetic(
+                control::Request::Pointer(control::Pointer {
+                    kind: control::PointerKind::Down,
+                    x: point.x,
+                    y: point.y,
+                    button: 0,
+                    buttons: 1,
+                    modifiers: 0,
+                    pointer_id: 1,
+                    click_count: None,
+                }),
+                now,
+                viewport,
+                Some(&snap),
+            );
+            render
+                .dispatch_input(&tasks, task, router.mouse_position(), Some(snap), None)
+                .unwrap();
+        };
+        press(&mut render);
+        let advance = |render: &mut RenderPipeline, ms| {
+            let at = now + Duration::from_millis(ms);
+            render.bars.repeat(&hits.latest().unwrap(), at);
+            render.compositor.latch_scroll();
+            render.compositor.latch_animations(at);
+            render.mark_presented(ms, at, &tasks).unwrap();
+            hits.latest()
+                .unwrap()
+                .scrolls
+                .iter()
+                .find(|n| n.owner == id)
+                .unwrap()
+                .initial_offset
+                .y
+        };
+        assert_eq!(advance(&mut render, 1), 40.);
+        assert_eq!(advance(&mut render, 200), 40.);
+        assert_eq!(advance(&mut render, 270), 56.);
+        assert_eq!(advance(&mut render, 330), 104.);
+        let snap = hits.latest().unwrap();
+        let cancel = router
+            .event(
+                &WindowEvent::Focused(false),
+                now + Duration::from_millis(340),
+                Some(viewport),
+                Some(&snap),
+            )
+            .unwrap();
+        render
+            .dispatch_input(&tasks, cancel, router.mouse_position(), Some(snap), None)
+            .unwrap();
+        assert!(render.bars.targets().1.is_none());
+        assert_eq!(advance(&mut render, 500), 104.);
+        assert!(
+            received
+                .try_iter()
+                .any(|task| matches!(task, DocumentTask::ScrollSync { .. }))
+        );
+
+        // Removing only the bar from a new document commit cancels its grab.
+        let snap = hits.latest().unwrap();
+        let down = router.synthetic(
+            control::Request::Pointer(control::Pointer {
+                kind: control::PointerKind::Down,
+                x: point.x,
+                y: point.y,
+                button: 0,
+                buttons: 1,
+                modifiers: 0,
+                pointer_id: 1,
+                click_count: None,
+            }),
+            now + Duration::from_millis(510),
+            viewport,
+            Some(&snap),
+        );
+        render
+            .dispatch_input(&tasks, down, router.mouse_position(), Some(snap), None)
+            .unwrap();
+        assert!(render.bars.targets().1.is_some());
+        tree.generation = 0;
+        Arc::make_mut(&mut tree.nodes.get_mut(&owner_id).unwrap().style)
+            .box_paint
+            .scrollbars = None;
+        commit(&mut render, &mut document, &tree);
+        render
+            .mark_presented(520, now + Duration::from_millis(520), &tasks)
+            .unwrap();
+        assert!(render.bars.targets().1.is_none());
+    }
+
+    #[test]
     fn scroll_presentation_reports_one_boundary_change_at_the_stationary_mouse() {
         let (mut document, mut render, hits) = connect();
         let fixture =
@@ -428,7 +622,10 @@ mod tests {
             received.try_recv().unwrap(),
             DocumentTask::ScrollSync { .. }
         ));
-        let DocumentTask::Input { task, reply: None } = received.try_recv().unwrap() else {
+        let DocumentTask::Input {
+            task, reply: None, ..
+        } = received.try_recv().unwrap()
+        else {
             panic!("expected a one-way boundary update");
         };
         let point = Point { x: 8.0, y: 10.0 };

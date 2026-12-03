@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: MIT
 
-import { connectedInputTarget, Document, HTMLScriptElement, installScriptLoader } from "./document.js";
+import { connectedInputTarget, Document, HTMLScriptElement, installScriptLoader, installFrameNetwork, nodeId } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
 import { installTransport } from "./transport.js";
+import { reflectedEvent } from "./handlers.js";
 import type { TransportHost } from "./transport.js";
 
 type Host = TransportHost & {
+  postTask(callback: () => void): void;
+  runFrameModule(id: number, src: string | null, text: string, base: string): Promise<void>;
   runClassicScript(source: string, url: string): void;
-  storageEntries(): [string, string][] | null | undefined;
-  storageCommit(key: string | null, value: string | null): boolean;
+  storageWatch?(session: boolean, callback: (type: string, data: [string|null,string|null,string|null,string]) => void): void;
+  storageEntries(session?: boolean): [string, string][] | null | undefined;
+  storageCommit(key: string | null, value: string | null, url?: string, session?: boolean): boolean;
   storageFlush(): boolean;
 };
 
-function createStorage(host: Host) {
+function createStorage(host: Host, document: Document) {
   const token = Symbol("Storage");
   const state = new WeakMap<object, {
     entries: () => [string, string][];
@@ -29,16 +33,16 @@ function createStorage(host: Host) {
       },
     };
   }
-  const persistent = host.storageEntries() === null ? memory() : {
+  const backing = (session: boolean) => (session && !host.storageWatch || host.storageEntries(session) === null) ? memory() : ({
     entries(): [string, string][] {
-      const values = host.storageEntries();
+      const values = host.storageEntries(session);
       if (values == null) throw new DOMException("Could not read localStorage", "SecurityError");
       return values;
     },
     commit(key: string | null, value: string | null) {
-      if (!host.storageCommit(key, value)) throw new DOMException("Could not write localStorage", "QuotaExceededError");
+      if (!host.storageCommit(key, value, document.URL, session)) throw new DOMException("Could not write localStorage", "QuotaExceededError");
     },
-  };
+  });
 
   class Storage {
     constructor(secret: typeof token) {
@@ -90,15 +94,35 @@ function createStorage(host: Host) {
     state.set(proxy, backend);
     return proxy;
   }
-  return { Storage, localStorage: storage(persistent), sessionStorage: storage(memory()) };
+  const localStorage = storage(backing(false)), sessionStorage = storage(backing(true));
+  class StorageEvent extends Event {
+    readonly key: string | null;
+    readonly oldValue: string | null;
+    readonly newValue: string | null;
+    readonly url: string;
+    readonly storageArea: Storage | null;
+    constructor(type: string, init: {key?: string | null; oldValue?: string | null; newValue?: string | null; url?: string; storageArea?: Storage | null} = {}) {
+      super(type, init as ConstructorParameters<typeof Event>[1]);
+      this.key = init.key == null ? null : String(init.key);
+      this.oldValue = init.oldValue == null ? null : String(init.oldValue);
+      this.newValue = init.newValue == null ? null : String(init.newValue);
+      this.url = String(init.url ?? "");
+      this.storageArea = init.storageArea ?? null;
+    }
+  }
+  for (const session of [false,true]) host.storageWatch?.(session, (_, [key,oldValue,newValue,url]) => {
+    dispatchTrustedEvent(document.defaultView!, new StorageEvent("storage", {key, oldValue, newValue, url, storageArea: session ? sessionStorage : localStorage}));
+  });
+  return { Storage, StorageEvent, localStorage, sessionStorage };
 }
 
 export function installNetworking(global: Record<PropertyKey, unknown>, document: Document, bindings: Host) {
-  const { host, fetch, dispatch, fetchModule } = installTransport(global, bindings, () => document.URL);
-  Object.assign(global, createStorage(host));
+  const { host, fetch, fetchSameOrigin, dispatch, fetchModule } = installTransport(global, bindings, () => document.baseURI);
+  Object.assign(global, createStorage(host, document));
+  reflectedEvent(global, "storage");
 
   async function runScript(script: HTMLScriptElement, src: string | null, module: boolean): Promise<void> {
-    let sourceURL = document.URL;
+    let sourceURL = document.baseURI;
     let code: string;
     try {
       if (module || script.getAttribute("integrity")) throw new TypeError("Unsupported script");
@@ -119,6 +143,20 @@ export function installNetworking(global: Record<PropertyKey, unknown>, document
     if (src !== null) dispatchTrustedEvent(script, new Event("load"));
   }
 
+  installFrameNetwork(document, {
+    fetch: fetchSameOrigin,
+    post: host.postTask,
+    async script(element) {
+      if (element.getAttribute("type")?.trim().toLowerCase() !== "module") {
+        await runScript(element, element.getAttribute("src"), false);
+        return;
+      }
+      try {
+        await host.runFrameModule(nodeId(element), element.hasAttribute("src") ? element.src : null, element.textContent ?? "", document.baseURI);
+        dispatchTrustedEvent(element, new Event("load"));
+      } catch { dispatchTrustedEvent(element, new Event("error")); }
+    },
+  });
   const executed = new WeakSet<HTMLScriptElement>();
   installScriptLoader(document, script => {
     const type = (script.getAttribute("type") ?? "").trim().toLowerCase();

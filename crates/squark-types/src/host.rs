@@ -4,7 +4,7 @@
 use std::{fmt, sync::Arc, time::Instant};
 
 use crate::{
-    NodeId, Point,
+    DocumentId, NodeId, Point,
     render::{FrameId, Viewport},
 };
 
@@ -21,17 +21,62 @@ pub trait AuxiliaryWindow: Send + Sync {
     fn closed(&self) -> bool;
     fn focus(&self);
     fn request_close(&self);
+    fn post(&self, message: PostedMessage);
 }
+
+impl fmt::Debug for dyn AuxiliaryWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.id().fmt(f)
+    }
+}
+
+/// V8's structured-clone wire data and detached ArrayBuffer contents.
+#[derive(Debug, Clone)]
+pub struct ClonedMessage {
+    pub data: Vec<u8>,
+    pub buffers: Vec<Vec<u8>>,
+}
+
+#[derive(Debug)]
+pub struct PostedMessage {
+    pub source: Arc<dyn AuxiliaryWindow>,
+    pub origin: String,
+    pub target_origin: String,
+    pub data: ClonedMessage,
+}
+
+#[derive(Debug)]
+pub enum WindowDelivery {
+    Message(PostedMessage),
+    Navigate(String),
+}
+
+pub type WindowReceiver = Box<dyn Fn(WindowDelivery) + Send + Sync>;
 
 /// Host capabilities bound to one top-level document. Resolve relative URLs
 /// against the caller before opening. Reservation returns synchronously; a
 /// failed asynchronous creation marks the returned handle closed.
+pub type StorageEntries = Vec<(Vec<u16>, Vec<u16>)>;
+/// One top-level session, indexed by document origin. Frame realms inherit
+/// the same session and an auxiliary window with an opener copies the map.
+pub type WindowSession = std::sync::Mutex<std::collections::HashMap<String, StorageEntries>>;
+
 pub trait WindowContext: Send + Sync {
+    /// Native label, independent of the document's mutable browsing-context name.
+    fn label(&self) -> &str;
+    /// App window commands and replies are JSON, like native module calls.
+    fn window_command(&self, json: &str, reply: crate::native::NativeReply);
+    fn attach_events(&self, sink: Arc<dyn crate::native::NativeEvents>);
+    fn session(&self) -> Arc<WindowSession>;
     fn current(&self) -> Arc<dyn AuxiliaryWindow>;
     fn opener(&self) -> Option<Arc<dyn AuxiliaryWindow>>;
+    fn receive(&self, receiver: WindowReceiver);
+    fn name(&self) -> String;
+    fn set_name(&self, name: String);
     fn open(
         &self,
         absolute_url: &str,
+        target: &str,
         noopener: bool,
     ) -> Result<Arc<dyn AuxiliaryWindow>, HostError>;
 }
@@ -115,6 +160,8 @@ pub enum DropInput {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputTask {
+    /// The presented document that owns both local node IDs.
+    pub document: DocumentId,
     pub request: u32,
     pub target: NodeId,
     pub related: NodeId,
@@ -130,6 +177,8 @@ pub enum Input {
         /// The last pointer position hit a different target after presentation.
         /// The pointer position and buttons themselves did not change.
         boundary_update: bool,
+        /// The native scrollbar owns the default action for this pointer sequence.
+        scrollbar: bool,
         /// Explicit click count supplied by test control, when present.
         click_count: Option<u32>,
         id: i32,

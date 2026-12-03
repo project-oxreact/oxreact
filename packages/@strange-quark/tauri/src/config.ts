@@ -36,7 +36,7 @@ function fixturePath(fixture: string): string {
   return `./${fixture}`;
 }
 
-export function tauri(options: TauriOptions = {}): { preludes: TauriPrelude[] } {
+export function tauri(options: TauriOptions = {}): { preludes: TauriPrelude[]; primaryWindowLabel?: string } {
   const config: Record<string, unknown> = {};
   if (options.module !== undefined) config.module = options.module;
   if (options.label !== undefined) config.label = options.label;
@@ -46,5 +46,5 @@ export function tauri(options: TauriOptions = {}): { preludes: TauriPrelude[] } 
     preludes.push({ file: fixturePath(options.fixture) });
   }
   preludes.push({ file: SHIM_FILE, globals: { __STRANGE_QUARK_TAURI__: config } });
-  return { preludes };
+  return options.label === undefined ? { preludes } : { preludes, primaryWindowLabel: options.label };
 }

@@ -3,6 +3,8 @@
 
 mod overlay;
 mod scroll;
+mod scrollbars;
+pub use scrollbars::ScrollbarTarget;
 
 pub use overlay::DragOverlaySlot;
 pub use scroll::ScrollOffsets;
@@ -12,7 +14,7 @@ use std::{sync::Arc, time::Instant};
 use arc_swap::ArcSwapOption;
 use squark_paint::{
     AnimationSample, CommittedFrame, Damage, DragOverlay, Frame, FramePublication, HitSnapshot,
-    build_drag_image, build_frame, build_hit_test, frame_damage, hit_test_tree,
+    build_drag_image, build_hit_test_for_document, build_window_frame, frame_damage, hit_test_tree,
 };
 use squark_types::{
     NodeId, Point, ScrollOffset,
@@ -46,6 +48,7 @@ pub struct Painter {
     previous: Option<Arc<CommittedFrame>>,
     /// The fragment tree generation `previous` was built from.
     previous_generation: u64,
+    previous_children: Vec<(squark_types::DocumentId, squark_types::DocumentNode, u64)>,
     scroll: Arc<ScrollOffsets>,
     hit_snapshots: Arc<HitSnapshots>,
     drag_overlay: Arc<DragOverlaySlot>,
@@ -58,9 +61,21 @@ impl Painter {
             resources,
             previous: None,
             previous_generation: 0,
+            previous_children: Vec::new(),
             scroll: Arc::default(),
             hit_snapshots: Arc::default(),
             drag_overlay: Arc::default(),
+        }
+    }
+
+    /// A child queries its own layout against the same presentation the user sees.
+    pub fn child_painters(&self) -> impl Fn(ResourceSender) -> Self + use<> {
+        let scroll = self.scroll.clone();
+        let hits = self.hit_snapshots.clone();
+        move |resources| {
+            Self::new(Arc::default(), resources)
+                .with_scroll_offsets(scroll.clone())
+                .with_hit_snapshots(hits.clone())
         }
     }
 
@@ -81,11 +96,25 @@ impl Painter {
 }
 
 impl FramePainter for Painter {
+    fn document_id(&self) -> squark_types::DocumentId {
+        self.resources.document()
+    }
+
     fn commit(
         &mut self,
         tick: &FrameTick,
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
+    ) -> Result<FrameId, PaintError> {
+        self.commit_documents(tick, fragments, mirror, &[])
+    }
+
+    fn commit_documents(
+        &mut self,
+        tick: &FrameTick,
+        fragments: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        children: &[squark_types::render::EmbeddedDocument<'_>],
     ) -> Result<FrameId, PaintError> {
         #[cfg(debug_assertions)]
         puffin::profile_scope!("paint and commit");
@@ -102,6 +131,10 @@ impl FramePainter for Painter {
         );
         let viewport = tick.viewport;
         let watermark = self.resources.watermark();
+        let child_generations = children
+            .iter()
+            .map(|child| (child.id, child.owner, child.fragments.generation))
+            .collect::<Vec<_>>();
         let frame = match &self.previous {
             // The engine has not changed the tree since the previous commit,
             // so its paint would be the same. Only the resource prefix moves,
@@ -109,6 +142,8 @@ impl FramePainter for Painter {
             Some(previous)
                 if fragments.generation != 0
                     && fragments.generation == self.previous_generation
+                    && child_generations == self.previous_children
+                    && children.iter().all(|c| c.fragments.generation != 0)
                     && previous.viewport == viewport =>
             {
                 let built = &previous.frame;
@@ -129,7 +164,14 @@ impl FramePainter for Painter {
                 }
             }
             previous => {
-                let mut frame = build_frame(fragments, mirror, watermark, tick.viewport.scale)?;
+                let mut frame = build_window_frame(
+                    self.document_id(),
+                    fragments,
+                    mirror,
+                    watermark,
+                    tick.viewport.scale,
+                    children,
+                )?;
                 if let Some(previous) = previous {
                     frame.damage = frame_damage(previous, viewport, &frame);
                 }
@@ -137,6 +179,7 @@ impl FramePainter for Painter {
             }
         };
         self.previous_generation = fragments.generation;
+        self.previous_children = child_generations;
         let frame = Arc::new(CommittedFrame {
             id,
             viewport,
@@ -163,18 +206,33 @@ impl FramePainter for Painter {
         if !root.border_box.contains(point) {
             return None;
         }
-        let dpr = self
-            .previous
+        let presented = self.hit_snapshots.latest();
+        let dpr = presented
             .as_ref()
-            .map_or(1.0, |frame| frame.viewport.scale);
-        let (hit, mut properties) = build_hit_test(fragments, mirror, dpr).ok()?;
+            .map(|frame| frame.viewport.scale)
+            .or_else(|| self.previous.as_ref().map(|frame| frame.viewport.scale))
+            .unwrap_or(1.0);
+        let (hit, mut properties) =
+            build_hit_test_for_document(self.document_id(), fragments, mirror, dpr).ok()?;
         self.scroll.apply_presented(&mut properties);
-        if let Some(at) = self
-            .hit_snapshots
-            .latest()
-            .and_then(|snapshot| snapshot.sampled_at)
-        {
-            properties.sample_animations(at);
+        if let Some(presented) = presented {
+            if let Some(at) = presented.sampled_at {
+                properties.sample_animations(at);
+            }
+            for node in properties
+                .scrolls
+                .iter_mut()
+                .filter(|n| n.overlay_scrollbars)
+            {
+                if let Some(previous) = presented
+                    .scrolls
+                    .iter()
+                    .skip(1)
+                    .find(|old| old.owner == node.owner)
+                {
+                    node.scrollbar_interaction = previous.scrollbar_interaction;
+                }
+            }
         }
         hit_test_tree(&hit, &properties, point)
     }
@@ -232,6 +290,7 @@ pub struct Compositor {
     current: Option<CommittedFrame>,
     presentation_dirty: bool,
     sampled_at: Option<Instant>,
+    bars: scrollbars::Scrollbars,
 }
 
 #[derive(Debug)]
@@ -252,6 +311,7 @@ impl Compositor {
             current: None,
             presentation_dirty: false,
             sampled_at: None,
+            bars: Default::default(),
         }
     }
 
@@ -283,12 +343,28 @@ impl Compositor {
         changed
     }
 
+    pub fn set_scrollbar_targets(
+        &mut self,
+        hover: Option<ScrollbarTarget>,
+        pressed: Option<ScrollbarTarget>,
+    ) {
+        self.bars.hover = hover;
+        self.bars.pressed = pressed;
+    }
+
     pub fn latch_animations(&mut self, now: Instant) -> AnimationSample {
         self.sampled_at = Some(now);
-        let sample = self
+        let mut sample = self
             .current
             .as_mut()
             .map_or_default(|frame| frame.frame.property_trees.sample_animations(now));
+        if let Some(frame) = self.current.as_mut() {
+            let bars = self
+                .bars
+                .sample(&mut frame.frame.property_trees.scrolls, now);
+            sample.changed |= bars.changed;
+            sample.running |= bars.running;
+        }
         self.presentation_dirty |= sample.changed;
         sample
     }

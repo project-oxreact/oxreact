@@ -267,7 +267,7 @@ pub(crate) struct MenuState {
 }
 
 impl MenuState {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn model(&self) -> Option<&Menu> {
         self.menu.as_ref()
     }
@@ -423,7 +423,7 @@ impl MenuState {
         .then(|| self.select(path))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn checked(&self, selection: &MenuSelection) -> Option<bool> {
         if selection.generation == self.generation
             && let MenuItem::Command { checked, .. } = self.leaf(&selection.path)?
@@ -556,6 +556,7 @@ mod tests {
 
     fn key(code: &str, modifiers: Modifiers) -> InputTask {
         InputTask {
+            document: squark_types::DocumentId::ROOT,
             request: 1,
             target: NodeId::NONE,
             related: NodeId::NONE,

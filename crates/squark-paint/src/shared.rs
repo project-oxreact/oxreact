@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kurbo::Shape;
 use squark_types::{
-    NodeId, Point, Rect, Size, fragment as css,
+    DocumentId, NodeId, Point, Rect, Size, fragment as css,
     host::ListenerFlags,
     render::{GlyphKey, PaintError, ResourceSeq},
 };
@@ -22,12 +22,55 @@ pub fn build_frame(
     resource_updates: ResourceSeq,
     dpr: f64,
 ) -> Result<Frame, PaintError> {
-    let mut frame = crate::build_resolved_frame(
-        &project(fragments, mirror, dpr),
+    build_frame_for_document(DocumentId::ROOT, fragments, mirror, resource_updates, dpr)
+}
+
+pub fn build_frame_for_document(
+    document: DocumentId,
+    fragments: &css::FragmentTree,
+    mirror: &dyn css::MirrorRead,
+    resource_updates: ResourceSeq,
+    dpr: f64,
+) -> Result<Frame, PaintError> {
+    build_window_frame(document, fragments, mirror, resource_updates, dpr, &[])
+}
+
+pub fn build_window_frame(
+    document: DocumentId,
+    fragments: &css::FragmentTree,
+    mirror: &dyn css::MirrorRead,
+    resource_updates: ResourceSeq,
+    dpr: f64,
+    children: &[squark_types::render::EmbeddedDocument<'_>],
+) -> Result<Frame, PaintError> {
+    let projected = children
+        .iter()
+        .map(|child| {
+            (
+                child.owner,
+                (
+                    project(child.id, child.fragments, child.mirror, dpr),
+                    Mirror(child.mirror),
+                ),
+            )
+        })
+        .collect();
+    let mut frame = crate::build_resolved_documents(
+        &project(document, fragments, mirror, dpr),
         &Mirror(mirror),
         resource_updates,
+        projected,
     )?;
-    frame.ime_area = fragments.ime_area;
+    frame.ime_area = fragments.ime_area.map(|area| (document, area)).or_else(|| {
+        children.iter().find_map(|child| {
+            let area = child.fragments.ime_area?;
+            frame
+                .hit_test
+                .document_spaces
+                .contains_key(&child.id)
+                .then_some((child.id, area))
+        })
+    });
     Ok(frame)
 }
 
@@ -36,12 +79,33 @@ pub fn build_hit_test(
     mirror: &dyn css::MirrorRead,
     dpr: f64,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
-    crate::build_resolved_hit_test(&project(fragments, mirror, dpr), &Mirror(mirror))
+    build_hit_test_for_document(DocumentId::ROOT, fragments, mirror, dpr)
 }
 
-struct Mirror<'a>(&'a dyn css::MirrorRead);
+pub fn build_hit_test_for_document(
+    document: DocumentId,
+    fragments: &css::FragmentTree,
+    mirror: &dyn css::MirrorRead,
+    dpr: f64,
+) -> Result<(HitTestTree, PropertyTrees), PaintError> {
+    crate::build_resolved_hit_test(&project(document, fragments, mirror, dpr), &Mirror(mirror))
+}
+
+pub(crate) struct Mirror<'a>(&'a dyn css::MirrorRead);
 
 impl input::MirrorRead for Mirror<'_> {
+    fn document_element(&self) -> Option<NodeId> {
+        let mut child = self.0.node(self.0.document())?.links.first;
+        while let Some(id) = child {
+            let node = self.0.node(id)?;
+            if node.kind == css::NodeKind::Element {
+                return Some(id);
+            }
+            child = node.links.next;
+        }
+        None
+    }
+
     fn parent(&self, id: NodeId) -> Option<NodeId> {
         self.0.node(id)?.links.parent
     }
@@ -62,6 +126,7 @@ impl input::MirrorRead for Mirror<'_> {
 }
 
 fn project(
+    document: DocumentId,
     tree: &css::FragmentTree,
     mirror: &dyn css::MirrorRead,
     dpr: f64,
@@ -88,7 +153,6 @@ fn project(
                         content: frame.content,
                         offset: frame.offset,
                         generation: frame.generation,
-                        gutter: edges(frame.gutter),
                         scroll_x: frame.scroll_x,
                         scroll_y: frame.scroll_y,
                         clip_x: frame.clip_x,
@@ -100,11 +164,6 @@ fn project(
                                 matches!(overflow, css::Overflow::Auto | css::Overflow::Scroll)
                             }
                         }),
-                        force_scrollbars: fragment
-                            .style
-                            .box_paint
-                            .overflow
-                            .map(|overflow| overflow == css::Overflow::Scroll),
                     }),
                     sticky: fragment.sticky.map(|constraints| input::StickyConstraints {
                         scroll_owner: constraints.scroll_owner,
@@ -118,6 +177,7 @@ fn project(
         })
         .collect();
     input::FragmentTree {
+        document,
         root: tree.root,
         nodes,
     }
@@ -176,6 +236,7 @@ fn style(fragment: &css::Fragment) -> input::PaintValues {
         )
     });
     input::PaintValues {
+        scrollbars: box_paint.scrollbars.clone(),
         display,
         position: stacking.position,
         z_index: stacking.z_index,
@@ -536,7 +597,7 @@ fn fill_rule(rule: css::FillRule) -> FillRule {
     }
 }
 
-fn border_side(side: css::BorderSide, width: f32) -> BorderSide {
+pub(crate) fn border_side(side: css::BorderSide, width: f32) -> BorderSide {
     use css::BorderStyle as Style;
     let style = match side.style {
         Style::None => BorderStyle::None,

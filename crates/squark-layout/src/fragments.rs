@@ -270,7 +270,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         );
         debug_assert_eq!(id, field);
         let updated = self.nodes.get_mut(&id).unwrap();
-        updated.style = old.style.clone();
+        if updated.style.box_paint.scrollbars == old.style.box_paint.scrollbars {
+            updated.style = old.style.clone();
+        }
         updated.containing_block = old.containing_block;
         updated.sticky = old.sticky;
         if let (Some(old_scroll), Some(new_scroll)) = (old.scroll, &mut updated.scroll) {
@@ -385,6 +387,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         {
             (overflow_x, overflow_y) = (Overflow::Hidden, Overflow::Auto);
         }
+        if let Some([x, y]) = data.used_overflow {
+            (overflow_x, overflow_y) = (x, y);
+        }
         let editable = matches!(
             &data.content,
             Content::Control(control)
@@ -494,6 +499,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 )
             })
         });
+        style.box_paint.scrollbars = data.scrollbars.clone();
+        if let Some(overflow) = data.used_overflow {
+            style.box_paint.overflow = overflow.map(paint::overflow);
+        }
         style.stacking.flex_or_grid_item =
             parent
                 .and_then(|id| self.nodes.get(&id))

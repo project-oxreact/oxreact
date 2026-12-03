@@ -1,0 +1,34 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  * { margin: 0 }
+  body { height: 900px; background: white }
+  .port { width: 120px; height: 120px; overflow: auto; background: #eeffbb }
+  .overflow { width: 250px; height: 520px }
+  .row { display: flex }
+  .thin { scrollbar-width: thin }
+  .none { scrollbar-width: none }
+  .stable { scrollbar-gutter: stable both-edges }
+  .custom { direction: rtl }
+  .custom::-webkit-scrollbar { width: 23px; height: 11px; background: teal }
+  .custom::-webkit-scrollbar-track { background: blue }
+  .custom::-webkit-scrollbar-thumb { background: red; border: 2px solid black; border-radius: 5px }
+  .custom::-webkit-scrollbar-thumb:hover { background: lime }
+  .custom::-webkit-scrollbar-thumb:active { background: yellow }
+  .custom::-webkit-scrollbar-corner { background: fuchsia }
+  .custom::-webkit-scrollbar-button:vertical:decrement:start { height: 12px; background: orange }
+  .colored { scrollbar-color: rebeccapurple aquamarine }
+  #cover { position: absolute; left: 6px; top: 167px; width: 26px; height: 12px; background: green }
+</style>
+<div class="row">
+  <div class="port"><div class="overflow"></div></div>
+  <div class="port thin"><div class="overflow"></div></div>
+  <div class="port none"><div class="overflow"></div></div>
+</div>
+<div class="row">
+  <div class="port custom"><div class="overflow"></div></div>
+  <div class="port stable"></div>
+  <div class="port colored"><div class="overflow"></div></div>
+</div>
+<div id="cover"></div>

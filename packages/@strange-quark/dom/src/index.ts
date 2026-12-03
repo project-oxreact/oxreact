@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 export {
-  bootstrapDocument, createDocument, dispatchImageResult, dispatchWindowState, finishDocumentStartup, flushDocument, hasPendingRecords, installCSSOM, installDocumentBindings, installDOM, notifyWindowResize, runFocusFixup, Node, Element, CharacterData, Text, Comment,
+  bootstrapDocument, createDocument, dispatchImageResult, dispatchWindowState, finishDocumentStartup, flushDocument, hasPendingRecords, installCSSOM, installDocumentBindings, installFrames, frameWriter, retireFrameDocument, installDOM, notifyWindowResize, runFocusFixup, Node, Element, CharacterData, Text, Comment,
   Document, XMLDocument, DOMParser, DocumentFragment, DocumentType, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLBRElement,
   HTMLSelectElement, HTMLOptionElement, HTMLButtonElement, HTMLFormElement, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement,
   HTMLTemplateElement, HTMLSlotElement, ShadowRoot,
@@ -32,7 +32,7 @@ export { Selection } from "./selection.js";
 
 export { installScroll } from "./scroll.js";
 
-export { installNavigation } from "./navigation.js";
+export { installNavigation, installFrameMessaging } from "./navigation.js";
 
 export { installNetworking } from "./network.js";
 

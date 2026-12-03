@@ -12,7 +12,7 @@ use image::{
 };
 use squark_gpu::CanvasPixels;
 use squark_types::{
-    NodeId,
+    DocumentId, NodeId,
     render::{ResourceSender, ResourceSeq},
 };
 
@@ -20,6 +20,7 @@ use crate::control::REQUEST_TIMEOUT;
 
 #[derive(Debug)]
 pub(crate) struct ReadCanvas {
+    pub document: DocumentId,
     pub id: NodeId,
     pub through: ResourceSeq,
     pub region: Option<([i32; 2], [u32; 2])>,
@@ -61,22 +62,31 @@ impl PendingCanvasRequests {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Backend {
     resources: ResourceSender,
     pending: std::sync::Arc<PendingCanvasRequests>,
-    send: Box<dyn Fn(ReadCanvas) -> bool + Send>,
+    send: std::sync::Arc<dyn Fn(ReadCanvas) -> bool + Send + Sync>,
 }
 
 impl Backend {
     pub fn new(
         resources: ResourceSender,
         pending: std::sync::Arc<PendingCanvasRequests>,
-        send: impl Fn(ReadCanvas) -> bool + Send + 'static,
+        send: impl Fn(ReadCanvas) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self {
             resources,
             pending,
-            send: Box::new(send),
+            send: std::sync::Arc::new(send),
+        }
+    }
+
+    pub fn for_document(&self, resources: ResourceSender) -> Self {
+        Self {
+            resources,
+            pending: self.pending.clone(),
+            send: self.send.clone(),
         }
     }
 
@@ -89,6 +99,7 @@ impl Backend {
         let (reply, response) = mpsc::channel();
         let request_id = self.pending.register(reply.clone());
         if !(self.send)(ReadCanvas {
+            document: self.resources.document(),
             id,
             through,
             region,

@@ -130,7 +130,11 @@ export async function runWorkbenchScript(driver, { screenshotDir = null } = {}) 
   await settle(driver);
 
   // 1. The workbench opens src/index.ts and the shell's prompt.
-  const initial = await record("initial", { app: APP, editor: EDITOR, terminal: TERMINAL });
+  const ports = `[".monaco-scrollable-element", ".xterm-viewport"].map(selector => {
+    const port = document.querySelector(selector);
+    return [port.clientWidth, port.clientHeight, port.scrollHeight];
+  })`;
+  const initial = await record("initial", { app: APP, editor: EDITOR, terminal: TERMINAL, ports });
   assert.equal(initial.app.active, "src/index.ts");
   assert.deepEqual(initial.app.tabs.map((tab) => tab.path), ["src/index.ts", "src/router.ts"]);
   assert.equal(initial.editor.language, "typescript");

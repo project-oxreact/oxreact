@@ -3,7 +3,9 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
 use squark_paint::{HitSnapshot, PropertyTrees, ScrollNode};
-use squark_types::{NodeId, Point, ScrollOffset, fragment::OverscrollBehavior, host::DeltaMode};
+use squark_types::{
+    DocumentNode, Point, ScrollOffset, fragment::OverscrollBehavior, host::DeltaMode,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Offset {
@@ -22,8 +24,8 @@ impl From<&ScrollNode> for Offset {
 
 #[derive(Debug, Default)]
 struct State {
-    current: BTreeMap<NodeId, Offset>,
-    presented: BTreeMap<NodeId, Offset>,
+    current: BTreeMap<DocumentNode, Offset>,
+    presented: BTreeMap<DocumentNode, Offset>,
     echo: Vec<ScrollOffset>,
 }
 
@@ -36,7 +38,7 @@ impl ScrollOffsets {
     pub fn wheel(
         &self,
         snapshot: &HitSnapshot,
-        chain: &[NodeId],
+        chain: &[DocumentNode],
         delta: [f64; 2],
         mode: DeltaMode,
     ) -> bool {
@@ -58,6 +60,47 @@ impl ScrollOffsets {
             }
         }
         changed
+    }
+
+    /// Stage an absolute drag or relative step against the newest generation.
+    /// Preserve pending input on the other axis until the shared presentation echo.
+    pub fn scrollbar(
+        &self,
+        node: &ScrollNode,
+        axis: squark_paint::ScrollAxis,
+        value: f32,
+        relative: bool,
+    ) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let saved = state
+            .current
+            .get(&node.owner)
+            .copied()
+            .filter(|o| o.generation >= node.generation)
+            .unwrap_or_else(|| Offset::from(node));
+        let mut point = clamped(node, saved.point);
+        let position = match axis {
+            squark_paint::ScrollAxis::Horizontal => &mut point.x,
+            squark_paint::ScrollAxis::Vertical => &mut point.y,
+        };
+        let [min, max] = node.offset_limits()[axis as usize];
+        let next = (if relative { *position + value } else { value }).clamp(min, max);
+        if !node.axes[axis as usize]
+            || !next.is_finite()
+            || next == *position
+            || saved.generation == u64::MAX
+        {
+            return false;
+        }
+        *position = next;
+        state.current.insert(
+            node.owner,
+            Offset {
+                point,
+                generation: saved.generation + 1,
+            },
+        );
+        true
     }
 
     pub(crate) fn latch(&self, scrolls: &mut [ScrollNode]) -> bool {
@@ -145,7 +188,7 @@ fn clamped(node: &ScrollNode, offset: Point) -> Point {
 
 fn wheel_node(
     node: &ScrollNode,
-    offsets: &mut BTreeMap<NodeId, Offset>,
+    offsets: &mut BTreeMap<DocumentNode, Offset>,
     remaining: &mut [f64; 2],
     mode: DeltaMode,
 ) -> bool {
@@ -212,13 +255,15 @@ mod tests {
     fn scroll_node_for_test(owner: u32, extent: f32) -> ScrollNode {
         ScrollNode {
             parent: ScrollId(0),
-            owner: NodeId::from_raw(owner),
+            owner: squark_types::DocumentId::ROOT.node(squark_types::NodeId::from_raw(owner)),
             space: TransformId(0),
             scrollport: Rect::new(0.0, 0.0, 40.0, 20.0),
             overflow: Rect::new(0.0, 0.0, 40.0, extent),
             initial_offset: Point::default(),
             generation: 0,
             axes: [false, true],
+            overlay_scrollbars: false,
+            scrollbar_interaction: Default::default(),
             wheel_axes: [false, true],
             overscroll: [OverscrollBehavior::Auto; 2],
         }
@@ -246,6 +291,32 @@ mod tests {
         ));
         assert_eq!(offsets[&outer.owner].point.y, 15.0);
         assert_eq!(delta, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn nested_documents_chain_and_echo_independent_offsets_for_the_same_node() {
+        let root = scroll_node_for_test(1, 60.0);
+        let mut child = scroll_node_for_test(1, 25.0);
+        child.owner = squark_types::DocumentId(4).node(root.owner.node);
+        let mut nodes = [scroll_node_for_test(0, 20.0), root, child];
+        let offsets = ScrollOffsets::default();
+        let mut delta = [0.0, 20.0];
+        {
+            let mut state = offsets.0.lock().unwrap();
+            for node in nodes[1..].iter().rev() {
+                wheel_node(node, &mut state.current, &mut delta, DeltaMode::Pixel);
+            }
+        }
+        assert_eq!(delta, [0.0; 2]);
+        assert!(offsets.latch(&mut nodes));
+        offsets.presented(&nodes);
+        let echoes = offsets.take_echo();
+        assert_eq!(echoes.len(), 2);
+        for (sample, (node, y)) in echoes.iter().zip([(&nodes[1], 15.0), (&nodes[2], 5.0)]) {
+            assert_eq!(sample.owner, node.owner);
+            assert_eq!(sample.offset.y, y);
+            assert_eq!(sample.generation, 1);
+        }
     }
 
     #[test]

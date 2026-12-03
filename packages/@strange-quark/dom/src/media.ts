@@ -18,17 +18,20 @@ export class MediaQueryListEvent extends Event {
   }
 }
 
-const states = new WeakMap<MediaQueryList, { query: string; value: Result }>();
+const states = new WeakMap<MediaQueryList, { query: string; value: Result; host: Host }>();
 
 export class MediaQueryList extends EventTarget {
   #handler: Handler = null;
   #notify = (event: Event) => this.#handler?.call(this, event as MediaQueryListEvent);
-  constructor(token?: symbol, query?: string, value?: Result) {
+  constructor(token?: symbol, query?: string, host?: Host) {
     super();
-    if (token !== internal || query === undefined || value === undefined) throw new TypeError("Illegal constructor");
-    states.set(this, { query, value });
+    if (token !== internal || query === undefined || host === undefined) throw new TypeError("Illegal constructor");
+    states.set(this, { query, value: host.matchMedia(query), host });
   }
-  get matches(): boolean { return states.get(this)!.value.matches; }
+  get matches(): boolean {
+    const { host, query } = states.get(this)!;
+    return host.matchMedia(query).matches;
+  }
   get media(): string { return states.get(this)!.value.media; }
   get onchange(): Handler { return this.#handler; }
   set onchange(handler: Handler) {
@@ -48,7 +51,7 @@ export function installMedia(global: Record<PropertyKey, unknown>, host: Host) {
     matchMedia(query: string): MediaQueryList {
       if (arguments.length === 0) throw new TypeError("matchMedia requires a query");
       query = String(query);
-      const list = new MediaQueryList(internal, query, host.matchMedia(query));
+      const list = new MediaQueryList(internal, query, host);
       queries.add(list);
       return list;
     },

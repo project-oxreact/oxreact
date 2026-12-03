@@ -402,6 +402,17 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
         clip_x: true,
         clip_y: true,
     });
+    tree.generation = 1;
+    Arc::make_mut(&mut root.style).box_paint.scrollbars =
+        Some(Arc::new(squark_types::fragment::ScrollbarAppearance {
+            theme: squark_types::engine::ScrollbarTheme::MacOverlay,
+            overlay: true,
+            left: false,
+            thin: false,
+            thickness: [0., 15.],
+            colors: None,
+            custom: None,
+        }));
     let frame = painter.commit(&tick, &tree, &Mirror).unwrap();
     compositor
         .adopt_latest(tick.viewport, ResourceSeq(0))
@@ -411,7 +422,12 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     let pointer = Point { x: 15.0, y: 5.0 };
     assert!(hit_test(&visible, pointer).is_none());
 
-    assert!(scroll.wheel(&visible, &[NodeId::NONE], [0.0, 12.0], DeltaMode::Pixel));
+    assert!(scroll.wheel(
+        &visible,
+        &[squark_types::DocumentId::ROOT.node(NodeId::NONE)],
+        [0.0, 12.0],
+        DeltaMode::Pixel
+    ));
     assert!(
         compositor
             .adopt_latest(tick.viewport, ResourceSeq(0))
@@ -429,13 +445,62 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     assert_eq!(
         compositor.take_scroll_echo(),
         [ScrollOffset {
-            owner: NodeId::NONE,
+            owner: squark_types::DocumentId::ROOT.node(NodeId::NONE),
             offset: Point { x: 0.0, y: 12.0 },
             generation: 1,
         }]
     );
     assert!(!compositor.latch_scroll());
     assert!(!compositor.mark_presented());
+    let list = Arc::clone(&compositor.current().unwrap().frame.display_list);
+    let now = tick.vsync;
+    let sample = compositor.latch_animations(now);
+    assert!(sample.changed && sample.running);
+    assert!(compositor.mark_presented());
+    let state = |hits: &HitSnapshots| hits.latest().unwrap().scrolls[1].scrollbar_interaction[1];
+    assert_eq!(state(&snapshots).overlay_opacity, 1.);
+    assert_eq!(
+        snapshots.latest().unwrap().scrolls[1].scrollbar_interaction[0].overlay_opacity,
+        0.
+    );
+    let thumb = squark_compositor::ScrollbarTarget {
+        owner: squark_types::DocumentId::ROOT.node(NodeId::NONE),
+        slot: 1,
+        part: squark_types::fragment::ScrollbarPart::Thumb,
+    };
+    compositor.set_scrollbar_targets(Some(thumb), Some(thumb));
+    let later = |ms| now + std::time::Duration::from_millis(ms);
+    assert!(compositor.latch_animations(later(50)).running);
+    compositor.latch_animations(later(200));
+    assert!(compositor.mark_presented());
+    assert_eq!(state(&snapshots).expansion, 1.);
+    // The document still has generation zero and the unfaded rest state.
+    painter.commit(&tick, &tree, &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.latch_animations(later(210));
+    compositor.mark_presented();
+    let stale = snapshots.latest().unwrap();
+    assert_eq!(stale.scrolls[1].initial_offset.y, 12.);
+    assert_eq!(stale.scrolls[1].generation, 1);
+    assert_eq!(
+        state(&snapshots).state,
+        squark_types::fragment::ScrollbarPartState::Pressed
+    );
+    assert!(Arc::ptr_eq(
+        &list,
+        &compositor.current().unwrap().frame.display_list
+    ));
+    compositor.set_scrollbar_targets(None, None);
+    assert!(compositor.latch_animations(later(300)).running);
+    assert!(compositor.latch_animations(later(925)).running);
+    compositor.mark_presented();
+    assert!((state(&snapshots).overlay_opacity - 0.5).abs() < 0.001);
+    let end = compositor.latch_animations(later(1100));
+    assert!(end.changed && !end.running);
+    compositor.mark_presented();
+    assert_eq!(state(&snapshots).overlay_opacity, 0.);
 }
 
 #[test]
@@ -487,5 +552,205 @@ fn an_unchanged_tree_reuses_its_paint_and_follows_new_resources() {
             &first.frame.display_list,
             &rebuilt.frame.display_list
         ));
+    }
+}
+
+#[test]
+fn nested_wheel_hits_latch_and_echo_to_their_own_documents() {
+    use squark_types::{DocumentId, render::EmbeddedDocument};
+    let (resources, _updates) = resource_channel();
+    let child_resources = resources.child_document().unwrap();
+    let child_id = child_resources.document();
+    let scroll = Arc::<ScrollOffsets>::default();
+    let mailbox = Arc::<FrameMailbox>::default();
+    let hits = Arc::<HitSnapshots>::default();
+    let mut painter = Painter::new(mailbox.clone(), resources)
+        .with_scroll_offsets(scroll.clone())
+        .with_hit_snapshots(hits.clone());
+    let child_painter = painter.child_painters()(child_resources);
+    let mut compositor = Compositor::new(mailbox, hits.clone()).with_scroll_offsets(scroll.clone());
+    let port = |size, overflow_y| ScrollFrame {
+        owner: NodeId::from_raw(1),
+        offset: Point::default(),
+        generation: 0,
+        scrollport: Rect::new(0., 0., size, size),
+        content: Rect::new(0., 0., size, size + overflow_y),
+        gutter: Default::default(),
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+    };
+    let mut parent = tree(10.);
+    parent.nodes.get_mut(&ROOT).unwrap().scroll = Some(port(200., 100.));
+    let iframe = parent.nodes.get_mut(&BOX).unwrap();
+    iframe.kind = FragmentKind::EmbeddedDocument;
+    iframe.border_box = Rect::new(10., 10., 80., 80.);
+    let mut child = tree(10.);
+    let child_root = child.nodes.get_mut(&ROOT).unwrap();
+    child_root.border_box = Rect::new(0., 0., 80., 80.);
+    child_root.scroll = Some(port(80., 5.));
+    let tick = tick(1, 1);
+    painter
+        .commit_documents(
+            &tick,
+            &parent,
+            &Mirror,
+            &[EmbeddedDocument {
+                id: child_id,
+                owner: DocumentId::ROOT.node(TARGET),
+                fragments: &child,
+                mirror: &Mirror,
+            }],
+        )
+        .unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    assert!(compositor.mark_presented());
+    let presented = hits.latest().unwrap();
+    let hit = hit_test(&presented, Point { x: 30., y: 30. }).unwrap();
+    let local = Point { x: 15., y: 7. };
+    assert_eq!(child_painter.hit_test(&child, &Mirror, local), None);
+    let node = NodeId::from_raw(1);
+    assert_eq!(
+        &*hit.scroll_chain,
+        &[child_id.node(node), DocumentId::ROOT.node(node)]
+    );
+    assert!(scroll.wheel(&presented, &hit.scroll_chain, [0., 20.], DeltaMode::Pixel));
+    assert!(compositor.latch_scroll());
+    assert!(compositor.mark_presented());
+    assert_eq!(child_painter.hit_test(&child, &Mirror, local), Some(TARGET));
+    let echo = compositor.take_scroll_echo();
+    assert_eq!(
+        echo.iter()
+            .map(|o| (o.owner, o.offset.y))
+            .collect::<Vec<_>>(),
+        [
+            (DocumentId::ROOT.node(node), 15.),
+            (child_id.node(node), 5.)
+        ]
+    );
+}
+
+#[test]
+fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
+    use squark_types::{
+        DocumentId, engine::ScrollbarTheme, fragment::ScrollbarAppearance, render::EmbeddedDocument,
+    };
+    let (resources, _updates) = resource_channel();
+    let child_resources = resources.child_document().unwrap();
+    let child_id = child_resources.document();
+    let mailbox = Arc::new(FrameMailbox::default());
+    let snapshots = Arc::new(HitSnapshots::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let mut painter = Painter::new(mailbox.clone(), resources).with_scroll_offsets(offsets.clone());
+    let mut compositor =
+        Compositor::new(mailbox, snapshots.clone()).with_scroll_offsets(offsets.clone());
+
+    // Both viewport scrollers have the same document-local node ID.
+    let viewport_tree = |size| {
+        let mut tree = tree(10.);
+        let root = tree.nodes.get_mut(&ROOT).unwrap();
+        root.border_box = Rect::new(0., 0., size, size);
+        root.scroll = Some(ScrollFrame {
+            owner: TARGET,
+            offset: Point::default(),
+            generation: 0,
+            scrollport: Rect::new(0., 0., size - 15., size),
+            content: Rect::new(0., 0., size - 15., size + 400.),
+            gutter: squark_types::fragment::Edges {
+                right: 15.,
+                ..Default::default()
+            },
+            scroll_x: false,
+            scroll_y: true,
+            clip_x: true,
+            clip_y: true,
+        });
+        Arc::make_mut(&mut root.style).box_paint.scrollbars = Some(Arc::new(ScrollbarAppearance {
+            theme: ScrollbarTheme::Fluent,
+            overlay: false,
+            left: false,
+            thin: false,
+            thickness: [0., 15.],
+            colors: None,
+            custom: None,
+        }));
+        tree
+    };
+    let mut parent = viewport_tree(200.);
+    let iframe = parent.nodes.get_mut(&BOX).unwrap();
+    iframe.kind = FragmentKind::EmbeddedDocument;
+    iframe.border_box = Rect::new(10., 60., 80., 80.);
+    let child = viewport_tree(80.);
+    let embedded = [EmbeddedDocument {
+        id: child_id,
+        owner: DocumentId::ROOT.node(TARGET),
+        fragments: &child,
+        mirror: &Mirror,
+    }];
+    let tick = tick(1, 1);
+    let frame = painter
+        .commit_documents(&tick, &parent, &Mirror, &embedded)
+        .unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    assert!(compositor.mark_presented());
+    let list = compositor.current().unwrap().frame.display_list.clone();
+    let outer = DocumentId::ROOT.node(TARGET);
+    let inner = child_id.node(TARGET);
+    for (point, owner, value, generation) in [
+        (Point { x: 192., y: 30. }, outer, 41., 1),
+        (Point { x: 84., y: 50. }, inner, 63., 1),
+        (Point { x: 192., y: 80. }, outer, 94., 2),
+    ] {
+        let snapshot = snapshots.latest().unwrap();
+        let hit = snapshot
+            .scrollbar_at(point)
+            .expect("presented vertical scrollbar");
+        assert_eq!(hit.node.owner, owner);
+        let axis = hit.axis.unwrap();
+        let captured = snapshot
+            .captured_scrollbar(owner, axis as usize, Point { x: 170., y: 180. })
+            .unwrap();
+        assert_eq!(captured.node.owner, owner);
+        assert!(offsets.scrollbar(captured.node, axis, value, false));
+        assert!(compositor.latch_scroll());
+        assert!(compositor.take_scroll_echo().is_empty());
+        assert!(compositor.mark_presented());
+        assert_eq!(snapshots.latest().unwrap().frame, frame);
+        assert!(Arc::ptr_eq(
+            &list,
+            &compositor.current().unwrap().frame.display_list
+        ));
+        assert_eq!(
+            compositor.take_scroll_echo(),
+            [ScrollOffset {
+                owner,
+                offset: Point { x: 0., y: value },
+                generation
+            }]
+        );
+    }
+    painter
+        .commit_documents(&tick, &parent, &Mirror, &embedded)
+        .unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.mark_presented();
+    let stale = snapshots.latest().unwrap();
+    for (owner, value, generation) in [(outer, 94., 2), (inner, 63., 1)] {
+        let node = stale
+            .scrolls
+            .iter()
+            .find(|node| node.owner == owner && node.axes[1])
+            .unwrap();
+        assert_eq!(
+            (node.initial_offset.y, node.generation),
+            (value, generation)
+        );
     }
 }

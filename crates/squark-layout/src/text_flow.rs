@@ -574,7 +574,7 @@ impl<'a> Finder<'a, '_> {
 
     fn in_box(&self, fragment: &'a Fragment) -> Option<Caret> {
         let document = self.document();
-        if fragment.kind == FragmentKind::Replaced || is_control(document, fragment.owner) {
+        if fragment.kind.is_replaced() || is_control(document, fragment.owner) {
             return self.around(fragment);
         }
         let point = self.content_point(fragment)?;
@@ -589,7 +589,7 @@ impl<'a> Finder<'a, '_> {
                         candidates.push(Candidate::Flow(flow));
                     }
                 }
-                FragmentKind::Box | FragmentKind::Replaced
+                FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument
                     if !matches!(
                         child.style.stacking.position,
                         PositionKind::Absolute | PositionKind::Fixed
@@ -636,7 +636,7 @@ impl<'a> Finder<'a, '_> {
 
     /// Before a replaced element, or after it past its middle.
     fn around(&self, fragment: &Fragment) -> Option<Caret> {
-        let after = fragment.kind == FragmentKind::Replaced
+        let after = fragment.kind.is_replaced()
             && self
                 .geometry
                 .document_point(fragment, self.point)
@@ -706,7 +706,7 @@ impl<'a> Finder<'a, '_> {
         let end = flow.origin.x + stop.x.end;
         line.children.iter().find_map(|id| {
             let child = self.geometry.tree.nodes.get(id)?;
-            let atomic = child.kind == FragmentKind::Replaced
+            let atomic = child.kind.is_replaced()
                 || (child.kind == FragmentKind::Box
                     && child.style.stacking.display != DisplayKind::Inline);
             let center = child.border_box.origin.x + child.border_box.size.width / 2.0;

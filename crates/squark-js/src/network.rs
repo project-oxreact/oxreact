@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::mpsc::{self, Receiver},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -17,7 +18,7 @@ use crate::{
     context_slots::ContextSlots,
     loader::{self, ScriptSources},
     shutdown::STORAGE_CLOSE_BUDGET,
-    storage::{Change, Storage},
+    storage::{Change, Mutation, Storage, apply_change},
 };
 
 #[derive(Default, Deserialize)]
@@ -45,6 +46,10 @@ struct Network {
     local: VecDeque<(u32, Event)>,
     local_bodies: HashMap<u32, std::io::Cursor<Vec<u8>>>,
     storage: Option<Storage>,
+    area: Arc<Mutex<crate::storage::OriginStorage>>,
+    session: Arc<squark_types::host::WindowSession>,
+    origin: String,
+    storage_listeners: [Option<u32>; 2],
     shutdown: DocumentShutdown,
 }
 
@@ -55,7 +60,7 @@ pub(crate) fn install(
     host: Local<'_, Object>,
     document: Url,
     sources: &ScriptSources,
-    storage: bool,
+    has_storage: bool,
 ) -> Option<()> {
     let manifest = sources
         .entry(squark_types::pack::MANIFEST_PATH)
@@ -69,9 +74,26 @@ pub(crate) fn install(
     let storage = manifest
         .app_name
         .as_deref()
-        .filter(|_| storage)
-        .and_then(|app| Storage::new(app, sources.storage_root.as_deref()));
+        .filter(|_| has_storage)
+        .and_then(|app| {
+            Storage::new(
+                app,
+                sources.storage_root.as_deref(),
+                &document.origin().ascii_serialization(),
+            )
+        });
+    let area = sources
+        .origins
+        .storage
+        .area(document.origin().ascii_serialization());
+    if has_storage {
+        crate::idb_coordinator::install(scope, host, area.lock().unwrap().idb.clone())?;
+    }
     scope.set_context_slot(Network {
+        area,
+        session: sources.session.clone(),
+        origin: document.origin().ascii_serialization(),
+        storage_listeners: [None; 2],
         document,
         dev: sources.dev,
         entry_html: manifest.entry_html,
@@ -99,12 +121,16 @@ pub(crate) fn install(
     binding!("utf8Encode", utf8_encode);
     binding!("utf8Decode", utf8_decode);
     binding!("runClassicScript", run_classic);
-    binding!("idbRead", idb_read);
-    binding!("idbCommit", idb_commit);
-    binding!("idbShutdownTimeRemaining", idb_shutdown_time_remaining);
-    binding!("storageEntries", storage_entries);
-    binding!("storageCommit", storage_commit);
-    binding!("storageFlush", storage_flush);
+    binding!("runFrameModule", run_frame_module);
+    if has_storage {
+        binding!("idbRead", idb_read);
+        binding!("idbCommit", idb_commit);
+        binding!("idbShutdownTimeRemaining", idb_shutdown_time_remaining);
+        binding!("storageWatch", storage_watch);
+        binding!("storageEntries", storage_entries);
+        binding!("storageCommit", storage_commit);
+        binding!("storageFlush", storage_flush);
+    }
     Some(())
 }
 
@@ -289,6 +315,7 @@ fn request(scope: &mut PinScope<'_, '_>, args: &FunctionCallbackArguments<'_>) -
     let headers = headers(scope, args.get(3))?;
     let redirect = match string(scope, args.get(5))?.as_str() {
         "follow" => Redirect::Follow,
+        "same-origin" if url.origin() == network(scope).document.origin() => Redirect::SameOrigin,
         "error" => Redirect::Error,
         "manual" => Redirect::Manual,
         _ => return None,
@@ -535,6 +562,36 @@ fn utf8_decode(
     }
 }
 
+fn run_frame_module(
+    scope: &mut PinScope,
+    args: FunctionCallbackArguments,
+    mut result: ReturnValue,
+) {
+    use squark_types::pack::ScriptKind;
+    let external = !args.get(1).is_null();
+    let Some(node) = unsigned(args.get(0)) else {
+        return;
+    };
+    let Some(payload) = utf16(scope, args.get(if external { 1 } else { 2 })) else {
+        return;
+    };
+    let Some(base) = string(scope, args.get(3)) else {
+        return;
+    };
+    if !Url::parse(&base).is_ok_and(|base| base.origin() == network(scope).document.origin()) {
+        crate::bindings::throw(scope, "module base outside the app origin", false);
+        return;
+    }
+    let kind = if external {
+        ScriptKind::ExternalModule
+    } else {
+        ScriptKind::InlineModule
+    };
+    if let Some(Some(promise)) = loader::execute(scope, kind, node, &payload, &base) {
+        result.set(promise.into());
+    }
+}
+
 fn run_classic<'s>(
     scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
@@ -548,23 +605,44 @@ fn run_classic<'s>(
     }
 }
 
-fn storage_entries(
+fn storage_watch(
     scope: &mut PinScope<'_, '_>,
-    _: FunctionCallbackArguments<'_>,
-    mut result: ReturnValue<'_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue<'_>,
 ) {
-    let Some(storage) = network(scope).storage.as_ref() else {
-        result.set(v8::null(scope).into());
+    let session = args.get(0).is_true();
+    let Ok(f) = Local::<Function>::try_from(args.get(1)) else {
         return;
     };
-    let entries = storage.read();
-    if let Ok(entries) = entries
-        && let Some(entries) = array(scope, entries, |scope, (key, value)| {
-            let key = two_byte(scope, &key)?;
-            let value = two_byte(scope, &value)?;
-            Some(v8::Array::new_with_elements(scope, &[key.into(), value.into()]).into())
-        })
-    {
+    let key = session.then(|| Arc::as_ptr(&network(scope).session) as usize);
+    let id = crate::broadcast::storage_listener(scope, key, f);
+    network(scope).storage_listeners[usize::from(session)] = Some(id);
+}
+
+fn storage_entries(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    mut result: ReturnValue<'_>,
+) {
+    let net = network(scope);
+    let entries = if args.get(0).is_true() {
+        net.session
+            .lock()
+            .unwrap()
+            .get(&net.origin)
+            .cloned()
+            .unwrap_or_default()
+    } else if let Some(storage) = &net.storage {
+        let Ok(entries) = storage.read() else { return };
+        entries
+    } else {
+        net.area.lock().unwrap().entries.clone()
+    };
+    if let Some(entries) = array(scope, entries, |scope, (k, v)| {
+        let key = two_byte(scope, &k)?;
+        let value = two_byte(scope, &v)?;
+        Some(v8::Array::new_with_elements(scope, &[key.into(), value.into()]).into())
+    }) {
         result.set(entries.into());
     }
 }
@@ -574,22 +652,40 @@ fn storage_commit(
     args: FunctionCallbackArguments<'_>,
     mut result: ReturnValue<'_>,
 ) {
-    let change = if args.get(0).is_null() {
-        Change::Clear
-    } else {
-        let Some(key) = utf16(scope, args.get(0)) else {
+    let change = match (utf16(scope, args.get(0)), utf16(scope, args.get(1))) {
+        (None, _) => Change::Clear,
+        (Some(key), None) => Change::Remove(key),
+        (Some(key), Some(value)) => Change::Set(key, value),
+    };
+    let net = network(scope);
+    let is_session = args.get(3).is_true();
+    let listener = net.storage_listeners[usize::from(is_session)];
+    let area = net.area.clone();
+    // Enqueue peer notifications in mutation order across the origin's documents.
+    let mut area = area.lock().unwrap();
+    let mutation = if is_session {
+        let mut session = net.session.lock().unwrap();
+        apply_change(session.entry(net.origin.clone()).or_default(), &change)
+    } else if let Some(storage) = &net.storage {
+        let Ok(mutation) = storage.commit(change) else {
             return;
         };
-        match utf16(scope, args.get(1)) {
-            Some(value) => Change::Set(key, value),
-            None => Change::Remove(key),
-        }
+        mutation
+    } else {
+        apply_change(&mut area.entries, &change)
     };
-    let ok = network(scope)
-        .storage
-        .as_ref()
-        .is_none_or(|storage| storage.commit(change).is_ok());
-    result.set_bool(ok);
+    if let Mutation::Changed { old_value } = mutation
+        && let Some(listener) = listener
+    {
+        let old = old_value
+            .and_then(|v| two_byte(scope, &v))
+            .map(Into::into)
+            .unwrap_or_else(|| v8::null(scope).into());
+        let fields = [args.get(0), old, args.get(1), args.get(2)];
+        let payload = v8::Array::new_with_elements(scope, &fields);
+        crate::broadcast::publish(scope, listener, payload.into());
+    }
+    result.set_bool(true);
 }
 
 fn storage_flush(
@@ -621,11 +717,18 @@ fn idb_read(
         return;
     };
     let net = network(scope);
-    let Some(store) = net.storage.as_ref() else {
-        result.set(v8::null(scope).into());
-        return;
+    let snapshot = match &net.storage {
+        Some(store) => store.read_database(&name, net.shutdown.deadline()),
+        None => Ok(net
+            .area
+            .lock()
+            .unwrap()
+            .databases
+            .get(&name)
+            .cloned()
+            .unwrap_or_default()),
     };
-    match store.read_database(&name, net.shutdown.deadline()) {
+    match snapshot {
         Ok((revision, bytes)) => {
             let revision = v8::Integer::new_from_unsigned(scope, revision);
             let data = bytes
@@ -648,6 +751,16 @@ fn idb_commit(
     let data = bytes(args.get(2));
     let net = network(scope);
     let Some(store) = net.storage.as_ref() else {
+        let mut area = net.area.lock().unwrap();
+        let entry = area.databases.entry(name).or_default();
+        if entry.0 == revision
+            && let Some(next) = revision.checked_add(1)
+        {
+            *entry = (next, data);
+            result.set_bool(true);
+        } else {
+            result.set_bool(false);
+        }
         return;
     };
     let deadline = net

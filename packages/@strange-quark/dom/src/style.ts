@@ -7,6 +7,7 @@ type InlineStyle = {
   read(): string | null;
   commit(text: string, changes: ReadonlyMap<string, Declaration>): void;
   computed?(property: string): string;
+  specified?(name: string, value: string): string | null;
 };
 
 const properties = new Set(`
@@ -25,7 +26,7 @@ const properties = new Set(`
   line-clamp line-height list-style list-style-type margin margin-bottom margin-left margin-right
   margin-top max-height max-width min-height min-width object-fit object-position opacity order
   outline outline-color outline-offset outline-style outline-width overflow overflow-wrap
-  overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top perspective
+  overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top padding-inline-start padding-inline-end padding-block-start padding-block-end perspective
   pointer-events position resize right row-gap scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width text-align text-decoration
   text-indent text-overflow text-shadow text-transform top touch-action transform transform-origin
   transition transition-delay transition-duration transition-property user-select vertical-align
@@ -68,7 +69,12 @@ function* declarations(text: string): IterableIterator<string> {
   if (quote === "" && depth === 0) yield text.slice(start);
 }
 
-function parse(text: string | null): Map<string, Declaration> {
+function specified(owner: InlineStyle, name: string, value: string): string | null {
+  return owner.specified && ["scrollbar-width", "scrollbar-gutter", "scrollbar-color"].includes(name)
+    ? owner.specified(name, value) : value;
+}
+
+function parse(owner: InlineStyle, text: string | null = owner.read()): Map<string, Declaration> {
   const result = new Map<string, Declaration>();
   for (const declaration of declarations((text ?? "").replace(/\/\*[\s\S]*?\*\//g, ""))) {
     const colon = declaration.indexOf(":");
@@ -77,8 +83,8 @@ function parse(text: string | null): Map<string, Declaration> {
     if (!supported(name)) continue;
     const raw = declaration.slice(colon + 1).trim();
     const important = /!\s*important\s*$/i.exec(raw);
-    const value = raw.slice(0, important?.index ?? raw.length).trim();
-    if (value !== "" && (important !== null || !result.get(name)?.important)) {
+    const value = specified(owner, name, raw.slice(0, important?.index ?? raw.length).trim());
+    if (value !== null && value !== "" && (important !== null || !result.get(name)?.important)) {
       result.set(name, { value, important: important !== null });
     }
   }
@@ -132,13 +138,13 @@ export class CSSStyleDeclaration {
     return proxy;
   }
 
-  get cssText(): string { return serialize(parse(owners.get(this)!.read())); }
+  get cssText(): string { return serialize(parse(owners.get(this)!)); }
 
   set cssText(value: string) {
     const owner = writable(this);
-    const next = parse(String(value));
+    const next = parse(owner, String(value));
     const changes = new Map(next);
-    for (const key of parse(owner.read()).keys()) {
+    for (const key of parse(owner).keys()) {
       if (!next.has(key)) changes.set(key, { value: "", important: false });
     }
     owner.commit(serialize(next), changes);
@@ -146,19 +152,19 @@ export class CSSStyleDeclaration {
 
   get length(): number {
     const owner = owners.get(this)!;
-    return owner.computed === undefined ? parse(owner.read()).size : propertyNames.length;
+    return owner.computed === undefined ? parse(owner).size : propertyNames.length;
   }
   item(index: number): string {
     const owner = owners.get(this)!;
-    return (owner.computed === undefined ? [...parse(owner.read()).keys()] : propertyNames)[index >>> 0] ?? "";
+    return (owner.computed === undefined ? [...parse(owner).keys()] : propertyNames)[index >>> 0] ?? "";
   }
   getPropertyValue(name: string): string {
     const owner = owners.get(this)!;
     name = canonical(String(name));
     if (owner.computed !== undefined) return owner.computed(name);
-    return parse(owner.read()).get(name)?.value ?? "";
+    return parse(owner).get(name)?.value ?? "";
   }
-  getPropertyPriority(name: string): string { return parse(owners.get(this)!.read()).get(canonical(String(name)))?.important ? "important" : ""; }
+  getPropertyPriority(name: string): string { return parse(owners.get(this)!).get(canonical(String(name)))?.important ? "important" : ""; }
 
   setProperty(name: string, value: string, priority = ""): void {
     const owner = writable(this);
@@ -172,9 +178,11 @@ export class CSSStyleDeclaration {
     }
     if (priority !== "" && priority !== "important" || /!\s*important\s*$/i.test(value) ||
         [...declarations(value)].length !== 1 || /^(?:NaN|Infinity)(?:px)?$/.test(value)) return;
-    const values = parse(owner.read());
-    const declaration = { value, important: priority === "important" };
-    if (values.get(name)?.value === value && values.get(name)?.important === declaration.important) return;
+    const values = parse(owner);
+    const parsed = specified(owner, name, value);
+    if (parsed === null) return;
+    const declaration = { value: parsed, important: priority === "important" };
+    if (values.get(name)?.value === parsed && values.get(name)?.important === declaration.important) return;
     values.set(name, declaration);
     owner.commit(serialize(values), new Map([[name, declaration]]));
   }
@@ -182,7 +190,7 @@ export class CSSStyleDeclaration {
   removeProperty(name: string): string {
     const owner = writable(this);
     name = canonical(String(name));
-    const values = parse(owner.read());
+    const values = parse(owner);
     const old = values.get(name);
     if (old === undefined) return "";
     values.delete(name);
