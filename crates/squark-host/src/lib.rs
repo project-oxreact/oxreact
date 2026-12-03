@@ -7,6 +7,7 @@ mod control;
 mod document;
 mod fullscreen;
 mod headless;
+mod icon;
 mod ime;
 mod input;
 mod menu;
