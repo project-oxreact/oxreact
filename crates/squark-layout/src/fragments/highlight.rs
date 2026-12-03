@@ -70,14 +70,24 @@ fn colors(document: &Document, owner: NodeId) -> Colors {
             break;
         }
     }
+    let normal = document
+        .computed_style(owner)
+        .map_or(PaintColor::BLACK, |s| paint::color(s.get_color()));
     if authored {
         Colors {
-            ink: ink.unwrap_or_else(|| {
-                document
-                    .computed_style(owner)
-                    .map_or(PaintColor::BLACK, |s| paint::color(s.get_color()))
-            }),
+            ink: ink.unwrap_or(normal),
             background: background.unwrap_or(PaintColor::TRANSPARENT),
+        }
+    } else {
+        active_defaults(crate::EditingPlatform::default(), normal)
+    }
+}
+
+fn active_defaults(platform: crate::EditingPlatform, normal: PaintColor) -> Colors {
+    if platform == crate::EditingPlatform::Mac {
+        Colors {
+            ink: normal,
+            background: PaintColor::srgb(179. / 255., 215. / 255., 254. / 255., 1.),
         }
     } else {
         Colors {
@@ -241,4 +251,27 @@ fn clip_ink(part: &mut Fragment, start: f32, end: f32, color: PaintColor) {
             radii: Default::default(),
         },
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PaintColor, active_defaults};
+    use crate::EditingPlatform;
+
+    #[test]
+    fn default_highlight_uses_the_mac_text_color_and_the_unix_selection_ink() {
+        let normal = PaintColor::srgb(8. / 255., 23. / 255., 36. / 255., 1.);
+        let mac = active_defaults(EditingPlatform::Mac, normal);
+        assert_eq!(mac.ink, normal);
+        assert_eq!(
+            mac.background,
+            PaintColor::srgb(179. / 255., 215. / 255., 254. / 255., 1.)
+        );
+        let unix = active_defaults(EditingPlatform::Unix, normal);
+        assert_eq!(unix.ink, PaintColor::srgb(1., 1., 1., 1.));
+        assert_eq!(
+            unix.background,
+            PaintColor::srgb(51. / 255., 103. / 255., 209. / 255., 1.)
+        );
+    }
 }
