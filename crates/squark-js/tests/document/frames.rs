@@ -634,3 +634,55 @@ fn retired_receivers_drop_messages_already_queued_or_being_cloned() {
         r#"["microtask","live"]"#
     );
 }
+
+#[test]
+fn addressed_wheels_use_the_presented_document_generation() {
+    use squark_types::{
+        DocumentId,
+        host::{DeltaMode, Input, InputTask},
+    };
+    let pack = domparser_tests::open_basic_pack();
+    let now = Instant::now();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner.eval(r#"
+        const make = left => {
+          const f = document.body.appendChild(document.createElement('iframe'));
+          f.style.cssText = 'position:absolute;top:0;border:0;width:50px;height:60px;left:'+left+'px';
+          f.contentDocument.body.style.cssText = 'margin:0;height:60px;background:red';
+          return f;
+        };
+        const a = make(0), b = make(100);
+        const log = [];
+        for (const [name,w] of [['root',window],['a',a.contentWindow],['b',b.contentWindow]])
+          w.addEventListener('wheel', e=>{ log.push(name); if(name==='a') e.preventDefault(); }, {passive:false});
+    "#).unwrap();
+    runner.frame(tick(now, 1, 16)).unwrap();
+    let snapshot = squark_paint::HitSnapshot::new(&mailbox.take_latest().unwrap());
+    let task = |x| {
+        let css = Point { x, y: 20. };
+        let hit = squark_paint::hit_test(&snapshot, css).unwrap();
+        InputTask {
+            document: hit.document,
+            target: hit.target,
+            request: 2,
+            related: NodeId::NONE,
+            time: now,
+            modifiers: Default::default(),
+            input: Input::Wheel {
+                css: hit.local,
+                delta: [0., 1., 0.],
+                mode: DeltaMode::Pixel,
+            },
+        }
+    };
+    let a = task(20.);
+    let b = task(120.);
+    assert_ne!(a.document, DocumentId::ROOT);
+    assert_ne!(a.document, b.document);
+    assert_eq!(a.target, b.target);
+    assert!(runner.input(&a).unwrap().default_prevented);
+    assert!(!runner.input(&b).unwrap().default_prevented);
+    runner.eval("a.remove(); make(0)").unwrap();
+    assert!(runner.input(&a).unwrap().default_prevented);
+    assert_eq!(runner.eval("log").unwrap(), r#"["a","b"]"#);
+}

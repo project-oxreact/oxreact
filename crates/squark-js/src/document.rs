@@ -842,14 +842,34 @@ impl<'engine> DocumentRunner<'engine> {
         task: &InputTask,
         cancelable: bool,
     ) -> Result<InputResult, DocumentError> {
-        self.enter(|scope, realm| {
+        self.shutdown.check()?;
+        self.sync_frame_tree();
+        let stale = InputResult {
+            request: task.request,
+            default_prevented: true,
+        };
+        let Some(realm) = std::iter::once(&mut self.realm)
+            .chain(&mut self.children)
+            .find(|realm| realm.document_id == task.document)
+        else {
+            return Ok(stale);
+        };
+        let result = self.isolate.enter(realm, |scope, realm| {
+            if !realm.is_active(scope) {
+                return Ok(stale);
+            }
             let dispatcher = Local::new(scope, &realm.input);
             let decision = input::dispatch(scope, dispatcher, task, cancelable, realm.origin);
-            realm.tasks.checkpoint_after_startup(scope);
-            realm.advance_startup(scope)?;
-            realm.request_frame_if_needed(scope);
+            if realm.is_active(scope) {
+                realm.tasks.checkpoint_after_startup(scope);
+                realm.advance_startup(scope)?;
+                realm.request_frame_if_needed(scope);
+            }
             decision
-        })
+        });
+        self.sync_frame_tree();
+        self.shutdown.check()?;
+        result
     }
 
     fn deliver_input(&mut self, mut queued: QueuedInput) {
