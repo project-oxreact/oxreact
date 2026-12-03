@@ -8,6 +8,9 @@ import type { ParsedURL, URLHost } from "./url.js";
 export type { ParsedURL };
 
 type Host = URLHost & {
+  windowOpen?(url: string, target: string, noopener: boolean): string | undefined;
+  windowAction?(id: string, action: string): boolean | undefined;
+  windowInfo?(key: string, name?: string): string | undefined;
   cloneMessage(value: unknown): unknown;
   postTask(task: () => void): void;
   navigationWarning(message: string): void;
@@ -44,7 +47,7 @@ function withHash(href: string, value: string): string {
 
 type Entry = { url: ParsedURL; state: unknown };
 
-export function installNavigation(global: Record<PropertyKey, unknown>, document: Document, host: Host): void {
+export function installNavigation(global: Record<PropertyKey, unknown>, document: Document, host: Host) {
   const start = host.parseURL(document.URL);
   if (start === undefined) throw new TypeError("Invalid document URL");
   const view = document.defaultView as EventTarget;
@@ -148,22 +151,59 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
     }
   }
 
-  function follow(value: string, blank: boolean): void {
-    const base = current().url;
-    const url = host.parseURL(value, base.href);
-    if (url === undefined) return;
-    if (url.origin === base.origin && (url.protocol === "http:" || url.protocol === "https:") && !blank) {
-      navigate(url.href, false);
-    } else if (["http:", "https:", "mailto:", "tel:"].includes(url.protocol)) {
-      openExternal(document, url.href);
+  const currentId = host.windowInfo?.("current");
+  const proxies = new Map<string, object>();
+  function proxy(id: string | undefined): object | null {
+    if (id === undefined) return null;
+    if (id === currentId) return global;
+    let value = proxies.get(id);
+    if (!value) {
+      value = Object.assign(Object.create(null), {
+        focus: () => host.windowAction!(id, "focus"),
+        close: () => host.windowAction!(id, "close"),
+      }) as object;
+      Object.defineProperty(value, "closed", { get: () => host.windowAction!(id, "closed") });
+      proxies.set(id, value);
     }
+    return value;
   }
-  installLinkNavigation(document, follow);
-  global.open = (value = "", target = "_blank") => {
-    if (String(value) !== "") follow(String(value), String(target).toLowerCase() !== "_self");
+  function follow(value: string, name: string, noopener: boolean): object | null {
+    const target = name.toLowerCase();
+    const self = ["_self", "_parent", "_top"].includes(target);
+    const base = current().url;
+    const url = value === "" ? undefined : host.parseURL(value, base.href);
+    if (value !== "" && !url) return null;
+    if (url && (url.origin !== base.origin || !["http:", "https:"].includes(url.protocol))) {
+      if (["http:", "https:", "mailto:", "tel:"].includes(url.protocol)) openExternal(document, url.href);
+      return null;
+    }
+    if (self) {
+      if (url) navigate(url.href, false);
+      return currentId && !noopener ? global : null;
+    }
+    if (host.windowOpen) return proxy(host.windowOpen(url?.href ?? "", name || "_blank", noopener));
+    if (url) openExternal(document, url.href);
     return null;
+  }
+  installLinkNavigation(document, (url, target, rel) => {
+    const tokens = rel.toLowerCase().split(/\s+/);
+    follow(url, target || "_self", tokens.includes("noopener") || tokens.includes("noreferrer")
+      || (target.toLowerCase() === "_blank" && !tokens.includes("opener")));
+  });
+  global.open = (value = "", target = "_blank", features = "") => {
+    const flags = new Map(String(features).toLowerCase().split(/[,\s]+/).filter(Boolean)
+      .map(token => { const [key, setting] = token.split("="); return [key, setting ?? "yes"] as const; }));
+    const enabled = (key: string) => flags.has(key) && !["0", "no", "false"].includes(flags.get(key)!);
+    return follow(String(value), String(target), enabled("noopener") || enabled("noreferrer"));
   };
-
+  if (currentId) {
+    global.opener = proxy(host.windowInfo!("opener"));
+    global.close = () => host.windowAction!(currentId, "close");
+    global.focus = () => host.windowAction!(currentId, "focus");
+    Object.defineProperty(global, "closed", { configurable: true, get: () => host.windowAction!(currentId, "closed") });
+    Object.defineProperty(global, "name", { configurable: true, get: () => host.windowInfo!("name"),
+      set: value => host.windowInfo!("name", String(value)) });
+  }
   const location = new Location(secret);
   Object.assign(global, { Location, History, history: new History(secret), HashChangeEvent, PopStateEvent, URLSearchParams, URL: makeURL(host) });
   Object.defineProperty(global, "location", {
@@ -173,4 +213,5 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
     configurable: true, get: () => location, set: value => location.assign(value),
   });
   for (const type of ["hashchange", "popstate"]) reflectedEvent(global, type);
+  return (url: string) => navigate(url, false);
 }

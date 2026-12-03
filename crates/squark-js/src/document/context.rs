@@ -167,6 +167,10 @@ impl<'engine> RealmInit<'_, 'engine> {
         let console = bindings::console_enabled(dev, options.test_control);
         worker::install(scope, host, &sources, console)
             .ok_or_else(|| setup("failed to install worker bindings"))?;
+        if !child && let Some(context) = sources.window_context.take() {
+            crate::windows::install(scope, host, context)
+                .ok_or_else(|| setup("failed to install window bindings"))?;
+        }
         loader::install(scope, url, sources);
         bindings::install(scope, host, console)
             .ok_or_else(|| setup("failed to install native bindings"))?;
@@ -276,12 +280,15 @@ impl<'engine> RealmInit<'_, 'engine> {
             .ok()
             .map(|workers| Global::new(scope, workers));
         let install_navigation = function(scope, api, "installNavigation")?;
-        call(
+        let navigation = call(
             scope,
             install_navigation,
             &[global.into(), document.into(), host.into()],
         )
         .map_err(setup)?;
+        let navigation = Local::<Function>::try_from(navigation)
+            .ok()
+            .map(|f| Global::new(scope, f));
         let install_network = function(scope, api, "installNetworking")?;
         let network = call(
             scope,
@@ -359,6 +366,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         Ok(Realm {
             key: ContextKey::current(scope).unwrap(),
             context: Global::new(scope, context),
+            navigation,
             tasks,
             flush: Global::new(scope, flush),
             finish: Global::new(scope, finish),

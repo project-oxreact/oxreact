@@ -35,6 +35,31 @@ try {
     return [...data.subarray(0, 4)];
   };
 
+  async function until(read, description) {
+    const deadline = performance.now() + 6500;
+    while (performance.now() < deadline) {
+      const value = await read();
+      if (value) return value;
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    assert.fail(description);
+  }
+  const readyOther = () => until(async () => (await list()).find(w => w.ready && ![child, main.windowId].includes(w.windowId)), "new document");
+  assert.deepEqual(await evaluate(child, `globalThis.editor = open("notes", "editor"),
+    [editor.closed, typeof editor.document, open("", "editor") === editor, open("/other.html") === null]`),
+    [false, "undefined", true, true]);
+  const {windowId: editor} = await readyOther();
+  assert.deepEqual(await evaluate(editor, "[location.pathname, window.name, opener.closed, typeof opener.document]"),
+    ["/draw/notes", "editor", false, "undefined"]);
+  assert.equal(await evaluate(child, "open('other', 'editor') === editor"), true);
+  await until(() => evaluate(editor, "location.pathname === '/draw/other'"), "named target navigation");
+  await evaluate(child, "editor.close(), true");
+  await until(() => evaluate(child, "editor.closed"), "closed proxy");
+  assert.equal(await evaluate(child, "open('/private', 'editor', 'noreferrer') === null"), true);
+  const {windowId: privateId} = await readyOther();
+  assert.equal(await evaluate(privateId, "window.opener === null"), true);
+  await target(privateId, "window.requestClose");
+
   assert.deepEqual((await list()).map(w => [w.windowId, w.ready]), [[main.windowId, true], [child, true]]);
   assert.equal(await evaluate(child, "location.pathname + location.search + location.hash"), "/draw/board?mode=edit#top");
   await evaluate(main.windowId, "Array.prototype.squarkOwner = 1, document.body.id = 'primary', true");

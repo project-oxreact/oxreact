@@ -123,6 +123,7 @@ pub struct ChildDocumentId(ContextKey);
 
 #[derive(Debug)]
 pub enum DocumentTask {
+    Window(squark_types::host::WindowDelivery),
     Frame(FrameTick),
     Media(MediaState),
     ScrollSync {
@@ -223,6 +224,7 @@ struct StartupScript {
 struct Realm {
     key: ContextKey,
     context: Global<v8::Context>,
+    navigation: Option<Global<Function>>,
     tasks: TaskLoop,
     flush: Global<Function>,
     finish: Global<Function>,
@@ -359,6 +361,7 @@ impl<'engine> DocumentRunner<'engine> {
     /// Wake the document queue when squark-net delivers a packet. The owner
     /// must send Shutdown even if its other document senders are dropped.
     pub fn set_network_wakeup(&mut self, sender: Sender<DocumentTask>) {
+        self.with_realm(|scope, _| crate::windows::listen(scope, sender.clone()));
         self.wake_sender = Some(sender.clone());
         self.with_realm(|scope, realm| realm.set_wakers(scope, &sender, None));
         for child in &mut self.children {
@@ -549,6 +552,21 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::WindowState { focused, visible } => {
                         self.window_state(focused, visible)?
                     }
+                    DocumentTask::Window(delivery) => self.enter(|scope, realm| {
+                        if let Some(dispatch) = &realm.navigation {
+                            let dispatch = Local::new(scope, dispatch);
+                            match delivery {
+                                squark_types::host::WindowDelivery::Navigate(url) => {
+                                    let url = v8::String::new(scope, &url)
+                                        .ok_or_else(|| setup("window URL"))?;
+                                    call(scope, dispatch, &[url.into()]).map_err(js_error)?;
+                                }
+                            }
+                            realm.tasks.checkpoint_after_startup(scope);
+                            realm.request_frame_if_needed(scope);
+                        }
+                        Ok(())
+                    })?,
                     DocumentTask::Menu(id) => self.menu(&id)?,
                     DocumentTask::MenuEdit(edit) => self.menu_message("edit", edit.as_str())?,
                     DocumentTask::FontResult { face, result } => self.font_result(face, result)?,

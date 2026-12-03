@@ -23,15 +23,26 @@ pub trait AuxiliaryWindow: Send + Sync {
     fn request_close(&self);
 }
 
+#[derive(Debug)]
+pub enum WindowDelivery {
+    Navigate(String),
+}
+
+pub type WindowReceiver = Box<dyn Fn(WindowDelivery) + Send + Sync>;
+
 /// Host capabilities bound to one top-level document. Resolve relative URLs
 /// against the caller before opening. Reservation returns synchronously; a
 /// failed asynchronous creation marks the returned handle closed.
 pub trait WindowContext: Send + Sync {
     fn current(&self) -> Arc<dyn AuxiliaryWindow>;
     fn opener(&self) -> Option<Arc<dyn AuxiliaryWindow>>;
+    fn receive(&self, receiver: WindowReceiver);
+    fn name(&self) -> String;
+    fn set_name(&self, name: String);
     fn open(
         &self,
         absolute_url: &str,
+        target: &str,
         noopener: bool,
     ) -> Result<Arc<dyn AuxiliaryWindow>, HostError>;
 }

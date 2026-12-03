@@ -28,6 +28,7 @@ mod scroll;
 mod shutdown;
 mod storage;
 mod wasm;
+mod windows;
 mod worker;
 mod xml;
 

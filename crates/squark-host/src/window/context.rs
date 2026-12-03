@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 use std::sync::{
-    Arc,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use squark_assets::Pack;
-use squark_types::host::{AppWindowId, AuxiliaryWindow, HostError, WindowContext};
+use squark_types::host::{
+    AppWindowId, AuxiliaryWindow, HostError, WindowContext, WindowDelivery, WindowReceiver,
+};
 use url::Url;
 type SendEvent = Arc<dyn Fn(Event) -> bool + Send + Sync>;
 
@@ -42,8 +44,12 @@ impl Lease {
         opener: Option<Arc<Handle>>,
         script_opened: bool,
     ) -> Self {
+        let group = opener.as_ref().map(|w| w.group.clone()).unwrap_or_default();
         Self {
             handle: Arc::new(Handle {
+                group,
+                name: Default::default(),
+                inbox: Default::default(),
                 id,
                 events,
                 closed: AtomicBool::new(false),
@@ -57,14 +63,38 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         self.handle.closed.store(true, Ordering::Release);
+        *self.handle.inbox.lock().unwrap() = Inbox::default();
     }
 }
 
+#[derive(Default)]
+struct Inbox {
+    pending: Vec<WindowDelivery>,
+    receiver: Option<WindowReceiver>,
+}
+
 pub(super) struct Handle {
+    group: Arc<Mutex<Vec<Weak<Handle>>>>,
+    name: Mutex<String>,
+    inbox: Mutex<Inbox>,
     pub(super) id: AppWindowId,
     events: SendEvent,
     closed: AtomicBool,
     script_opened: bool,
+}
+
+impl Handle {
+    fn deliver(&self, delivery: WindowDelivery) {
+        let mut inbox = self.inbox.lock().unwrap();
+        if self.closed() {
+            return;
+        }
+        if let Some(receiver) = &inbox.receiver {
+            receiver(delivery);
+        } else if inbox.pending.len() < 256 {
+            inbox.pending.push(delivery);
+        }
+    }
 }
 
 impl AuxiliaryWindow for Handle {
@@ -115,16 +145,63 @@ impl WindowContext for Context {
             .clone()
             .map(|handle| handle as Arc<dyn AuxiliaryWindow>)
     }
+    fn receive(&self, receiver: WindowReceiver) {
+        let mut inbox = self.current.inbox.lock().unwrap();
+        for delivery in inbox.pending.drain(..) {
+            receiver(delivery);
+        }
+        inbox.receiver = Some(receiver);
+    }
+    fn name(&self) -> String {
+        self.current.name.lock().unwrap().clone()
+    }
+    fn set_name(&self, name: String) {
+        let mut group = self.current.group.lock().unwrap();
+        group.retain(|w| {
+            w.upgrade()
+                .is_some_and(|w| !w.closed() && w.id != self.current.id)
+        });
+        *self.current.name.lock().unwrap() = name;
+        group.push(Arc::downgrade(&self.current));
+    }
     fn open(
         &self,
         absolute_url: &str,
+        target: &str,
         noopener: bool,
     ) -> Result<Arc<dyn AuxiliaryWindow>, HostError> {
         if self.current.closed() {
             return Err(failure("WindowError", "the source window has closed"));
         }
-        let requested = Url::parse(absolute_url).map_err(|error| failure("WindowError", error))?;
-        let location = app_location(&self.entry, Some(requested.as_str()), &self.pack)?;
+        let location = if absolute_url.is_empty() {
+            None
+        } else {
+            let requested =
+                Url::parse(absolute_url).map_err(|error| failure("WindowError", error))?;
+            Some(app_location(
+                &self.entry,
+                Some(requested.as_str()),
+                &self.pack,
+            )?)
+        };
+        let mut group = self.current.group.lock().unwrap();
+        group.retain(|w| w.upgrade().is_some_and(|w| !w.closed()));
+        let named = !target.is_empty() && !target.eq_ignore_ascii_case("_blank");
+        if named
+            && !noopener
+            && let Some(existing) = group
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|w| *w.name.lock().unwrap() == target)
+        {
+            if let Some(location) = location {
+                existing.deliver(WindowDelivery::Navigate(location.into()));
+            }
+            existing.focus();
+            return Ok(existing);
+        }
+        let location =
+            location.ok_or_else(|| failure("WindowError", "a new window requires an app URL"))?;
         let lease = Lease::new(
             self.ids.reserve(),
             self.current.events.clone(),
@@ -132,6 +209,10 @@ impl WindowContext for Context {
             true,
         );
         let handle = lease.handle.clone();
+        if named && !noopener {
+            *handle.name.lock().unwrap() = target.to_owned();
+            group.push(Arc::downgrade(&handle));
+        }
         if !(self.current.events)(Event::OpenAuxiliary(lease, location)) {
             return Err(failure("WindowError", "the app has closed"));
         }
@@ -164,10 +245,14 @@ mod tests {
         let context = Context::new(ids.clone(), &primary, entry.clone(), pack.clone());
         context.current().request_close();
         assert!(receive.try_recv().is_err());
-        assert!(context.open("https://example.org/", false).is_err());
+        assert!(
+            context
+                .open("https://example.org/", "_blank", false)
+                .is_err()
+        );
         let url = entry.join("/draw").unwrap();
         for noopener in [false, true] {
-            let child = context.open(url.as_str(), noopener).unwrap();
+            let child = context.open(url.as_str(), "_blank", noopener).unwrap();
             assert!(!child.closed());
             child.focus();
             child.request_close();
@@ -187,7 +272,7 @@ mod tests {
             );
             drop(lease);
             assert!(child.closed());
-            assert!(other.open(url.as_str(), false).is_err());
+            assert!(other.open(url.as_str(), "_blank", false).is_err());
             child.focus();
             assert!(receive.try_recv().is_err());
         }

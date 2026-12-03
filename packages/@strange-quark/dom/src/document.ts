@@ -131,7 +131,7 @@ type DocumentState = {
   view: EventTarget | null;
   loadScript?: (script: HTMLScriptElement) => void;
   platform?: PlatformActions;
-  navigateLink?: (url: string, blank: boolean) => void;
+  navigateLink?: (url: string, target: string, rel: string) => void;
   active: HTMLElement | null;
   focusChain: Element[];
   focusRevision: number;
@@ -162,7 +162,7 @@ export function installPlatformActions(document: Document, actions: PlatformActi
   documents.get(document)!.platform = actions;
 }
 
-export function installLinkNavigation(document: Document, navigate: (url: string, blank: boolean) => void): void {
+export function installLinkNavigation(document: Document, navigate: (url: string, target: string, rel: string) => void): void {
   documents.get(document)!.navigateLink = navigate;
 }
 
@@ -2503,7 +2503,7 @@ function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolea
       const url = element.href;
       const name = element.getAttribute("download");
       if (name !== null && url.startsWith("blob:")) platform?.save?.(url, name);
-      else documents.get(element.ownerDocument)!.navigateLink?.(url, lowerAscii(element.getAttribute("target") ?? "") === "_blank");
+      else documents.get(element.ownerDocument)!.navigateLink?.(url, element.getAttribute("target") ?? "", element.getAttribute("rel") ?? "");
     };
   }
   if (isSubmitter(element)) {
