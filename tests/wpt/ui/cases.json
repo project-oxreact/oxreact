@@ -5,7 +5,8 @@
     ],
     "native": [
       "html/interaction/focus/focus-selection.html",
-      "selection/anchor-removal.html"
+      "selection/anchor-removal.html",
+      "selection/modify.tentative.html"
     ]
   },
   "iframes": {

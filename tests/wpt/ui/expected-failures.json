@@ -1,5 +1,6 @@
 {
   "chromium": {
+    "selection/modify.tentative.html::Jump <br> backward which follows a linefeed": "Pinned Chromium moves from (pre, 2) to (pre, 1) before the BR.",
     "selection/anchor-removal.html::anchorNode snaps up to parent when removed (no asserts)": "Pinned Chromium returns the text Child paragraph one when the selection is not read before removal (crbug.com/379275917).",
     "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html::Fulfillment handler on fulfilled promise, using backup incumbent settings object stack": "Pinned Chromium reports promise-job-incumbent.html as the source of the bound postMessage callback on the backup incumbent settings stack.",
     "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html::Rejection handler on rejected promise, using backup incumbent settings object stack": "Pinned Chromium reports promise-job-incumbent.html as the source of the bound postMessage callback on the backup incumbent settings stack.",
@@ -12,6 +13,8 @@
     "uievents/ui_event_pseudo_target.html": "UIEvent.pseudoTarget is not implemented"
   },
   "native": {
+    "selection/modify.tentative.html::Jump <br> backward which follows a linefeed": "Matches pinned Chromium’s element boundary before the BR.",
+    "selection/modify.tentative.html::Stop at previous word boundary when whitespaces are trimmed": "The upstream case reads its elements as Window named properties. The native input comparison covers the same word boundary using document.getElementById.",
     "selection/anchor-removal.html::anchorNode snaps up to parent when removed (no asserts)": "parentParagraph is unavailable as a named Window global before the pointer drag",
     "selection/anchor-removal.html::anchorNode snaps up to parent when removed (with asserts)": "parentParagraph is unavailable as a named Window global before the pointer drag",
     "html/interaction/focus/focus-selection.html::div has contenteditable=false": "named access on Window (elements by id as globals) is not implemented",
