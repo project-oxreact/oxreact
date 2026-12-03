@@ -411,7 +411,7 @@ fn hint_attributes(element: &Element) -> &'static [&'static str] {
         &SVG_PAINT_ATTRIBUTES
     } else if element.namespace == ns!(html) && TABLE_PARTS.contains(&element.name.as_ref()) {
         &TABLE_PART_ATTRIBUTES
-    } else if element.namespace == ns!(html) && element.name == LocalName::from("iframe") {
+    } else if element.namespace == ns!(html) && element.name == markup5ever::local_name!("iframe") {
         &["width", "height", "frameborder"]
     } else {
         &[]
@@ -428,9 +428,13 @@ fn hint_declaration<'a>(
     if element.namespace == ns!(svg) {
         return Some((name, value.into()));
     }
-    if element.name == LocalName::from("iframe") {
+    if element.name == markup5ever::local_name!("iframe") {
         if name == "frameborder" {
-            return (value.trim() == "0").then(|| ("border-width", "0px".into()));
+            let value = value.trim_ascii_start();
+            let sign = usize::from(value.starts_with(['+', '-']));
+            let end = sign + value[sign..].bytes().take_while(u8::is_ascii_digit).count();
+            let border = value[..end].parse::<i32>().unwrap_or(0);
+            return (border == 0).then(|| ("border-width", "0px".into()));
         }
         // HTML dimension attributes accept a non-negative numeric prefix,
         // optionally followed by a percent sign. Author CSS wins in the cascade.

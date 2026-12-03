@@ -1650,6 +1650,8 @@ fn iframe_viewports_match_chromium_replaced_box_sizes() {
     let grid = f.element(BODY, "div", &[("class", "grid")]);
     let grid_child = f.element(grid, "iframe", &[]);
     let attrs = f.element(BODY, "iframe", &[("width", "25%"), ("height", "30")]);
+    let legacy_border = ["0", "no", " 00px", "+1px", "-1"]
+        .map(|value| f.element(BODY, "iframe", &[("frameborder", value)]));
     let hidden = f.element(BODY, "iframe", &[("style", "display:none")]);
     let tree = layout(&f.pack());
     for (owner, width, height, w, h) in [
@@ -1684,5 +1686,8 @@ fn iframe_viewports_match_chromium_replaced_box_sizes() {
         rect.origin.y + rect.size.height
     };
     assert_eq!(bottom(default), bottom(baseline));
+    for (owner, border) in legacy_border.into_iter().zip([0., 0., 0., 2., 2.]) {
+        assert_eq!(find(&tree, owner).border.left, border);
+    }
     assert!(!tree.nodes.values().any(|f| f.owner.raw() == hidden));
 }
