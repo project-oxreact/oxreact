@@ -812,3 +812,113 @@ fn frame_ime_area_projects_to_window_css_before_device_scaling() {
             .is_none()
     );
 }
+
+#[test]
+fn tab_key_and_composition_follow_the_deepest_focused_document() {
+    use squark_types::{
+        DocumentId,
+        host::{ImeKind, Input, InputTask, KeyKind, Modifiers},
+    };
+    let now = Instant::now();
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, now);
+    runner.eval(r#"
+        document.body.innerHTML='<input id="before"><iframe></iframe><input id="after">';
+        const frame=document.querySelector('iframe'), a=frame.contentDocument;
+        a.body.innerHTML='<iframe></iframe>';
+        const inner=a.querySelector('iframe'), b=inner.contentDocument;
+        b.body.innerHTML='<input id="field">';
+        const field=b.querySelector('input');
+        globalThis.trace=[];
+        b.defaultView.addEventListener('blur',()=>trace.push('blur'));
+        b.defaultView.addEventListener('focus',()=>trace.push('focus'));
+        b.addEventListener('keydown',e=>{ if(e.ctrlKey && e.key==='s') { trace.push('save'); e.preventDefault() } });
+        field.addEventListener('compositionend',e=>trace.push(e.data));
+        globalThis.where=()=>[document.activeElement.id || document.activeElement.localName,
+            a.activeElement?.localName,b.activeElement?.id,a.hasFocus(),b.hasFocus()];
+        document.querySelector('#before').focus();
+    "#).unwrap();
+    let task = |input, modifiers| InputTask {
+        document: DocumentId::ROOT,
+        request: 1,
+        target: NodeId::NONE,
+        related: NodeId::NONE,
+        time: now,
+        modifiers,
+        input,
+    };
+    let key = |key: &str, code: &str, shift, ctrl| {
+        task(
+            Input::Key {
+                kind: KeyKind::Down,
+                key: key.into(),
+                code: code.into(),
+                location: 0,
+                repeat: false,
+                composing: false,
+            },
+            Modifiers {
+                shift,
+                ctrl,
+                ..Default::default()
+            },
+        )
+    };
+    let tab = key("Tab", "Tab", false, false);
+    runner.input(&tab).unwrap();
+    assert_eq!(
+        runner.eval("where()").unwrap(),
+        r#"["iframe","iframe","field",true,true]"#
+    );
+    assert!(
+        runner
+            .input(&key("s", "KeyS", false, true))
+            .unwrap()
+            .default_prevented
+    );
+    for (kind, text) in [
+        (ImeKind::Start, ""),
+        (ImeKind::Update, "日"),
+        (ImeKind::Commit, "日本"),
+    ] {
+        runner
+            .input(&task(
+                Input::Ime {
+                    kind,
+                    text: text.into(),
+                    selection_utf16: None,
+                },
+                Default::default(),
+            ))
+            .unwrap();
+    }
+    assert_eq!(runner.eval("field.value").unwrap(), r#""日本""#);
+    runner.window_state(false, false).unwrap();
+    assert_eq!(
+        runner.eval("[where(),b.hidden,trace.slice(-1)]").unwrap(),
+        r#"[["iframe","iframe","field",false,false],true,["blur"]]"#
+    );
+    runner.window_state(true, true).unwrap();
+    runner.input(&tab).unwrap();
+    assert_eq!(
+        runner.eval("where()").unwrap(),
+        r#"["after","body","",false,false]"#
+    );
+    runner.input(&key("Tab", "Tab", true, false)).unwrap();
+    assert_eq!(
+        runner.eval("where()").unwrap(),
+        r#"["iframe","iframe","field",true,true]"#
+    );
+    runner
+        .eval("document.querySelector('#before').focus(); document.querySelector('#before').addEventListener('blur', () => frame.remove(), {once:true}); field.focus()")
+        .unwrap();
+    assert_eq!(runner.eval("frame.isConnected").unwrap(), "false");
+    runner
+        .eval("document.querySelector('#before').focus()")
+        .unwrap();
+    runner.input(&key("x", "KeyX", false, false)).unwrap();
+    assert_eq!(
+        runner.eval("document.activeElement.value").unwrap(),
+        r#""x""#
+    );
+}

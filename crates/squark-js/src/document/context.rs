@@ -403,6 +403,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             .map(|native| Global::new(scope, native));
         let image_resource = function(scope, api, "dispatchImageResult")?;
         let fullscreen_change = function(scope, api, "dispatchFullscreenChange")?;
+        let focused_document = function(scope, api, "focusedFrameDocument")?;
         let window_state = function(scope, api, "dispatchWindowState")?;
         clone_value::prepare(scope).ok_or_else(|| setup("failed to stash clone prototypes"))?;
         let install_fonts = function(scope, api, "installFonts")?;
@@ -457,6 +458,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             image_resource: Global::new(scope, image_resource),
             host_reply: Global::new(scope, host_reply),
             fullscreen_change: Global::new(scope, fullscreen_change),
+            focused_document: Global::new(scope, focused_document),
             window_state: Global::new(scope, window_state),
             drain_indexed_db: Global::new(scope, drain_indexed_db),
             flush_local_storage: Global::new(scope, flush_local_storage),

@@ -146,6 +146,8 @@ type DocumentState = {
   contentType: string;
   view: EventTarget | null;
   frames?: FrameList;
+  frameOwner?: HTMLIFrameElement;
+  browsingFocusRevision?: number;
   frameNetwork?: FrameNetwork;
   loaded?: () => void;
   parsed?: boolean;
@@ -1549,7 +1551,66 @@ export function changeStateChain(previous: readonly Element[], next: readonly El
   for (const element of next) if (!existing.has(element)) stateOn(element, mask, true);
 }
 
+function childDocument(owner: Element | null): Document | undefined {
+  if (!implementsNode(owner, HTMLIFrameElement)) return;
+  return documents.get(owner.ownerDocument)?.frames?.children.get(owner);
+}
+
+function ancestorsOfDocument(document: Document): Document[] {
+  const path = [document];
+  for (let owner = documents.get(document)?.frameOwner; owner; owner = documents.get(owner.ownerDocument)?.frameOwner) {
+    path.push(owner.ownerDocument);
+  }
+  return path.reverse();
+}
+
+export function focusedFrameDocument(document: Document): Document {
+  let child: Document | undefined;
+  while ((child = childDocument(documents.get(document)!.active))) document = child;
+  return document;
+}
+
 function focus(document: Document, next: HTMLElement | null, preventScroll: boolean, time?: number): void {
+  if (next !== null && !focusable(next)) return;
+  const path = ancestorsOfDocument(document);
+  const root = documents.get(path[0])!;
+  const old = focusedFrameDocument(path[0]);
+  if (!documents.get(document)!.view) return;
+  const revision = root.browsingFocusRevision = (root.browsingFocusRevision ?? 0) + 1;
+  if (old === document || root.frames === undefined) {
+    setLocalFocus(document, next, preventScroll, time);
+    return;
+  }
+  if (path.slice(1).some(doc => {
+    const owner = documents.get(doc)!.frameOwner!;
+    return childDocument(owner) !== doc || !focusable(owner);
+  })) return;
+
+  // A focused subdocument is represented by its iframe in every ancestor.
+  // Only the actual old and new focus targets receive element focus events.
+  const oldPath = ancestorsOfDocument(old);
+  for (const doc of oldPath.reverse()) {
+    const state = documents.get(doc)!;
+    const index = path.indexOf(doc);
+    const owner = index >= 0 && index + 1 < path.length ? documents.get(path[index + 1])!.frameOwner! : null;
+    if (owner !== null && owner === state.active) break;
+    state.frames?.setFocus(null, true, time, childDocument(state.active) !== undefined, false);
+    if (revision !== root.browsingFocusRevision) return;
+  }
+  documents.get(old)!.frames?.windowEvent("blur", time);
+  if (revision !== root.browsingFocusRevision) return;
+  for (const doc of path.slice(1)) {
+    const owner = documents.get(doc)!.frameOwner;
+    if (!owner || childDocument(owner) !== doc) return;
+    documents.get(owner.ownerDocument)!.frames!.setFocus(owner, preventScroll, time, false, true);
+    if (revision !== root.browsingFocusRevision || childDocument(owner) !== doc) return;
+  }
+  documents.get(document)!.frames?.windowEvent("focus", time);
+  if (revision === root.browsingFocusRevision && documents.get(document)!.view) setLocalFocus(document, next, preventScroll, time);
+}
+
+function setLocalFocus(document: Document, next: HTMLElement | null, preventScroll: boolean, time?: number,
+                       silentBlur = false, silentFocus = false): void {
   const state = documents.get(document)!;
   const previous = state.active;
   if (previous === next || next !== null && !focusable(next)) return;
@@ -1561,9 +1622,9 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
     stateOn(previous, ElementState.Focus | ElementState.FocusVisible, false);
     for (const host of focusHosts(previous)) stateOn(host, ElementState.Focus, false);
     journalFor(previous)?.record(Opcode.Focus, nodeId(previous), FocusFlags.Blur, 0);
-    dispatchTrustedEvent(previous, new FocusEvent("blur", { relatedTarget: next, composed: true }), time);
+    if (!silentBlur) dispatchTrustedEvent(previous, new FocusEvent("blur", { relatedTarget: next, composed: true }), time);
     const relatedTarget = revision === state.focusRevision ? next : null;
-    dispatchTrustedEvent(previous, new FocusEvent("focusout", { bubbles: true, relatedTarget, composed: true }), time);
+    if (!silentBlur) dispatchTrustedEvent(previous, new FocusEvent("focusout", { bubbles: true, relatedTarget, composed: true }), time);
     if (revision !== state.focusRevision) return;
   }
   if (next !== null && focusable(next)) {
@@ -1577,7 +1638,7 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
   const chain = elementChain(state.active);
   changeStateChain(state.focusChain, chain, ElementState.FocusWithin);
   state.focusChain = chain;
-  if (state.active !== null) {
+  if (state.active !== null && !silentFocus) {
     dispatchTrustedEvent(state.active, new FocusEvent("focus", { relatedTarget: previous, composed: true }), time);
     if (revision === state.focusRevision) {
       dispatchTrustedEvent(state.active, new FocusEvent("focusin", { bubbles: true, relatedTarget: previous, composed: true }), time);
@@ -1608,6 +1669,19 @@ export function runFocusFixup(document: Document): boolean {
  * visibilitychange on the document.
  */
 export function dispatchWindowState(document: Document, focused: boolean, visible: boolean, time?: number): void {
+  const leaf = focusedFrameDocument(document);
+  const pending = [document];
+  while (pending.length) {
+    const doc = pending.pop()!;
+    const frames = documents.get(doc)!.frames;
+    if (frames) {
+      pending.push(...frames.children.values());
+      frames.windowState(focused, visible, doc === leaf, time);
+    } else applyWindowState(doc, focused, visible, doc === leaf, time);
+  }
+}
+
+function applyWindowState(document: Document, focused: boolean, visible: boolean, notifyFocus: boolean, time?: number): void {
   const state = documents.get(document)!;
   const view = state.view;
   const wasFocused = state.windowFocused !== false;
@@ -1618,7 +1692,7 @@ export function dispatchWindowState(document: Document, focused: boolean, visibl
   if (wasVisible !== visible) {
     dispatchTrustedEvent(document, new Event("visibilitychange", { bubbles: true }), time);
   }
-  if (wasFocused === focused || view === null) return;
+  if (wasFocused === focused || view === null || !notifyFocus) return;
   const active = state.active;
   if (!focused) {
     if (active !== null) {
@@ -1722,7 +1796,8 @@ function flatTreeOrder(root: Node): Node[] {
   while (pending.length !== 0) {
     const node = pending.pop()!;
     order.push(node);
-    const children = flatChildren(node);
+    const child = implementsNode(node, Element) ? childDocument(node) : undefined;
+    const children = flatChildren(child ?? node);
     for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
   }
   return order;
@@ -1744,7 +1819,7 @@ function navigationOrder(owner: Node, known: Map<Element, boolean>): HTMLElement
     const node = pending.pop()!;
     if (!implementsNode(node, Element)) continue;
     const owns = scopeOwner(node);
-    if (node instanceof HTMLElement) {
+    if (implementsNode(node, HTMLElement)) {
       const attribute = tabindexAttribute(node);
       const stop = node.tabIndex >= 0 && !delegatesFocus(node) && focusable(node, known);
       if ((stop || owns) && (attribute === null || attribute >= 0)) {
@@ -1758,7 +1833,12 @@ function navigationOrder(owner: Node, known: Map<Element, boolean>): HTMLElement
   candidates.sort((a, b) => (a.index || Infinity) - (b.index || Infinity));
   const order: HTMLElement[] = [];
   for (const { element, stop, owns } of candidates) {
-    if (stop) order.push(element);
+    if (stop) {
+      const child = childDocument(element);
+      const nested = child && navigationOrder(child, known);
+      if (nested?.length) order.push(...nested);
+      else order.push(element);
+    }
     if (owns) order.push(...navigationOrder(element, known));
   }
   return order;
@@ -1766,26 +1846,28 @@ function navigationOrder(owner: Node, known: Map<Element, boolean>): HTMLElement
 
 export function moveTabFocus(document: Document, backwards: boolean, time: number): void {
   const known = new Map<Element, boolean>();
-  const traversal = flatTreeOrder(document);
-  const order = navigationOrder(document, known);
-  const previous = documents.get(document)!.active;
-  const radioGroups = new Map<string, Map<HTMLFormElement | null, HTMLInputElement>>();
+  const root = ancestorsOfDocument(document)[0];
+  const order = navigationOrder(root, known);
+  const owner = documents.get(document)!.frameOwner;
+  const previous = documents.get(document)!.active ?? owner ?? null;
+  const radioGroups = new Map<string, Map<HTMLFormElement | Document, HTMLInputElement>>();
   for (const node of order) {
     if (!implementsNode(node, HTMLInputElement) || node.type !== "radio" || node.name === "") continue;
     let groups = radioGroups.get(node.name);
     if (groups === undefined) radioGroups.set(node.name, groups = new Map());
-    const form = node.form;
+    const form = node.form ?? node.ownerDocument;
     const picked = groups.get(form);
     if (picked === undefined || node === previous || picked !== previous && (node.checked || backwards && !picked.checked)) {
       groups.set(form, node);
     }
   }
   const stops = order.filter(node => !implementsNode(node, HTMLInputElement) || node.type !== "radio" ||
-    node.name === "" || radioGroups.get(node.name)!.get(node.form) === node);
+    node.name === "" || radioGroups.get(node.name)!.get(node.form ?? node.ownerDocument) === node);
   const step = backwards ? -1 : 1;
   const index = previous === null ? -1 : stops.indexOf(previous);
   let next: HTMLElement | null;
   if (index < 0 && previous !== null) {
+    const traversal = flatTreeOrder(root);
     const position = traversal.indexOf(previous);
     const natural = stops.filter(node => node.tabIndex === 0);
     if (backwards) natural.reverse();
@@ -1794,7 +1876,14 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
   } else {
     next = stops[index < 0 && backwards ? stops.length - 1 : index + step] ?? null;
   }
+  const destination = next?.ownerDocument ?? root;
+  const enter = documents.get(destination)!.frames?.tabFocus ?? tabFocus;
+  enter(destination, next, time);
+}
+
+function tabFocus(document: Document, next: HTMLElement | null, time: number): void {
   if (next !== null && textControl(next)) setTextSelection(next, 0, next.value.length);
+  noteKeyboardModality(document);
   focus(document, next, false, time);
 }
 
@@ -2942,6 +3031,11 @@ export function spaceActivates(target: Element | null): target is HTMLElement {
     ["button", "submit", "reset", "radio", "checkbox"].includes(target.type);
 }
 
+export function editFocusedDocument(root: Document, command: string, time: number): void {
+  const document = focusedFrameDocument(root);
+  (documents.get(document)!.frames?.menuEdit ?? menuEdit)(document, command, time);
+}
+
 /** Run a desktop menu's editing default on the current focus. */
 export function menuEdit(document: Document, command: string, time: number, target = focusedElement(document)): boolean {
   if (target === null) return false;
@@ -3220,6 +3314,12 @@ type FrameContent = {
 type FrameList = {
   global: Record<PropertyKey, unknown>;
   attach: (id: number, element: HTMLIFrameElement, base: string, url: string, quirks: QuirksMode, opaque: boolean, reuse: boolean) => FrameContent;
+  children: Map<HTMLIFrameElement, Document>;
+  setFocus(next: HTMLElement | null, preventScroll: boolean, time?: number, silentBlur?: boolean, silentFocus?: boolean): void;
+  tabFocus: typeof tabFocus;
+  menuEdit: typeof menuEdit;
+  windowState(focused: boolean, visible: boolean, notify: boolean, time?: number): void;
+  windowEvent(type: string, time?: number): void;
   loads: Map<HTMLIFrameElement, AbortController>;
   opaque: Set<HTMLIFrameElement>;
   initial: Set<HTMLIFrameElement>;
@@ -3284,6 +3384,17 @@ function navigateFrame(frame: HTMLIFrameElement, connected: boolean): void {
   const install = (url: string, quirks: QuirksMode, denied: boolean, reuse = false) => {
     const content = list.attach(nodeId(frame), frame, /^https?:/.test(url) ? url : base, url, quirks, denied, reuse);
     list.windows.set(frame, content.window);
+    list.children.delete(frame);
+    if (!denied) {
+      const child = content.window.document;
+      const state = documents.get(child);
+      if (state) {
+        state.frameOwner = frame;
+        state.windowFocused = documents.get(document)!.windowFocused;
+        state.windowVisible = documents.get(document)!.windowVisible;
+        list.children.set(frame, child);
+      }
+    }
     if (!denied && !reuse) {
       const name = list.names.get(frame)!;
       Object.defineProperty(content.window, "name", {
@@ -3352,6 +3463,7 @@ function disconnectFrame(frame: HTMLIFrameElement): void {
   const document = frame.ownerDocument;
   const list = documents.get(document)?.frames;
   if (!list?.windows.delete(frame)) return;
+  list.children.delete(frame);
   list.loads.get(frame)?.abort();
   list.loads.delete(frame);
   list.names.delete(frame);
@@ -3371,7 +3483,17 @@ export function installFrames(global: Record<PropertyKey, unknown>, document: Do
       set: value => Object.defineProperty(global, key, { value, writable: true, configurable: true, enumerable: true }),
     });
   }
-  const list: FrameList = { global, attach, detach, windows: new Map(), names: new Map(), properties: new Map(), loads: new Map(), opaque: new Set(), initial: new Set() };
+  const list: FrameList = {
+    global, attach, detach, tabFocus, menuEdit, children: new Map(),
+    windowState: (focused, visible, notify, time) => applyWindowState(document, focused, visible, notify, time),
+    setFocus: (next, preventScroll, time, silentBlur, silentFocus) =>
+      setLocalFocus(document, next, preventScroll, time, silentBlur, silentFocus),
+    windowEvent: (type, time) => {
+      const view = documents.get(document)!.view;
+      if (view) dispatchTrustedEvent(view, new FocusEvent(type), time);
+    },
+    windows: new Map(), names: new Map(), properties: new Map(), loads: new Map(), opaque: new Set(), initial: new Set(),
+  };
   documents.get(document)!.frames = list;
   Object.defineProperties(global, {
     frames: { get: () => global, configurable: true, enumerable: true },
@@ -3931,7 +4053,12 @@ export class Document extends ParentNode {
   // Documents without a window are neither focused nor visible.
   hasFocus(): boolean {
     const state = documents.get(this)!;
-    return state.view !== null && state.windowFocused !== false;
+    if (state.view === null) return false;
+    const path = ancestorsOfDocument(this);
+    return documents.get(path[0])!.windowFocused !== false && path.slice(1).every(doc => {
+      const owner = documents.get(doc)!.frameOwner!;
+      return documents.get(owner.ownerDocument)!.active === owner && childDocument(owner) === doc;
+    });
   }
   get visibilityState(): "visible" | "hidden" {
     const state = documents.get(this)!;
@@ -5283,10 +5410,12 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
 export function retireFrameDocument(document: Document): void {
   const state = documents.get(document)!;
   state.view = null;
+  state.frameOwner = undefined;
   state.journal = null;
   for (const load of state.frames?.loads.values() ?? []) load.abort();
   state.frames?.loads.clear();
   state.loaded?.();
+  state.frames?.children.clear();
   state.frames?.windows.clear();
   state.frames?.names.clear();
   if (state.frames) updateFrameProperties(state.frames, document);

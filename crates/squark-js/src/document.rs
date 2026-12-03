@@ -249,6 +249,7 @@ struct Realm {
     image_resource: Global<Function>,
     host_reply: Global<Function>,
     fullscreen_change: Global<Function>,
+    focused_document: Global<Function>,
     window_state: Global<Function>,
     drain_indexed_db: Global<Function>,
     flush_local_storage: Global<Function>,
@@ -854,6 +855,27 @@ impl<'engine> DocumentRunner<'engine> {
         self.shutdown.check()?;
         self.sync_frame_tree();
         use squark_types::host::{Input, PointerKind, PointerType};
+        if matches!(task.input, Input::Key { .. } | Input::Ime { .. })
+            && !self.children.is_empty()
+            && task.document == self.realm.document_id
+        {
+            let focused = self.isolate.enter(&mut self.realm, |scope, realm| {
+                let query = Local::new(scope, &realm.focused_document);
+                let doc = Local::new(scope, &realm.document);
+                let focused = call(scope, query, &[doc.into()]).map_err(js_error)?;
+                Ok::<_, DocumentError>(Global::new(
+                    scope,
+                    Local::<Object>::try_from(focused).map_err(setup)?,
+                ))
+            })?;
+            if let Some(child) = self.children.iter().find(|child| child.document == focused) {
+                let mut addressed = task.clone();
+                addressed.document = child.document_id;
+                addressed.target = NodeId::NONE;
+                addressed.related = NodeId::NONE;
+                return self.input_in_document(&addressed, cancelable, coordinates);
+            }
+        }
         let Input::Pointer {
             id, kind, device, ..
         } = task.input
