@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Document-to-render handoff and static frame adoption.
 
+mod caret;
 mod overlay;
 mod scroll;
 mod scrollbars;
@@ -48,6 +49,9 @@ pub struct Painter {
     previous: Option<Arc<CommittedFrame>>,
     /// The fragment tree generation `previous` was built from.
     previous_generation: u64,
+    caret: caret::BlinkClock,
+    caret_visible: bool,
+    window_visible: bool,
     previous_children: Vec<(squark_types::DocumentId, squark_types::DocumentNode, u64)>,
     scroll: Arc<ScrollOffsets>,
     hit_snapshots: Arc<HitSnapshots>,
@@ -61,6 +65,9 @@ impl Painter {
             resources,
             previous: None,
             previous_generation: 0,
+            caret: Default::default(),
+            caret_visible: false,
+            window_visible: true,
             previous_children: Vec::new(),
             scroll: Arc::default(),
             hit_snapshots: Arc::default(),
@@ -145,6 +152,24 @@ impl FramePainter for Painter {
             .iter()
             .map(|child| (child.id, child.owner, child.fragments.generation))
             .collect::<Vec<_>>();
+        let active_tree = if focus.active_document == self.document_id() {
+            Some(fragments)
+        } else {
+            children
+                .iter()
+                .find(|child| child.id == focus.active_document)
+                .map(|child| child.fragments)
+        };
+        let insertion = active_tree.and_then(|tree| {
+            let caret = tree.caret?;
+            (focus.window_active
+                && self.window_visible
+                && tree.nodes.get(&caret.fragment)?.style.stacking.visibility
+                    == squark_types::fragment::Visibility::Visible)
+                .then_some((focus.active_document, caret))
+        });
+        let mut clock = self.caret;
+        let caret_visible = clock.sample(insertion, tick.vsync);
         let frame = match &self.previous {
             // The engine has not changed the tree since the previous commit,
             // so its paint would be the same. Only the resource prefix moves,
@@ -154,6 +179,7 @@ impl FramePainter for Painter {
                     && fragments.generation == self.previous_generation
                     && child_generations == self.previous_children
                     && children.iter().all(|c| c.fragments.generation != 0)
+                    && caret_visible == self.caret_visible
                     && previous.frame.focus == focus
                     && previous.viewport == viewport =>
             {
@@ -183,7 +209,10 @@ impl FramePainter for Painter {
                     watermark,
                     tick.viewport.scale,
                     children,
-                    focus,
+                    squark_paint::SelectionPaint {
+                        focus,
+                        caret_visible,
+                    },
                 )?;
                 if let Some(previous) = previous {
                     frame.damage = frame_damage(previous, viewport, &frame);
@@ -191,6 +220,13 @@ impl FramePainter for Painter {
                 frame
             }
         };
+        if focus.active_document != self.document_id()
+            && !frame.hit_test.contains_document(focus.active_document)
+        {
+            clock = Default::default();
+        }
+        self.caret = clock;
+        self.caret_visible = caret_visible;
         self.previous_generation = fragments.generation;
         self.previous_children = child_generations;
         let frame = Arc::new(CommittedFrame {
@@ -207,6 +243,15 @@ impl FramePainter for Painter {
         self.mailbox.publish(Arc::clone(&frame));
         self.previous = Some(frame);
         Ok(id)
+    }
+
+    fn next_caret_blink(&self) -> Option<Instant> {
+        self.caret.deadline
+    }
+
+    fn reset_caret_blink(&mut self, visible: bool) {
+        self.window_visible = visible;
+        self.caret = Default::default();
     }
 
     fn hit_test(

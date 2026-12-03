@@ -184,6 +184,14 @@ pub trait FramePainter {
         self.commit(tick, fragments, mirror)
     }
 
+    /// The next document-thread wake needed for a visible insertion caret.
+    fn next_caret_blink(&self) -> Option<Instant> {
+        None
+    }
+
+    /// Suspend while the native window is hidden; restart on activation.
+    fn reset_caret_blink(&mut self, _visible: bool) {}
+
     fn hit_test(
         &self,
         fragments: &FragmentTree,

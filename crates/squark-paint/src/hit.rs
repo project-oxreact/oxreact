@@ -23,6 +23,12 @@ pub struct HitTestTree {
     pub regions: Arc<[HitRegion]>,
 }
 
+impl HitTestTree {
+    pub fn contains_document(&self, document: DocumentId) -> bool {
+        self.document_spaces.contains_key(&document)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitRegion {
     pub document: squark_types::DocumentId,

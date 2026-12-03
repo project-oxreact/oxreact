@@ -39,11 +39,20 @@ pub fn build_frame_for_document(
         resource_updates,
         dpr,
         &[],
-        squark_types::render::FrameFocus {
-            active_document: document,
-            window_active: true,
+        SelectionPaint {
+            focus: squark_types::render::FrameFocus {
+                active_document: document,
+                window_active: true,
+            },
+            caret_visible: true,
         },
     )
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SelectionPaint {
+    pub focus: squark_types::render::FrameFocus,
+    pub caret_visible: bool,
 }
 
 pub fn build_window_frame(
@@ -53,37 +62,53 @@ pub fn build_window_frame(
     resource_updates: ResourceSeq,
     dpr: f64,
     children: &[squark_types::render::EmbeddedDocument<'_>],
-    focus: squark_types::render::FrameFocus,
+    selection: SelectionPaint,
 ) -> Result<Frame, PaintError> {
+    let focus = selection.focus;
+    let active = |id| focus.window_active && id == focus.active_document;
     let projected = children
         .iter()
         .map(|child| {
             (
                 child.owner,
                 (
-                    project(child.id, child.fragments, child.mirror, dpr),
+                    project(
+                        child.id,
+                        child.fragments,
+                        child.mirror,
+                        dpr,
+                        active(child.id),
+                        selection.caret_visible,
+                    ),
                     Mirror(child.mirror),
                 ),
             )
         })
         .collect();
     let mut frame = crate::build_resolved_documents(
-        &project(document, fragments, mirror, dpr),
+        &project(
+            document,
+            fragments,
+            mirror,
+            dpr,
+            active(document),
+            selection.caret_visible,
+        ),
         &Mirror(mirror),
         resource_updates,
         projected,
         focus,
     )?;
-    frame.ime_area = fragments.ime_area.map(|area| (document, area)).or_else(|| {
-        children.iter().find_map(|child| {
-            let area = child.fragments.ime_area?;
-            frame
-                .hit_test
-                .document_spaces
-                .contains_key(&child.id)
-                .then_some((child.id, area))
-        })
-    });
+    frame.ime_area = if active(document) {
+        fragments.ime_area.map(|area| (document, area))
+    } else {
+        children
+            .iter()
+            .find(|child| {
+                active(child.id) && frame.hit_test.document_spaces.contains_key(&child.id)
+            })
+            .and_then(|child| Some((child.id, child.fragments.ime_area?)))
+    };
     Ok(frame)
 }
 
@@ -101,7 +126,10 @@ pub fn build_hit_test_for_document(
     mirror: &dyn css::MirrorRead,
     dpr: f64,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
-    crate::build_resolved_hit_test(&project(document, fragments, mirror, dpr), &Mirror(mirror))
+    crate::build_resolved_hit_test(
+        &project(document, fragments, mirror, dpr, true, true),
+        &Mirror(mirror),
+    )
 }
 
 pub(crate) struct Mirror<'a>(&'a dyn css::MirrorRead);
@@ -143,6 +171,8 @@ fn project(
     tree: &css::FragmentTree,
     mirror: &dyn css::MirrorRead,
     dpr: f64,
+    active: bool,
+    caret_visible: bool,
 ) -> input::FragmentTree {
     let nodes = tree
         .nodes
@@ -183,7 +213,13 @@ fn project(
                         containing_rect: constraints.containing_rect,
                         insets: edges(constraints.insets),
                     }),
-                    content: content(fragment, mirror, dpr),
+                    content: if !(active && caret_visible)
+                        && tree.caret.is_some_and(|caret| caret.fragment == id)
+                    {
+                        input::FragmentContent::None
+                    } else {
+                        content(fragment, mirror, dpr)
+                    },
                     style: Arc::new(style(fragment)),
                 },
             )
