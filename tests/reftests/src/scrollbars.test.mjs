@@ -33,8 +33,10 @@ for (const visible of [false, true]) {
         platform: process.platform, release: os.release(), profile, product: version.product,
         revision: version.revision, headless, visible, dpr: await page.evaluate(() => devicePixelRatio),
         switches: switches.filter(arg => /scrollbar|headless|ozone-platform/i.test(arg)),
+        focused: await page.evaluate(() => document.hasFocus()),
         gutters: {}, pixels: {},
       };
+      if (evidence) fs.mkdirSync(evidence, { recursive: true });
       for (const width of ["auto", "thin", "none", "stable", "both", "custom"]) {
         report.gutters[width] = await page.evaluate(width => {
           const root = document.documentElement;
@@ -47,6 +49,9 @@ for (const visible of [false, true]) {
           return [innerWidth - root.clientWidth, box.offsetWidth - box.clientWidth,
             box.offsetHeight - box.clientHeight, box.clientLeft];
         }, width);
+        if (evidence && ["auto", "thin"].includes(width)) {
+          await page.screenshot({ path: path.join(evidence, `${mode}-${width}.png`) });
+        }
       }
       const { auto, thin, none, stable, both, custom } = report.gutters;
       assert.deepEqual(none, [0, 0, 0, 0]);
@@ -64,7 +69,6 @@ for (const visible of [false, true]) {
       assert.deepEqual(custom, visible ? [auto[0] === 0 ? 0 : 23, 23, 11, 0] : [0, 0, 0, 0]);
       assert.equal(await page.locator("#scroller").evaluate(el =>
         getComputedStyle(el, "::-webkit-scrollbar").width), "23px");
-      if (evidence) fs.mkdirSync(evidence, { recursive: true });
       for (const [state, expected] of [["rest", "ff0000"], ["hover", "00ff00"], ["pressed", "ffff00"]]) {
         if (state === "hover") await page.mouse.move(110, 8);
         if (state === "pressed") await page.mouse.down();
@@ -74,6 +78,23 @@ for (const visible of [false, true]) {
         report.pixels[state] = png.data.toString("hex", offset, offset + 3);
         if (evidence) fs.writeFileSync(path.join(evidence, `${mode}-${state}.png`), buffer);
         assert.equal(report.pixels[state], visible ? expected : "eeffbb");
+      }
+      await page.mouse.up();
+      await page.mouse.move(300, 200);
+      // Standard scrollbar styling changes the used chrome. The authored
+      // pseudo declarations are still observable through getComputedStyle.
+      for (const [property, value, expected] of [
+        ["scrollbar-width", "thin", thin], ["scrollbar-width", "none", none],
+        ["scrollbar-color", "red blue", auto], ["scrollbar-color", "auto", custom],
+      ]) {
+        const metrics = await page.locator("#scroller").evaluate((box, [property, value]) => {
+          box.removeAttribute("style");
+          box.style.setProperty(property, value);
+          return [box.offsetWidth - box.clientWidth, box.offsetHeight - box.clientHeight,
+            getComputedStyle(box, "::-webkit-scrollbar").width,
+            getComputedStyle(box, "::-webkit-scrollbar-thumb").backgroundColor];
+        }, [property, value]);
+        assert.deepEqual(metrics, [...expected.slice(1, 3), "23px", "rgb(255, 0, 0)"]);
       }
       if (evidence) fs.writeFileSync(path.join(evidence, `${mode}.json`), JSON.stringify(report, null, 2) + "\n");
     } finally {
