@@ -57,9 +57,6 @@ struct CachedDragImage {
     target: Target,
 }
 
-/// How long a frame may wait for the previous frame's GPU work.
-const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
-
 pub use tiles::TileStats;
 
 /// A tightly packed top-down snapshot of the canvas's straight RGBA8 bitmap.
@@ -135,6 +132,11 @@ impl StaticRenderer {
 
     pub fn adapter_name(&self) -> &str {
         &self.adapter_info.name
+    }
+
+    /// Maximum wait for a GPU submission on the selected adapter.
+    pub fn submission_timeout(&self) -> Duration {
+        crate::submission_timeout(self.adapter_info.device_type)
     }
 
     pub fn applied_resources(&self) -> ResourceSeq {
@@ -381,7 +383,7 @@ impl StaticRenderer {
         if let Some(previous) = &self.in_flight {
             self.device.poll(wgpu::PollType::Wait {
                 submission_index: Some(previous.clone()),
-                timeout: Some(FRAME_TIMEOUT),
+                timeout: Some(self.submission_timeout()),
             })?;
         }
         self.in_flight = Some(self.queue.submit([encoder.finish()]));
