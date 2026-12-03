@@ -485,7 +485,7 @@ impl Session {
         let id = frame.id;
         let ime_area = frame
             .frame
-            .ime_area
+            .window_ime_area()
             .and_then(|rect| CursorArea::new(rect, frame.viewport.scale));
         let scene = self
             .gpu

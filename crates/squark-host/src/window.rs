@@ -1509,7 +1509,7 @@ fn run_render(
         } else {
             frame
                 .frame
-                .ime_area
+                .window_ime_area()
                 .and_then(|rect| CursorArea::new(rect, frame.viewport.scale))
         };
         timeline.frame(&mut trace, frame);

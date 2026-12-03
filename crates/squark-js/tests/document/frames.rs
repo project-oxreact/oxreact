@@ -775,3 +775,39 @@ fn presented_pointer_capture_and_samples_follow_a_scaled_scrolled_nested_frame()
         r#"[["down",5,40],["move",84,198,[[80,190]]],["up",85,200],["lost"]]"#
     );
 }
+
+#[test]
+fn frame_ime_area_projects_to_window_css_before_device_scaling() {
+    let now = Instant::now();
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner.eval(r#"
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.style.cssText = 'border:0;position:absolute;left:25px;top:20px;width:100px;height:50px;transform-origin:0 0;transform:scale(1.5)';
+        const field = f.contentDocument.body.appendChild(f.contentDocument.createElement('input'));
+        field.style.cssText = 'width:60px';
+        field.value = 'abc'; field.focus(); field.setSelectionRange(2,2);
+    "#).unwrap();
+    let mut t = tick(now, 1, 16);
+    t.viewport.scale = 2.;
+    t.viewport.device = [640, 480];
+    runner.frame(t).unwrap();
+    let first = mailbox.take_latest().unwrap();
+    let (document, local) = first.frame.ime_area.unwrap();
+    assert_ne!(document, squark_types::DocumentId::ROOT);
+    let rect = first.frame.window_ime_area().unwrap();
+    assert_eq!(rect.origin.x, 25. + 1.5 * local.origin.x);
+    assert_eq!(rect.origin.y, 20. + 1.5 * local.origin.y);
+    assert!((rect.size.height - local.size.height * 1.5).abs() < 0.01);
+    runner.eval("f.style.display='none'").unwrap();
+    t.sequence += 1;
+    runner.frame(t).unwrap();
+    assert!(
+        mailbox
+            .take_latest()
+            .unwrap()
+            .frame
+            .window_ime_area()
+            .is_none()
+    );
+}
