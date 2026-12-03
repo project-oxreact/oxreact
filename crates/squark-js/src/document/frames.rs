@@ -465,7 +465,12 @@ impl DocumentRunner<'_> {
                 });
             }
         }
-        self.children.append(&mut added);
+        if !added.is_empty() {
+            self.children.append(&mut added);
+            // A child can create another iframe in its initial load handler.
+            // Contexts were allocated parent first, even if the inner load finished first.
+            self.children.sort_by_key(|realm| realm.key);
+        }
         for key in retired {
             if let Some(index) = self.children.iter().position(|child| child.key == key) {
                 self.isolate.retire(self.children.remove(index));

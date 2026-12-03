@@ -473,3 +473,55 @@ fn a_child_only_change_and_removal_reach_one_window_mailbox() {
             .is_none_or(|item| item.document == DocumentId::ROOT)
     );
 }
+
+#[test]
+fn a_child_observer_can_resize_a_sibling_and_replace_its_own_frame_before_commit() {
+    use squark_paint::{HitSnapshot, hit_test};
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        const make = (left) => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            f.style.cssText = 'border:0;position:absolute;top:0;left:'+left+'px;width:40px;height:60px';
+            const b = f.contentDocument.body;
+            b.style.cssText = 'margin:0;height:60px;background:red';
+            return f;
+        };
+        const earlier = make(0), later = make(150);
+        const first = earlier.contentWindow, second = later.contentWindow;
+        const events = [];
+        new second.ResizeObserver(() => {
+            events.push('resize');
+            earlier.style.width = '110px';
+            later.remove();
+            globalThis.replacement = make(190);
+        }).observe(second.document.body);
+        first.requestAnimationFrame(() => events.push('raf'));
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    let presented = mailbox.take_latest().unwrap();
+    let snapshot = HitSnapshot::new(&presented);
+    let hit = |x| hit_test(&snapshot, Point { x, y: 20. }).map(|hit| hit.document);
+    assert_eq!(hit(100.), Some(squark_types::DocumentId(1)));
+    assert_eq!(hit(200.), Some(squark_types::DocumentId(3)));
+    assert_ne!(hit(155.), Some(squark_types::DocumentId(2)));
+    assert_eq!(
+        runner
+            .eval("[events,first.innerWidth,replacement.contentWindow.innerWidth]")
+            .unwrap(),
+        r#"[["raf","resize"],110,40]"#
+    );
+    runner.eval("earlier.style.display = 'none'").unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    assert_eq!(runner.eval("first.innerWidth").unwrap(), "0");
+    let hidden = mailbox.take_latest().unwrap();
+    assert!(
+        hidden
+            .frame
+            .display_list
+            .iter()
+            .all(|item| item.document != squark_types::DocumentId(1))
+    );
+}
