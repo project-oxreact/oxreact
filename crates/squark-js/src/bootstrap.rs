@@ -44,6 +44,26 @@ pub(crate) struct PackedDocument<'a> {
 }
 
 impl<'a> PackedDocument<'a> {
+    /// An empty engine mirror already owns the document node. The DOM journals
+    /// the initial html, head and body exactly like later live insertions.
+    pub fn blank(root: squark_types::NodeId, quirks: squark_types::pack::QuirksMode) -> Self {
+        Self {
+            header: DocumentHeader {
+                quirks_mode: quirks,
+                document_node_id: root,
+                batch_count: 0,
+                batch_dir_offset: 0,
+                script_strings_offset: 0,
+                script_strings_len: 0,
+                script_count: 0,
+                script_table_offset: 0,
+            },
+            batches: Vec::new(),
+            scripts: Vec::new(),
+            strings: StringTable::new(&[0; 4], 0, 0).expect("empty string table"),
+        }
+    }
+
     pub fn read(bytes: &'a [u8]) -> Result<Self, BootstrapError> {
         use BootstrapError::Document;
 

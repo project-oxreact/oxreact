@@ -79,6 +79,7 @@ impl<'engine> DocumentRunner<'engine> {
                 }
             }
         });
+        self.sync_frame_tree();
         let count = 1 + self.children.len();
         let limit = (MAX_TASKS / count).max(1);
         let first = self.next_turn % count;
@@ -101,6 +102,7 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     pub(super) fn realms_wakeup(&mut self, include_idle: bool) -> Option<Duration> {
+        self.sync_frame_tree();
         std::iter::once(&mut self.realm)
             .chain(&mut self.children)
             .filter_map(|realm| {
@@ -111,9 +113,13 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     pub(super) fn run_idle(&mut self) -> Result<(), DocumentError> {
+        self.sync_frame_tree();
         let mut budget = MAX_IDLE_PERIOD_MS;
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             self.isolate.enter(realm, |scope, realm| {
+                if super::frames::retired(scope) {
+                    return Ok(());
+                }
                 realm.dispatch_media(scope)?;
                 if realm.request_frame_if_needed(scope) {
                     budget = TASK_BUDGET.as_secs_f64() * 1000.0;
@@ -131,6 +137,9 @@ impl<'engine> DocumentRunner<'engine> {
                 break;
             }
             self.isolate.enter(realm, |scope, realm| {
+                if super::frames::retired(scope) {
+                    return;
+                }
                 if let Err(error) = realm
                     .tasks
                     .run_idle(scope, remaining.as_secs_f64() * 1000.0)
@@ -144,6 +153,7 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     pub(super) fn animation_callbacks(&mut self, tick: FrameTick) -> Result<(), DocumentError> {
+        self.sync_frame_tree();
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             self.isolate
                 .enter(realm, |scope, realm| realm.animation_callbacks(scope, tick))?;
@@ -213,6 +223,9 @@ impl Realm {
         scope: &mut PinScope<'_, '_>,
         tick: FrameTick,
     ) -> Result<(), DocumentError> {
+        if super::frames::retired(scope) {
+            return Ok(());
+        }
         if std::mem::take(&mut self.viewport_changed) {
             let global = scope.get_current_context().global(scope);
             let resize = Local::new(scope, &self.resize);

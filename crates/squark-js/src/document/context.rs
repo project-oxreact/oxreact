@@ -40,6 +40,7 @@ pub(super) struct RealmInit<'pack, 'engine> {
 }
 
 pub(super) struct DocumentIsolate<'engine> {
+    pub(super) frames: Option<Box<super::frames::FrameTree<'engine>>>,
     v8: v8::OwnedIsolate,
     // Context bindings point into these allocations. Drop the isolate first.
     bridges: BTreeMap<ContextKey, Pin<Box<RefCell<Bridge<'engine>>>>>,
@@ -50,6 +51,7 @@ impl<'engine> DocumentIsolate<'engine> {
         Self {
             v8: v8::Isolate::new(Default::default()),
             bridges: BTreeMap::new(),
+            frames: None,
         }
     }
 
@@ -90,7 +92,7 @@ impl<'engine> DocumentIsolate<'engine> {
         v8::scope!(let scope, &mut self.v8);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
-        let realm = init.install(scope, child, |scope, bridge| {
+        let realm = init.install(scope, child, None, |scope, bridge| {
             let key = ContextKey::current(scope).expect("installed context slots");
             let bridge = self
                 .bridges
@@ -99,6 +101,13 @@ impl<'engine> DocumentIsolate<'engine> {
             // SAFETY: The allocation stays pinned until context slots are
             // cleared or the window disposes the isolate.
             unsafe { bindings::register(scope, bridge) };
+        });
+        let realm = realm.and_then(|realm| {
+            if let Some(tree) = self.frames.as_deref() {
+                // SAFETY: the boxed tree keeps this address until the window is disposed.
+                unsafe { tree.install(scope, &realm) }?;
+            }
+            Ok(realm)
         });
         if realm.is_err() {
             let key = ContextKey::current(scope);
@@ -114,7 +123,10 @@ impl<'engine> DocumentIsolate<'engine> {
     pub(super) fn retire(&mut self, mut realm: Realm) {
         let key = realm.key;
         self.enter(&mut realm, |scope, _| {
-            scope.get_current_context().detach_global();
+            let context = scope.get_current_context();
+            if context.get_microtask_queue().is_some() {
+                context.detach_global();
+            }
             scope.clear_context_slots();
         });
         self.bridges.remove(&key);
@@ -122,10 +134,11 @@ impl<'engine> DocumentIsolate<'engine> {
 }
 
 impl<'engine> RealmInit<'_, 'engine> {
-    fn install(
+    pub(super) fn install(
         self,
         scope: &mut PinScope<'_, '_>,
         child: bool,
+        blank: Option<&super::frames::BlankWindow>,
         register: impl FnOnce(&mut PinScope<'_, '_>, Bridge<'engine>),
     ) -> Result<Realm, DocumentError> {
         let RealmInit {
@@ -139,7 +152,10 @@ impl<'engine> RealmInit<'_, 'engine> {
         } = self;
         let shutdown = sources.shutdown.clone();
         shutdown.check()?;
-        let packed = PackedDocument::read(packed).map_err(setup)?;
+        let packed = match blank {
+            Some(blank) => PackedDocument::blank(super::frames::ROOT, blank.quirks),
+            None => PackedDocument::read(packed).map_err(setup)?,
+        };
         let url = Url::parse(&options.url).map_err(setup)?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(setup("packed document URL must be HTTP or HTTPS"));
@@ -216,7 +232,15 @@ impl<'engine> RealmInit<'_, 'engine> {
                 .set_media_state(&bridge.input.tick.viewport, &bridge.input.media);
         });
         let dom_options = Object::new(scope);
-        let url = v8::String::new(scope, &options.url).ok_or_else(|| setup("document URL"))?;
+        if let Some(blank) = blank {
+            blank.set_options(scope, dom_options, &options.url)?;
+        }
+        let display_url = if blank.is_some() {
+            "about:blank"
+        } else {
+            &options.url
+        };
+        let url = v8::String::new(scope, display_url).ok_or_else(|| setup("document URL"))?;
         set(scope, dom_options, "url", url.into()).ok_or_else(|| setup("document URL"))?;
         let install = function(scope, api, "installDOM")?;
         call(
@@ -424,7 +448,8 @@ fn call_child_binding(
     args: v8::FunctionCallbackArguments,
     mut result: v8::ReturnValue,
 ) {
-    if scope.get_current_context().get_microtask_queue().is_none() {
+    if scope.get_current_context().get_microtask_queue().is_none() || super::frames::retired(scope)
+    {
         bindings::throw(scope, "document has been removed", false);
         return;
     }

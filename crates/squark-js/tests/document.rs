@@ -19,6 +19,8 @@ mod dompurify_tests;
 mod editing_tests;
 #[path = "document/fonts.rs"]
 mod font_tests;
+#[path = "document/frames.rs"]
+mod frames_tests;
 #[path = "document/idle.rs"]
 mod idle_tests;
 #[path = "document/input.rs"]
@@ -149,6 +151,14 @@ fn fixture(scripts: &[(ScriptKind, &str, &str)]) -> Vec<u8> {
 }
 
 fn fixture_with_style(scripts: &[(ScriptKind, &str, &str)], css: Option<&str>) -> Vec<u8> {
+    fixture_with_elements(scripts, css, &[])
+}
+
+fn fixture_with_elements(
+    scripts: &[(ScriptKind, &str, &str)],
+    css: Option<&str>,
+    elements: &[&str],
+) -> Vec<u8> {
     let mut writer = BatchWriter::new();
     let namespace = writer
         .intern(
@@ -185,8 +195,11 @@ fn fixture_with_style(scripts: &[(ScriptKind, &str, &str)], css: Option<&str>) -
         strings.push(source.encode_utf16().collect::<Vec<_>>());
         strings.push(base.encode_utf16().collect::<Vec<_>>());
     }
+    for (index, tag) in elements.iter().enumerate() {
+        add(5 + (scripts.len() + index) as u32, tag, BODY.raw());
+    }
     if let Some(css) = css {
-        let id = 5 + scripts.len() as u32;
+        let id = 5 + (scripts.len() + elements.len()) as u32;
         add(id, "style", 4);
         writer
             .record(Opcode::CreateText, 0, id + 1, css, 0)

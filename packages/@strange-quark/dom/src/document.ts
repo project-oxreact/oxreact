@@ -129,6 +129,8 @@ type DocumentState = {
   html: boolean;
   contentType: string;
   view: EventTarget | null;
+  frames?: FrameList;
+  fallbackBase?: string;
   loadScript?: (script: HTMLScriptElement) => void;
   platform?: PlatformActions;
   navigateLink?: (url: string, blank: boolean) => void;
@@ -305,6 +307,7 @@ export class Node extends EventTarget {
   get lastChild(): Node | null { return childrenOf(this).at(-1) ?? null; }
   get nextSibling(): Node | null { return sibling(this, 1); }
   get previousSibling(): Node | null { return sibling(this, -1); }
+  get baseURI(): string { const doc = ownerOf(this); return documents.get(doc)!.fallbackBase ?? doc.URL; }
   get isConnected(): boolean { return shadowIncludingRoot(this) instanceof Document; }
 
   get childNodes(): NodeList<Node> {
@@ -3148,9 +3151,82 @@ export function installCSSOM(document: Document, host: SheetHost, packedLinks: r
   }
 }
 
+type FrameWindow = Window & { document: Document };
+type FrameList = {
+  global: Record<PropertyKey, unknown>;
+  attach: (id: number, element: HTMLIFrameElement, base: string, quirks: boolean) => FrameWindow;
+  detach: (id: number) => void;
+  windows: Map<HTMLIFrameElement, FrameWindow>;
+  properties: Map<string, () => FrameWindow>;
+};
+
+function updateFrameProperties(list: FrameList, document: Document): void {
+  // Tree order can differ from connection order after insertBefore.
+  const properties = new Map<string, FrameWindow>();
+  let index = 0;
+  for (const node of shadowIncludingDescendants(document)) {
+    if (!(node instanceof HTMLIFrameElement)) continue;
+    const window = list.windows.get(node);
+    if (!window) continue;
+    properties.set(String(index++), window);
+    const name = node.getAttribute("name");
+    if (name && !properties.has(name) && !/^(0|[1-9][0-9]*)$/.test(name)) properties.set(name, window);
+  }
+  for (const [key, get] of list.properties) {
+    if (Object.getOwnPropertyDescriptor(list.global, key)?.get === get) delete list.global[key];
+  }
+  list.properties.clear();
+  for (const [key, window] of properties) {
+    if (key in list.global) continue;
+    const get = () => window;
+    Object.defineProperty(list.global, key, { get, configurable: true, enumerable: true });
+    list.properties.set(key, get);
+  }
+}
+
+function connectFrame(frame: HTMLIFrameElement): void {
+  const document = frame.ownerDocument;
+  const list = documents.get(document)?.frames;
+  if (!list || !frame.isConnected || list.windows.has(frame)) return;
+  const src = frame.getAttribute("src")?.trim();
+  if (frame.hasAttribute("sandbox") || frame.hasAttribute("srcdoc") || (src && src !== "about:blank")) return;
+  const window = list.attach(nodeId(frame), frame, document.baseURI, document.compatMode === "BackCompat");
+  list.windows.set(frame, window);
+  updateFrameProperties(list, document);
+  dispatchTrustedEvent(frame, new Event("load"));
+}
+
+function disconnectFrame(frame: HTMLIFrameElement): void {
+  const document = frame.ownerDocument;
+  const list = documents.get(document)?.frames;
+  if (!list?.windows.delete(frame)) return;
+  list.detach(nodeId(frame));
+  updateFrameProperties(list, document);
+}
+
+/** Connect the replayed tree before running entry scripts. */
+export function installFrames(global: Record<PropertyKey, unknown>, document: Document,
+  attach: FrameList["attach"], detach: FrameList["detach"]): void {
+  const list: FrameList = { global, attach, detach, windows: new Map(), properties: new Map() };
+  documents.get(document)!.frames = list;
+  Object.defineProperties(global, {
+    frames: { get: () => global, configurable: true, enumerable: true },
+    length: { get: () => list.windows.size, configurable: true, enumerable: true },
+  });
+  for (const node of shadowIncludingDescendants(document)) {
+    if (node instanceof HTMLIFrameElement) connectFrame(node);
+  }
+}
+
 export class HTMLIFrameElement extends HTMLElement {
-  get contentDocument(): null { return null; }
-  get contentWindow(): null { return null; }
+  get contentWindow(): FrameWindow | null { return documents.get(this.ownerDocument)?.frames?.windows.get(this) ?? null; }
+  get contentDocument(): Document | null { return this.contentWindow?.document ?? null; }
+  override [attributeChanged](name: string, oldValue?: string | null): void {
+    super[attributeChanged](name, oldValue);
+    const list = documents.get(this.ownerDocument)?.frames;
+    if (name === "name" && list?.windows.has(this)) updateFrameProperties(list, this.ownerDocument);
+    if (name === "sandbox" && this.hasAttribute("sandbox")) disconnectFrame(this);
+  }
 }
 reflect(HTMLIFrameElement.prototype, { src: "src", srcdoc: "srcdoc", name: "name", width: "width", height: "height", allow: "allow" });
 reflect(HTMLIFrameElement.prototype, { allowFullscreen: "allowfullscreen" }, true);
@@ -3356,6 +3432,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     if (child instanceof HTMLScriptElement && child.isConnected && !parserInsertedScripts.has(child)) {
       documents.get(child.ownerDocument)?.loadScript?.(child);
     }
+    if (child instanceof HTMLIFrameElement) connectFrame(child);
     customElementInserted(child, connected);
     for (const node of shadowIncludingDescendants(child)) {
       if (node instanceof HTMLInputElement && node.type === "radio") node.syncRadioGroup();
@@ -3364,14 +3441,17 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
       if (node instanceof HTMLScriptElement && node.isConnected && !parserInsertedScripts.has(node)) {
         documents.get(node.ownerDocument)?.loadScript?.(node);
       }
+      if (node instanceof HTMLIFrameElement) connectFrame(node);
       customElementInserted(node, connected);
     }
   } else {
     removedFromSlots(parent, child);
     const parentConnected = customElementsActive && parent.isConnected;
+    if (child instanceof HTMLIFrameElement) disconnectFrame(child);
     if (isSheetOwner(child)) removeSheet(child);
     customElementRemoved(child, parentConnected);
     for (const node of shadowIncludingDescendants(child)) {
+      if (node instanceof HTMLIFrameElement) disconnectFrame(node);
       if (isSheetOwner(node)) removeSheet(node);
       customElementRemoved(node, parentConnected);
     }
@@ -4825,7 +4905,7 @@ function tagInterfaces(interfaces: Record<string, unknown>): void {
 }
 
 /** Installs the Node-test realm around a supplied document or an empty HTML tree. */
-export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Document, options?: { url?: string }): Document {
+export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Document, options?: { url?: string; fallbackBase?: string; parent?: FrameWindow; top?: FrameWindow; frameElement?: HTMLIFrameElement }): Document {
   const document = supplied ?? createDocument(new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES));
   realmDocument = document;
   const state = documents.get(document)!;
@@ -4833,6 +4913,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   state.view = installWindowEventTarget(global);
   observeListenerFlags(state.view, flags => state.journal?.record(Opcode.Listeners, 0, flags, 0));
   if (options?.url !== undefined) state.url = options.url;
+  state.fallbackBase = options?.fallbackBase;
   installCustomElements(global, document);
   const interfaces = {
     Window, Node, Element, CharacterData, Text, Comment, DocumentFragment,
@@ -4862,8 +4943,9 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   Image.prototype = HTMLImageElement.prototype;
   global.Image = Image;
   Object.defineProperties(global, {
-    parent: { get: () => global, configurable: true, enumerable: true },
-    top: { get: () => global, configurable: true, enumerable: true },
+    frameElement: { get: () => options?.frameElement ?? null, configurable: true, enumerable: true },
+    parent: { get: () => options?.parent ?? global, configurable: true, enumerable: true },
+    top: { get: () => options?.top ?? global, configurable: true, enumerable: true },
   });
   if (global.reportError === undefined) {
     const host = global.__squark as {
@@ -4891,6 +4973,10 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       if (arguments.length === 0) throw new TypeError("reportError requires a value");
       report(error);
     };
+  }
+  if (options?.frameElement && !document.documentElement) {
+    const html = document.appendChild(document.createElement("html"));
+    html.append(document.createElement("head"), document.createElement("body"));
   }
   if (supplied === undefined) {
     const id = allocate(document);

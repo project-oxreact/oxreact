@@ -5,8 +5,10 @@
 mod context;
 #[cfg(test)]
 mod context_tests;
+mod frames;
 mod scheduling;
 use context::{DocumentIsolate, RealmInit};
+pub use frames::{ChildDocumentFactory, ChildDocumentServices};
 
 use std::{
     collections::VecDeque,
@@ -83,7 +85,7 @@ impl From<FrameTick> for InitialViewport {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DocumentOptions {
     pub url: String,
     pub initial_tick: FrameTick,
@@ -324,16 +326,49 @@ impl<'engine> DocumentRunner<'engine> {
         clock: impl Fn() -> Instant + 'static,
         initial_media: MediaState,
     ) -> Result<Self, DocumentError> {
+        Self::new_with_frame_factory(
+            options,
+            packed,
+            sources,
+            engine,
+            painter,
+            clock,
+            initial_media,
+            None,
+        )
+    }
+
+    /// Start a window with an optional factory for connected iframe owners.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_frame_factory(
+        options: DocumentOptions,
+        packed: &[u8],
+        sources: ScriptSources,
+        engine: Box<dyn DocumentEngine + 'engine>,
+        painter: Box<dyn FramePainter + 'engine>,
+        clock: impl Fn() -> Instant + 'static,
+        initial_media: MediaState,
+        factory: Option<Box<ChildDocumentFactory<'engine>>>,
+    ) -> Result<Self, DocumentError> {
         let shutdown = sources.shutdown.clone();
         shutdown.check()?;
         let mut isolate = DocumentIsolate::new();
+        let clock: Rc<dyn Fn() -> Instant> = Rc::new(clock);
+        isolate.frames = factory.map(|factory| {
+            Box::new(frames::FrameTree::new(
+                factory,
+                &sources,
+                &options,
+                clock.clone(),
+            ))
+        });
         let mut realm = isolate.bootstrap(RealmInit {
             options,
             packed,
             sources,
             engine,
             painter,
-            clock: Rc::new(clock),
+            clock,
             initial_media,
         })?;
         shutdown.attach(isolate.handle())?;
@@ -789,6 +824,9 @@ impl<'engine> DocumentRunner<'engine> {
             self.enter(|scope, realm| realm.prepare_render(scope, tick.vsync))?;
         for child in &mut self.children {
             self.isolate.enter(child, |scope, realm| {
+                if frames::retired(scope) {
+                    return Ok(());
+                }
                 let (_, intersections) = realm.prepare_render(scope, tick.vsync)?;
                 realm.finish_render(scope, intersections)
             })?;
@@ -878,7 +916,9 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn with_realm<T>(&mut self, run: impl FnOnce(&mut PinScope<'_, '_>, &mut Realm) -> T) -> T {
-        self.isolate.enter(&mut self.realm, run)
+        let value = self.isolate.enter(&mut self.realm, run);
+        self.sync_frame_tree();
+        value
     }
 }
 
@@ -975,6 +1015,9 @@ impl Realm {
         limit: usize,
     ) -> Result<(), DocumentError> {
         for _ in 0..limit {
+            if frames::retired(scope) {
+                return Ok(());
+            }
             let Some(event) = network::next(scope) else {
                 break;
             };
@@ -1005,6 +1048,9 @@ impl Realm {
         if let Some(dispatch) = &self.workers {
             let dispatch = Local::new(scope, dispatch);
             for _ in 0..limit {
+                if frames::retired(scope) {
+                    return Ok(());
+                }
                 let Some(packet) = worker::next(scope) else {
                     break;
                 };
