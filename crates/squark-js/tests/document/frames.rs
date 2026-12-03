@@ -1476,3 +1476,179 @@ fn parent_observer_collects_entries_from_distinct_child_engines() {
     runner.frame(tick(origin, 3, 48)).unwrap();
     assert_eq!(runner.eval("batches.length").unwrap(), "1");
 }
+
+#[test]
+fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_removal() {
+    use squark_types::{
+        DocumentId,
+        host::{DropInput, Input, InputTask},
+    };
+
+    let now = Instant::now();
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner
+        .eval(
+            r#"
+        document.body.innerHTML = '';
+        document.body.style.cssText = 'margin:0;width:320px;height:200px';
+        const parentZone = document.body.appendChild(document.createElement('div'));
+        parentZone.style.cssText = 'position:absolute;left:10px;top:10px;width:80px;height:80px';
+        const makeFrame = (id, left) => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            f.id = id;
+            f.style.cssText = 'position:absolute;top:10px;border:0;width:90px;height:80px;left:' + left + 'px';
+            f.srcdoc = '<!doctype html><style>html,body{margin:0;width:90px;height:80px}#z{width:90px;height:80px}</style><div id=z></div>';
+            return f;
+        };
+        globalThis.__f1 = makeFrame('f1', 110);
+        globalThis.__f2 = makeFrame('f2', 220);
+        globalThis.__log = [];
+        globalThis.__wire = (name, el) => {
+            for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+                el.addEventListener(type, e => {
+                    if (type === 'dragenter' || type === 'dragover') e.preventDefault();
+                    window.__log.push(name + ':' + type);
+                });
+            }
+        };
+        __wire('parent', parentZone);
+    "#,
+        )
+        .unwrap();
+    network_tests::await_result(
+        &mut runner,
+        "(__f1.contentDocument?.getElementById('z') && __f2.contentDocument?.getElementById('z')) ? true : null",
+    );
+    runner
+        .eval(
+            r#"
+        __wire('f1', __f1.contentDocument.getElementById('z'));
+        __wire('f2', __f2.contentDocument.getElementById('z'));
+    "#,
+        )
+        .unwrap();
+
+    runner.frame(tick(now, 1, 16)).unwrap();
+    let snapshot = Arc::new(squark_paint::HitSnapshot::new(
+        &mailbox.take_latest().unwrap(),
+    ));
+    let parent_pt = Point { x: 50.0, y: 50.0 };
+    let f1_pt = Point { x: 150.0, y: 50.0 };
+    let f2_pt = Point { x: 260.0, y: 50.0 };
+    assert_eq!(
+        squark_paint::hit_test(&snapshot, parent_pt)
+            .unwrap()
+            .document,
+        DocumentId::ROOT
+    );
+    let f1_doc = squark_paint::hit_test(&snapshot, f1_pt).unwrap().document;
+    let f2_doc = squark_paint::hit_test(&snapshot, f2_pt).unwrap().document;
+    assert_ne!(f1_doc, DocumentId::ROOT);
+    assert_ne!(f2_doc, DocumentId::ROOT);
+    assert_ne!(f1_doc, f2_doc);
+
+    let hover = move |req: u32, snap: &Arc<squark_paint::HitSnapshot>, pt: Point| {
+        let hit = squark_paint::hit_test(snap, pt).unwrap();
+        DocumentTask::Input {
+            coordinates: Some(snap.clone()),
+            reply: None,
+            task: InputTask {
+                document: hit.document,
+                target: hit.target,
+                related: NodeId::NONE,
+                request: req,
+                time: now + Duration::from_millis(u64::from(req)),
+                modifiers: Default::default(),
+                input: Input::Drop(DropInput::Hover {
+                    css: pt,
+                    mimes: Box::new(["text/plain".into()]),
+                }),
+            },
+        }
+    };
+    let leave = move |req: u32, snap: &Arc<squark_paint::HitSnapshot>, doc: DocumentId| {
+        DocumentTask::Input {
+            coordinates: Some(snap.clone()),
+            reply: None,
+            task: InputTask {
+                document: doc,
+                target: NodeId::NONE,
+                related: NodeId::NONE,
+                request: req,
+                time: now + Duration::from_millis(u64::from(req)),
+                modifiers: Default::default(),
+                input: Input::Drop(DropInput::Leave {
+                    css: Point { x: 0.0, y: 0.0 },
+                }),
+            },
+        }
+    };
+
+    let (tx, rx) = mpsc::channel();
+    let driver = std::thread::spawn(move || {
+        let eval = |tx: &mpsc::Sender<DocumentTask>, script: &str| {
+            let (reply, wait) = mpsc::channel();
+            tx.send(DocumentTask::Eval {
+                script: script.into(),
+                reply,
+            })
+            .unwrap();
+            wait.recv().unwrap().unwrap()
+        };
+
+        // 1. Parent -> child iframe f1: parent gets dragleave before f1 gets dragenter/dragover.
+        tx.send(hover(1, &snapshot, parent_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["parent:dragenter","parent:dragover"]"#
+        );
+        tx.send(hover(2, &snapshot, f1_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["parent:dragleave","f1:dragenter","f1:dragover"]"#
+        );
+
+        // 2. Child iframe f1 -> sibling iframe f2: f1 gets dragleave before f2 gets dragenter/dragover.
+        tx.send(hover(3, &snapshot, f2_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["f1:dragleave","f2:dragenter","f2:dragover"]"#
+        );
+
+        // 3. Sibling iframe f2 -> parent: f2 gets dragleave before parent gets dragenter/dragover.
+        tx.send(hover(4, &snapshot, parent_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["f2:dragleave","parent:dragenter","parent:dragover"]"#
+        );
+
+        // 4. Child iframe f1 -> out of window (Leave): even if Leave arrives with ROOT,
+        //    DocumentRunner delivers dragleave to the tracked child f1 and nothing to parent.
+        tx.send(hover(5, &snapshot, f1_pt)).unwrap();
+        let _ = eval(&tx, "__log.splice(0)");
+        tx.send(leave(6, &snapshot, DocumentId::ROOT)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["f1:dragleave"]"#);
+
+        // 5. Child iframe f1 removed mid-drag -> hover over parent: retired f1 gets no events,
+        //    parent receives dragenter/dragover.
+        tx.send(hover(7, &snapshot, f1_pt)).unwrap();
+        let _ = eval(&tx, "__log.splice(0); __f1.remove(); true");
+        tx.send(hover(8, &snapshot, parent_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["parent:dragenter","parent:dragover"]"#
+        );
+
+        // Stale hover addressed to retired f1 is discarded and does not disturb parent.
+        tx.send(hover(9, &snapshot, f1_pt)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), "[]");
+        tx.send(leave(10, &snapshot, DocumentId::ROOT)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["parent:dragleave"]"#);
+
+        tx.send(DocumentTask::Shutdown).unwrap();
+    });
+
+    runner.run(rx, |_| {}).unwrap();
+    driver.join().unwrap();
+}

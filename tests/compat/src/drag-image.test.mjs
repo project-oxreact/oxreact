@@ -246,3 +246,168 @@ test(
     }
   },
 );
+
+const IFRAME_FIXTURE_HTML = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: 400px; height: 300px; background: #ffffff; overflow: hidden; }
+  #frame {
+    position: absolute;
+    left: 60px;
+    top: 40px;
+    border: 4px solid #222222;
+    padding: 6px;
+    width: 240px;
+    height: 150px;
+    background: #ffffff;
+  }
+</style>
+</head>
+<body>
+  <iframe id="frame" srcdoc='<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: 240px; height: 360px; background: #ffffff; }
+  #card { position: absolute; left: 10px; top: 20px; width: 60px; height: 50px; background: #0000ff; }
+  #top-strip { position: absolute; left: 0; top: 0; width: 60px; height: 10px; background: #ff0000; }
+  #drop { position: absolute; left: 90px; top: 30px; width: 140px; height: 140px; background: transparent; }
+</style>
+</head>
+<body>
+  <div id="card" draggable="true"><div id="top-strip"></div></div>
+  <div id="drop"></div>
+  <script>
+    window.__mode = "default";
+    window.__events = [];
+    const card = document.getElementById("card");
+    const drop = document.getElementById("drop");
+
+    const childCanvas = document.createElement("canvas");
+    childCanvas.width = 40;
+    childCanvas.height = 20;
+    const ctx = childCanvas.getContext("2d");
+    ctx.fillStyle = "#00cc00";
+    ctx.fillRect(0, 0, 40, 20);
+
+    card.addEventListener("dragstart", (e) => {
+      window.__events.push("dragstart");
+      e.dataTransfer.setData("text/plain", "iframe-card");
+      if (window.__mode === "detached-canvas") {
+        e.dataTransfer.setDragImage(childCanvas, 10, 10);
+      }
+    });
+    card.addEventListener("dragend", () => window.__events.push("dragend"));
+    drop.addEventListener("dragenter", (e) => { e.preventDefault(); window.__events.push("dragenter"); });
+    drop.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (window.__events[window.__events.length - 1] !== "dragover") window.__events.push("dragover");
+    });
+    drop.addEventListener("drop", (e) => { e.preventDefault(); window.__events.push("drop"); });
+    window.scrollTo(0, 30);
+    window.__ready = true;
+  </script>
+</body>
+</html>'></iframe>
+</body>
+</html>
+`;
+
+test(
+  "painted drag image inside an offset, scrolled, clipped srcdoc iframe tracks window coordinates and child canvas fallback",
+  { skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 90_000 },
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sq-drag-iframe-"));
+    const webDir = path.join(dir, "web");
+    fs.mkdirSync(webDir, { recursive: true });
+    fs.writeFileSync(path.join(webDir, "index.html"), IFRAME_FIXTURE_HTML);
+
+    const sqpak = path.join(dir, "drag-iframe.sqpak");
+    execFileSync(squarkBin, ["pack", webDir, "--out", sqpak], { timeout: 20_000 });
+
+    const driver = await SquarkDriver.launch({
+      binaryPath: runtimeBin,
+      args: [sqpak],
+      headless: true,
+      width: 400,
+      height: 300,
+      gpuAdapter: process.env.SQUARK_GPU_ADAPTER || "auto",
+    });
+
+    try {
+      for (let i = 0; i < 20; i += 1) {
+        if (await driver.eval("!!document.getElementById('frame').contentWindow?.__ready")) break;
+        await driver.waitForIdle(1);
+      }
+      await driver.waitForIdle();
+
+      // Iframe content origin is (60 + 4 + 6, 40 + 4 + 6) = (70, 50).
+      // Scrolled by y=30: #card (layout x=10..70, y=20..70) is at child viewport (10..70, -10..40).
+      // The top 10px red strip is scrolled above the iframe top; the visible 60x40 blue portion
+      // sits at window (80..140, 50..90).
+      const baseline = await capturePng(driver);
+      assert.deepEqual(pixelAt(baseline, 100, 70), [0, 0, 255, 255]);
+      assert.deepEqual(pixelAt(baseline, 200, 130), [255, 255, 255, 255]);
+
+      // 1. Grab visible card at window (100, 70) -> child viewport (30, 20).
+      //    Adjusted hotspot on clipped 60x40 blue card is (20, 20).
+      //    Move to window (200, 130) -> clipped drag image covers (180..240, 110..150).
+      await pointer(driver, "down", 100, 70, 1);
+      await pointer(driver, "move", 200, 130, 1);
+      await driver.waitForIdle();
+      const firstDrag = await capturePng(driver);
+      const blueGhost = pixelAt(firstDrag, 200, 130);
+      assert.equal(blueGhost[2], 255);
+      assert.equal(blueGhost[3], 255);
+      assert.ok(
+        blueGhost[0] >= 70 && blueGhost[0] <= 115 && blueGhost[0] === blueGhost[1],
+        `expected translucent blue iframe drag image, got ${JSON.stringify(blueGhost)}`,
+      );
+      // Area immediately above y=110 must stay clean white (the scrolled-off red strip is clipped).
+      assert.deepEqual(pixelAt(firstDrag, 200, 105), [255, 255, 255, 255]);
+      assert.deepEqual(pixelAt(firstDrag, 178, 130), [255, 255, 255, 255]);
+      assert.deepEqual(pixelAt(firstDrag, 242, 130), [255, 255, 255, 255]);
+
+      // 2. Move inside iframe to window (220, 145) -> drag image shifts to (200..260, 125..165).
+      await pointer(driver, "move", 220, 145, 1);
+      await driver.waitForIdle();
+      const movedDrag = await capturePng(driver);
+      assert.deepEqual(pixelAt(movedDrag, 185, 115), [255, 255, 255, 255]);
+      assert.deepEqual(pixelAt(movedDrag, 220, 145), blueGhost);
+
+      // 3. Release -> drag image disappears and drop completes inside the iframe.
+      await pointer(driver, "up", 220, 145, 0);
+      await driver.waitForIdle();
+      const afterDrop = await capturePng(driver);
+      assert.deepEqual(pixelAt(afterDrop, 220, 145), [255, 255, 255, 255]);
+      const events = await driver.eval("document.getElementById('frame').contentWindow.__events");
+      assert.deepEqual(events, ["dragstart", "dragenter", "dragover", "drop", "dragend"]);
+
+      // 4. Detached <canvas> setDragImage inside the srcdoc iframe:
+      //    hotspot (10, 10), move to window (210, 140) -> green ghost at (200..240, 130..150).
+      await driver.eval("document.getElementById('frame').contentWindow.__mode = 'detached-canvas'");
+      await pointer(driver, "down", 100, 70, 1);
+      await pointer(driver, "move", 210, 140, 1);
+      await driver.waitForIdle();
+      const canvasDrag = await capturePng(driver);
+      const greenGhost = pixelAt(canvasDrag, 220, 140);
+      assert.equal(greenGhost[3], 255);
+      assert.ok(
+        greenGhost[1] > greenGhost[0] + 60 && greenGhost[1] > greenGhost[2] + 60,
+        `expected translucent green child-iframe canvas drag image, got ${JSON.stringify(greenGhost)}`,
+      );
+      assert.deepEqual(pixelAt(canvasDrag, 198, 140), [255, 255, 255, 255]);
+      assert.deepEqual(pixelAt(canvasDrag, 242, 140), [255, 255, 255, 255]);
+      await pointer(driver, "up", 210, 140, 0);
+      await driver.waitForIdle();
+      const afterCanvas = await capturePng(driver);
+      assert.deepEqual(pixelAt(afterCanvas, 220, 140), [255, 255, 255, 255]);
+    } finally {
+      await driver.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

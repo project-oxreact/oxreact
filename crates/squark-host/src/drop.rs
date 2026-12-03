@@ -12,6 +12,7 @@ use squark_types::{
     Point,
     host::{DropInput, FileHandle, HostError},
 };
+#[cfg(target_os = "linux")]
 use url::Url;
 
 use crate::{
@@ -167,7 +168,7 @@ pub(crate) fn control_drop_input(args: &DropControl) -> Result<DropInput, HostEr
 /// Parses an RFC 2483 `text/uri-list` payload into local filesystem paths.
 ///
 /// Ignores comment lines (`#...`), blank lines, and non-`file://` URIs.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(target_os = "linux")]
 pub(crate) fn parse_uri_list(text: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for raw in text.lines() {
@@ -251,6 +252,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn parse_uri_list_handles_crlf_comments_and_percent_encoding() {
         let payload = "# comment\r\nfile:///tmp/hello%20world.txt\r\nhttps://example.com/a\r\n\r\nfile:///tmp/plain.png\n";
