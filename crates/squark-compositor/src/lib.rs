@@ -49,6 +49,7 @@ pub struct Painter {
     previous: Option<Arc<CommittedFrame>>,
     /// The fragment tree generation `previous` was built from.
     previous_generation: u64,
+    previous_menu: Option<(squark_types::DocumentId, u64, squark_types::Rect, bool)>,
     previous_children: Vec<(squark_types::DocumentId, squark_types::DocumentNode, u64)>,
     scroll: Arc<ScrollOffsets>,
     hit_snapshots: Arc<HitSnapshots>,
@@ -62,6 +63,7 @@ impl Painter {
             resources,
             previous: None,
             previous_generation: 0,
+            previous_menu: None,
             previous_children: Vec::new(),
             scroll: Arc::default(),
             hit_snapshots: Arc::default(),
@@ -122,7 +124,7 @@ impl FramePainter for Painter {
             tick,
             fragments,
             mirror,
-            &[],
+            Default::default(),
             squark_types::render::FrameFocus {
                 active_document: self.document_id(),
                 window_active: true,
@@ -135,7 +137,7 @@ impl FramePainter for Painter {
         tick: &FrameTick,
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
-        children: &[squark_types::render::EmbeddedDocument<'_>],
+        documents: squark_types::render::WindowDocuments<'_>,
         focus: squark_types::render::FrameFocus,
     ) -> Result<FrameId, PaintError> {
         #[cfg(debug_assertions)]
@@ -153,6 +155,10 @@ impl FramePainter for Painter {
         );
         let viewport = tick.viewport;
         let watermark = self.resources.watermark();
+        let menu = documents
+            .menu
+            .map(|m| (m.id, m.fragments.generation, m.app_viewport, m.active));
+        let children = documents.children;
         let child_generations = children
             .iter()
             .map(|child| (child.id, child.owner, child.fragments.generation))
@@ -166,6 +172,8 @@ impl FramePainter for Painter {
                     && fragments.generation == self.previous_generation
                     && child_generations == self.previous_children
                     && children.iter().all(|c| c.fragments.generation != 0)
+                    && menu == self.previous_menu
+                    && menu.is_none_or(|(_, generation, _, _)| generation != 0)
                     && previous.frame.focus == focus
                     && previous.viewport == viewport =>
             {
@@ -194,7 +202,7 @@ impl FramePainter for Painter {
                     mirror,
                     watermark,
                     tick.viewport.scale,
-                    children,
+                    documents,
                     focus,
                 )?;
                 if let Some(previous) = previous {
@@ -203,6 +211,7 @@ impl FramePainter for Painter {
                 frame
             }
         };
+        self.previous_menu = menu;
         self.previous_generation = fragments.generation;
         self.previous_children = child_generations;
         let frame = Arc::new(CommittedFrame {

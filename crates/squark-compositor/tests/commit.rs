@@ -596,12 +596,15 @@ fn nested_wheel_hits_latch_and_echo_to_their_own_documents() {
             &tick,
             &parent,
             &Mirror,
-            &[EmbeddedDocument {
-                id: child_id,
-                owner: DocumentId::ROOT.node(TARGET),
-                fragments: &child,
-                mirror: &Mirror,
-            }],
+            squark_types::render::WindowDocuments {
+                children: &[EmbeddedDocument {
+                    id: child_id,
+                    owner: DocumentId::ROOT.node(TARGET),
+                    fragments: &child,
+                    mirror: &Mirror,
+                }],
+                menu: None,
+            },
             Default::default(),
         )
         .unwrap();
@@ -693,7 +696,16 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
     }];
     let tick = tick(1, 1);
     let frame = painter
-        .commit_documents(&tick, &parent, &Mirror, &embedded, Default::default())
+        .commit_documents(
+            &tick,
+            &parent,
+            &Mirror,
+            squark_types::render::WindowDocuments {
+                children: &embedded,
+                menu: None,
+            },
+            Default::default(),
+        )
         .unwrap();
     compositor
         .adopt_latest(tick.viewport, ResourceSeq(0))
@@ -736,7 +748,16 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
         );
     }
     painter
-        .commit_documents(&tick, &parent, &Mirror, &embedded, Default::default())
+        .commit_documents(
+            &tick,
+            &parent,
+            &Mirror,
+            squark_types::render::WindowDocuments {
+                children: &embedded,
+                menu: None,
+            },
+            Default::default(),
+        )
         .unwrap();
     compositor
         .adopt_latest(tick.viewport, ResourceSeq(0))
@@ -754,4 +775,100 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
             (value, generation)
         );
     }
+}
+
+#[test]
+fn a_private_menu_shares_the_frame_and_offsets_app_hits_and_ime() {
+    use squark_types::{
+        DocumentId,
+        fragment::ImeArea,
+        render::{MenuSnapshot, WindowDocuments},
+    };
+    let mailbox = Arc::new(FrameMailbox::default());
+    let (sender, _receiver) = resource_channel();
+    let menu_sender = sender.child_document().unwrap();
+    let menu_id = menu_sender.document();
+    let snapshots = Arc::new(HitSnapshots::default());
+    let overlay = Arc::new(squark_compositor::DragOverlaySlot::default());
+    let mut compositor = Compositor::new(mailbox.clone(), snapshots.clone());
+    let mut painter = Painter::new(mailbox.clone(), sender)
+        .with_hit_snapshots(snapshots.clone())
+        .with_drag_overlay(overlay.clone());
+    let mut app = tree(10.);
+    let area = Rect::new(15., 12., 1., 14.);
+    app.ime_area = Some(ImeArea::Field(area));
+    app.generation = 1;
+    let mut menu = tree(10.);
+    menu.generation = 1;
+    let tick = tick(1, 1);
+    let docs = WindowDocuments {
+        children: &[],
+        menu: Some(MenuSnapshot {
+            id: menu_id,
+            fragments: &menu,
+            mirror: &Mirror,
+            app_viewport: Rect::new(0., 24., 200., 176.),
+            active: true,
+        }),
+    };
+    painter
+        .commit_documents(&tick, &app, &Mirror, docs, Default::default())
+        .unwrap();
+    let first = compositor
+        .adopt_latest(tick.viewport, menu_sender.watermark())
+        .unwrap()
+        .frame
+        .clone();
+    compositor.mark_presented();
+    assert_eq!(
+        first.frame.window_ime_area(),
+        Some(Rect::new(15., 36., 1., 14.))
+    );
+    assert_eq!(first.frame.focus.active_document, DocumentId::ROOT);
+    let hits = squark_paint::HitSnapshot::new(&first);
+    assert_eq!(hits.regions.active_menu, Some(menu_id));
+    assert_eq!(
+        hit_test(&hits, Point { x: 15., y: 15. }).unwrap().document,
+        menu_id
+    );
+    let hit = hit_test(&hits, Point { x: 15., y: 39. }).unwrap();
+    assert_eq!(
+        (hit.document, hit.local),
+        (DocumentId::ROOT, Point { x: 15., y: 15. })
+    );
+    painter
+        .commit_documents(&tick, &app, &Mirror, docs, Default::default())
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &first.frame.display_list,
+        &mailbox.take_latest().unwrap().frame.display_list
+    ));
+    // Drag pointers arrive in window coordinates (the DOM reports screenX and
+    // screenY, which already include the menu bar), so the overlay uses them
+    // unchanged.
+    let pointer = Point { x: 15., y: 36. };
+    painter.set_drag_image(
+        &app,
+        &Mirror,
+        Some(squark_types::render::DragImageSpec {
+            target: squark_types::DocumentId::ROOT.node(TARGET),
+            hotspot: Point::default(),
+            pointer,
+            dpr: 2.,
+        }),
+        None,
+    );
+    assert_eq!(
+        overlay.snapshot().1.unwrap().pointer,
+        Point { x: 15., y: 36. }
+    );
+    painter.move_drag_image(Point { x: 65., y: 42. });
+    assert_eq!(
+        overlay.snapshot().1.unwrap().pointer,
+        Point { x: 65., y: 42. }
+    );
+    painter.commit(&tick, &app, &Mirror).unwrap();
+    let cleared = mailbox.take_latest().unwrap();
+    assert_eq!(cleared.frame.window_ime_area(), Some(area));
+    assert!(cleared.frame.hit_test.active_menu.is_none());
 }

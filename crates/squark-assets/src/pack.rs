@@ -19,9 +19,26 @@ use crate::{InitialDocument, PackError, range};
 /// are shared and cannot change under us; other platforms have no sealed
 /// anonymous files, so they keep the copy on the heap.
 #[cfg(target_os = "linux")]
-type PackBytes = Mmap;
+type FileBytes = Mmap;
 #[cfg(not(target_os = "linux"))]
-type PackBytes = Box<[u8]>;
+type FileBytes = Box<[u8]>;
+
+#[derive(Debug)]
+enum PackBytes {
+    File(FileBytes),
+    Embedded(&'static [u8]),
+}
+
+impl std::ops::Deref for PackBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::File(bytes) => bytes,
+            Self::Embedded(bytes) => bytes,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Pack {
@@ -72,7 +89,12 @@ impl Pack {
             return Err(PackError::Invalid("pack CRC32"));
         }
 
-        Self::validate(bytes)
+        Self::validate(PackBytes::File(bytes))
+    }
+
+    /// Validate a standalone pack embedded in the executable.
+    pub fn embedded(bytes: &'static [u8]) -> Result<Self, PackError> {
+        Self::validate(PackBytes::Embedded(bytes))
     }
 
     fn validate(bytes: PackBytes) -> Result<Self, PackError> {
@@ -177,7 +199,7 @@ impl Pack {
 
 /// Copies `len` bytes at `offset` into a sealed, read-only memfd and maps it.
 #[cfg(target_os = "linux")]
-fn stable_copy(runtime: &File, offset: u64, len: u64) -> Result<PackBytes, PackError> {
+fn stable_copy(runtime: &File, offset: u64, len: u64) -> Result<FileBytes, PackError> {
     let mut sealed = File::from(
         memfd_create(
             "squark-pack",
@@ -206,7 +228,7 @@ fn stable_copy(runtime: &File, offset: u64, len: u64) -> Result<PackBytes, PackE
 
 /// Copies `len` bytes at `offset` onto the heap.
 #[cfg(not(target_os = "linux"))]
-fn stable_copy(runtime: &File, offset: u64, len: u64) -> Result<PackBytes, PackError> {
+fn stable_copy(runtime: &File, offset: u64, len: u64) -> Result<FileBytes, PackError> {
     let len = usize::try_from(len).map_err(|_| PackError::Invalid("pack length"))?;
     let mut bytes = Vec::new();
     bytes
@@ -375,6 +397,18 @@ mod golden {
 
     fn load(name: &str) -> Pack {
         Pack::open(&File::open(format!("{FIXTURES}/{name}")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn embedded_pack_uses_the_same_index_validation_and_entry_bytes() {
+        let bytes = include_bytes!("../../../tests/fixtures/pack/basic.sqpak");
+        let embedded = Pack::embedded(bytes).unwrap();
+        let file = load("basic.sqpak");
+        assert_eq!(
+            embedded.entry(DOCUMENT_PATH).unwrap().bytes,
+            file.entry(DOCUMENT_PATH).unwrap().bytes
+        );
+        assert!(Pack::embedded(&bytes[..32]).is_err());
     }
 
     #[test]

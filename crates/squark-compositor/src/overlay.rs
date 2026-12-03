@@ -495,12 +495,15 @@ mod tests {
                 &tick,
                 &root_tree,
                 &root_mirror,
-                &[EmbeddedDocument {
-                    id: child_doc_id,
-                    owner: DocumentId::ROOT.node(iframe_owner),
-                    fragments: &child_tree,
-                    mirror: &child_mirror,
-                }],
+                squark_types::render::WindowDocuments {
+                    children: &[EmbeddedDocument {
+                        id: child_doc_id,
+                        owner: DocumentId::ROOT.node(iframe_owner),
+                        fragments: &child_tree,
+                        mirror: &child_mirror,
+                    }],
+                    menu: None,
+                },
                 Default::default(),
             )
             .unwrap();

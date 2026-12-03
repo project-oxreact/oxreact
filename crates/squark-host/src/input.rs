@@ -1231,12 +1231,15 @@ mod tests {
             &root_mirror,
             ResourceSeq(0),
             1.0,
-            &[EmbeddedDocument {
-                id: child_doc,
-                owner: DocumentId::ROOT.node(iframe_owner),
-                fragments: &child_tree,
-                mirror: &child_mirror,
-            }],
+            squark_types::render::WindowDocuments {
+                children: &[EmbeddedDocument {
+                    id: child_doc,
+                    owner: DocumentId::ROOT.node(iframe_owner),
+                    fragments: &child_tree,
+                    mirror: &child_mirror,
+                }],
+                menu: None,
+            },
             Default::default(),
         )
         .unwrap();

@@ -47,8 +47,10 @@ pub trait DocumentEngine {
     fn observes_outer_viewport(&self) -> bool {
         false
     }
+    /// Sample this frame on the JS performance clock shared by its related documents.
     fn embedded_intersections(
         &mut self,
+        _time_origin: Instant,
         now: Instant,
         _ancestors: &[IntersectionEmbedding],
     ) -> Vec<IntersectionEntry> {

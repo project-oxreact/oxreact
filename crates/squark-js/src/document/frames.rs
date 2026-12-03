@@ -214,7 +214,11 @@ impl<'engine> FrameTree<'engine> {
             .ok_or_else(|| setup("frame quirks mode"))?;
         let opaque = args.get(5).is_true();
         let reuse = args.get(6).is_true() && !opaque;
-        if !matches!(url.as_str(), "about:blank" | "about:srcdoc") && url != base.as_str() {
+        if !matches!(
+            url.as_str(),
+            "about:blank" | "about:blank#blocked" | "about:srcdoc"
+        ) && url != base.as_str()
+        {
             return Err(setup("frame URL outside the app origin"));
         }
         let blank = FrameWindow {
@@ -330,7 +334,7 @@ impl<'engine> FrameTree<'engine> {
                 let retire = function(scope, api, "retireFrameDocument")?;
                 let retire = Global::new(scope, retire);
                 scope.set_context_slot(ActiveDocument(realm.document.clone(), retire));
-                if blank.url == "about:blank" {
+                if matches!(blank.url.as_str(), "about:blank" | "about:blank#blocked") {
                     let finish = Local::new(scope, &realm.finish);
                     call(scope, finish, &[doc.into()]).map_err(setup)?;
                 } else if !opaque {

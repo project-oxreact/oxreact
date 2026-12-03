@@ -172,6 +172,33 @@ impl fmt::Debug for EmbeddedDocument<'_> {
     }
 }
 
+/// Additional documents painted in one window presentation. Iframes paint
+/// at their DOM owners. The private menu paints last in window coordinates.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct WindowDocuments<'a> {
+    pub children: &'a [EmbeddedDocument<'a>],
+    pub menu: Option<MenuSnapshot<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct MenuSnapshot<'a> {
+    pub active: bool,
+    pub id: DocumentId,
+    pub fragments: &'a FragmentTree,
+    pub mirror: &'a dyn MirrorRead,
+    /// App viewport below the measured bar, in window CSS pixels.
+    pub app_viewport: crate::Rect,
+}
+
+impl fmt::Debug for MenuSnapshot<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MenuSnapshot")
+            .field("id", &self.id)
+            .field("app_viewport", &self.app_viewport)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Document-thread paint hooks. Only the render-side crates see the resulting frame.
 pub trait FramePainter {
     fn document_id(&self) -> DocumentId {
@@ -190,7 +217,7 @@ pub trait FramePainter {
         tick: &FrameTick,
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
-        _children: &[EmbeddedDocument<'_>],
+        _documents: WindowDocuments<'_>,
         _focus: FrameFocus,
     ) -> Result<FrameId, PaintError> {
         self.commit(tick, fragments, mirror)

@@ -18,6 +18,8 @@ use crate::{
 
 #[derive(Clone, Debug, Default)]
 pub struct HitTestTree {
+    /// Outside presses dismiss this presented menu before any app scrollbar default.
+    pub active_menu: Option<DocumentId>,
     pub(crate) document_spaces: Arc<BTreeMap<DocumentId, crate::TransformId>>,
     pub(crate) document_clips: Arc<BTreeMap<DocumentId, ClipId>>,
     /// Back-to-front CSS paint order.

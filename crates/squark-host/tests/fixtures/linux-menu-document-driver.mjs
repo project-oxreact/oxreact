@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import { PNG } from "pngjs";
 import { SquarkDriver } from "../../../../tests/compat/src/squark-driver.mjs";
 
 const [runtime, pack] = process.argv.slice(2);
 const driver = await SquarkDriver.launch({
-  binaryPath: runtime, args: [pack], headless: true, width: 230, height: 120,
+  binaryPath: runtime, args: [pack], headless: true, width: 230, height: 120, dpr: 5 / 3,
 });
 const generation = "9007199254740993";
 const model = { generation, items: [
@@ -21,6 +22,16 @@ try {
     document.addEventListener("menuaction", event => actions.push(event.detail));
     document.dispatchEvent(new CustomEvent("menumodel", { detail: ${JSON.stringify(model)} }));
   })()`);
+  // A short mnemonic label must paint in full even if the fractional raster
+  // scale rounds its measured width down. Compare with an unconstrained label.
+  await driver.waitForIdle();
+  const pixels = async () => PNG.sync.read(await driver.screenshot()).data;
+  const bar = await pixels();
+  await driver.eval(`document.querySelector("[role=menubar] .label").setAttribute("style",
+    "min-width:80px; overflow:visible; text-overflow:clip"), true`);
+  await driver.waitForIdle();
+  assert.ok(bar.equals(await pixels()), "File paints in full at fractional scale");
+  await driver.eval(`document.querySelector("[role=menubar] .label").removeAttribute("style"), true`);
   const color = scheme => driver.eval(`(() => {
     document.documentElement.setAttribute("style", ${JSON.stringify("color-scheme: " + scheme)});
     const bar = getComputedStyle(document.querySelector("[role=menubar]"));
