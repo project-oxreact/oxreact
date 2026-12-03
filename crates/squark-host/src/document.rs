@@ -295,6 +295,7 @@ pub(crate) fn runner<'pack>(
     } else {
         sources
     };
+    let child_painter = painter.child_painters();
     DocumentRunner::new_with_frame_factory(
         DocumentOptions {
             url: url.into(),
@@ -322,7 +323,7 @@ pub(crate) fn runner<'pack>(
             Ok(ChildDocumentServices {
                 canvas,
                 engine: Box::new(configure(child)),
-                painter: Box::new(Painter::new(Arc::default(), resources)),
+                painter: Box::new(child_painter(resources)),
             })
         })),
     )

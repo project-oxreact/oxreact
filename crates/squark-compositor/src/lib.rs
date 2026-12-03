@@ -68,6 +68,17 @@ impl Painter {
         }
     }
 
+    /// A child queries its own layout against the same presentation the user sees.
+    pub fn child_painters(&self) -> impl Fn(ResourceSender) -> Self + use<> {
+        let scroll = self.scroll.clone();
+        let hits = self.hit_snapshots.clone();
+        move |resources| {
+            Self::new(Arc::default(), resources)
+                .with_scroll_offsets(scroll.clone())
+                .with_hit_snapshots(hits.clone())
+        }
+    }
+
     pub fn with_scroll_offsets(mut self, scroll: Arc<ScrollOffsets>) -> Self {
         self.scroll = scroll;
         self
@@ -195,14 +206,16 @@ impl FramePainter for Painter {
         if !root.border_box.contains(point) {
             return None;
         }
-        let dpr = self
-            .previous
+        let presented = self.hit_snapshots.latest();
+        let dpr = presented
             .as_ref()
-            .map_or(1.0, |frame| frame.viewport.scale);
+            .map(|frame| frame.viewport.scale)
+            .or_else(|| self.previous.as_ref().map(|frame| frame.viewport.scale))
+            .unwrap_or(1.0);
         let (hit, mut properties) =
             build_hit_test_for_document(self.document_id(), fragments, mirror, dpr).ok()?;
         self.scroll.apply_presented(&mut properties);
-        if let Some(presented) = self.hit_snapshots.latest() {
+        if let Some(presented) = presented {
             if let Some(at) = presented.sampled_at {
                 properties.sample_animations(at);
             }
