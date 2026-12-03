@@ -68,6 +68,7 @@ impl std::error::Error for LoadError {}
 /// device or stylesheet set changed.
 pub struct Cascade<'a> {
     pack: &'a Pack,
+    packed_links: BTreeMap<NodeId, squark_assets::Script<'a>>,
     blob_resolver: Option<std::sync::Arc<squark_assets::BlobResolver>>,
     document_url: Url,
     media: MediaData,
@@ -141,19 +142,37 @@ impl<'a> Cascade<'a> {
         document_url: Url,
         media: MediaData,
     ) -> Result<(Document, BatchDecoder, Self), LoadError> {
-        enable_preferences();
         let initial = pack.document()?;
-        let quirks = match initial.quirks {
-            squark_assets::QuirksMode::Standards => QuirksMode::NoQuirks,
-            squark_assets::QuirksMode::LimitedQuirks => QuirksMode::LimitedQuirks,
-            squark_assets::QuirksMode::Quirks => QuirksMode::Quirks,
-        };
-        let mut document = Document::new(initial.id, quirks)?;
+        let (mut document, mut cascade) =
+            Self::empty(pack, document_url, media, initial.id, initial.quirks)?;
         let mut decoder = BatchDecoder::new(initial.id).map_err(LoadError::Journal)?;
         for bytes in initial.batches() {
             document.apply_journal(&mut decoder, bytes)?;
         }
+        cascade.packed_links = initial
+            .scripts()
+            .filter(|entry| entry.kind == ScriptKind::ExternalStylesheet)
+            .map(|entry| (entry.node, entry))
+            .collect();
+        Ok((document, decoder, cascade))
+    }
 
+    /// Create a fresh mirror and UA cascade. The pack supplies resources for
+    /// URLs in this document, including URLs relative to an inherited base.
+    pub fn empty(
+        pack: &'a Pack,
+        document_url: Url,
+        media: MediaData,
+        root: NodeId,
+        quirks: squark_assets::QuirksMode,
+    ) -> Result<(Document, Self), LoadError> {
+        enable_preferences();
+        let quirks = match quirks {
+            squark_assets::QuirksMode::Standards => QuirksMode::NoQuirks,
+            squark_assets::QuirksMode::LimitedQuirks => QuirksMode::LimitedQuirks,
+            squark_assets::QuirksMode::Quirks => QuirksMode::Quirks,
+        };
+        let document = Document::new(root, quirks)?;
         let mut media = media;
         media.quirks_mode = quirks;
         let mut stylist = Stylist::new(device(media.clone(), None), quirks);
@@ -170,9 +189,9 @@ impl<'a> Cascade<'a> {
         );
         Ok((
             document,
-            decoder,
             Self {
                 pack,
+                packed_links: BTreeMap::new(),
                 blob_resolver: None,
                 document_url,
                 media,
@@ -197,7 +216,7 @@ impl<'a> Cascade<'a> {
             document: sources,
             shadows,
             inline_styles,
-        } = self.sources(document)?;
+        } = self.sources(document);
         let inline_changed = inline_styles != self.inline_styles;
         let sheets_changed = self.sources != sources;
         let shadows_changed = self.shadow_sources != shadows;
@@ -759,13 +778,7 @@ impl<'a> Cascade<'a> {
         }
     }
 
-    fn sources(&self, document: &Document) -> Result<AuthorSources, LoadError> {
-        let initial = self.pack.document()?;
-        let links: BTreeMap<_, _> = initial
-            .scripts()
-            .filter(|entry| entry.kind == ScriptKind::ExternalStylesheet)
-            .map(|entry| (entry.node, entry))
-            .collect();
+    fn sources(&self, document: &Document) -> AuthorSources {
         let mut sheets = Vec::new();
         let mut shadows: BTreeMap<NodeId, Vec<Source>> = BTreeMap::new();
         let mut inline_styles = Vec::new();
@@ -819,7 +832,7 @@ impl<'a> Cascade<'a> {
                     {
                         continue;
                     }
-                    let (asset, url) = if let Some(entry) = links.get(&id) {
+                    let (asset, url) = if let Some(entry) = self.packed_links.get(&id) {
                         let path = entry.payload.to_string_lossy();
                         let Some(asset) = self.pack.entry(&path) else {
                             continue;
@@ -884,11 +897,11 @@ impl<'a> Cascade<'a> {
         for (&shadow, sources) in &mut shadows {
             sources.extend(adopted(shadow));
         }
-        Ok(AuthorSources {
+        AuthorSources {
             document: sheets,
             shadows,
             inline_styles,
-        })
+        }
     }
 }
 

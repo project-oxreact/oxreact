@@ -1169,3 +1169,62 @@ fn real_pack_engine_and_painter_commit_javascript_mutations() {
         r#""a b\n\nNEXT\n\nd\ne""#
     );
 }
+
+#[test]
+fn a_child_frame_flushes_once_and_only_the_window_publishes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    support::initialize_v8();
+    let origin = Instant::now();
+    let paints = Trace::default();
+    let child_calls = Trace::default();
+    let redraws = Arc::new(AtomicUsize::default());
+    let mut options = options(origin, true);
+    options.frame_demand = squark_types::render::FrameDemand::new({
+        let redraws = redraws.clone();
+        move || {
+            redraws.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let mut runner = DocumentRunner::new(
+        options,
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(Trace::default())),
+        Box::new(Paint(paints.clone())),
+        move || origin,
+    )
+    .unwrap();
+    let mut child_tick = tick(origin, 0, 0);
+    child_tick.viewport.css.width = 90.;
+    let child = runner
+        .add_child_document(
+            URL.into(),
+            &fixture(&[(
+                ScriptKind::InlineClassic,
+                "requestAnimationFrame(() => document.body.id = 'child-frame-' + innerWidth)",
+                URL,
+            )]),
+            sources(|_| None),
+            Box::new(Engine::new(child_calls.clone())),
+            Box::new(Paint(paints.clone())),
+            child_tick.into(),
+        )
+        .unwrap();
+    assert_eq!(redraws.load(Ordering::Relaxed), 1);
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert!(
+        child_calls
+            .borrow()
+            .iter()
+            .any(|call| call == "child-frame-90")
+    );
+    assert!(child_calls.borrow().iter().any(|call| call == "layout:1"));
+    assert_eq!(*paints.borrow(), ["paint:1"]);
+    runner.run_ready().unwrap();
+    assert_eq!(
+        redraws.load(Ordering::Relaxed),
+        1,
+        "an unchanged child must let the window sleep"
+    );
+    assert!(runner.remove_child_document(child));
+}

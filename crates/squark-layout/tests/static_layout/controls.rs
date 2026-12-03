@@ -7,7 +7,7 @@ use squark_journal::{BatchDecoder, BatchWriter};
 use squark_layout::StaticDocument;
 use squark_types::{
     NodeId, Point, Rect,
-    engine::{DecodedBatch, DocumentEngine, FrameInput, Query, QueryValue, SelectMode},
+    engine::{DocumentEngine, FrameInput, Query, QueryValue, SelectMode},
     fragment::{
         DecorationKind, Fragment, FragmentContent, FragmentKind, FragmentTree, PaintColor,
         PathCommand, SvgPaint,
@@ -16,7 +16,7 @@ use squark_types::{
     render::{FrameTick, Viewport, resource_channel},
 };
 
-use super::{BODY, Fixture, VIEWPORT, layout};
+use super::{BODY, Fixture, VIEWPORT, apply, layout};
 
 fn box_fragment(tree: &FragmentTree, owner: u32) -> &Fragment {
     tree.nodes
@@ -66,26 +66,6 @@ fn decoder(pack: &Pack) -> BatchDecoder {
         decoder.validate(bytes).unwrap().commit();
     }
     decoder
-}
-
-fn apply(engine: &mut StaticDocument<'_>, decoder: &mut BatchDecoder, writer: BatchWriter) {
-    for bytes in writer.finish() {
-        let batch = decoder.validate(&bytes).unwrap();
-        let records: Vec<_> = batch.records().collect();
-        let strings = batch.strings();
-        let storage: Vec<Vec<_>> = (0..strings.len())
-            .map(|index| strings.get(index as u32).unwrap().units().collect())
-            .collect();
-        let strings: Vec<_> = storage.iter().map(Vec::as_slice).collect();
-        engine
-            .flush(DecodedBatch {
-                records: &records,
-                strings: &strings,
-                staged_bytes: &[],
-            })
-            .unwrap();
-        batch.commit();
-    }
 }
 
 fn caret(engine: &mut StaticDocument<'_>, field: u32, offset: u32) -> Rect {
