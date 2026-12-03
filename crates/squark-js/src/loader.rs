@@ -498,7 +498,9 @@ extern "C" fn import_meta(
 ) {
     // SAFETY: V8 invokes the callback with this entered context.
     v8::callback_scope!(unsafe scope, context);
-    let loader = registry(scope);
+    let Some(loader) = scope.context_slot::<Loader>() else {
+        return;
+    };
     if let Some(key) = module.script_id().and_then(|id| loader.scripts.get(&id)) {
         let url = loader.modules[key].base.as_str().to_owned();
         if let (Some(key), Some(value)) =
@@ -516,6 +518,9 @@ fn dynamic_import<'s>(
     specifier: Local<'s, v8::String>,
     attributes: Local<'s, v8::FixedArray>,
 ) -> Option<Local<'s, v8::Promise>> {
+    if scope.context_slot::<Loader>().is_none() {
+        return throw(scope, "document has been removed");
+    }
     let name = name.to_rust_string_lossy(scope);
     let specifier = specifier.to_rust_string_lossy(scope);
     let loader = registry(scope);

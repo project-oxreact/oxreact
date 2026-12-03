@@ -2,7 +2,7 @@
 
 //! Bootstrap a packed document in a fresh context of the window isolate.
 
-use std::{cell::RefCell, pin::Pin, rc::Rc, sync::Arc, time::Instant};
+use std::{cell::RefCell, collections::BTreeMap, pin::Pin, rc::Rc, sync::Arc, time::Instant};
 
 use squark_types::{
     engine::{DocumentEngine, MediaState},
@@ -21,7 +21,7 @@ use crate::{
     bitmap,
     bootstrap::{self, PackedDocument},
     canvas, clone_value,
-    context_slots::ContextSlots,
+    context_slots::{ContextKey, ContextSlots},
     crypto, css, data, fonts, input,
     loader::{self, RUNTIME_ENTRY, RUNTIME_JOURNAL, ScriptSources},
     native, navigation, network, observer, platform,
@@ -42,14 +42,14 @@ pub(super) struct RealmInit<'pack, 'engine> {
 pub(super) struct DocumentIsolate<'engine> {
     v8: v8::OwnedIsolate,
     // Context bindings point into these allocations. Drop the isolate first.
-    bridges: Vec<Pin<Box<RefCell<Bridge<'engine>>>>>,
+    bridges: BTreeMap<ContextKey, Pin<Box<RefCell<Bridge<'engine>>>>>,
 }
 
 impl<'engine> DocumentIsolate<'engine> {
     pub(super) fn new() -> Self {
         Self {
             v8: v8::Isolate::new(Default::default()),
-            bridges: Vec::new(),
+            bridges: BTreeMap::new(),
         }
     }
 
@@ -72,21 +72,52 @@ impl<'engine> DocumentIsolate<'engine> {
         &mut self,
         init: RealmInit<'_, 'engine>,
     ) -> Result<Realm, DocumentError> {
+        self.create(init, false)
+    }
+
+    pub(super) fn bootstrap_child(
+        &mut self,
+        init: RealmInit<'_, 'engine>,
+    ) -> Result<Realm, DocumentError> {
+        self.create(init, true)
+    }
+
+    fn create(
+        &mut self,
+        init: RealmInit<'_, 'engine>,
+        child: bool,
+    ) -> Result<Realm, DocumentError> {
         v8::scope!(let scope, &mut self.v8);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
-        let before = self.bridges.len();
-        let realm = init.install(scope, |scope, bridge| {
-            self.bridges.push(Box::pin(RefCell::new(bridge)));
-            // SAFETY: The allocation is pinned in this owner, which disposes
-            // V8 first. On failure the context registration is removed first.
-            unsafe { bindings::register(scope, self.bridges.last().unwrap()) };
+        let realm = init.install(scope, child, |scope, bridge| {
+            let key = ContextKey::current(scope).expect("installed context slots");
+            let bridge = self
+                .bridges
+                .entry(key)
+                .or_insert_with(|| Box::pin(RefCell::new(bridge)));
+            // SAFETY: The allocation stays pinned until context slots are
+            // cleared or the window disposes the isolate.
+            unsafe { bindings::register(scope, bridge) };
         });
         if realm.is_err() {
+            let key = ContextKey::current(scope);
+            context.detach_global();
             scope.clear_context_slots();
-            self.bridges.truncate(before);
+            if let Some(key) = key {
+                self.bridges.remove(&key);
+            }
         }
         realm
+    }
+
+    pub(super) fn retire(&mut self, mut realm: Realm) {
+        let key = realm.key;
+        self.enter(&mut realm, |scope, _| {
+            scope.get_current_context().detach_global();
+            scope.clear_context_slots();
+        });
+        self.bridges.remove(&key);
     }
 }
 
@@ -94,6 +125,7 @@ impl<'engine> RealmInit<'_, 'engine> {
     fn install(
         self,
         scope: &mut PinScope<'_, '_>,
+        child: bool,
         register: impl FnOnce(&mut PinScope<'_, '_>, Bridge<'engine>),
     ) -> Result<Realm, DocumentError> {
         let RealmInit {
@@ -145,6 +177,9 @@ impl<'engine> RealmInit<'_, 'engine> {
         observer::install(scope, host)
             .ok_or_else(|| setup("failed to install observer bindings"))?;
         css::install(scope, host).ok_or_else(|| setup("failed to install stylesheet bindings"))?;
+        if child {
+            guard_child_bindings(scope, host).ok_or_else(|| setup("child document bindings"))?;
+        }
         let global = context.global(scope);
         set(scope, global, "__squark", host.into())
             .ok_or_else(|| setup("failed to install __squark"))?;
@@ -322,6 +357,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             })
             .collect();
         Ok(Realm {
+            key: ContextKey::current(scope).unwrap(),
             context: Global::new(scope, context),
             tasks,
             flush: Global::new(scope, flush),
@@ -363,5 +399,38 @@ impl<'engine> RealmInit<'_, 'engine> {
             clock,
             test_control: options.test_control,
         })
+    }
+}
+
+// A saved DOM method can still call its original host after the frame is
+// removed. Check the callee's context before touching any retired Rust state.
+fn guard_child_bindings(scope: &mut PinScope<'_, '_>, host: Local<Object>) -> Option<()> {
+    let keys = host.get_own_property_names(scope, Default::default())?;
+    for index in 0..keys.length() {
+        let key = keys.get_index(scope, index)?;
+        let value = host.get(scope, key)?;
+        if value.is_function() {
+            let guarded = Function::builder(call_child_binding)
+                .data(value)
+                .build(scope)?;
+            host.set(scope, key, guarded.into())?;
+        }
+    }
+    Some(())
+}
+
+fn call_child_binding(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut result: v8::ReturnValue,
+) {
+    if scope.get_current_context().get_microtask_queue().is_none() {
+        bindings::throw(scope, "document has been removed", false);
+        return;
+    }
+    let binding = Local::<Function>::try_from(args.data()).unwrap();
+    let values: Vec<_> = (0..args.length()).map(|i| args.get(i)).collect();
+    if let Some(value) = binding.call(scope, args.this().into(), &values) {
+        result.set(value);
     }
 }

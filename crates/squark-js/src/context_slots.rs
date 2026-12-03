@@ -11,7 +11,17 @@ use std::{
 
 use v8::PinScope;
 
-struct ContextKey(u64);
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct ContextKey(u64);
+
+impl ContextKey {
+    pub(crate) fn current(scope: &PinScope<'_, '_>) -> Option<Self> {
+        scope
+            .get_current_context()
+            .get_slot::<Self>()
+            .map(|key| *key)
+    }
+}
 
 type Slots = HashMap<TypeId, Box<dyn Any>>;
 

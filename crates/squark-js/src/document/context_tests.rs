@@ -215,3 +215,125 @@ fn documents_on_one_isolate_have_separate_constructors_journals_and_selectors() 
     assert_eq!((&*first.name, &*first.value), ("data-first", "first"));
     assert_eq!((&*second.name, &*second.value), ("data-second", "second"));
 }
+
+#[test]
+fn window_turns_drive_live_children_and_discard_retired_work() {
+    use super::{DocumentRunner, InitialViewport};
+    use std::{
+        cell::Cell,
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    crate::initialize_test_v8();
+    let logs = [RefCell::default(), RefCell::default(), RefCell::default()];
+    let mut init = document(&logs[0], false);
+    let tick = init.options.initial_tick;
+    let now = Rc::new(Cell::new(tick.vsync));
+    let redraws = Arc::new(AtomicUsize::default());
+    init.options.frame_demand = squark_types::render::FrameDemand::new({
+        let redraws = redraws.clone();
+        move || {
+            redraws.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let mut runner = DocumentRunner::new(
+        init.options,
+        init.packed,
+        init.sources,
+        init.engine,
+        init.painter,
+        {
+            let now = now.clone();
+            move || now.get()
+        },
+    )
+    .unwrap();
+    let mut attach = |log| {
+        let child = document(log, false);
+        runner
+            .add_child_document(
+                child.options.url,
+                child.packed,
+                child.sources,
+                child.engine,
+                child.painter,
+                InitialViewport::from(tick),
+            )
+            .unwrap()
+    };
+    let removed = attach(&logs[1]);
+    let survivor = attach(&logs[2]);
+    // Each realm allocates its own first timer ID. Each posted-message
+    // callback completes its promise reaction before the next task.
+    for child in &mut runner.children {
+        runner.isolate.enter(child, |scope, _| {
+            assert!(eval(scope, "
+                globalThis.events = [];
+                const timer = setTimeout(() => events.push('timer'), 5);
+                const ports = new MessageChannel();
+                ports.port1.onmessage = e => {
+                    events.push(e.data);
+                    Promise.resolve().then(() => events.push('micro'));
+                };
+                ports.port2.postMessage('one');
+                ports.port2.postMessage('two');
+                requestAnimationFrame(t => { events.push('raf' + t); requestAnimationFrame(() => {}); });
+                fetch('/shared.js').then(r => r.text()).then(() => events.push('fetch'));
+                timer === 1
+            ").is_true());
+        });
+    }
+    assert_eq!(runner.next_wakeup(), Some(Duration::ZERO));
+    runner.run_ready().unwrap();
+    assert_eq!(redraws.load(Ordering::Relaxed), 1);
+    for child in &mut runner.children {
+        runner.isolate.enter(child, |scope, _| {
+            assert!(eval(scope, "events.includes('fetch') && events.filter(x => x !== 'fetch').join() === 'one,micro,two,micro'").is_true());
+        });
+    }
+    assert_eq!(runner.next_wakeup(), Some(Duration::from_millis(5)));
+    let (old_events, old_now) = runner.isolate.enter(&mut runner.children[0], |scope, _| {
+        eval(
+            scope,
+            "
+            queueMicrotask(() => events.push('stale microtask'));
+            ports.port2.postMessage('stale message');
+            fetch('/shared.js').then(() => events.push('stale fetch'));
+        ",
+        );
+        let events = Local::<v8::Array>::try_from(eval(scope, "events")).unwrap();
+        let now = Local::<v8::Function>::try_from(eval(scope, "__squark.now")).unwrap();
+        (Global::new(scope, events), Global::new(scope, now))
+    });
+    assert!(runner.remove_child_document(removed));
+    assert!(!runner.remove_child_document(removed));
+    now.set(tick.vsync + Duration::from_millis(5));
+    runner.run_ready().unwrap();
+    runner.realm.demand.begin_tick();
+    runner
+        .animation_callbacks(FrameTick {
+            vsync: now.get(),
+            ..tick
+        })
+        .unwrap();
+    assert_eq!(
+        redraws.load(Ordering::Relaxed),
+        2,
+        "child requested another frame"
+    );
+    runner.isolate.enter(&mut runner.children[0], |scope, _| {
+        assert!(eval(scope, "events.slice(-2).join() === 'timer,raf5'").is_true());
+        assert_eq!(Local::new(scope, old_events).length(), 5);
+        let saved = Local::new(scope, old_now);
+        let receiver = v8::undefined(scope);
+        v8::tc_scope!(let scope, scope);
+        assert!(saved.call(scope, receiver.into(), &[]).is_none());
+        assert!(
+            scope.has_caught(),
+            "saved host call after document retirement"
+        );
+    });
+    assert!(runner.remove_child_document(survivor));
+    assert!(runner.next_wakeup().is_none());
+}

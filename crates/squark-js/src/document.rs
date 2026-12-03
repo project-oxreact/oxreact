@@ -5,6 +5,7 @@
 mod context;
 #[cfg(test)]
 mod context_tests;
+mod scheduling;
 use context::{DocumentIsolate, RealmInit};
 
 use std::{
@@ -35,6 +36,7 @@ use v8::{Function, Global, Local, Object, PinScope, Value};
 use crate::{
     DocumentShutdown,
     bindings::{get, set, with_bridge},
+    context_slots::ContextKey,
     css, fonts,
     input::{self, QueuedInput},
     loader::{self, ScriptSources},
@@ -115,6 +117,10 @@ impl fmt::Display for DocumentError {
 
 impl std::error::Error for DocumentError {}
 
+/// Identifies one child document generation inside its window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChildDocumentId(ContextKey);
+
 #[derive(Debug)]
 pub enum DocumentTask {
     Frame(FrameTick),
@@ -127,6 +133,8 @@ pub enum DocumentTask {
     AnimationEvent(AnimationEvent),
     ResourceLayoutChanged,
     NetworkReady,
+    /// A child network, worker or native inbox has work.
+    ChildReady(ChildDocumentId),
     /// A native module replied or emitted an event (coalesced).
     NativeReady,
     /// A worker posted a message, failed or closed (coalesced).
@@ -212,6 +220,7 @@ struct StartupScript {
 }
 
 struct Realm {
+    key: ContextKey,
     context: Global<v8::Context>,
     tasks: TaskLoop,
     flush: Global<Function>,
@@ -256,6 +265,9 @@ struct Realm {
 
 pub struct DocumentRunner<'engine> {
     realm: Realm,
+    children: Vec<Realm>,
+    next_turn: usize,
+    wake_sender: Option<Sender<DocumentTask>>,
     shutdown: DocumentShutdown,
     // Realm handles drop before their isolate.
     isolate: DocumentIsolate<'engine>,
@@ -334,6 +346,9 @@ impl<'engine> DocumentRunner<'engine> {
             Ok(())
         })?;
         Ok(Self {
+            children: Vec::new(),
+            next_turn: 0,
+            wake_sender: None,
             realm,
             shutdown,
             isolate,
@@ -343,28 +358,13 @@ impl<'engine> DocumentRunner<'engine> {
     /// Wake the document queue when squark-net delivers a packet. The owner
     /// must send Shutdown even if its other document senders are dropped.
     pub fn set_network_wakeup(&mut self, sender: Sender<DocumentTask>) {
-        self.with_realm(|scope, realm| {
-            let queued = Arc::clone(&realm.network_queued);
-            let network_sender = sender.clone();
-            network::set_waker(scope, move || {
-                if !queued.swap(true, Ordering::AcqRel) {
-                    let _ = network_sender.send(DocumentTask::NetworkReady);
-                }
+        self.wake_sender = Some(sender.clone());
+        self.with_realm(|scope, realm| realm.set_wakers(scope, &sender, None));
+        for child in &mut self.children {
+            self.isolate.enter(child, |scope, realm| {
+                realm.set_wakers(scope, &sender, Some(ChildDocumentId(realm.key)))
             });
-            let queued = Arc::clone(&realm.native_queued);
-            let native_sender = sender.clone();
-            native::set_waker(scope, move || {
-                if !queued.swap(true, Ordering::AcqRel) {
-                    let _ = native_sender.send(DocumentTask::NativeReady);
-                }
-            });
-            let queued = Arc::clone(&realm.worker_queued);
-            worker::set_waker(scope, move || {
-                if !queued.swap(true, Ordering::AcqRel) {
-                    let _ = sender.send(DocumentTask::WorkerReady);
-                }
-            });
-        });
+        }
     }
 
     /// Receive frame ticks and test-control work on the document thread. A
@@ -377,6 +377,12 @@ impl<'engine> DocumentRunner<'engine> {
         let mut messages = VecDeque::new();
         let result = self.run_queue(&receiver, &mut messages, &mut committed);
         self.shutdown.close();
+        for realm in &mut self.children {
+            self.isolate.enter(realm, |scope, _| {
+                native::close(scope);
+                worker::close_all(scope);
+            });
+        }
         self.with_realm(|scope, _| {
             native::close(scope);
             worker::close_all(scope);
@@ -419,12 +425,14 @@ impl<'engine> DocumentRunner<'engine> {
         else {
             return;
         };
-        self.with_realm(|scope, realm| {
-            let drain = Local::new(scope, &realm.drain_indexed_db);
-            let _ = call(scope, drain, &[]);
-            let flush = Local::new(scope, &realm.flush_local_storage);
-            let _ = call(scope, flush, &[]);
-        });
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            self.isolate.enter(realm, |scope, realm| {
+                let drain = Local::new(scope, &realm.drain_indexed_db);
+                let _ = call(scope, drain, &[]);
+                let flush = Local::new(scope, &realm.flush_local_storage);
+                let _ = call(scope, flush, &[]);
+            });
+        }
         drop(done);
         let _ = watchdog.join();
     }
@@ -510,6 +518,13 @@ impl<'engine> DocumentRunner<'engine> {
                     } => self.scroll_sync(frame, tick, &offsets)?,
                     DocumentTask::AnimationEvent(event) => self.animation_event(event)?,
                     DocumentTask::ResourceLayoutChanged => self.resource_layout_changed(),
+                    DocumentTask::ChildReady(id) => {
+                        if let Some(child) = self.children.iter().find(|realm| realm.key == id.0) {
+                            child.network_queued.store(false, Ordering::Release);
+                            child.worker_queued.store(false, Ordering::Release);
+                            child.native_queued.store(false, Ordering::Release);
+                        }
+                    }
                     DocumentTask::NetworkReady => {
                         self.realm.network_queued.store(false, Ordering::Release)
                     }
@@ -566,20 +581,8 @@ impl<'engine> DocumentRunner<'engine> {
     /// nothing else ready it ends in an idle period, kept to the task budget
     /// while a frame is wanted so that idle callbacks cannot delay it.
     pub fn run_ready(&mut self) -> Result<(), DocumentError> {
-        self.enter(|scope, realm| {
-            realm.ready(scope, (realm.clock)() + TASK_BUDGET)?;
-            realm.dispatch_media(scope)?;
-            let budget = if realm.request_frame_if_needed(scope) {
-                TASK_BUDGET.as_secs_f64() * 1000.0
-            } else {
-                MAX_IDLE_PERIOD_MS
-            };
-            if let Err(error) = realm.tasks.run_idle(scope, budget) {
-                report_message(scope, &error.to_string());
-            }
-            realm.request_frame_if_needed(scope);
-            Ok(())
-        })
+        self.run_tasks((self.realm.clock)() + TASK_BUDGET)?;
+        self.run_idle()
     }
 
     fn update_viewport(
@@ -799,27 +802,9 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn commit_frame(&mut self, tick: FrameTick) -> Result<FrameResult, DocumentError> {
+        self.run_tasks(tick.commit_deadline.min((self.realm.clock)() + TASK_BUDGET))?;
+        self.animation_callbacks(tick)?;
         self.enter(|scope, realm| {
-            realm.ready(
-                scope,
-                tick.commit_deadline.min((realm.clock)() + TASK_BUDGET),
-            )?;
-            if std::mem::take(&mut realm.viewport_changed) {
-                let global = scope.get_current_context().global(scope);
-                let resize = Local::new(scope, &realm.resize);
-                call(scope, resize, &[global.into()]).map_err(js_error)?;
-                realm.tasks.checkpoint_after_startup(scope);
-            }
-            realm.deliver_scroll_offsets(scope)?;
-            let scroll = Local::new(scope, &realm.dispatch_scroll);
-            call(scope, scroll, &[]).map_err(js_error)?;
-            realm.tasks.checkpoint_after_startup(scope);
-            realm.dispatch_media(scope)?;
-            let time = millis(tick.vsync, realm.origin);
-            if let Err(error) = realm.tasks.run_animation(scope, time) {
-                report_message(scope, &error.to_string());
-            }
-            realm.advance_startup(scope)?;
             realm.layout(scope)?;
             let resize = realm.deliver_resize_observers(scope)?;
             realm.run_focus_fixup(scope)?;
@@ -942,25 +927,7 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn next_wakeup(&mut self) -> Option<Duration> {
-        self.with_realm(|scope, realm| {
-            if realm.tasks.has_posted_tasks(scope) {
-                return Some(Duration::ZERO);
-            }
-            let now = millis((realm.clock)(), realm.origin);
-            let until = |deadline: f64| {
-                Duration::try_from_secs_f64((deadline - now).max(0.0) / 1000.0).ok()
-            };
-            let timer = realm.tasks.next_timer_deadline(scope).and_then(until);
-            let idle = realm.tasks.idle_wakeup(scope).and_then(until);
-            timer
-                .into_iter()
-                .chain(idle)
-                .chain(network::wakeup(scope))
-                .chain(native::wakeup(scope))
-                .chain(worker::wakeup(scope))
-                .chain(wasm::wakeup(scope))
-                .min()
-        })
+        self.realms_wakeup(true)
     }
 
     fn enter<T>(
@@ -1068,18 +1035,9 @@ impl Realm {
         &mut self,
         scope: &mut PinScope<'_, '_>,
         deadline: Instant,
+        limit: usize,
     ) -> Result<(), DocumentError> {
-        let platform = v8::V8::get_current_platform();
-        for _ in 0..MAX_TASKS {
-            if !v8::Platform::pump_message_loop(&platform, scope, false) {
-                break;
-            }
-            self.tasks.checkpoint_after_startup(scope);
-            if (self.clock)() >= deadline {
-                break;
-            }
-        }
-        for _ in 0..MAX_TASKS {
+        for _ in 0..limit {
             let Some(event) = network::next(scope) else {
                 break;
             };
@@ -1094,7 +1052,7 @@ impl Realm {
         }
         if let Some(dispatch) = &self.native {
             let dispatch = Local::new(scope, dispatch);
-            for _ in 0..MAX_TASKS {
+            for _ in 0..limit {
                 let Some(message) = native::next(scope) else {
                     break;
                 };
@@ -1109,7 +1067,7 @@ impl Realm {
         }
         if let Some(dispatch) = &self.workers {
             let dispatch = Local::new(scope, dispatch);
-            for _ in 0..MAX_TASKS {
+            for _ in 0..limit {
                 let Some(packet) = worker::next(scope) else {
                     break;
                 };
@@ -1123,7 +1081,7 @@ impl Realm {
             }
         }
         let deadline = millis(deadline, self.origin);
-        if let Err(error) = self.tasks.run_ready(scope, deadline, MAX_TASKS) {
+        if let Err(error) = self.tasks.run_ready(scope, deadline, limit) {
             report_message(scope, &error.to_string());
         }
         if loader::advance_dev(scope) {
