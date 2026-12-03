@@ -405,6 +405,7 @@ pub(crate) fn build_resolved_hit_test(
 
 fn prepare(tree: &FragmentTree) -> Result<(PropertyBuilder, Vec<PaintFragment<'_>>), PaintError> {
     let mut properties = PropertyBuilder::new();
+    properties.document = tree.document;
     let mut fragments = Vec::new();
     let mut visited = HashSet::new();
     let mut pending = vec![(tree.root, None)];
@@ -560,7 +561,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn push_with(&mut self, properties: PropertyRefs, bounds: Rect, primitive: Primitive) {
         if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
             self.list.push(DisplayItem {
-                document: squark_types::DocumentId::ROOT,
+                document: self.properties.document,
                 id: ItemId(self.fragment.id, self.slot),
                 bounds,
                 properties,

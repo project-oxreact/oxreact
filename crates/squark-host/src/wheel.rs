@@ -9,7 +9,7 @@ use squark_compositor::ScrollOffsets;
 use squark_js::document::{DocumentError, DocumentTask, InputResult};
 use squark_paint::{HitSnapshot, hit_test};
 use squark_types::{
-    NodeId,
+    DocumentNode,
     host::{DeltaMode, Input, InputTask, ListenerFlags},
 };
 
@@ -22,7 +22,7 @@ pub(crate) struct InputQueue {
 
 struct Wheel {
     snapshot: Arc<HitSnapshot>,
-    chain: Box<[NodeId]>,
+    chain: Box<[DocumentNode]>,
     delta: [f64; 2],
     mode: DeltaMode,
     request: u32,

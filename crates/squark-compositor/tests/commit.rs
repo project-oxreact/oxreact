@@ -422,7 +422,12 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     let pointer = Point { x: 15.0, y: 5.0 };
     assert!(hit_test(&visible, pointer).is_none());
 
-    assert!(scroll.wheel(&visible, &[NodeId::NONE], [0.0, 12.0], DeltaMode::Pixel));
+    assert!(scroll.wheel(
+        &visible,
+        &[squark_types::DocumentId::ROOT.node(NodeId::NONE)],
+        [0.0, 12.0],
+        DeltaMode::Pixel
+    ));
     assert!(
         compositor
             .adopt_latest(tick.viewport, ResourceSeq(0))
@@ -440,7 +445,7 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     assert_eq!(
         compositor.take_scroll_echo(),
         [ScrollOffset {
-            owner: NodeId::NONE,
+            owner: squark_types::DocumentId::ROOT.node(NodeId::NONE),
             offset: Point { x: 0.0, y: 12.0 },
             generation: 1,
         }]
@@ -459,7 +464,7 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
         0.
     );
     let thumb = squark_compositor::ScrollbarTarget {
-        owner: NodeId::NONE,
+        owner: squark_types::DocumentId::ROOT.node(NodeId::NONE),
         slot: 1,
         part: squark_types::fragment::ScrollbarPart::Thumb,
     };

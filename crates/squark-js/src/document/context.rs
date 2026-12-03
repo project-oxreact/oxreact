@@ -243,6 +243,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         let replay = function(scope, api, "bootstrapDocument")?;
         let (document, decoder) =
             bootstrap::replay_document(scope, &packed, replay, journal).map_err(setup)?;
+        let document_id = painter.document_id();
         let bridge = Bridge {
             shutdown,
             engine,
@@ -414,6 +415,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             })
             .collect();
         Ok(Realm {
+            document_id,
             key: ContextKey::current(scope).unwrap(),
             context: Global::new(scope, context),
             navigation,
@@ -452,7 +454,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             scripts,
             pending: None,
             started: false,
-            document_id: packed.header.document_node_id,
+            document_node: packed.header.document_node_id,
             origin,
             clock,
             test_control: options.test_control,

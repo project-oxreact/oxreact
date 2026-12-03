@@ -49,6 +49,7 @@ fn ink() -> PaintValues {
 
 fn tree(fragments: impl IntoIterator<Item = Fragment>) -> FragmentTree {
     FragmentTree {
+        document: squark_types::DocumentId::ROOT,
         root: FragmentId(1),
         nodes: fragments
             .into_iter()
@@ -323,7 +324,10 @@ fn property_trees_preserve_ancestor_clips_and_transform_spaces() {
         scroller.properties.transform
     );
     assert_eq!(child.properties.effect, scroller.properties.effect);
-    assert_eq!(&*frame.hit_test.regions[1].scroll_chain, &[node(2)]);
+    assert_eq!(
+        &*frame.hit_test.regions[1].scroll_chain,
+        &[squark_types::DocumentId::ROOT.node(node(2))]
+    );
     assert_eq!(props.scrolls[1].initial_offset, point(2.0, 3.0));
     assert_eq!(props.scrolls[1].generation, 7);
     let hit = |x, y| hit_test_tree(&frame.hit_test, props, point(x, y));
@@ -733,7 +737,11 @@ fn presented_overlay_hits_respect_visibility_transforms_and_occlusion() {
     );
     assert!(snapshot.scrollbar_at(point(115., 14.)).is_none());
     let outside = snapshot
-        .captured_scrollbar(node(2), 1, point(160., 250.))
+        .captured_scrollbar(
+            squark_types::DocumentId::ROOT.node(node(2)),
+            1,
+            point(160., 250.),
+        )
         .unwrap();
     assert_eq!(outside.local, point(140., 250.));
 }

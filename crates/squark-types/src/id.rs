@@ -7,6 +7,20 @@ pub struct DocumentId(pub u64);
 
 impl DocumentId {
     pub const ROOT: Self = Self(0);
+
+    pub const fn node(self, node: NodeId) -> DocumentNode {
+        DocumentNode {
+            document: self,
+            node,
+        }
+    }
+}
+
+/// A node addressed across documents on one window's channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DocumentNode {
+    pub document: DocumentId,
+    pub node: NodeId,
 }
 
 /// A node's id as the journal carries it: a slot index in the low 24 bits and

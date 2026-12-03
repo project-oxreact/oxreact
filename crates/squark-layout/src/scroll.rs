@@ -42,6 +42,7 @@ impl ScrollState {
                 offset,
                 generation,
             } = *scroll;
+            let owner = owner.node;
             if self.fragments.contains_key(&owner)
                 && offset.x.is_finite()
                 && offset.y.is_finite()

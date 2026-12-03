@@ -27,4 +27,7 @@ pub use gradient::resolve_gradient;
 pub use hit::*;
 pub use properties::*;
 pub use scrollbar::{Scrollbar, ScrollbarGeometry, ScrollbarInteraction};
-pub use shared::{build_frame, build_hit_test, resolve_length, resolve_position};
+pub use shared::{
+    build_frame, build_frame_for_document, build_hit_test, build_hit_test_for_document,
+    resolve_length, resolve_position,
+};

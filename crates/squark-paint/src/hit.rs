@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Instant};
 
 use kurbo::Shape;
 use squark_types::{
-    NodeId, Point, Rect, Size,
+    DocumentNode, NodeId, Point, Rect, Size,
     fragment::Cursor,
     host::ListenerFlags,
     render::{FrameId, Viewport},
@@ -30,7 +30,7 @@ pub struct HitRegion {
     pub cursor: Cursor,
     pub pointer_events: bool,
     pub listeners: ListenerFlags,
-    pub scroll_chain: Box<[NodeId]>,
+    pub scroll_chain: Box<[DocumentNode]>,
     pub scrollbar: Option<ScrollbarRegion>,
 }
 
@@ -56,7 +56,7 @@ pub struct Hit {
     pub target: NodeId,
     pub cursor: Cursor,
     pub listeners: ListenerFlags,
-    pub scroll_chain: Box<[NodeId]>,
+    pub scroll_chain: Box<[DocumentNode]>,
 }
 
 #[derive(Debug)]
@@ -93,7 +93,7 @@ impl HitSnapshot {
     /// the viewport and across resize. The latest presentation supplies the range.
     pub fn captured_scrollbar(
         &self,
-        owner: NodeId,
+        owner: DocumentNode,
         slot: usize,
         point: Point,
     ) -> Option<ScrollbarHit<'_>> {

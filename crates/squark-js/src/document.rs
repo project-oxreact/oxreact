@@ -225,6 +225,7 @@ struct StartupScript {
 }
 
 struct Realm {
+    document_id: squark_types::DocumentId,
     key: ContextKey,
     context: Global<v8::Context>,
     navigation: Option<Global<Function>>,
@@ -263,7 +264,7 @@ struct Realm {
     scripts: VecDeque<StartupScript>,
     pending: Option<Global<v8::Promise>>,
     started: bool,
-    document_id: NodeId,
+    document_node: NodeId,
     origin: Instant,
     clock: Rc<dyn Fn() -> Instant>,
     test_control: bool,
@@ -672,20 +673,39 @@ impl<'engine> DocumentRunner<'engine> {
         tick: u64,
         offsets: &[ScrollOffset],
     ) -> Result<(), DocumentError> {
-        self.enter(|scope, realm| {
-            realm.flush(scope)?;
-            with_bridge(scope, |bridge| {
-                bridge.update_scroll()?;
-                bridge
-                    .scroll_delivery
-                    .extend(bridge.input.scroll.update(frame, tick, offsets));
+        self.shutdown.check()?;
+        self.sync_frame_tree();
+        let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for &sample in offsets {
+            groups
+                .entry(sample.owner.document)
+                .or_default()
+                .push(sample);
+        }
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            let Some(samples) = groups.remove(&realm.document_id) else {
+                continue;
+            };
+            self.isolate.enter(realm, |scope, realm| {
+                if frames::retired(scope) || ContextKey::current(scope) != Some(realm.key) {
+                    return Ok(());
+                }
+                realm.flush(scope)?;
+                with_bridge(scope, |bridge| {
+                    bridge.update_scroll()?;
+                    bridge
+                        .scroll_delivery
+                        .extend(bridge.input.scroll.update(frame, tick, &samples));
+                    Ok(())
+                })?;
+                if realm.deliver_scroll_offsets(scope)? && !realm.in_frame {
+                    realm.demand.request_frame();
+                }
                 Ok(())
             })?;
-            if realm.deliver_scroll_offsets(scope)? && !realm.in_frame {
-                realm.demand.request_frame();
-            }
-            Ok(())
-        })
+        }
+        self.sync_frame_tree();
+        self.shutdown.check()
     }
 
     pub fn image_result(
@@ -908,7 +928,7 @@ impl<'engine> DocumentRunner<'engine> {
             realm.flush(scope)?;
             let result = with_bridge(scope, |bridge| {
                 let node = bridge.query(Query::Selector {
-                    scope: realm.document_id,
+                    scope: realm.document_node,
                     selector,
                     mode: SelectMode::First,
                 })?;

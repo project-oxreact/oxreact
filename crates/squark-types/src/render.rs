@@ -122,6 +122,10 @@ pub enum DragImageFallback {
 
 /// Document-thread paint hooks. Only the render-side crates see the resulting frame.
 pub trait FramePainter {
+    fn document_id(&self) -> DocumentId {
+        DocumentId::ROOT
+    }
+
     fn commit(
         &mut self,
         tick: &FrameTick,

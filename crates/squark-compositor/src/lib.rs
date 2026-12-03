@@ -14,7 +14,8 @@ use std::{sync::Arc, time::Instant};
 use arc_swap::ArcSwapOption;
 use squark_paint::{
     AnimationSample, CommittedFrame, Damage, DragOverlay, Frame, FramePublication, HitSnapshot,
-    build_drag_image, build_frame, build_hit_test, frame_damage, hit_test_tree,
+    build_drag_image, build_frame_for_document, build_hit_test_for_document, frame_damage,
+    hit_test_tree,
 };
 use squark_types::{
     NodeId, Point, ScrollOffset,
@@ -83,6 +84,10 @@ impl Painter {
 }
 
 impl FramePainter for Painter {
+    fn document_id(&self) -> squark_types::DocumentId {
+        self.resources.document()
+    }
+
     fn commit(
         &mut self,
         tick: &FrameTick,
@@ -131,7 +136,13 @@ impl FramePainter for Painter {
                 }
             }
             previous => {
-                let mut frame = build_frame(fragments, mirror, watermark, tick.viewport.scale)?;
+                let mut frame = build_frame_for_document(
+                    self.document_id(),
+                    fragments,
+                    mirror,
+                    watermark,
+                    tick.viewport.scale,
+                )?;
                 if let Some(previous) = previous {
                     frame.damage = frame_damage(previous, viewport, &frame);
                 }
@@ -169,7 +180,8 @@ impl FramePainter for Painter {
             .previous
             .as_ref()
             .map_or(1.0, |frame| frame.viewport.scale);
-        let (hit, mut properties) = build_hit_test(fragments, mirror, dpr).ok()?;
+        let (hit, mut properties) =
+            build_hit_test_for_document(self.document_id(), fragments, mirror, dpr).ok()?;
         self.scroll.apply_presented(&mut properties);
         if let Some(presented) = self.hit_snapshots.latest() {
             if let Some(at) = presented.sampled_at {

@@ -213,23 +213,24 @@ fn real_frame_runner(
 ) {
     support::initialize_v8();
     let (resources, updates) = resource_channel();
-    let painter = || Box::new(Paint(Trace::default()));
+    let painter = |resources| Box::new(Painter::new(Arc::default(), resources));
     let runner = DocumentRunner::new_with_frame_factory(
         options(origin, true),
         pack.entry(DOCUMENT_PATH).unwrap().bytes,
         sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
         Box::new(StaticDocument::from_pack(pack, URL.parse().unwrap(), resources.clone()).unwrap()),
-        painter(),
+        painter(resources.clone()),
         Instant::now,
         Default::default(),
         Some(Box::new(move |root, quirks, base| {
+            let resources = resources.child_document().unwrap();
             Ok(ChildDocumentServices {
                 canvas: None,
                 engine: Box::new(
                     StaticDocument::blank(pack, root, quirks, base.clone(), resources.clone())
                         .unwrap(),
                 ),
-                painter: painter(),
+                painter: painter(resources),
             })
         })),
     )
@@ -365,5 +366,51 @@ fn attached_and_navigated_frames_share_the_window_session() {
             "first.contentWindow.seen && observed.length ? [first.contentWindow.seen,observed] : null"
         ),
         r#"["sibling",[["preview","sibling",true]]]"#
+    );
+}
+
+#[test]
+fn scroll_echo_reaches_only_the_addressed_frame_generation() {
+    use squark_types::DocumentId;
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _updates) = real_frame_runner(&pack, Instant::now());
+    runner
+        .eval(
+            r#"
+        const make = () => {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            frame.contentDocument.body.style.height = '2000px';
+            return frame;
+        };
+        const left = make(), right = make();
+        [left.contentDocument.body.offsetHeight, right.contentDocument.body.offsetHeight];
+    "#,
+        )
+        .unwrap();
+    let sample = |doc, y| ScrollOffset {
+        owner: DocumentId(doc).node(NodeId::from_raw(1)),
+        generation: 1,
+        offset: Point { x: 0., y },
+    };
+    runner
+        .scroll_sync(FrameId(1), 1, &[sample(1, 20.), sample(2, 45.)])
+        .unwrap();
+    assert_eq!(
+        runner
+            .eval("[scrollY, left.contentWindow.scrollY, right.contentWindow.scrollY]")
+            .unwrap(),
+        "[0,20,45]"
+    );
+    runner
+        .eval("left.remove(); globalThis.replacement = make()")
+        .unwrap();
+    runner
+        .scroll_sync(FrameId(2), 2, &[sample(1, 88.)])
+        .unwrap();
+    assert_eq!(
+        runner
+            .eval("[scrollY, replacement.contentWindow.scrollY, right.contentWindow.scrollY]")
+            .unwrap(),
+        "[0,0,45]"
     );
 }

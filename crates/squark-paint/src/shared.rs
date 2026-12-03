@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kurbo::Shape;
 use squark_types::{
-    NodeId, Point, Rect, Size, fragment as css,
+    DocumentId, NodeId, Point, Rect, Size, fragment as css,
     host::ListenerFlags,
     render::{GlyphKey, PaintError, ResourceSeq},
 };
@@ -22,8 +22,18 @@ pub fn build_frame(
     resource_updates: ResourceSeq,
     dpr: f64,
 ) -> Result<Frame, PaintError> {
+    build_frame_for_document(DocumentId::ROOT, fragments, mirror, resource_updates, dpr)
+}
+
+pub fn build_frame_for_document(
+    document: DocumentId,
+    fragments: &css::FragmentTree,
+    mirror: &dyn css::MirrorRead,
+    resource_updates: ResourceSeq,
+    dpr: f64,
+) -> Result<Frame, PaintError> {
     let mut frame = crate::build_resolved_frame(
-        &project(fragments, mirror, dpr),
+        &project(document, fragments, mirror, dpr),
         &Mirror(mirror),
         resource_updates,
     )?;
@@ -36,7 +46,16 @@ pub fn build_hit_test(
     mirror: &dyn css::MirrorRead,
     dpr: f64,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
-    crate::build_resolved_hit_test(&project(fragments, mirror, dpr), &Mirror(mirror))
+    build_hit_test_for_document(DocumentId::ROOT, fragments, mirror, dpr)
+}
+
+pub fn build_hit_test_for_document(
+    document: DocumentId,
+    fragments: &css::FragmentTree,
+    mirror: &dyn css::MirrorRead,
+    dpr: f64,
+) -> Result<(HitTestTree, PropertyTrees), PaintError> {
+    crate::build_resolved_hit_test(&project(document, fragments, mirror, dpr), &Mirror(mirror))
 }
 
 struct Mirror<'a>(&'a dyn css::MirrorRead);
@@ -74,6 +93,7 @@ impl input::MirrorRead for Mirror<'_> {
 }
 
 fn project(
+    document: DocumentId,
     tree: &css::FragmentTree,
     mirror: &dyn css::MirrorRead,
     dpr: f64,
@@ -124,6 +144,7 @@ fn project(
         })
         .collect();
     input::FragmentTree {
+        document,
         root: tree.root,
         nodes,
     }
