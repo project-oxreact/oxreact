@@ -5127,7 +5127,8 @@ function insert(parent: Node, child: Node, before: Node | null): void {
   if (before !== null) rangesAfterInsert(parent, index);
   siblings.splice(index, 0, child);
   childState.parent = parent;
-  if (childState.tracked !== undefined) childState.tracked.parent = parentState.id;
+  // A standalone document gets its journal ID on its first insertion.
+  if (childState.tracked !== undefined) childState.tracked.parent = nodeId(parent);
 
   const owner = implementsNode(parent, Document) ? parent : parent.ownerDocument;
   if (owner !== child.ownerDocument) {

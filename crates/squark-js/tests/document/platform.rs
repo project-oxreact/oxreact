@@ -747,6 +747,41 @@ fn detached_subtree_releases_parent_before_children_and_reuses_slots_after_flush
     assert_eq!(fresh.generation(), child.generation() + 1);
 }
 
+#[test]
+fn collected_standalone_document_releases_before_its_first_child() {
+    let mut h = Harness::new();
+    h.eval(
+        r#"
+        (() => {
+            const doc = new Document();
+            doc.appendChild(doc.createElement("html"));
+        })();
+        "#,
+    );
+    h.runner.frame(tick(h.now, 1, 1)).unwrap();
+    let (document, child) = {
+        let journal = h.journal.borrow();
+        let insert = journal
+            .records
+            .iter()
+            .find(|r| r.op == Opcode::Insert)
+            .unwrap();
+        (insert.a, insert.b)
+    };
+    h.eval("gc()");
+    h.runner.run_ready().unwrap();
+    h.runner.frame(tick(h.now, 2, 2)).unwrap();
+    let released: Vec<_> = h
+        .journal
+        .borrow()
+        .records
+        .iter()
+        .filter(|r| r.op == Opcode::Release)
+        .map(|r| r.a)
+        .collect();
+    assert_eq!(released, [document, child]);
+}
+
 impl Harness {
     fn fullscreen_request(&self) -> (u32, bool) {
         match self.request() {
