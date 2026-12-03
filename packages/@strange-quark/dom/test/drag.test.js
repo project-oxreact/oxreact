@@ -194,3 +194,181 @@ test("DragEvent is a global and drag handlers reflect as properties", async () =
   div.dispatchEvent(new DragEvent("dragover"));
   assert.equal(fired, 1);
 });
+
+test("external file drop fires dragenter/dragover/drop with protected items and readable Files on drop", async () => {
+  const { doc, controller } = setup();
+  const a = doc.body.appendChild(doc.createElement("div"));
+  const b = doc.body.appendChild(doc.createElement("div"));
+  a.id = "a";
+  b.id = "b";
+
+  const log = [];
+  let droppedFiles = [];
+  let droppedItemFiles = [];
+  for (const type of ["dragstart", "drag", "dragenter", "dragleave", "dragover", "drop", "dragend"]) {
+    doc.body.addEventListener(type, event => {
+      const dt = event.dataTransfer;
+      log.push([
+        type,
+        event.target.id,
+        [...dt.types],
+        dt.files.length,
+        dt.items.length,
+        [...dt.items].map(item => [item.kind, item.type, item.getAsFile() !== null]),
+        dt.effectAllowed,
+        dt.dropEffect,
+      ]);
+      if (type === "dragover" && event.target === b) event.preventDefault();
+      if (type === "drop") {
+        event.preventDefault();
+        droppedFiles = [...dt.files];
+        droppedItemFiles = [...dt.items].map(item => item.getAsFile());
+      }
+    });
+  }
+
+  // Hover over `a` (does not accept), then move to `b` (accepts).
+  assert.equal(controller.externalHover(a, ["text/plain", "image/png"], at(10, 10), 1), false);
+  assert.ok(controller.externalDragging);
+  assert.ok(!controller.dragging, "external drags do not claim in-page pointer dragging");
+  assert.equal(controller.externalHover(b, ["text/plain", "image/png"], at(50, 10), 2), true);
+
+  const fileA = new File(["hello"], "note.txt", { type: "text/plain", lastModified: 1234 });
+  const fileB = new File([new Uint8Array([1, 2, 3])], "pic.png", { type: "image/png", lastModified: 5678 });
+  assert.equal(controller.externalDrop(b, [fileA, fileB], at(50, 10), 3), true);
+  assert.ok(!controller.externalDragging);
+
+  assert.deepEqual(log, [
+    ["dragenter", "a", ["Files"], 0, 2, [["file", "text/plain", false], ["file", "image/png", false]], "all", "copy"],
+    ["dragover", "a", ["Files"], 0, 2, [["file", "text/plain", false], ["file", "image/png", false]], "all", "copy"],
+    ["dragenter", "b", ["Files"], 0, 2, [["file", "text/plain", false], ["file", "image/png", false]], "all", "copy"],
+    ["dragleave", "a", ["Files"], 0, 2, [["file", "text/plain", false], ["file", "image/png", false]], "all", "copy"],
+    ["dragover", "b", ["Files"], 0, 2, [["file", "text/plain", false], ["file", "image/png", false]], "all", "copy"],
+    ["drop", "b", ["Files"], 2, 2, [["file", "text/plain", true], ["file", "image/png", true]], "all", "copy"],
+  ]);
+  assert.equal(droppedFiles.length, 2);
+  assert.equal(droppedFiles[0].name, "note.txt");
+  assert.equal(await droppedFiles[0].text(), "hello");
+  assert.equal(droppedFiles[1].name, "pic.png");
+  assert.equal(droppedItemFiles[0], droppedFiles[0]);
+  assert.equal(droppedItemFiles[1], droppedFiles[1]);
+});
+
+test("external drop without dragover preventDefault fires dragleave and no drop; leave cancels cleanly", () => {
+  const { doc, controller } = setup();
+  const zone = doc.body.appendChild(doc.createElement("div"));
+  zone.id = "zone";
+  const events = [];
+  for (const type of ["dragenter", "dragover", "dragleave", "drop", "dragend"]) {
+    zone.addEventListener(type, event => events.push(event.type));
+  }
+
+  // No preventDefault on dragover -> drop must not fire.
+  assert.equal(controller.externalHover(zone, ["text/plain"], at(10, 10)), false);
+  const file = new File(["ignored"], "a.txt", { type: "text/plain" });
+  assert.equal(controller.externalDrop(zone, [file], at(10, 10)), false);
+  assert.deepEqual(events, ["dragenter", "dragover", "dragleave"]);
+  assert.ok(!controller.externalDragging);
+
+  // Hover then leave -> dragleave only.
+  events.length = 0;
+  controller.externalHover(zone, ["text/plain"], at(10, 10));
+  assert.equal(controller.externalLeave(at(10, 10)), true);
+  assert.deepEqual(events, ["dragenter", "dragover", "dragleave"]);
+  assert.equal(controller.externalLeave(at(10, 10)), false);
+});
+
+test("installInput routes drop messages to DragController and constructs File instances", async () => {
+  const { bootstrapDocument, installInput } = await import("@strange-quark/dom");
+  const { Journal } = await import("@strange-quark/dom/journal");
+  const { nodeId } = await import("../dist/document.js");
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const root = document.appendChild(document.createElement("html"));
+  const body = root.appendChild(document.createElement("body"));
+  const zone = body.appendChild(document.createElement("div"));
+  const results = [];
+  const dispatch = installInput(document, {
+    inputResult(id, prevented) { results.push([id, prevented]); },
+  });
+
+  let received = null;
+  zone.addEventListener("dragover", event => event.preventDefault());
+  zone.addEventListener("drop", event => {
+    event.preventDefault();
+    received = event.dataTransfer.files[0];
+  });
+
+  const base = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+  dispatch({
+    id: 10, type: "drop", target: nodeId(zone), related: 0, time: 5, cancelable: true,
+    fields: { ...base, kind: "hover", x: 20, y: 30, mimes: ["text/plain"] },
+  });
+  dispatch({
+    id: 11, type: "drop", target: nodeId(zone), related: 0, time: 10, cancelable: true,
+    fields: {
+      ...base,
+      kind: "drop",
+      x: 20,
+      y: 30,
+      files: [["dropped.txt", "text/plain", 4242, new TextEncoder().encode("from-host")]],
+    },
+  });
+
+  assert.deepEqual(results, [[10, true], [11, true]]);
+  assert.ok(received);
+  assert.equal(received.name, "dropped.txt");
+  assert.equal(received.type, "text/plain");
+  assert.equal(received.lastModified, 4242);
+  assert.equal(await received.text(), "from-host");
+});
+
+test("in-page drags report default grab hotspot, setDragImage override, pointer moves, and clear", async () => {
+  const { bootstrapDocument, installInput } = await import("@strange-quark/dom");
+  const { Journal } = await import("@strange-quark/dom/journal");
+  const { nodeId } = await import("../dist/document.js");
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const root = document.appendChild(document.createElement("html"));
+  const body = root.appendChild(document.createElement("body"));
+  const item = body.appendChild(document.createElement("div"));
+  const custom = body.appendChild(document.createElement("div"));
+  item.setAttribute("draggable", "true");
+  item.getBoundingClientRect = () => ({ left: 100, top: 40, width: 80, height: 30 });
+
+  const calls = [];
+  const dispatch = installInput(document, {
+    inputResult() {},
+    dragImage(id, x, y, px, py) { calls.push(["set", id, x, y, px, py]); },
+    dragImageMove(px, py) { calls.push(["move", px, py]); },
+  });
+
+  let time = 0;
+  const pointer = (type, target, x, y, buttons) => dispatch({
+    id: 1, type, target: nodeId(target), related: 0, time: time += 5, cancelable: true, fields: {
+      pointerType: "mouse", pointerId: 1, button: type === "pointermove" ? -1 : 0, buttons, isPrimary: true,
+      boundaryUpdate: false, x, y, pressure: buttons ? 0.5 : 0, samples: [], clickCount: null,
+      ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    },
+  });
+
+  // Default drag image: hotspot is grab point (115 - 100, 52 - 40) = (15, 12).
+  pointer("pointerdown", item, 115, 52, 1);
+  pointer("pointermove", item, 125, 60, 1);
+  pointer("pointermove", body, 200, 90, 1);
+  pointer("pointerup", body, 200, 90, 0);
+  assert.deepEqual(calls, [
+    ["set", nodeId(item), 15, 12, 125, 60],
+    ["move", 200, 90],
+    ["set", 0, 0, 0, 0, 0],
+  ]);
+
+  // Custom setDragImage overrides element and hotspot.
+  calls.length = 0;
+  item.addEventListener("dragstart", event => event.dataTransfer.setDragImage(custom, 7, 9));
+  pointer("pointerdown", item, 115, 52, 1);
+  pointer("pointermove", item, 130, 62, 1);
+  pointer("pointerup", body, 130, 62, 0);
+  assert.deepEqual(calls, [
+    ["set", nodeId(custom), 7, 9, 130, 62],
+    ["set", 0, 0, 0, 0, 0],
+  ]);
+});

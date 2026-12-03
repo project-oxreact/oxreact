@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-// HTML drag and drop for drags that start in the page, following Chromium:
-// a non-cancelled mousedown on a draggable source arms a drag, which starts
-// once the pointer has moved 4 CSS pixels. From then on the pointer drives
-// drag events instead of mouse events: drag on the source, dragenter on a
-// new element under the pointer before dragleave on the previous one,
-// dragover each move, then drop (or dragleave) and dragend on release.
-// Escape cancels. The drag image is recorded for the painter.
+// HTML drag and drop, following Chromium: in-page drags arm on a non-cancelled
+// mousedown on a draggable source and start once the pointer moves 4 CSS
+// pixels; external file drags enter through the same dragenter / dragover /
+// dragleave / drop path with no source element (so no dragstart, drag or
+// dragend). Escape cancels. The drag image is recorded for the painter.
 
 import { dragTransfer } from "./clipboard.js";
 import type { DataTransfer, DropEffect, EffectAllowed } from "./clipboard.js";
 import type { Document, Element } from "./document.js";
 import { dispatchTrustedEvent, MouseEvent } from "./events.js";
 import type { MouseInit } from "./events.js";
+import type { DOMFile } from "./file-list.js";
 
 type DragEventInit = MouseInit & { dataTransfer?: DataTransfer | null };
 
@@ -29,7 +28,8 @@ export const DRAG_THRESHOLD = 4;
 
 type Armed = { source: Element; x: number; y: number; pointerId: number };
 type Operation = {
-  source: Element;
+  /** Null for drops originating outside the page. */
+  source: Element | null;
   transfer: DataTransfer;
   under: Element | null;
   effect: DropEffect;
@@ -38,7 +38,9 @@ type Operation = {
 export type DragHost = {
   postTask(callback: () => void): void;
   /** The drag image changed (null when the drag ends). */
-  dragImage?(element: Element | null, x: number, y: number): void;
+  dragImage?(element: Element | null, x: number, y: number, pointerX?: number, pointerY?: number): void;
+  /** The pointer moved while an in-page drag image is active. */
+  dragImageMove?(pointerX: number, pointerY: number): void;
 };
 
 function attribute(element: Element, name: string): string | null {
@@ -83,6 +85,16 @@ function allows(allowed: EffectAllowed, effect: DropEffect): boolean {
   }
 }
 
+function defaultHotspot(source: Element, armedX: number, armedY: number): [number, number] {
+  const getRect = (source as unknown as {
+    getBoundingClientRect?: () => { left: number; top: number; width: number; height: number };
+  }).getBoundingClientRect;
+  if (typeof getRect !== "function") return [0, 0];
+  const rect = getRect.call(source);
+  if (!rect || (rect.width === 0 && rect.height === 0)) return [0, 0];
+  return [armedX - rect.left, armedY - rect.top];
+}
+
 function editable(element: Element | null): boolean {
   if (element === null) return false;
   const name = element.localName;
@@ -107,8 +119,14 @@ export class DragController {
     this.#host = host;
   }
 
+  /** True while an in-page drag owns the primary mouse pointer. */
   get dragging(): boolean {
-    return this.#operation !== null;
+    return this.#operation !== null && this.#operation.source !== null;
+  }
+
+  /** True while an external drag (such as OS files) is hovering the page. */
+  get externalDragging(): boolean {
+    return this.#operation !== null && this.#operation.source === null;
   }
 
   /** After a non-cancelled primary mousedown on `target`. */
@@ -121,7 +139,7 @@ export class DragController {
     this.#armed = null;
   }
 
-  #event(type: string, target: Element, init: MouseInit, cancelable: boolean): boolean {
+  #event(type: string, target: Element, init: MouseInit, cancelable: boolean, time?: number): boolean {
     const operation = this.#operation!;
     const event = new DragEvent(type, {
       ...init,
@@ -131,14 +149,14 @@ export class DragController {
       button: 0,
       dataTransfer: operation.transfer,
     });
-    return dispatchTrustedEvent(target, event);
+    return dispatchTrustedEvent(target, event, time);
   }
 
   /**
    * A pointer move with the primary button down. Returns true when the drag
    * consumed it, so no pointer or mouse events go to the page.
    */
-  move(hit: Element | null, init: MouseInit & { clientX: number; clientY: number }, pointerId: number, cancelPointer: () => void): boolean {
+  move(hit: Element | null, init: MouseInit & { clientX: number; clientY: number }, pointerId: number, cancelPointer: () => void, time?: number): boolean {
     if (this.#operation === null) {
       const armed = this.#armed;
       if (armed === null || armed.pointerId !== pointerId) return false;
@@ -158,7 +176,7 @@ export class DragController {
       }
       this.#operation = { source, transfer, under: null, effect: "none" };
       dragTransfer.mode(transfer, "readwrite");
-      const started = this.#event("dragstart", source, init, true);
+      const started = this.#event("dragstart", source, init, true, time);
       dragTransfer.mode(transfer, "protected");
       if (!started) {
         this.#operation = null;
@@ -166,34 +184,50 @@ export class DragController {
       }
       cancelPointer();
       const image = dragTransfer.state(transfer).image;
-      this.#host.dragImage?.((image?.element as Element | undefined) ?? source, image?.x ?? 0, image?.y ?? 0);
+      const [hotspotX, hotspotY] = image !== null
+        ? [image.x, image.y]
+        : defaultHotspot(source, armed.x, armed.y);
+      this.#host.dragImage?.(
+        (image?.element as Element | undefined) ?? source,
+        hotspotX,
+        hotspotY,
+        init.clientX,
+        init.clientY,
+      );
+    } else {
+      this.#host.dragImageMove?.(init.clientX, init.clientY);
     }
-    this.#step(hit, init);
+    this.#step(hit, init, time);
     return true;
   }
 
-  #step(hit: Element | null, init: MouseInit): void {
+  #step(hit: Element | null, init: MouseInit, time?: number): void {
     const operation = this.#operation!;
-    if (!this.#event("drag", operation.source, init, true)) {
-      this.cancel(init);
+    if (operation.source !== null && !this.#event("drag", operation.source, init, true, time)) {
+      this.cancel(init, true, time);
       return;
     }
+    this.#stepTarget(hit, init, time);
+  }
+
+  #stepTarget(hit: Element | null, init: MouseInit, time?: number): void {
+    const operation = this.#operation!;
     const state = dragTransfer.state(operation.transfer);
     if (hit !== operation.under) {
       const previous = operation.under;
       operation.under = hit;
       if (hit !== null) {
         state.dropEffect = defaultEffect(state.effectAllowed);
-        this.#event("dragenter", hit, init, true);
+        this.#event("dragenter", hit, init, true, time);
       }
-      if (previous?.isConnected) this.#event("dragleave", previous, init, false);
+      if (previous?.isConnected) this.#event("dragleave", previous, init, false, time);
     }
     if (operation.under === null) {
       operation.effect = "none";
       return;
     }
     state.dropEffect = defaultEffect(state.effectAllowed);
-    const accepted = !this.#event("dragover", operation.under, init, true);
+    const accepted = !this.#event("dragover", operation.under, init, true, time);
     if (accepted) {
       operation.effect = allows(state.effectAllowed, state.dropEffect) ? state.dropEffect : "none";
     } else {
@@ -204,24 +238,85 @@ export class DragController {
     }
   }
 
-  /** The primary button was released. Returns true when a drag consumed it. */
-  release(init: MouseInit): boolean {
-    this.#armed = null;
+  /**
+   * Files from another application entered or moved over the window.
+   * Returns true when the current target accepts the drop.
+   */
+  externalHover(hit: Element | null, mimes: readonly string[], init: MouseInit, time?: number): boolean {
+    if (this.#operation !== null && this.#operation.source !== null) {
+      this.cancel(init, false, time);
+    }
+    if (this.#operation === null) {
+      const transfer = dragTransfer.create(callback => this.#host.postTask(callback));
+      dragTransfer.state(transfer).effectAllowed = "all";
+      dragTransfer.setPendingFiles(transfer, mimes);
+      dragTransfer.mode(transfer, "protected");
+      this.#operation = { source: null, transfer, under: null, effect: "none" };
+    } else if (mimes.length !== 0 && this.#operation.transfer.items.length === 0) {
+      dragTransfer.setPendingFiles(this.#operation.transfer, mimes);
+    }
+    this.#stepTarget(hit, init, time);
+    return this.#operation !== null && this.#operation.effect !== "none";
+  }
+
+  /**
+   * Files from another application were dropped on the window.
+   * Fires `drop` only if `dragover` was accepted (preventDefault), matching Chromium.
+   */
+  externalDrop(hit: Element | null, files: readonly DOMFile[], init: MouseInit, time?: number): boolean {
+    if (this.#operation !== null && this.#operation.source !== null) {
+      this.cancel(init, false, time);
+    }
+    if (this.#operation === null) {
+      if (hit === null) return false;
+      this.externalHover(hit, files.map(file => file.type), init, time);
+    } else if (hit !== this.#operation.under) {
+      this.#stepTarget(hit, init, time);
+    }
     const operation = this.#operation;
     if (operation === null) return false;
+    const state = dragTransfer.state(operation.transfer);
+    let handled = false;
+    if (operation.effect !== "none" && operation.under?.isConnected) {
+      state.dropEffect = operation.effect;
+      dragTransfer.setFiles(operation.transfer, files);
+      dragTransfer.mode(operation.transfer, "readonly");
+      handled = !this.#event("drop", operation.under, init, true, time);
+      dragTransfer.mode(operation.transfer, "protected");
+    } else if (operation.under?.isConnected) {
+      this.#event("dragleave", operation.under, init, false, time);
+    }
+    this.#operation = null;
+    return handled;
+  }
+
+  /** An external drag left the window or was cancelled before dropping. */
+  externalLeave(init: MouseInit = {}, time?: number): boolean {
+    const operation = this.#operation;
+    if (operation === null || operation.source !== null) return false;
+    if (operation.under?.isConnected) this.#event("dragleave", operation.under, init, false, time);
+    this.#operation = null;
+    return true;
+  }
+
+  /** The primary button was released. Returns true when a drag consumed it. */
+  release(init: MouseInit, time?: number): boolean {
+    this.#armed = null;
+    const operation = this.#operation;
+    if (operation === null || operation.source === null) return false;
     const state = dragTransfer.state(operation.transfer);
     let effect: DropEffect = "none";
     if (operation.effect !== "none" && operation.under?.isConnected) {
       state.dropEffect = operation.effect;
       dragTransfer.mode(operation.transfer, "readonly");
-      const handled = !this.#event("drop", operation.under, init, true);
+      const handled = !this.#event("drop", operation.under, init, true, time);
       dragTransfer.mode(operation.transfer, "protected");
       if (handled) effect = state.dropEffect;
       else if (editable(operation.under)) effect = operation.effect;
     } else if (operation.under?.isConnected) {
-      this.#event("dragleave", operation.under, init, false);
+      this.#event("dragleave", operation.under, init, false, time);
     }
-    this.#finish(effect, init);
+    this.#finish(effect, init, time);
     return true;
   }
 
@@ -233,22 +328,25 @@ export class DragController {
   }
 
   /** Escape, a window blur or a cancelled pointer ends the drag without a drop. */
-  cancel(init: MouseInit = {}, buttonHeld = true): boolean {
+  cancel(init: MouseInit = {}, buttonHeld = true, time?: number): boolean {
     this.#armed = null;
     const operation = this.#operation;
     if (operation === null) return false;
+    if (operation.source === null) {
+      return this.externalLeave(init, time);
+    }
     this.#swallowRelease = buttonHeld;
-    if (operation.under?.isConnected) this.#event("dragleave", operation.under, init, false);
-    this.#finish("none", init);
+    if (operation.under?.isConnected) this.#event("dragleave", operation.under, init, false, time);
+    this.#finish("none", init, time);
     return true;
   }
 
-  #finish(effect: DropEffect, init: MouseInit): void {
+  #finish(effect: DropEffect, init: MouseInit, time?: number): void {
     const operation = this.#operation!;
     dragTransfer.state(operation.transfer).dropEffect = effect;
-    if (operation.source.isConnected) this.#event("dragend", operation.source, init, false);
-    else this.#event("dragend", this.#document as unknown as Element, init, false);
+    if (operation.source?.isConnected) this.#event("dragend", operation.source, init, false, time);
+    else this.#event("dragend", this.#document as unknown as Element, init, false, time);
     this.#operation = null;
-    this.#host.dragImage?.(null, 0, 0);
+    this.#host.dragImage?.(null, 0, 0, 0, 0);
   }
 }

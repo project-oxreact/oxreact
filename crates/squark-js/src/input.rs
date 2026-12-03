@@ -5,7 +5,7 @@
 use std::{sync::mpsc::Sender, time::Instant};
 
 use squark_types::host::{
-    ImeKind, Input, InputTask, KeyKind, PointerKind, PointerSample, PointerType,
+    DropInput, ImeKind, Input, InputTask, KeyKind, PointerKind, PointerSample, PointerType,
 };
 use v8::{Function, Local, Object, PinScope, Value};
 
@@ -342,6 +342,35 @@ fn encode<'s>(
             set(scope, fields, "selection", selection)?;
             "ime"
         }
+        Input::Drop(drop) => {
+            match drop {
+                DropInput::Hover { css, mimes } => {
+                    string(scope, fields, "kind", "hover")?;
+                    numbers(scope, fields, [("x", css.x.into()), ("y", css.y.into())])?;
+                    let items = mimes
+                        .iter()
+                        .map(|mime| v8::String::new(scope, mime).map(Local::<Value>::from))
+                        .collect::<Option<Vec<_>>>()?;
+                    let mimes = v8::Array::new_with_elements(scope, &items);
+                    set(scope, fields, "mimes", mimes.into())?;
+                }
+                DropInput::Leave { css } => {
+                    string(scope, fields, "kind", "leave")?;
+                    numbers(scope, fields, [("x", css.x.into()), ("y", css.y.into())])?;
+                }
+                DropInput::Drop { css, files } => {
+                    string(scope, fields, "kind", "drop")?;
+                    numbers(scope, fields, [("x", css.x.into()), ("y", css.y.into())])?;
+                    let items = files
+                        .iter()
+                        .map(|handle| crate::platform::file(scope, handle))
+                        .collect::<Option<Vec<_>>>()?;
+                    let files = v8::Array::new_with_elements(scope, &items);
+                    set(scope, fields, "files", files.into())?;
+                }
+            }
+            "drop"
+        }
     };
     string(scope, msg, "type", kind)?;
     set(scope, msg, "fields", fields.into())?;
@@ -431,5 +460,122 @@ mod tests {
                 assert!(value.is_undefined());
             }
         }
+    }
+
+    #[test]
+    fn drop_inputs_encode_hover_leave_and_files_for_v8() {
+        use squark_types::host::FileHandle;
+        use std::sync::Arc;
+
+        crate::initialize_test_v8();
+        let origin = Instant::now();
+        let make = |input| InputTask {
+            request: 7,
+            target: NodeId::new(3, 0).unwrap(),
+            related: NodeId::NONE,
+            time: origin,
+            modifiers: Modifiers::default(),
+            input,
+        };
+
+        let isolate = &mut v8::Isolate::new(Default::default());
+        v8::scope!(let scope, isolate);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        fn get_str(scope: &mut PinScope<'_, '_>, obj: Local<'_, Object>, key: &str) -> String {
+            let key = v8::String::new(scope, key).unwrap();
+            obj.get(scope, key.into())
+                .unwrap()
+                .to_rust_string_lossy(scope)
+        }
+        fn get_obj<'s>(
+            scope: &mut PinScope<'s, '_>,
+            obj: Local<'s, Object>,
+            key: &str,
+        ) -> Local<'s, Object> {
+            let key = v8::String::new(scope, key).unwrap();
+            Local::<Object>::try_from(obj.get(scope, key.into()).unwrap()).unwrap()
+        }
+
+        let hover = encode(
+            scope,
+            &make(Input::Drop(DropInput::Hover {
+                css: Point { x: 12.0, y: 34.0 },
+                mimes: Box::new(["text/plain".into(), "image/png".into()]),
+            })),
+            true,
+            origin,
+        )
+        .unwrap();
+        assert_eq!(get_str(scope, hover, "type"), "drop");
+        let fields = get_obj(scope, hover, "fields");
+        assert_eq!(get_str(scope, fields, "kind"), "hover");
+        let mimes_key = v8::String::new(scope, "mimes").unwrap();
+        let mimes =
+            Local::<v8::Array>::try_from(fields.get(scope, mimes_key.into()).unwrap()).unwrap();
+        assert_eq!(mimes.length(), 2);
+        assert_eq!(
+            mimes
+                .get_index(scope, 0)
+                .unwrap()
+                .to_rust_string_lossy(scope),
+            "text/plain"
+        );
+
+        let leave = encode(
+            scope,
+            &make(Input::Drop(DropInput::Leave {
+                css: Point { x: 12.0, y: 34.0 },
+            })),
+            true,
+            origin,
+        )
+        .unwrap();
+        let leave_fields = get_obj(scope, leave, "fields");
+        assert_eq!(get_str(scope, leave_fields, "kind"), "leave");
+
+        let drop_msg = encode(
+            scope,
+            &make(Input::Drop(DropInput::Drop {
+                css: Point { x: 15.0, y: 25.0 },
+                files: Box::new([FileHandle {
+                    name: "hello.txt".into(),
+                    mime: "text/plain".into(),
+                    last_modified_ms: 999,
+                    bytes: Arc::from(&b"abc"[..]),
+                }]),
+            })),
+            true,
+            origin,
+        )
+        .unwrap();
+        let fields = get_obj(scope, drop_msg, "fields");
+        assert_eq!(get_str(scope, fields, "kind"), "drop");
+        let files_key = v8::String::new(scope, "files").unwrap();
+        let files =
+            Local::<v8::Array>::try_from(fields.get(scope, files_key.into()).unwrap()).unwrap();
+        assert_eq!(files.length(), 1);
+        let entry = Local::<v8::Array>::try_from(files.get_index(scope, 0).unwrap()).unwrap();
+        assert_eq!(
+            entry
+                .get_index(scope, 0)
+                .unwrap()
+                .to_rust_string_lossy(scope),
+            "hello.txt"
+        );
+        assert_eq!(
+            entry
+                .get_index(scope, 1)
+                .unwrap()
+                .to_rust_string_lossy(scope),
+            "text/plain"
+        );
+        assert_eq!(
+            entry.get_index(scope, 2).unwrap().number_value(scope),
+            Some(999.0)
+        );
+        let bytes = Local::<v8::Uint8Array>::try_from(entry.get_index(scope, 3).unwrap()).unwrap();
+        assert_eq!(bytes.byte_length(), 3);
     }
 }

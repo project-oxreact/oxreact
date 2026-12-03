@@ -4,7 +4,7 @@ import { DragController, dragSource } from "./drag.js";
 import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, Element, elementChain, flatTreeContains,
-  focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, noteKeyboardModality, notePointerModality,
+  focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality, notePointerModality,
   onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
@@ -13,6 +13,7 @@ import {
 } from "./events.js";
 import type { MouseInit } from "./events.js";
 import { noteUserActivation } from "./activation.js";
+import type { DOMFile } from "./file-list.js";
 import { ElementState } from "./journal.js";
 
 type Modifiers = { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean };
@@ -24,11 +25,20 @@ type PointerFields = Modifiers & Omit<Sample, "time"> & {
 };
 type KeyFields = Modifiers & { key: string; code: string; location: number; repeat: boolean; isComposing: boolean };
 type WheelFields = Modifiers & { x: number; y: number; deltaX: number; deltaY: number; deltaZ: number; deltaMode: number };
+type DropFileData = [name: string, mime: string, modified: number, bytes: Uint8Array<ArrayBuffer>];
+type DropFields = Modifiers & {
+  kind: "hover" | "leave" | "drop";
+  x: number;
+  y: number;
+  mimes?: string[];
+  files?: DropFileData[];
+};
 type InputMessage = { id: number; target: number; related: number; time: number; cancelable: boolean } & (
   { type: "pointerdown" | "pointerup" | "pointermove" | "pointercancel"; fields: PointerFields } |
   { type: "keydown" | "keyup"; fields: KeyFields } |
   { type: "wheel"; fields: WheelFields } |
-  { type: "ime"; fields: { kind: ImeKind; text: string; selection: [number, number] | null } }
+  { type: "ime"; fields: { kind: ImeKind; text: string; selection: [number, number] | null } } |
+  { type: "drop"; fields: DropFields }
 );
 type ClickPress = { target: Element; button: number; x: number; y: number; time: number; detail: number; modifiers: number };
 type Pointer = {
@@ -213,9 +223,9 @@ class InputController {
       const dragInit = mouseInit(fields, this.document);
       pointer.buttons = fields.buttons;
       pointer.last = { x: fields.x, y: fields.y };
-      if (type === "pointermove") this.drag.move(hit, dragInit, id, () => {});
-      else if (type === "pointerup") this.drag.release(dragInit);
-      else if (type === "pointercancel") this.drag.cancel(dragInit, false);
+      if (type === "pointermove") this.drag.move(hit, dragInit, id, () => {}, time);
+      else if (type === "pointerup") this.drag.release(dragInit, time);
+      else if (type === "pointercancel") this.drag.cancel(dragInit, false, time);
       if (type !== "pointermove") {
         this.hover(pointer, hit?.isConnected ? hit : null, fields, time);
         if (pointer.hover.length === 0 && pointer.buttons === 0) this.pointers.delete(id);
@@ -229,7 +239,7 @@ class InputController {
       return true;
     }
     if (type === "pointermove" && fields.isPrimary && fields.pointerType === "mouse" && (fields.buttons & 1) !== 0 &&
-        this.drag.move(hit, mouseInit(fields, this.document), id, () => this.cancelForDrag(pointer!, fields, time))) {
+        this.drag.move(hit, mouseInit(fields, this.document), id, () => this.cancelForDrag(pointer!, fields, time), time)) {
       pointer.last = { x: fields.x, y: fields.y };
       return true;
     }
@@ -390,6 +400,30 @@ class InputController {
         return this.keyboard(message.type, message.fields, time);
       case "ime":
         return inputComposition(this.document, message.target, message.fields.kind, message.fields.text, message.fields.selection, time);
+      case "drop": {
+        const hit = connectedInputTarget(this.document, message.target);
+        const target = hit instanceof Element ? hit : hit?.parentElement ?? null;
+        const { kind, x, y, altKey, ctrlKey, metaKey, shiftKey, mimes, files } = message.fields;
+        const init: MouseInit = {
+          clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0,
+          altKey, ctrlKey, metaKey, shiftKey, view: this.document.defaultView,
+        };
+        if (kind === "hover") {
+          return this.drag.externalHover(target, mimes ?? [], init, time);
+        }
+        if (kind === "leave") {
+          return this.drag.externalLeave(init, time);
+        }
+        const FileCtor = (this.document.defaultView as unknown as {
+          File?: new (parts: Uint8Array<ArrayBuffer>[], name: string, options: { type: string; lastModified?: number }) => DOMFile;
+        } | null)?.File ?? (globalThis as unknown as {
+          File: new (parts: Uint8Array<ArrayBuffer>[], name: string, options: { type: string; lastModified?: number }) => DOMFile;
+        }).File;
+        const domFiles = (files ?? []).map(([name, type, lastModified, bytes]) =>
+          new FileCtor([bytes], name, { type, lastModified }),
+        );
+        return this.drag.externalDrop(target, domFiles, init, time);
+      }
     }
   }
 
@@ -512,6 +546,7 @@ function activates(message: InputMessage): boolean {
     case "keydown": return true;
     case "pointerdown": return message.fields.pointerType !== "touch";
     case "pointerup": return message.fields.pointerType === "touch";
+    case "drop": return message.fields.kind === "drop";
     default: return false;
   }
 }
@@ -522,9 +557,17 @@ export function installInput(document: Document, host: {
   postTask?(callback: () => void): void;
   /** Runs the realm's microtasks; each listener of host input is followed by one. */
   microtaskCheckpoint?(): void;
+  dragImage?(nodeId: number, x: number, y: number, pointerX: number, pointerY: number): void;
+  dragImageMove?(pointerX: number, pointerY: number): void;
 }) {
   const postTask = host.postTask?.bind(host) ?? ((callback: () => void) => void Promise.resolve().then(callback));
-  const controller = new InputController(document, host.os, { postTask });
+  const dragImage = host.dragImage === undefined
+    ? undefined
+    : (element: Element | null, x: number, y: number, pointerX = 0, pointerY = 0) => {
+        host.dragImage!(element === null ? 0 : nodeId(element), x, y, pointerX, pointerY);
+      };
+  const dragImageMove = host.dragImageMove?.bind(host);
+  const controller = new InputController(document, host.os, { postTask, dragImage, dragImageMove });
   controllers.set(document, controller);
   for (const [name, value] of Object.entries({ setPointerCapture, releasePointerCapture, hasPointerCapture })) {
     Object.defineProperty(Element.prototype, name, { value, configurable: true, writable: true });
