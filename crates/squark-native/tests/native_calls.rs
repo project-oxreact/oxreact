@@ -303,3 +303,78 @@ fn menu_items_build_with_accelerators() {
     );
     assert_eq!(items[3], MenuItem::Separator);
 }
+
+#[test]
+fn native_commands_menus_and_events_keep_their_window() {
+    use squark_native::{AppWindowId, Menu, MenuItem};
+    let (sent, received) = mpsc::channel();
+    let dispatcher = dispatcher([Module::new("demo")
+        .manage(Counter::default())
+        .commands(handlers![bump, quit])
+        .on_close_requested(|app| {
+            if app.window().id() == AppWindowId::PRIMARY {
+                CloseRequest::Prevent
+            } else {
+                CloseRequest::Allow
+            }
+        })
+        .on_menu(move |app, command| {
+            let window = app.window();
+            window.set_menu(Some(Menu {
+                items: vec![MenuItem::command(command, window.id().to_string())],
+            }));
+            window.emit(command, window.id().to_string()).unwrap();
+            sent.send(window).unwrap();
+        })]);
+    let main_host = Arc::new(Host::default());
+    let child_host = Arc::new(Host::default());
+    dispatcher.start(main_host.clone(), &["demo".into()]);
+    let id = AppWindowId(2.try_into().unwrap());
+    let child = dispatcher.bind_window(id, child_host.clone()).unwrap();
+    assert!(dispatcher.bind_window(id, child_host.clone()).is_err());
+    let main_events = Arc::new(Events::default());
+    let child_events = Arc::new(Events::default());
+    dispatcher.attach(main_events.clone());
+    child.attach(child_events.clone());
+
+    assert_eq!(call(&*dispatcher, "demo", "bump", "{}"), Ok("1".into()));
+    assert_eq!(call(&*child, "demo", "bump", "{}"), Ok("2".into()));
+    assert_eq!(child.close_requested(), CloseRequest::Allow);
+    assert_eq!(dispatcher.close_requested(), CloseRequest::Prevent);
+
+    dispatcher.menu("save");
+    let main = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    child.menu("save");
+    let other = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(main.id(), AppWindowId::PRIMARY);
+    assert_eq!(other.id(), id);
+    for (owner, host) in [(&main, &main_host), (&other, &child_host)] {
+        assert_eq!(
+            host.0.lock().unwrap().as_slice(),
+            [WindowOp::SetMenu(Some(Menu {
+                items: vec![MenuItem::command("save", owner.id().to_string())],
+            }))]
+        );
+    }
+    dispatcher.app().emit("all", 3).unwrap();
+    for (owner, events) in [(&main, &main_events), (&other, &child_events)] {
+        assert_eq!(
+            events.0.lock().unwrap().as_slice(),
+            [
+                ("save".into(), format!("\"{}\"", owner.id())),
+                ("all".into(), "3".into()),
+            ]
+        );
+    }
+    assert_eq!(call(&*child, "demo", "quit", "{}"), Ok("null".into()));
+    assert_eq!(child_host.0.lock().unwrap().last(), Some(&WindowOp::Close));
+    dispatcher.detach();
+    dispatcher.attach(main_events.clone());
+    main.emit("stale", ()).unwrap();
+    dispatcher.app().emit("survivors", ()).unwrap();
+    assert_eq!(main_events.0.lock().unwrap().len(), 2);
+    assert_eq!(
+        child_events.0.lock().unwrap().last().unwrap().0,
+        "survivors"
+    );
+}

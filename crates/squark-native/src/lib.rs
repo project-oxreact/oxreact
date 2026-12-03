@@ -35,7 +35,7 @@
 
 use std::{
     any::{Any, TypeId},
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt,
     future::Future,
     ops::Deref,
@@ -46,6 +46,7 @@ use std::{
 
 use serde::Serialize;
 pub use squark_native_macros::{export, handlers};
+pub use squark_types::host::AppWindowId;
 pub use squark_types::native::{
     AboutInfo, CloseRequest, DialogRequest, Menu, MenuItem, MenuRole, WindowOp,
 };
@@ -197,15 +198,18 @@ impl Module {
 
 struct Shared {
     states: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
-    events: RwLock<Option<Arc<dyn NativeEvents>>>,
-    host: OnceLock<Arc<dyn NativeHost>>,
+    events: RwLock<BTreeMap<AppWindowId, Option<Arc<dyn NativeEvents>>>>,
     runtime: OnceLock<tokio::runtime::Handle>,
 }
 
 /// The app as commands see it: state, events and the window. Cheap to clone
 /// and safe to move to other threads.
 #[derive(Clone)]
-pub struct App(Arc<Shared>);
+pub struct App {
+    shared: Arc<Shared>,
+    id: AppWindowId,
+    host: Arc<OnceLock<Arc<dyn NativeHost>>>,
+}
 
 impl fmt::Debug for App {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -215,12 +219,15 @@ impl fmt::Debug for App {
 
 impl App {
     fn new() -> Self {
-        Self(Arc::new(Shared {
-            states: RwLock::default(),
-            events: RwLock::default(),
-            host: OnceLock::new(),
-            runtime: OnceLock::new(),
-        }))
+        Self {
+            shared: Arc::new(Shared {
+                states: RwLock::default(),
+                events: RwLock::new(BTreeMap::from([(AppWindowId::PRIMARY, None)])),
+                runtime: OnceLock::new(),
+            }),
+            id: AppWindowId::PRIMARY,
+            host: Arc::default(),
+        }
     }
 
     /// Send `payload`, serialized, to every JavaScript listener of `event`.
@@ -229,13 +236,16 @@ impl App {
     pub fn emit<P: Serialize>(&self, event: &str, payload: P) -> Result<(), Error> {
         let json = serde_json::to_string(&payload).map_err(|error| Error(error.to_string()))?;
         let events = self
-            .0
+            .shared
             .events
             .read()
             .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        if let Some(events) = events {
-            events.emit(event, json);
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
+        for sink in events {
+            sink.emit(event, json.clone());
         }
         Ok(())
     }
@@ -243,7 +253,7 @@ impl App {
     /// State registered with `Module::manage` or `App::manage`, if any.
     pub fn state<T: Send + Sync + 'static>(&self) -> Option<State<T>> {
         let states = self
-            .0
+            .shared
             .states
             .read()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -254,7 +264,7 @@ impl App {
     /// Add state at runtime. Returns false if a `T` is already managed.
     pub fn manage<T: Send + Sync + 'static>(&self, state: T) -> bool {
         let mut states = self
-            .0
+            .shared
             .states
             .write()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -267,22 +277,22 @@ impl App {
 
     /// The runtime async commands run on, for spawning background work.
     pub fn runtime(&self) -> tokio::runtime::Handle {
-        self.0.runtime.get_or_init(runtime).clone()
+        self.shared.runtime.get_or_init(runtime).clone()
     }
 
     pub fn window(&self) -> Window {
-        Window(self.0.host.get().cloned())
+        Window(self.clone())
     }
 
     /// Show a native dialog. Blocks the calling thread, so call it from a
     /// sync command or `spawn_blocking`, never from an async command.
     pub fn dialog(&self, request: DialogRequest) -> Option<Vec<PathBuf>> {
-        self.0.host.get()?.dialog(request)
+        self.host.get()?.dialog(request)
     }
 
     /// Open an http, https or mailto URL in the system's handler.
     pub fn open_url(&self, url: &str) -> Result<(), String> {
-        match self.0.host.get() {
+        match self.host.get() {
             Some(host) => host.open_external(url),
             None => Err("the window system is not available".into()),
         }
@@ -311,7 +321,7 @@ impl std::error::Error for Error {}
 
 /// The app window, for module code.
 #[derive(Clone)]
-pub struct Window(Option<Arc<dyn NativeHost>>);
+pub struct Window(App);
 
 impl fmt::Debug for Window {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -320,8 +330,30 @@ impl fmt::Debug for Window {
 }
 
 impl Window {
+    /// This window's stable process-local identity.
+    pub fn id(&self) -> AppWindowId {
+        self.0.id
+    }
+
+    /// Deliver an event only to the document attached to this window.
+    pub fn emit<P: Serialize>(&self, event: &str, payload: P) -> Result<(), Error> {
+        let json = serde_json::to_string(&payload).map_err(|error| Error(error.to_string()))?;
+        let sink = self
+            .0
+            .shared
+            .events
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&self.id())
+            .and_then(Clone::clone);
+        if let Some(sink) = sink {
+            sink.emit(event, json);
+        }
+        Ok(())
+    }
+
     fn op(&self, op: WindowOp) {
-        if let Some(host) = &self.0 {
+        if let Some(host) = self.0.host.get() {
             host.window(op);
         }
     }
@@ -331,7 +363,7 @@ impl Window {
     pub fn set_zoom(&self, factor: f64) {
         self.op(WindowOp::SetZoom(factor));
     }
-    /// Close the window and end the app, even if close requests are prevented.
+    /// Close this window even if its close handler would prevent the request.
     pub fn close(&self) {
         self.op(WindowOp::Close);
     }
@@ -356,7 +388,11 @@ struct Entry {
 /// The modules of an app runtime, as the host sees them.
 pub struct Dispatcher {
     app: App,
-    modules: Vec<String>,
+    modules: Arc<Modules>,
+}
+
+struct Modules {
+    names: Vec<String>,
     commands: HashMap<(String, String), Entry>,
     enabled: RwLock<Vec<String>>,
     setup: Mutex<Vec<SetupHandler>>,
@@ -368,7 +404,7 @@ pub struct Dispatcher {
 impl fmt::Debug for Dispatcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Dispatcher")
-            .field("modules", &self.modules)
+            .field("modules", &self.modules.names)
             .finish_non_exhaustive()
     }
 }
@@ -384,7 +420,7 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
     let mut on_exit = Vec::new();
     for module in modules {
         for (id, state) in module.states {
-            app.0
+            app.shared
                 .states
                 .write()
                 .unwrap_or_else(|poison| poison.into_inner())
@@ -408,13 +444,15 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
     }
     Arc::new(Dispatcher {
         app,
-        modules: names,
-        commands,
-        enabled: RwLock::default(),
-        setup: Mutex::new(setup),
-        on_close,
-        on_menu,
-        on_exit: Mutex::new(on_exit),
+        modules: Arc::new(Modules {
+            names,
+            commands,
+            enabled: RwLock::default(),
+            setup: Mutex::new(setup),
+            on_close,
+            on_menu,
+            on_exit: Mutex::new(on_exit),
+        }),
     })
 }
 
@@ -431,25 +469,28 @@ impl Dispatcher {
 
 impl NativeDispatcher for Dispatcher {
     fn modules(&self) -> Vec<String> {
-        self.enabled
+        self.modules
+            .enabled
             .read()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()
     }
 
     fn start(&self, host: Arc<dyn NativeHost>, enabled: &[String]) {
-        let _ = self.app.0.host.set(host);
+        let _ = self.app.host.set(host);
         *self
+            .modules
             .enabled
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = self
             .modules
+            .names
             .iter()
             .filter(|name| enabled.contains(name))
             .cloned()
             .collect();
         for name in enabled {
-            if !self.modules.contains(name) {
+            if !self.modules.names.contains(name) {
                 eprintln!(
                     "squark-native: squark.config.ts enables module {name:?}, which this runtime does not contain"
                 );
@@ -457,6 +498,7 @@ impl NativeDispatcher for Dispatcher {
         }
         let setup = std::mem::take(
             &mut *self
+                .modules
                 .setup
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner()),
@@ -466,17 +508,56 @@ impl NativeDispatcher for Dispatcher {
         }
     }
 
-    fn attach(&self, events: Arc<dyn NativeEvents>) {
-        *self
+    fn bind_window(
+        &self,
+        id: AppWindowId,
+        host: Arc<dyn NativeHost>,
+    ) -> Result<Arc<dyn NativeDispatcher>, String> {
+        let mut events = self
             .app
-            .0
+            .shared
             .events
             .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(events);
+            .unwrap_or_else(|poison| poison.into_inner());
+        let std::collections::btree_map::Entry::Vacant(slot) = events.entry(id) else {
+            return Err(format!("native window {id} already exists"));
+        };
+        slot.insert(None);
+        Ok(Arc::new(Self {
+            app: App {
+                shared: Arc::clone(&self.app.shared),
+                id,
+                host: Arc::new(OnceLock::from(host)),
+            },
+            modules: Arc::clone(&self.modules),
+        }))
+    }
+
+    fn detach(&self) {
+        self.app
+            .shared
+            .events
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&self.app.id);
+    }
+
+    fn attach(&self, events: Arc<dyn NativeEvents>) {
+        if let Some(slot) = self
+            .app
+            .shared
+            .events
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get_mut(&self.app.id)
+        {
+            *slot = Some(events);
+        }
     }
 
     fn invoke(&self, call: NativeCall, reply: NativeReply) {
         let enabled = self
+            .modules
             .enabled
             .read()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -489,6 +570,7 @@ impl NativeDispatcher for Dispatcher {
             return;
         }
         let Some(entry) = self
+            .modules
             .commands
             .get(&(call.module.clone(), call.command.clone()))
         else {
@@ -522,6 +604,7 @@ impl NativeDispatcher for Dispatcher {
 
     fn close_requested(&self) -> CloseRequest {
         let prevent = self
+            .modules
             .on_close
             .iter()
             .any(|handler| handler(&self.app) == CloseRequest::Prevent);
@@ -533,10 +616,10 @@ impl NativeDispatcher for Dispatcher {
     }
 
     fn menu(&self, id: &str) {
-        if self.on_menu.is_empty() {
+        if self.modules.on_menu.is_empty() {
             return;
         }
-        let handlers = self.on_menu.clone();
+        let handlers = self.modules.on_menu.clone();
         let app = self.app.clone();
         let id = id.to_owned();
         self.app.runtime().spawn_blocking(move || {
@@ -553,6 +636,7 @@ impl NativeDispatcher for Dispatcher {
     fn exit(&self) {
         let handlers = std::mem::take(
             &mut *self
+                .modules
                 .on_exit
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner()),
