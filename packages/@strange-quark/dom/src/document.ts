@@ -3154,7 +3154,7 @@ export function installCSSOM(document: Document, host: SheetHost, packedLinks: r
 type FrameWindow = Window & { document: Document };
 type FrameList = {
   global: Record<PropertyKey, unknown>;
-  attach: (id: number, element: HTMLIFrameElement, base: string, quirks: boolean) => FrameWindow;
+  attach: (id: number, element: HTMLIFrameElement, base: string) => FrameWindow;
   detach: (id: number) => void;
   windows: Map<HTMLIFrameElement, FrameWindow>;
   properties: Map<string, () => FrameWindow>;
@@ -3190,7 +3190,7 @@ function connectFrame(frame: HTMLIFrameElement): void {
   if (!list || !frame.isConnected || list.windows.has(frame)) return;
   const src = frame.getAttribute("src")?.trim();
   if (frame.hasAttribute("sandbox") || frame.hasAttribute("srcdoc") || (src && src !== "about:blank")) return;
-  const window = list.attach(nodeId(frame), frame, document.baseURI, document.compatMode === "BackCompat");
+  const window = list.attach(nodeId(frame), frame, document.baseURI);
   list.windows.set(frame, window);
   updateFrameProperties(list, document);
   dispatchTrustedEvent(frame, new Event("load"));

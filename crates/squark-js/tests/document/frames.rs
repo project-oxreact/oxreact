@@ -29,7 +29,7 @@ fn packed_and_nested_blank_frames_have_live_related_windows() {
         Some(Box::new(|root, quirks, base| {
             assert_eq!(
                 (root, quirks, base.as_str()),
-                (ROOT, QuirksMode::Standards, URL)
+                (ROOT, QuirksMode::Quirks, URL)
             );
             builds.set(builds.get() + 1);
             Ok(ChildDocumentServices {
@@ -56,11 +56,11 @@ fn packed_and_nested_blank_frames_have_live_related_windows() {
          win.parent === window, win.top === top, win.frameElement === owner,
          doc.defaultView === win, win.Document !== Document, doc instanceof win.Document,
          nested.contentWindow.parent === win, nested.contentWindow.top === window,
-         doc.URL, win.location.href, doc.baseURI, doc.doctype]
+         doc.URL, win.location.href, doc.baseURI, doc.doctype, doc.compatMode]
     "#
             )
             .unwrap(),
-        r#"[1,2,true,true,true,true,true,true,true,true,true,true,true,"about:blank","about:blank","http://squark.invalid/index.html",null]"#
+        r#"[1,2,true,true,true,true,true,true,true,true,true,true,true,"about:blank","about:blank","http://squark.invalid/index.html",null,"BackCompat"]"#
     );
     assert_eq!(
         runner

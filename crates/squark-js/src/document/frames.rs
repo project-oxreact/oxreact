@@ -167,11 +167,7 @@ impl<'engine> FrameTree<'engine> {
         let top = get(scope, parent_window, "top")
             .and_then(|v| Local::<Object>::try_from(v).ok())
             .ok_or_else(|| setup("top window"))?;
-        let quirks = if args.get(3).is_true() {
-            QuirksMode::Quirks
-        } else {
-            QuirksMode::Standards
-        };
+        let quirks = QuirksMode::Quirks;
         let blank = BlankWindow {
             quirks,
             parent: Global::new(scope, parent_window),
