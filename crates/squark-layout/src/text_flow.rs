@@ -128,7 +128,7 @@ impl Flows {
             let end_byte = last.map_or(head.byte as usize, |source| flow.end_of(source));
             let before = rects.len();
             if start < end && start_byte < end_byte {
-                flow.pieces(start_byte..end_byte, false, &mut |rect| {
+                flow.pieces(start_byte..end_byte, false, &mut |_, rect| {
                     rects.push((flow.fragment, rect));
                 });
             }
@@ -252,9 +252,9 @@ impl Flow {
         stops
     }
 
-    fn pieces(&self, bytes: Range<usize>, object: bool, push: &mut impl FnMut(Rect)) {
-        let mut push = |rect: Rect| push(self.place(rect));
-        for line in self.painted_lines() {
+    fn pieces(&self, bytes: Range<usize>, object: bool, push: &mut impl FnMut(FragmentId, Rect)) {
+        for (line, &id) in self.painted_lines().zip(&self.lines) {
+            let mut push = |rect: Rect| push(id, self.place(rect));
             let range = line.text_range();
             if range.end <= bytes.start || range.start >= bytes.end {
                 continue;

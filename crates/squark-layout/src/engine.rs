@@ -591,7 +591,11 @@ impl DocumentEngine for StaticDocument<'_> {
                 self.changed |= record.op != Opcode::ScrollTo;
                 self.cascade_dirty |= !matches!(
                     record.op,
-                    Opcode::Focus | Opcode::ScrollTo | Opcode::SetSelection | Opcode::SetPreedit
+                    Opcode::Focus
+                        | Opcode::ScrollTo
+                        | Opcode::SetSelection
+                        | Opcode::SetPreedit
+                        | Opcode::DocumentSelection
                 );
             }
             if edit || record.op == Opcode::Focus {

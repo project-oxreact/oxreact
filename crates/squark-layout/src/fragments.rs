@@ -24,6 +24,8 @@ use crate::{
     text_flow::{Flow, Flows},
 };
 
+mod highlight;
+
 type IdKey = (NodeId, u8, u32);
 
 #[derive(Debug, Default)]
@@ -128,6 +130,7 @@ pub(crate) fn emit(
     }
     let root_id = emit.ids_by_box[&root];
     emit.emit_box(root, None, None, document.root(), Some(canvas));
+    emit.paint_document_selection();
     emit.ids.previous = emit.keys;
     Emitted {
         tree: FragmentTree {

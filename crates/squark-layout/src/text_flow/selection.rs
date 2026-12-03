@@ -30,11 +30,11 @@ impl SelectionSpan<'_> {
     /// Materialize visual pieces only for paint; plain-text copy needs none.
     pub fn rects(&self) -> Vec<Rect> {
         let mut rects = Vec::new();
-        self.flow
-            .pieces(self.bytes.clone(), self.object, &mut |rect| {
-                rects.push(rect)
-            });
+        self.pieces(&mut |_, rect| rects.push(rect));
         rects
+    }
+    pub(crate) fn pieces(&self, push: &mut impl FnMut(FragmentId, Rect)) {
+        self.flow.pieces(self.bytes.clone(), self.object, push);
     }
 }
 
@@ -110,6 +110,24 @@ pub(super) fn visit_range(
 }
 
 impl Flows {
+    pub(crate) fn selection_spans(
+        &mut self,
+        document: &Document,
+        anchor: Caret,
+        focus: Caret,
+    ) -> Vec<SelectionSpan<'_>> {
+        self.prepare();
+        let mut spans = Vec::new();
+        let editing = super::selectability::editable_range(document, anchor, focus);
+        visit_range(document, anchor, focus, |node, range| {
+            if !super::selectability::selectable(document, node, editing) {
+                return;
+            }
+            self.append_spans(node, range, !document.is_text(node), &mut spans);
+        });
+        spans
+    }
+
     fn append_spans<'a>(
         &'a self,
         node: NodeId,
@@ -193,17 +211,7 @@ impl LayoutEngine {
         anchor: (NodeId, u32),
         focus: (NodeId, u32),
     ) -> Vec<SelectionSpan<'_>> {
-        self.flows.prepare();
-        let mut spans = Vec::new();
-        let editing = super::selectability::editable_range(document, anchor, focus);
-        visit_range(document, anchor, focus, |node, range| {
-            if !super::selectability::selectable(document, node, editing) {
-                return;
-            }
-            self.flows
-                .append_spans(node, range, !document.is_text(node), &mut spans);
-        });
-        spans
+        self.flows.selection_spans(document, anchor, focus)
     }
 
     /// A collapsed position beside rendered text. Empty boxes and replaced

@@ -2821,3 +2821,64 @@ fn document_selection_copies_selectable_spans_and_resolves_pointer_units() {
     assert_eq!(layout.selection_text(&doc, (b, 0), drag.end), "B");
     assert_eq!(layout.selection_text(&doc, (b, 1), (b, 0)), "B");
 }
+
+#[test]
+fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
+    use super::{FragmentContent, PaintColor};
+    use squark_types::fragment::SvgPaint;
+    let mut f = Fixture::new(
+        "body{margin:0;font:20px/30px monospace;color:purple} div::selection{background:lime;color:red} b::selection{color:blue}",
+    );
+    let outer = f.element(BODY, "div", &[]);
+    f.text(outer, "first");
+    let a = f.next;
+    let inner = f.element(outer, "b", &[]);
+    f.text(inner, "second");
+    let b = f.next;
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut doc =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    let frame = input();
+    doc.update_layout(&frame).unwrap();
+    let original = doc.snapshot().0.generation;
+    let project = record(Opcode::DocumentSelection, b, a, 0);
+    doc.flush(DecodedBatch {
+        records: &[project],
+        strings: &[&[3, 0, 2, 0, 0, 0]],
+        staged_bytes: &[],
+    })
+    .unwrap();
+    doc.update_layout(&frame).unwrap();
+    let tree = doc.snapshot().0;
+    assert_ne!(tree.generation, original);
+    let lime = PaintColor::srgb(0., 1., 0., 1.);
+    for (node, ink) in [
+        (a, PaintColor::srgb(1., 0., 0., 1.)),
+        (b, PaintColor::srgb(0., 0., 1., 1.)),
+    ] {
+        let owned = || tree.nodes.values().filter(|f| f.owner == id(node));
+        assert!(owned().any(|f| matches!(&f.content, FragmentContent::Svg(g) if g.paths.iter().any(|p| matches!(p.fill, Some(SvgPaint::Color(c)) if c == lime)))));
+        assert!(
+            owned().any(|f| matches!(f.content, FragmentContent::Text(_))
+                && f.style.art.color == ink
+                && f.style.properties.clip.is_some())
+        );
+        assert!(
+            owned()
+                .any(|f| matches!(f.content, FragmentContent::Text(_)) && f.style.art.color != ink)
+        );
+    }
+    flush(
+        &mut doc,
+        &[record(Opcode::DocumentSelection, 0, 0, u32::MAX)],
+    );
+    doc.update_layout(&frame).unwrap();
+    assert!(
+        !doc.snapshot()
+            .0
+            .nodes
+            .values()
+            .any(|f| f.style.properties.clip.is_some())
+    );
+}
