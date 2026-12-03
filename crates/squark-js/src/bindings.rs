@@ -671,6 +671,20 @@ const METRICS: [&str; 10] = [
     "scrollHeight",
 ];
 
+fn caret_object<'s>(
+    scope: &mut PinScope<'s, '_>,
+    caret: engine::CaretPosition,
+) -> Option<Local<'s, v8::Object>> {
+    let object = v8::Object::new(scope);
+    let node = node_value(scope, Some(caret.node));
+    set(scope, object, "node", node)?;
+    let offset = v8::Integer::new_from_unsigned(scope, caret.offset);
+    set(scope, object, "offset", offset.into())?;
+    let upstream = v8::Boolean::new(scope, caret.affinity == engine::Affinity::Upstream);
+    set(scope, object, "upstream", upstream.into())?;
+    Some(object)
+}
+
 fn query_value<'s>(scope: &mut PinScope<'s, '_>, response: QueryValue) -> Option<Local<'s, Value>> {
     Some(match response {
         QueryValue::Rect(value) => rect(scope, value)?.into(),
@@ -714,16 +728,11 @@ fn query_value<'s>(scope: &mut PinScope<'s, '_>, response: QueryValue) -> Option
             .into()
         }
         QueryValue::CaretMove(Some(moved)) => {
-            let object = v8::Object::new(scope);
-            let node = node_value(scope, Some(moved.focus.node));
-            set(scope, object, "node", node)?;
-            let offset = v8::Integer::new_from_unsigned(scope, moved.focus.offset);
-            set(scope, object, "offset", offset.into())?;
-            let affinity = v8::Boolean::new(
-                scope,
-                moved.focus.affinity == squark_types::engine::Affinity::Upstream,
-            );
-            set(scope, object, "upstream", affinity.into())?;
+            let object = caret_object(scope, moved.focus)?;
+            if let Some(anchor) = moved.canonical_anchor {
+                let anchor = caret_object(scope, anchor)?;
+                set(scope, object, "canonicalAnchor", anchor.into())?;
+            }
             let hint = match moved.x_hint {
                 Some(x) => v8::Number::new(scope, f64::from(x)).into(),
                 None => v8::null(scope).into(),
