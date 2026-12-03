@@ -16,7 +16,7 @@ import {
 import { dataset, DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import { reflectedEvent } from "./handlers.js";
 import { FileList, fileList } from "./file-list.js";
-import { editingState, inputMode, isEditable, setEditingState } from "./editing/host.js";
+import { editingState, inputMode, isEditable, isEditingHost, setEditingState } from "./editing/host.js";
 import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
@@ -28,7 +28,7 @@ import {
   AbstractRange, createRange, installRangeGeometry, NodeRange, Range, rangesAfterInsert, rangesBeforeRemove, rangesMergeText,
   rangesReplaceData, rangesSplitText, StaticRange,
 } from "./range.js";
-import { documentSelection, Selection, textControlFocused, textControlSelectionChanged } from "./selection.js";
+import { documentSelection, editingHostFocused, Selection, textControlFocused, textControlSelectionChanged } from "./selection.js";
 import {
   ceReactions, ceWrap, customElementAdopted, customElementAttributeChanged, customElementInserted, customElementRemoved,
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
@@ -1452,16 +1452,10 @@ export function disabledControl(element: Element): boolean {
 
 function naturalTabIndex(element: HTMLElement): number {
   return formControl(element) || implementsNode(element, HTMLIFrameElement) ||
-    (element.localName === "a" || element.localName === "area") && element.hasAttribute("href") ||
-    editableHost(element) ? 0 : -1;
+    (element.localName === "a" || element.localName === "area") && element.hasAttribute("href") ? 0 : -1;
 }
 
-function editableHost(element: HTMLElement): boolean {
-  const value = lowerAscii(element.getAttribute("contenteditable") ?? "inherit");
-  return value === "" || value === "true" || value === "plaintext-only";
-}
-
-function renderedStyle(element: Element, property: "display" | "visibility"): string {
+function renderedStyle(element: Element, property: "display" | "visibility" | "white-space"): string {
   if (documents.get(element.ownerDocument)!.bindings !== undefined) {
     return nativeRead(element, 4, { property, pseudo: null }) as string;
   }
@@ -1496,7 +1490,7 @@ function displayed(element: Element, known: Map<Element, boolean>): boolean {
 
 function focusable(element: HTMLElement, known = new Map<Element, boolean>()): boolean {
   if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
-  if (!/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && naturalTabIndex(element) < 0) return false;
+  if (!/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && naturalTabIndex(element) < 0 && !isEditingHost(element)) return false;
   return displayed(element, known) && !["hidden", "collapse"].includes(renderedStyle(element, "visibility"));
 }
 
@@ -1569,10 +1563,11 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
   }
   if (next !== null && focusable(next)) {
     state.active = next;
-    state.focusVisible = state.keyboardModality || textControl(next) || editableHost(next);
+    state.focusVisible = state.keyboardModality || textControl(next) || isEditingHost(next);
     stateOn(next, ElementState.Focus | (state.focusVisible ? ElementState.FocusVisible : 0), true);
     for (const host of focusHosts(next)) stateOn(host, ElementState.Focus, true);
     if (textControl(next)) textControlFocused(next, selectionFor(next));
+    else if (isEditingHost(next)) editingHostFocused(next, renderedStyle);
     journalFor(next)?.record(Opcode.Focus, nodeId(next), preventScroll ? FocusFlags.PreventScroll : 0, 0);
   }
   const chain = elementChain(state.active);
@@ -1747,7 +1742,7 @@ function navigationOrder(owner: Node, known: Map<Element, boolean>): HTMLElement
     const owns = scopeOwner(node);
     if (node instanceof HTMLElement) {
       const attribute = tabindexAttribute(node);
-      const stop = node.tabIndex >= 0 && !delegatesFocus(node) && focusable(node, known);
+      const stop = (attribute === null || attribute >= 0) && !delegatesFocus(node) && focusable(node, known);
       if ((stop || owns) && (attribute === null || attribute >= 0)) {
         candidates.push({ element: node, index: attribute ?? 0, stop, owns });
       }
@@ -1788,7 +1783,7 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
   let next: HTMLElement | null;
   if (index < 0 && previous !== null) {
     const position = traversal.indexOf(previous);
-    const natural = stops.filter(node => node.tabIndex === 0);
+    const natural = stops.filter(node => (tabindexAttribute(node) ?? 0) === 0);
     if (backwards) natural.reverse();
     next = natural.find(node => (traversal.indexOf(node) - position) * step > 0) ?? null;
     if (next === null && backwards) next = stops.filter(node => node.tabIndex > 0).at(-1) ?? null;

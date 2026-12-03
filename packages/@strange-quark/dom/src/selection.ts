@@ -4,6 +4,7 @@
 
 import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, queueDocumentTask, Text } from "./document.js";
 import type { Document, Element, HTMLTextAreaElement, Node } from "./document.js";
+import { editingHostFor, firstEditingPoint } from "./editing/host.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
 import { comparePoints, newRange, nodeIndex, nodeLength, nodeRoot, Range, StaticRange, watchRange } from "./range.js";
 
@@ -127,6 +128,17 @@ function enterControl(state: State, control: TextControl, selection: ControlSele
   if (parent === null) return;
   associate(state, collapsedAt(state, parent, nodeIndex(control)), false, control);
   state.inControl = { ...selection };
+}
+
+export function editingHostFocused(host: Element, read: Parameters<typeof firstEditingPoint>[1]): void {
+  const document = host.ownerDocument;
+  if (document.defaultView === null || nodeRoot(host) !== document) return;
+  const state = stateOf(document);
+  const range = current(state);
+  if (range && state.control === null && editingHostFor(range.startContainer) === host &&
+      editingHostFor(range.endContainer) === host) return;
+  const [node, offset] = firstEditingPoint(host, read);
+  select(state, collapsedAt(state, node, offset));
 }
 
 /** Focus moved into a text control, so the document selection moves into it too. */

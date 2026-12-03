@@ -279,3 +279,16 @@ test("menu editing uses focused control defaults without emitting keyboard event
   assert.equal(editor.value, "a");
   assert.deepEqual(keys, ["a"]);
 });
+
+test("canceling mousedown on marked text prevents its host from taking focus", () => {
+  const { body, first, second, send } = pointerScene("linux");
+  body.contentEditable = "true";
+  const button = second.appendChild(body.ownerDocument.createElement("button"));
+  button.focus();
+  first.addEventListener("mousedown", event => event.preventDefault(), { once: true });
+  send("pointerdown", first, 0, 1);
+  send("pointerup", first, 0, 0);
+  assert.equal(body.ownerDocument.activeElement, button);
+  send("pointerdown", first, 0, 1);
+  assert.equal(body.ownerDocument.activeElement, body);
+});
