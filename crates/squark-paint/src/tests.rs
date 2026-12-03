@@ -646,6 +646,7 @@ fn removing_a_document_invalidates_only_its_own_display_item() {
         id: FrameId(1),
         viewport,
         frame: make_frame(&[left, right]),
+        drag_overlay: None,
         publication: None,
     };
     assert_eq!(

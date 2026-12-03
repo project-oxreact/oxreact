@@ -261,6 +261,7 @@ fn build_from_fallback(
     );
     let src = Rect::new(0.0, 0.0, size.width, size.height);
     let item = DisplayItem {
+        document: squark_types::DocumentId::ROOT,
         id: ItemId(FragmentId(1), 0),
         bounds: dst,
         properties: PropertyRefs::default(),
@@ -522,6 +523,7 @@ mod tests {
             1.0,
         )
         .expect("detached canvas fallback");
+        assert_eq!(canvas.frame.display_list[0].document, squark_types::DocumentId::ROOT);
         assert_eq!(canvas.size, Size { width: 64.0, height: 32.0 });
         assert!(matches!(
             &canvas.frame.display_list[0].primitive,
