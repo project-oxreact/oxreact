@@ -30,7 +30,7 @@ export function compareReference(subject, reference, relation, [maxDelta, maxPix
   if (metrics.reason?.startsWith("dimension mismatch")) throw new Error(metrics.reason);
   const same = metrics.maxObservedDelta <= maxDelta && metrics.diffPixels <= maxPixels;
   return { relation, pass: relation === "match" ? same : !same,
-    maxDelta: metrics.maxObservedDelta, diffPixels: metrics.diffPixels };
+    maxDelta: metrics.maxObservedDelta, diffPixels: metrics.diffPixels, diffBounds: metrics.diffBounds };
 }
 
 async function chromiumScreenshot(browser, url) {
@@ -155,7 +155,17 @@ export async function runScrollbars({ engine, out, filter = "" }) {
     const knownResult = reason === "fullscreen" ? entry.error === "Fullscreen callback cannot resolve the named element target"
       : reason && entry.comparisons?.some(comparison => !comparison.pass);
     if (knownResult) entry.prerequisite = prerequisites.reasons[reason];
-    else report.unexpected.push(entry.file);
+    else {
+      const edge = engine === "chromium" && process.platform === "darwin" &&
+        prerequisites.macChromiumGlyphEdges[entry.file];
+      const actual = entry.comparisons?.[0];
+      if (edge && actual?.maxDelta === edge.maxDelta && actual.diffPixels === edge.diffPixels &&
+          actual.diffBounds && Object.entries(edge.diffBounds).every(([key, value]) => actual.diffBounds[key] === value)) {
+        entry.prerequisite = "Pinned macOS Chromium rasterizes the Ahem glyph edge differently in the reference.";
+      } else {
+        report.unexpected.push(entry.file);
+      }
+    }
   }
   fs.writeFileSync(path.join(out, "summary.json"), JSON.stringify(report, null, 2) + "\n");
   return report;

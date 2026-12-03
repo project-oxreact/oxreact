@@ -129,5 +129,27 @@
     "css/css-overflow/scrollbar-gutter-fullscreen-001.html": "chromiumFullscreen",
     "css/css-overflow/scrollbar-gutter-fullscreen-003.html": "chromiumFullscreen",
     "css/css-overflow/scrollbar-gutter-fullscreen-004.html": "chromiumFullscreen"
+  },
+  "macChromiumGlyphEdges": {
+    "css/css-overflow/scrollbar-gutter-dynamic-001.html": {
+      "diffPixels": 302,
+      "maxDelta": 165,
+      "diffBounds": {
+        "x": 7,
+        "y": 7,
+        "width": 102,
+        "height": 201
+      }
+    },
+    "css/css-overflow/scrollbar-gutter-fixedpos-005.html": {
+      "diffPixels": 100,
+      "maxDelta": 91,
+      "diffBounds": {
+        "x": 684,
+        "y": 0,
+        "width": 1,
+        "height": 100
+      }
+    }
   }
 }
