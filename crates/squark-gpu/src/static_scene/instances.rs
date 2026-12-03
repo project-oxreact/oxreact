@@ -297,16 +297,12 @@ impl Prepared {
                     draw.colors[0] = srgb(*color);
                     scene.push(draw, props.effect, 0, scissor);
                 }
-                Primitive::Scrollbar {
-                    scroll,
-                    bar,
-                    interaction,
-                } => {
+                Primitive::Scrollbar { scroll, bar } => {
                     let world = scene.matrices[props.transform.0 as usize];
                     bar.paint(
                         item.bounds,
                         &scrolls[scroll.0 as usize],
-                        *interaction,
+                        scrolls[scroll.0 as usize].scrollbar_interaction[bar.slot()],
                         scale,
                         |shape, color, sides| {
                             if shape.rect.size.width <= 0.0 || shape.rect.size.height <= 0.0 {

@@ -79,6 +79,22 @@ impl TileCache {
         if a.property_trees == b.property_trees && same_items(old, frame) {
             return vec![Update::Keep; self.tiles.len()];
         }
+        if let Some(damage) = scrollbar_state_damage(old, frame) {
+            return self
+                .tiles
+                .iter()
+                .map(|tile| {
+                    if damage
+                        .iter()
+                        .any(|area| intersection(tile.area, *area).is_some())
+                    {
+                        Update::Rasterize
+                    } else {
+                        Update::Keep
+                    }
+                })
+                .collect();
+        }
         if let Some(motion) = scroll_motion(old, frame) {
             return self
                 .tiles
@@ -194,6 +210,60 @@ impl Motion {
     }
 }
 
+/// A hover or fade changes pixels inside the retained chrome item, including
+/// pixels its previous thumb covered. Effects can spread ink beyond that item.
+fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option<Vec<PixelRect>> {
+    let a = &old.frame.property_trees;
+    let b = &next.frame.property_trees;
+    if !same_items(old, next)
+        || a.transforms != b.transforms
+        || a.clips != b.clips
+        || a.effects != b.effects
+        || a.effects.len() != 1
+        || a.scrolls.len() != b.scrolls.len()
+    {
+        return None;
+    }
+    let mut slots = Vec::new();
+    for (i, (before, after)) in a.scrolls.iter().zip(&*b.scrolls).enumerate() {
+        if before == after {
+            continue;
+        }
+        let mut geometry = after.clone();
+        geometry.scrollbar_interaction = before.scrollbar_interaction;
+        if &geometry != before {
+            return None;
+        }
+        slots.push((ScrollId(i as u32), before, after));
+    }
+    if slots.is_empty() {
+        return None;
+    }
+    let world = world_transforms(b);
+    let mut damage = Vec::new();
+    let fringe = (1.0 / next.viewport.scale) as f32;
+    for item in next.frame.display_list.iter() {
+        if let Primitive::Scrollbar { scroll, bar } = &item.primitive
+            && slots.iter().any(|(id, a, b)| {
+                id == scroll
+                    && a.scrollbar_interaction[bar.slot()] != b.scrollbar_interaction[bar.slot()]
+            })
+        {
+            let rect = project_bounds(item.bounds, world[item.properties.transform.0 as usize])?;
+            let ink = Rect::new(
+                rect.origin.x - fringe,
+                rect.origin.y - fringe,
+                rect.size.width + 2. * fringe,
+                rect.size.height + 2. * fringe,
+            );
+            if let Some(area) = pixel_bounds(ink, next.viewport, false) {
+                damage.push(area);
+            }
+        }
+    }
+    Some(damage)
+}
+
 /// A scrollport can move already-composited pixels when only its content
 /// moves, and every stationary item covering it is spatially uniform.
 fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> {
@@ -204,6 +274,7 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     let b = &next.frame.property_trees;
     if a.transforms != b.transforms
         || a.clips != b.clips
+        || a.effects != b.effects
         || a.scrolls.len() != b.scrolls.len()
         || a.transforms.iter().any(|node| node.sticky.is_some())
     {
@@ -289,6 +360,11 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     };
 
     for item in next.frame.display_list.iter() {
+        // The owner's thumb moves in its stationary chrome, even in tiles
+        // entirely outside the scrollport. A content shift cannot reproduce it.
+        if matches!(&item.primitive, Primitive::Scrollbar { scroll, .. } if *scroll == id) {
+            return None;
+        }
         let props = item.properties;
         if moving(props.transform) {
             if !stationary_clip(props.clip)? {

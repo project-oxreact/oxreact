@@ -2,6 +2,8 @@
 //! Document-to-render handoff and static frame adoption.
 
 mod scroll;
+mod scrollbars;
+pub use scrollbars::ScrollbarTarget;
 
 pub use scroll::ScrollOffsets;
 
@@ -188,6 +190,7 @@ pub struct Compositor {
     current: Option<CommittedFrame>,
     presentation_dirty: bool,
     sampled_at: Option<Instant>,
+    bars: scrollbars::Scrollbars,
 }
 
 #[derive(Debug)]
@@ -206,6 +209,7 @@ impl Compositor {
             current: None,
             presentation_dirty: false,
             sampled_at: None,
+            bars: Default::default(),
         }
     }
 
@@ -232,12 +236,28 @@ impl Compositor {
         changed
     }
 
+    pub fn set_scrollbar_targets(
+        &mut self,
+        hover: Option<ScrollbarTarget>,
+        pressed: Option<ScrollbarTarget>,
+    ) {
+        self.bars.hover = hover;
+        self.bars.pressed = pressed;
+    }
+
     pub fn latch_animations(&mut self, now: Instant) -> AnimationSample {
         self.sampled_at = Some(now);
-        let sample = self
+        let mut sample = self
             .current
             .as_mut()
             .map_or_default(|frame| frame.frame.property_trees.sample_animations(now));
+        if let Some(frame) = self.current.as_mut() {
+            let bars = self
+                .bars
+                .sample(&mut frame.frame.property_trees.scrolls, now);
+            sample.changed |= bars.changed;
+            sample.running |= bars.running;
+        }
         self.presentation_dirty |= sample.changed;
         sample
     }

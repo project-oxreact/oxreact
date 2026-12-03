@@ -2010,18 +2010,24 @@ fn custom_scrollbar_thumb_paints_the_chromium_interaction_colors() {
         (State::Hover, [0, 255, 0, 255]),
         (State::Pressed, [255, 255, 0, 255]),
     ] {
-        for item in Arc::get_mut(&mut frame.frame.display_list).unwrap() {
-            if let squark_paint::Primitive::Scrollbar { interaction, .. } = &mut item.primitive {
-                interaction.part = Some(Part::Thumb);
-                interaction.state = state;
-            }
-        }
+        let interaction = &mut frame.frame.property_trees.scrolls[1].scrollbar_interaction[1];
+        interaction.part = Some(Part::Thumb);
+        interaction.state = state;
+        assert_tiles_equal(&mut gpu, &frame);
         let pixels = Pixels {
             width: 120,
             data: gpu.render_rgba(&frame).unwrap(),
         };
         assert_eq!(pixels.at(110, 8), rgba);
     }
+    frame.frame.property_trees.scrolls[1].initial_offset.y = 400.;
+    assert_tiles_equal(&mut gpu, &frame);
+    let pixels = Pixels {
+        width: 120,
+        data: gpu.render_rgba(&frame).unwrap(),
+    };
+    assert_ne!(pixels.at(110, 8), [255, 255, 0, 255]);
+    assert_eq!(pixels.at(110, 115), [255, 255, 0, 255]);
 }
 
 #[test]

@@ -219,6 +219,8 @@ mod tests {
             initial_offset: Point::default(),
             generation: 0,
             axes: [false, true],
+            overlay_scrollbars: false,
+            scrollbar_interaction: Default::default(),
             wheel_axes: [false, true],
             overscroll: [OverscrollBehavior::Auto; 2],
         }

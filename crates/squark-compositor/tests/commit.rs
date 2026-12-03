@@ -402,6 +402,17 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
         clip_x: true,
         clip_y: true,
     });
+    tree.generation = 1;
+    Arc::make_mut(&mut root.style).box_paint.scrollbars =
+        Some(Arc::new(squark_types::fragment::ScrollbarAppearance {
+            theme: squark_types::engine::ScrollbarTheme::MacOverlay,
+            overlay: true,
+            left: false,
+            thin: false,
+            thickness: [0., 15.],
+            colors: None,
+            custom: None,
+        }));
     let frame = painter.commit(&tick, &tree, &Mirror).unwrap();
     compositor
         .adopt_latest(tick.viewport, ResourceSeq(0))
@@ -436,6 +447,50 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     );
     assert!(!compositor.latch_scroll());
     assert!(!compositor.mark_presented());
+    let list = Arc::clone(&compositor.current().unwrap().frame.display_list);
+    let now = tick.vsync;
+    let sample = compositor.latch_animations(now);
+    assert!(sample.changed && sample.running);
+    assert!(compositor.mark_presented());
+    let state = |hits: &HitSnapshots| hits.latest().unwrap().scrolls[1].scrollbar_interaction[1];
+    assert_eq!(state(&snapshots).overlay_opacity, 1.);
+    let thumb = squark_compositor::ScrollbarTarget {
+        owner: NodeId::NONE,
+        slot: 1,
+        part: squark_types::fragment::ScrollbarPart::Thumb,
+    };
+    compositor.set_scrollbar_targets(Some(thumb), Some(thumb));
+    let later = |ms| now + std::time::Duration::from_millis(ms);
+    compositor.latch_animations(later(200));
+    assert!(compositor.mark_presented());
+    assert_eq!(state(&snapshots).expansion, 1.);
+    // The document still has generation zero and the unfaded rest state.
+    painter.commit(&tick, &tree, &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.latch_animations(later(210));
+    compositor.mark_presented();
+    let stale = snapshots.latest().unwrap();
+    assert_eq!(stale.scrolls[1].initial_offset.y, 12.);
+    assert_eq!(stale.scrolls[1].generation, 1);
+    assert_eq!(
+        state(&snapshots).state,
+        squark_types::fragment::ScrollbarPartState::Pressed
+    );
+    assert!(Arc::ptr_eq(
+        &list,
+        &compositor.current().unwrap().frame.display_list
+    ));
+    compositor.set_scrollbar_targets(None, None);
+    assert!(compositor.latch_animations(later(300)).running);
+    assert!(compositor.latch_animations(later(925)).running);
+    compositor.mark_presented();
+    assert!((state(&snapshots).overlay_opacity - 0.5).abs() < 0.001);
+    let end = compositor.latch_animations(later(1100));
+    assert!(end.changed && !end.running);
+    compositor.mark_presented();
+    assert_eq!(state(&snapshots).overlay_opacity, 0.);
 }
 
 #[test]

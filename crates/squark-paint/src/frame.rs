@@ -312,7 +312,6 @@ pub enum Primitive {
     Scrollbar {
         scroll: ScrollId,
         bar: crate::Scrollbar,
-        interaction: crate::ScrollbarInteraction,
     },
     Shadow {
         shape: RoundedRect,
@@ -764,11 +763,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             };
             self.push(
                 bar.bounds(frame.scrollport),
-                Primitive::Scrollbar {
-                    scroll,
-                    bar,
-                    interaction: Default::default(),
-                },
+                Primitive::Scrollbar { scroll, bar },
             );
         }
     }

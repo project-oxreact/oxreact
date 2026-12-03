@@ -30,6 +30,7 @@ pub struct ScrollbarInteraction {
     pub part: Option<Part>,
     pub state: State,
     pub overlay_opacity: f32,
+    pub expansion: f32,
 }
 
 #[derive(Debug)]
@@ -42,13 +43,13 @@ pub struct ScrollbarGeometry {
 }
 
 impl ScrollAxis {
-    fn start(self, r: Rect) -> f32 {
+    pub fn start(self, r: Rect) -> f32 {
         match self {
             Self::Horizontal => r.origin.x,
             Self::Vertical => r.origin.y,
         }
     }
-    fn length(self, r: Rect) -> f32 {
+    pub fn length(self, r: Rect) -> f32 {
         match self {
             Self::Horizontal => r.size.width,
             Self::Vertical => r.size.height,
@@ -98,9 +99,20 @@ impl ScrollbarGeometry {
 }
 
 impl Scrollbar {
+    pub fn slot(&self) -> usize {
+        self.axis.map_or(2, |axis| axis as usize)
+    }
+
+    /// The retained item covers the maximum area an expanded overlay can paint.
     pub fn bounds(&self, port: Rect) -> Rect {
         let skin = &self.appearance;
-        let [h, v] = skin.thickness;
+        let [h, v] = skin.thickness.map(|n| {
+            if skin.overlay && n > 0.0 {
+                if skin.thin { 14.0 } else { 16.0 }
+            } else {
+                n
+            }
+        });
         let x = match (skin.left, skin.overlay) {
             (true, true) => port.origin.x,
             (true, false) => port.origin.x - v,
@@ -127,6 +139,26 @@ impl Scrollbar {
             ),
             None => Rect::new(x, y, v, h),
         }
+    }
+
+    pub fn presented_bounds(&self, mut bounds: Rect, interaction: ScrollbarInteraction) -> Rect {
+        if self.appearance.overlay {
+            let inset = (1.0 - interaction.expansion) * 4.0;
+            match self.axis {
+                Some(ScrollAxis::Vertical) => {
+                    if !self.appearance.left {
+                        bounds.origin.x += inset;
+                    }
+                    bounds.size.width = (bounds.size.width - inset).max(0.0);
+                }
+                Some(ScrollAxis::Horizontal) => {
+                    bounds.origin.y += inset;
+                    bounds.size.height = (bounds.size.height - inset).max(0.0);
+                }
+                None => {}
+            }
+        }
+        bounds
     }
 
     fn style(&self, part: Part, interaction: ScrollbarInteraction) -> Option<&ScrollbarPartStyle> {
@@ -241,6 +273,7 @@ impl Scrollbar {
                 );
             }
         };
+        let bounds = self.presented_bounds(bounds, interaction);
         let geometry = self.geometry(bounds, node, interaction);
         if skin.custom.is_some() {
             if let Some(g) = geometry {
@@ -258,11 +291,14 @@ impl Scrollbar {
             return;
         }
         let fluent = skin.theme == ScrollbarTheme::Fluent;
-        let [mut thumb, track] = skin.colors.map(|c| c.map(shared::color)).unwrap_or([
+        let [mut thumb, mut track] = skin.colors.map(|c| c.map(shared::color)).unwrap_or([
             gray(if fluent { 139 } else { 193 }),
             gray(if fluent { 252 } else { 250 }),
         ]);
-        if !skin.overlay {
+        if skin.overlay {
+            track.rgba[3] *= interaction.overlay_opacity * interaction.expansion;
+        }
+        if track.rgba[3] > 0.0 {
             draw(plain(bounds), track, blank);
         }
         let Some(g) = geometry else { return };
@@ -518,6 +554,8 @@ mod tests {
             initial_offset: Point { x: -40.25, y: 79.5 },
             generation: 0,
             axes: [true; 2],
+            overlay_scrollbars: false,
+            scrollbar_interaction: Default::default(),
             wheel_axes: [true; 2],
             overscroll: [OverscrollBehavior::Auto; 2],
         };
