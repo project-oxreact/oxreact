@@ -367,16 +367,19 @@ impl Navigation {
                     end: forward,
                 };
                 // BR is represented by its parent's child slots, but a move
-                // across it lands in adjacent text when it exists.
+                // across it lands in adjacent text. A preceding LF already
+                // ends a line, so the stop before BR stays in its parent.
                 if !doc.is_text(unit.start.0) {
                     let adjacent = if forward {
                         i.checked_add(1)
                     } else {
                         i.checked_sub(1)
                     };
-                    if let Some(j) =
-                        adjacent.filter(|&j| allowed(j) && self.units[j].flow == unit.flow)
-                    {
+                    if let Some(j) = adjacent.filter(|&j| {
+                        allowed(j)
+                            && self.units[j].flow == unit.flow
+                            && (forward || !self.units[j].newline)
+                    }) {
                         edge = Edge {
                             index: j,
                             end: !forward,

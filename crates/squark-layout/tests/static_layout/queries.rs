@@ -3291,3 +3291,40 @@ fn pointer_affinity_distinguishes_the_two_sides_of_a_soft_wrap() {
         (id(t), 0, id(t), 8)
     );
 }
+
+#[test]
+fn backward_movement_across_a_br_after_lf_stays_before_the_br() {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection, CaretGranularity, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new("");
+    let pre = f.element(BODY, "pre", &[]);
+    f.text(pre, "foo\n");
+    f.element(pre, "br", &[]);
+    f.text(pre, "\nbar\n");
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let start = CaretPosition {
+        node: id(pre),
+        offset: 2,
+        affinity: Affinity::Downstream,
+    };
+    let QueryValue::CaretMove(Some(moved)) = engine
+        .query(
+            &input(),
+            Query::CaretMove(CaretMove {
+                anchor: start,
+                from: start,
+                scope: None,
+                alter: CaretAlter::Move,
+                direction: CaretDirection::Backward,
+                granularity: CaretGranularity::Character,
+                x_hint: None,
+            }),
+        )
+        .unwrap()
+    else {
+        panic!("missing caret");
+    };
+    assert_eq!((moved.focus.node, moved.focus.offset), (id(pre), 1));
+}
