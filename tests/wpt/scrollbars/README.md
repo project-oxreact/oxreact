@@ -17,8 +17,8 @@ before capture. Only upstream fuzzy metadata allows a pixel difference.
 The summary preserves observed subtest and comparison outcomes. A missing
 body load handler is reported as NO_SUBTESTS; the page did not exercise its
 assertions. Each known failure has a prerequisite in prerequisites.json.
-The command fails for unexpected results. Native child-document pairs are
-listed separately pending qualified scroll owners.
+The command fails for unexpected results. Both lanes render the iframe viewport pairs,
+including their match and mismatch references.
 
 Run the paired pointer checks with
 `SQUARK_GPU_TESTS=1 node --test tests/reftests/src/scrollbar-input.test.mjs`.

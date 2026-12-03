@@ -123,8 +123,7 @@ export async function runScrollbars({ engine, out, filter = "" }) {
   if (!["native", "chromium"].includes(engine)) throw new Error("expected native or chromium");
   fs.mkdirSync(out, { recursive: true });
   const selected = cases.harness.filter(file => file.includes(filter));
-  const entries = Object.entries(cases.pairs).filter(([file]) =>
-    file.includes(filter) && (engine === "chromium" || !cases.deferred[file]));
+  const entries = Object.entries(cases.pairs).filter(([file]) => file.includes(filter));
   const bins = nativeBinaries();
   const options = { cases: selected, expected: {}, timeoutMs };
   const results = engine === "chromium"
@@ -132,7 +131,7 @@ export async function runScrollbars({ engine, out, filter = "" }) {
     : await runNativeCases({ ...options, ...bins, stage: stageVendorPages(vendorRoot, selected),
       gpuAdapter: process.env.SQUARK_GPU_ADAPTER, env: nativeEnv });
   const report = { engine, revision: WPT_REVISION, harness: summarize(engine, selected, results),
-    pairs: await referencePairs(engine, entries, out, bins), deferred: engine === "native" ? cases.deferred : {} };
+    pairs: await referencePairs(engine, entries, out, bins) };
   // Keep raw pass counts. An allowance for a missing API or a pixel mismatch
   // must never hide a navigation, capture, packing or testdriver error.
   report.unexpected = [];

@@ -101,13 +101,34 @@ async function exercise({ evaluate, screenshot, input, idle }) {
   await pointer("up", 130, 75, 0);
   await idle();
   assert.equal(await read(), 21);
+
+  // The iframe's viewport has its own local scroll owner. Keep dragging
+  // past the iframe boundary and read the presented offset from its window.
+  await evaluate(`(() => {
+    const iframe = document.createElement("iframe");
+    iframe.id = "child";
+    iframe.style.cssText = "position:fixed;left:160px;top:45px;width:100px;height:100px;border:0";
+    iframe.srcdoc = '<!doctype html><style>*{margin:0}html{overflow-y:scroll}body{height:420px}' +
+      'html::-webkit-scrollbar{width:20px}html::-webkit-scrollbar-thumb{background:red;height:20px}</style>';
+    document.body.appendChild(iframe);
+  })()`);
+  await waitFor(() => evaluate('document.getElementById("child").contentDocument?.body?.offsetHeight === 420'),
+    "child did not lay out");
+  await idle();
+  await pointer("move", 250, 53, 0);
+  await pointer("down", 250, 53, 1);
+  await pointer("move", 250, 220, 1);
+  await pointer("up", 250, 220, 0);
+  await waitFor(() => evaluate('document.getElementById("child").contentWindow.scrollY === 320'),
+    "captured drag did not reach the end of the child viewport");
+  assert.deepEqual(await evaluate('[window.scrollY, document.getElementById("scroller").scrollTop]'), [0, 21]);
   return pageStep;
 }
 
 test("visible Chromium and the compositor handle the same scrollbar gestures", {
   skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 90_000,
 }, async () => {
-  const browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions({ visibleScrollbars: true }) });
+  const browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions({ visibleScrollbars: true, classicScrollbars: true }) });
   try {
     const page = await browser.newPage({ viewport });
     await page.goto(fixture.href);
@@ -134,7 +155,7 @@ test("visible Chromium and the compositor handle the same scrollbar gestures", {
       const file = fileURLToPath(fixture);
       execFileSync(squarkBin, ["pack", path.dirname(file), "--html", file, "--out", pack], { timeout: 15_000 });
       const driver = await SquarkDriver.launch({ binaryPath: runtimeBin, args: [pack], ...viewport,
-        env: { SQUARK_VISIBLE_SCROLLBARS: "1" }, gpuAdapter: process.env.SQUARK_GPU_ADAPTER });
+        env: { SQUARK_VISIBLE_SCROLLBARS: "1", SQUARK_TEST_CLASSIC_SCROLLBARS: "1" }, gpuAdapter: process.env.SQUARK_GPU_ADAPTER });
       try {
         const actual = await exercise({ evaluate: expr => driver.eval(expr), screenshot: () => driver.screenshot(),
           input: nativeBackend(driver), idle: () => driver.waitForIdle(2) });

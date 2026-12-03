@@ -25,7 +25,7 @@ for (const engine of ["chromium", "native"]) {
   }, async () => {
     const report = await runScrollbars({ engine, out: path.join(repoRoot, "target/wpt-scrollbars", engine) });
     assert.equal(report.harness.cases.length, cases.harness.length);
-    assert.equal(report.pairs.length + Object.keys(report.deferred).length, Object.keys(cases.pairs).length);
+    assert.equal(report.pairs.length, Object.keys(cases.pairs).length);
     assert.deepEqual(report.unexpected, []);
   });
 }

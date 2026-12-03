@@ -584,9 +584,5 @@
         ]
       ]
     }
-  },
-  "deferred": {
-    "css/css-scrollbars/viewport-scrollbar-body.html": "Requires document-qualified scroll owners in composed child documents.",
-    "css/css-scrollbars/viewport-scrollbar.html": "Requires document-qualified scroll owners in composed child documents."
   }
 }
