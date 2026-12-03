@@ -8,11 +8,7 @@ use squark_types::{NodeId, Rect, fragment::FragmentId};
 use super::{Caret, Flow, Flows};
 use crate::LayoutEngine;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Affinity {
-    Upstream,
-    Downstream,
-}
+pub use squark_types::engine::Affinity;
 
 /// One contiguous piece of rendered paragraph text, in document order.
 /// Rectangles are in the unscrolled content coordinates of the flow fragment.

@@ -393,6 +393,67 @@ pub struct IntersectionEntry {
     pub is_intersecting: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Affinity {
+    Upstream,
+    #[default]
+    Downstream,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaretPosition {
+    pub node: NodeId,
+    pub offset: u32,
+    pub affinity: Affinity,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaretDirection {
+    Forward,
+    Backward,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaretGranularity {
+    Character,
+    Word,
+    Sentence,
+    Line,
+    Paragraph,
+    LineBoundary,
+    SentenceBoundary,
+    ParagraphBoundary,
+    DocumentBoundary,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaretAlter {
+    Move,
+    Extend,
+}
+
+/// Local to the live document engine selected by the calling realm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaretMove {
+    pub anchor: CaretPosition,
+    pub from: CaretPosition,
+    pub scope: Option<NodeId>,
+    pub alter: CaretAlter,
+    pub direction: CaretDirection,
+    pub granularity: CaretGranularity,
+    pub x_hint: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MovedCaret {
+    pub focus: CaretPosition,
+    pub x_hint: Option<f32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Query<'a> {
     BoundingRect(NodeId),
@@ -430,6 +491,7 @@ pub enum Query<'a> {
         anchor: (NodeId, u32),
         focus: (NodeId, u32),
     },
+    CaretMove(CaretMove),
     CaretRect(NodeId, u32),
     OffsetFromPoint(NodeId, Point),
     /// Client rects of the rendered text that the UTF-16 range of a Text node
@@ -526,6 +588,7 @@ pub enum QueryValue {
     /// A DOM position: a Text node and a UTF-16 offset in its data, or any
     /// other node and a child index. `None` when no position applies.
     Caret(Option<(NodeId, u32)>),
+    CaretMove(Option<MovedCaret>),
     Void,
 }
 

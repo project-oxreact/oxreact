@@ -3986,6 +3986,7 @@ dependencies = [
  "stylo_traits",
  "taffy",
  "tempfile",
+ "unicode-segmentation",
  "url",
 ]
 

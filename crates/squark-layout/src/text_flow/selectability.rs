@@ -24,7 +24,7 @@ fn ancestors(document: &Document, node: NodeId) -> impl Iterator<Item = NodeId> 
     std::iter::successors(Some(node), |&n| document.flat_parent(n))
 }
 
-fn editable(document: &Document, node: NodeId) -> bool {
+pub(super) fn editable(document: &Document, node: NodeId) -> bool {
     ancestors(document, node)
         .find_map(|n| {
             let attr = document.attribute(n, "contenteditable")?;
@@ -74,7 +74,7 @@ pub(super) fn editable_range(document: &Document, anchor: Caret, focus: Caret) -
     editable(document, anchor.0) && editable(document, focus.0)
 }
 
-fn block(document: &Document, node: NodeId) -> NodeId {
+pub(super) fn block(document: &Document, node: NodeId) -> NodeId {
     ancestors(document, node)
         .find(|&n| {
             document

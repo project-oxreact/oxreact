@@ -587,7 +587,25 @@ fn query_value<'s>(scope: &mut PinScope<'s, '_>, response: QueryValue) -> Option
             let offset = v8::Integer::new_from_unsigned(scope, offset);
             v8::Array::new_with_elements(scope, &[node.into(), offset.into()]).into()
         }
-        QueryValue::Caret(None) => v8::null(scope).into(),
+        QueryValue::Caret(None) | QueryValue::CaretMove(None) => v8::null(scope).into(),
+        QueryValue::CaretMove(Some(moved)) => {
+            let object = v8::Object::new(scope);
+            let node = node_value(scope, Some(moved.focus.node));
+            set(scope, object, "node", node)?;
+            let offset = v8::Integer::new_from_unsigned(scope, moved.focus.offset);
+            set(scope, object, "offset", offset.into())?;
+            let affinity = v8::Boolean::new(
+                scope,
+                moved.focus.affinity == squark_types::engine::Affinity::Upstream,
+            );
+            set(scope, object, "upstream", affinity.into())?;
+            let hint = match moved.x_hint {
+                Some(x) => v8::Number::new(scope, f64::from(x)).into(),
+                None => v8::null(scope).into(),
+            };
+            set(scope, object, "xHint", hint)?;
+            object.into()
+        }
         QueryValue::Void => v8::undefined(scope).into(),
         QueryValue::BoxMetrics(metrics) => {
             let object = v8::Object::new(scope);

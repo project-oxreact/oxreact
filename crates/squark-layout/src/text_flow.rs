@@ -7,6 +7,7 @@
 //! next to frames, so the index from Text nodes and line fragments to
 //! paragraphs is built on the first query after a layout.
 
+pub(crate) mod movement;
 pub(crate) mod selectability;
 pub(crate) mod selection;
 
@@ -46,6 +47,7 @@ pub(crate) struct Flow {
 pub(crate) struct Flows {
     flows: Vec<Flow>,
     index: Option<Index>,
+    movement: Option<movement::Navigation>,
 }
 
 #[derive(Debug)]

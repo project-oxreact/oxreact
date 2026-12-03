@@ -3009,3 +3009,74 @@ fn reveal_committed_host_caret_walks_scrollports_once() {
     doc.update_layout(&frame).unwrap();
     assert_eq!(offset(&doc, outer), Point::default());
 }
+
+#[test]
+fn caret_move_uses_platform_word_breaks_and_graphemes_across_marks() {
+    use squark_layout::EditingPlatform;
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new("body{white-space:pre-wrap}");
+    let host = f.element(BODY, "div", &[("contenteditable", "true")]);
+    f.text(host, "one  two, three");
+    let words = f.next;
+    let wrap = f.element(host, "div", &[]);
+    f.text(wrap, "a");
+    let a = f.next;
+    let mark = f.element(wrap, "b", &[]);
+    f.text(mark, "\u{301}👩‍🚀🇬🇷");
+    let b = f.next;
+    let island = f.element(wrap, "span", &[("contenteditable", "false")]);
+    f.text(island, "x");
+    f.text(wrap, "z");
+    let z = f.next;
+    let pack = f.pack();
+    let position = |n, offset| CaretPosition {
+        node: id(n),
+        offset,
+        affinity: Affinity::Downstream,
+    };
+    for (platform, expected) in [
+        (EditingPlatform::Mac, vec![3, 8, 9, 15]),
+        (EditingPlatform::Unix, vec![3, 8, 9, 15]),
+        (EditingPlatform::Windows, vec![5, 8, 10, 15]),
+    ] {
+        let (tx, _rx) = resource_channel();
+        let mut engine = StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx)
+            .unwrap()
+            .with_editing_platform(platform);
+        let frame = input();
+        let mut step = |anchor, from, dir, gran| {
+            let q = CaretMove {
+                anchor,
+                from,
+                scope: Some(id(host)),
+                alter: CaretAlter::Move,
+                direction: dir,
+                granularity: gran,
+                x_hint: None,
+            };
+            let QueryValue::CaretMove(Some(v)) = engine.query(&frame, Query::CaretMove(q)).unwrap()
+            else {
+                panic!("missing {q:?}")
+            };
+            v.focus
+        };
+        let mut p = position(words, 0);
+        for offset in expected {
+            p = step(p, p, D::Forward, G::Word);
+            assert_eq!((p.node, p.offset), (id(words), offset));
+        }
+        for offset in [10, 8, 5, 0] {
+            p = step(p, p, D::Backward, G::Word);
+            assert_eq!((p.node, p.offset), (id(words), offset));
+        }
+        let mut p = position(a, 0);
+        for (n, off) in [(b, 1), (b, 6), (b, 10), (z, 0), (z, 1)] {
+            p = step(p, p, D::Forward, G::Character);
+            assert_eq!((p.node, p.offset), (id(n), off));
+        }
+        let p = step(position(b, 6), position(b, 1), D::Forward, G::Character);
+        assert_eq!((p.node, p.offset), (id(b), 6));
+    }
+}

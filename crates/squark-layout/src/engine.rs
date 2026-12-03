@@ -56,6 +56,7 @@ pub struct StaticDocument<'pack> {
     edited_textareas: BTreeSet<NodeId>,
     cascade_dirty: bool,
     reveal_caret: BTreeSet<NodeId>,
+    editing_platform: crate::EditingPlatform,
     observers: crate::observers::Observers,
     time_origin: Option<Instant>,
     measure_timings: bool,
@@ -133,6 +134,7 @@ impl<'pack> StaticDocument<'pack> {
             edited_textareas: BTreeSet::new(),
             cascade_dirty: true,
             reveal_caret: BTreeSet::new(),
+            editing_platform: Default::default(),
             observers: Default::default(),
             time_origin: None,
             measure_timings,
@@ -150,6 +152,12 @@ impl<'pack> StaticDocument<'pack> {
         resolver: std::sync::Arc<squark_assets::BlobResolver>,
     ) -> Self {
         self.cascade.set_blob_resolver(resolver);
+        self
+    }
+
+    /// Choose the desktop editing policy independently of the host running a fixture.
+    pub fn with_editing_platform(mut self, platform: crate::EditingPlatform) -> Self {
+        self.editing_platform = platform;
         self
     }
 
@@ -868,6 +876,7 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::ComputedStyle { node, .. } | Query::TextRects { node, .. } => node,
             Query::Selector { scope, .. } => scope,
             Query::SelectionText { anchor, .. } => anchor.0,
+            Query::CaretMove(_) => self.document.root(),
             Query::RevealCaret { host, .. } => host,
             Query::CaretAtHit { hit, .. } => hit,
             // The document-thread bridge owns FramePainter, and handles these
@@ -972,6 +981,19 @@ impl DocumentEngine for StaticDocument<'_> {
                     self.snapshot.generation = next_generation();
                 }
                 QueryValue::Bool(changed)
+            }
+            Query::CaretMove(request) => {
+                let geometry = Geometry {
+                    document: &self.document,
+                    tree: &self.snapshot,
+                    index: &self.boxes,
+                    margins: &self.layout.margins,
+                };
+                QueryValue::CaretMove(self.layout.flows.move_caret(
+                    &geometry,
+                    self.editing_platform,
+                    request,
+                ))
             }
             Query::SelectionText { anchor, focus } => {
                 QueryValue::String(self.layout.selection_text(&self.document, anchor, focus))
