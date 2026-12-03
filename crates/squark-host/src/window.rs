@@ -884,7 +884,7 @@ impl ApplicationHandler<Event> for App {
             #[cfg(target_os = "linux")]
             Event::WaylandDropComplete(done) => {
                 if let Some(drops) = &mut self.wayland_drops {
-                    drops.finish_drop(done.offer_id);
+                    drops.finish_drop(done.offer_id, !done.files.is_empty());
                 }
                 if let Some(window) = self.windows.get_mut(done.address) {
                     window.wayland_drop_complete(done.logical, done.files);
