@@ -317,6 +317,7 @@ fn window_turns_drive_live_children_and_discard_retired_work() {
             ..tick
         })
         .unwrap();
+    runner.run_ready().unwrap();
     assert_eq!(
         redraws.load(Ordering::Relaxed),
         2,

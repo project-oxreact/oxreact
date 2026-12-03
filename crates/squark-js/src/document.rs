@@ -590,36 +590,17 @@ impl<'engine> DocumentRunner<'engine> {
         tick: Option<FrameTick>,
         media: Option<MediaState>,
     ) -> Result<(), DocumentError> {
-        self.enter(|scope, realm| {
-            if tick.is_some() {
-                realm.demand.begin_tick();
-                realm.in_frame = true;
-            }
-            let (viewport, resized, preference_changed) = with_bridge(scope, |bridge| {
-                let previous = bridge.input.tick.viewport;
-                let old_media = bridge.input.media;
-                if let Some(tick) = tick {
-                    bridge.input.tick = tick;
-                }
-                if let Some(media) = media {
-                    bridge.input.media = media;
-                }
-                let viewport = bridge.input.tick.viewport;
-                let preference_changed = old_media != bridge.input.media;
-                let resized = previous.css != viewport.css || previous.scale != viewport.scale;
-                if previous != viewport || preference_changed {
-                    bridge
-                        .engine
-                        .set_media_state(&viewport, &bridge.input.media);
-                }
-                bridge.dirty |= preference_changed;
-                (viewport, resized, preference_changed)
-            });
-            realm.viewport_changed |= resized;
-            realm.media_changed |= resized || preference_changed;
-            let global = scope.get_current_context().global(scope);
-            set_viewport(scope, global, viewport)
-        })
+        self.shutdown.check()?;
+        if tick.is_some() {
+            self.realm.demand.begin_tick();
+        }
+        self.with_realm(|scope, realm| realm.update_viewport(scope, tick, media, true))?;
+        for child in &mut self.children {
+            self.isolate.enter(child, |scope, realm| {
+                realm.update_viewport(scope, tick, media, false)
+            })?;
+        }
+        self.shutdown.check()
     }
 
     pub fn scroll_sync(
@@ -804,13 +785,16 @@ impl<'engine> DocumentRunner<'engine> {
     fn commit_frame(&mut self, tick: FrameTick) -> Result<FrameResult, DocumentError> {
         self.run_tasks(tick.commit_deadline.min((self.realm.clock)() + TASK_BUDGET))?;
         self.animation_callbacks(tick)?;
+        let (resize, intersections) =
+            self.enter(|scope, realm| realm.prepare_render(scope, tick.vsync))?;
+        for child in &mut self.children {
+            self.isolate.enter(child, |scope, realm| {
+                let (_, intersections) = realm.prepare_render(scope, tick.vsync)?;
+                realm.finish_render(scope, intersections)
+            })?;
+            self.shutdown.check()?;
+        }
         self.enter(|scope, realm| {
-            realm.layout(scope)?;
-            let resize = realm.deliver_resize_observers(scope)?;
-            realm.run_focus_fixup(scope)?;
-            let intersections = with_bridge(scope, |bridge| {
-                bridge.engine.intersection_entries(tick.vsync)
-            });
             let frame = with_bridge(scope, |bridge| {
                 let (fragments, mirror) = bridge.engine.snapshot();
                 bridge
@@ -818,54 +802,7 @@ impl<'engine> DocumentRunner<'engine> {
                     .commit(&tick, fragments, mirror)
                     .map_err(DocumentError::Paint)
             })?;
-            if !intersections.is_empty() {
-                let dispatch = Local::new(scope, &realm.queue_intersections);
-                let entries = observer::intersection_entries(scope, intersections.clone())
-                    .ok_or_else(|| setup("cannot encode intersection entries"))?;
-                call(scope, dispatch, &[entries]).map_err(js_error)?;
-            }
-            let animation_events =
-                with_bridge(scope, |bridge| bridge.engine.take_animation_events());
-            if !animation_events.is_empty() {
-                for event in animation_events {
-                    realm.dispatch_animation_event(scope, event)?;
-                }
-                realm.tasks.checkpoint_after_startup(scope);
-            }
-            let image_events = with_bridge(scope, |bridge| bridge.engine.take_image_events());
-            if !image_events.is_empty() {
-                for event in image_events {
-                    realm.dispatch_image_result(
-                        scope,
-                        event.target,
-                        event.id,
-                        event.natural_size,
-                    )?;
-                }
-                realm.tasks.checkpoint_after_startup(scope);
-                realm.advance_startup(scope)?;
-            }
-            let (font_starts, font_completions) = with_bridge(scope, |bridge| {
-                (
-                    bridge.engine.take_font_load_starts(),
-                    bridge.engine.take_font_completions(),
-                )
-            });
-            for face in font_starts {
-                realm.dispatch_font_resource(scope, face, None)?;
-            }
-            if !font_completions.is_empty() {
-                for completion in font_completions {
-                    realm.dispatch_font_resource(
-                        scope,
-                        completion.face,
-                        Some(completion.result),
-                    )?;
-                }
-                realm.advance_startup(scope)?;
-            }
-            realm.in_frame = false;
-            realm.request_frame_if_needed(scope);
+            realm.finish_render(scope, intersections.clone())?;
             Ok(FrameResult {
                 frame,
                 resize,
@@ -1142,6 +1079,107 @@ impl Realm {
             self.demand.request_frame();
         }
         pending
+    }
+
+    fn update_viewport(
+        &mut self,
+        scope: &mut PinScope<'_, '_>,
+        tick: Option<FrameTick>,
+        media: Option<MediaState>,
+        root: bool,
+    ) -> Result<(), DocumentError> {
+        if tick.is_some() {
+            self.in_frame = true;
+        }
+        let (viewport, resized, preference_changed) = with_bridge(scope, |bridge| {
+            let previous = bridge.input.tick.viewport;
+            let old_media = bridge.input.media;
+            if let Some(tick) = tick {
+                bridge.input.tick = if root {
+                    tick
+                } else {
+                    FrameTick {
+                        viewport: previous,
+                        ..tick
+                    }
+                };
+            }
+            if let Some(media) = media {
+                bridge.input.media = media;
+            }
+            let viewport = bridge.input.tick.viewport;
+            let preference_changed = old_media != bridge.input.media;
+            let resized = previous.css != viewport.css || previous.scale != viewport.scale;
+            if previous != viewport || preference_changed {
+                bridge
+                    .engine
+                    .set_media_state(&viewport, &bridge.input.media);
+            }
+            bridge.dirty |= preference_changed;
+            (viewport, resized, preference_changed)
+        });
+        self.viewport_changed |= resized;
+        self.media_changed |= resized || preference_changed;
+        let global = scope.get_current_context().global(scope);
+        set_viewport(scope, global, viewport)
+    }
+
+    fn prepare_render(
+        &self,
+        scope: &mut PinScope<'_, '_>,
+        vsync: Instant,
+    ) -> Result<(ResizeDelivery, Vec<IntersectionEntry>), DocumentError> {
+        self.layout(scope)?;
+        let resize = self.deliver_resize_observers(scope)?;
+        self.run_focus_fixup(scope)?;
+        let intersections = with_bridge(scope, |bridge| bridge.engine.intersection_entries(vsync));
+        Ok((resize, intersections))
+    }
+
+    fn finish_render(
+        &mut self,
+        scope: &mut PinScope<'_, '_>,
+        intersections: Vec<IntersectionEntry>,
+    ) -> Result<(), DocumentError> {
+        if !intersections.is_empty() {
+            let dispatch = Local::new(scope, &self.queue_intersections);
+            let entries = observer::intersection_entries(scope, intersections)
+                .ok_or_else(|| setup("cannot encode intersection entries"))?;
+            call(scope, dispatch, &[entries]).map_err(js_error)?;
+        }
+        let animation_events = with_bridge(scope, |bridge| bridge.engine.take_animation_events());
+        if !animation_events.is_empty() {
+            for event in animation_events {
+                self.dispatch_animation_event(scope, event)?;
+            }
+            self.tasks.checkpoint_after_startup(scope);
+        }
+        let image_events = with_bridge(scope, |bridge| bridge.engine.take_image_events());
+        if !image_events.is_empty() {
+            for event in image_events {
+                self.dispatch_image_result(scope, event.target, event.id, event.natural_size)?;
+            }
+            self.tasks.checkpoint_after_startup(scope);
+            self.advance_startup(scope)?;
+        }
+        let (font_starts, font_completions) = with_bridge(scope, |bridge| {
+            (
+                bridge.engine.take_font_load_starts(),
+                bridge.engine.take_font_completions(),
+            )
+        });
+        for face in font_starts {
+            self.dispatch_font_resource(scope, face, None)?;
+        }
+        if !font_completions.is_empty() {
+            for completion in font_completions {
+                self.dispatch_font_resource(scope, completion.face, Some(completion.result))?;
+            }
+            self.advance_startup(scope)?;
+        }
+        self.in_frame = false;
+        self.request_frame_if_needed(scope);
+        Ok(())
     }
 
     fn layout(&self, scope: &mut PinScope<'_, '_>) -> Result<(), DocumentError> {

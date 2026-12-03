@@ -82,7 +82,7 @@ impl<'engine> DocumentRunner<'engine> {
         let count = 1 + self.children.len();
         let limit = (MAX_TASKS / count).max(1);
         let first = self.next_turn % count;
-        for offset in 0..count {
+        for offset in 0..count.min(MAX_TASKS) {
             let index = (first + offset) % count;
             let realm = if index == 0 {
                 &mut self.realm
@@ -92,12 +92,11 @@ impl<'engine> DocumentRunner<'engine> {
             self.isolate
                 .enter(realm, |scope, realm| realm.ready(scope, deadline, limit))?;
             self.shutdown.check()?;
+            self.next_turn = (index + 1) % count;
             if (self.realm.clock)() >= deadline {
-                self.next_turn = (index + 1) % count;
-                return Ok(());
+                break;
             }
         }
-        self.next_turn = (first + 1) % count;
         Ok(())
     }
 
@@ -145,15 +144,9 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     pub(super) fn animation_callbacks(&mut self, tick: FrameTick) -> Result<(), DocumentError> {
-        self.isolate.enter(&mut self.realm, |scope, realm| {
-            realm.animation_callbacks(scope, tick)
-        })?;
-        for realm in &mut self.children {
-            self.isolate.enter(realm, |scope, realm| {
-                realm.animation_callbacks(scope, tick)?;
-                realm.request_frame_if_needed(scope);
-                Ok(())
-            })?;
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            self.isolate
+                .enter(realm, |scope, realm| realm.animation_callbacks(scope, tick))?;
             self.shutdown.check()?;
         }
         Ok(())
