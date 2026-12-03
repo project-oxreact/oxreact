@@ -60,6 +60,47 @@ impl ScrollOffsets {
         changed
     }
 
+    /// Stage an absolute drag or relative step against the newest generation.
+    /// Preserve pending input on the other axis until the shared presentation echo.
+    pub fn scrollbar(
+        &self,
+        node: &ScrollNode,
+        axis: squark_paint::ScrollAxis,
+        value: f32,
+        relative: bool,
+    ) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let saved = state
+            .current
+            .get(&node.owner)
+            .copied()
+            .filter(|o| o.generation >= node.generation)
+            .unwrap_or_else(|| Offset::from(node));
+        let mut point = clamped(node, saved.point);
+        let position = match axis {
+            squark_paint::ScrollAxis::Horizontal => &mut point.x,
+            squark_paint::ScrollAxis::Vertical => &mut point.y,
+        };
+        let [min, max] = node.offset_limits()[axis as usize];
+        let next = (if relative { *position + value } else { value }).clamp(min, max);
+        if !node.axes[axis as usize]
+            || !next.is_finite()
+            || next == *position
+            || saved.generation == u64::MAX
+        {
+            return false;
+        }
+        *position = next;
+        state.current.insert(
+            node.owner,
+            Offset {
+                point,
+                generation: saved.generation + 1,
+            },
+        );
+        true
+    }
+
     pub(crate) fn latch(&self, scrolls: &mut [ScrollNode]) -> bool {
         let mut state = self.0.lock().unwrap();
         let mut changed = false;

@@ -41,6 +41,7 @@ pub struct ScrollbarRegion {
     pub viewport: bool,
 }
 
+#[derive(Debug)]
 pub struct ScrollbarHit<'a> {
     pub target: NodeId,
     pub node: &'a crate::ScrollNode,
