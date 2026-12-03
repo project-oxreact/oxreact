@@ -106,7 +106,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
                         file_dialogs: FileDialogMode::Queued(service_file_dialogs),
                         fullscreen: FullscreenMode::Recorded(service_fullscreen),
                         window: window_sink,
-                        native: native.map(|dispatcher| NativeRuntime { dispatcher }),
+                        native: native.map(NativeRuntime::primary),
                     },
                     crate::document::DocumentControl {
                         frame_demand: demand,
@@ -149,6 +149,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
         let document = join_scoped_document_thread(doc);
         drop(session);
         if let Some(native) = &exit_native {
+            native.detach();
             native.exit();
         }
         result.and(document)

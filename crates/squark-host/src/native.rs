@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use squark_types::host::AppWindowId;
 use squark_types::native::{DialogRequest, NativeDispatcher, NativeHost, WindowOp};
 
 use crate::services::{FileDialogKind, FileDialogQueue, open_external_url};
@@ -66,16 +67,44 @@ pub(crate) fn enabled_modules(manifest: Option<&serde_json::Value>) -> Vec<Strin
 /// An app runtime's native modules and the host they are started with.
 #[derive(Clone)]
 pub(crate) struct NativeRuntime {
+    id: AppWindowId,
     pub(crate) dispatcher: Arc<dyn NativeDispatcher>,
 }
 
 impl NativeRuntime {
+    pub(crate) fn primary(dispatcher: Arc<dyn NativeDispatcher>) -> Self {
+        Self {
+            id: AppWindowId::PRIMARY,
+            dispatcher,
+        }
+    }
+
+    pub(crate) fn bind_window(
+        &self,
+        id: AppWindowId,
+        window: WindowSink,
+        dialogs: ModuleDialogs,
+    ) -> Result<Self, crate::HostError> {
+        if id == AppWindowId::PRIMARY {
+            return Ok(self.clone());
+        }
+        let host = Arc::new(HostBridge { window, dialogs });
+        let dispatcher = self
+            .dispatcher
+            .bind_window(id, host)
+            .map_err(|error| crate::failure("NativeError", error))?;
+        Ok(Self { id, dispatcher })
+    }
+
     pub(crate) fn start(
         &self,
         window: WindowSink,
         dialogs: ModuleDialogs,
         manifest: Option<&serde_json::Value>,
     ) {
+        if self.id != AppWindowId::PRIMARY {
+            return;
+        }
         let enabled = enabled_modules(manifest);
         let host: Arc<dyn NativeHost> = Arc::new(HostBridge { window, dialogs });
         self.dispatcher.start(host, &enabled);

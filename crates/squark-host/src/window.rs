@@ -51,7 +51,7 @@ use crate::{
     failure,
     ime::CursorArea,
     menu::Activation,
-    native::{NativeRuntime, WindowSink},
+    native::{ModuleDialogs, NativeRuntime, WindowSink},
     pipeline::{self, RenderPipeline},
     services::{
         ClipboardMode, FileDialogMode, FileDialogQueue, FullscreenMode, MemoryClipboard,
@@ -91,10 +91,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         .build()
         .map_err(|error| failure("WindowError", error))?;
     drop(setup_start);
-    let native = request
-        .native
-        .clone()
-        .map(|dispatcher| NativeRuntime { dispatcher });
+    let native = request.native.clone().map(NativeRuntime::primary);
     let mut app = App {
         native,
         windows: WindowRegistry::new(),
@@ -115,7 +112,8 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         .run_app(&mut app)
         .map_err(|error| failure("WindowError", error));
     let mut shutdown = Ok(());
-    for window in app.windows.drain().chain(app.retiring.into_values()) {
+    for mut window in app.windows.drain().chain(app.retiring.into_values()) {
+        window.detach_native();
         shutdown = shutdown.and(window.threads.stop());
     }
     if let Some(native) = &app.native {
@@ -203,6 +201,11 @@ struct WindowProxy {
 }
 
 impl WindowProxy {
+    fn window_sink(&self) -> WindowSink {
+        let proxy = self.clone();
+        Arc::new(move |op| proxy.send(WindowUpdate::WindowOp(op)))
+    }
+
     fn send(&self, update: WindowUpdate) -> bool {
         self.events
             .send_event(Event::Update(self.address, update))
@@ -335,27 +338,38 @@ impl App {
                 file_dialogs: self.file_dialogs.clone(),
                 fullscreen: RecordedFullscreen::default(),
             };
+            let native = self
+                .native
+                .as_ref()
+                .map(|root| {
+                    let dialogs = if self.request.test_control.is_some() {
+                        ModuleDialogs::Queued(stores.file_dialogs.clone())
+                    } else {
+                        ModuleDialogs::System
+                    };
+                    root.bind_window(address.id(), proxy.window_sink(), dialogs)
+                })
+                .transpose()?;
             let threads = Threads::start(
                 Arc::clone(&window),
                 Arc::clone(&self.pack),
                 Arc::clone(&self.graphics),
-                self.native.clone(),
+                native.clone(),
                 &proxy,
                 self.request.test_control.as_ref().map(|_| stores.clone()),
                 system,
-            )?;
-            Ok(WindowState::new(
-                window,
-                threads,
-                proxy,
-                self.native.clone(),
-                stores,
-            ))
+            )
+            .inspect_err(|_| {
+                if let Some(native) = &native {
+                    native.dispatcher.detach();
+                }
+            })?;
+            Ok(WindowState::new(window, threads, proxy, native, stores))
         })
     }
 
     fn close(&mut self, address: WindowAddress) {
-        if let Some(window) = self.windows.remove(address) {
+        if let Some(mut window) = self.windows.remove(address) {
             self.control_renderers.lock().unwrap().remove(&address.id());
             if let Some(reply) = self.opening.remove(&address) {
                 control::send(
@@ -413,21 +427,11 @@ impl App {
                 return;
             }
             Request::OpenWindow {} => {
-                if self.native.is_some() {
-                    control::send(
-                        call.reply,
-                        Err(failure(
-                            "NotSupportedError",
-                            "native modules require per-window event routing",
-                        )),
-                    );
-                } else {
-                    match self.start(events) {
-                        Ok(address) => {
-                            self.opening.insert(address, call.reply);
-                        }
-                        Err(error) => control::send(call.reply, Err(error)),
+                match self.start(events) {
+                    Ok(address) => {
+                        self.opening.insert(address, call.reply);
                     }
+                    Err(error) => control::send(call.reply, Err(error)),
                 }
                 return;
             }
@@ -770,9 +774,7 @@ impl Threads {
                 )
             }
         };
-        let window_proxy = proxy.clone();
-        let window_sink: WindowSink =
-            Arc::new(move |op| window_proxy.send(WindowUpdate::WindowOp(op)));
+        let window_sink = proxy.window_sink();
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
         let document_shutdown = shutdown.clone();

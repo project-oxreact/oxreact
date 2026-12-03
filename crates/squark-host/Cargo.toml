@@ -54,3 +54,9 @@ wayland-protocols-misc = { version = "0.3", features = ["client"] }
 
 [lints]
 workspace = true
+
+# winit needs the real main thread on macOS. Reuse the test executable
+# as the app runtime when the driver launches its child process.
+[[test]]
+name = "native_windows"
+harness = false

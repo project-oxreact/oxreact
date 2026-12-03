@@ -225,7 +225,14 @@ impl WindowState {
             .is_none_or(|native| native.dispatcher.close_requested() == CloseRequest::Allow)
     }
 
-    pub(super) fn retire(&self) {
+    pub(super) fn detach_native(&mut self) {
+        if let Some(native) = self.native.take() {
+            native.dispatcher.detach();
+        }
+    }
+
+    pub(super) fn retire(&mut self) {
+        self.detach_native();
         self.window.set_visible(false);
         self.threads.begin_stop();
     }
