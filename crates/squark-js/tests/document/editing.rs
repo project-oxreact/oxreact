@@ -867,3 +867,25 @@ fn text_rect_and_caret_queries_hit_test_through_the_painter() {
     );
     assert!(runner.eval("__squark.query(15, 1, [NaN, 20])").is_err());
 }
+
+#[test]
+fn reads_computed_scrollbar_parts() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const port = document.body.appendChild(document.createElement("div"));
+        port.style.scrollbarWidth = "none";
+        const names = ["", "-thumb", "-track", "-corner", "-button"];
+        const sheet = document.head.appendChild(document.createElement("style"));
+        sheet.textContent = names.map((name, i) =>
+            "div::-webkit-scrollbar" + name + " {width:" + (10 + i) + "px}").join("\n");
+        names.map(name => getComputedStyle(port, "::-webkit-scrollbar" + name).width)
+    "#
+            )
+            .unwrap(),
+        r#"["10px","11px","12px","13px","14px"]"#
+    );
+}

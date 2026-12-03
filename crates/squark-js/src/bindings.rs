@@ -398,6 +398,11 @@ fn prepare_query(
                     "placeholder" => Pseudo::Placeholder,
                     "first-letter" => Pseudo::FirstLetter,
                     "first-line" => Pseudo::FirstLine,
+                    "-webkit-scrollbar" => Pseudo::WebkitScrollbar,
+                    "-webkit-scrollbar-track" => Pseudo::WebkitScrollbarTrack,
+                    "-webkit-scrollbar-thumb" => Pseudo::WebkitScrollbarThumb,
+                    "-webkit-scrollbar-button" => Pseudo::WebkitScrollbarButton,
+                    "-webkit-scrollbar-corner" => Pseudo::WebkitScrollbarCorner,
                     _ => return None,
                 })
             };
