@@ -482,6 +482,21 @@ impl Navigation {
                         j = k;
                     }
                 }
+                // A collapsed backward word move at a shared inline boundary
+                // uses the preceding Text end (e.g. "one " followed by <b>two).
+                if !forward
+                    && req.alter == CaretAlter::Move
+                    && let Some(j) = neighbor(i)
+                    && self.units[j].flow == self.units[i].flow
+                    && self.units[j].end.0 != self.units[i].start.0
+                    && doc.is_text(self.units[j].end.0)
+                    && doc.is_text(self.units[i].start.0)
+                {
+                    return result(self.position(Edge {
+                        index: j,
+                        end: true,
+                    }));
+                }
                 Edge {
                     index: i,
                     end: forward,

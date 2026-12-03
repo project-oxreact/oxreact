@@ -3336,6 +3336,8 @@ fn extending_at_inline_text_joins_returns_the_anchor_on_the_selected_side() {
     };
     let mut f = Fixture::new("");
     let host = f.element(BODY, "div", &[("contenteditable", "")]);
+    f.text(host, "one ");
+    let prefix = f.next;
     let bold = f.element(host, "b", &[]);
     f.text(bold, "two");
     let a = f.next;
@@ -3380,4 +3382,22 @@ fn extending_at_inline_text_joins_returns_the_anchor_on_the_selected_side() {
     assert_eq!(back.canonical_anchor, Some(left));
     assert_eq!((back.focus.node, back.focus.offset), (id(a), 2));
     assert_eq!(extend(right, right, D::Forward).canonical_anchor, None);
+    let word = engine
+        .query(
+            &input(),
+            Query::CaretMove(CaretMove {
+                anchor: left,
+                from: back.focus,
+                direction: D::Backward,
+                scope: Some(id(host)),
+                alter: CaretAlter::Move,
+                granularity: CaretGranularity::Word,
+                x_hint: None,
+            }),
+        )
+        .unwrap();
+    let QueryValue::CaretMove(Some(word)) = word else {
+        panic!("missing word boundary")
+    };
+    assert_eq!(word.focus, pos(prefix, 4, Affinity::Upstream));
 }
