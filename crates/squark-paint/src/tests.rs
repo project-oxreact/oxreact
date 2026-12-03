@@ -841,4 +841,17 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
     assert_eq!(hit(31., 50.).unwrap().document, root);
     assert!(hit(35., 16.).is_none());
     assert!(hit(120., 50.).is_none());
+    assert_eq!(
+        snapshot.document_point(child, point(120., 50.)),
+        Some(point(85., 35.))
+    );
+    assert_eq!(
+        snapshot.document_point(root, point(120., 50.)),
+        Some(point(120., 50.))
+    );
+    assert!(
+        snapshot
+            .document_point(DocumentId(33), point(0., 0.))
+            .is_none()
+    );
 }

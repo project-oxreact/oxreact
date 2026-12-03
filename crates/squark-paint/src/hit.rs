@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use std::{sync::Arc, time::Instant};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use kurbo::Shape;
 use squark_types::{
-    DocumentNode, NodeId, Point, Rect, Size,
+    DocumentId, DocumentNode, NodeId, Point, Rect, Size,
     fragment::Cursor,
     host::ListenerFlags,
     render::{FrameId, Viewport},
@@ -16,8 +16,9 @@ use crate::{
     properties::{StickyNode, multiply, translation},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct HitTestTree {
+    pub(crate) document_spaces: Arc<BTreeMap<DocumentId, crate::TransformId>>,
     /// Back-to-front CSS paint order.
     pub regions: Arc<[HitRegion]>,
 }
@@ -25,7 +26,6 @@ pub struct HitTestTree {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitRegion {
     pub document: squark_types::DocumentId,
-    pub document_space: crate::TransformId,
     pub target: NodeId,
     pub props: PropertyRefs,
     pub shape: RoundedRect,
@@ -85,6 +85,13 @@ impl HitSnapshot {
             sampled_at: None,
         }
     }
+    /// Convert any window CSS point to a presented document's viewport, including
+    /// coalesced samples and captured pointers outside the iframe's hit region.
+    pub fn document_point(&self, document: DocumentId, css: Point) -> Option<Point> {
+        let space = self.regions.document_spaces.get(&document)?;
+        self.resolved.inverse[space.0 as usize]?.project(css)
+    }
+
     pub fn scrollbar_at(&self, point: Point) -> Option<ScrollbarHit<'_>> {
         if !Rect::new(0., 0., self.viewport.css.width, self.viewport.css.height).contains(point) {
             return None;
@@ -146,7 +153,7 @@ pub fn hit_test(snapshot: &HitSnapshot, css: Point) -> Option<Hit> {
     )?;
     Some(Hit {
         document: region.document,
-        local: snapshot.resolved.inverse[region.document_space.0 as usize]?.project(css)?,
+        local: snapshot.document_point(region.document, css)?,
         target: region.target,
         cursor: region.cursor,
         listeners: region.listeners,

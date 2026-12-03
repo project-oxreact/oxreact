@@ -224,9 +224,7 @@ fn build_from_fragments(
     let mut transforms = frame.property_trees.transforms.to_vec();
     transforms[0].local = translation(-bounds.origin.x, -bounds.origin.y, 0.0);
     frame.property_trees.transforms = Arc::from(transforms);
-    frame.hit_test = HitTestTree {
-        regions: Arc::from([]),
-    };
+    frame.hit_test = HitTestTree::default();
     frame.ime_area = None;
 
     Some(DragImage {
@@ -275,9 +273,7 @@ fn build_from_fallback(
     let frame = Frame {
         display_list: Arc::new(vec![item]),
         property_trees: PropertyBuilder::new().finish(),
-        hit_test: HitTestTree {
-            regions: Arc::from([]),
-        },
+        hit_test: HitTestTree::default(),
         resource_updates,
         damage: Damage::Full,
         ime_area: None,

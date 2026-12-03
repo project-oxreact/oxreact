@@ -366,6 +366,7 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
         properties: PropertyBuilder::new(),
         display_list: Vec::new(),
         hit_regions: Vec::new(),
+        document_spaces: BTreeMap::new(),
         resource_updates,
         children,
     };
@@ -375,6 +376,7 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
         property_trees: paint.properties.finish(),
         hit_test: HitTestTree {
             regions: paint.hit_regions.into(),
+            document_spaces: Arc::new(paint.document_spaces),
         },
         resource_updates,
         damage: Damage::Full,
@@ -386,6 +388,7 @@ struct WindowPaint<M> {
     properties: PropertyBuilder,
     display_list: Vec<DisplayItem>,
     hit_regions: Vec<HitRegion>,
+    document_spaces: BTreeMap<squark_types::DocumentId, crate::TransformId>,
     resource_updates: ResourceSeq,
     children: BTreeMap<squark_types::DocumentNode, (FragmentTree, M)>,
 }
@@ -398,6 +401,8 @@ impl<M: MirrorRead> WindowPaint<M> {
         viewport: PropertyRefs,
         pickable: bool,
     ) -> Result<(), PaintError> {
+        self.document_spaces
+            .insert(tree.document, viewport.transform);
         self.properties.document = tree.document;
         self.properties.viewport = viewport;
         let fragments = prepare(tree, &mut self.properties)?;
@@ -483,6 +488,10 @@ pub(crate) fn build_resolved_hit_test(
     Ok((
         HitTestTree {
             regions: regions.into(),
+            document_spaces: Arc::new(BTreeMap::from([(
+                tree.document,
+                properties.viewport.transform,
+            )])),
         },
         properties.finish(),
     ))
@@ -546,7 +555,6 @@ fn append_hit_regions(
             let target = target.unwrap_or(fragment.owner);
             regions.push(HitRegion {
                 document: properties.document,
-                document_space: properties.viewport.transform,
                 target,
                 props: paint.decoration,
                 shape: RoundedRect::new(bounds, Default::default()),
@@ -599,7 +607,6 @@ fn build_hit_region(
     let target = element_target(mirror, fragment.owner)?;
     Some(HitRegion {
         document: properties.document,
-        document_space: properties.viewport.transform,
         target,
         props: paint.decoration,
         shape: RoundedRect::new(fragment.border_box, fragment.style.radii),
