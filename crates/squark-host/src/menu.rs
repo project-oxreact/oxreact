@@ -424,7 +424,6 @@ impl MenuState {
         .then(|| self.select(path))
     }
 
-    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn checked(&self, selection: &MenuSelection) -> Option<bool> {
         if selection.generation == self.generation
             && let MenuItem::Command { checked, .. } = self.leaf(&selection.path)?

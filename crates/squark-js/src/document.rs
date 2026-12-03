@@ -8,6 +8,8 @@ mod context_tests;
 mod frame_messages;
 mod frame_viewport;
 mod frames;
+mod menu;
+pub use menu::MenuDocument;
 mod scheduling;
 use context::{DocumentIsolate, RealmInit};
 pub use frames::{ChildDocumentFactory, ChildDocumentServices};
@@ -166,6 +168,7 @@ pub enum DocumentTask {
     /// The user activated a menu command (`MenuItem::Command`'s id), by its
     /// item or its accelerator.
     Menu(String),
+    WindowMenu(serde_json::Value),
     MenuEdit(squark_types::native::EditCommand),
     FontResult {
         face: FaceId,
@@ -274,6 +277,8 @@ struct Realm {
 }
 
 pub struct DocumentRunner<'engine> {
+    menu: Option<menu::WindowMenu<'engine>>,
+    window_viewport: InitialViewport,
     origins: crate::AppOrigins,
     blobs: crate::BlobRegistry,
     session: Arc<squark_types::host::WindowSession>,
@@ -382,6 +387,10 @@ impl<'engine> DocumentRunner<'engine> {
                 clock.clone(),
             ))
         });
+        let window_viewport = InitialViewport {
+            tick: options.initial_tick,
+            media: initial_media,
+        };
         let mut realm = isolate.bootstrap(RealmInit {
             options,
             packed,
@@ -401,6 +410,8 @@ impl<'engine> DocumentRunner<'engine> {
             Ok(())
         })?;
         Ok(Self {
+            menu: None,
+            window_viewport,
             origins,
             blobs,
             session,
@@ -623,6 +634,7 @@ impl<'engine> DocumentRunner<'engine> {
                         }
                         Ok(())
                     })?,
+                    DocumentTask::WindowMenu(model) => self.update_window_menu(model)?,
                     DocumentTask::Menu(id) => self.menu(&id)?,
                     DocumentTask::MenuEdit(edit) => self.menu_message("edit", edit.as_str())?,
                     DocumentTask::FontResult { face, result } => self.font_result(face, result)?,
@@ -667,6 +679,12 @@ impl<'engine> DocumentRunner<'engine> {
         media: Option<MediaState>,
     ) -> Result<(), DocumentError> {
         self.shutdown.check()?;
+        if let Some(t) = tick {
+            self.window_viewport.tick = t;
+        }
+        if let Some(m) = media {
+            self.window_viewport.media = m;
+        }
         if tick.is_some() {
             self.realm.demand.begin_tick();
         }
@@ -778,6 +796,9 @@ impl<'engine> DocumentRunner<'engine> {
     /// Apply the window's focus and visibility (window focus/blur and
     /// visibilitychange events).
     pub fn window_state(&mut self, focused: bool, visible: bool) -> Result<(), DocumentError> {
+        if !focused {
+            self.dismiss_menu()?;
+        }
         if self.window_active != focused {
             self.window_active = focused;
             self.realm.demand.request_frame();
@@ -849,7 +870,20 @@ impl<'engine> DocumentRunner<'engine> {
 
     /// Dispatch one host task and resolve its default-action decision.
     pub fn input(&mut self, task: &InputTask) -> Result<InputResult, DocumentError> {
-        self.dispatch_input(task, true, None)
+        self.route_input(task, true, None)
+    }
+
+    fn route_input(
+        &mut self,
+        task: &InputTask,
+        cancelable: bool,
+        coordinates: Option<&dyn squark_types::render::InputCoordinates>,
+    ) -> Result<InputResult, DocumentError> {
+        if self.menu.is_some() {
+            self.menu_input(task, cancelable, coordinates)
+        } else {
+            self.dispatch_input(task, cancelable, coordinates)
+        }
     }
 
     fn dispatch_input(
@@ -1000,7 +1034,7 @@ impl<'engine> DocumentRunner<'engine> {
 
     fn deliver_input(&mut self, mut queued: QueuedInput) {
         queued.finish();
-        let outcome = self.dispatch_input(
+        let outcome = self.route_input(
             &queued.task,
             queued.reply.is_some(),
             queued.coordinates.as_deref(),

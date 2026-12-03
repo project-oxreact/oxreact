@@ -346,6 +346,8 @@ enum WindowUpdate {
         enter: bool,
     },
     WindowOp(WindowOp),
+    #[cfg(target_os = "linux")]
+    DrawnMenuSelection(String, Vec<usize>),
     /// A shortcut the page let through.
     Shortcut(WindowAction),
 }
@@ -1179,6 +1181,13 @@ impl Threads {
             }
         };
         let window_sink = proxy.window_sink();
+        #[cfg(target_os = "linux")]
+        let activate = {
+            let proxy = proxy.clone();
+            Box::new(move |generation, path| {
+                proxy.send(WindowUpdate::DrawnMenuSelection(generation, path));
+            })
+        };
         let root_document = proxy.document.clone();
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
@@ -1189,6 +1198,8 @@ impl Threads {
                 (document_tasks, wake_tasks),
                 document,
                 HostRuntime {
+                    #[cfg(target_os = "linux")]
+                    menu_activate: Some(activate),
                     document: Some(root_document),
                     test_control,
                     clipboard,

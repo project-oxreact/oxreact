@@ -27,7 +27,16 @@ html, body { margin: 0; overflow: hidden; background: transparent; pointer-event
 <script type="module">
 import { installLinuxMenu } from "./linux-menu.js";
 
-const menu = installLinuxMenu(document, detail => document.dispatchEvent(new CustomEvent("menuaction", { detail })));
+const actions = [];
+const menu = installLinuxMenu(document, detail => {
+  actions.push(detail);
+  document.dispatchEvent(new CustomEvent("menuaction", { detail }));
+});
+globalThis.__squarkWindowMenu = (op, data) => {
+  if (op === "update") menu.update(JSON.parse(data));
+  if (op === "dismiss") menu.dismiss();
+  if (op === "actions") return JSON.stringify(actions.splice(0));
+};
 document.addEventListener("menumodel", event => menu.update(event.detail));
 document.addEventListener("menudismiss", () => menu.dismiss());
 </script>

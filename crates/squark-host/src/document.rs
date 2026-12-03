@@ -124,7 +124,12 @@ pub(crate) struct DocumentControl {
     pub frame_demand: FrameDemand,
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) type MenuActivation = Box<dyn Fn(String, Vec<usize>) + Send>;
+
 pub(crate) struct HostRuntime {
+    #[cfg(target_os = "linux")]
+    pub(crate) menu_activate: Option<MenuActivation>,
     pub(crate) document: Option<WindowDocument>,
     pub(crate) test_control: bool,
     pub(crate) clipboard: ClipboardMode,
@@ -330,6 +335,46 @@ pub(crate) fn runner<'pack>(
     .map_err(|error| failure("DocumentError", error))
 }
 
+#[cfg(target_os = "linux")]
+fn menu_document(
+    resources: &ResourceSender,
+    painter: &impl Fn(ResourceSender) -> Painter,
+) -> Result<squark_js::document::MenuDocument<'static>, DocumentError> {
+    static PACK: std::sync::OnceLock<Result<Pack, String>> = std::sync::OnceLock::new();
+    let pack = PACK
+        .get_or_init(|| {
+            Pack::embedded(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/linux-menu.sqpak"
+            )))
+            .map_err(|err| err.to_string())
+        })
+        .as_ref()
+        .map_err(|err| DocumentError::Setup(err.clone()))?;
+    let url = Url::parse("https://menu.squark.invalid/index.html").unwrap();
+    let sender = resources
+        .child_document()
+        .map_err(|err| DocumentError::Setup(err.to_string()))?;
+    let engine = StaticDocument::from_pack(pack, url.clone(), sender.clone())
+        .map_err(DocumentError::Engine)?;
+    Ok(squark_js::document::MenuDocument {
+        url: url.into(),
+        packed: pack
+            .entry(DOCUMENT_PATH)
+            .expect("build packs the menu document")
+            .bytes,
+        sources: ScriptSources::new(
+            move |path| {
+                pack.entry(path)
+                    .map(|asset| (asset.mime.into(), asset.bytes.into()))
+            },
+            |path| dom_module(path).map(str::to_owned),
+        ),
+        engine: Box::new(engine),
+        painter: Box::new(painter(sender)),
+    })
+}
+
 pub(crate) fn run_packed(
     pack: Arc<Pack>,
     (tasks, wake_tasks): (mpsc::Receiver<DocumentTask>, mpsc::Sender<DocumentTask>),
@@ -376,6 +421,14 @@ pub(crate) fn run_packed(
             return Err(error);
         }
     };
+    #[cfg(target_os = "linux")]
+    let menu_services = runtime.menu_activate.map(|activate| {
+        (
+            activate,
+            pipeline.resources.clone(),
+            pipeline.painter.child_painters(),
+        )
+    });
     let mut runner = match runner(
         &pack,
         pipeline.painter,
@@ -402,6 +455,10 @@ pub(crate) fn run_packed(
             return Err(error);
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Some((activate, resources, painter)) = menu_services {
+        runner.enable_window_menu(move || menu_document(&resources, &painter), activate);
+    }
     runner.set_network_wakeup(wake_tasks);
     if let Err(error) = runner.frame(initial.tick) {
         if shutdown.is_closed() {

@@ -25,6 +25,28 @@ fn request() -> ScreenshotRequest {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn linux_drawn_menu_routes_private_keys_and_preserves_iframe_focus() {
+    if std::env::var("SQUARK_WINDOW_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let run = timeout::output(
+        Command::new("node")
+            .arg(pack().with_file_name("linux-menu-window-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_squark-runtime"))
+            .arg(pack().with_file_name("runtime-menu.sqpak")),
+        Duration::from_secs(55),
+    )
+    .unwrap();
+    assert!(
+        run.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn linux_menu_document_runs_from_the_host_build_pack() {
     if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
         return;
