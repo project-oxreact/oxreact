@@ -2441,3 +2441,49 @@ fn maps_the_align_attribute_of_table_parts_to_text_align() {
     let (left, right) = horizontal_space(&mut engine, 0);
     assert!(left > 0.0 && right.abs() < 0.01);
 }
+
+#[test]
+fn queries_authored_scrollbar_parts_under_standard_overrides() {
+    let mut f = Fixture::new(
+        "
+        #port { overflow: auto; scrollbar-width: thin; scrollbar-color: red blue; --bar: 23px }
+        #port::-webkit-scrollbar { width: var(--bar) }
+        #port::-webkit-scrollbar-track { height: 12px }
+        #port::-webkit-scrollbar-thumb { width: 8px }
+        #port::-webkit-scrollbar-button { width: 13px }
+        #port::-webkit-scrollbar-corner { width: 7px }
+    ",
+    );
+    let port = f.element(BODY, "div", &[("id", "port")]);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let mut frame = input();
+    for (part, property, value) in [
+        (Pseudo::WebkitScrollbar, "width", "23px"),
+        (Pseudo::WebkitScrollbarTrack, "height", "12px"),
+        (Pseudo::WebkitScrollbarThumb, "width", "8px"),
+        (Pseudo::WebkitScrollbarButton, "width", "13px"),
+        (Pseudo::WebkitScrollbarCorner, "width", "7px"),
+    ] {
+        assert_eq!(
+            engine
+                .query(
+                    &frame,
+                    Query::ComputedStyle {
+                        node: id(port),
+                        pseudo: Some(part),
+                        property
+                    }
+                )
+                .unwrap(),
+            QueryValue::String(value.into())
+        );
+    }
+    let generation = engine.snapshot().0.generation;
+    frame.media.scrollbars.jump_on_track_click = !frame.media.scrollbars.jump_on_track_click;
+    engine.update_layout(&frame).unwrap();
+    assert_ne!(generation, engine.snapshot().0.generation);
+}

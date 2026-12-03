@@ -443,6 +443,11 @@ pub(crate) fn computed_style(
         Pseudo::Placeholder => PseudoElement::Placeholder,
         Pseudo::FirstLetter => PseudoElement::FirstLetter,
         Pseudo::FirstLine => PseudoElement::FirstLine,
+        Pseudo::WebkitScrollbar => PseudoElement::WebkitScrollbar,
+        Pseudo::WebkitScrollbarThumb => PseudoElement::WebkitScrollbarThumb,
+        Pseudo::WebkitScrollbarTrack => PseudoElement::WebkitScrollbarTrack,
+        Pseudo::WebkitScrollbarCorner => PseudoElement::WebkitScrollbarCorner,
+        Pseudo::WebkitScrollbarButton => PseudoElement::WebkitScrollbarButton,
     });
     let Some(css) = cascade.computed_style(document, owner, pseudo_element.as_ref()) else {
         return String::new();
