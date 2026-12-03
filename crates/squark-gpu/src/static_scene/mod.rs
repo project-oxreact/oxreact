@@ -274,8 +274,12 @@ impl StaticRenderer {
         let [vw, vh] = frame.viewport.device;
         let x0 = origin[0].clamp(0, vw as i32);
         let y0 = origin[1].clamp(0, vh as i32);
-        let x1 = origin[0].saturating_add(drag_size[0] as i32).clamp(0, vw as i32);
-        let y1 = origin[1].saturating_add(drag_size[1] as i32).clamp(0, vh as i32);
+        let x1 = origin[0]
+            .saturating_add(drag_size[0] as i32)
+            .clamp(0, vw as i32);
+        let y1 = origin[1]
+            .saturating_add(drag_size[1] as i32)
+            .clamp(0, vh as i32);
         if x1 <= x0 || y1 <= y0 {
             return Ok(None);
         }

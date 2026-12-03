@@ -4,8 +4,8 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::atomic::{AtomicU64, Ordering},
     sync::Arc,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use squark_types::{
@@ -19,8 +19,7 @@ use squark_types::{
 
 use crate::{
     Damage, DisplayItem, Frame, HitTestTree, ImageQuad, ImageSource, ItemId, Primitive,
-    PropertyBuilder, PropertyRefs, SamplingMode,
-    properties::translation,
+    PropertyBuilder, PropertyRefs, SamplingMode, properties::translation,
 };
 
 /// Translucent alpha applied when compositing an in-page drag image over the
@@ -132,7 +131,9 @@ fn build_from_fragments(
         let Some(fragment) = fragments.nodes.get(&id) else {
             continue;
         };
-        if fragment.kind != FragmentKind::Viewport && is_descendant_or_self(mirror, fragment.owner, target) {
+        if fragment.kind != FragmentKind::Viewport
+            && is_descendant_or_self(mirror, fragment.owner, target)
+        {
             roots.push(id);
             continue;
         }
@@ -435,7 +436,13 @@ mod tests {
 
         let image = build_drag_image(&tree, &mirror, target, None, ResourceSeq(3), 1.0)
             .expect("target subtree should produce a drag image");
-        assert_eq!(image.size, Size { width: 80.0, height: 30.0 });
+        assert_eq!(
+            image.size,
+            Size {
+                width: 80.0,
+                height: 30.0
+            }
+        );
         assert!(image.frame.hit_test.regions.is_empty());
         assert_eq!(image.frame.resource_updates, ResourceSeq(3));
         assert_eq!(
@@ -495,7 +502,13 @@ mod tests {
             1.0,
         )
         .expect("detached image fallback");
-        assert_eq!(img.size, Size { width: 24.0, height: 16.0 });
+        assert_eq!(
+            img.size,
+            Size {
+                width: 24.0,
+                height: 16.0
+            }
+        );
         assert!(matches!(
             &img.frame.display_list[0].primitive,
             Primitive::Image(ImageQuad {
@@ -526,7 +539,13 @@ mod tests {
             );
             assert!(drag.frame.hit_test.regions.is_empty());
         }
-        assert_eq!(canvas.size, Size { width: 64.0, height: 32.0 });
+        assert_eq!(
+            canvas.size,
+            Size {
+                width: 64.0,
+                height: 32.0
+            }
+        );
         assert!(matches!(
             &canvas.frame.display_list[0].primitive,
             Primitive::Image(ImageQuad {
