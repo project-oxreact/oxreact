@@ -326,8 +326,14 @@ impl<'engine> RealmInit<'_, 'engine> {
         let media = call(scope, install_media, &[global.into(), host.into()]).map_err(setup)?;
         let media = Local::<Function>::try_from(media).map_err(setup)?;
         let install_observers = function(scope, api, "installObservers")?;
-        let observers =
-            call(scope, install_observers, &[global.into(), host.into()]).map_err(setup)?;
+        let report = Function::new(scope, report_callback_error)
+            .ok_or_else(|| setup("observer error reporter"))?;
+        let observers = call(
+            scope,
+            install_observers,
+            &[global.into(), host.into(), report.into()],
+        )
+        .map_err(setup)?;
         let observers = Local::<Object>::try_from(observers).map_err(setup)?;
         let deliver_resize = function(scope, observers, "deliverResize")?;
         let queue_intersections = function(scope, observers, "queueIntersection")?;
@@ -537,5 +543,24 @@ fn call_child_binding(
     let values: Vec<_> = (0..args.length()).map(|i| args.get(i)).collect();
     if let Some(value) = binding.call(scope, args.this().into(), &values) {
         result.set(value);
+    }
+}
+
+/// Web IDL reports a callback exception at the callback's global object.
+fn report_callback_error(
+    scope: &mut PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    let Ok(callback) = Local::<Function>::try_from(args.get(0)) else {
+        return;
+    };
+    let Some(context) = callback.get_creation_context(scope) else {
+        return;
+    };
+    let error = Local::new(scope, args.get(1));
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if !super::frames::retired(scope) {
+        super::report(scope, error);
     }
 }

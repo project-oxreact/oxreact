@@ -5237,7 +5237,8 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     parent: { get: () => options?.parent ?? global, configurable: true, enumerable: true },
     top: { get: () => options?.top ?? global, configurable: true, enumerable: true },
   });
-  if (global.reportError === undefined) {
+  {
+    const view = state.view;
     const host = global.__squark as {
       logError?(message: string): void;
       reportScriptError?(error: unknown, filename: string, lineno: number, colno: number, message: string): void;
@@ -5255,11 +5256,11 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       reporting = true;
       try {
         const event = new ErrorEvent("error", { cancelable: true, error, message, filename, lineno, colno });
-        if (dispatchTrustedEvent(documents.get(document)!.view!, event)) log();
+        if (dispatchTrustedEvent(view, event)) log();
       } finally { reporting = false; }
     };
     if (host !== undefined) host.reportScriptError = report;
-    global.reportError = function reportError(error: unknown) {
+    global.reportError ??= function reportError(error: unknown) {
       if (arguments.length === 0) throw new TypeError("reportError requires a value");
       report(error);
     };

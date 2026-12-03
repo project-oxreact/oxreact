@@ -12,7 +12,6 @@
   },
   "native": {
     "intersection-observer/bounding-box.html::target.style.zoom = 2": "the CSS zoom property is not implemented",
-    "intersection-observer/callback-cross-realm-report-exception.html": "iframes (nested browsing contexts) are not implemented",
     "intersection-observer/client-rect.html": "iframes (nested browsing contexts) are not implemented",
     "intersection-observer/clip-path-animation.html": "IntersectionObserver ignores clip-path",
     "intersection-observer/clip-path.html": "IntersectionObserver ignores clip-path",
@@ -201,7 +200,6 @@
     "pointerevents/pointerlock/pointerevent_pointermove_on_chorded_mouse_button_when_locked.html": "event handler content attributes (onload=\"...\") are not compiled",
     "pointerevents/pointerlock/pointerevent_pointerrawupdate_in_pointerlock.https.html": "iframes (nested browsing contexts) are not implemented",
     "pointerevents/pointermove_after_pointerover_target_removed.tentative.html": "the Element.outerHTML setter is not implemented",
-    "resize-observer/callback-cross-realm-report-exception.html": "iframes (nested browsing contexts) are not implemented",
     "resize-observer/change-layout-in-error.html": "named access on Window (elements by id as globals) is not implemented",
     "resize-observer/eventloop.html": "ResizeObserver delivery order in the event loop differs from Chromium (not investigated yet)",
     "resize-observer/observe-007.html": "iframes (nested browsing contexts) are not implemented",

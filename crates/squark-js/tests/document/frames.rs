@@ -122,6 +122,10 @@ fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
     );
     assert_eq!(runner.eval("[f.contentWindow === proxy, proxy.Array === array,proxy.marker, initial !== proxy.document, initial.defaultView,proxy.location.href,proxy.document.baseURI]").unwrap(),
         r#"[true,true,12,true,null,"about:srcdoc","http://squark.invalid/preview/"]"#);
+    assert_eq!(
+        runner.eval("let reported; proxy.onerror = message => { reported = message; return true }; proxy.reportError(new Error('after navigation')); reported").unwrap(),
+        r#""after navigation""#
+    );
     runner.eval("f.src = '/served/page.html'; f.removeAttribute('srcdoc'); f.srcdoc = 'superseded'; f.removeAttribute('srcdoc')").unwrap();
     network_tests::await_result(&mut runner, "events.length > 6 ? true : null");
     assert_eq!(runner.eval("[f.contentWindow === proxy,proxy.Array !== array,typeof proxy.marker,proxy.document.body.textContent,proxy.location.href,events.slice(6)]").unwrap(),
