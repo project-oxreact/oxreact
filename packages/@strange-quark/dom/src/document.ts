@@ -106,27 +106,26 @@ type TrackedNode = { id: number; ref: WeakRef<Node>; parent: number; tracker: No
 type NodeTracker = {
   journal: Journal;
   index: Map<number, TrackedNode>;
+  cleanup: FinalizationRegistry<TrackedNode>;
   decodingImages?: Set<HTMLImageElement>;
 };
 const runtimeNodes = shared("document.runtimeNodes", () => new WeakMap<Journal, NodeTracker>());
 
-const cleanupNodes = shared("document.cleanupNodes", () => new FinalizationRegistry<TrackedNode>(
-  ({ id, tracker: { index, journal } }) => {
-    // Mirror release detaches children. A parent and child retain each other
-    // in JS, so an unreachable child can release its unreachable ancestors first.
-    const chain: TrackedNode[] = [];
-    let entry = index.get(id);
-    while (entry !== undefined) {
-      if (entry.ref.deref() !== undefined) return;
-      chain.push(entry);
-      entry = index.get(entry.parent);
-    }
-    for (const node of chain.reverse()) {
-      journal.release(node.id);
-      index.delete(node.id);
-    }
-  },
-));
+function releaseCollectedNode({ id, tracker: { index, journal } }: TrackedNode): void {
+  // Mirror release detaches children. A parent and child retain each other
+  // in JS, so an unreachable child can release its unreachable ancestors first.
+  const chain: TrackedNode[] = [];
+  let entry = index.get(id);
+  while (entry !== undefined) {
+    if (entry.ref.deref() !== undefined) return;
+    chain.push(entry);
+    entry = index.get(entry.parent);
+  }
+  for (const node of chain.reverse()) {
+    journal.release(node.id);
+    index.delete(node.id);
+  }
+}
 
 function rememberNode(journal: Journal | null, state: NodeState, node: Node, finalize: boolean): void {
   if (journal === null) return;
@@ -137,7 +136,7 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
   state.tracked = tracked;
   tracker.index.set(id, tracked);
   // The document belongs to the engine until the isolate is torn down.
-  if (finalize) cleanupNodes.register(node, tracked, node);
+  if (finalize) tracker.cleanup.register(node, tracked, node);
 }
 
 type DocumentState = {
@@ -4941,7 +4940,7 @@ function demoteSubtree(sourceJournal: Journal, targetDoc: Document, root: Node):
     if (state.shadow !== undefined) detachAndRelease(state.shadow);
     if (id !== 0 && !implementsNode(node, Document)) {
       if (state.tracked !== undefined) {
-        cleanupNodes.unregister(node);
+        state.tracked.tracker.cleanup.unregister(node);
         tracker?.index.delete(id);
         state.tracked = undefined;
       }
@@ -5178,7 +5177,8 @@ export function bootstrapDocument(
 ): Document {
   const allocator = { nextSlot: (documentId & MAX_SLOT) + 1 };
   const document = new Document(journal, documentId, quirks, allocator, true);
-  runtimeNodes.set(journal, { journal, index: new Map() });
+  // Registry holdings include the node tracker and its realm. Retire both with this journal.
+  runtimeNodes.set(journal, { journal, index: new Map(), cleanup: new FinalizationRegistry(releaseCollectedNode) });
   rememberNode(journal, nodeState(document), document, false);
   const byId = new Map<number, Node>([[documentId, document]]);
   const atoms = new Map<number, JournalAtom>();

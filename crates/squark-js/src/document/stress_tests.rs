@@ -61,7 +61,16 @@ fn runner(
     let (resources, updates) = resource_channel();
     let mailbox = Arc::<FrameMailbox>::default();
     let sources = ScriptSources::new(
-        |path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![])),
+        |path| {
+            let script = match path {
+                "/assets/main.js" => "",
+                "/hold.js" => {
+                    "onmessage = e => { if (e.data === 'start') postMessage('ready'); else setTimeout(() => postMessage('late'), 300000); }"
+                }
+                _ => return None,
+            };
+            Some(("text/javascript".into(), script.as_bytes().to_vec()))
+        },
         |path| {
             let dist = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../packages/@strange-quark/dom/dist");
@@ -174,5 +183,125 @@ fn one_dirty_child_keeps_idle_layout_generations_and_limits_damage() {
             "{label} frame CPU time in microseconds over 100 frames: median={} p95={}",
             samples[49], samples[94]
         );
+    }
+}
+
+fn resident_kib() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn wait_for(
+    runner: &mut DocumentRunner<'_>,
+    wake: &mpsc::Receiver<crate::document::DocumentTask>,
+    condition: &str,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        runner.run_ready().unwrap();
+        if runner.eval(condition).unwrap() == "true" {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {condition}"
+        );
+        let _ = wake.recv_timeout(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn retired_children_release_contexts_with_pending_work() {
+    let pack = pack();
+    let origin = Instant::now();
+    let (mut runner, _mailbox, updates) = runner(&pack, origin);
+    let (send, wake) = mpsc::channel();
+    runner.set_network_wakeup(send);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        let owner, pending;
+        function startWorker() {
+            owner.contentWindow.eval(`
+                globalThis.workerReady = false;
+                globalThis.worker = new Worker("http://squark.invalid/hold.js");
+                worker.onmessage = () => { workerReady = true; };
+                worker.postMessage("start");
+            `);
+        }
+        function arm() {
+            return owner.contentWindow.eval(`
+                setTimeout(() => {}, 300000);
+                worker.postMessage("pending");
+                const img = document.body.appendChild(document.createElement("img"));
+                img.src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+                img.getBoundingClientRect();
+                !img.complete
+            `);
+        }
+    "#).unwrap();
+    let cycles: usize =
+        std::env::var("SQUARK_IFRAME_STRESS_CYCLES").map_or(12, |n| n.parse().unwrap());
+    let mut baseline = None;
+    for cycle in 0..=cycles {
+        if cycle > 0 {
+            runner
+                .eval("owner = document.body.appendChild(document.createElement('iframe')); void 0")
+                .unwrap();
+            for generation in 0..2 {
+                runner.eval("startWorker()").unwrap();
+                wait_for(&mut runner, &wake, "owner.contentWindow.workerReady");
+                if generation == 0 {
+                    assert_eq!(
+                        runner
+                            .eval(
+                                "pending = arm(); owner.srcdoc = '<p>new generation</p>'; pending"
+                            )
+                            .unwrap(),
+                        "true"
+                    );
+                    wait_for(
+                        &mut runner,
+                        &wake,
+                        "owner.contentDocument.URL === 'about:srcdoc'",
+                    );
+                } else {
+                    assert_eq!(
+                        runner
+                            .eval("pending = arm(); owner.remove(); owner = null; pending")
+                            .unwrap(),
+                        "true"
+                    );
+                }
+            }
+            runner.run_ready().unwrap();
+            runner.frame(tick(origin, cycle as u64)).unwrap();
+            while updates.try_recv().is_ok() {}
+            while wake.try_recv().is_ok() {}
+            assert!(runner.children.is_empty());
+        }
+        if cycle % (cycles / 6).max(1) == 0 || cycle == cycles {
+            runner.isolate.v8.low_memory_notification();
+            let heap = runner.isolate.v8.get_heap_statistics();
+            let contexts = (
+                heap.number_of_native_contexts(),
+                heap.number_of_detached_contexts(),
+            );
+            eprintln!(
+                "cycles={cycle} elapsed={:.1}s RSS_KiB={:?} V8_live_KiB={} native={} detached={}",
+                origin.elapsed().as_secs_f64(),
+                resident_kib(),
+                heap.used_heap_size() / 1024,
+                contexts.0,
+                contexts.1
+            );
+            let baseline = *baseline.get_or_insert(contexts);
+            assert_eq!(contexts, baseline);
+        }
     }
 }
