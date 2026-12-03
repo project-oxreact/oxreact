@@ -16,7 +16,7 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use squark_types::{Point, host::FileHandle};
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     protocol::{
         wl_data_device::{self, WlDataDevice},
         wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
@@ -395,6 +395,3 @@ fn read_uri_list_pipe(fd: rustix::fd::OwnedFd) -> Vec<FileHandle> {
     let paths = parse_uri_list(text);
     read_dropped_files(&paths)
 }
-
-// Keep unused WEnum import clean if wayland-client's macro does not use it directly.
-const _: fn(WEnum<DndAction>) = |_| {};
