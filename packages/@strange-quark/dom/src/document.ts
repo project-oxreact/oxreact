@@ -16,6 +16,7 @@ import {
 import { dataset, DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import { reflectedEvent } from "./handlers.js";
 import { FileList, fileList } from "./file-list.js";
+import { editingState, inputMode, isEditable, setEditingState } from "./editing/host.js";
 import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
@@ -1854,6 +1855,12 @@ export class HTMLElement extends Element {
     if (Object.getPrototypeOf(this) === Object.prototype) Object.setPrototypeOf(this, HTMLElement.prototype);
     markCustom(this, definition);
   }
+
+  get contentEditable(): string { return editingState(this); }
+  set contentEditable(value: string) { setEditingState(this, value); }
+  get isContentEditable(): boolean { return isEditable(this); }
+  get inputMode(): string { return inputMode(this); }
+  set inputMode(value: string) { this.setAttribute("inputmode", String(value)); }
 
   get innerText(): string {
     const bindings = documents.get(this.ownerDocument)!.bindings;
