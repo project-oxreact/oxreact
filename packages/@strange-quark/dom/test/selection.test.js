@@ -2,9 +2,9 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createDocument, installDOM, Range, Selection, StaticRange } from "@strange-quark/dom";
-import { Journal } from "@strange-quark/dom/journal";
-import { documentJournal, retireFrameDocument } from "../dist/document.js";
+import { bootstrapDocument, createDocument, installDocumentBindings, installDOM, Range, Selection, StaticRange } from "@strange-quark/dom";
+import { Journal, RECORD_BYTES } from "@strange-quark/dom/journal";
+import { documentJournal, nodeId, retireFrameDocument } from "../dist/document.js";
 import { setSelectionFocusAffinity } from "../dist/selection.js";
 
 function setup() {
@@ -432,4 +432,29 @@ test("affinity-only changes publish once and retiring a document clears its proj
   assert.equal(records.length, 3);
   selection.collapse(text, 2);
   assert.equal(records.length, 3);
+});
+
+test("an extension publishes its canonical anchor and focus in a single record", () => {
+  const window = {};
+  const journal = new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES);
+  const document = bootstrapDocument(journal, 1, 0, []);
+  installDOM(window, document);
+  const paragraph = document.appendChild(document.createElement("div"));
+  const text = paragraph.appendChild(document.createTextNode("two"));
+  const selection = document.getSelection();
+  const following = paragraph.appendChild(document.createTextNode(" next"));
+  const id = nodeId(following);
+  installDocumentBindings(window, document, {
+    query(kind) {
+      assert.equal(kind, 19);
+      return { canonicalAnchor: { node: id, offset: 0, upstream: false }, node: id, offset: 1, upstream: true, xHint: null };
+    },
+    postTask: queueMicrotask,
+  });
+  selection.collapse(text, text.length);
+  const write = journal.documentSelection.bind(journal);
+  const records = [];
+  journal.documentSelection = record => { records.push(record); write(record); };
+  selection.modify("extend", "forward", "character");
+  assert.deepEqual(records, [{ anchor: id, anchorOffset: 0, focus: id, focusOffset: 1, caret: false, host: 0, upstream: true }]);
 });

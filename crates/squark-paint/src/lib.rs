@@ -30,6 +30,6 @@ pub use hit::*;
 pub use properties::*;
 pub use scrollbar::{Scrollbar, ScrollbarGeometry, ScrollbarInteraction};
 pub use shared::{
-    build_frame, build_frame_for_document, build_hit_test, build_hit_test_for_document,
-    build_window_frame, resolve_length, resolve_position,
+    SelectionPaint, build_frame, build_frame_for_document, build_hit_test,
+    build_hit_test_for_document, build_window_frame, resolve_length, resolve_position,
 };

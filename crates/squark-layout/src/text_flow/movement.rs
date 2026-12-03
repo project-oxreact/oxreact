@@ -254,6 +254,47 @@ impl Navigation {
         }
     }
 
+    /// At the join between two Text nodes a directed range uses the
+    /// boundary on the selected side. Returning to the join collapses to
+    /// the preceding text end, as Chromium does for a character extension.
+    fn canonicalize_extension(&self, doc: &Document, req: CaretMove, moved: &mut MovedCaret) {
+        let (Some(anchor), Some(focus)) = (
+            self.order.point(doc, (req.anchor.node, req.anchor.offset)),
+            self.order
+                .point(doc, (moved.focus.node, moved.focus.offset)),
+        ) else {
+            return;
+        };
+        let right = self.units.partition_point(|unit| unit.hi <= anchor);
+        let Some(pair) = right.checked_sub(1).and_then(|i| self.units.get(i..=right)) else {
+            return;
+        };
+        let [before, after] = pair else { return };
+        if before.flow != after.flow
+            || before.block != after.block
+            || before.host != after.host
+            || before.end.0 == after.start.0
+            || !doc.is_text(before.end.0)
+            || !doc.is_text(after.start.0)
+            || anchor > after.lo
+            || req.scope.is_none() && !(before.selectable && after.selectable)
+            || req.scope.is_some() && req.scope != before.host
+        {
+            return;
+        }
+        let forward = focus > after.lo;
+        let canonical = self.position(Edge {
+            index: if forward { right } else { right - 1 },
+            end: !forward,
+        });
+        if focus >= before.hi && focus <= after.lo {
+            moved.focus = canonical;
+        }
+        if (canonical.node, canonical.offset) != (req.anchor.node, req.anchor.offset) {
+            moved.canonical_anchor = Some(canonical);
+        }
+    }
+
     fn request(
         &self,
         geometry: &Geometry<'_>,
@@ -316,6 +357,7 @@ impl Navigation {
         };
         let result = |focus| {
             Some(MovedCaret {
+                canonical_anchor: None,
                 focus,
                 x_hint: None,
             })
@@ -440,6 +482,21 @@ impl Navigation {
                         j = k;
                     }
                 }
+                // A collapsed backward word move at a shared inline boundary
+                // uses the preceding Text end (e.g. "one " followed by <b>two).
+                if !forward
+                    && req.alter == CaretAlter::Move
+                    && let Some(j) = neighbor(i)
+                    && self.units[j].flow == self.units[i].flow
+                    && self.units[j].end.0 != self.units[i].start.0
+                    && doc.is_text(self.units[j].end.0)
+                    && doc.is_text(self.units[i].start.0)
+                {
+                    return result(self.position(Edge {
+                        index: j,
+                        end: true,
+                    }));
+                }
                 Edge {
                     index: i,
                     end: forward,
@@ -458,8 +515,12 @@ impl Flows {
         platform: EditingPlatform,
         request: CaretMove,
     ) -> Option<MovedCaret> {
-        self.navigation(geometry)
-            .request(geometry, request, platform)
+        let nav = self.navigation(geometry);
+        let mut moved = nav.request(geometry, request, platform)?;
+        if request.alter == CaretAlter::Extend && moved.focus != request.from {
+            nav.canonicalize_extension(geometry.document, request, &mut moved);
+        }
+        Some(moved)
     }
 
     fn navigation(&mut self, geometry: &Geometry<'_>) -> &Navigation {

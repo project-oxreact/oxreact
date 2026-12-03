@@ -1162,6 +1162,7 @@ mod tests {
         let root_tree = FragmentTree {
             root: FragmentId(1),
             ime_area: None,
+            caret: None,
             nodes: BTreeMap::from([
                 (
                     FragmentId(1),
@@ -1191,6 +1192,7 @@ mod tests {
         let child_tree = FragmentTree {
             root: FragmentId(1),
             ime_area: None,
+            caret: None,
             nodes: BTreeMap::from([
                 (
                     FragmentId(1),
@@ -1240,7 +1242,10 @@ mod tests {
                 }],
                 menu: None,
             },
-            Default::default(),
+            squark_paint::SelectionPaint {
+                focus: Default::default(),
+                caret_visible: true,
+            },
         )
         .unwrap();
         let viewport = Viewport {

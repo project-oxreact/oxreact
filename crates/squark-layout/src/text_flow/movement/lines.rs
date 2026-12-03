@@ -203,6 +203,7 @@ impl Navigation {
             _ => return None,
         };
         Some(MovedCaret {
+            canonical_anchor: None,
             focus,
             x_hint: hint,
         })

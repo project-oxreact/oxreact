@@ -7,11 +7,12 @@ import { syncCaretScroll } from "../scroll.js";
 export type Point = { node: Node; offset: number; upstream: boolean };
 export type Navigation = { anchorUpstream: boolean; upstream: boolean; xHint: number | null; directionless: boolean };
 export const initialNavigation: Navigation = { anchorUpstream: false, upstream: false, xHint: null, directionless: false };
-type Moved = { node: number; offset: number; upstream: boolean; xHint: number | null };
+type WirePoint = { node: number; offset: number; upstream: boolean };
+type Moved = WirePoint & { canonicalAnchor?: WirePoint; xHint: number | null };
 
 /** Measure one move. The caller decides whether to publish a new selection. */
 export function measureMove(document: Document, anchor: Point, from: Point, scope: Element | null,
-  alter: string, direction: string, granularity: string, xHint: number | null): { focus: Point; xHint: number | null } | null {
+  alter: string, direction: string, granularity: string, xHint: number | null): { focus: Point; canonicalAnchor: Point | null; xHint: number | null } | null {
   if (nodeRoot(anchor.node) !== document || nodeRoot(from.node) !== document ||
       (scope !== null && nodeRoot(scope) !== document)) return null;
   const reply = nativeRead(from.node, 19, {
@@ -19,8 +20,14 @@ export function measureMove(document: Document, anchor: Point, from: Point, scop
     offset: from.offset, upstream: from.upstream, scope: scope ? nodeId(scope) : 0, alter, direction, granularity, xHint,
   }) as Moved | null;
   if (!reply) return null;
-  const node = connectedInputTarget(document, reply.node);
-  return node ? { focus: { node, offset: reply.offset, upstream: reply.upstream }, xHint: reply.xHint } : null;
+  const resolve = (p: WirePoint): Point | null => {
+    const node = connectedInputTarget(document, p.node);
+    return node && { node, offset: p.offset, upstream: p.upstream };
+  };
+  const focus = resolve(reply);
+  const canonicalAnchor = reply.canonicalAnchor ? resolve(reply.canonicalAnchor) : null;
+  if (!focus || (reply.canonicalAnchor && !canonicalAnchor)) return null;
+  return { focus, canonicalAnchor, xHint: reply.xHint };
 }
 
 export function revealMove(host: Element, point: Point): void {

@@ -802,6 +802,16 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         let fragment = self.fragment;
         match &fragment.content {
             FragmentContent::None => {}
+            FragmentContent::EditingRect(color) => {
+                let rect = fragment.border_box;
+                self.push(
+                    rect,
+                    Primitive::RoundedRect {
+                        shape: RoundedRect::new(rect, [Size::default(); 4]),
+                        color: *color,
+                    },
+                );
+            }
             FragmentContent::Text(runs) => {
                 for &shadow in fragment.style.text_shadows.iter().rev() {
                     let refs =

@@ -117,6 +117,7 @@ mod tests {
         let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
         FragmentTree {
             root: FragmentId(1),
+            caret: None,
             ime_area: None,
             nodes: BTreeMap::from([(
                 FragmentId(1),
@@ -323,6 +324,7 @@ mod tests {
         let iframe_rect = Rect::new(50.0, 40.0, 100.0, 60.0);
         let root_tree = FragmentTree {
             root: FragmentId(1),
+            caret: None,
             ime_area: None,
             nodes: BTreeMap::from([
                 (
@@ -414,6 +416,7 @@ mod tests {
         card_style.art.background_color = PaintColor::srgb(0.0, 0.0, 1.0, 1.0);
         let child_tree = FragmentTree {
             root: FragmentId(1),
+            caret: None,
             ime_area: None,
             nodes: BTreeMap::from([
                 (

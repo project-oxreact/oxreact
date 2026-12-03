@@ -23,14 +23,16 @@ use super::Emitter;
 use crate::paint;
 
 #[derive(Clone, Copy)]
-struct Colors {
-    ink: PaintColor,
-    background: PaintColor,
+pub(super) struct Colors {
+    pub ink: PaintColor,
+    pub background: PaintColor,
+    pub inactive_ink: Option<PaintColor>,
+    pub inactive_background: Option<PaintColor>,
 }
 
 /// Highlight inheritance is per property. An author-set foreground on a
 /// nested mark can inherit the parent's highlight background (and vice versa).
-fn colors(document: &Document, owner: NodeId) -> Colors {
+pub(super) fn colors(document: &Document, owner: NodeId) -> Colors {
     let mut ink = None;
     let mut background = None;
     let mut authored = false;
@@ -75,22 +77,28 @@ fn colors(document: &Document, owner: NodeId) -> Colors {
         .map_or(PaintColor::BLACK, |s| paint::color(s.get_color()));
     if authored {
         Colors {
+            inactive_ink: None,
+            inactive_background: None,
             ink: ink.unwrap_or(normal),
             background: background.unwrap_or(PaintColor::TRANSPARENT),
         }
     } else {
-        active_defaults(crate::EditingPlatform::default(), normal)
+        system_colors(crate::EditingPlatform::default(), normal)
     }
 }
 
-fn active_defaults(platform: crate::EditingPlatform, normal: PaintColor) -> Colors {
+fn system_colors(platform: crate::EditingPlatform, normal: PaintColor) -> Colors {
     if platform == crate::EditingPlatform::Mac {
         Colors {
+            inactive_ink: None,
+            inactive_background: Some(PaintColor::srgb(220. / 255., 220. / 255., 220. / 255., 1.)),
             ink: normal,
             background: PaintColor::srgb(179. / 255., 215. / 255., 254. / 255., 1.),
         }
     } else {
         Colors {
+            inactive_ink: Some(PaintColor::srgb(50. / 255., 50. / 255., 50. / 255., 1.)),
+            inactive_background: Some(PaintColor::srgb(200. / 255., 200. / 255., 200. / 255., 1.)),
             ink: PaintColor::srgb(1., 1., 1., 1.),
             background: PaintColor::srgb(51. / 255., 103. / 255., 209. / 255., 1.),
         }
@@ -157,6 +165,7 @@ impl Emitter<'_, '_> {
                         line,
                         part.rect,
                         part.colors.background,
+                        part.colors.inactive_background,
                         &css,
                     ));
                 }
@@ -204,42 +213,49 @@ impl Emitter<'_, '_> {
                 continue;
             }
             if x < start {
-                bands.push((x, start, normal));
+                bands.push((x, start, normal, None));
             }
-            bands.push((start, end, piece.colors.ink));
+            bands.push((start, end, piece.colors.ink, piece.colors.inactive_ink));
             x = end;
         }
         if bands.is_empty() {
             return;
         }
         if x < right {
-            bands.push((x, right, normal));
+            bands.push((x, right, normal, None));
         }
 
         // Clip the ink of a shared glyph (e.g. a ligature) at the selected
         // advance. Partition both colors so translucent ink is drawn once.
         if bands.len() == 1 {
-            Arc::make_mut(&mut self.nodes.get_mut(&id).unwrap().style)
-                .art
-                .color = bands[0].2;
+            let art = &mut Arc::make_mut(&mut self.nodes.get_mut(&id).unwrap().style).art;
+            art.color = bands[0].2;
+            art.inactive_selection_color = bands[0].3;
             return;
         }
         let template = text.clone();
-        for (index, (start, end, color)) in bands.into_iter().enumerate() {
+        for (index, (start, end, color, inactive)) in bands.into_iter().enumerate() {
             let mut part = template.clone();
             if index != 0 {
                 part.id = self.identify(part.owner, FragmentKind::Text);
                 children.push(part.id);
             }
-            clip_ink(&mut part, start, end, color);
+            clip_ink(&mut part, start, end, color, inactive);
             self.nodes.insert(part.id, part);
         }
     }
 }
 
-fn clip_ink(part: &mut Fragment, start: f32, end: f32, color: PaintColor) {
+fn clip_ink(
+    part: &mut Fragment,
+    start: f32,
+    end: f32,
+    color: PaintColor,
+    inactive: Option<PaintColor>,
+) {
     let style = Arc::make_mut(&mut part.style);
     style.art.color = color;
+    style.art.inactive_selection_color = inactive;
     // Text hit testing remains backed by the line's original source map.
     let mut edges = Edges::<LengthPercentage>::default();
     edges.left.px = start - part.border_box.origin.x;
@@ -255,19 +271,29 @@ fn clip_ink(part: &mut Fragment, start: f32, end: f32, color: PaintColor) {
 
 #[cfg(test)]
 mod tests {
-    use super::{PaintColor, active_defaults};
+    use super::{PaintColor, system_colors};
     use crate::EditingPlatform;
 
     #[test]
     fn default_highlight_uses_the_mac_text_color_and_the_unix_selection_ink() {
         let normal = PaintColor::srgb(8. / 255., 23. / 255., 36. / 255., 1.);
-        let mac = active_defaults(EditingPlatform::Mac, normal);
+        let mac = system_colors(EditingPlatform::Mac, normal);
         assert_eq!(mac.ink, normal);
+        assert_eq!(mac.inactive_ink, None);
+        assert_eq!(
+            mac.inactive_background.unwrap().components,
+            [220. / 255.; 3]
+        );
         assert_eq!(
             mac.background,
             PaintColor::srgb(179. / 255., 215. / 255., 254. / 255., 1.)
         );
-        let unix = active_defaults(EditingPlatform::Unix, normal);
+        let unix = system_colors(EditingPlatform::Unix, normal);
+        assert_eq!(unix.inactive_ink.unwrap().components, [50. / 255.; 3]);
+        assert_eq!(
+            unix.inactive_background.unwrap().components,
+            [200. / 255.; 3]
+        );
         assert_eq!(unix.ink, PaintColor::srgb(1., 1., 1., 1.));
         assert_eq!(
             unix.background,

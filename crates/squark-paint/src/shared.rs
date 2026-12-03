@@ -39,11 +39,20 @@ pub fn build_frame_for_document(
         resource_updates,
         dpr,
         Default::default(),
-        squark_types::render::FrameFocus {
-            active_document: document,
-            window_active: true,
+        SelectionPaint {
+            focus: squark_types::render::FrameFocus {
+                active_document: document,
+                window_active: true,
+            },
+            caret_visible: true,
         },
     )
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SelectionPaint {
+    pub focus: squark_types::render::FrameFocus,
+    pub caret_visible: bool,
 }
 
 pub fn build_window_frame(
@@ -53,8 +62,10 @@ pub fn build_window_frame(
     resource_updates: ResourceSeq,
     dpr: f64,
     documents: squark_types::render::WindowDocuments<'_>,
-    focus: squark_types::render::FrameFocus,
+    selection: SelectionPaint,
 ) -> Result<Frame, PaintError> {
+    let focus = selection.focus;
+    let active = |id| focus.window_active && id == focus.active_document;
     let children = documents.children;
     let projected = children
         .iter()
@@ -62,20 +73,41 @@ pub fn build_window_frame(
             (
                 child.owner,
                 (
-                    project(child.id, child.fragments, child.mirror, dpr),
+                    project(
+                        child.id,
+                        child.fragments,
+                        child.mirror,
+                        dpr,
+                        active(child.id),
+                        selection.caret_visible,
+                    ),
                     Mirror(child.mirror),
                 ),
             )
         })
         .collect();
     let mut frame = crate::build_resolved_documents(
-        &project(document, fragments, mirror, dpr),
+        &project(
+            document,
+            fragments,
+            mirror,
+            dpr,
+            active(document),
+            selection.caret_visible,
+        ),
         &Mirror(mirror),
         resource_updates,
         projected,
         documents.menu.map(|menu| {
             (
-                project(menu.id, menu.fragments, menu.mirror, dpr),
+                project(
+                    menu.id,
+                    menu.fragments,
+                    menu.mirror,
+                    dpr,
+                    active(menu.id),
+                    selection.caret_visible,
+                ),
                 Mirror(menu.mirror),
                 menu.app_viewport,
             )
@@ -83,16 +115,16 @@ pub fn build_window_frame(
         focus,
     )?;
     frame.hit_test.active_menu = documents.menu.filter(|m| m.active).map(|m| m.id);
-    frame.ime_area = fragments.ime_area.map(|area| (document, area)).or_else(|| {
-        children.iter().find_map(|child| {
-            let area = child.fragments.ime_area?;
-            frame
-                .hit_test
-                .document_spaces
-                .contains_key(&child.id)
-                .then_some((child.id, area))
-        })
-    });
+    frame.ime_area = if active(document) {
+        fragments.ime_area.map(|area| (document, area))
+    } else {
+        children
+            .iter()
+            .find(|child| {
+                active(child.id) && frame.hit_test.document_spaces.contains_key(&child.id)
+            })
+            .and_then(|child| Some((child.id, child.fragments.ime_area?)))
+    };
     Ok(frame)
 }
 
@@ -110,7 +142,10 @@ pub fn build_hit_test_for_document(
     mirror: &dyn css::MirrorRead,
     dpr: f64,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
-    crate::build_resolved_hit_test(&project(document, fragments, mirror, dpr), &Mirror(mirror))
+    crate::build_resolved_hit_test(
+        &project(document, fragments, mirror, dpr, true, true),
+        &Mirror(mirror),
+    )
 }
 
 pub(crate) struct Mirror<'a>(&'a dyn css::MirrorRead);
@@ -152,6 +187,8 @@ fn project(
     tree: &css::FragmentTree,
     mirror: &dyn css::MirrorRead,
     dpr: f64,
+    active: bool,
+    caret_visible: bool,
 ) -> input::FragmentTree {
     let nodes = tree
         .nodes
@@ -192,8 +229,14 @@ fn project(
                         containing_rect: constraints.containing_rect,
                         insets: edges(constraints.insets),
                     }),
-                    content: content(fragment, mirror, dpr),
-                    style: Arc::new(style(fragment)),
+                    content: if !(active && caret_visible)
+                        && tree.caret.is_some_and(|caret| caret.fragment == id)
+                    {
+                        input::FragmentContent::None
+                    } else {
+                        content(fragment, mirror, dpr, active)
+                    },
+                    style: Arc::new(style(fragment, active)),
                 },
             )
         })
@@ -230,7 +273,7 @@ fn radii(corners: [css::Position2D; 4], size: Size) -> [Size; 4] {
     })
 }
 
-fn style(fragment: &css::Fragment) -> input::PaintValues {
+fn style(fragment: &css::Fragment, active: bool) -> input::PaintValues {
     use css::DisplayKind as D;
     let style = &fragment.style;
     let stacking = &style.stacking;
@@ -289,7 +332,7 @@ fn style(fragment: &css::Fragment) -> input::PaintValues {
             offset: box_paint.outline.offset,
         }),
         shadows: art.box_shadows.iter().copied().map(shadow).collect(),
-        text_color: color(art.color),
+        text_color: color(selection_color(art, art.color, active)),
         text_shadows: art.text_shadows.iter().copied().map(shadow).collect(),
         image_sampling: match style.image_rendering {
             css::ImageRendering::Pixelated | css::ImageRendering::CrispEdges => {
@@ -333,12 +376,24 @@ fn style(fragment: &css::Fragment) -> input::PaintValues {
     }
 }
 
+fn selection_color(art: &css::ArtValues, normal: css::PaintColor, active: bool) -> css::PaintColor {
+    if active {
+        normal
+    } else {
+        art.inactive_selection_color.unwrap_or(normal)
+    }
+}
+
 fn content(
     fragment: &css::Fragment,
     mirror: &dyn css::MirrorRead,
     dpr: f64,
+    active: bool,
 ) -> input::FragmentContent {
     match &fragment.content {
+        css::FragmentContent::EditingRect(fill) => input::FragmentContent::EditingRect(color(
+            selection_color(&fragment.style.art, *fill, active),
+        )),
         css::FragmentContent::None => input::FragmentContent::None,
         css::FragmentContent::Canvas { id, bitmap_size } => input::FragmentContent::Canvas {
             id: *id,

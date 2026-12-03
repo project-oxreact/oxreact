@@ -2825,7 +2825,6 @@ fn document_selection_copies_selectable_spans_and_resolves_pointer_units() {
 #[test]
 fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
     use super::{FragmentContent, PaintColor};
-    use squark_types::fragment::SvgPaint;
     let mut f = Fixture::new(
         "body{margin:0;font:20px/30px monospace;color:purple} div::selection{background:lime;color:red} b::selection{color:blue}",
     );
@@ -2858,7 +2857,9 @@ fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
         (b, PaintColor::srgb(0., 0., 1., 1.)),
     ] {
         let owned = || tree.nodes.values().filter(|f| f.owner == id(node));
-        assert!(owned().any(|f| matches!(&f.content, FragmentContent::Svg(g) if g.paths.iter().any(|p| matches!(p.fill, Some(SvgPaint::Color(c)) if c == lime)))));
+        assert!(
+            owned().any(|f| matches!(&f.content, FragmentContent::EditingRect(c) if *c == lime))
+        );
         assert!(
             owned().any(|f| matches!(f.content, FragmentContent::Text(_))
                 && f.style.art.color == ink
@@ -2885,7 +2886,7 @@ fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
 
 #[test]
 fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
-    use squark_types::fragment::{FragmentContent, ImeArea, PaintColor, SvgPaint};
+    use squark_types::fragment::{FragmentContent, ImeArea, PaintColor};
     use squark_types::journal::DocumentSelection;
     let mut f = Fixture::new(
         "body{margin:0} div{font:20px/32px monospace;color:blue;caret-color:currentColor} #empty{width:100px;min-height:32px;border:2px solid;padding:4px;text-align:right;transform:translateX(20px)} #wrap{width:2.5ch;word-break:break-all}",
@@ -2931,7 +2932,16 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
     assert_eq!(rect.size.width, 1.);
     assert!(rect.origin.y >= 6. && rect.size.height > 0.);
     let blue = PaintColor::srgb(0., 0., 1., 1.);
-    let painted = engine.snapshot().0.nodes.values().find(|f| matches!(&f.content,FragmentContent::Svg(g) if g.paths.iter().any(|p| matches!(p.fill,Some(SvgPaint::Color(c)) if c==blue)))).unwrap();
+    let painted = engine
+        .snapshot()
+        .0
+        .nodes
+        .values()
+        .find(|f| matches!(&f.content,FragmentContent::EditingRect(c) if *c == blue))
+        .unwrap();
+    let insertion = engine.snapshot().0.caret.unwrap();
+    assert_eq!(insertion.fragment, painted.id);
+    assert_eq!(insertion.focus, (id(empty), 0));
     assert_eq!(painted.border_box.origin.x + 20., rect.origin.x);
     assert_eq!(painted.border_box.size, rect.size);
     assert!((1..6).any(|offset| {
@@ -2939,6 +2949,19 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
         let down = position(&mut engine, wrap, text, offset, false);
         up.origin.y < down.origin.y
     }));
+    let before = engine.snapshot().0.caret.unwrap();
+    let replacement = "ghijkl".encode_utf16().collect::<Vec<_>>();
+    engine
+        .flush(DecodedBatch {
+            records: &[record(Opcode::SetText, text, 0, 0)],
+            strings: &[&replacement],
+            staged_bytes: &[],
+        })
+        .unwrap();
+    engine.update_layout(&frame).unwrap();
+    let edited = engine.snapshot().0.caret.unwrap();
+    assert_eq!(edited.focus, before.focus);
+    assert_ne!(edited.edit_revision, before.edit_revision);
     flush(
         &mut engine,
         &[record(
@@ -2950,6 +2973,7 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
     );
     engine.update_layout(&frame).unwrap();
     assert_eq!(engine.snapshot().0.ime_area, None);
+    assert!(engine.snapshot().0.caret.is_none());
 }
 
 #[test]
@@ -3164,6 +3188,8 @@ fn pointer_selection_resolves_words_click_halves_and_wrapped_paragraphs() {
     let t = f.next;
     let last = f.element(host, "div", &[]);
     f.text(last, "next");
+    let overlay = f.element(BODY, "div", &[("style", "position:fixed;inset:0")]);
+    f.text(BODY, "unrelated text after the overlay");
     let pack = f.pack();
     let (mut engine, _updates) = text_engine(&pack);
     let frame = input();
@@ -3215,6 +3241,20 @@ fn pointer_selection_resolves_words_click_halves_and_wrapped_paragraphs() {
         ),
         (id(last), 0, Affinity::Downstream)
     );
+    for unit in [Unit::Word, Unit::Paragraph] {
+        let selection = engine
+            .query(
+                &frame,
+                Query::SelectionAtHit {
+                    hit: id(overlay),
+                    point: Point { x: 10., y: 10. },
+                    unit,
+                    anchor: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(selection, QueryValue::HitSelection(None));
+    }
 }
 
 #[test]
@@ -3327,4 +3367,77 @@ fn backward_movement_across_a_br_after_lf_stays_before_the_br() {
         panic!("missing caret");
     };
     assert_eq!((moved.focus.node, moved.focus.offset), (id(pre), 1));
+}
+
+#[test]
+fn extending_at_inline_text_joins_returns_the_anchor_on_the_selected_side() {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new("");
+    let host = f.element(BODY, "div", &[("contenteditable", "")]);
+    f.text(host, "one ");
+    let prefix = f.next;
+    let bold = f.element(host, "b", &[]);
+    f.text(bold, "two");
+    let a = f.next;
+    f.text(host, " next");
+    let b = f.next;
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let pos = |node, offset, affinity| CaretPosition {
+        node: id(node),
+        offset,
+        affinity,
+    };
+    let left = pos(a, 3, Affinity::Upstream);
+    let right = pos(b, 0, Affinity::Downstream);
+    let mut extend = |anchor, from, direction| {
+        let QueryValue::CaretMove(Some(movement)) = engine
+            .query(
+                &input(),
+                Query::CaretMove(CaretMove {
+                    anchor,
+                    from,
+                    direction,
+                    scope: Some(id(host)),
+                    alter: CaretAlter::Extend,
+                    granularity: CaretGranularity::Character,
+                    x_hint: None,
+                }),
+            )
+            .unwrap()
+        else {
+            panic!("missing movement")
+        };
+        movement
+    };
+    let fwd = extend(left, left, D::Forward);
+    assert_eq!(fwd.canonical_anchor, Some(right));
+    assert_eq!((fwd.focus.node, fwd.focus.offset), (id(b), 1));
+    let collapsed = extend(right, fwd.focus, D::Backward);
+    assert_eq!(collapsed.canonical_anchor, Some(left));
+    assert_eq!(collapsed.focus, left);
+    let back = extend(right, right, D::Backward);
+    assert_eq!(back.canonical_anchor, Some(left));
+    assert_eq!((back.focus.node, back.focus.offset), (id(a), 2));
+    assert_eq!(extend(right, right, D::Forward).canonical_anchor, None);
+    let word = engine
+        .query(
+            &input(),
+            Query::CaretMove(CaretMove {
+                anchor: left,
+                from: back.focus,
+                direction: D::Backward,
+                scope: Some(id(host)),
+                alter: CaretAlter::Move,
+                granularity: CaretGranularity::Word,
+                x_hint: None,
+            }),
+        )
+        .unwrap();
+    let QueryValue::CaretMove(Some(word)) = word else {
+        panic!("missing word boundary")
+    };
+    assert_eq!(word.focus, pos(prefix, 4, Affinity::Upstream));
 }

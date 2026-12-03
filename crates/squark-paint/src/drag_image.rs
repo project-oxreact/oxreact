@@ -383,6 +383,7 @@ fn build_from_fragments(
     let sub_tree = FragmentTree {
         root: synthetic_root,
         nodes,
+        caret: None,
         ime_area: None,
         generation: 0,
     };
@@ -613,6 +614,7 @@ mod tests {
         ]);
         let tree = FragmentTree {
             root: FragmentId(1),
+            caret: None,
             ime_area: None,
             nodes,
             generation: 1,
@@ -662,6 +664,7 @@ mod tests {
         };
         let tree = FragmentTree {
             root: FragmentId(1),
+            caret: None,
             ime_area: None,
             nodes: BTreeMap::from([(
                 FragmentId(1),
@@ -804,6 +807,7 @@ mod tests {
         );
         let tree = FragmentTree {
             root: FragmentId(1),
+            caret: None,
             ime_area: None,
             nodes: BTreeMap::from([(FragmentId(1), viewport), (FragmentId(2), card)]),
             generation: 1,

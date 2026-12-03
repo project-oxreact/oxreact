@@ -356,6 +356,7 @@ impl Engine {
             before_query: None,
             snapshot: FragmentTree {
                 root: FragmentId(0),
+                caret: None,
                 ime_area: None,
                 nodes: BTreeMap::new(),
                 generation: 0,

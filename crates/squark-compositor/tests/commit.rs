@@ -94,6 +94,7 @@ fn tree(x: f32) -> FragmentTree {
     };
     FragmentTree {
         root: ROOT,
+        caret: None,
         ime_area: None,
         nodes: [(ROOT, viewport), (BOX, child)].into(),
         generation: 0,
@@ -797,6 +798,15 @@ fn a_private_menu_shares_the_frame_and_offsets_app_hits_and_ime() {
     let mut app = tree(10.);
     let area = Rect::new(15., 12., 1., 14.);
     app.ime_area = Some(ImeArea::Field(area));
+    app.caret = Some(squark_types::fragment::InsertionCaret {
+        fragment: BOX,
+        host: TARGET,
+        focus: (TARGET, 0),
+        upstream: false,
+        edit_revision: 0,
+    });
+    app.nodes.get_mut(&BOX).unwrap().content =
+        squark_types::fragment::FragmentContent::EditingRect(PaintColor::BLACK);
     app.generation = 1;
     let mut menu = tree(10.);
     menu.generation = 1;
@@ -843,6 +853,30 @@ fn a_private_menu_shares_the_frame_and_offsets_app_hits_and_ime() {
         &first.frame.display_list,
         &mailbox.take_latest().unwrap().frame.display_list
     ));
+    // Taking keyboard input in the menu preserves the app field's blink
+    // deadline and its candidate rectangle, including during the off phase.
+    let off_tick = FrameTick {
+        vsync: painter.next_caret_blink().unwrap(),
+        ..tick
+    };
+    painter
+        .commit_documents(&off_tick, &app, &Mirror, docs, Default::default())
+        .unwrap();
+    let off = mailbox.take_latest().unwrap();
+    assert_eq!(
+        off.frame.display_list.len() + 1,
+        first.frame.display_list.len()
+    );
+    assert_eq!(off.frame.window_ime_area(), first.frame.window_ime_area());
+    assert_eq!(off.frame.hit_test.active_menu, Some(menu_id));
+    let mut dismissed = docs;
+    dismissed.menu.as_mut().unwrap().active = false;
+    painter
+        .commit_documents(&off_tick, &app, &Mirror, dismissed, Default::default())
+        .unwrap();
+    let closed = mailbox.take_latest().unwrap();
+    assert!(closed.frame.hit_test.active_menu.is_none());
+    assert_eq!(closed.frame.window_ime_area(), off.frame.window_ime_area());
     // Drag pointers arrive in window coordinates (the DOM reports screenX and
     // screenY, which already include the menu bar), so the overlay uses them
     // unchanged.
@@ -867,7 +901,7 @@ fn a_private_menu_shares_the_frame_and_offsets_app_hits_and_ime() {
         overlay.snapshot().1.unwrap().pointer,
         Point { x: 65., y: 42. }
     );
-    painter.commit(&tick, &app, &Mirror).unwrap();
+    painter.commit(&off_tick, &app, &Mirror).unwrap();
     let cleared = mailbox.take_latest().unwrap();
     assert_eq!(cleared.frame.window_ime_area(), Some(area));
     assert!(cleared.frame.hit_test.active_menu.is_none());

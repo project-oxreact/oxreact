@@ -181,7 +181,7 @@ export function moveDocumentSelection(document: Document, alter: string, directi
   const moved = measureMove(document, anchor, from, host, alter, direction, granularity, state.navigation.xHint);
   if (moved === null) return false;
   const focus = moved.focus;
-  applyDocumentSelection(document, alter === "extend" ? anchor : focus, focus, moved.xHint);
+  applyDocumentSelection(document, alter === "extend" ? moved.canonicalAnchor ?? anchor : focus, focus, moved.xHint);
   if (reveal && host !== null) revealMove(host, focus);
   return true;
 }

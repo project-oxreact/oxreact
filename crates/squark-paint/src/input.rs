@@ -65,6 +65,7 @@ pub struct StickyConstraints {
 pub enum FragmentContent {
     #[default]
     None,
+    EditingRect(PaintColor),
     Text(Box<[PositionedRun]>),
     Image {
         key: ImageKey,

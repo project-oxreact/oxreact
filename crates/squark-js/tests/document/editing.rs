@@ -1029,7 +1029,7 @@ fn selection_modify_updates_directed_endpoints_through_layout() {
         s.modify('move','right','character');
         s.modify('move','forward','character');
         s.modify('extend','forward','character');
-        const cross=[s.anchorNode===a,s.anchorOffset,s.focusNode===b,s.focusOffset];
+        const cross=[s.anchorNode===b,s.anchorOffset,s.focusNode===b,s.focusOffset];
         s.modify('move','up','word');
         const invalid=s.focusOffset;
         s.modify('move','left','character');
@@ -1038,7 +1038,7 @@ fn selection_modify_updates_directed_endpoints_through_layout() {
     "#
             )
             .unwrap(),
-        r#"[0,[true,4,true,0,"backward"],[true,5,true,1],1,[true,5],0]"#
+        r#"[0,[true,4,true,0,"backward"],[true,0,true,1],1,[false,0],0]"#
     );
 }
 

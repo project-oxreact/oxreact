@@ -60,6 +60,18 @@ async function exercise(evaluate, input, capture) {
     await chord("Shift", "ShiftLeft", { shift: true }, "ArrowRight");
     await record(`Shift+Right ${i + 1}`);
   }
+  for (const [start, offset, key, direction] of [
+    ["second", 3, "ArrowRight", "forward"],
+    ["last", 0, "ArrowLeft", "backward"],
+  ]) {
+    const collapse = `getSelection().collapse(document.getElementById("${start}").firstChild, ${offset})`;
+    await evaluate(collapse);
+    await chord("Shift", "ShiftLeft", { shift: true }, key);
+    await record(`Shift extension ${direction} at the bold boundary`);
+    await evaluate(collapse);
+    await evaluate(`getSelection().modify("extend", "${direction}", "character")`);
+    await record(`script extension ${direction} at the bold boundary`);
+  }
   const mac = process.platform === "darwin";
   await chord(mac ? "Alt" : "Control", mac ? "AltLeft" : "ControlLeft", mac ? { alt: true } : { ctrl: true }, "ArrowLeft");
   await record("word backward");
@@ -73,7 +85,7 @@ async function exercise(evaluate, input, capture) {
     await record("trimmed word " + name);
   }
   await checkSelectionPixels(evaluate, capture);
-  return trace;
+  return { trace, colors: await checkInactiveSelection(evaluate, capture) };
 }
 
 async function checkSelectionPixels(evaluate, capture) {
@@ -116,6 +128,52 @@ async function checkSelectionPixels(evaluate, capture) {
   const collapsed = PNG.sync.read(await capture());
   for (const box of boxes) assert.equal(count(collapsed, box, 0x8236de), 0, "previous highlight is cleared");
   assert.ok(count(collapsed, emptyBox, 0xea1542) > 0, "empty editing host has its authored caret");
+}
+
+async function checkInactiveSelection(evaluate, capture) {
+  await evaluate(`(() => {
+    document.body.innerHTML = '<iframe id="sample"></iframe><button id="other">Other</button>';
+    const frame = document.getElementById("sample");
+    frame.style.cssText = 'position:absolute;left:0;top:0;width:300px;height:60px;border:none';
+    document.getElementById("other").style.cssText = 'position:absolute;top:70px';
+    const doc = frame.contentDocument;
+    doc.body.style.margin = '0';
+    doc.body.innerHTML = '<div id="sampleText" contenteditable>Alpha Bravo Charlie</div>';
+    doc.getElementById("sampleText").style.cssText = 'color:#081724;font:bold 24px/32px monospace;outline:none';
+  })()`);
+  const results = [];
+  for (const authored of [false, true]) {
+    const [x, y, width, height] = await evaluate(`(() => {
+      const doc = document.getElementById("sample").contentDocument;
+      if (${authored}) doc.head.appendChild(doc.createElement("style")).textContent =
+        "::selection {background:#8236de;color:#f5d518}";
+      const host = doc.getElementById("sampleText"), node = host.firstChild;
+      host.focus();
+      const s = doc.getSelection();
+      s.setBaseAndExtent(node, 0, node, 12);
+      const r = s.getRangeAt(0).getBoundingClientRect();
+      return [r.x, r.y, r.width, r.height];
+    })()`);
+    for (const active of [true, false]) {
+      if (!active) await evaluate('document.getElementById("other").focus()');
+      const image = PNG.sync.read(await capture());
+      // Crop inside the selection, away from the box edges. The two most
+      // frequent solid colors are the highlight background and bold glyph ink.
+      const histogram = new Map();
+      for (let row = Math.ceil(y + height / 4); row < y + height * 3 / 4; row++) {
+        for (let col = Math.ceil(x + 2); col < x + width - 2; col++) {
+          const color = image.data.readUIntBE((row * image.width + col) * 4, 3);
+          histogram.set(color, (histogram.get(color) ?? 0) + 1);
+        }
+      }
+      const pair = [...histogram].sort((a,b) => b[1] - a[1]).slice(0,2).map(([color]) => color);
+      assert.equal(pair.length, 2, "visible child selection has ink and background");
+      if (authored) assert.deepEqual(pair, [0x8236de, 0xf5d518]);
+      results.push([authored ? "authored" : "default", active ? "active" : "inactive", pair]);
+    }
+  }
+  assert.notDeepEqual(results[0][2], results[1][2], "default highlight follows document focus");
+  return results;
 }
 
 test("packed editing host matches the Chromium selection after pointer and keyboard input", {
