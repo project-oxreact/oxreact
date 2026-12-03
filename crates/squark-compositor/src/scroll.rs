@@ -130,6 +130,15 @@ impl ScrollOffsets {
         changed
     }
 
+    pub(crate) fn presented_offset(&self, owner: DocumentNode, generation: u64) -> Option<Point> {
+        let state = self.0.lock().unwrap();
+        state
+            .presented
+            .get(&owner)
+            .filter(|offset| offset.generation >= generation)
+            .map(|offset| offset.point)
+    }
+
     pub(crate) fn apply_presented(&self, properties: &mut PropertyTrees) {
         let state = self.0.lock().unwrap();
         for scroll in properties.scrolls.iter_mut().skip(1) {
