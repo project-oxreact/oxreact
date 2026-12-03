@@ -143,6 +143,16 @@ fn validate_extent(device: &wgpu::Device, [width, height]: [u32; 2]) -> Result<(
     Ok(())
 }
 
+// WARP and lavapipe execute submissions on the CPU. Bound a slow software
+// submission separately from a stalled hardware queue.
+fn submission_timeout(device_type: wgpu::DeviceType) -> Duration {
+    if device_type == wgpu::DeviceType::Cpu {
+        Duration::from_secs(45)
+    } else {
+        Duration::from_secs(10)
+    }
+}
+
 fn readback_rgba(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -200,7 +210,7 @@ fn readback_region(
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    let timeout = Duration::from_secs(10);
+    let timeout = submission_timeout(device.adapter_info().device_type);
     device.poll(wgpu::PollType::Wait {
         submission_index: Some(submission),
         timeout: Some(timeout),
@@ -227,6 +237,16 @@ fn extent(width: u32, height: u32) -> wgpu::Extent3d {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_cpu_adapters_get_the_longer_submission_wait() {
+        use wgpu::DeviceType::*;
+
+        for device in [DiscreteGpu, IntegratedGpu, VirtualGpu, Other] {
+            assert_eq!(super::submission_timeout(device).as_secs(), 10);
+        }
+        assert_eq!(super::submission_timeout(Cpu).as_secs(), 45);
+    }
+
     #[test]
     fn vello_accepts_our_wgpu_device() {
         let _make_renderer =

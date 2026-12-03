@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::{collections::HashMap, sync::mpsc, time::Duration};
+use std::{collections::HashMap, sync::mpsc};
 
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use squark_types::{
@@ -565,7 +565,7 @@ impl Resources {
         if !keys.is_empty() {
             device.poll(wgpu::PollType::Wait {
                 submission_index: None,
-                timeout: Some(Duration::from_secs(10)),
+                timeout: Some(crate::submission_timeout(device.adapter_info().device_type)),
             })?;
             for key in keys {
                 let resource = self.entries.remove(&key).expect("retired key is present");

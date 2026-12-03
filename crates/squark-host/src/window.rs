@@ -737,7 +737,7 @@ fn start_control(
     primary: AppWindowId,
     renderers: ControlRenderers,
 ) -> Result<Server, HostError> {
-    Server::start(path, move |call| {
+    Server::start(path, control::REQUEST_TIMEOUT, move |call| {
         if matches!(call.request, Request::NextPresented(_))
             && let Some(commands) = renderers
                 .lock()

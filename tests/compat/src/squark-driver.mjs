@@ -227,7 +227,7 @@ export class SquarkDriver extends AppDriver {
     gpuAdapter = null,
     headless = true,
     env = {},
-    timeoutMs = 15_000,
+    timeoutMs = headless && gpuAdapter === "software" ? 60_000 : 15_000,
   }) {
     const sock = socketPath ?? controlSocketPath("tc");
     try {

@@ -465,7 +465,11 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub fn start(path: &Path, submit: impl Fn(Call) -> bool + Send + 'static) -> io::Result<Self> {
+    pub fn start(
+        path: &Path,
+        reply_timeout: Duration,
+        submit: impl Fn(Call) -> bool + Send + 'static,
+    ) -> io::Result<Self> {
         let listener = transport::Listener::bind(path)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
@@ -475,7 +479,7 @@ impl Server {
                 while !stopping.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok(Some(stream)) => {
-                            let _ = serve(stream, &stopping, &submit);
+                            let _ = serve(stream, &stopping, reply_timeout, &submit);
                         }
                         Ok(None) => {}
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -508,6 +512,7 @@ impl Drop for Server {
 fn serve(
     stream: impl Read + Write,
     stop: &AtomicBool,
+    reply_timeout: Duration,
     submit: &impl Fn(Call) -> bool,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
@@ -519,7 +524,7 @@ fn serve(
             Ok(_) if line.len() as u64 > MAX_LINE => break,
             Ok(_) if line.last() != Some(&b'\n') => break,
             Ok(_) => {
-                let response = handle_line(&line, submit);
+                let response = handle_line(&line, reply_timeout, submit);
                 serde_json::to_writer(reader.get_mut(), &response).map_err(io::Error::other)?;
                 reader.get_mut().write_all(b"\n")?;
                 line.clear();
@@ -539,7 +544,7 @@ fn rpc_error(id: Value, code: i32, message: impl Into<String>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
-fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
+fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> bool) -> Value {
     let received_at = Instant::now();
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return rpc_error(Value::Null, -32700, "Parse error");
@@ -623,7 +628,11 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
     }) {
         return rpc_error(id.clone(), -32000, "Runtime closed");
     }
-    match receive(result).and_then(Reply::result) {
+    match result
+        .recv_timeout(reply_timeout)
+        .map_err(|error| failure("ControlError", error))
+        .and_then(Reply::result)
+    {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err(error) => rpc_error(id.clone(), -32000, error.to_string()),
     }
@@ -632,6 +641,10 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
+        super::handle_line(bytes, REQUEST_TIMEOUT, submit)
+    }
 
     #[test]
     fn target_is_separate_from_request_id_and_global_methods_reject_targets() {

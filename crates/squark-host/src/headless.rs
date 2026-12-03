@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::json;
@@ -236,8 +236,13 @@ impl Session {
 
     fn serve(&mut self, path: &Path, submit: mpsc::Sender<Event>) -> Result<(), HostError> {
         self.advance()?;
-        let _server = Server::start(path, move |call| submit.send(Event::Call(call)).is_ok())
-            .map_err(|error| failure("ControlError", error))?;
+        // Input replies wait for a rendered frame. Leave time for dispatch
+        // around the GPU fence, including on a software adapter.
+        let reply_timeout = self.gpu.submission_timeout() + Duration::from_secs(2);
+        let _server = Server::start(path, reply_timeout, move |call| {
+            submit.send(Event::Call(call)).is_ok()
+        })
+        .map_err(|error| failure("ControlError", error))?;
         loop {
             let event = if let Some(activation) = self.pending_menus.pop_front() {
                 Ok(Event::Menu(activation))
@@ -407,7 +412,7 @@ impl Session {
                 },
                 Request::WaitIdle { frames } => {
                     let result = self
-                        .wait_idle(frames)
+                        .wait_idle(frames, reply_timeout)
                         .map(|frame| json!({ "frameId": frame.0 }));
                     control::send(reply, result);
                 }
@@ -550,8 +555,8 @@ impl Session {
         ))
     }
 
-    fn wait_idle(&mut self, frames: u32) -> Result<FrameId, HostError> {
-        let deadline = Instant::now() + control::REQUEST_TIMEOUT;
+    fn wait_idle(&mut self, frames: u32, timeout: Duration) -> Result<FrameId, HostError> {
+        let deadline = Instant::now() + timeout;
         let mut remaining = frames;
         let mut last = self.render.current().unwrap().id;
         while remaining != 0 {
