@@ -179,6 +179,46 @@ if (native) {
 | `window.setMenu(template)` | Sets the window's menu from an Electron-style template, or removes it with `null` |
 | `onMenu(callback)` | Hears activated menu commands by id; returns an unsubscribe function |
 
+## Opening app windows
+
+`window.open("/editor", "editor")` opens the packed app at that route in a
+new native window. The child runs the entry scripts in its own V8 isolate
+and sees `/editor` in `location.pathname` from startup. A live named window
+in the same opener group can be reused. Pass `"_blank"` to create a fresh
+window each time. The pack supports its entry URL and same-origin SPA
+routes. A second HTML file in the pack cannot be opened as a document.
+
+Strange Quark deliberately gives same-origin callers a **message-only window
+proxy**. Its API is `postMessage`, `focus`, `close` and `closed`. Synchronous
+access to another window’s DOM through `proxy.document` is unavailable.
+The child can reply to `event.source` or address its opener directly.
+
+```js
+// In the original window
+window.addEventListener("message", event => {
+  if (event.origin === location.origin && event.source === editor) {
+    console.log(event.data);
+  }
+});
+const editor = window.open("/editor", "editor");
+
+// In the editor after startup
+window.opener?.postMessage({ ready: true }, location.origin);
+```
+
+`postMessage` uses structured clone and supports ArrayBuffer transfers.
+`noopener` and `noreferrer` open a separate window with a null opener and
+return `null` to the caller. A new `about:blank` document is unsupported.
+External HTTP and HTTPS links use the system browser.
+
+Same-origin windows share localStorage and IndexedDB. A new auxiliary window
+receives a snapshot of its opener’s sessionStorage. Each window can then
+edit its own session independently. A localStorage change fires a storage
+event in peer documents. For transient communication, use a named
+BroadcastChannel. Dedicated workers can join these channels too. Object
+URLs work across same-origin windows until revoked or their creating realm
+is destroyed.
+
 ## Menus
 
 A module (`app.window().set_menu(...)`) or the page (`window.setMenu(...)`)
@@ -213,9 +253,11 @@ native.onMenu((id) => console.log("menu", id));
 - An activated command reaches every module's `on_menu` handler and the
   page's `onMenu` listeners; an item with a `click` callback also runs it.
 
-The menu bar itself is not drawn yet on any platform: menus work through
-their accelerators. Linux will get a drawn bar, and macOS and Windows the OS
-menu bar, in a later release.
+Windows attaches the menu bar to its owning native window. On macOS the
+menu bar shows the key window’s items beside the named application menu.
+After the last window closes, New Window (Cmd+N) opens another window and
+Quit (Cmd+Q) exits. Quit asks every live window to close and honors a veto
+before closing any of them. Linux menu commands support accelerators.
 
 ## Tauri apps
 

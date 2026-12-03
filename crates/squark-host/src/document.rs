@@ -11,7 +11,7 @@ use std::{
 use squark_assets::Pack;
 use squark_compositor::Painter;
 use squark_js::{
-    BlobRegistry, DocumentShutdown, ScriptSources,
+    DocumentShutdown, ScriptSources,
     document::{DocumentOptions, DocumentRunner, DocumentTask, InitialViewport},
 };
 use squark_layout::StaticDocument;
@@ -100,9 +100,16 @@ impl<T> DocumentJoin<T> for ScopedJoinHandle<'_, T> {
     }
 }
 
+/// The location and host endpoint belong to the same top-level document.
+#[derive(Clone)]
+pub(crate) struct WindowDocument {
+    pub(crate) origins: squark_js::AppOrigins,
+    pub(crate) location: Url,
+    pub(crate) context: Arc<dyn squark_types::host::WindowContext>,
+}
+
 pub(crate) struct DocumentChannels {
-    pub(crate) location: Option<Url>,
-    pub(crate) window_context: Option<Arc<dyn squark_types::host::WindowContext>>,
+    pub(crate) document: Option<WindowDocument>,
     pub(crate) resources: ResourceSender,
     pub(crate) host_requests: mpsc::Sender<HostRequest>,
     pub(crate) canvas: Option<crate::canvas::Backend>,
@@ -115,8 +122,7 @@ pub(crate) struct DocumentControl {
 }
 
 pub(crate) struct HostRuntime {
-    pub(crate) location: Option<Url>,
-    pub(crate) window_context: Option<Arc<dyn squark_types::host::WindowContext>>,
+    pub(crate) document: Option<WindowDocument>,
     pub(crate) test_control: bool,
     pub(crate) clipboard: ClipboardMode,
     pub(crate) file_dialogs: FileDialogMode,
@@ -219,8 +225,7 @@ pub(crate) fn runner(
         frame_demand,
     } = control;
     let DocumentChannels {
-        location,
-        window_context,
+        document,
         resources,
         host_requests,
         canvas,
@@ -233,8 +238,12 @@ pub(crate) fn runner(
     let packed = pack
         .entry(DOCUMENT_PATH)
         .ok_or_else(|| failure("PackError", "missing document.bin"))?;
-    let (url, dev) = document_location(pack)?;
-    let registry = BlobRegistry::default();
+    let (entry, dev) = document_location(pack)?;
+    let (url, context, origins) = match document {
+        Some(window) => (window.location, Some(window.context), window.origins),
+        None => (entry, None, Default::default()),
+    };
+    let registry = origins.blobs.for_document(&url);
     let engine_registry = registry.clone();
     let engine = StaticDocument::from_pack(pack, url.clone(), resources)
         .map_err(|error| failure("DocumentError", error))?
@@ -258,7 +267,8 @@ pub(crate) fn runner(
     .with_blob_registry(registry.clone())
     .with_host_requests(host_requests)
     .with_shutdown(shutdown);
-    sources.window_context = window_context;
+    sources.window_context = context;
+    sources.origins = origins;
     let sources = if let Some(canvas) = canvas {
         sources.with_canvas_backend(canvas)
     } else {
@@ -276,7 +286,7 @@ pub(crate) fn runner(
     };
     DocumentRunner::new_with_media(
         DocumentOptions {
-            url: location.unwrap_or(url).into(),
+            url: url.into(),
             initial_tick,
             time_origin: initial_tick.vsync,
             test_control,
@@ -342,8 +352,7 @@ pub(crate) fn run_packed(
         &pack,
         pipeline.painter,
         DocumentChannels {
-            location: runtime.location,
-            window_context: runtime.window_context,
+            document: runtime.document,
             resources: pipeline.resources,
             host_requests: host_service.sender(),
             canvas: pipeline.canvas,
@@ -469,8 +478,7 @@ mod tests {
             &pack,
             painter,
             DocumentChannels {
-                location: None,
-                window_context: None,
+                document: None,
                 resources,
                 host_requests: host_service.sender(),
                 canvas: None,

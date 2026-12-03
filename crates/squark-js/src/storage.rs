@@ -19,7 +19,23 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 use crate::shutdown::STORAGE_CLOSE_BUDGET;
 
-type Entries = Vec<(Vec<u16>, Vec<u16>)>;
+pub(crate) type Entries = squark_types::host::StorageEntries;
+
+#[derive(Clone, Default, Debug)]
+pub(crate) struct StorageAreas(Arc<Mutex<HashMap<String, Arc<Mutex<OriginStorage>>>>>);
+
+impl StorageAreas {
+    pub(crate) fn area(&self, origin: String) -> Arc<Mutex<OriginStorage>> {
+        self.0.lock().unwrap().entry(origin).or_default().clone()
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct OriginStorage {
+    pub(crate) idb: crate::idb_coordinator::Coordinator,
+    pub(crate) entries: Entries,
+    pub(crate) databases: HashMap<Vec<u16>, (u32, Option<Vec<u8>>)>,
+}
 
 #[derive(Clone)]
 pub(crate) struct Storage(Arc<StorageInner>);
@@ -47,10 +63,17 @@ enum WriterMessage {
 }
 
 impl Storage {
-    pub(crate) fn new(app: &str, root: Option<&Path>) -> Option<Self> {
+    pub(crate) fn new(app: &str, root: Option<&Path>, origin: &str) -> Option<Self> {
         let root = root.map(Path::to_owned).or_else(data_directory)?;
         let app = hex(app.as_bytes());
-        let root = match canonical_root(&root.join(format!("app-{app}"))) {
+        // Preserve the deployed pack's existing directory and on-disk format.
+        // A dev server or a different frame origin has its own storage key.
+        let mut root = root.join(format!("app-{app}"));
+        if origin != "http://squark.invalid" {
+            let hash = ring::digest::digest(&ring::digest::SHA256, origin.as_bytes());
+            root = root.join(format!("origin-{}", hex(hash.as_ref())));
+        }
+        let root = match canonical_root(&root) {
             Ok(root) => root,
             Err(error) => {
                 eprintln!("squark localStorage root could not be canonicalized: {error}");
@@ -357,7 +380,7 @@ fn read_local_storage(root: &Path) -> io::Result<Entries> {
     }
 }
 
-fn apply_change(entries: &mut Entries, change: &Change) {
+pub(crate) fn apply_change(entries: &mut Entries, change: &Change) {
     match change {
         Change::Set(key, value) => {
             if let Some((_, old)) = entries.iter_mut().find(|(name, _)| name == key) {

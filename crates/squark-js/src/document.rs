@@ -123,6 +123,7 @@ pub struct ChildDocumentId(ContextKey);
 
 #[derive(Debug)]
 pub enum DocumentTask {
+    Window(squark_types::host::WindowDelivery),
     Frame(FrameTick),
     Media(MediaState),
     ScrollSync {
@@ -223,6 +224,7 @@ struct StartupScript {
 struct Realm {
     key: ContextKey,
     context: Global<v8::Context>,
+    navigation: Option<Global<Function>>,
     tasks: TaskLoop,
     flush: Global<Function>,
     finish: Global<Function>,
@@ -265,6 +267,9 @@ struct Realm {
 }
 
 pub struct DocumentRunner<'engine> {
+    origins: crate::AppOrigins,
+    blobs: crate::BlobRegistry,
+    session: Arc<squark_types::host::WindowSession>,
     realm: Realm,
     children: Vec<Realm>,
     next_turn: usize,
@@ -327,6 +332,13 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<Self, DocumentError> {
         let shutdown = sources.shutdown.clone();
         shutdown.check()?;
+        let mut sources = sources;
+        if let Some(window) = &sources.window_context {
+            sources.session = window.session();
+        }
+        let session = sources.session.clone();
+        let origins = sources.origins.clone();
+        let blobs = sources.blobs.clone();
         let mut isolate = DocumentIsolate::new();
         let mut realm = isolate.bootstrap(RealmInit {
             options,
@@ -347,6 +359,9 @@ impl<'engine> DocumentRunner<'engine> {
             Ok(())
         })?;
         Ok(Self {
+            origins,
+            blobs,
+            session,
             children: Vec::new(),
             next_turn: 0,
             wake_sender: None,
@@ -359,6 +374,7 @@ impl<'engine> DocumentRunner<'engine> {
     /// Wake the document queue when squark-net delivers a packet. The owner
     /// must send Shutdown even if its other document senders are dropped.
     pub fn set_network_wakeup(&mut self, sender: Sender<DocumentTask>) {
+        self.with_realm(|scope, _| crate::windows::listen(scope, sender.clone()));
         self.wake_sender = Some(sender.clone());
         self.with_realm(|scope, realm| realm.set_wakers(scope, &sender, None));
         for child in &mut self.children {
@@ -549,6 +565,15 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::WindowState { focused, visible } => {
                         self.window_state(focused, visible)?
                     }
+                    DocumentTask::Window(delivery) => self.enter(|scope, realm| {
+                        if let Some(dispatch) = &realm.navigation {
+                            let dispatch = Local::new(scope, dispatch);
+                            crate::windows::deliver(scope, dispatch, delivery)?;
+                            realm.tasks.checkpoint_after_startup(scope);
+                            realm.request_frame_if_needed(scope);
+                        }
+                        Ok(())
+                    })?,
                     DocumentTask::Menu(id) => self.menu(&id)?,
                     DocumentTask::MenuEdit(edit) => self.menu_message("edit", edit.as_str())?,
                     DocumentTask::FontResult { face, result } => self.font_result(face, result)?,
@@ -979,6 +1004,15 @@ impl Realm {
         deadline: Instant,
         limit: usize,
     ) -> Result<(), DocumentError> {
+        for _ in 0..limit {
+            if !crate::broadcast::dispatch(scope) {
+                break;
+            }
+            self.tasks.checkpoint_after_startup(scope);
+            if (self.clock)() >= deadline {
+                break;
+            }
+        }
         for _ in 0..limit {
             let Some(event) = network::next(scope) else {
                 break;

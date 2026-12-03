@@ -261,14 +261,14 @@ Full playbook: [`references/remix-react-router.md`](../skills/strange-quark-migr
     `<a download>`; Strange Quark shows native dialogs for both, but the app
     gets file contents, not paths;
   - `clipboard` becomes `navigator.clipboard`;
-  - `shell.openExternal` becomes `window.open`, which opens the system
-    browser;
+  - `shell.openExternal` becomes `window.open` for external URLs. App routes
+    can open in a separate native window. See [opening app windows](native-modules.md#opening-app-windows).
   - electron-store becomes `localStorage` or IndexedDB; existing user data
     is not carried over;
   - window size and title move to `squark.config.ts`.
 - **Stubbed:** arbitrary file-system access, spawning processes, native
   addons, `Tray`, `globalShortcut`, `autoUpdater`, notifications, deep
-  links, and more than one window. If the app's real work needs one of
+  links. If the app's real work needs one of
   these, write it as a [native module](native-modules.md) instead, or
   expect *partially viable* or *blocked*.
 - **Watch for:** an app whose main job is file-system or process work in

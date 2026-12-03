@@ -162,6 +162,8 @@ fn main() -> ExitCode {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let drivers = [
             "native-windows-driver.mjs",
+            #[cfg(windows)]
+            "win32-menu-driver.mjs",
             #[cfg(target_os = "macos")]
             "appkit-menu-driver.mjs",
         ];

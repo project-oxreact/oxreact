@@ -6,6 +6,14 @@
 
 mod bindings;
 mod bitmap;
+mod broadcast;
+/// Resources shared by related windows and inherited by their frames and workers.
+#[derive(Clone, Default, Debug)]
+pub struct AppOrigins {
+    pub blobs: BlobRegistry,
+    broadcast: broadcast::BroadcastHub,
+    storage: storage::StorageAreas,
+}
 pub mod bootstrap;
 mod canvas;
 mod clone_value;
@@ -15,6 +23,7 @@ mod css;
 mod data;
 pub mod document;
 mod fonts;
+mod idb_coordinator;
 mod input;
 mod loader;
 mod menu;
@@ -28,6 +37,7 @@ mod scroll;
 mod shutdown;
 mod storage;
 mod wasm;
+mod windows;
 mod worker;
 mod xml;
 

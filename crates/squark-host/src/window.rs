@@ -3,8 +3,12 @@
 mod context;
 #[cfg(target_os = "macos")]
 mod macos_menu;
+#[cfg(any(target_os = "macos", windows))]
+mod native_menu;
 mod registry;
 mod state;
+#[cfg(windows)]
+mod win32_menu;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -94,9 +98,17 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     let events = builder
         .build()
         .map_err(|error| failure("WindowError", error))?;
+    #[cfg(windows)]
+    {
+        let proxy = events.create_proxy();
+        muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
+            let _ = proxy.send_event(Event::WinMenu(event.id));
+        }));
+    }
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let mut app = App {
+        origins: Default::default(),
         #[cfg(target_os = "macos")]
         menu: macos_menu::AppMenu::new(events.create_proxy()),
         native,
@@ -253,6 +265,8 @@ impl OpenReply {
 }
 
 enum Event {
+    #[cfg(windows)]
+    WinMenu(muda::MenuId),
     #[cfg(target_os = "macos")]
     MacMenu(muda::MenuId),
     #[cfg(target_os = "macos")]
@@ -275,8 +289,7 @@ enum Event {
 
 #[derive(Clone)]
 struct WindowProxy {
-    context: Arc<context::Context>,
-    location: url::Url,
+    document: crate::document::WindowDocument,
     events: EventLoopProxy<Event>,
     address: WindowAddress,
 }
@@ -389,6 +402,7 @@ impl ViewportState {
 type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 
 struct App {
+    origins: squark_js::AppOrigins,
     #[cfg(target_os = "macos")]
     menu: macos_menu::AppMenu,
     request: WindowRequest,
@@ -510,8 +524,11 @@ impl App {
             .windows
             .insert_reserved(window.id(), lease.handle.id, |address| {
                 let proxy = WindowProxy {
-                    context,
-                    location,
+                    document: crate::document::WindowDocument {
+                        context,
+                        location,
+                        origins: self.origins.clone(),
+                    },
                     events: self.proxy.clone(),
                     address,
                 };
@@ -793,6 +810,21 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            #[cfg(windows)]
+            Event::WinMenu(id) => {
+                let selected = self
+                    .windows
+                    .ordered()
+                    .into_iter()
+                    .find_map(|(owner, window)| {
+                        Some((*owner, window.native_menu.as_ref()?.action(&id)?))
+                    });
+                if let Some((owner, item)) = selected
+                    && let Some(window) = self.windows.get_mut(owner)
+                {
+                    window.select_menu_item(item);
+                }
+            }
             #[cfg(target_os = "macos")]
             Event::MenuChecked(owner, selection, checked) => {
                 self.menu.set_checked(owner, &selection, checked)
@@ -1064,8 +1096,7 @@ impl Threads {
             }
         };
         let window_sink = proxy.window_sink();
-        let location = proxy.location.clone();
-        let window_context = proxy.context.clone();
+        let root_document = proxy.document.clone();
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
         let document_shutdown = shutdown.clone();
@@ -1075,8 +1106,7 @@ impl Threads {
                 (document_tasks, wake_tasks),
                 document,
                 HostRuntime {
-                    location: Some(location),
-                    window_context: Some(window_context),
+                    document: Some(root_document),
                     test_control,
                     clipboard,
                     file_dialogs,

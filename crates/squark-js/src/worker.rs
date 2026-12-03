@@ -472,6 +472,12 @@ impl Realm {
         let host = install_task_host(scope, move || millis(Instant::now(), origin))
             .map_err(|error| error.to_string())?;
         let sources = ScriptSources::from(sources);
+        crate::broadcast::install(scope, host, url.origin(), sources.origins.broadcast.clone())
+            .ok_or("broadcast bindings")?;
+        let broadcasts = commands.clone();
+        crate::broadcast::set_waker(scope, move || {
+            let _ = broadcasts.send(Command::Wake);
+        });
         network::install(scope, host, url.clone(), &sources, false).ok_or("networking")?;
         data::install(scope, host, &url, sources.blobs.clone()).ok_or("blob bindings")?;
         crypto::install(scope, host).ok_or("crypto bindings")?;
@@ -636,6 +642,12 @@ impl Realm {
             let dispatch = Local::new(scope, &self.network);
             invoke(scope, dispatch, &[event]);
         }
+        for _ in 0..MAX_TASKS {
+            if stopped(scope) || !crate::broadcast::dispatch(scope) {
+                break;
+            }
+            scope.perform_microtask_checkpoint();
+        }
         if loader::advance_dev(scope) {
             scope.perform_microtask_checkpoint();
         }
@@ -693,6 +705,9 @@ impl Realm {
         pending: &VecDeque<Message>,
     ) -> Option<Duration> {
         if (self.accepting && !pending.is_empty()) || self.tasks.has_posted_tasks(scope) {
+            return Some(Duration::ZERO);
+        }
+        if crate::broadcast::pending(scope) {
             return Some(Duration::ZERO);
         }
         let now = Instant::now();
@@ -1016,7 +1031,7 @@ mod tests {
 
         let message = readable(scope, "hi");
         workers(scope).local.extend([
-            (7, Report::Message(Message::unreadable())),
+            (7, Report::Message(clone_value::unreadable_message())),
             (7, Report::Message(message)),
         ]);
         let packet = next(scope).unwrap();
@@ -1038,7 +1053,7 @@ mod tests {
         let message = readable(scope, "again");
         let commands = workers(scope).handles[&8].commands.clone();
         commands
-            .send(Command::Message(Message::unreadable()))
+            .send(Command::Message(clone_value::unreadable_message()))
             .unwrap();
         commands.send(Command::Message(message)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);

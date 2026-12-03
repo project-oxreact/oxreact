@@ -14,6 +14,8 @@ type Host = {
   cloneMessage<T>(data: T): T;
   serializeValue(data: unknown): Uint8Array;
   deserializeValue<T>(data: Uint8Array): T;
+  idbWatch?(listener: (kind: string, name: string, id: number, version: number | null) => void): void;
+  idbCoordinate?(action: string, name: string, id: number, version?: number | null): boolean;
   idbRead(name: string): [number, Uint8Array | null] | null;
   idbCommit(name: string, revision: number, data: Uint8Array | null): boolean;
   idbShutdownTimeRemaining(): boolean;
@@ -88,17 +90,51 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
   const jobs = new Map<string, DatabaseJob[]>();
   const volatile = new Map<string, [number, Uint8Array | null]>();
   const token = Symbol("IndexedDB constructor");
-  function schedule(name: string, job: DatabaseJob): void {
-    const queue = jobs.get(name) ?? [];
-    jobs.set(name, queue);
+  const waiting = new Map<string, () => void>();
+  const upgrades = new Map<string, {blocked: () => void; proceed: () => void}>();
+  const connections = new Map<number, IDBDatabase>();
+  let nextConnection = 0;
+  const connected = Symbol("register connection");
+  host.idbWatch?.((kind, name, id, version) => {
+    if (kind === "grant") {
+      const key = id + name;
+      const resume = waiting.get(key);
+      waiting.delete(key);
+      resume?.();
+    } else if (kind === "versionchange") {
+      const db = connections.get(id);
+      if (db) dispatchTrustedEvent(db, new IDBVersionChangeEvent(kind, { oldVersion: db.version, newVersion: version }));
+      host.idbCoordinate!("ack", name, id);
+    } else if (kind === "blocked") upgrades.get(name)?.blocked();
+    else if (kind === "proceed") {
+      const upgrade = upgrades.get(name);
+      upgrades.delete(name);
+      upgrade?.proceed();
+    }
+  });
+  function waitForConnections(name: string, request: IDBOpenDBRequest, old: number, next: number | null, proceed: () => void) {
+    if (!host.idbCoordinate || host.idbCoordinate("upgrade", name, 0, next)) return false;
+    upgrades.set(name, { proceed, blocked: () => dispatchTrustedEvent(request,
+      new IDBVersionChangeEvent("blocked", {oldVersion: old, newVersion: next})) });
+    return true;
+  }
+  function schedule(name: string, job: DatabaseJob, lane = 0): void {
+    const key = lane + name;
+    const queue = jobs.get(key) ?? [];
+    jobs.set(key, queue);
     queue.push(job);
     if (queue.length !== 1) return;
-    const done = () => {
-      queue.shift();
-      if (queue.length) host.postTask(() => queue[0].start(done));
-      else jobs.delete(name);
+    const start = () => {
+      if (host.idbCoordinate && !host.idbCoordinate("acquire", name, lane)) waiting.set(key, () => queue[0].start(done));
+      else queue[0].start(done);
     };
-    host.postTask(() => queue[0].start(done));
+    const done = () => {
+      host.idbCoordinate?.("release", name, lane);
+      queue.shift();
+      if (queue.length) host.postTask(start);
+      else jobs.delete(key);
+    };
+    host.postTask(start);
   }
   function read(name: string): Snapshot {
     const disk = host.idbRead(name);
@@ -378,6 +414,21 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
 
   class IDBDatabase extends EventTarget {
     readonly objectStoreNames: string[];
+    #connection = 0;
+    #active = 0;
+    [connected](): void {
+      if (this.#closed || !host.idbCoordinate) return;
+      this.#connection = ++nextConnection;
+      connections.set(this.#connection, this);
+      host.idbCoordinate("connect", this.name, this.#connection);
+    }
+    #disconnect(): void {
+      if (this.#closed && this.#active === 0 && this.#connection) {
+        host.idbCoordinate!("disconnect", this.name, this.#connection);
+        connections.delete(this.#connection);
+        this.#connection = 0;
+      }
+    }
     #closed = false;
     [upgrade]: { database: Database; transaction: IDBTransaction } | null = null;
     constructor(secret: typeof token, readonly name: string, database: Database) {
@@ -406,8 +457,10 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
       if (names.length === 0) throw error("InvalidAccessError", "No object stores in the transaction");
       if (!names.every(name => this.objectStoreNames.includes(name))) throw error("NotFoundError", "Object store does not exist");
       const transaction = new IDBTransaction(token, this, mode, names);
+      this.#active++;
       schedule(this.name, {
-        start: done => {
+        start: release => {
+          const done = () => { this.#active--; this.#disconnect(); release(); };
           try {
             transaction[begin](read(this.name), done);
           } catch {
@@ -415,10 +468,10 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
           }
         },
         finishOnShutdown: () => transaction[finishOnShutdown](() => read(this.name)),
-      });
+      }, 1);
       return transaction;
     }
-    close(): void { this.#closed = true; }
+    close(): void { this.#closed = true; this.#disconnect(); }
   }
 
   class IDBFactory {
@@ -439,9 +492,11 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
             const old = snapshot.database?.version ?? 0;
             const next = version ?? (old || 1);
             if (old > next) throw error("VersionError", "The database has a newer version");
+            if (old !== next && waitForConnections(name, request, old, next, () => job.start(done))) return;
             const database = { version: next, stores: snapshot.database?.stores ?? new Map<string, Entries>() };
             const db = new IDBDatabase(token, name, database);
             if (old === next) {
+              db[connected]();
               success(request, db);
               done();
               return;
@@ -459,6 +514,7 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
             upgraded[begin]({ ...snapshot, database }, done, () => {
               db[upgrade] = null;
               Object.defineProperty(request, "transaction", { value: null });
+              db[connected]();
               success(request, db);
             });
           } catch (cause) {
@@ -473,10 +529,11 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
     deleteDatabase(name: string): IDBOpenDBRequest {
       name = String(name);
       const request = new IDBOpenDBRequest(token);
-      schedule(name, {
+      const job: DatabaseJob = {
         start: done => {
           try {
             const snapshot = read(name);
+            if (snapshot.database && waitForConnections(name, request, snapshot.database.version, null, () => job.start(done))) return;
             if (snapshot.database !== null) persist(name, snapshot, null);
             request[setResult](undefined);
             dispatchTrustedEvent(request, new IDBVersionChangeEvent("success", { oldVersion: snapshot.database?.version ?? 0 }));
@@ -485,7 +542,8 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
           }
           done();
         },
-      });
+      };
+      schedule(name, job);
       return request;
     }
   }
