@@ -2,6 +2,8 @@
 // The Selection API: one selection per document, holding a live Range, and
 // the selectionchange events for the document and for text controls.
 
+import { initialNavigation, measureMove, movementScope, revealMove } from "./editing/movement.js";
+import type { Navigation } from "./editing/movement.js";
 import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, queueDocumentTask, Text } from "./document.js";
 import type { Document, Element, HTMLTextAreaElement, Node } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
@@ -19,6 +21,7 @@ type State = {
   control: TextControl | null;
   inControl: ControlSelection;
   scheduled: boolean;
+  navigation: Navigation;
 };
 
 const states = new WeakMap<Document, State>();
@@ -30,7 +33,7 @@ function fail(name: string, message: string): never { throw new DOMException(mes
 function stateOf(document: Document): State {
   let state = states.get(document);
   if (state === undefined) {
-    state = { document, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false };
+    state = { document, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false, navigation: initialNavigation };
     states.set(document, state);
   }
   return state;
@@ -78,11 +81,12 @@ function scheduleControl(control: TextControl): void {
   });
 }
 
-function associate(state: State, range: Range | null, backward: boolean, control: TextControl | null = null): void {
+function associate(state: State, range: Range | null, backward: boolean, control: TextControl | null = null, navigation = initialNavigation): void {
   if (state.range !== null) watchRange(state.range, undefined);
   state.range = range;
   state.backward = backward;
   state.control = control;
+  state.navigation = navigation;
   if (range !== null) watchRange(range, () => rangeChanged(state, range));
 }
 
@@ -91,6 +95,7 @@ function rangeChanged(state: State, range: Range): void {
   if (state.range !== range) return;
   // Chromium reselects the range from its start to its end.
   state.control = null;
+  state.navigation = initialNavigation;
   state.backward = false;
   // Chromium drops a selection whose range leaves the document.
   if (nodeRoot(range.startContainer) !== state.document) associate(state, null, false);
@@ -98,11 +103,39 @@ function rangeChanged(state: State, range: Range): void {
 }
 
 /** Sets the selection's range, firing selectionchange when the selection actually changed. */
-function select(state: State, range: Range | null, backward = false): void {
+function select(state: State, range: Range | null, backward = false, navigation = initialNavigation): void {
   const before = snapshot(state);
-  associate(state, range, backward);
+  associate(state, range, backward, null, navigation);
   const after = snapshot(state);
   if (before.length !== after.length || before.some((value, index) => value !== after[index])) scheduleDocument(state);
+}
+
+/** Focus affinity accompanies the document selection in its journal projection. */
+export function selectionFocusUpstream(document: Document): boolean { return stateOf(document).navigation.upstream; }
+
+export function moveDocumentSelection(document: Document, alter: string, direction: string, granularity: string, reveal: boolean): boolean {
+  const state = stateOf(document);
+  const range = current(state);
+  if (range === null || state.control !== null) return false;
+  const selection = documentSelection(document);
+  const anchor = { node: selection.anchorNode!, offset: selection.anchorOffset, upstream: state.navigation.anchorUpstream };
+  const from = { node: selection.focusNode!, offset: selection.focusOffset, upstream: state.navigation.upstream };
+  const host = movementScope(from.node);
+  const moved = measureMove(document, anchor, from, host, alter, direction, granularity, state.navigation.xHint);
+  if (moved === null) return false;
+  const focus = moved.focus;
+  const base = alter === "extend" ? anchor : focus;
+  const backward = comparePoints(focus.node, focus.offset, base.node, base.offset) < 0;
+  const navigation = { anchorUpstream: base.upstream, upstream: focus.upstream, xHint: moved.xHint };
+  if (base.node === anchor.node && base.offset === anchor.offset && focus.node === from.node && focus.offset === from.offset) {
+    state.navigation = navigation;
+  } else {
+    const next = backward ? newRange(document, focus.node, focus.offset, base.node, base.offset) :
+      newRange(document, base.node, base.offset, focus.node, focus.offset);
+    select(state, next, backward, navigation);
+  }
+  if (reveal && host !== null) revealMove(host, focus);
+  return true;
 }
 
 function collapsedAt(state: State, node: Node, offset: number): Range {
@@ -220,6 +253,16 @@ export class Selection {
     const state = this.#state;
     if (state.range !== range) fail("NotFoundError", "The range is not the selection's range");
     select(state, null);
+  }
+
+  modify(alter = "", direction = "", granularity = ""): void {
+    const operation = String(alter).toLowerCase();
+    const travel = String(direction).toLowerCase();
+    const unit = String(granularity).toLowerCase();
+    if ((operation !== "move" && operation !== "extend") ||
+        !["forward", "backward", "left", "right"].includes(travel) ||
+        !["character", "word", "sentence", "line", "paragraph", "lineboundary", "sentenceboundary", "paragraphboundary", "documentboundary"].includes(unit)) return;
+    moveDocumentSelection(this.#state.document, operation, travel, unit, false);
   }
 
   removeAllRanges(): void {

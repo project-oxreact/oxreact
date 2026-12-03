@@ -483,6 +483,7 @@ fn prepare_query(
         11 => Query::CaretRect(id, unsigned(arg)?),
         13 => Query::SheetLoaded(id),
         16 => Query::Scrollport(id),
+        19 => Query::CaretMove(caret_move(scope, id, arg)?),
         17 => {
             let args = Local::<v8::Array>::try_from(arg).ok()?;
             let focus = NodeId::from_raw(unsigned(args.get_index(scope, 0)?)?);
@@ -526,6 +527,93 @@ fn prepare_query(
         _ => return None,
     };
     Some(Request::Plain(plain))
+}
+
+fn caret_move(
+    scope: &mut PinScope<'_, '_>,
+    node: NodeId,
+    arg: Local<'_, Value>,
+) -> Option<squark_types::engine::CaretMove> {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,
+    };
+    let object = Local::<v8::Object>::try_from(arg).ok()?;
+    let mut number = |key| unsigned(get(scope, object, key)?);
+    let anchor = NodeId::from_raw(number("anchor")?);
+    let anchor_offset = number("anchorOffset")?;
+    let offset = number("offset")?;
+    let host = NodeId::from_raw(number("scope")?);
+    let mut text = |key| {
+        let v = get(scope, object, key)?;
+        string(scope, v)
+    };
+    let alter = match text("alter")?.as_str() {
+        "move" => CaretAlter::Move,
+        "extend" => CaretAlter::Extend,
+        _ => return None,
+    };
+    let direction = match text("direction")?.as_str() {
+        "forward" => D::Forward,
+        "backward" => D::Backward,
+        "left" => D::Left,
+        "right" => D::Right,
+        "up" => D::Up,
+        "down" => D::Down,
+        _ => return None,
+    };
+    let granularity = match text("granularity")?.as_str() {
+        "character" => G::Character,
+        "word" => G::Word,
+        "line" => G::Line,
+        "sentence" => G::Sentence,
+        "paragraph" => G::Paragraph,
+        "lineboundary" => G::LineBoundary,
+        "sentenceboundary" => G::SentenceBoundary,
+        "paragraphboundary" => G::ParagraphBoundary,
+        "documentboundary" => G::DocumentBoundary,
+        _ => return None,
+    };
+    let mut affinity = |key| {
+        Some(
+            if Local::<v8::Boolean>::try_from(get(scope, object, key)?)
+                .ok()?
+                .value()
+            {
+                Affinity::Upstream
+            } else {
+                Affinity::Downstream
+            },
+        )
+    };
+    let anchor = CaretPosition {
+        node: anchor,
+        offset: anchor_offset,
+        affinity: affinity("anchorUpstream")?,
+    };
+    let from = CaretPosition {
+        node,
+        offset,
+        affinity: affinity("upstream")?,
+    };
+    let hint = get(scope, object, "xHint")?;
+    let x_hint = if hint.is_null_or_undefined() {
+        None
+    } else {
+        let x = Local::<v8::Number>::try_from(hint).ok()?.value() as f32;
+        if !x.is_finite() {
+            return None;
+        }
+        Some(x)
+    };
+    Some(CaretMove {
+        anchor,
+        from,
+        scope: (host != NodeId::NONE).then_some(host),
+        alter,
+        direction,
+        granularity,
+        x_hint,
+    })
 }
 
 fn query_number(

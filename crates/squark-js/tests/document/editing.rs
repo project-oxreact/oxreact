@@ -1008,3 +1008,65 @@ fn copy_projection_reads_selectable_text_and_passive_reads_do_not_reveal() {
         "false"
     );
 }
+
+#[test]
+fn selection_modify_updates_directed_endpoints_through_layout() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const editor = document.body.appendChild(document.createElement('div'));
+        editor.contentEditable='true'; editor.innerHTML='<b>first</b> next';
+        const a=editor.firstChild.firstChild, b=editor.lastChild, s=getSelection();
+        s.removeAllRanges();
+        s.modify('move','forward','word');
+        const empty=s.rangeCount;
+        s.collapse(a,4);
+        s.modify('EXTEND','BACKWARD','WORD');
+        const backwards=[s.anchorNode===a,s.anchorOffset,s.focusNode===a,s.focusOffset,s.direction];
+        s.modify('move','right','character');
+        s.modify('move','forward','character');
+        s.modify('extend','forward','character');
+        const cross=[s.anchorNode===a,s.anchorOffset,s.focusNode===b,s.focusOffset];
+        s.modify('move','up','word');
+        const invalid=s.focusOffset;
+        s.modify('move','left','character');
+        const left = [s.focusNode===a,s.focusOffset];
+        [empty,backwards,cross,invalid,left,Selection.prototype.modify.length]
+    "#
+            )
+            .unwrap(),
+        r#"[0,[true,4,true,0,"backward"],[true,5,true,1],1,[true,5],0]"#
+    );
+}
+
+#[test]
+fn selection_modify_retains_line_coordinate_until_a_script_moves_the_caret() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const host = document.body.appendChild(document.createElement('div'));
+        host.contentEditable = 'true';
+        host.style.fontFamily = 'monospace';
+        host.innerHTML = '<div>abcdefgh</div><div>x</div><div>abcdefgh</div>';
+        const [first, short, last] = Array.from(host.children, child => child.firstChild);
+        const s = getSelection();
+        s.collapse(first, 6);
+        s.modify('move', 'forward', 'line');
+        const clamped = [s.focusNode === short, s.focusOffset];
+        s.modify('extend', 'forward', 'line');
+        const extended = [s.anchorNode === short, s.focusNode === last, s.focusOffset];
+        s.collapse(short, 0);
+        s.modify('move', 'forward', 'line');
+        [clamped, extended, s.focusNode === last, s.focusOffset]
+    "#
+            )
+            .unwrap(),
+        "[[true,1],[true,true,6],true,0]"
+    );
+}
