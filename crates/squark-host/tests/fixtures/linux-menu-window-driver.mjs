@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-import { SquarkDriver } from "../../../../tests/compat/src/squark-driver.mjs";
 
-const [runtime, pack] = process.argv.slice(2);
-const driver = await SquarkDriver.launch({binaryPath: runtime, args: [pack], width: 420, height: 300, headless: false});
-async function waitFor(expression) {
-  for (let n = 0; n < 160; n++) {
-    if (await driver.eval(expression)) return;
-    await sleep(25);
+export async function checkIframeFocus(driver) {
+  async function waitFor(expression) {
+    for (let n = 0; n < 160; n++) {
+      if (await driver.eval(expression)) return;
+      await sleep(25);
+    }
+    assert.fail(`timed out waiting for ${expression}: ${JSON.stringify(await driver.eval("[log, errors]"))}\n${driver.stderrText()}`);
   }
-  assert.fail(`timed out waiting for ${expression}: ${JSON.stringify(await driver.eval("[log, errors]"))}\n${driver.stderrText()}`);
-}
 
-try {
   await waitFor("log.includes('menu-set')");
   await driver.eval(`(() => {
     const style = document.head.appendChild(document.createElement("style"));
@@ -37,6 +34,5 @@ try {
   await waitFor("log.includes('clear')");
   await driver.press("Enter");
   assert.equal(await driver.eval("log.filter(x => x === 'menu:file.open').length"), 1);
-} finally {
-  await driver.close();
+  await driver.eval("document.querySelector('iframe').remove(), true");
 }

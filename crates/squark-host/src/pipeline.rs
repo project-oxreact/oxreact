@@ -194,7 +194,11 @@ impl RenderPipeline {
         if matches!(task.input, squark_types::host::Input::Pointer { .. })
             && let Some(hits) = snapshot.clone().or_else(|| self.hits.latest())
         {
-            let deliver = self.bars.pointer(&mut task, mouse.is_some(), &hits);
+            let outside_menu = hits
+                .regions
+                .active_menu
+                .is_some_and(|menu| menu != task.document);
+            let deliver = outside_menu || self.bars.pointer(&mut task, mouse.is_some(), &hits);
             let (hover, pressed) = self.bars.targets();
             self.compositor.set_scrollbar_targets(hover, pressed);
             if !deliver {

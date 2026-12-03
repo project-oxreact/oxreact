@@ -25,16 +25,25 @@ fn request() -> ScreenshotRequest {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_drawn_menu_routes_private_keys_and_preserves_iframe_focus() {
+fn linux_drawn_menu_composes_and_hit_tests_each_window() {
     if std::env::var("SQUARK_WINDOW_TESTS").as_deref() != Ok("1") {
         return;
     }
+    let backend = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        "wayland"
+    } else {
+        "x11"
+    };
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/linux-drawn-menu")
+        .join(backend);
     let run = timeout::output(
         Command::new("node")
-            .arg(pack().with_file_name("linux-menu-window-driver.mjs"))
+            .arg(pack().with_file_name("linux-drawn-menu-driver.mjs"))
             .arg(env!("CARGO_BIN_EXE_squark-runtime"))
-            .arg(pack().with_file_name("runtime-menu.sqpak")),
-        Duration::from_secs(55),
+            .arg(pack().with_file_name("runtime-menu.sqpak"))
+            .arg(output),
+        Duration::from_secs(60),
     )
     .unwrap();
     assert!(

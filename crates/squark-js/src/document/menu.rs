@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use squark_types::host::{Input, KeyKind, PointerKind};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Runtime-owned contents and services for one private menu generation.
 pub struct MenuDocument<'engine> {
@@ -24,6 +24,7 @@ struct Installed {
     handle: ChildDocumentId,
     generation: String,
     active: bool,
+    height: f32,
 }
 
 pub(super) struct WindowMenu<'engine> {
@@ -31,7 +32,8 @@ pub(super) struct WindowMenu<'engine> {
     activate: Box<dyn Fn(String, Vec<usize>) + 'engine>,
     installed: Option<Installed>,
     // A replacement or dismissal can happen between a press and its release.
-    keys: std::collections::HashMap<String, ChildDocumentId>,
+    keys: HashMap<String, ChildDocumentId>,
+    pointers: HashMap<i32, ChildDocumentId>,
     outside: HashSet<i32>,
 }
 
@@ -59,6 +61,7 @@ impl<'engine> DocumentRunner<'engine> {
             activate: Box::new(activate),
             installed: None,
             keys: Default::default(),
+            pointers: Default::default(),
             outside: Default::default(),
         });
     }
@@ -67,6 +70,7 @@ impl<'engine> DocumentRunner<'engine> {
         &mut self,
         model: serde_json::Value,
     ) -> Result<(), DocumentError> {
+        let old_height = self.bar_height();
         let Some(menu) = self.menu.as_mut() else {
             return Ok(());
         };
@@ -90,13 +94,52 @@ impl<'engine> DocumentRunner<'engine> {
                     handle,
                     generation: generation.into(),
                     active: false,
+                    height: 0.,
                 });
             }
         }
         if let Some((handle, _)) = self.live_menu() {
-            self.menu_call(handle, "update", Some(&model.to_string()))?;
+            let height = self
+                .menu_call(handle, "update", Some(&model.to_string()))?
+                .parse::<f32>()
+                .map_err(setup)?;
+            self.menu
+                .as_mut()
+                .unwrap()
+                .installed
+                .as_mut()
+                .unwrap()
+                .height = height;
+        }
+        if self.bar_height() != old_height {
+            let tick = self.app_tick(self.window_viewport.tick);
+            self.with_realm(|scope, realm| realm.update_viewport(scope, Some(tick), None, true))?;
+            self.realm.demand.request_frame();
         }
         Ok(())
+    }
+
+    pub(super) fn menu_active(&self) -> bool {
+        self.menu
+            .as_ref()
+            .and_then(|m| m.installed.as_ref())
+            .is_some_and(|m| m.active)
+    }
+
+    pub(super) fn bar_height(&self) -> f32 {
+        self.menu
+            .as_ref()
+            .and_then(|m| m.installed.as_ref())
+            .map_or(0., |m| m.height)
+            .clamp(0., self.window_viewport.tick.viewport.css.height)
+    }
+
+    pub(super) fn app_tick(&self, mut tick: FrameTick) -> FrameTick {
+        let inset = self.bar_height();
+        tick.viewport.css.height -= inset;
+        tick.viewport.device[1] = tick.viewport.device[1]
+            .saturating_sub((f64::from(inset) * tick.viewport.scale).round() as u32);
+        tick
     }
 
     pub(super) fn live_menu(&self) -> Option<(ChildDocumentId, squark_types::DocumentId)> {
@@ -182,9 +225,26 @@ impl<'engine> DocumentRunner<'engine> {
             match kind {
                 PointerKind::Down => {
                     menu.outside.remove(&id);
+                    menu.pointers.remove(&id);
+                    if let Some((handle, doc)) = live
+                        && task.document == doc
+                    {
+                        menu.pointers.insert(id, handle);
+                    }
                 }
                 PointerKind::Up | PointerKind::Cancel if menu.outside.remove(&id) => {
                     return Ok(discard);
+                }
+                PointerKind::Up | PointerKind::Cancel => {
+                    if let Some(press) = menu.pointers.remove(&id) {
+                        if live.is_none_or(|(handle, _)| handle != press) {
+                            return Ok(discard);
+                        }
+                        if live.is_some_and(|(_, doc)| doc != task.document) {
+                            self.dismiss_menu()?;
+                            return Ok(discard);
+                        }
+                    }
                 }
                 PointerKind::Move if menu.outside.contains(&id) => return Ok(discard),
                 _ => {}

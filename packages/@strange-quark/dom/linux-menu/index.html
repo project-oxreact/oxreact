@@ -33,7 +33,10 @@ const menu = installLinuxMenu(document, detail => {
   document.dispatchEvent(new CustomEvent("menuaction", { detail }));
 });
 globalThis.__squarkWindowMenu = (op, data) => {
-  if (op === "update") menu.update(JSON.parse(data));
+  if (op === "update") {
+    menu.update(JSON.parse(data));
+    return document.querySelector("[role=menubar]").getBoundingClientRect().height;
+  }
   if (op === "dismiss") menu.dismiss();
   if (op === "actions") return JSON.stringify(actions.splice(0));
 };

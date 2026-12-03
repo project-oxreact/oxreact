@@ -688,10 +688,12 @@ impl<'engine> DocumentRunner<'engine> {
         if tick.is_some() {
             self.realm.demand.begin_tick();
         }
-        self.with_realm(|scope, realm| realm.update_viewport(scope, tick, media, true))?;
+        let app = tick.map(|t| self.app_tick(t));
+        let menu = self.live_menu().map(|(handle, _)| handle.0);
+        self.with_realm(|scope, realm| realm.update_viewport(scope, app, media, true))?;
         for child in &mut self.children {
             self.isolate.enter(child, |scope, realm| {
-                realm.update_viewport(scope, tick, media, false)
+                realm.update_viewport(scope, tick, media, Some(realm.key) == menu)
             })?;
         }
         self.shutdown.check()
@@ -1085,7 +1087,17 @@ impl<'engine> DocumentRunner<'engine> {
             active_document: self.active_document()?,
             window_active: self.window_active,
         };
-        let frame = self.isolate.commit_window(self.realm.key, &tick, focus)?;
+        let menu = self.live_menu().map(|(handle, _)| {
+            let h = self.bar_height();
+            (
+                handle.0,
+                self.menu_active(),
+                Rect::new(0., h, tick.viewport.css.width, tick.viewport.css.height - h),
+            )
+        });
+        let frame = self
+            .isolate
+            .commit_window(self.realm.key, &tick, focus, menu)?;
         for (child, entries) in self.children.iter_mut().zip(child_entries) {
             self.isolate
                 .enter(child, |scope, realm| realm.finish_render(scope, entries))?;
@@ -1123,6 +1135,8 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     pub fn query_rect(&mut self, selector: &str) -> Result<Option<Rect>, DocumentError> {
+        // Test-control pointer coordinates are relative to the native window.
+        let inset = self.bar_height();
         self.enter(|scope, realm| {
             realm.check_test_control()?;
             realm.flush(scope)?;
@@ -1136,7 +1150,10 @@ impl<'engine> DocumentRunner<'engine> {
                     QueryValue::Node(None) => Ok(None),
                     QueryValue::Node(Some(node)) => {
                         match bridge.query(Query::BoundingRect(node))? {
-                            QueryValue::Rect(rect) => Ok(Some(rect)),
+                            QueryValue::Rect(mut rect) => {
+                                rect.origin.y += inset;
+                                Ok(Some(rect))
+                            }
                             _ => Err(setup(
                                 "engine returned a different kind of result for BoundingRect",
                             )),
