@@ -16,6 +16,10 @@ use squark_types::{
     },
 };
 
+#[cfg(target_os = "macos")]
+#[path = "support/appkit_menu.rs"]
+mod appkit_menu;
+
 #[path = "support/timeout.rs"]
 mod timeout;
 
@@ -28,6 +32,10 @@ impl NativeDispatcher for Fixture {
     fn start(&self, host: Arc<dyn NativeHost>, _: &[String]) {
         self.host.set(host).unwrap();
         eprintln!("native-fixture start {}", self.id);
+        #[cfg(target_os = "macos")]
+        if env::var_os("SQUARK_APPKIT_STARTUP_PROBE").is_some() {
+            appkit_menu::run_startup_probe();
+        }
     }
 
     fn bind_window(
@@ -35,7 +43,7 @@ impl NativeDispatcher for Fixture {
         id: AppWindowId,
         host: Arc<dyn NativeHost>,
     ) -> Result<Arc<dyn NativeDispatcher>, String> {
-        if id.0.get() == 3 {
+        if id.0.get() == 3 && env::var_os("SQUARK_APPKIT_FIXTURE").is_none() {
             return Err("fixture child startup failed".into());
         }
         Ok(Arc::new(Self {
@@ -61,6 +69,8 @@ impl NativeDispatcher for Fixture {
         assert_eq!(call.module, "fixture");
         let host = self.host.get().unwrap();
         match call.command.as_str() {
+            #[cfg(target_os = "macos")]
+            "appkit" => appkit_menu::invoke(&call.args, reply),
             "owner" => reply(Ok(self.id.to_string())),
             "create" => {
                 let args: serde_json::Value = serde_json::from_str(&call.args).unwrap();
@@ -86,6 +96,12 @@ impl NativeDispatcher for Fixture {
     }
 
     fn menu(&self, id: &str) {
+        eprintln!("native-fixture menu {} {id}", self.id);
+        #[cfg(target_os = "macos")]
+        if env::var_os("SQUARK_APPKIT_STARTUP_PROBE").is_some() {
+            self.host.get().unwrap().window(WindowOp::Close);
+            return;
+        }
         self.host
             .get()
             .unwrap()
@@ -96,6 +112,7 @@ impl NativeDispatcher for Fixture {
 
     fn close_requested(&self) -> CloseRequest {
         if self.host.get().unwrap().label() == Some("editor") {
+            eprintln!("native-fixture veto {}", self.id);
             CloseRequest::Prevent
         } else {
             CloseRequest::Allow
@@ -114,22 +131,52 @@ fn main() -> ExitCode {
             host: OnceLock::new(),
         })));
     }
-    if env::var("SQUARK_WINDOW_TESTS").as_deref() == Ok("1") {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    #[cfg(target_os = "macos")]
+    if env::var("SQUARK_APPKIT_TESTS").as_deref() == Ok("1")
+        || env::var("SQUARK_WINDOW_TESTS").as_deref() == Ok("1")
+    {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-menu.sqpak");
         let run = timeout::output(
-            Command::new("node")
+            Command::new(env::current_exe().unwrap())
                 .env("SQUARK_NATIVE_FIXTURE_CHILD", "1")
-                .arg(fixtures.join("native-windows-driver.mjs"))
-                .arg(env::current_exe().unwrap())
-                .arg(fixtures.join("runtime-menu.sqpak")),
-            Duration::from_secs(40),
+                .env("SQUARK_APPKIT_STARTUP_PROBE", "1")
+                .arg(pack),
+            Duration::from_secs(25),
         )
         .unwrap();
+        let log = String::from_utf8_lossy(&run.stderr);
         assert!(
-            run.status.success(),
-            "{}",
-            String::from_utf8_lossy(&run.stderr)
+            run.status.success()
+                && log.contains("native-fixture menu 1 file.save")
+                && log.contains("native-fixture menu 2 file.save")
+                && log.contains("native-fixture exit 1"),
+            "{log}"
         );
+        println!("{log}");
+    }
+    if env::var("SQUARK_WINDOW_TESTS").as_deref() == Ok("1") {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let drivers = [
+            "native-windows-driver.mjs",
+            #[cfg(target_os = "macos")]
+            "appkit-menu-driver.mjs",
+        ];
+        for driver in drivers {
+            let run = timeout::output(
+                Command::new("node")
+                    .env("SQUARK_NATIVE_FIXTURE_CHILD", "1")
+                    .arg(fixtures.join(driver))
+                    .arg(env::current_exe().unwrap())
+                    .arg(fixtures.join("runtime-menu.sqpak")),
+                Duration::from_secs(40),
+            )
+            .unwrap();
+            assert!(
+                run.status.success(),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
     }
     ExitCode::SUCCESS
 }

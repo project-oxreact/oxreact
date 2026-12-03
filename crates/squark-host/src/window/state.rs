@@ -44,7 +44,7 @@ pub(super) struct WindowState {
     proxy: WindowProxy,
     native: Option<NativeRuntime>,
     stores: ControlStores,
-    menu: MenuState,
+    pub(super) menu: MenuState,
     /// Waits for the page's verdict on menu and window shortcuts.
     key_decisions: Option<KeyDecisions<WindowAction>>,
     input: InputRouter,
@@ -258,6 +258,11 @@ impl WindowState {
         if let Some(native) = self.native.take() {
             native.dispatcher.detach();
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn address(&self) -> super::WindowAddress {
+        self.proxy.address
     }
 
     pub(super) fn focus(&self) {
@@ -568,6 +573,15 @@ impl WindowState {
                 WindowAction::Menu(selection) => self.select_menu_item(selection),
                 #[cfg(target_os = "macos")]
                 WindowAction::Quit => self.activate(Activation::Quit),
+                #[cfg(target_os = "macos")]
+                WindowAction::New => {
+                    let _ = self.proxy.events.send_event(Event::NewWindow);
+                }
+                #[cfg(target_os = "macos")]
+                WindowAction::HideOthers => {
+                    use winit::platform::macos::ActiveEventLoopExtMacOS;
+                    events.hide_other_applications();
+                }
                 #[cfg(target_os = "macos")]
                 WindowAction::Hide => {
                     use winit::platform::macos::ActiveEventLoopExtMacOS;

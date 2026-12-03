@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 mod context;
+#[cfg(target_os = "macos")]
+mod macos_menu;
 mod registry;
 mod state;
 
@@ -95,6 +97,8 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let mut app = App {
+        #[cfg(target_os = "macos")]
+        menu: macos_menu::AppMenu::new(events.create_proxy()),
         native,
         windows: WindowRegistry::new(),
         retiring: HashMap::new(),
@@ -249,6 +253,10 @@ impl OpenReply {
 }
 
 enum Event {
+    #[cfg(target_os = "macos")]
+    MacMenu(muda::MenuId),
+    #[cfg(target_os = "macos")]
+    NewWindow,
     OpenAuxiliary(context::Lease, url::Url),
     FocusWindow(AppWindowId),
     CloseAuxiliary(AppWindowId),
@@ -379,6 +387,8 @@ impl ViewportState {
 type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 
 struct App {
+    #[cfg(target_os = "macos")]
+    menu: macos_menu::AppMenu,
     request: WindowRequest,
     pack: Arc<Pack>,
     settings: WindowSettings,
@@ -397,6 +407,46 @@ struct App {
 }
 
 impl App {
+    #[cfg(target_os = "macos")]
+    fn install_menu(&mut self, owner: Option<WindowAddress>) {
+        let empty = self.windows.is_empty();
+        let window = owner.and_then(|owner| {
+            self.windows
+                .get_mut(owner)
+                .map(|window| (owner, &window.menu))
+        });
+        if let Err(error) = self.menu.install(&self.settings.app_id, window, empty) {
+            eprintln!("squark-runtime: could not install the app menu: {error}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn menu_action(&mut self, events: &ActiveEventLoop, action: macos_menu::Action) {
+        use macos_menu::Action;
+        use winit::platform::macos::ActiveEventLoopExtMacOS;
+        match action {
+            Action::Select(owner, selection) => {
+                if let Some(window) = self.windows.get_mut(owner) {
+                    window.select_menu_item(selection);
+                }
+            }
+            Action::Hide => events.hide_application(),
+            Action::HideOthers => events.hide_other_applications(),
+            Action::New => {
+                if let Err(error) =
+                    self.start(events, WindowOptions::default(), self.entry.clone(), None)
+                {
+                    eprintln!("squark-runtime: New Window: {error}");
+                }
+            }
+            Action::Quit => {
+                if self.windows.allows_quit(WindowState::allows_close) {
+                    events.exit();
+                }
+            }
+        }
+    }
+
     fn start(
         &mut self,
         events: &ActiveEventLoop,
@@ -454,7 +504,8 @@ impl App {
             self.entry.clone(),
             self.pack.clone(),
         ));
-        self.windows
+        let address = self
+            .windows
             .insert_reserved(window.id(), lease.handle.id, |address| {
                 let proxy = WindowProxy {
                     context,
@@ -501,7 +552,13 @@ impl App {
                 Ok(WindowState::new(
                     window, label, threads, proxy, native, stores, lease,
                 ))
-            })
+            })?;
+        // App actions must work while the first Metal drawable is occluded.
+        #[cfg(target_os = "macos")]
+        if self.menu.owner.is_none() {
+            self.install_menu(Some(address));
+        }
+        Ok(address)
     }
 
     fn open(
@@ -532,6 +589,11 @@ impl App {
             }
             window.retire();
             self.retiring.insert(address, window);
+            #[cfg(target_os = "macos")]
+            if self.menu.owner == Some(address) || self.windows.is_empty() {
+                let owner = self.windows.ordered().last().map(|(address, _)| *address);
+                self.install_menu(owner);
+            }
         }
     }
 
@@ -643,6 +705,10 @@ enum WindowAction {
     #[cfg(target_os = "macos")]
     Quit,
     #[cfg(target_os = "macos")]
+    New,
+    #[cfg(target_os = "macos")]
+    HideOthers,
+    #[cfg(target_os = "macos")]
     Hide,
     #[cfg(target_os = "macos")]
     Minimize,
@@ -665,6 +731,16 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
         meta: true,
         ..Modifiers::default()
     };
+    if task.modifiers
+        == (Modifiers {
+            alt: true,
+            ..command
+        })
+        && (key.eq_ignore_ascii_case("h")
+            || matches!(&task.input, Input::Key {code, ..} if code == "KeyH"))
+    {
+        return Some(WindowAction::HideOthers);
+    }
     if task.modifiers != command {
         return None;
     }
@@ -672,6 +748,7 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
     // keyboard layout, independent of the physical key code.
     match key.as_str() {
         "q" | "Q" => Some(WindowAction::Quit),
+        "n" | "N" => Some(WindowAction::New),
         "h" | "H" => Some(WindowAction::Hide),
         "m" | "M" => Some(WindowAction::Minimize),
         _ => None,
@@ -700,12 +777,28 @@ impl ApplicationHandler<Event> for App {
 
     fn window_event(&mut self, _events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some(window) = self.windows.by_native_id(id) {
+            #[cfg(target_os = "macos")]
+            let focused = matches!(event, WindowEvent::Focused(true)).then(|| window.address());
             window.window_event(event);
+            #[cfg(target_os = "macos")]
+            if let Some(owner) = focused
+                && self.menu.owner != Some(owner)
+            {
+                self.install_menu(Some(owner));
+            }
         }
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            #[cfg(target_os = "macos")]
+            Event::MacMenu(id) => {
+                if let Some(action) = self.menu.action(&id) {
+                    self.menu_action(events, action);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::NewWindow => self.menu_action(events, macos_menu::Action::New),
             Event::OpenAuxiliary(lease, location) => {
                 if let Err(error) =
                     self.start(events, WindowOptions::default(), location, Some(lease))
@@ -766,7 +859,13 @@ impl ApplicationHandler<Event> for App {
             Event::Update(address, WindowUpdate::WindowOp(WindowOp::Close)) => self.close(address),
             Event::Update(address, update) => {
                 if let Some(window) = self.windows.get_mut(address) {
+                    #[cfg(target_os = "macos")]
+                    let changed = matches!(update, WindowUpdate::WindowOp(WindowOp::SetMenu(_)));
                     window.update(events, update);
+                    #[cfg(target_os = "macos")]
+                    if changed && self.menu.owner == Some(address) {
+                        self.install_menu(Some(address));
+                    }
                 }
             }
             Event::Control(call) => self.control(events, call),
@@ -809,11 +908,7 @@ impl ApplicationHandler<Event> for App {
                     self.error = Some(error);
                     events.exit();
                 }
-                // An app can stay open on macOS while it has a way to create
-                // another window or quit from outside the closed document.
-                if self.windows.is_empty()
-                    && self.retiring.is_empty()
-                    && !(cfg!(target_os = "macos") && self.server.is_some())
+                if self.windows.is_empty() && self.retiring.is_empty() && !cfg!(target_os = "macos")
                 {
                     events.exit();
                 }

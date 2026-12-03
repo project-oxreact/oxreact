@@ -264,6 +264,10 @@ pub(crate) struct MenuState {
 }
 
 impl MenuState {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn model(&self) -> Option<&Menu> {
+        self.menu.as_ref()
+    }
     pub(crate) fn set(&mut self, menu: Option<Menu>) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
