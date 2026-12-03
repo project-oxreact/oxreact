@@ -10,13 +10,23 @@
 
 #![allow(unsafe_code)]
 
-use std::{collections::HashMap, io::Read, os::fd::AsFd, sync::Arc, thread};
+use std::{
+    collections::HashMap,
+    os::fd::AsFd,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
-use rustix::pipe::{PipeFlags, pipe_with};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+    pipe::{PipeFlags, pipe_with},
+};
 use squark_types::{Point, host::FileHandle};
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     protocol::{
         wl_data_device::{self, WlDataDevice},
         wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
@@ -40,6 +50,8 @@ use crate::{
 const URI_LIST_MIME: &str = "text/uri-list";
 /// Upper bound on a `text/uri-list` drop payload read from the source app pipe.
 const MAX_URI_LIST_BYTES: usize = 1024 * 1024;
+/// Maximum time to wait for a Wayland drag source to write and close its pipe.
+const DROP_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub(crate) struct WaylandDropComplete {
@@ -139,11 +151,12 @@ impl WaylandDrops {
         std::mem::take(&mut self.state.events)
     }
 
-    /// Signals `wl_data_offer.finish` once the background reader has consumed
-    /// the dropped `text/uri-list` payload.
-    pub(crate) fn finish_drop(&mut self, offer_id: u32) {
+    /// Releases the offer once the background pipe reader finishes. Signals
+    /// `wl_data_offer.finish` only when files were read; timed-out or empty
+    /// drops destroy the offer without `finish` to cancel cleanly.
+    pub(crate) fn finish_drop(&mut self, offer_id: u32, completed: bool) {
         if let Some(offer) = self.state.finishing_offers.remove(&offer_id) {
-            if offer.version() >= 3 {
+            if completed && offer.version() >= 3 {
                 offer.finish();
             }
             offer.destroy();
@@ -363,7 +376,7 @@ impl Dispatch<WlDataDevice, ()> for State {
                 let _ = thread::Builder::new()
                     .name("squark-wayland-drop".into())
                     .spawn(move || {
-                        let files = read_uri_list_pipe(read_end);
+                        let files = read_uri_list_pipe(read_end, DROP_READ_TIMEOUT);
                         on_complete(WaylandDropComplete {
                             address,
                             offer_id,
@@ -383,12 +396,35 @@ impl Dispatch<WlDataDevice, ()> for State {
     }
 }
 
-fn read_uri_list_pipe(fd: rustix::fd::OwnedFd) -> Vec<FileHandle> {
-    let mut file = std::fs::File::from(fd);
+fn read_uri_list_pipe(fd: rustix::fd::OwnedFd, timeout: Duration) -> Vec<FileHandle> {
+    let deadline = Instant::now() + timeout;
     let mut buf = Vec::new();
-    let _ = (&mut file)
-        .take(MAX_URI_LIST_BYTES as u64)
-        .read_to_end(&mut buf);
+    let mut chunk = [0u8; 4096];
+
+    while buf.len() < MAX_URI_LIST_BYTES {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Vec::new();
+        };
+        let ts = Timespec {
+            tv_sec: remaining.as_secs().min(i64::MAX as u64) as i64,
+            tv_nsec: i64::from(remaining.subsec_nanos()),
+        };
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        match poll(&mut fds, Some(&ts)) {
+            Ok(0) => return Vec::new(),
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
+            Err(_) => return Vec::new(),
+        }
+        let max_read = (MAX_URI_LIST_BYTES - buf.len()).min(chunk.len());
+        match rustix::io::read(&fd, &mut chunk[..max_read]) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(Errno::INTR) => continue,
+            Err(_) => return Vec::new(),
+        }
+    }
+
     let Ok(text) = std::str::from_utf8(&buf) else {
         return Vec::new();
     };
@@ -396,5 +432,42 @@ fn read_uri_list_pipe(fd: rustix::fd::OwnedFd) -> Vec<FileHandle> {
     read_dropped_files(&paths)
 }
 
-// Keep unused WEnum import clean if wayland-client's macro does not use it directly.
-const _: fn(WEnum<DndAction>) = |_| {};
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    #[test]
+    fn read_uri_list_pipe_reads_files_until_eof() {
+        let dir = std::env::temp_dir().join(format!("squark-wl-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dropped.txt");
+        std::fs::write(&path, b"from wayland").unwrap();
+
+        let (read_end, write_end) = pipe_with(PipeFlags::CLOEXEC).unwrap();
+        let mut writer = std::fs::File::from(write_end);
+        writeln!(writer, "file://{}", path.display()).unwrap();
+        drop(writer);
+
+        let files = read_uri_list_pipe(read_end, Duration::from_secs(1));
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "dropped.txt");
+        assert_eq!(files[0].bytes.as_ref(), b"from wayland");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_uri_list_pipe_times_out_when_source_never_closes_pipe() {
+        let (read_end, _write_end_kept_open) = pipe_with(PipeFlags::CLOEXEC).unwrap();
+        let start = Instant::now();
+        let files = read_uri_list_pipe(read_end, Duration::from_millis(50));
+        assert!(files.is_empty());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "pipe read should time out promptly instead of hanging"
+        );
+    }
+}
