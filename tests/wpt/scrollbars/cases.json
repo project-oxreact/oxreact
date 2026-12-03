@@ -1,0 +1,592 @@
+{
+  "harness": [
+    "css/css-overflow/parsing/scrollbar-gutter-invalid.html",
+    "css/css-overflow/parsing/scrollbar-gutter-valid.html",
+    "css/css-overflow/scrollbar-gutter-001.html",
+    "css/css-overflow/scrollbar-gutter-propagation-001.html",
+    "css/css-overflow/scrollbar-gutter-propagation-002.html",
+    "css/css-overflow/scrollbar-gutter-propagation-003.html",
+    "css/css-overflow/scrollbar-gutter-propagation-004.html",
+    "css/css-overflow/scrollbar-gutter-propagation-005.html",
+    "css/css-overflow/scrollbar-gutter-propagation-006.html",
+    "css/css-overflow/scrollbar-gutter-propagation-007.html",
+    "css/css-overflow/scrollbar-gutter-rtl-001.html",
+    "css/css-overflow/scrollbar-gutter-vertical-lr-001.html",
+    "css/css-overflow/scrollbar-gutter-vertical-rl-001.html",
+    "css/css-scrollbars/inheritance.html",
+    "css/css-scrollbars/scrollbar-color-001.html",
+    "css/css-scrollbars/scrollbar-color-002.html",
+    "css/css-scrollbars/scrollbar-color-003.html",
+    "css/css-scrollbars/scrollbar-color-004.html",
+    "css/css-scrollbars/scrollbar-color-005.html",
+    "css/css-scrollbars/scrollbar-color-parsing.html",
+    "css/css-scrollbars/scrollbar-width-001.html",
+    "css/css-scrollbars/scrollbar-width-002.html",
+    "css/css-scrollbars/scrollbar-width-003.html",
+    "css/css-scrollbars/scrollbar-width-004.html",
+    "css/css-scrollbars/scrollbar-width-005.html",
+    "css/css-scrollbars/scrollbar-width-006.html",
+    "css/css-scrollbars/scrollbar-width-007.html",
+    "css/css-scrollbars/scrollbar-width-008.html",
+    "css/css-scrollbars/scrollbar-width-009.html",
+    "css/css-scrollbars/scrollbar-width-010.html",
+    "css/css-scrollbars/scrollbar-width-011.html",
+    "css/css-scrollbars/scrollbar-width-012.html",
+    "css/css-scrollbars/scrollbar-width-013.html",
+    "css/css-scrollbars/scrollbar-width-014.html",
+    "css/css-scrollbars/scrollbar-width-015.html",
+    "css/css-scrollbars/scrollbar-width-016.html",
+    "css/css-scrollbars/scrollbar-width-keywords.html",
+    "css/css-scrollbars/scrollbar-width-parsing.html"
+  ],
+  "pairs": {
+    "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-001.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-001-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-002.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-002-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-003.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-003-ref.html"
+        ]
+      ],
+      "fuzzy": [
+        70,
+        10
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-002.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-002-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-003.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-002-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-abspos-001.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-abspos-001-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-dynamic-001.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-dynamic-001-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-dynamic-002.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-dynamic-002-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-dynamic-003.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-dynamic-003-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-dynamic-004.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-dynamic-004-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-fixedpos-001.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-fixedpos-001-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-fixedpos-002.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-fixedpos-002-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-fixedpos-003.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-fixedpos-003-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-fixedpos-004.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-fixedpos-004-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-fixedpos-005.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-fixedpos-005-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-fullscreen-001.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-fullscreen-001-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-fullscreen-002.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-fullscreen-001-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-fullscreen-003.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-fullscreen-003-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-fullscreen-004.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-fullscreen-004-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-root-both-edges.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-root-both-edges-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-root.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-root-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-rtl-002.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-rtl-002-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-scroll-into-view.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-scroll-into-view-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-vertical-lr-002.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-vertical-lr-002-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-vertical-rl-002.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-vertical-rl-002-ref.html"
+        ]
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-with-background-gradient.html": {
+      "references": [
+        [
+          "match",
+          "css/css-overflow/scrollbar-gutter-with-background-gradient-ref.html"
+        ]
+      ],
+      "fuzzy": [
+        1,
+        70000
+      ]
+    },
+    "css/css-scrollbars/input-scrollbar-color.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/input-scrollbar-color-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-after-remove-resize.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-after-remove-resize-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-006.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-006-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-006-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-007.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-007-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-007-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-008.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-008-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-008-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-009.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-009-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-009-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-010.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-010-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-010-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-011.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-011-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-011-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-012.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-012-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-dynamic-1.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-dynamic-1-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-dynamic-1-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-dynamic-2.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-dynamic-2-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-dynamic-2-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-dynamic-3.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-dynamic-3-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-dynamic-3-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-dynamic-4.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-dynamic-4-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-dynamic-4-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-dynamic-5.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-dynamic-5-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-dynamic-5-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-dynamic-6.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-dynamic-6-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-dynamic-6-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-dynamic-7.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-dynamic-7-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-color-dynamic-7-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-dynamic-8.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-dynamic-8-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-scheme-dynamic-1.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-scheme-dynamic-1-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-scheme-dynamic-2.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-scheme-dynamic-2-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-scheme-dynamic-3.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-scheme-dynamic-3-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-scheme-dynamic-4.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-color-scheme-dynamic-4-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-paint-001.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-width-paint-001-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-width-paint-001-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-paint-002.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-width-paint-002-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-width-paint-002-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-paint-003.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-width-paint-003-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-paint-004.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-width-paint-004-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-width-paint-004-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-paint-005.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-width-paint-005-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-paint-006.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/scrollbar-width-paint-006-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/scrollbar-width-paint-006-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/textarea-scrollbar-width-none.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/textarea-scrollbar-width-none-ref.html"
+        ]
+      ],
+      "fuzzy": [
+        150,
+        10
+      ]
+    },
+    "css/css-scrollbars/transparent-on-root.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/transparent-on-root-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/viewport-scrollbar-body.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/viewport-scrollbar-body-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/viewport-scrollbar-body-mis-ref.html"
+        ]
+      ]
+    },
+    "css/css-scrollbars/viewport-scrollbar.html": {
+      "references": [
+        [
+          "match",
+          "css/css-scrollbars/viewport-scrollbar-ref.html"
+        ],
+        [
+          "mismatch",
+          "css/css-scrollbars/viewport-scrollbar-mis-ref.html"
+        ]
+      ]
+    }
+  },
+  "deferred": {
+    "css/css-scrollbars/viewport-scrollbar-body.html": "Requires document-qualified scroll owners in composed child documents.",
+    "css/css-scrollbars/viewport-scrollbar.html": "Requires document-qualified scroll owners in composed child documents."
+  }
+}

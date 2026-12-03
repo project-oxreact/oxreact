@@ -1,0 +1,133 @@
+{
+  "reasons": {
+    "bodyLoad": "Packed pages do not bind the HTML body onload content attribute. No upstream subtest registered.",
+    "outerWidth": "The native window lacks outerWidth, which this page uses as the unguttered width.",
+    "writingMode": "Layout lacks vertical-lr and vertical-rl. In both intrinsic-size pairs only the row using vertical writing differs.",
+    "fullscreen": "The fullscreen callback uses the unqualified ID target. The packed document has the element and requestFullscreen but lacks window named-element access.",
+    "namedElement": "The script uses a bare element ID as a window property. Native pages require an explicit lookup.",
+    "chromiumFullscreen": "Pinned headless Chromium disagrees with this fullscreen reference with classic gutters."
+  },
+  "nativeHarness": {
+    "css/css-overflow/scrollbar-gutter-propagation-007.html": {
+      "viewport has fixed scrollbars": [
+        "FAIL",
+        "outerWidth"
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-vertical-lr-001.html": {
+      "overflow auto, scrollbar-gutter stable": [
+        "FAIL",
+        "writingMode"
+      ],
+      "overflow hidden, scrollbar-gutter stable": [
+        "FAIL",
+        "writingMode"
+      ],
+      "overflow auto, scrollbar-gutter stable both-edges": [
+        "FAIL",
+        "writingMode"
+      ],
+      "overflow scroll, scrollbar-gutter stable both-edges": [
+        "FAIL",
+        "writingMode"
+      ],
+      "overflow hidden, scrollbar-gutter stable both-edges": [
+        "FAIL",
+        "writingMode"
+      ]
+    },
+    "css/css-overflow/scrollbar-gutter-vertical-rl-001.html": {
+      "overflow auto, scrollbar-gutter stable": [
+        "FAIL",
+        "writingMode"
+      ],
+      "overflow hidden, scrollbar-gutter stable": [
+        "FAIL",
+        "writingMode"
+      ],
+      "overflow auto, scrollbar-gutter stable both-edges": [
+        "FAIL",
+        "writingMode"
+      ],
+      "overflow scroll, scrollbar-gutter stable both-edges": [
+        "FAIL",
+        "writingMode"
+      ],
+      "overflow hidden, scrollbar-gutter stable both-edges": [
+        "FAIL",
+        "writingMode"
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-003.html": {
+      "css/css-scrollbars/scrollbar-color-003.html": [
+        "NO_SUBTESTS",
+        "bodyLoad"
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-004.html": {
+      "css/css-scrollbars/scrollbar-color-004.html": [
+        "NO_SUBTESTS",
+        "bodyLoad"
+      ]
+    },
+    "css/css-scrollbars/scrollbar-color-005.html": {
+      "css/css-scrollbars/scrollbar-color-005.html": [
+        "NO_SUBTESTS",
+        "bodyLoad"
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-001.html": {
+      "css/css-scrollbars/scrollbar-width-001.html": [
+        "NO_SUBTESTS",
+        "bodyLoad"
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-002.html": {
+      "css/css-scrollbars/scrollbar-width-002.html": [
+        "NO_SUBTESTS",
+        "bodyLoad"
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-003.html": {
+      "css/css-scrollbars/scrollbar-width-003.html": [
+        "NO_SUBTESTS",
+        "bodyLoad"
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-004.html": {
+      "css/css-scrollbars/scrollbar-width-004.html": [
+        "NO_SUBTESTS",
+        "bodyLoad"
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-015.html": {
+      "css/css-scrollbars/scrollbar-width-015.html": [
+        "NO_SUBTESTS",
+        "bodyLoad"
+      ]
+    },
+    "css/css-scrollbars/scrollbar-width-016.html": {
+      "css/css-scrollbars/scrollbar-width-016.html": [
+        "NO_SUBTESTS",
+        "bodyLoad"
+      ]
+    }
+  },
+  "nativePairs": {
+    "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-001.html": "writingMode",
+    "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-002.html": "writingMode",
+    "css/css-overflow/scrollbar-gutter-dynamic-001.html": "namedElement",
+    "css/css-overflow/scrollbar-gutter-fullscreen-001.html": "fullscreen",
+    "css/css-overflow/scrollbar-gutter-fullscreen-002.html": "fullscreen",
+    "css/css-overflow/scrollbar-gutter-fullscreen-003.html": "fullscreen",
+    "css/css-overflow/scrollbar-gutter-fullscreen-004.html": "fullscreen",
+    "css/css-overflow/scrollbar-gutter-scroll-into-view.html": "writingMode",
+    "css/css-overflow/scrollbar-gutter-vertical-lr-002.html": "writingMode",
+    "css/css-overflow/scrollbar-gutter-vertical-rl-002.html": "writingMode"
+  },
+  "chromiumPairs": {
+    "css/css-overflow/scrollbar-gutter-fullscreen-001.html": "chromiumFullscreen",
+    "css/css-overflow/scrollbar-gutter-fullscreen-003.html": "chromiumFullscreen",
+    "css/css-overflow/scrollbar-gutter-fullscreen-004.html": "chromiumFullscreen"
+  }
+}
