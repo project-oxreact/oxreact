@@ -100,7 +100,10 @@ impl<'a> Geometry<'a> {
         })
     }
 
-    fn client_transform(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
+    pub(crate) fn client_transform(
+        &self,
+        fragment: &Fragment,
+    ) -> euclid::default::Transform3D<f32> {
         use euclid::default::Transform3D;
         let mut transform = Transform3D::<f32>::identity();
         let root_fixed = |f: &Fragment| {

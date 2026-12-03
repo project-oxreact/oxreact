@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use squark_types::{
     NodeId, Rect, Size,
     engine::{
-        CssLength, IntersectionEntry, IntersectionOptions, LogicalSize, ResizeBox, ResizeDelivery,
-        ResizeEntry,
+        CssLength, IntersectionEmbedding, IntersectionEntry, IntersectionOptions, LogicalSize,
+        ResizeBox, ResizeDelivery, ResizeEntry,
     },
     fragment::{DisplayKind, Fragment, FragmentKind, PositionKind},
 };
@@ -179,12 +179,13 @@ impl Observers {
         geometry: &Geometry<'_>,
         origin: Instant,
         now: Instant,
+        ancestors: &[IntersectionEmbedding],
     ) -> Vec<IntersectionEntry> {
         let time = now.saturating_duration_since(origin);
         self.intersection
             .iter_mut()
             .filter_map(|observation| {
-                let entry = intersect(geometry, observation, time);
+                let entry = intersect(geometry, observation, time, ancestors);
                 let index = observation
                     .options
                     .thresholds
@@ -200,14 +201,27 @@ fn intersect(
     geometry: &Geometry<'_>,
     observation: &IntersectionObservation,
     time: Duration,
+    ancestors: &[IntersectionEmbedding],
 ) -> IntersectionEntry {
     let target = observation.target;
     let root = explicit_root(geometry, observation.options.root);
-    let root_bounds = root.map(|root| {
-        let bounds = root_clip(root);
-        let rect = geometry.client_rect(root, bounds);
-        expand(rect, observation.options.root_margin)
-    });
+    let outer = if observation.options.root.is_none() {
+        ancestors
+    } else {
+        &[]
+    };
+    let root_bounds = if let Some(last) = outer.last() {
+        Some(expand(
+            last.parent_viewport,
+            observation.options.root_margin,
+        ))
+    } else {
+        root.map(|root| {
+            let bounds = root_clip(root);
+            let rect = geometry.client_rect(root, bounds);
+            expand(rect, observation.options.root_margin)
+        })
+    };
     let mut bounds = Rect::default();
     let mut intersection = Rect::default();
     let mut is_intersecting = false;
@@ -226,7 +240,12 @@ fn intersect(
             .into_iter()
             .filter_map(|fragment| {
                 let rect = geometry.client_rect(fragment, fragment.border_box);
-                clip_ancestors(geometry, fragment, root, rect).and_then(|rect| overlap(rect, clip))
+                let rect = clip_ancestors(geometry, fragment, root, rect)?;
+                if outer.is_empty() {
+                    return overlap(rect, clip);
+                }
+                let local = overlap(rect, root_clip(root))?;
+                through_embeddings(local, outer, clip)
             })
             .peekable();
         is_intersecting = visible.peek().is_some();
@@ -247,6 +266,122 @@ fn intersect(
         intersection,
         ratio,
         is_intersecting,
+    }
+}
+
+type Transform = euclid::default::Transform3D<f32>;
+
+pub(crate) fn embedding(geometry: &Geometry<'_>, owner: NodeId) -> IntersectionEmbedding {
+    let root = geometry.viewport();
+    let mut embedding = IntersectionEmbedding {
+        to_parent: Transform::identity().to_arrays(),
+        clip: None,
+        parent_viewport: root_clip(root),
+    };
+    if let Some((frame, content)) = geometry
+        .boxes(owner)
+        .find_map(|f| Some((f, f.embedded_viewport()?)))
+    {
+        let transform = Transform::translation(content.origin.x, content.origin.y, 0.)
+            .then(&geometry.client_transform(frame));
+        // Each document is painted onto its own plane. Flatten Z at its boundary.
+        embedding.to_parent = Transform::new(
+            transform.m11,
+            transform.m12,
+            0.,
+            transform.m14,
+            transform.m21,
+            transform.m22,
+            0.,
+            transform.m24,
+            0.,
+            0.,
+            1.,
+            0.,
+            transform.m41,
+            transform.m42,
+            0.,
+            transform.m44,
+        )
+        .to_arrays();
+        embedding.clip =
+            clip_ancestors(geometry, frame, root, geometry.client_rect(frame, content));
+    }
+    embedding
+}
+
+fn through_embeddings(
+    local: Rect,
+    ancestors: &[IntersectionEmbedding],
+    root: Rect,
+) -> Option<Rect> {
+    let mut polygon = vec![
+        euclid::point2(local.origin.x, local.origin.y),
+        euclid::point2(local.max_x(), local.origin.y),
+        euclid::point2(local.max_x(), local.max_y()),
+        euclid::point2(local.origin.x, local.max_y()),
+    ];
+    let mut world = Transform::identity();
+    for ancestor in ancestors {
+        let transform = Transform::from_arrays(ancestor.to_parent);
+        for p in &mut polygon {
+            *p = transform.transform_point2d(*p)?;
+        }
+        world = world.then(&transform);
+        clip_polygon(&mut polygon, ancestor.clip?);
+        if polygon.is_empty() {
+            return None;
+        }
+    }
+    clip_polygon(&mut polygon, root);
+    if polygon.is_empty() {
+        return None;
+    }
+    let inverse = world.inverse()?;
+    let projected = polygon
+        .into_iter()
+        .map(|p| inverse.transform_point2d(p))
+        .collect::<Option<Vec<_>>>()?;
+    let bounds = euclid::default::Box2D::from_points(projected);
+    overlap(
+        local,
+        Rect::new(bounds.min.x, bounds.min.y, bounds.width(), bounds.height()),
+    )
+}
+
+/// Clip all four half-planes, retaining edge contact for isIntersecting.
+fn clip_polygon(points: &mut Vec<euclid::default::Point2D<f32>>, clip: Rect) {
+    for (x_axis, boundary, upper) in [
+        (true, clip.origin.x, false),
+        (true, clip.max_x(), true),
+        (false, clip.origin.y, false),
+        (false, clip.max_y(), true),
+    ] {
+        let Some(mut prev) = points.last().copied() else {
+            return;
+        };
+        let distance = |p: euclid::default::Point2D<f32>| {
+            let coord = if x_axis { p.x } else { p.y };
+            if upper {
+                boundary - coord
+            } else {
+                coord - boundary
+            }
+        };
+        let mut prev_dist = distance(prev);
+        let mut output = Vec::with_capacity(points.len() + 1);
+        for next in points.drain(..) {
+            let next_dist = distance(next);
+            if (prev_dist >= 0.) != (next_dist >= 0.) {
+                output.push(prev.lerp(next, prev_dist / (prev_dist - next_dist)));
+            }
+            if next_dist >= 0. {
+                output.push(next);
+            }
+            prev = next;
+            prev_dist = next_dist;
+        }
+        *points = output;
     }
 }
 

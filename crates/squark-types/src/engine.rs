@@ -18,11 +18,34 @@ pub struct DecodedBatch<'a> {
     pub staged_bytes: &'a [(u32, &'a [u8])],
 }
 
+/// Maps child CSS pixels into the parent's viewport. The clip includes overflow
+/// ancestors of the owner and excludes the parent viewport's own root margin.
+#[derive(Clone, Copy, Debug)]
+pub struct IntersectionEmbedding {
+    pub to_parent: [[f32; 4]; 4],
+    pub clip: Option<Rect>,
+    pub parent_viewport: Rect,
+}
+
 pub trait DocumentEngine {
     fn flush(&mut self, batch: DecodedBatch<'_>) -> Result<FlushReport, EngineError>;
     fn update_layout(&mut self, input: &FrameInput<'_>) -> Result<(), EngineError>;
     fn resize_entries(&mut self, deeper_than: u32) -> ResizeDelivery;
     fn intersection_entries(&mut self, now: Instant) -> Vec<IntersectionEntry>;
+    /// Geometry for implicit-root intersection observations in an embedded document.
+    fn intersection_embedding(&self, _owner: NodeId) -> Option<IntersectionEmbedding> {
+        None
+    }
+    fn observes_outer_viewport(&self) -> bool {
+        false
+    }
+    fn embedded_intersections(
+        &mut self,
+        now: Instant,
+        _ancestors: &[IntersectionEmbedding],
+    ) -> Vec<IntersectionEntry> {
+        self.intersection_entries(now)
+    }
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead);
     /// Content rectangle of an iframe in the last layout, before transforms.
     fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {

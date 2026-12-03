@@ -1275,7 +1275,15 @@ impl Realm {
         if !self.is_active(scope) {
             return Vec::new();
         }
-        with_bridge(scope, |bridge| bridge.engine.intersection_entries(vsync))
+        let mut ancestors = Vec::new();
+        if frame_viewport::is_embedded(scope)
+            && with_bridge(scope, |bridge| bridge.engine.observes_outer_viewport())
+        {
+            frame_viewport::intersection_ancestors(scope, &mut ancestors);
+        }
+        with_bridge(scope, |bridge| {
+            bridge.engine.embedded_intersections(vsync, &ancestors)
+        })
     }
 
     fn finish_render(

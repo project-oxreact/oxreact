@@ -14,9 +14,9 @@ use squark_types::{
     NodeId, Point, Rect,
     engine::{
         AnimationEvent, ColorScheme, DecodedBatch, DocumentEngine, EngineError, FaceId,
-        FlushReport, FrameInput, IntersectionEntry, IntersectionOptions, MeasureText, MediaState,
-        ParsedDocument, ParsedNode, PointerMedia, Query, QueryValue, ResizeBox, ResizeDelivery,
-        SelectMode, TextMetrics,
+        FlushReport, FrameInput, IntersectionEmbedding, IntersectionEntry, IntersectionOptions,
+        MeasureText, MediaState, ParsedDocument, ParsedNode, PointerMedia, Query, QueryValue,
+        ResizeBox, ResizeDelivery, SelectMode, TextMetrics,
     },
     fragment::{FragmentId, FragmentTree, MirrorRead},
     journal::Opcode,
@@ -702,15 +702,35 @@ impl DocumentEngine for StaticDocument<'_> {
         self.observers.resize_entries(&geometry, scale, deeper_than)
     }
 
+    fn intersection_embedding(&self, owner: NodeId) -> Option<IntersectionEmbedding> {
+        Some(crate::observers::embedding(&self.geometry(), owner))
+    }
+    fn observes_outer_viewport(&self) -> bool {
+        self.observers
+            .intersection
+            .iter()
+            .any(|obs| obs.options.root.is_none())
+    }
     fn intersection_entries(&mut self, now: Instant) -> Vec<IntersectionEntry> {
+        self.embedded_intersections(now, &[])
+    }
+    fn embedded_intersections(
+        &mut self,
+        now: Instant,
+        ancestors: &[IntersectionEmbedding],
+    ) -> Vec<IntersectionEntry> {
         let geometry = Geometry {
             document: &self.document,
             tree: &self.snapshot,
             index: &self.boxes,
             margins: &self.layout.margins,
         };
-        self.observers
-            .intersection_entries(&geometry, self.time_origin.unwrap_or(now), now)
+        self.observers.intersection_entries(
+            &geometry,
+            self.time_origin.unwrap_or(now),
+            now,
+            ancestors,
+        )
     }
 
     fn observe_resize(&mut self, observer: u32, target: NodeId, kind: ResizeBox) {

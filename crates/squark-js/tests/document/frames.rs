@@ -525,3 +525,41 @@ fn a_child_observer_can_resize_a_sibling_and_replace_its_own_frame_before_commit
             .all(|item| item.document != squark_types::DocumentId(1))
     );
 }
+
+#[test]
+fn child_intersection_observers_use_outer_clips_only_for_an_implicit_root() {
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        document.documentElement.style.overflow = 'hidden';
+        const clip = document.body.appendChild(document.createElement('div'));
+        clip.style.cssText = 'position:absolute;left:40px;top:20px;width:70px;height:90px;overflow:hidden';
+        const f = clip.appendChild(document.createElement('iframe'));
+        f.style.cssText = 'border:0;width:100px;height:80px;transform-origin:0 0;transform:scale(2);display:block';
+        const w = f.contentWindow,d = w.document;
+        d.documentElement.style.overflow = 'hidden';
+        const t = d.body.appendChild(d.createElement('div'));
+        t.style.cssText = 'position:absolute;left:0;top:0;width:100px;height:80px';
+        function create(root) {
+            const observer = new w.IntersectionObserver(() => {}, {root});
+            observer.observe(t);
+            return observer;
+        }
+        const implicit = create(null), explicit = create(d);
+        const read = o => o.takeRecords().map(e => [e.isIntersecting,
+            e.intersectionRect.width, e.intersectionRect.height, e.rootBounds.width, e.rootBounds.height]);
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert_eq!(
+        runner.eval("[read(implicit),read(explicit)]").unwrap(),
+        "[[[true,35,45,320,240]],[[true,100,80,100,80]]]"
+    );
+    runner.eval("clip.style.left='400px'").unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    assert_eq!(
+        runner.eval("[read(implicit),read(explicit)]").unwrap(),
+        "[[[false,0,0,320,240]],[]]"
+    );
+}
