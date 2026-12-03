@@ -1176,21 +1176,23 @@ fn only_the_active_sibling_document_paints_its_insertion_caret() {
     let (first, carets) = sample(&mut runner, 1, 0);
     assert_eq!(carets, [first]);
     assert!(sample(&mut runner, 2, 500).1.is_empty());
+    runner.eval("const h = hosts[0], s = h.ownerDocument.getSelection(); s.collapse(h.firstChild, 2); s.collapse(h.firstChild, 1);").unwrap();
+    assert_eq!(sample(&mut runner, 3, 501).1, [first]);
     runner.eval("selectHost(1)").unwrap();
-    let (second, carets) = sample(&mut runner, 3, 501);
+    let (second, carets) = sample(&mut runner, 4, 502);
     assert_ne!(first, second);
     assert_eq!(carets, [second]);
 
     runner.window_state(true, false).unwrap();
-    assert!(sample(&mut runner, 4, 502).1.is_empty());
+    assert!(sample(&mut runner, 5, 503).1.is_empty());
     runner.window_state(true, true).unwrap();
-    assert_eq!(sample(&mut runner, 5, 503).1, [second]);
+    assert_eq!(sample(&mut runner, 6, 504).1, [second]);
     runner
         .eval("hosts[1].ownerDocument.getSelection().extend(hosts[1].firstChild, 2)")
         .unwrap();
-    assert!(sample(&mut runner, 6, 504).1.is_empty());
+    assert!(sample(&mut runner, 7, 505).1.is_empty());
     runner
         .eval("hosts[1].ownerDocument.defaultView.frameElement.remove()")
         .unwrap();
-    assert!(sample(&mut runner, 7, 505).1.is_empty());
+    assert!(sample(&mut runner, 8, 506).1.is_empty());
 }

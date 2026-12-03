@@ -729,28 +729,32 @@ impl DocumentEngine for StaticDocument<'_> {
         // writes, leaves style and layout as they were. Font faces change
         // the engine's fonts rather than the mirror.
         let rendered = self.document.batch_rendered();
+        let focused = self.document.focused();
+        let focused_host = focused.filter(|&node| {
+            self.document
+                .document_selection()
+                .is_some_and(|s| s.host == Some(node))
+        });
+        let mut restart_blink = false;
         for record in batch.records {
             let owner = NodeId::from_raw(record.a);
             let edit = matches!(
                 record.op,
                 Opcode::SetValue | Opcode::SetSelection | Opcode::SetPreedit
             );
-            if rendered && let Some(focused) = self.document.focused() {
-                let resets_caret = match record.op {
-                    Opcode::SetValue | Opcode::SetPreedit | Opcode::Focus => owner == focused,
-                    Opcode::SetText | Opcode::Insert | Opcode::Remove => {
-                        self.document
-                            .document_selection()
-                            .is_some_and(|s| s.host == Some(focused))
-                            && std::iter::successors(Some(owner), |&n| self.document.flat_parent(n))
-                                .any(|n| n == focused)
-                    }
-                    _ => false,
-                };
-                if resets_caret {
-                    self.caret_edit_revision = self.caret_edit_revision.wrapping_add(1);
+            restart_blink |= match record.op {
+                // Multiple moves before a single frame can end where they began.
+                Opcode::SetSelection | Opcode::Focus => focused == Some(owner),
+                Opcode::DocumentSelection => focused_host.is_some(),
+                Opcode::SetValue | Opcode::SetPreedit => rendered && focused == Some(owner),
+                Opcode::SetText | Opcode::Insert | Opcode::Remove if rendered && !restart_blink => {
+                    focused_host.is_some_and(|host| {
+                        std::iter::successors(Some(owner), |&n| self.document.flat_parent(n))
+                            .any(|n| n == host)
+                    })
                 }
-            }
+                _ => false,
+            };
             let textarea = edit && self.document.html_element(owner) == Some("textarea");
             if textarea {
                 self.edited_textareas.insert(owner);
@@ -777,6 +781,13 @@ impl DocumentEngine for StaticDocument<'_> {
             }
             if edit || record.op == Opcode::Focus {
                 self.reveal_caret.insert(owner);
+            }
+        }
+        if restart_blink {
+            self.caret_edit_revision = self.caret_edit_revision.wrapping_add(1);
+            if let Some(caret) = &mut self.snapshot.caret {
+                caret.edit_revision = self.caret_edit_revision;
+                self.repaint = true;
             }
         }
         for &owner in &report.released {
