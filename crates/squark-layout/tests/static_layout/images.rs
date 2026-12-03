@@ -366,7 +366,7 @@ fn rechecks_cached_blob_urls_for_each_image_load() {
 
 #[test]
 fn drag_image_fallback_resolves_detached_img_and_canvas() {
-    use squark_types::render::DragImageFallback;
+    use squark_types::{DocumentId, render::DragImageFallback};
 
     let mut fixture = Fixture::new("");
     let detached_img = fixture.element(BODY, "img", &[("src", DATA_SVG)]);
@@ -393,7 +393,9 @@ fn drag_image_fallback_resolves_detached_img_and_canvas() {
     let deadline = Instant::now() + Duration::from_secs(2);
     let img_fallback = loop {
         engine.update_layout(&input).unwrap();
-        if let Some(fallback) = engine.drag_image_fallback(NodeId::from_raw(detached_img)) {
+        if let Some(fallback) =
+            engine.drag_image_fallback(DocumentId::ROOT.node(NodeId::from_raw(detached_img)))
+        {
             break fallback;
         }
         assert!(
@@ -402,9 +404,15 @@ fn drag_image_fallback_resolves_detached_img_and_canvas() {
         );
         std::thread::sleep(Duration::from_millis(5));
     };
-    let DragImageFallback::Image { key, size } = img_fallback else {
+    let DragImageFallback::Image {
+        document,
+        key,
+        size,
+    } = img_fallback
+    else {
         panic!("expected DragImageFallback::Image, got {img_fallback:?}");
     };
+    assert_eq!(document, DocumentId::ROOT);
     assert_eq!(
         size,
         Size {
@@ -420,9 +428,9 @@ fn drag_image_fallback_resolves_detached_img_and_canvas() {
     );
 
     assert_eq!(
-        engine.drag_image_fallback(NodeId::from_raw(detached_canvas)),
+        engine.drag_image_fallback(DocumentId::ROOT.node(NodeId::from_raw(detached_canvas))),
         Some(DragImageFallback::Canvas {
-            id: NodeId::from_raw(detached_canvas),
+            id: DocumentId::ROOT.node(NodeId::from_raw(detached_canvas)),
             size: Size {
                 width: 64.0,
                 height: 40.0,
@@ -430,7 +438,11 @@ fn drag_image_fallback_resolves_detached_img_and_canvas() {
         })
     );
     assert_eq!(
-        engine.drag_image_fallback(NodeId::from_raw(detached_div)),
+        engine.drag_image_fallback(DocumentId(99).node(NodeId::from_raw(detached_canvas))),
+        None
+    );
+    assert_eq!(
+        engine.drag_image_fallback(DocumentId::ROOT.node(NodeId::from_raw(detached_div))),
         None
     );
 }

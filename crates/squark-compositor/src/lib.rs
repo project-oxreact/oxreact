@@ -14,10 +14,11 @@ use std::{sync::Arc, time::Instant};
 use arc_swap::ArcSwapOption;
 use squark_paint::{
     AnimationSample, CommittedFrame, Damage, DragOverlay, Frame, FramePublication, HitSnapshot,
-    build_drag_image, build_hit_test_for_document, build_window_frame, frame_damage, hit_test_tree,
+    build_drag_image_clipped, build_hit_test_for_document, build_window_frame, frame_damage,
+    hit_test_tree,
 };
 use squark_types::{
-    NodeId, Point, ScrollOffset,
+    DocumentId, NodeId, Point, ScrollOffset,
     fragment::{FragmentTree, MirrorRead},
     render::{
         DragImageFallback, DragImageSpec, FrameId, FramePainter, FrameTick, PaintError,
@@ -74,10 +75,12 @@ impl Painter {
     pub fn child_painters(&self) -> impl Fn(ResourceSender) -> Self + use<> {
         let scroll = self.scroll.clone();
         let hits = self.hit_snapshots.clone();
+        let drag_overlay = self.drag_overlay.clone();
         move |resources| {
             Self::new(Arc::default(), resources)
                 .with_scroll_offsets(scroll.clone())
                 .with_hit_snapshots(hits.clone())
+                .with_drag_overlay(drag_overlay.clone())
         }
     }
 
@@ -91,25 +94,18 @@ impl Painter {
         self
     }
 
-    // The top-level document receives content-relative pointer coordinates.
-    // Its drag image is composited in window space after the document layers.
-    fn window_pointer(&self, local: Point) -> Point {
-        if self.resources.document() == squark_types::DocumentId::ROOT
-            && let Some(snapshot) = self.hit_snapshots.latest()
-            && let Some(origin) =
-                snapshot.document_point(self.resources.document(), Point::default())
-        {
-            return Point {
-                x: local.x - origin.x,
-                y: local.y - origin.y,
-            };
-        }
-        local
-    }
-
     pub fn with_drag_overlay(mut self, drag_overlay: Arc<DragOverlaySlot>) -> Self {
         self.drag_overlay = drag_overlay;
         self
+    }
+}
+
+impl Drop for Painter {
+    fn drop(&mut self) {
+        let document = self.resources.document();
+        if document != DocumentId::ROOT {
+            self.drag_overlay.clear_document(document);
+        }
     }
 }
 
@@ -283,25 +279,36 @@ impl FramePainter for Painter {
         fallback: Option<DragImageFallback>,
     ) {
         let overlay = spec.and_then(|spec| {
-            let image = build_drag_image(
+            let presented = self.hit_snapshots.latest();
+            let visible_viewport = presented
+                .as_ref()
+                .and_then(|snapshot| snapshot.document_visible_rect(spec.target.document));
+            let (image, clip_offset) = build_drag_image_clipped(
                 fragments,
                 mirror,
                 spec.target,
                 fallback,
                 self.resources.watermark(),
                 spec.dpr,
+                visible_viewport,
+                |owner, generation| self.scroll.presented_offset(owner, generation),
             )?;
+            let hotspot = Point {
+                x: spec.hotspot.x - clip_offset.x,
+                y: spec.hotspot.y - clip_offset.y,
+            };
             Some(DragOverlay {
+                document: spec.target.document,
                 image: Arc::new(image),
-                hotspot: spec.hotspot,
-                pointer: self.window_pointer(spec.pointer),
+                hotspot,
+                pointer: spec.pointer,
             })
         });
         self.drag_overlay.set(overlay);
     }
 
     fn move_drag_image(&mut self, pointer: Point) {
-        self.drag_overlay.move_to(self.window_pointer(pointer));
+        self.drag_overlay.move_to(pointer);
     }
 }
 

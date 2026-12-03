@@ -21,6 +21,7 @@ pub struct HitTestTree {
     /// Outside presses dismiss this presented menu before any app scrollbar default.
     pub active_menu: Option<DocumentId>,
     pub(crate) document_spaces: Arc<BTreeMap<DocumentId, crate::TransformId>>,
+    pub(crate) document_clips: Arc<BTreeMap<DocumentId, ClipId>>,
     /// Back-to-front CSS paint order.
     pub regions: Arc<[HitRegion]>,
 }
@@ -98,6 +99,110 @@ impl HitSnapshot {
     pub fn document_point(&self, document: DocumentId, css: Point) -> Option<Point> {
         let space = self.regions.document_spaces.get(&document)?;
         self.resolved.inverse[space.0 as usize]?.project(css)
+    }
+
+    /// Convert a point in `document`'s viewport CSS space into window CSS space.
+    pub fn document_to_window(&self, document: DocumentId, local: Point) -> Option<Point> {
+        let space = self.regions.document_spaces.get(&document)?;
+        project_point(local, self.resolved.world[space.0 as usize])
+    }
+
+    /// Visible rectangle of `document` in its own viewport CSS space, clipped
+    /// by the window viewport, its embedding iframe content box, and every
+    /// ancestor clip along the frame chain.
+    pub fn document_visible_rect(&self, document: DocumentId) -> Option<Rect> {
+        let space = self.regions.document_spaces.get(&document)?;
+        let inverse = self.resolved.inverse[space.0 as usize]?;
+        let mut visible = Rect::new(0.0, 0.0, self.viewport.css.width, self.viewport.css.height);
+        let mut clip = self
+            .regions
+            .document_clips
+            .get(&document)
+            .copied()
+            .unwrap_or(ClipId(0));
+        while clip != ClipId(0) {
+            let node = &self.resolved.clips[clip.0 as usize];
+            if let Some(shape) = &node.shape {
+                let Some(next) = self.clip_window_rect(visible, node.space, shape) else {
+                    return Some(Rect::default());
+                };
+                visible = next;
+            }
+            clip = node.parent;
+        }
+        if visible.size.width <= 0.0 || visible.size.height <= 0.0 {
+            return Some(Rect::default());
+        }
+        project_inverse_bounds(visible, inverse)
+    }
+
+    fn clip_window_rect(
+        &self,
+        visible: Rect,
+        space: crate::TransformId,
+        shape: &ClipShape,
+    ) -> Option<Rect> {
+        let world = self.resolved.world[space.0 as usize];
+        match shape {
+            ClipShape::Rect(rect) => crate::project_bounds(*rect, world)
+                .map_or(Some(visible), |bounds| visible.intersection(&bounds)),
+            ClipShape::RoundedRect(rounded) => crate::project_bounds(rounded.rect, world)
+                .map_or(Some(visible), |bounds| visible.intersection(&bounds)),
+            ClipShape::Path(path, _) => {
+                let b = path.bounding_box();
+                let rect = Rect::new(
+                    b.x0 as f32,
+                    b.y0 as f32,
+                    b.width() as f32,
+                    b.height() as f32,
+                );
+                crate::project_bounds(rect, world)
+                    .map_or(Some(visible), |bounds| visible.intersection(&bounds))
+            }
+            ClipShape::AxisAligned {
+                rect,
+                axes: [clip_x, clip_y],
+            } => {
+                if !clip_x && !clip_y {
+                    return Some(visible);
+                }
+                if *clip_x && *clip_y {
+                    return crate::project_bounds(*rect, world)
+                        .map_or(Some(visible), |bounds| visible.intersection(&bounds));
+                }
+                let Some(inv) = self.resolved.inverse[space.0 as usize] else {
+                    return Some(visible);
+                };
+                let Some(local) = project_inverse_bounds(visible, inv) else {
+                    return Some(visible);
+                };
+                let x0 = if *clip_x {
+                    local.origin.x.max(rect.origin.x)
+                } else {
+                    local.origin.x
+                };
+                let y0 = if *clip_y {
+                    local.origin.y.max(rect.origin.y)
+                } else {
+                    local.origin.y
+                };
+                let x1 = if *clip_x {
+                    local.max_x().min(rect.max_x())
+                } else {
+                    local.max_x()
+                };
+                let y1 = if *clip_y {
+                    local.max_y().min(rect.max_y())
+                } else {
+                    local.max_y()
+                };
+                if x1 <= x0 || y1 <= y0 {
+                    return None;
+                }
+                crate::project_bounds(Rect::new(x0, y0, x1 - x0, y1 - y0), world)
+                    .map_or(Some(visible), |bounds| visible.intersection(&bounds))
+            }
+        }
     }
 
     pub fn scrollbar_at(&self, point: Point) -> Option<ScrollbarHit<'_>> {
@@ -207,15 +312,17 @@ fn hit_region<'a>(
 
 #[derive(Debug)]
 pub struct ResolvedHitProperties {
+    world: Box<[Matrix]>,
     inverse: Box<[Option<InversePlane>]>,
     clips: Arc<[crate::ClipNode]>,
 }
 
 impl ResolvedHitProperties {
     fn new(properties: &PropertyTrees) -> Self {
-        let world = world_transforms(properties);
-        let inverse = world.into_iter().map(InversePlane::new).collect();
+        let world = world_transforms(properties).into_boxed_slice();
+        let inverse = world.iter().copied().map(InversePlane::new).collect();
         Self {
+            world,
             inverse,
             clips: properties.clips.clone(),
         }
@@ -331,6 +438,35 @@ impl InversePlane {
         };
         (w > 0.0 && local.x.is_finite() && local.y.is_finite()).then_some(local)
     }
+}
+
+fn project_point(point: Point, matrix: Matrix) -> Option<Point> {
+    let x = point.x;
+    let y = point.y;
+    let w = matrix[0][3] * x + matrix[1][3] * y + matrix[3][3];
+    if w <= 0.0 {
+        return None;
+    }
+    let out = Point {
+        x: (matrix[0][0] * x + matrix[1][0] * y + matrix[3][0]) / w,
+        y: (matrix[0][1] * x + matrix[1][1] * y + matrix[3][1]) / w,
+    };
+    (out.x.is_finite() && out.y.is_finite()).then_some(out)
+}
+
+fn project_inverse_bounds(rect: Rect, inverse: InversePlane) -> Option<Rect> {
+    let mut min = [f32::INFINITY; 2];
+    let mut max = [f32::NEG_INFINITY; 2];
+    for x in [rect.origin.x, rect.max_x()] {
+        for y in [rect.origin.y, rect.max_y()] {
+            let projected = inverse.project(Point { x, y })?;
+            min[0] = min[0].min(projected.x);
+            min[1] = min[1].min(projected.y);
+            max[0] = max[0].max(projected.x);
+            max[1] = max[1].max(projected.y);
+        }
+    }
+    Some(Rect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]))
 }
 
 fn clip_contains(shape: &ClipShape, point: Point) -> bool {

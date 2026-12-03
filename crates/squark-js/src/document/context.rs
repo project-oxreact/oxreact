@@ -523,7 +523,7 @@ fn guard_child_bindings(scope: &mut PinScope<'_, '_>, host: Local<Object>) -> Op
                 v8::BigInt::new_from_u64(scope, ContextKey::current(scope)?.generation());
             let layout = matches!(
                 key.to_rust_string_lossy(scope).as_str(),
-                "query" | "queryNumber" | "matchMedia" | "scrollOffset"
+                "query" | "queryNumber" | "matchMedia" | "scrollOffset" | "dragImage"
             );
             let layout = v8::Boolean::new(scope, layout);
             let data =

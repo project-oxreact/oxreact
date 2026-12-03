@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    DocumentId, NodeId, Point, Size,
+    DocumentId, DocumentNode, NodeId, Point, Size,
     fragment::{FragmentTree, MirrorRead},
 };
 
@@ -109,10 +109,15 @@ impl fmt::Display for PaintError {
 
 impl std::error::Error for PaintError {}
 
-/// Description of an active in-page drag image, in document-local CSS coordinates.
+/// Description of an active in-page drag image.
+///
+/// `target` identifies the dragged element in its owning document; `hotspot` is
+/// the offset from that element's top-left corner to the pointer in the owning
+/// document's CSS pixels; `pointer` is the current pointer position in window
+/// viewport CSS pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DragImageSpec {
-    pub target: NodeId,
+    pub target: DocumentNode,
     pub hotspot: Point,
     pub pointer: Point,
     pub dpr: f64,
@@ -121,8 +126,15 @@ pub struct DragImageSpec {
 /// Resource fallback for a detached `<img>` or `<canvas>` passed to `DataTransfer.setDragImage`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DragImageFallback {
-    Image { key: ImageKey, size: Size },
-    Canvas { id: NodeId, size: Size },
+    Image {
+        document: DocumentId,
+        key: ImageKey,
+        size: Size,
+    },
+    Canvas {
+        id: DocumentNode,
+        size: Size,
+    },
 }
 
 /// Focus sampled on the document thread after rendering callbacks, for one window commit.

@@ -843,12 +843,15 @@ fn a_private_menu_shares_the_frame_and_offsets_app_hits_and_ime() {
         &first.frame.display_list,
         &mailbox.take_latest().unwrap().frame.display_list
     ));
-    let pointer = Point { x: 15., y: 12. };
+    // Drag pointers arrive in window coordinates (the DOM reports screenX and
+    // screenY, which already include the menu bar), so the overlay uses them
+    // unchanged.
+    let pointer = Point { x: 15., y: 36. };
     painter.set_drag_image(
         &app,
         &Mirror,
         Some(squark_types::render::DragImageSpec {
-            target: TARGET,
+            target: squark_types::DocumentId::ROOT.node(TARGET),
             hotspot: Point::default(),
             pointer,
             dpr: 2.,
@@ -859,7 +862,7 @@ fn a_private_menu_shares_the_frame_and_offsets_app_hits_and_ime() {
         overlay.snapshot().1.unwrap().pointer,
         Point { x: 15., y: 36. }
     );
-    painter.move_drag_image(Point { x: 65., y: 18. });
+    painter.move_drag_image(Point { x: 65., y: 42. });
     assert_eq!(
         overlay.snapshot().1.unwrap().pointer,
         Point { x: 65., y: 42. }

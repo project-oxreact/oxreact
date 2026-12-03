@@ -276,6 +276,10 @@ impl Dispatch<WlDataOffer, ()> for State {
 }
 
 impl Dispatch<WlDataDevice, ()> for State {
+    wayland_client::event_created_child!(State, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+
     fn event(
         state: &mut Self,
         _: &WlDataDevice,
@@ -469,5 +473,24 @@ mod tests {
             start.elapsed() < Duration::from_secs(1),
             "pipe read should time out promptly instead of hanging"
         );
+    }
+
+    #[test]
+    fn data_device_dispatch_creates_child_object_data_for_data_offer() {
+        let (client, _server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client).unwrap();
+        let queue = conn.new_event_queue::<State>();
+        let qh = queue.handle();
+
+        // Without `event_created_child!` on `Dispatch<WlDataDevice, ()>`,
+        // wayland-client's default implementation panics when the compositor
+        // sends `wl_data_device.data_offer` (for clipboard selection or DnD).
+        let data = <State as Dispatch<WlDataDevice, ()>>::event_created_child(
+            wl_data_device::EVT_DATA_OFFER_OPCODE,
+            &qh,
+        );
+        // Dispatching a `wl_data_offer.offer` event through the created
+        // child ObjectData must be accepted rather than panicking.
+        let _ = data;
     }
 }

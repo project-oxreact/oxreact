@@ -292,3 +292,55 @@ test("canceling mousedown on marked text prevents its host from taking focus", (
   send("pointerdown", first, 0, 1);
   assert.equal(body.ownerDocument.activeElement, body);
 });
+
+test("dragImage reports through the drag element's owning document host", () => {
+  const parentDoc = bootstrapDocument(new Journal(), 1, 0, []);
+  const parentBody = parentDoc.appendChild(parentDoc.createElement("html")).appendChild(parentDoc.createElement("body"));
+  const source = parentBody.appendChild(parentDoc.createElement("div"));
+  source.setAttribute("draggable", "true");
+
+  const childDoc = bootstrapDocument(new Journal(), 1, 0, []);
+  const childBody = childDoc.appendChild(childDoc.createElement("html")).appendChild(childDoc.createElement("body"));
+  const childBadge = childBody.appendChild(childDoc.createElement("div"));
+
+  const parentCalls = [];
+  const parentMoves = [];
+  const childCalls = [];
+  installInput(childDoc, {
+    inputResult() {},
+    dragImage(...args) { childCalls.push(args); },
+  });
+  const dispatchParent = installInput(parentDoc, {
+    inputResult() {},
+    dragImage(...args) { parentCalls.push(args); },
+    dragImageMove(...args) { parentMoves.push(args); },
+  });
+
+  source.addEventListener("dragstart", event => {
+    event.dataTransfer.setDragImage(childBadge, 6, 8);
+  });
+
+  const base = {
+    related: 0, cancelable: true,
+    altKey: false, ctrlKey: false, metaKey: false, shiftKey: false,
+    pointerId: 1, pointerType: "mouse", isPrimary: true, pressure: 0.5,
+    samples: [], boundaryUpdate: false,
+  };
+  dispatchParent({
+    ...base, id: 1, target: nodeId(source), time: 1, type: "pointerdown",
+    fields: { ...base, x: 10, y: 10, screenX: 10, screenY: 10, button: 0, buttons: 1 },
+  });
+  dispatchParent({
+    ...base, id: 2, target: nodeId(source), time: 2, type: "pointermove",
+    fields: { ...base, x: 30, y: 25, screenX: 30, screenY: 25, button: -1, buttons: 1 },
+  });
+  assert.deepEqual(childCalls, [[nodeId(childBadge), 6, 8, 30, 25]]);
+  assert.deepEqual(parentCalls, []);
+  assert.deepEqual(parentMoves, [[30, 25]]);
+
+  dispatchParent({
+    ...base, id: 3, target: nodeId(source), time: 3, type: "pointerup",
+    fields: { ...base, x: 30, y: 25, screenX: 30, screenY: 25, button: 0, buttons: 0 },
+  });
+  assert.deepEqual(parentCalls, [[0, 0, 0, 0, 0]]);
+});
