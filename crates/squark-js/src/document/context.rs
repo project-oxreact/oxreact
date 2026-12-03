@@ -450,7 +450,13 @@ fn guard_child_bindings(scope: &mut PinScope<'_, '_>, host: Local<Object>) -> Op
         if value.is_function() {
             let generation =
                 v8::BigInt::new_from_u64(scope, ContextKey::current(scope)?.generation());
-            let data = v8::Array::new_with_elements(scope, &[value, generation.into()]);
+            let layout = matches!(
+                key.to_rust_string_lossy(scope).as_str(),
+                "query" | "queryNumber" | "matchMedia" | "scrollOffset"
+            );
+            let layout = v8::Boolean::new(scope, layout);
+            let data =
+                v8::Array::new_with_elements(scope, &[value, generation.into(), layout.into()]);
             let guarded = Function::builder(call_child_binding)
                 .data(data.into())
                 .build(scope)?;
@@ -475,6 +481,12 @@ fn call_child_binding(
         || super::frames::retired(scope)
     {
         bindings::throw(scope, "document has been removed", false);
+        return;
+    }
+    if data.get_index(scope, 2).unwrap().is_true()
+        && let Err(error) = super::frame_viewport::sync(scope)
+    {
+        bindings::throw(scope, &error.to_string(), false);
         return;
     }
     let binding = Local::<Function>::try_from(data.get_index(scope, 0).unwrap()).unwrap();

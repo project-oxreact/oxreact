@@ -3335,7 +3335,13 @@ function disconnectFrame(frame: HTMLIFrameElement): void {
 
 /** Connect the replayed tree before running entry scripts. */
 export function installFrames(global: Record<PropertyKey, unknown>, document: Document,
-  attach: FrameList["attach"], detach: FrameList["detach"]): void {
+  attach: FrameList["attach"], detach: FrameList["detach"], dimension?: (width: boolean) => number): void {
+  if (dimension) {
+    for (const key of ["innerWidth", "innerHeight"]) Object.defineProperty(global, key, {
+      get: () => dimension(key === "innerWidth"), configurable: true, enumerable: true,
+      set: value => Object.defineProperty(global, key, { value, writable: true, configurable: true, enumerable: true }),
+    });
+  }
   const list: FrameList = { global, attach, detach, windows: new Map(), properties: new Map(), loads: new Map(), opaque: new Set(), initial: new Set() };
   documents.get(document)!.frames = list;
   Object.defineProperties(global, {

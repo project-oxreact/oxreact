@@ -14,8 +14,8 @@ use url::Url;
 use v8::{Function, FunctionCallbackArguments, Global, Local, Object, PinScope, ReturnValue};
 
 use super::{
-    DocumentError, DocumentOptions, DocumentRunner, Realm, RealmInit, function, runtime_module,
-    setup,
+    DocumentError, DocumentOptions, DocumentRunner, Realm, RealmInit, frame_viewport, function,
+    runtime_module, setup,
 };
 use crate::{
     DocumentShutdown, ScriptSources,
@@ -130,17 +130,34 @@ impl<'engine> FrameTree<'engine> {
         scope: &mut PinScope,
         realm: &Realm,
     ) -> Result<(), DocumentError> {
+        frame_viewport::register(scope, realm);
         scope.set_context_slot(TreePointer(NonNull::from(self).cast()));
         let api = runtime_module(scope, RUNTIME_ENTRY)?;
         let install = function(scope, api, "installFrames")?;
         let attach = Function::new(scope, attach).ok_or_else(|| setup("frame constructor"))?;
         let detach = Function::new(scope, detach).ok_or_else(|| setup("frame disposal"))?;
+        let dimension = if frame_viewport::is_embedded(scope) {
+            let generation = v8::BigInt::new_from_u64(scope, realm.key.generation());
+            Function::builder(frame_viewport::dimension)
+                .data(generation.into())
+                .build(scope)
+                .ok_or_else(|| setup("frame viewport"))?
+                .into()
+        } else {
+            v8::undefined(scope).into()
+        };
         let global = scope.get_current_context().global(scope);
         let doc = Local::new(scope, &realm.document);
         call(
             scope,
             install,
-            &[global.into(), doc.into(), attach.into(), detach.into()],
+            &[
+                global.into(),
+                doc.into(),
+                attach.into(),
+                detach.into(),
+                dimension,
+            ],
         )
         .map_err(setup)?;
         Ok(())
@@ -248,8 +265,10 @@ impl<'engine> FrameTree<'engine> {
         let tables = scope
             .context_slot::<super::context::RelatedRealms>()
             .cloned();
+        let parent = Global::new(scope, parent);
         let content = Object::new(scope);
         let scope = &mut v8::ContextScope::new(scope, context);
+        frame_viewport::embed(scope, parent, owner_id);
         if !opaque && let Some(tables) = tables {
             scope.set_context_slot(tables);
         }

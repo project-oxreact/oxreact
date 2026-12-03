@@ -209,27 +209,28 @@ fn dev_frame_redirects_stay_on_the_app_origin_and_removal_cancels_load() {
     );
 }
 
-#[test]
-fn same_origin_adoption_preserves_wrappers_reactions_and_engine_ownership() {
+fn real_frame_runner(
+    pack: &Pack,
+    origin: Instant,
+) -> (
+    DocumentRunner<'_>,
+    mpsc::Receiver<squark_types::render::ResourceMessage>,
+) {
     support::initialize_v8();
-    let pack = domparser_tests::open_basic_pack();
-    let origin = Instant::now();
-    let (resources, _updates) = resource_channel();
+    let (resources, updates) = resource_channel();
     let painter = || Box::new(Paint(Trace::default()));
-    let mut runner = DocumentRunner::new_with_frame_factory(
+    let runner = DocumentRunner::new_with_frame_factory(
         options(origin, true),
         pack.entry(DOCUMENT_PATH).unwrap().bytes,
         sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
-        Box::new(
-            StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap(),
-        ),
+        Box::new(StaticDocument::from_pack(pack, URL.parse().unwrap(), resources.clone()).unwrap()),
         painter(),
         Instant::now,
         Default::default(),
-        Some(Box::new(|root, quirks, base| {
+        Some(Box::new(move |root, quirks, base| {
             Ok(ChildDocumentServices {
                 engine: Box::new(
-                    StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone())
+                    StaticDocument::blank(pack, root, quirks, base.clone(), resources.clone())
                         .unwrap(),
                 ),
                 painter: painter(),
@@ -237,6 +238,14 @@ fn same_origin_adoption_preserves_wrappers_reactions_and_engine_ownership() {
         })),
     )
     .unwrap();
+    (runner, updates)
+}
+
+#[test]
+fn same_origin_adoption_preserves_wrappers_reactions_and_engine_ownership() {
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, _updates) = real_frame_runner(&pack, origin);
     assert_eq!(runner.eval(r#"
         const childWindow = document.body.appendChild(document.createElement('iframe')).contentWindow;
         const child = childWindow.document, reactions = [];
@@ -265,5 +274,52 @@ fn same_origin_adoption_preserves_wrappers_reactions_and_engine_ownership() {
     "#).unwrap(), r#"[true,true,true,true,true,true,true,true,"updated",true,["connected","disconnected","out","connected"]]"#);
     assert_eq!(runner.eval("document.body.appendChild(preview); [child.querySelector('#preview-node') === null,document.querySelector('#preview-node') === preview,input.value,reactions.slice(4)]").unwrap(),
         r#"[true,true,"updated",["disconnected","back","connected"]]"#);
+    runner.frame(tick(origin, 1, 16)).unwrap();
+}
+
+#[test]
+fn child_layout_reads_flush_resized_ancestors_in_the_same_task() {
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, _updates) = real_frame_runner(&pack, origin);
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const owner = document.createElement('iframe');
+        owner.style.cssText = 'width:200px;height:90px;border:4px solid;padding:6px';
+        const child = document.body.appendChild(owner).contentWindow;
+        const box = child.document.createElement('div');
+        box.style.cssText = 'position:fixed;right:0;bottom:0;width:25%;height:20px';
+        child.document.body.append(box);
+        const list = child.matchMedia('(min-width: 150px)');
+        const measure = () => {
+          const r = box.getBoundingClientRect();
+          return [child.innerWidth, child.innerHeight, list.matches,r.x,r.y,r.width,r.height];
+        };
+        const before = measure();
+        owner.style.width = '100px';
+        [before, measure()]
+    "#
+            )
+            .unwrap(),
+        "[[200,90,true,150,70,50,20],[100,90,false,75,70,25,20]]"
+    );
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const nested = child.document.createElement('iframe');
+        nested.style.cssText = 'position:fixed;width:50%;border:0';
+        child.document.body.append(nested);
+        owner.style.width = '180px';
+        const sized = nested.contentWindow.innerWidth;
+        owner.style.display = 'none';
+        [sized,child.innerWidth,child.innerHeight,list.matches]
+    "#
+            )
+            .unwrap(),
+        "[90,0,0,false]"
+    );
     runner.frame(tick(origin, 1, 16)).unwrap();
 }

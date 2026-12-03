@@ -5,6 +5,7 @@
 mod context;
 #[cfg(test)]
 mod context_tests;
+mod frame_viewport;
 mod frames;
 mod scheduling;
 use context::{DocumentIsolate, RealmInit};
@@ -1137,6 +1138,8 @@ impl Realm {
         if tick.is_some() {
             self.in_frame = true;
         }
+        frame_viewport::sync(scope)?;
+        let embedded_resize = frame_viewport::take_resize(scope);
         let (viewport, resized, preference_changed) = with_bridge(scope, |bridge| {
             let previous = bridge.input.tick.viewport;
             let old_media = bridge.input.media;
@@ -1155,7 +1158,8 @@ impl Realm {
             }
             let viewport = bridge.input.tick.viewport;
             let preference_changed = old_media != bridge.input.media;
-            let resized = previous.css != viewport.css || previous.scale != viewport.scale;
+            let resized =
+                embedded_resize || previous.css != viewport.css || previous.scale != viewport.scale;
             if previous != viewport || preference_changed {
                 bridge
                     .engine
@@ -1229,6 +1233,7 @@ impl Realm {
     }
 
     fn layout(&self, scope: &mut PinScope<'_, '_>) -> Result<(), DocumentError> {
+        frame_viewport::sync(scope)?;
         self.flush(scope)?;
         observer::apply_registrations(scope);
         with_bridge(scope, |bridge| {
@@ -1437,6 +1442,9 @@ fn set_viewport(
         ("innerHeight", viewport.css.height.into()),
         ("devicePixelRatio", viewport.scale),
     ] {
+        if frame_viewport::is_embedded(scope) && name != "devicePixelRatio" {
+            continue;
+        }
         let value = v8::Number::new(scope, value);
         set(scope, global, name, value.into())
             .ok_or_else(|| setup("could not install viewport"))?;
