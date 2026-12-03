@@ -558,8 +558,7 @@ export class Window extends EventTarget {
 export function installWindowEventTarget(global: object, prototype: object = Window.prototype): EventTarget {
   const target = global as EventTarget;
   Object.setPrototypeOf(target, prototype);
-  listeners.set(target, emptyListeners);
-  listenerFlags.delete(target);
+  if (!listeners.has(target)) listeners.set(target, emptyListeners);
   for (const key of ["addEventListener", "removeEventListener", "dispatchEvent"] as const) {
     Object.defineProperty(target, key, {
       value: EventTarget.prototype[key].bind(target), configurable: true, writable: true,

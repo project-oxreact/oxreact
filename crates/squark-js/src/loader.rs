@@ -184,6 +184,19 @@ pub(crate) struct Loader {
     cache_misses: Option<Vec<(PathBuf, v8::Global<v8::Module>)>>,
 }
 
+/// Preserve the Window's DOM constructors when replacing its initial blank Document.
+pub(crate) struct RuntimeModules(HashMap<String, Entry>);
+pub(crate) fn take_runtime(scope: &mut PinScope) -> Option<RuntimeModules> {
+    let loader = scope.remove_context_slot::<Loader>()?;
+    Some(RuntimeModules(
+        loader
+            .modules
+            .into_iter()
+            .filter(|(url, _)| url.starts_with("squark-runtime:"))
+            .collect(),
+    ))
+}
+
 pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: ScriptSources) {
     let cache_root = if sources.dev || !sources.module_cache {
         None
@@ -200,6 +213,17 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: Scri
         cache_root,
         cache_misses: Some(Vec::new()),
     });
+    if let Some(RuntimeModules(modules)) = scope.remove_context_slot::<RuntimeModules>() {
+        let scripts: Vec<_> = modules
+            .iter()
+            .filter_map(|(name, entry)| {
+                Some((Local::new(scope, &entry.module).script_id()?, name.clone()))
+            })
+            .collect();
+        let loader = scope.context_slot_mut::<Loader>().unwrap();
+        loader.scripts.extend(scripts);
+        loader.modules.extend(modules);
+    }
     scope.set_host_import_module_dynamically_callback(dynamic_import);
     scope.set_host_initialize_import_meta_object_callback(import_meta);
 }

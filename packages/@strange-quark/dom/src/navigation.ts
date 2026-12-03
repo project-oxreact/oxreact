@@ -47,6 +47,8 @@ type Entry = { url: ParsedURL; state: unknown };
 export function installNavigation(global: Record<PropertyKey, unknown>, document: Document, host: Host): void {
   const start = host.parseURL(document.URL);
   if (start === undefined) throw new TypeError("Invalid document URL");
+  const effectiveOrigin = host.parseURL(document.baseURI)?.origin ?? start.origin;
+  Object.defineProperty(global, "origin", { configurable: true, enumerable: true, get: () => effectiveOrigin });
   const view = document.defaultView as EventTarget;
   const entries: Entry[] = [{ url: start, state: null }];
   let index = 0;

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-import { connectedInputTarget, Document, HTMLScriptElement, installScriptLoader } from "./document.js";
+import { connectedInputTarget, Document, HTMLScriptElement, installScriptLoader, installFrameNetwork, nodeId } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
 import { installTransport } from "./transport.js";
 import type { TransportHost } from "./transport.js";
 
 type Host = TransportHost & {
+  postTask(callback: () => void): void;
+  runFrameModule(id: number, src: string | null, text: string, base: string): Promise<void>;
   runClassicScript(source: string, url: string): void;
   storageEntries(): [string, string][] | null | undefined;
   storageCommit(key: string | null, value: string | null): boolean;
@@ -94,11 +96,11 @@ function createStorage(host: Host) {
 }
 
 export function installNetworking(global: Record<PropertyKey, unknown>, document: Document, bindings: Host) {
-  const { host, fetch, dispatch, fetchModule } = installTransport(global, bindings, () => document.URL);
+  const { host, fetch, fetchSameOrigin, dispatch, fetchModule } = installTransport(global, bindings, () => document.baseURI);
   Object.assign(global, createStorage(host));
 
   async function runScript(script: HTMLScriptElement, src: string | null, module: boolean): Promise<void> {
-    let sourceURL = document.URL;
+    let sourceURL = document.baseURI;
     let code: string;
     try {
       if (module || script.getAttribute("integrity")) throw new TypeError("Unsupported script");
@@ -119,6 +121,20 @@ export function installNetworking(global: Record<PropertyKey, unknown>, document
     if (src !== null) dispatchTrustedEvent(script, new Event("load"));
   }
 
+  installFrameNetwork(document, {
+    fetch: fetchSameOrigin,
+    post: host.postTask,
+    async script(element) {
+      if (element.getAttribute("type")?.trim().toLowerCase() !== "module") {
+        await runScript(element, element.getAttribute("src"), false);
+        return;
+      }
+      try {
+        await host.runFrameModule(nodeId(element), element.hasAttribute("src") ? element.src : null, element.textContent ?? "", document.baseURI);
+        dispatchTrustedEvent(element, new Event("load"));
+      } catch { dispatchTrustedEvent(element, new Event("error")); }
+    },
+  });
   const executed = new WeakSet<HTMLScriptElement>();
   installScriptLoader(document, script => {
     const type = (script.getAttribute("type") ?? "").trim().toLowerCase();

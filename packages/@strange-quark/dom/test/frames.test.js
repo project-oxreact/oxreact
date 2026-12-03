@@ -12,7 +12,7 @@ test("frame connection follows the active document and the owner's tree position
   const removed = [];
   installFrames(global, document, (id, frame, base) => {
     assert.equal(base, document.URL);
-    return { id, document: { frame } };
+    return { window: { id, document: { frame } } };
   }, id => removed.push(id));
   const subtree = document.createElement("div");
   const second = subtree.appendChild(document.createElement("iframe"));

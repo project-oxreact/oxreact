@@ -78,3 +78,133 @@ fn packed_and_nested_blank_frames_have_live_related_windows() {
     assert_eq!(runner.eval("!!window.leaked").unwrap(), "false");
     assert_eq!(builds.get(), 4);
 }
+
+#[test]
+fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
+    support::initialize_v8();
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (resources, _updates) = resource_channel();
+    let painter = || Box::new(Paint(Trace::default()));
+    let script = r#"
+        globalThis.events = [];
+        globalThis.f = document.createElement('iframe');
+        f.src = '/unused';
+        f.srcdoc = '<!doctype html><base href="/preview/"><body><script>parent.events.push(document.getElementById("later") === null); onload = () => parent.events.push("child")</script><p id=later>visible</p><script type=module src="a.js"></script>';
+        f.onload = () => events.push('element');
+        onload = () => events.push('parent');
+        document.body.append(f);
+        globalThis.proxy = f.contentWindow; globalThis.initial = proxy.document; globalThis.array = proxy.Array;
+        proxy.marker = 12;
+    "#;
+    let assets = pack.clone();
+    let root = pack.entry(DOCUMENT_PATH).unwrap().bytes;
+    let mut runner = DocumentRunner::new_with_frame_factory(options(origin, true), root, sources(move |path| {
+        let (mime, data) = match path {
+            "/assets/main.js" => ("text/javascript", script),
+            "/preview/a.js" => ("text/javascript", "parent.events.push(import.meta.url,document.getElementById('later').textContent)"),
+            "/served/page.html" => ("text/html", "<!doctype html><p>served</p>"),
+            _ => { let asset = assets.entry(path)?; return Some((asset.mime.into(), asset.bytes.to_vec())); }
+        }; Some((mime.into(), data.as_bytes().to_vec()))
+    }), Box::new(StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap()),
+        painter(), Instant::now, Default::default(), Some(Box::new(|root, quirks, base| Ok(ChildDocumentServices {
+            engine: Box::new(StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone()).unwrap()), painter: painter(),
+        })))).unwrap();
+    for sequence in 1..8 {
+        runner.frame(tick(origin, sequence, sequence * 16)).unwrap();
+    }
+    assert_eq!(
+        runner.eval("events").unwrap(),
+        r#"[true,"http://squark.invalid/preview/a.js","visible","child","element","parent"]"#
+    );
+    assert_eq!(runner.eval("[f.contentWindow === proxy, proxy.Array === array,proxy.marker, initial !== proxy.document, initial.defaultView,proxy.location.href,proxy.document.baseURI]").unwrap(),
+        r#"[true,true,12,true,null,"about:srcdoc","http://squark.invalid/preview/"]"#);
+    runner.eval("f.src = '/served/page.html'; f.removeAttribute('srcdoc'); f.srcdoc = 'superseded'; f.removeAttribute('srcdoc')").unwrap();
+    for sequence in 8..15 {
+        runner.frame(tick(origin, sequence, sequence * 16)).unwrap();
+    }
+    assert_eq!(runner.eval("[f.contentWindow === proxy,proxy.Array !== array,typeof proxy.marker,proxy.document.body.textContent,proxy.location.href,events.slice(6)]").unwrap(),
+        r#"[true,true,"undefined","served","http://squark.invalid/served/page.html",["element"]]"#);
+    runner
+        .eval("f.setAttribute('sandbox',''); f.srcdoc = '<script>parent.leak = true</script>'")
+        .unwrap();
+    runner.frame(tick(origin, 15, 240)).unwrap();
+    assert_eq!(
+        runner
+            .eval("[f.contentDocument, !!window.leak, f.contentWindow === proxy]")
+            .unwrap(),
+        "[null,false,true]"
+    );
+    runner
+        .eval(
+            "f.removeAttribute('sandbox'); f.removeAttribute('srcdoc'); f.removeAttribute('src');",
+        )
+        .unwrap();
+    for sequence in 16..20 {
+        runner.frame(tick(origin, sequence, sequence * 16)).unwrap();
+    }
+    assert_eq!(
+        runner.eval("f.contentDocument.URL").unwrap(),
+        r#""about:blank""#
+    );
+}
+
+#[test]
+fn dev_frame_redirects_stay_on_the_app_origin_and_removal_cancels_load() {
+    support::initialize_v8();
+    let vite = network_tests::Vite::start();
+    let server = vite.origin();
+    let pack = domparser_tests::open_basic_pack();
+    let (resources, _updates) = resource_channel();
+    let mut options = options(Instant::now(), true);
+    options.url = format!("{server}/");
+    let engine =
+        StaticDocument::from_pack(&pack, options.url.parse().unwrap(), resources.clone()).unwrap();
+    let painter = || Box::new(Paint(Trace::default()));
+    let mut runner = DocumentRunner::new_with_frame_factory(
+        options,
+        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![])))
+            .with_dev_server(),
+        Box::new(engine),
+        painter(),
+        Instant::now,
+        Default::default(),
+        Some(Box::new(|root, quirks, base| {
+            Ok(ChildDocumentServices {
+                engine: Box::new(
+                    StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone())
+                        .unwrap(),
+                ),
+                painter: painter(),
+            })
+        })),
+    )
+    .unwrap();
+    runner.eval("var frame = document.createElement('iframe'), n = 0; frame.onload = () => n++; frame.src='/frame-redirect'; document.body.append(frame); void 0").unwrap();
+    assert_eq!(
+        network_tests::await_result(
+            &mut runner,
+            "n ? [frame.contentDocument.URL,frame.contentWindow.loadedModule] : null"
+        ),
+        format!(r#"["{server}/frames/preview.html","{server}/frames/module.js"]"#)
+    );
+    for src in ["/redirect-blocked", "/echo", "https://external.invalid/"] {
+        runner.eval(&format!("n=0;frame.src='{src}'")).unwrap();
+        assert_eq!(
+            network_tests::await_result(
+                &mut runner,
+                "n ? [n,frame.contentDocument,(() => { try { frame.contentWindow.document; return false; } catch { return true; } })()] : null"
+            ),
+            "[1,null,true]"
+        );
+    }
+    runner.eval("globalThis.attempts=null;fetch('/attempts').then(r=>r.text()).then(v=>attempts=v); frame.onload=()=>{n++;frame.remove()}; frame.srcdoc='<p>done</p>'; void 0").unwrap();
+    assert_eq!(
+        network_tests::await_result(
+            &mut runner,
+            "n === 2 && !frame.isConnected ? attempts : null"
+        ),
+        r#""0""#
+    );
+}

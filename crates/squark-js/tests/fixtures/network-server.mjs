@@ -80,6 +80,16 @@ const vite = await createServer({
             res.end(JSON.stringify({ method: req.method, body: Buffer.concat(body).toString() }));
             break;
           }
+          case "/frame-redirect":
+            res.writeHead(302, { location: "/frames/preview.html" }).end();
+            break;
+          case "/frames/preview.html":
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+              .end('<!doctype html><script type="module" src="./module.js"></script>');
+            break;
+          case "/frames/module.js":
+            res.writeHead(200, { "Content-Type": "text/javascript" }).end("window.loadedModule = import.meta.url");
+            break;
           case "/redirect-local":
             res.writeHead(303, { location: "/echo" }).end();
             break;

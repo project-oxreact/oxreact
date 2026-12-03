@@ -123,6 +123,9 @@ impl<'engine> DocumentIsolate<'engine> {
     pub(super) fn retire(&mut self, mut realm: Realm) {
         let key = realm.key;
         self.enter(&mut realm, |scope, _| {
+            if ContextKey::current(scope) != Some(key) {
+                return;
+            }
             let context = scope.get_current_context();
             if context.get_microtask_queue().is_some() {
                 context.detach_global();
@@ -138,7 +141,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         self,
         scope: &mut PinScope<'_, '_>,
         child: bool,
-        blank: Option<&super::frames::BlankWindow>,
+        blank: Option<&super::frames::FrameWindow>,
         register: impl FnOnce(&mut PinScope<'_, '_>, Bridge<'engine>),
     ) -> Result<Realm, DocumentError> {
         let RealmInit {
@@ -235,11 +238,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         if let Some(blank) = blank {
             blank.set_options(scope, dom_options, &options.url)?;
         }
-        let display_url = if blank.is_some() {
-            "about:blank"
-        } else {
-            &options.url
-        };
+        let display_url = blank.map_or(options.url.as_str(), |frame| frame.url.as_str());
         let url = v8::String::new(scope, display_url).ok_or_else(|| setup("document URL"))?;
         set(scope, dom_options, "url", url.into()).ok_or_else(|| setup("document URL"))?;
         let install = function(scope, api, "installDOM")?;
@@ -434,8 +433,11 @@ fn guard_child_bindings(scope: &mut PinScope<'_, '_>, host: Local<Object>) -> Op
         let key = keys.get_index(scope, index)?;
         let value = host.get(scope, key)?;
         if value.is_function() {
+            let generation =
+                v8::BigInt::new_from_u64(scope, ContextKey::current(scope)?.generation());
+            let data = v8::Array::new_with_elements(scope, &[value, generation.into()]);
             let guarded = Function::builder(call_child_binding)
-                .data(value)
+                .data(data.into())
                 .build(scope)?;
             host.set(scope, key, guarded.into())?;
         }
@@ -448,12 +450,19 @@ fn call_child_binding(
     args: v8::FunctionCallbackArguments,
     mut result: v8::ReturnValue,
 ) {
-    if scope.get_current_context().get_microtask_queue().is_none() || super::frames::retired(scope)
+    let data = Local::<v8::Array>::try_from(args.data()).unwrap();
+    let generation = data
+        .get_index(scope, 1)
+        .and_then(|v| Local::<v8::BigInt>::try_from(v).ok())
+        .map(|v| v.u64_value().0);
+    if ContextKey::current(scope).map(ContextKey::generation) != generation
+        || scope.get_current_context().get_microtask_queue().is_none()
+        || super::frames::retired(scope)
     {
         bindings::throw(scope, "document has been removed", false);
         return;
     }
-    let binding = Local::<Function>::try_from(args.data()).unwrap();
+    let binding = Local::<Function>::try_from(data.get_index(scope, 0).unwrap()).unwrap();
     let values: Vec<_> = (0..args.length()).map(|i| args.get(i)).collect();
     if let Some(value) = binding.call(scope, args.this().into(), &values) {
         result.set(value);

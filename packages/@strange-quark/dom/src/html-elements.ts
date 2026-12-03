@@ -6,6 +6,7 @@
 // validation, image maps, ...) stay HTMLElement, so instanceof checks and
 // feature detection see that behaviour as missing.
 
+import { fallbackBaseURL } from "./document.js";
 import { defineElementInterface, Element, formFor, HTMLElement, HTMLFormElement, reflect, resolvedURL, Text } from "./document.js";
 import type { Node } from "./document.js";
 import { HTMLCollection } from "./collections.js";
@@ -117,7 +118,7 @@ export class HTMLBaseElement extends HTMLElement {
   get href(): string {
     const raw = this.getAttribute("href") ?? "";
     const URL = (globalThis as { URL?: new (url: string, base: string) => { href: string } }).URL;
-    try { return URL === undefined ? raw : new URL(raw, this.ownerDocument.URL).href; }
+    try { return URL === undefined ? raw : new URL(raw, fallbackBaseURL(this.ownerDocument)).href; }
     catch { return raw; }
   }
   set href(value: string) { this.setAttribute("href", value); }

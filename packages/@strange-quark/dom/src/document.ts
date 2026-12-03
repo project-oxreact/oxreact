@@ -130,7 +130,11 @@ type DocumentState = {
   contentType: string;
   view: EventTarget | null;
   frames?: FrameList;
+  frameNetwork?: FrameNetwork;
+  loaded?: () => void;
+  parsed?: boolean;
   fallbackBase?: string;
+  baseElements?: boolean;
   loadScript?: (script: HTMLScriptElement) => void;
   platform?: PlatformActions;
   navigateLink?: (url: string, blank: boolean) => void;
@@ -307,7 +311,17 @@ export class Node extends EventTarget {
   get lastChild(): Node | null { return childrenOf(this).at(-1) ?? null; }
   get nextSibling(): Node | null { return sibling(this, 1); }
   get previousSibling(): Node | null { return sibling(this, -1); }
-  get baseURI(): string { const doc = ownerOf(this); return documents.get(doc)!.fallbackBase ?? doc.URL; }
+  get baseURI(): string {
+    const doc = ownerOf(this), state = documents.get(doc)!;
+    const fallback = state.fallbackBase ?? doc.URL;
+    if (state.baseElements) {
+      for (const node of descendants(doc)) {
+        if (node instanceof HTMLElement && node.localName === "base" && node.hasAttribute("href"))
+          return frameURL(node.getAttribute("href")!, fallback)?.href ?? fallback;
+      }
+    }
+    return fallback;
+  }
   get isConnected(): boolean { return shadowIncludingRoot(this) instanceof Document; }
 
   get childNodes(): NodeList<Node> {
@@ -1877,6 +1891,7 @@ export class HTMLElement extends Element {
   }
 
   [attributeChanged](name: string, _oldValue?: string | null): void {
+    if (name === "href" && this.localName === "base") documents.get(this.ownerDocument)!.baseElements = true;
     if (name === "disabled" && (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement ||
       this instanceof HTMLSelectElement || this instanceof HTMLOptionElement || this instanceof HTMLButtonElement ||
       this.localName === "fieldset" || this.localName === "optgroup")) {
@@ -3152,9 +3167,25 @@ export function installCSSOM(document: Document, host: SheetHost, packedLinks: r
 }
 
 type FrameWindow = Window & { document: Document };
+type FrameNetwork = {
+  fetch: import("./fetch.js").Fetch;
+  post: (callback: () => void) => void;
+  script: (element: HTMLScriptElement) => Promise<void>;
+};
+export function installFrameNetwork(document: Document, services: FrameNetwork): void {
+  documents.get(document)!.frameNetwork = services;
+}
+
+type FrameContent = {
+  window: FrameWindow;
+  write?: (parsed: ParsedHtmlDocument, active: () => boolean) => Promise<void>;
+};
 type FrameList = {
   global: Record<PropertyKey, unknown>;
-  attach: (id: number, element: HTMLIFrameElement, base: string) => FrameWindow;
+  attach: (id: number, element: HTMLIFrameElement, base: string, url: string, quirks: QuirksMode, opaque: boolean, reuse: boolean) => FrameContent;
+  loads: Map<HTMLIFrameElement, AbortController>;
+  opaque: Set<HTMLIFrameElement>;
+  initial: Set<HTMLIFrameElement>;
   detach: (id: number) => void;
   windows: Map<HTMLIFrameElement, FrameWindow>;
   properties: Map<string, () => FrameWindow>;
@@ -3184,30 +3215,106 @@ function updateFrameProperties(list: FrameList, document: Document): void {
   }
 }
 
-function connectFrame(frame: HTMLIFrameElement): void {
-  const document = frame.ownerDocument;
-  const list = documents.get(document)?.frames;
-  if (!list || !frame.isConnected || list.windows.has(frame)) return;
-  const src = frame.getAttribute("src")?.trim();
-  if (frame.hasAttribute("sandbox") || frame.hasAttribute("srcdoc") || (src && src !== "about:blank")) return;
-  const window = list.attach(nodeId(frame), frame, document.baseURI);
-  list.windows.set(frame, window);
-  updateFrameProperties(list, document);
-  dispatchTrustedEvent(frame, new Event("load"));
+function frameURL(value: string, base: string): { href: string; origin: string; username: string; password: string } | null {
+  const URL = (globalThis as { URL?: new (value: string, base: string) =>
+    { href: string; origin: string; username: string; password: string } }).URL;
+  try { return URL ? new URL(value, base) : null; } catch { return null; }
 }
+
+function navigateFrame(frame: HTMLIFrameElement, connected: boolean): void {
+  const document = frame.ownerDocument;
+  const state = documents.get(document)!;
+  const list = state.frames;
+  if (!list || !frame.isConnected) return;
+  if (connected ? list.windows.has(frame) : !list.windows.has(frame)) return;
+  list.loads.get(frame)?.abort();
+  const controller = new AbortController();
+  list.loads.set(frame, controller);
+  const active = () => list.loads.get(frame) === controller;
+  const base = document.baseURI;
+  const inline = frame.getAttribute("srcdoc");
+  const src = frame.getAttribute("src")?.trim() || "about:blank";
+  const target = inline !== null ? "about:srcdoc" : src === "about:blank" ? src : frameURL(src, base)?.href;
+  const origin = frameURL(state.fallbackBase ?? document.URL, base)?.origin;
+  const allowed = (url: string) => {
+    const parsed = frameURL(url, base);
+    return parsed && parsed.origin === origin && /^https?:/.test(parsed.href) && !parsed.username && !parsed.password;
+  };
+  const opaque = frame.hasAttribute("sandbox") || !target ||
+    (inline === null && target !== "about:blank" && !allowed(target));
+  const install = (url: string, quirks: QuirksMode, denied: boolean, reuse = false) => {
+    const content = list.attach(nodeId(frame), frame, /^https?:/.test(url) ? url : base, url, quirks, denied, reuse);
+    list.windows.set(frame, content.window);
+    if (denied) { list.initial.delete(frame); list.opaque.add(frame); } else list.opaque.delete(frame);
+    updateFrameProperties(list, document);
+    return content;
+  };
+  const finish = () => {
+    if (!active()) return;
+    try { dispatchTrustedEvent(frame, new Event("load")); }
+    finally {
+      if (active()) list.loads.delete(frame);
+      completeDocument(document);
+    }
+  };
+  if (connected || opaque) install("about:blank", 2, opaque);
+  if (connected && !opaque && target === "about:blank") { finish(); return; }
+  if (connected && !opaque) list.initial.add(frame);
+  state.frameNetwork!.post(() => {
+    if (!active()) return;
+    void (async () => {
+      try {
+        if (opaque) return;
+        const reuse = list.initial.has(frame);
+        if (target === "about:blank") { install(target, 2, false); return; }
+        let url = target!;
+        let html = inline;
+        if (html === null) {
+          const response = await state.frameNetwork!.fetch(url, { signal: controller.signal });
+          if (!active()) return;
+          if (!response.ok || !allowed(response.url) ||
+              response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "text/html") {
+            controller.abort();
+            install("about:blank", 2, true);
+            return;
+          }
+          url = response.url;
+          html = await response.text();
+        }
+        if (!active()) return;
+        const parsed = state.bindings!.parseHtml!(html);
+        list.initial.delete(frame);
+        const content = install(url, parsed.quirksMode, false, reuse);
+        await content.write!(parsed, active);
+      } catch (error) {
+        if (active()) {
+          install("about:blank", 2, true);
+          if (error instanceof Error && error.name !== "TypeError") (list.global.reportError as Function)?.(error);
+        }
+      } finally { finish(); }
+    })();
+  });
+}
+
+function connectFrame(frame: HTMLIFrameElement): void { navigateFrame(frame, true); }
 
 function disconnectFrame(frame: HTMLIFrameElement): void {
   const document = frame.ownerDocument;
   const list = documents.get(document)?.frames;
   if (!list?.windows.delete(frame)) return;
+  list.loads.get(frame)?.abort();
+  list.loads.delete(frame);
+  list.opaque.delete(frame);
+  list.initial.delete(frame);
   list.detach(nodeId(frame));
   updateFrameProperties(list, document);
+  completeDocument(document);
 }
 
 /** Connect the replayed tree before running entry scripts. */
 export function installFrames(global: Record<PropertyKey, unknown>, document: Document,
   attach: FrameList["attach"], detach: FrameList["detach"]): void {
-  const list: FrameList = { global, attach, detach, windows: new Map(), properties: new Map() };
+  const list: FrameList = { global, attach, detach, windows: new Map(), properties: new Map(), loads: new Map(), opaque: new Set(), initial: new Set() };
   documents.get(document)!.frames = list;
   Object.defineProperties(global, {
     frames: { get: () => global, configurable: true, enumerable: true },
@@ -3220,12 +3327,12 @@ export function installFrames(global: Record<PropertyKey, unknown>, document: Do
 
 export class HTMLIFrameElement extends HTMLElement {
   get contentWindow(): FrameWindow | null { return documents.get(this.ownerDocument)?.frames?.windows.get(this) ?? null; }
-  get contentDocument(): Document | null { return this.contentWindow?.document ?? null; }
+  get contentDocument(): Document | null { return documents.get(this.ownerDocument)?.frames?.opaque.has(this) ? null : this.contentWindow?.document ?? null; }
   override [attributeChanged](name: string, oldValue?: string | null): void {
     super[attributeChanged](name, oldValue);
     const list = documents.get(this.ownerDocument)?.frames;
     if (name === "name" && list?.windows.has(this)) updateFrameProperties(list, this.ownerDocument);
-    if (name === "sandbox" && this.hasAttribute("sandbox")) disconnectFrame(this);
+    if (name === "srcdoc" || name === "sandbox" || (name === "src" && !this.hasAttribute("srcdoc"))) navigateFrame(this, false);
   }
 }
 reflect(HTMLIFrameElement.prototype, { src: "src", srcdoc: "srcdoc", name: "name", width: "width", height: "height", allow: "allow" });
@@ -3240,7 +3347,7 @@ export function resolvedURL(element: Element, attribute: string): string {
   const raw = element.getAttribute(attribute);
   if (raw === null) return "";
   const URL = (globalThis as { URL?: new (url: string, base: string) => { href: string } }).URL;
-  try { return URL === undefined ? raw : new URL(raw, element.ownerDocument.URL).href; }
+  try { return URL === undefined ? raw : new URL(raw, element.ownerDocument.baseURI).href; }
   catch { return raw; }
 }
 
@@ -4974,7 +5081,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       report(error);
     };
   }
-  if (options?.frameElement && !document.documentElement) {
+  if (options?.frameElement && options.url === "about:blank" && !document.documentElement) {
     const html = document.appendChild(document.createElement("html"));
     html.append(document.createElement("head"), document.createElement("body"));
   }
@@ -4988,6 +5095,8 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   return document;
 }
 
+export function fallbackBaseURL(document: Document): string { return documents.get(document)!.fallbackBase ?? document.URL; }
+
 export function setDocumentURL(document: Document, url: string): void {
   documents.get(document)!.url = url;
 }
@@ -4999,9 +5108,17 @@ export function finishDocumentStartup(document: Document): void {
   state.ready = "interactive";
   dispatchTrustedEvent(document, new Event("readystatechange"));
   dispatchTrustedEvent(document, new Event("DOMContentLoaded", { bubbles: true }));
+  state.parsed = true;
+  completeDocument(document);
+}
+
+function completeDocument(document: Document): void {
+  const state = documents.get(document)!;
+  if (!state.parsed || state.ready !== "interactive" || state.frames?.loads.size) return;
   state.ready = "complete";
   dispatchTrustedEvent(document, new Event("readystatechange"));
   if (state.view !== null) dispatchTrustedEvent(state.view, new Event("load"));
+  state.loaded?.();
 }
 
 
@@ -5104,6 +5221,52 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
   }
   if (element instanceof HTMLSelectElement) element.updateSelection();
   return element;
+}
+
+/** Disassociate a retired Document while keeping its JS tree readable. */
+export function retireFrameDocument(document: Document): void {
+  const state = documents.get(document)!;
+  state.view = null;
+  state.journal = null;
+  for (const load of state.frames?.loads.values() ?? []) load.abort();
+  state.frames?.loads.clear();
+  state.loaded?.();
+  state.frames?.windows.clear();
+  if (state.frames) updateFrameProperties(state.frames, document);
+  state.frames = undefined;
+}
+
+/** Replay in parser order, pausing at blocking scripts before inserting their following siblings. */
+export function frameWriter(document: Document) {
+  const state = documents.get(document)!;
+  return async (parsed: ParsedHtmlDocument, active: () => boolean): Promise<void> => {
+    const deferred: HTMLScriptElement[] = [];
+    function* insert(parent: Node, items: readonly ParsedNode[]): Generator<HTMLScriptElement> {
+      for (const item of items) {
+        if (!active()) return;
+        const shallow = item.kind === "element" && item.localName !== "template" ? { ...item, children: [] } : item;
+        const node = materialize(document, state.journal, shallow, true);
+        parent.appendChild(node);
+        if (item.kind !== "element" || node instanceof TemplateElement) continue;
+        yield* insert(node, item.children);
+        if (node instanceof HTMLScriptElement) yield node;
+      }
+    }
+    for (const script of insert(document, parsed.nodes)) {
+      const type = script.getAttribute("type")?.trim().toLowerCase();
+      if (type && !["module", "text/javascript", "application/javascript"].includes(type)) continue;
+      if (type === "module" || (script.hasAttribute("defer") && script.hasAttribute("src"))) deferred.push(script);
+      else await state.frameNetwork!.script(script);
+    }
+    for (const script of deferred) {
+      if (!active()) return;
+      await state.frameNetwork!.script(script);
+    }
+    if (!active()) return;
+    const done = new Promise<void>(resolve => { state.loaded = resolve; });
+    finishDocumentStartup(document);
+    await done;
+  };
 }
 
 function materializeDocument(document: Document, parsed: readonly ParsedNode[], markScripts: boolean): void {
