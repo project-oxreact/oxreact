@@ -3,9 +3,9 @@
 import { DragController, dragSource } from "./drag.js";
 import type { DragHost } from "./drag.js";
 import {
-  beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, Element, elementChain, flatTreeContains,
-  focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality, notePointerModality,
-  onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
+  beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
+  flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
+  notePointerModality, onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
@@ -564,6 +564,7 @@ export function installInput(document: Document, host: {
   const dragImage = host.dragImage === undefined
     ? undefined
     : (element: Element | null, x: number, y: number, pointerX = 0, pointerY = 0) => {
+        if (element !== null && documentJournal(document)?.hasSink) flushDocument(document);
         host.dragImage!(element === null ? 0 : nodeId(element), x, y, pointerX, pointerY);
       };
   const dragImageMove = host.dragImageMove?.bind(host);

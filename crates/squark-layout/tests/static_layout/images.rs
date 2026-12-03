@@ -363,3 +363,74 @@ fn rechecks_cached_blob_urls_for_each_image_load() {
         FragmentContent::Image { key: replacement, .. } if replacement != key
     ));
 }
+
+#[test]
+fn drag_image_fallback_resolves_detached_img_and_canvas() {
+    use squark_types::render::DragImageFallback;
+
+    let mut fixture = Fixture::new("");
+    let detached_img = fixture.element(BODY, "img", &[("src", DATA_SVG)]);
+    let detached_canvas = fixture.element(BODY, "canvas", &[("width", "64"), ("height", "40")]);
+    let detached_div = fixture.element(BODY, "div", &[]);
+    for id in [detached_img, detached_canvas, detached_div] {
+        fixture
+            .journal
+            .record(Opcode::Remove, 0, BODY, id, 0)
+            .unwrap();
+    }
+    let pack = fixture.pack();
+    let (sender, updates) = resource_channel();
+    let mut engine = StaticDocument::from_pack(
+        &pack,
+        url::Url::parse("http://squark.invalid/").unwrap(),
+        sender,
+    )
+    .unwrap();
+    let input = frame();
+    engine.update_layout(&input).unwrap();
+
+    // Wait briefly if data-URL decode completed synchronously or on worker.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let img_fallback = loop {
+        engine.update_layout(&input).unwrap();
+        if let Some(fallback) = engine.drag_image_fallback(NodeId::from_raw(detached_img)) {
+            break fallback;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "detached img did not finish decoding"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let DragImageFallback::Image { key, size } = img_fallback else {
+        panic!("expected DragImageFallback::Image, got {img_fallback:?}");
+    };
+    assert_eq!(
+        size,
+        Size {
+            width: 20.0,
+            height: 12.0,
+        }
+    );
+    assert!(
+        updates
+            .try_iter()
+            .any(|msg| matches!(msg.update, ResourceUpdate::PutImage { key: k, .. } if k == key)),
+        "drag_image_fallback must upload the decoded image resource"
+    );
+
+    assert_eq!(
+        engine.drag_image_fallback(NodeId::from_raw(detached_canvas)),
+        Some(DragImageFallback::Canvas {
+            id: NodeId::from_raw(detached_canvas),
+            size: Size {
+                width: 64.0,
+                height: 40.0,
+            },
+        })
+    );
+    assert_eq!(
+        engine.drag_image_fallback(NodeId::from_raw(detached_div)),
+        None
+    );
+}

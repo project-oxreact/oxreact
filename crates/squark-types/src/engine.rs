@@ -129,6 +129,12 @@ pub trait DocumentEngine {
     fn evaluate_media(&self, query: &[u16]) -> (Vec<u16>, bool) {
         (query.to_vec(), false)
     }
+
+    /// Resolve a detached `<img>` or `<canvas>` for `DataTransfer.setDragImage`,
+    /// uploading its decoded image resource if needed.
+    fn drag_image_fallback(&mut self, _node: NodeId) -> Option<crate::render::DragImageFallback> {
+        None
+    }
 }
 
 /// An image resource task: an image finished loading or failed.

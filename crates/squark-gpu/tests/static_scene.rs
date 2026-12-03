@@ -172,6 +172,7 @@ impl Scene {
             viewport: self.viewport,
             frame: build_frame(&self.tree, &self.mirror, prefix, self.viewport.scale).unwrap(),
             publication: None,
+            drag_overlay: None,
         }
     }
 
@@ -2074,4 +2075,115 @@ fn mac_legacy_scrollbars_inset_the_knob_and_respect_authored_track_colors() {
         pixels.near(117, 10, track, 1);
         pixels.near(112, 20, track, 1);
     }
+}
+
+#[test]
+fn drag_image_overlay_composites_translucently_without_invalidating_tiles() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([160, 120], 1.0, PaintValues::default());
+    let blue_owner = scene
+        .add(
+            ROOT,
+            Rect::new(20.0, 20.0, 40.0, 30.0),
+            solid(PaintColor::srgb(0.0, 0.0, 1.0, 1.0)),
+        )
+        .owner;
+    scene.add(
+        ROOT,
+        Rect::new(100.0, 20.0, 40.0, 30.0),
+        solid(PaintColor::srgb(0.0, 1.0, 0.0, 1.0)),
+    );
+
+    let mut frame = scene.commit(ResourceSeq(0));
+    let baseline = Pixels {
+        width: 160,
+        data: gpu.render_cached_rgba(&frame).unwrap(),
+    };
+    assert!(gpu.tile_stats().rasterized > 0);
+    assert_eq!(baseline.at(30, 30), [0, 0, 255, 255]);
+    assert_eq!(baseline.at(110, 30), [0, 255, 0, 255]);
+    assert_eq!(baseline.at(90, 80), WHITE);
+
+    let drag_image = Arc::new(
+        squark_paint::build_drag_image(
+            &scene.tree,
+            &scene.mirror,
+            blue_owner,
+            None,
+            ResourceSeq(0),
+            1.0,
+        )
+        .expect("drag image from blue box"),
+    );
+
+    // Composite at origin (80, 70): pointer (90, 80) - hotspot (10, 10).
+    frame.drag_overlay = Some(squark_paint::DragOverlay {
+        image: Arc::clone(&drag_image),
+        hotspot: Point { x: 10.0, y: 10.0 },
+        pointer: Point { x: 90.0, y: 80.0 },
+    });
+    let with_overlay = Pixels {
+        width: 160,
+        data: gpu.render_cached_rgba(&frame).unwrap(),
+    };
+    assert_eq!(
+        gpu.tile_stats().rasterized,
+        0,
+        "overlay must not invalidate page tiles"
+    );
+    // Inside (80..120, 70..100): translucent blue over white (alpha 0.65).
+    let blended = with_overlay.at(90, 80);
+    assert_eq!(blended[2], 255);
+    assert_eq!(blended[3], 255);
+    assert!(
+        blended[0] > 40 && blended[0] < 220 && blended[0] == blended[1],
+        "expected translucent blue over white, got {blended:?}"
+    );
+    // Outside overlay: unchanged.
+    assert_eq!(with_overlay.at(79, 80), WHITE);
+    assert_eq!(with_overlay.at(120, 80), WHITE);
+    assert_eq!(with_overlay.at(30, 30), [0, 0, 255, 255]);
+    assert_eq!(with_overlay.at(110, 30), [0, 255, 0, 255]);
+
+    // Non-cached render() path produces the exact same composited pixels.
+    let uncached = Pixels {
+        width: 160,
+        data: gpu.render_rgba(&frame).unwrap(),
+    };
+    assert_eq!(uncached.data, with_overlay.data);
+
+    // Move overlay so its origin is (-5, -5) (partially clipped off top-left).
+    frame.drag_overlay = Some(squark_paint::DragOverlay {
+        image: Arc::clone(&drag_image),
+        hotspot: Point { x: 20.0, y: 20.0 },
+        pointer: Point { x: 15.0, y: 15.0 },
+    });
+    let moved = Pixels {
+        width: 160,
+        data: gpu.render_cached_rgba(&frame).unwrap(),
+    };
+    assert_eq!(
+        gpu.tile_stats().rasterized,
+        0,
+        "moving the overlay must not invalidate page tiles"
+    );
+    assert_eq!(
+        moved.at(90, 80),
+        WHITE,
+        "previous overlay site must be clean in the cached page scene"
+    );
+    assert_eq!(moved.at(0, 0), blended);
+    assert_eq!(moved.at(34, 15), blended);
+    assert_eq!(moved.at(35, 15), WHITE);
+    assert_eq!(moved.at(15, 24), blended);
+    assert_eq!(moved.at(15, 25), WHITE);
+
+    // Clearing the overlay restores the clean baseline with zero tile work.
+    frame.drag_overlay = None;
+    let cleared = Pixels {
+        width: 160,
+        data: gpu.render_cached_rgba(&frame).unwrap(),
+    };
+    assert_eq!(gpu.tile_stats().rasterized, 0);
+    assert_eq!(cleared.data, baseline.data);
 }

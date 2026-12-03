@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
 
 use squark_js::document::InputResult;
 use squark_types::{
     host::{DeltaMode, Input, InputTask, KeyKind, Modifiers, PointerKind, PointerType},
     journal::ElementState,
+    render::FrameDemand,
 };
 
 use super::*;
@@ -15,6 +20,8 @@ const NONE: NodeId = NodeId::from_raw(0);
 struct Fixture {
     runner: DocumentRunner<'static>,
     journal: Rc<RefCell<JournalLog>>,
+    trace: Trace,
+    demands: Arc<AtomicUsize>,
     origin: Instant,
 }
 
@@ -25,18 +32,26 @@ impl Fixture {
         let engine = Engine::new(trace.clone());
         let journal = engine.journal.clone();
         let origin = Instant::now();
+        let demands = Arc::new(AtomicUsize::new(0));
+        let mut settings = options(origin, true);
+        let demand_counter = Arc::clone(&demands);
+        settings.frame_demand = FrameDemand::new(move || {
+            demand_counter.fetch_add(1, Ordering::Relaxed);
+        });
         let runner = DocumentRunner::new(
-            options(origin, true),
+            settings,
             &fixture(scripts),
             lookup,
             Box::new(engine),
-            Box::new(Paint(trace)),
+            Box::new(Paint(trace.clone())),
             move || origin,
         )
         .unwrap();
         Self {
             runner,
             journal,
+            trace,
+            demands,
             origin,
         }
     }
@@ -882,4 +897,125 @@ fn rendering_update_blurs_a_focused_control_that_became_disabled() {
     );
     fixture.runner.frame(tick(fixture.origin, 3, 32)).unwrap();
     assert_eq!(fixture.eval("events.length"), "4");
+}
+
+#[test]
+fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
+    use squark_types::host::{DropInput, FileHandle};
+    use std::sync::Arc;
+
+    let mut fixture = Fixture::script(
+        r#"
+      globalThis.src = document.body.appendChild(document.createElement("div"));
+      src.id = "src";
+      src.setAttribute("draggable", "true");
+      globalThis.ghost = document.body.appendChild(document.createElement("div"));
+      ghost.id = "ghost";
+      globalThis.zone = document.body.appendChild(document.createElement("div"));
+      zone.id = "zone";
+      src.addEventListener("dragstart", e => e.dataTransfer.setDragImage(ghost, 6, 8));
+      zone.addEventListener("dragover", e => e.preventDefault());
+      globalThis.dropped = null;
+      zone.addEventListener("drop", async e => {
+        e.preventDefault();
+        const f = e.dataTransfer.files[0];
+        if (f) dropped = [f.name, f.type, f.lastModified, await f.text()];
+      });
+    "#,
+    );
+    let src = fixture.node("src");
+    let ghost = fixture.node("ghost");
+    let zone = fixture.node("zone");
+    fixture.trace.borrow_mut().clear();
+
+    let move_at = |origin, target, x, y, buttons, ms| InputTask {
+        request: ms as u32,
+        target,
+        related: NONE,
+        time: origin + Duration::from_millis(ms),
+        modifiers: Modifiers::default(),
+        input: Input::Pointer {
+            kind: PointerKind::Move,
+            boundary_update: false,
+            click_count: None,
+            id: 1,
+            device: PointerType::Mouse,
+            primary: true,
+            css: Point { x, y },
+            pressure: if buttons != 0 { 0.5 } else { 0.0 },
+            button: -1,
+            buttons,
+            samples: Box::new([]),
+        },
+    };
+    let mut down = pointer(fixture.origin, src, PointerKind::Down, 10);
+    if let Input::Pointer { css, .. } = &mut down.input {
+        *css = Point { x: 10.0, y: 10.0 };
+    }
+    fixture.input(down);
+    fixture.input(move_at(fixture.origin, zone, 30.0, 20.0, 1, 20));
+    fixture.runner.frame(tick(fixture.origin, 1, 25)).unwrap();
+    let demands_before_move = fixture.demands.load(Ordering::Relaxed);
+    fixture.input(move_at(fixture.origin, zone, 45.0, 35.0, 1, 30));
+    assert!(
+        fixture.demands.load(Ordering::Relaxed) > demands_before_move,
+        "moving a drag image without DOM mutations must still request a frame"
+    );
+    let mut up = pointer(fixture.origin, zone, PointerKind::Up, 40);
+    if let Input::Pointer { css, .. } = &mut up.input {
+        *css = Point { x: 45.0, y: 35.0 };
+    }
+    fixture.input(up);
+
+    let drag_trace: Vec<String> = fixture
+        .trace
+        .borrow()
+        .iter()
+        .filter(|entry| entry.starts_with("drag-"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        drag_trace,
+        vec![
+            format!("drag-image:{}:6,8:30,20", ghost.raw()),
+            "drag-move:45,35".to_string(),
+            "drag-image:clear".to_string(),
+        ]
+    );
+
+    // External drop reaches the same document through Input::Drop.
+    let hover = InputTask {
+        request: 50,
+        target: zone,
+        related: NONE,
+        time: fixture.origin + Duration::from_millis(50),
+        modifiers: Modifiers::default(),
+        input: Input::Drop(DropInput::Hover {
+            css: Point { x: 20.0, y: 20.0 },
+            mimes: Box::new(["text/plain".into()]),
+        }),
+    };
+    assert!(fixture.input(hover).default_prevented);
+    let drop_task = InputTask {
+        request: 51,
+        target: zone,
+        related: NONE,
+        time: fixture.origin + Duration::from_millis(60),
+        modifiers: Modifiers::default(),
+        input: Input::Drop(DropInput::Drop {
+            css: Point { x: 20.0, y: 20.0 },
+            files: Box::new([FileHandle {
+                name: "readme.txt".into(),
+                mime: "text/plain".into(),
+                last_modified_ms: 777,
+                bytes: Arc::from(&b"hello drop"[..]),
+            }]),
+        }),
+    };
+    assert!(fixture.input(drop_task).default_prevented);
+    fixture.runner.run_ready().unwrap();
+    assert_eq!(
+        fixture.eval("dropped"),
+        r#"["readme.txt","text/plain",777,"hello drop"]"#
+    );
 }

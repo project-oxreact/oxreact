@@ -12,7 +12,7 @@ use squark_types::{
         ParsedName, ParsedNode, Pseudo, Query, QueryValue, SelectMode,
     },
     journal::Opcode,
-    render::{FrameId, FramePainter, FrameTick},
+    render::{DragImageSpec, FrameId, FramePainter, FrameTick},
 };
 use v8::{Local, PinScope, Value};
 
@@ -28,6 +28,7 @@ pub(crate) struct Bridge<'engine> {
     pub decoder: BatchDecoder,
     pub input: FrameState,
     pub dirty: bool,
+    pub overlay_dirty: bool,
     pub staging: Staging,
     pub scroll_dirty: bool,
     pub scroll_delivery: Vec<ScrollOffset>,
@@ -116,6 +117,39 @@ impl Bridge<'_> {
             self.layout()?;
         }
         Ok(())
+    }
+
+    pub fn set_drag_image(&mut self, raw_id: u32, hotspot: Point, pointer: Point) {
+        let target = NodeId::from_raw(raw_id);
+        if target.is_none() {
+            let (fragments, mirror) = self.engine.snapshot();
+            self.painter.set_drag_image(fragments, mirror, None, None);
+            self.overlay_dirty = true;
+            return;
+        }
+        if self.layout().is_err() {
+            return;
+        }
+        let fallback = self.engine.drag_image_fallback(target);
+        let dpr = self.input.tick.viewport.scale;
+        let (fragments, mirror) = self.engine.snapshot();
+        self.painter.set_drag_image(
+            fragments,
+            mirror,
+            Some(DragImageSpec {
+                target,
+                hotspot,
+                pointer,
+                dpr,
+            }),
+            fallback,
+        );
+        self.overlay_dirty = true;
+    }
+
+    pub fn move_drag_image(&mut self, pointer: Point) {
+        self.painter.move_drag_image(pointer);
+        self.overlay_dirty = true;
     }
 
     fn flush(&mut self, bytes: &[u8]) -> Result<u32, String> {
