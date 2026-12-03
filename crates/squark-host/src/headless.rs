@@ -201,7 +201,7 @@ impl Session {
                 let _ = self.tasks.send(DocumentTask::Menu(id));
                 true
             }
-            Activation::Close => self.native.as_ref().is_some_and(|native| {
+            Activation::Close | Activation::Quit => self.native.as_ref().is_some_and(|native| {
                 native.close_requested() == squark_types::native::CloseRequest::Prevent
             }),
         }
@@ -300,6 +300,22 @@ impl Session {
                 Request::Ime(input) => {
                     let result = self.control_ime(input, monotonic_now(&self.floor));
                     control::send(reply, result);
+                }
+                Request::OpenWindow {} => {
+                    control::send(
+                        reply,
+                        Err(failure(
+                            "NotSupportedError",
+                            "headless runs have one document",
+                        )),
+                    );
+                }
+                Request::CloseWindow {} => {
+                    let closed = !self.activate(Activation::Close);
+                    control::send(reply, Ok(json!({ "closed": closed })));
+                    if closed {
+                        break;
+                    }
                 }
                 Request::Quit {} => {
                     control::send(reply, Ok(json!({ "ok": true })));

@@ -4,7 +4,7 @@ mod registry;
 mod state;
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
@@ -98,6 +98,8 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     let mut app = App {
         native,
         windows: WindowRegistry::new(),
+        retiring: HashMap::new(),
+        opening: HashMap::new(),
         graphics: Arc::new(WindowGraphics::new(request.gpu_adapter)),
         proxy: events.create_proxy(),
         clipboard: MemoryClipboard::default(),
@@ -112,7 +114,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         .run_app(&mut app)
         .map_err(|error| failure("WindowError", error));
     let mut shutdown = Ok(());
-    for window in app.windows.drain() {
+    for window in app.windows.drain().chain(app.retiring.into_values()) {
         shutdown = shutdown.and(window.threads.stop());
     }
     if let Some(native) = &app.native {
@@ -186,6 +188,10 @@ enum Event {
     FirstPresent(WindowAddress),
     Update(WindowAddress, WindowUpdate),
     Failed(WindowAddress, HostError),
+    DeviceLost(String),
+    RenderStopped(WindowAddress),
+    RequestClose(WindowAddress),
+    RequestQuit(WindowAddress),
     Control(Call),
 }
 
@@ -287,6 +293,8 @@ struct App {
     settings: WindowSettings,
     native: Option<NativeRuntime>,
     windows: WindowRegistry<WindowState>,
+    retiring: HashMap<WindowAddress, WindowState>,
+    opening: HashMap<WindowAddress, mpsc::Sender<Reply>>,
     graphics: Arc<WindowGraphics>,
     proxy: EventLoopProxy<Event>,
     clipboard: MemoryClipboard,
@@ -296,7 +304,7 @@ struct App {
 }
 
 impl App {
-    fn start(&mut self, events: &ActiveEventLoop) -> Result<(), HostError> {
+    fn start(&mut self, events: &ActiveEventLoop) -> Result<WindowAddress, HostError> {
         let system = WindowSystem::of(events);
         let attrs = system.app_id(
             Window::default_attributes()
@@ -340,6 +348,78 @@ impl App {
                 stores,
             ))
         })
+    }
+
+    fn close(&mut self, address: WindowAddress) {
+        if let Some(window) = self.windows.remove(address) {
+            if let Some(reply) = self.opening.remove(&address) {
+                control::send(
+                    reply,
+                    Err(failure("WindowError", "window closed before first present")),
+                );
+            }
+            window.retire();
+            self.retiring.insert(address, window);
+        }
+    }
+
+    fn request_close(&mut self, address: WindowAddress) -> bool {
+        let allowed = self
+            .windows
+            .get_mut(address)
+            .is_some_and(|window| window.allows_close());
+        if allowed {
+            self.close(address);
+        }
+        allowed
+    }
+
+    fn control(&mut self, events: &ActiveEventLoop, call: Call) {
+        match call.request {
+            Request::Quit {} => {
+                control::send(call.reply, Ok(json!({"ok": true})));
+                events.exit();
+                return;
+            }
+            Request::OpenWindow {} => {
+                if self.native.is_some() {
+                    control::send(
+                        call.reply,
+                        Err(failure(
+                            "NotSupportedError",
+                            "native modules require per-window event routing",
+                        )),
+                    );
+                } else {
+                    match self.start(events) {
+                        Ok(address) => {
+                            self.opening.insert(address, call.reply);
+                        }
+                        Err(error) => control::send(call.reply, Err(error)),
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        let Some(primary) = self.windows.primary() else {
+            control::send(
+                call.reply,
+                Err(failure("ControlError", "no primary window")),
+            );
+            return;
+        };
+        if self.windows.get_mut(primary).is_none() {
+            control::send(
+                call.reply,
+                Err(failure("ControlError", "primary window closed")),
+            );
+        } else if matches!(call.request, Request::CloseWindow {}) {
+            let closed = self.request_close(primary);
+            control::send(call.reply, Ok(json!({"closed": closed})));
+        } else if let Some(window) = self.windows.get_mut(primary) {
+            window.control(call);
+        }
     }
 }
 
@@ -395,7 +475,7 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
     // AppKit key equivalents follow the character produced by the current
     // keyboard layout, independent of the physical key code.
     match key.as_str() {
-        "q" | "Q" => Some(WindowAction::Menu(Activation::Close)),
+        "q" | "Q" => Some(WindowAction::Menu(Activation::Quit)),
         "h" | "H" => Some(WindowAction::Hide),
         "m" | "M" => Some(WindowAction::Minimize),
         _ => None,
@@ -412,9 +492,9 @@ impl ApplicationHandler<Event> for App {
         }
     }
 
-    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some(window) = self.windows.by_native_id(id) {
-            window.window_event(events, event);
+            window.window_event(event);
         }
     }
 
@@ -437,29 +517,65 @@ impl ApplicationHandler<Event> for App {
                     }
                 }
                 window.show();
+                if let Some(reply) = self.opening.remove(&address) {
+                    control::send(reply, Ok(json!({"windowId": address.id().to_string()})));
+                }
                 if self.request.exit_after_first_frame {
                     events.exit();
                 }
             }
+            Event::Update(address, WindowUpdate::WindowOp(WindowOp::Close)) => self.close(address),
             Event::Update(address, update) => {
                 if let Some(window) = self.windows.get_mut(address) {
                     window.update(events, update);
                 }
             }
-            Event::Control(call) => {
-                if let Some(window) = self
-                    .windows
-                    .primary()
-                    .and_then(|primary| self.windows.get_mut(primary))
+            Event::Control(call) => self.control(events, call),
+            Event::RequestClose(address) => {
+                self.request_close(address);
+            }
+            Event::RequestQuit(address) => {
+                if self.windows.get_mut(address).is_some()
+                    && self.windows.allows_quit(WindowState::allows_close)
                 {
-                    window.control(events, call);
-                } else {
-                    control::send(call.reply, Err(failure("ControlError", "runtime closed")));
+                    events.exit();
                 }
             }
             Event::Failed(address, error) => {
-                if self.windows.get_mut(address).is_some() {
+                if let Some(reply) = self.opening.remove(&address) {
+                    control::send(reply, Err(error));
+                    self.close(address);
+                } else if self.windows.get_mut(address).is_some() {
+                    self.close(address);
+                    if self.windows.is_empty() {
+                        self.error = Some(error);
+                        events.exit();
+                    } else {
+                        eprintln!("squark-runtime: window {}: {error}", address.id());
+                    }
+                }
+            }
+            Event::DeviceLost(reason) => {
+                self.error = Some(failure(
+                    "GpuError",
+                    format_args!("graphics device lost: {reason}"),
+                ));
+                events.exit();
+            }
+            Event::RenderStopped(address) => {
+                self.close(address);
+                if let Some(window) = self.retiring.remove(&address)
+                    && let Err(error) = window.threads.stop()
+                {
                     self.error = Some(error);
+                    events.exit();
+                }
+                // An app can stay open on macOS while it has a way to create
+                // another window or quit from outside the closed document.
+                if self.windows.is_empty()
+                    && self.retiring.is_empty()
+                    && !(cfg!(target_os = "macos") && self.server.is_some())
+                {
                     events.exit();
                 }
             }
@@ -611,7 +727,7 @@ impl Threads {
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
         let document_shutdown = shutdown.clone();
-        let document = spawn("squark-document", proxy, move |_| {
+        let document = spawn(Worker::Document, proxy, move |_| {
             run_packed(
                 pack,
                 (document_tasks, wake_tasks),
@@ -646,7 +762,7 @@ impl Threads {
             surface,
             initial_refresh: refresh_interval(&window),
         };
-        let render = spawn("strange-quark", proxy, move |proxy| {
+        let render = spawn(Worker::Render, proxy, move |proxy| {
             run_render(
                 window,
                 graphics,
@@ -673,6 +789,11 @@ impl Threads {
                 Err(error)
             }
         }
+    }
+
+    fn begin_stop(&self) {
+        request_document_stop(&self.shutdown, &self.tasks, &self.pending_canvas);
+        let _ = self.commands.send(Command::Stop);
     }
 
     fn stop(self) -> Result<(), HostError> {
@@ -709,22 +830,35 @@ impl Drop for RenderServices {
     }
 }
 
+enum Worker {
+    Document,
+    Render,
+}
+
 fn spawn(
-    name: &'static str,
+    worker: Worker,
     proxy: &WindowProxy,
     work: impl FnOnce(&WindowProxy) -> Result<(), HostError> + Send + 'static,
 ) -> Result<JoinHandle<()>, HostError> {
     let proxy = proxy.clone();
+    let name = match worker {
+        Worker::Document => "squark-document",
+        Worker::Render => "strange-quark",
+    };
     thread::Builder::new()
         .name(name.into())
         .spawn(move || {
             let error =
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&proxy))) {
-                    Ok(Ok(())) => return,
-                    Ok(Err(error)) => error,
-                    Err(_) => failure("ThreadError", format_args!("{name} panicked")),
+                    Ok(result) => result.err(),
+                    Err(_) => Some(failure("ThreadError", format_args!("{name} panicked"))),
                 };
-            let _ = proxy.events.send_event(Event::Failed(proxy.address, error));
+            if let Some(error) = error {
+                let _ = proxy.events.send_event(Event::Failed(proxy.address, error));
+            }
+            if matches!(worker, Worker::Render) {
+                let _ = proxy.events.send_event(Event::RenderStopped(proxy.address));
+            }
         })
         .map_err(|error| failure("ThreadError", error))
 }
@@ -768,9 +902,12 @@ fn run_render(
             .surface(window.clone())
             .map_err(|error| failure("GpuError", error))?,
     };
+    let events = proxy.events.clone();
     services.gpu = Some(
         graphics
-            .renderer(surface, first.viewport.device)
+            .renderer(surface, first.viewport.device, move |reason| {
+                let _ = events.send_event(Event::DeviceLost(reason));
+            })
             .map_err(|error| failure("GpuError", error))?,
     );
     let RenderServices { pipeline, gpu, .. } = &mut services;

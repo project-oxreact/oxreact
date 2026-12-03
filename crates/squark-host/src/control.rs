@@ -83,6 +83,10 @@ pub(crate) enum Request {
     /// Activate the enabled menu command `id`, as clicking it does.
     #[serde(rename = "menu.activate")]
     MenuActivate { id: String },
+    #[serde(rename = "window.open")]
+    OpenWindow {},
+    #[serde(rename = "window.requestClose")]
+    CloseWindow {},
     #[serde(rename = "app.quit")]
     Quit {},
 }
@@ -500,6 +504,8 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
             | "window.setMinimized"
             | "menu.get"
             | "menu.activate"
+            | "window.open"
+            | "window.requestClose"
             | "app.quit"
     ) {
         return rpc_error(id.clone(), -32601, "Method not found");

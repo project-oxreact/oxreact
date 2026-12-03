@@ -129,7 +129,11 @@ impl WindowGraphics {
         })
     }
 
-    fn device(&self, surface: Option<&wgpu::Surface<'_>>) -> Result<WindowDevice, Error> {
+    fn device(
+        &self,
+        surface: Option<&wgpu::Surface<'_>>,
+        on_device_lost: impl Fn(String) + Send + 'static,
+    ) -> Result<WindowDevice, Error> {
         let mut shared = self.device.lock().unwrap();
         if let Some(device) = shared.as_ref() {
             return Ok(device.clone());
@@ -140,6 +144,11 @@ impl WindowGraphics {
         drop(adapter_start);
         let _span = crate::StartupSpan::new("device");
         let (device, queue) = pollster::block_on(crate::connect(&adapter))?;
+        device.set_device_lost_callback(move |reason, message| {
+            if reason == wgpu::DeviceLostReason::Unknown {
+                on_device_lost(message);
+            }
+        });
         let device = WindowDevice {
             adapter,
             device,
@@ -153,11 +162,12 @@ impl WindowGraphics {
         &self,
         surface: WindowSurface,
         size: [u32; 2],
+        on_device_lost: impl Fn(String) + Send + 'static,
     ) -> Result<SharedWindowRenderer, Error> {
         if self.instance.get() != Some(&surface.instance) {
             return Err("window surface belongs to another graphics instance".into());
         }
-        let device = self.device(Some(&surface.surface))?;
+        let device = self.device(Some(&surface.surface), on_device_lost)?;
         if !device.adapter.is_surface_supported(&surface.surface) {
             return Err("the app's graphics adapter cannot present to this window".into());
         }
@@ -395,8 +405,8 @@ mod tests {
             return;
         }
         let graphics = WindowGraphics::new(AdapterPreference::Auto);
-        let left = graphics.device(None).unwrap();
-        let right = graphics.device(None).unwrap();
+        let left = graphics.device(None, |_| {}).unwrap();
+        let right = graphics.device(None, |_| {}).unwrap();
         assert_eq!(left.device, right.device);
         assert_eq!(left.queue, right.queue);
 

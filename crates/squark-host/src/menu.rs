@@ -28,8 +28,8 @@ use squark_types::{
 pub(crate) enum Activation {
     /// A `MenuItem::Command`: tell the modules and the page.
     Command(String),
-    /// Close and Quit roles: a close request, as the title bar's button.
     Close,
+    Quit,
 }
 
 /// A parsed accelerator: exact modifiers and a physical key
@@ -327,7 +327,14 @@ fn collect(items: &[MenuItem], into: &mut Vec<(Accelerator, Activation)>) {
                 let Some(text) = accelerator.as_deref().or(default) else {
                     continue;
                 };
-                (text, Activation::Close)
+                (
+                    text,
+                    if *role == MenuRole::Quit {
+                        Activation::Quit
+                    } else {
+                        Activation::Close
+                    },
+                )
             }
             _ => continue,
         };
@@ -611,7 +618,7 @@ mod tests {
             "modifiers must match exactly"
         );
         let quit = state.accelerator(&key("KeyQ", ctrl()));
-        assert_eq!(quit, (!cfg!(windows)).then_some(Activation::Close));
+        assert_eq!(quit, (!cfg!(windows)).then_some(Activation::Quit));
         let mut up = key("KeyO", ctrl());
         if let Input::Key { kind, .. } = &mut up.input {
             *kind = KeyKind::Up;

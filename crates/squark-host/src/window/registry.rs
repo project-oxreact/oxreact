@@ -8,10 +8,16 @@ use std::{
 use winit::window::WindowId;
 
 /// Background work may outlive the native window whose ID it carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct WindowAddress {
     id: WindowId,
     generation: u64,
+}
+
+impl WindowAddress {
+    pub(super) fn id(self) -> u64 {
+        self.generation
+    }
 }
 
 pub(super) struct WindowRegistry<T> {
@@ -37,7 +43,7 @@ impl<T> WindowRegistry<T> {
         &mut self,
         id: WindowId,
         start: impl FnOnce(WindowAddress) -> Result<T, E>,
-    ) -> Result<(), E> {
+    ) -> Result<WindowAddress, E> {
         let Entry::Vacant(entry) = self.windows.entry(id) else {
             panic!("duplicate live window ID");
         };
@@ -48,7 +54,7 @@ impl<T> WindowRegistry<T> {
         };
         entry.insert((address, start(address)?));
         self.primary.get_or_insert(address);
-        Ok(())
+        Ok(address)
     }
 
     pub(super) fn by_native_id(&mut self, id: WindowId) -> Option<&mut T> {
@@ -58,6 +64,30 @@ impl<T> WindowRegistry<T> {
     pub(super) fn get_mut(&mut self, address: WindowAddress) -> Option<&mut T> {
         let (current, window) = self.windows.get_mut(&address.id)?;
         (*current == address).then_some(window)
+    }
+
+    pub(super) fn remove(&mut self, address: WindowAddress) -> Option<T> {
+        if let Entry::Occupied(entry) = self.windows.entry(address.id)
+            && entry.get().0 == address
+        {
+            return Some(entry.remove().1);
+        }
+        None
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    /// Consult all handlers in creation order before committing to an app-wide quit.
+    pub(super) fn allows_quit(&self, mut allows_close: impl FnMut(&T) -> bool) -> bool {
+        let mut windows: Vec<_> = self.windows.values().collect();
+        windows.sort_unstable_by_key(|(address, _)| address.id());
+        let mut allowed = true;
+        for (_, window) in windows {
+            allowed &= allows_close(window);
+        }
+        allowed
     }
 
     /// Service every window before the OS sleeps and wake for the earliest deadline.
@@ -115,6 +145,29 @@ mod tests {
         registry.insert(first, |_| Ok::<_, ()>(20)).unwrap();
         assert!(registry.get_mut(primary).is_none());
         assert_eq!(registry.by_native_id(first).copied(), Some(20));
+    }
+
+    #[test]
+    fn a_veto_preserves_every_window_and_closing_the_primary_preserves_its_sibling() {
+        let mut windows = WindowRegistry::new();
+        let main = windows
+            .insert(WindowId::from(9), |_| Ok::<_, ()>("main"))
+            .unwrap();
+        let child = windows
+            .insert(WindowId::from(3), |_| Ok::<_, ()>("child"))
+            .unwrap();
+        let mut asked = Vec::new();
+        assert!(!windows.allows_quit(|window| {
+            asked.push(*window);
+            *window != "main"
+        }));
+        assert_eq!(asked, ["main", "child"]);
+        assert_eq!(windows.remove(main), Some("main"));
+        assert!(windows.remove(main).is_none());
+        assert!(!windows.is_empty());
+        assert!(windows.allows_quit(|window| *window == "child"));
+        assert_eq!(windows.remove(child), Some("child"));
+        assert!(windows.is_empty());
     }
 
     #[test]
