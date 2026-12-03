@@ -56,5 +56,5 @@ removes the shell, and replaces what the shell gave the renderer.
 - The app's main job is file-system or process work done in main (an IDE's
   language servers, a git client running `git`, a local database UI over
   native SQLite).
-- The UI uses `<webview>`, `BrowserView` or iframes as its core.
+- The UI uses `<webview>`, `BrowserView` or iframes that must run external or sandboxed content.
 - The renderer is a WebGL or WebGPU scene.

@@ -246,11 +246,19 @@ The budgets below are for 60 Hz. They are targets for a mid-range laptop, not me
 | 14 | Execute | GPU | ~2 ms | Vello compute, effect surfaces, tile passes, composite. |
 | 15 | Present | GPU | vsync | The frame reaches the screen. |
 
-Canvas drawing and batches that leave rendered state unchanged can skip style and layout. When the fragment tree and viewport are unchanged, the painter reuses the display list, property trees and hit-test tree. The render thread skips encoding and presenting a scene that can be reused and is already on screen. When a present is skipped, a timer keeps the next requested tick paced at the display's nominal refresh rate.
+Canvas drawing and batches that leave rendered state unchanged can skip style and layout. When the viewport, document fragment generations, focused document and native window activation are unchanged, the painter reuses the display list, property trees and hit-test tree. The render thread skips encoding and presenting a scene that can be reused and is already on screen. When a present is skipped, a timer keeps the next requested tick paced at the display's nominal refresh rate.
 
 **Missed deadline.** The compositor keeps the previous commit and applies current scroll offsets and compositor animations. It presents again when those change the scene. A late commit can appear on a later tick.
 
 **Forced layout.** A layout read in step 2 or 3 runs steps 4 to 6 early for the dirty subtree only. When step 4 comes, there is less left to do. Interleaving writes and reads in a loop repeats that work, which the planned forced-layout detector reports (§16).
+
+### Iframe documents
+
+Each native window has one document thread and one V8 isolate. The top-level document and each same-origin iframe run in separate V8 contexts, with their own global object, DOM constructors, custom element registry, journal, mirror, style and layout. A window tick runs callbacks across its live documents and commits their snapshots together.
+
+An iframe starts with an `about:blank` document. Set `srcdoc` to load inline HTML or `src` to load an app HTML resource from the pack or dev server. When both are present, `srcdoc` wins. Relative URLs in `about:blank` and `srcdoc` resolve against the embedding document's base URL. A sandboxed iframe or one pointed at an external URL finishes with a `load` event, empty opaque content and a null `contentDocument`.
+
+Same-origin code can read `contentDocument`, mount a React portal into its body, and address other frames through `parent`, `top`, `frameElement` and indexed or named entries on `window.frames`. Saving `iframe.contentWindow` gives a stable window proxy across navigation. Removing the element retires its child and cancels pending work. Reinserting it creates a new browsing context. For an example that moves from a React portal to an inline preview and then a packaged page, see the [frame preview app](../apps/frame-preview/src/main.tsx).
 
 ### Startup
 
@@ -316,6 +324,8 @@ The code adds records 0x10 to 0x17: atom definitions, Canvas 2D submits and size
 
 The JS object is the node, so `===`, expandos and `WeakMap` keys behave as they do in a browser. Each node gets a u32 id at creation. Rust keeps a node alive as long as JavaScript can reach it, attached or not, so a library can remove a subtree and insert it again later. When the garbage collector reclaims a detached node, a `FinalizationRegistry` callback writes RELEASE. Ids are reused only after Rust confirms the release, and a generation counter rejects any stale record that names a reused slot.
 
+A node id is local to its document. A scroll sample or input target that crosses into the window host carries both its document id and its node id. This lets two child documents reuse the same local node id.
+
 ## §5 Compat and Direct modes
 
 Compat mode is the default and the reason Strange Quark exists. Direct mode is an opt-in for apps that do not need the npm DOM ecosystem and want less memory per node. A root uses one mode or the other.
@@ -372,9 +382,13 @@ The layout tree is built from the mirror and computed styles: `display: none` pr
 
 **Replaced elements.** `<img>` takes its intrinsic size from the asset loader, and its `load` event fires once the size is known. Inline `<svg>` lays out as a replaced box; its contents are geometry for paint, not layout boxes. Form controls are inline boxes with intrinsic sizes from the UA stylesheet and squark-text.
 
+An iframe is an inline replaced element with a default content size of 300 × 150 CSS pixels. CSS and the element’s width and height attributes can override it. Its content box sets the child viewport for media queries, viewport units, fixed positioning and scrolling.
+
 ## §8 Paint and GPU
 
 Paint records display items. Every item points at nodes in four property trees: transform, clip, effect and scroll. Because scroll offsets, sticky offsets and compositor animations are values in those trees, the render thread can change them every frame without asking the document thread to repaint.
+
+The window painter inserts each child display list at its iframe’s place in paint order and clips it to the content box, including rounded corners. Ancestor transforms, clips and opacity apply to the child. Later siblings can cover it, and the presented hit-test tree follows the same ordering.
 
 When a scene needs encoding, render thread work follows the order in §3, then one submission runs five GPU passes in dependency order. Vello runs before the tile passes because its coverage textures are inputs to them.
 
@@ -413,6 +427,8 @@ Consider a click on a span inside a button, on a 2× display. Release produces p
 
 - **Keyboard and focus.** Keys go to the focused element, or to `body`. Tab order follows `tabindex` and document order, computed in squark-dom. `:focus-visible` follows the browser heuristic: keyboard focus shows it, pointer focus on buttons does not.
 
+- **Input across frames.** Pointer coordinates are mapped into the target document’s viewport. Tab and Shift+Tab traverse frame boundaries. While an input in a child is focused, its parent’s `activeElement` is the iframe. Keys and IME edits go to the deepest focused document. A child key listener can cancel a menu accelerator with `preventDefault()`.
+
 - **Text input and IME.** A focused `<input>` or `<textarea>` has native editing state in squark-text. Typing produces `beforeinput`, the value change, then `input`. IME composition produces `compositionstart`, `compositionupdate` and `compositionend`, and the preedit text is drawn underlined. React’s `onChange` listens to `input`, and its value tracker sees the new value through the prototype `value` accessor. When a controlled input writes `value` back, SET_VALUE updates the editing state and keeps the caret if the text did not change.
 
 - **Hover and cursor.** Each hit test updates the hover chain. The change becomes element state in the mirror and restyles `:hover` rules. The hit element’s computed `cursor` goes to winit.
@@ -449,7 +465,7 @@ squark-dom implements what React and popular libraries actually call, in tiers. 
 
 | Area | TIER 1 · v1 | TIER 2 | NOT PLANNED |
 | --- | --- | --- | --- |
-| DOM | Node, Element, Text, Comment, DocumentFragment, Document, selectors API, `contains`, `compareDocumentPosition`, MutationObserver, `innerHTML` through html5ever, Range with text geometry, custom elements, `document.implementation`, NodeIterator and TreeWalker, Shadow DOM (open and closed roots, slots, event retargeting, `delegatesFocus`, scoped styles with `:host`, `::slotted` and `::part`) | Declarative shadow DOM, `moveBefore`, iframes (deferred past 0.2.0; the design is recorded) | `document.write`, XPath |
+| DOM | Node, Element, Text, Comment, DocumentFragment, Document, selectors API, `contains`, `compareDocumentPosition`, MutationObserver, `innerHTML` through html5ever, Range with text geometry, custom elements, `document.implementation`, NodeIterator and TreeWalker, Shadow DOM (open and closed roots, slots, event retargeting, `delegatesFocus`, scoped styles with `:host`, `::slotted` and `::part`) and same-origin iframes | Declarative shadow DOM, `moveBefore` | `document.write`, XPath |
 | Events | EventTarget with capture, `passive`, `once`, `signal`; Pointer, Mouse, Keyboard, Focus, Input, Composition, Wheel, Touch, Clipboard, Custom events; HTML drag and drop within the page; window focus and visibility | Drops from other apps, painted drag images |  |
 | CSSOM | `element.style`, `CSSStyleSheet` (constructable, with `replace` and `replaceSync`), `adoptedStyleSheets`, `document.styleSheets`, `getComputedStyle`, `CSS.supports`, `matchMedia` | Typed OM |  |
 | Geometry | Rects, offset, client and scroll metrics, `scrollTo`, `scrollIntoView`, ResizeObserver, IntersectionObserver, `elementFromPoint` |  |  |
@@ -457,7 +473,7 @@ squark-dom implements what React and popular libraries actually call, in tiers. 
 | Network, storage | `fetch`, Headers, Request, Response, AbortController, WebSocket, EventSource, URL, TextEncoder, TextDecoder (streaming, every WHATWG encoding), file-backed `localStorage`, IndexedDB, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle` (SHA digests and AES-GCM) |  | Service workers, cookies, CORS |
 | Graphics, media | `<img>`, inline SVG (shapes, paths, text, gradients, `clipPath`), Canvas 2D on Vello | `<video>` and `<audio>` through platform decoders, `navigator.gpu` over wgpu | WebGL |
 | Forms, editing | Text, number, password, checkbox, radio and range inputs; `textarea`, `select`, `button`, `label`, form `submit` events; the Selection API and `selectionchange`; `caretPositionFromPoint` | `contenteditable` |  |
-| Navigation | History API (in memory), `location`, `<a href>` routed to the app or the system browser |  | Multiple documents, cross-origin navigation |
+| Navigation | History API (in memory), `location`, `<a href>` routed to the app or the system browser |  | Cross-origin document navigation, joint back/forward history across frames |
 
 ### Library compatibility
 
@@ -534,6 +550,8 @@ export default defineConfig({
 ```
 
 ## §13 Native escape hatches
+
+Native module and window-management bindings are installed in each native window’s top-level realm. Same-origin child code can call these APIs explicitly through its parent. See [native modules and app windows](native-modules.md#opening-app-windows).
 
 Native modules are built (`squark-native`, below). `<GpuView>` and `@strange-quark/native` are planned.
 
