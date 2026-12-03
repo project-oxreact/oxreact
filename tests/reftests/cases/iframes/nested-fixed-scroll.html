@@ -1,0 +1,22 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<!-- reftest: {"width":220,"height":160} -->
+<style>
+  body { margin: 0; background: #fc9 }
+  iframe { margin: 12px; width: 160px; height: 110px; border: 2px solid #345 }
+</style>
+<iframe title="Scrolling child"></iframe>
+<script>
+  const child = document.querySelector("iframe").contentDocument;
+  child.body.innerHTML = `<style>
+    html { scrollbar-width: none; background: #ddd }
+    body { margin: 0; height: 360px }
+    iframe { position: absolute; top: 100px; left: 16px; width: 80px; height: 40px; border: 2px solid #468 }
+    aside { position: fixed; right: 4px; top: 8px; width: 20px; height: 18px; background: #789 }
+  </style><iframe title="Nested child"></iframe><aside></aside>`;
+  child.querySelector("iframe").contentDocument.body.innerHTML = `<style>
+    html { background: #cde }
+    b { position: fixed; bottom: 0; right: 0; width: 24px; height: 18px; background: #258 }
+  </style><b></b>`;
+  child.defaultView.scrollTo(0, 80);
+</script>
