@@ -712,3 +712,26 @@ fn scrollbar_parts_follow_shadow_scopes_and_adopted_sheet_edits() {
     assert_eq!(width(&cascade, &doc, inner).as_deref(), Some("11px"));
     assert_eq!(width(&cascade, &doc, CARD).as_deref(), Some("34px"));
 }
+
+#[test]
+fn changing_editability_restyles_read_write_and_read_only_selectors() {
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    let media = screen(800.0, 600.0, 1.0);
+    let bit = squark_types::journal::ElementState::EDITABLE.bits();
+    let sheet = ".card span:read-only { width: 37px !important } .card span:read-write { width: 51px !important }";
+    doc.apply_journal(
+        &mut decoder,
+        &batch_bytes(&[record(Opcode::SetText, CSS, 0, 0)], &[sheet]),
+    )
+    .unwrap();
+    for (value, width_px) in [(0, 37.), (bit, 51.), (0, 37.)] {
+        doc.apply_journal(
+            &mut decoder,
+            &batch_bytes(&[record(Opcode::SetState, CHILD, value, bit)], &[]),
+        )
+        .unwrap();
+        cascade.update(&mut doc, media.clone()).unwrap();
+        assert_eq!(width(&doc, CHILD), width_px);
+    }
+}

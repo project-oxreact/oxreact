@@ -3983,6 +3983,7 @@ dependencies = [
  "squark-layout",
  "squark-net",
  "squark-paint",
+ "squark-style",
  "squark-types",
  "url",
  "v8",

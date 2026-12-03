@@ -1056,3 +1056,37 @@ fn private_child_keys_preserve_app_focus_and_retired_input_is_consumed() {
     runner.input(&up).unwrap();
     assert_eq!(runner.eval("ups").unwrap(), "1");
 }
+
+#[test]
+fn an_adopted_editing_host_updates_only_the_live_child_selection() {
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const owner = document.body.appendChild(document.createElement('iframe'));
+        const child = owner.contentDocument;
+        const host = document.createElement('div');
+        host.contentEditable = 'true';
+        host.append('abc');
+        child.body.appendChild(host);
+        const sel = child.getSelection();
+        sel.collapse(child.body, 0);
+        host.focus();
+        sel.collapse(host.firstChild, 2);
+        host.firstChild.deleteData(0, 1);
+        child.body.getBoundingClientRect();
+        [sel.focusNode === host.firstChild, sel.focusOffset, getSelection().rangeCount]
+    "#
+            )
+            .unwrap(),
+        "[true,1,0]"
+    );
+    assert_eq!(runner.eval(r#"
+        owner.remove();
+        document.body.append(owner);
+        [child.getSelection(), owner.contentDocument.getSelection().rangeCount, getSelection().rangeCount]
+    "#).unwrap(), "[null,0,0]");
+}

@@ -39,7 +39,7 @@ licence texts, OFL-*.txt:
 
 web-platform-tests contributors, used under the 3-Clause BSD licence.
 Commit f4d3f2eba09697ebcb2f338b8f2d709a3ce85217.
-Unmodified DOM, iframe navigation, Window identity, messaging, custom element
+Unmodified DOM, editing host, iframe navigation, Window identity, messaging, custom element
 lifecycle and registry tests, UI Events, Pointer Events, ResizeObserver,
 IntersectionObserver, CSS Scrollbars and CSS Overflow gutter tests and their
 licence are in tests/wpt/vendor/, and

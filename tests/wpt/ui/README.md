@@ -21,6 +21,14 @@ insert or remove custom elements in an iframe document pass in both engines.
 The promise-job incumbent page checks the reply window for each
 `MessageEvent.source`, including the backup incumbent stack cases.
 
+The `editing-host` subset runs contenteditable reflection in Node and focus-selection and
+selection/anchor-removal in the packed runtime. Both page tests use element IDs as Window
+globals. All four native subtests currently fail at that lookup. In anchor-removal this
+happens before testdriver starts its drag. Pinned Chromium passes the case that reads the
+anchor before removal. Without that read it returns the remaining child text node
+([Chromium issue 379275917](https://crbug.com/379275917)). Document-runner tests cover host focus, Tab
+navigation and removal of a selected anchor using explicit element references.
+
 ## Lanes
 
 [cases.json](cases.json) lists each subset's cases by lane. A case is an
@@ -77,8 +85,8 @@ before the request leaves it.
 ## Expected failures
 
 [expected-failures.json](expected-failures.json) has one map per engine,
-`file` or `file::subtest` → the observed behavior. The iframe subset records upstream
-assertions that also fail in the pinned Chromium. A case passes when every
+`file` or `file::subtest` → the observed reason. The Chromium map records
+reference failures per subtest, including the iframe subset. A case passes when every
 subtest passes or fails with an expected reason; an expected failure that
 passes makes the run fail as **stale**, so the list stays true.
 

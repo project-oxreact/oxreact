@@ -2,6 +2,7 @@
 param([int]$RuntimePid, [string]$Title, [string]$Action)
 $ErrorActionPreference = 'Stop'
 
+Write-Output "$([DateTime]::UtcNow.ToString('o')) Add-Type starting: action=$Action PID=$RuntimePid expected title='$Title'"
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -47,7 +48,7 @@ public static class WindowMenu {
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
 }
 '@
-Write-Output "Win32 menu probe action=$Action PID=$RuntimePid expected title='$Title'"
+Write-Output "$([DateTime]::UtcNow.ToString('o')) Add-Type completed: Win32 menu probe action=$Action PID=$RuntimePid expected title='$Title'"
 $hwnd = [WindowMenu]::FindOwnedWindow($RuntimePid, $Title)
 $bar = [WindowMenu]::GetMenu($hwnd)
 if ($Action -eq "absent") {

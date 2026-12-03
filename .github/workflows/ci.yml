@@ -836,4 +836,5 @@ jobs:
       - name: Exercise Win32 menu routing on two hidden windows
         env:
           SQUARK_WINDOW_TESTS: "1"
-        run: node scripts/with-timeout.mjs 90 cargo test --locked -p squark-host --lib hidden_windows_keep_separate_menu_bindings
+        # Four sequential PowerShell probes have 60 seconds each.
+        run: node scripts/with-timeout.mjs 300 cargo test --locked -p squark-host --lib hidden_windows_keep_separate_menu_bindings
