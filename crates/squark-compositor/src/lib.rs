@@ -15,10 +15,11 @@ use std::{sync::Arc, time::Instant};
 use arc_swap::ArcSwapOption;
 use squark_paint::{
     AnimationSample, CommittedFrame, Damage, DragOverlay, Frame, FramePublication, HitSnapshot,
-    build_drag_image, build_hit_test_for_document, build_window_frame, frame_damage, hit_test_tree,
+    build_drag_image_clipped, build_hit_test_for_document, build_window_frame, frame_damage,
+    hit_test_tree,
 };
 use squark_types::{
-    NodeId, Point, ScrollOffset,
+    DocumentId, NodeId, Point, ScrollOffset,
     fragment::{FragmentTree, MirrorRead},
     render::{
         DragImageFallback, DragImageSpec, FrameId, FramePainter, FrameTick, PaintError,
@@ -52,6 +53,7 @@ pub struct Painter {
     caret: caret::BlinkClock,
     caret_visible: bool,
     window_visible: bool,
+    previous_menu: Option<(squark_types::DocumentId, u64, squark_types::Rect, bool)>,
     previous_children: Vec<(squark_types::DocumentId, squark_types::DocumentNode, u64)>,
     scroll: Arc<ScrollOffsets>,
     hit_snapshots: Arc<HitSnapshots>,
@@ -68,6 +70,7 @@ impl Painter {
             caret: Default::default(),
             caret_visible: false,
             window_visible: true,
+            previous_menu: None,
             previous_children: Vec::new(),
             scroll: Arc::default(),
             hit_snapshots: Arc::default(),
@@ -79,10 +82,12 @@ impl Painter {
     pub fn child_painters(&self) -> impl Fn(ResourceSender) -> Self + use<> {
         let scroll = self.scroll.clone();
         let hits = self.hit_snapshots.clone();
+        let drag_overlay = self.drag_overlay.clone();
         move |resources| {
             Self::new(Arc::default(), resources)
                 .with_scroll_offsets(scroll.clone())
                 .with_hit_snapshots(hits.clone())
+                .with_drag_overlay(drag_overlay.clone())
         }
     }
 
@@ -102,6 +107,15 @@ impl Painter {
     }
 }
 
+impl Drop for Painter {
+    fn drop(&mut self) {
+        let document = self.resources.document();
+        if document != DocumentId::ROOT {
+            self.drag_overlay.clear_document(document);
+        }
+    }
+}
+
 impl FramePainter for Painter {
     fn document_id(&self) -> squark_types::DocumentId {
         self.resources.document()
@@ -117,7 +131,7 @@ impl FramePainter for Painter {
             tick,
             fragments,
             mirror,
-            &[],
+            Default::default(),
             squark_types::render::FrameFocus {
                 active_document: self.document_id(),
                 window_active: true,
@@ -130,7 +144,7 @@ impl FramePainter for Painter {
         tick: &FrameTick,
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
-        children: &[squark_types::render::EmbeddedDocument<'_>],
+        documents: squark_types::render::WindowDocuments<'_>,
         focus: squark_types::render::FrameFocus,
     ) -> Result<FrameId, PaintError> {
         #[cfg(debug_assertions)]
@@ -148,6 +162,10 @@ impl FramePainter for Painter {
         );
         let viewport = tick.viewport;
         let watermark = self.resources.watermark();
+        let menu = documents
+            .menu
+            .map(|m| (m.id, m.fragments.generation, m.app_viewport, m.active));
+        let children = documents.children;
         let child_generations = children
             .iter()
             .map(|child| (child.id, child.owner, child.fragments.generation))
@@ -180,6 +198,8 @@ impl FramePainter for Painter {
                     && child_generations == self.previous_children
                     && children.iter().all(|c| c.fragments.generation != 0)
                     && caret_visible == self.caret_visible
+                    && menu == self.previous_menu
+                    && menu.is_none_or(|(_, generation, _, _)| generation != 0)
                     && previous.frame.focus == focus
                     && previous.viewport == viewport =>
             {
@@ -208,7 +228,7 @@ impl FramePainter for Painter {
                     mirror,
                     watermark,
                     tick.viewport.scale,
-                    children,
+                    documents,
                     squark_paint::SelectionPaint {
                         focus,
                         caret_visible,
@@ -227,6 +247,7 @@ impl FramePainter for Painter {
         }
         self.caret = clock;
         self.caret_visible = caret_visible;
+        self.previous_menu = menu;
         self.previous_generation = fragments.generation;
         self.previous_children = child_generations;
         let frame = Arc::new(CommittedFrame {
@@ -303,17 +324,28 @@ impl FramePainter for Painter {
         fallback: Option<DragImageFallback>,
     ) {
         let overlay = spec.and_then(|spec| {
-            let image = build_drag_image(
+            let presented = self.hit_snapshots.latest();
+            let visible_viewport = presented
+                .as_ref()
+                .and_then(|snapshot| snapshot.document_visible_rect(spec.target.document));
+            let (image, clip_offset) = build_drag_image_clipped(
                 fragments,
                 mirror,
                 spec.target,
                 fallback,
                 self.resources.watermark(),
                 spec.dpr,
+                visible_viewport,
+                |owner, generation| self.scroll.presented_offset(owner, generation),
             )?;
+            let hotspot = Point {
+                x: spec.hotspot.x - clip_offset.x,
+                y: spec.hotspot.y - clip_offset.y,
+            };
             Some(DragOverlay {
+                document: spec.target.document,
                 image: Arc::new(image),
-                hotspot: spec.hotspot,
+                hotspot,
                 pointer: spec.pointer,
             })
         });

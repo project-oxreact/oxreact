@@ -48,10 +48,10 @@ impl Frame {
     pub fn window_candidate_area(&self) -> Option<Rect> {
         let (document, target) = self.ime_area?;
         let area = target.rect();
-        if document == squark_types::DocumentId::ROOT {
+        let space = self.hit_test.document_spaces.get(&document)?;
+        if space.0 == 0 {
             return Some(area);
         }
-        let space = self.hit_test.document_spaces.get(&document)?;
         let world = crate::world_transforms(&self.property_trees);
         crate::project_bounds(area, world[space.0 as usize])
     }
@@ -379,6 +379,7 @@ pub(crate) fn build_resolved_frame(
         mirror,
         resource_updates,
         BTreeMap::new(),
+        None,
         Default::default(),
     )
 }
@@ -388,6 +389,7 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     mirror: &dyn MirrorRead,
     resource_updates: ResourceSeq,
     children: BTreeMap<squark_types::DocumentNode, (FragmentTree, M)>,
+    menu: Option<(FragmentTree, M, Rect)>,
     focus: squark_types::render::FrameFocus,
 ) -> Result<Frame, PaintError> {
     let mut paint = WindowPaint {
@@ -395,17 +397,32 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
         display_list: Vec::new(),
         hit_regions: Vec::new(),
         document_spaces: BTreeMap::new(),
+        document_clips: BTreeMap::new(),
         resource_updates,
         children,
     };
-    paint.document(tree, mirror, PropertyRefs::default(), true)?;
+    let window = PropertyRefs::default();
+    if let Some((menu, menu_mirror, app)) = menu {
+        let clip = paint.properties.add_clip(window, ClipShape::Rect(app));
+        let space = paint.properties.add_transform(
+            clip,
+            NodeId::NONE,
+            crate::properties::translation(app.origin.x, app.origin.y, 0.),
+        );
+        paint.document(tree, mirror, space, true)?;
+        paint.document(&menu, &menu_mirror, window, true)?;
+    } else {
+        paint.document(tree, mirror, window, true)?;
+    }
     Ok(Frame {
         focus,
         display_list: Arc::new(paint.display_list),
         property_trees: paint.properties.finish(),
         hit_test: HitTestTree {
+            active_menu: None,
             regions: paint.hit_regions.into(),
             document_spaces: Arc::new(paint.document_spaces),
+            document_clips: Arc::new(paint.document_clips),
         },
         resource_updates,
         damage: Damage::Full,
@@ -418,6 +435,7 @@ struct WindowPaint<M> {
     display_list: Vec<DisplayItem>,
     hit_regions: Vec<HitRegion>,
     document_spaces: BTreeMap<squark_types::DocumentId, crate::TransformId>,
+    document_clips: BTreeMap<squark_types::DocumentId, crate::ClipId>,
     resource_updates: ResourceSeq,
     children: BTreeMap<squark_types::DocumentNode, (FragmentTree, M)>,
 }
@@ -432,6 +450,7 @@ impl<M: MirrorRead> WindowPaint<M> {
     ) -> Result<(), PaintError> {
         self.document_spaces
             .insert(tree.document, viewport.transform);
+        self.document_clips.insert(tree.document, viewport.clip);
         self.properties.document = tree.document;
         self.properties.viewport = viewport;
         let fragments = prepare(tree, &mut self.properties)?;
@@ -516,11 +535,13 @@ pub(crate) fn build_resolved_hit_test(
     });
     Ok((
         HitTestTree {
+            active_menu: None,
             regions: regions.into(),
             document_spaces: Arc::new(BTreeMap::from([(
                 tree.document,
                 properties.viewport.transform,
             )])),
+            document_clips: Arc::new(BTreeMap::from([(tree.document, properties.viewport.clip)])),
         },
         properties.finish(),
     ))

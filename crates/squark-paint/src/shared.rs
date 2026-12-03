@@ -38,7 +38,7 @@ pub fn build_frame_for_document(
         mirror,
         resource_updates,
         dpr,
-        &[],
+        Default::default(),
         SelectionPaint {
             focus: squark_types::render::FrameFocus {
                 active_document: document,
@@ -61,11 +61,12 @@ pub fn build_window_frame(
     mirror: &dyn css::MirrorRead,
     resource_updates: ResourceSeq,
     dpr: f64,
-    children: &[squark_types::render::EmbeddedDocument<'_>],
+    documents: squark_types::render::WindowDocuments<'_>,
     selection: SelectionPaint,
 ) -> Result<Frame, PaintError> {
     let focus = selection.focus;
     let active = |id| focus.window_active && id == focus.active_document;
+    let children = documents.children;
     let projected = children
         .iter()
         .map(|child| {
@@ -97,8 +98,23 @@ pub fn build_window_frame(
         &Mirror(mirror),
         resource_updates,
         projected,
+        documents.menu.map(|menu| {
+            (
+                project(
+                    menu.id,
+                    menu.fragments,
+                    menu.mirror,
+                    dpr,
+                    active(menu.id),
+                    selection.caret_visible,
+                ),
+                Mirror(menu.mirror),
+                menu.app_viewport,
+            )
+        }),
         focus,
     )?;
+    frame.hit_test.active_menu = documents.menu.filter(|m| m.active).map(|m| m.id);
     frame.ime_area = if active(document) {
         fragments.ime_area.map(|area| (document, area))
     } else {

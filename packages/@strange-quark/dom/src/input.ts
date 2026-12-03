@@ -20,6 +20,7 @@ import type { MouseInit } from "./events.js";
 import { noteUserActivation } from "./activation.js";
 import type { DOMFile } from "./file-list.js";
 import { ElementState } from "./journal.js";
+import { shared } from "./related-realms.js";
 
 type Modifiers = { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean };
 type ScreenPoint = { screenX?: number; screenY?: number };
@@ -65,6 +66,10 @@ type Pointer = {
 };
 
 const controllers = new WeakMap<Document, InputController>();
+const dragImageHosts = shared(
+  "dragImageHosts",
+  () => new WeakMap<Document, (nodeId: number, x: number, y: number, pointerX: number, pointerY: number) => void>(),
+);
 const CONTEXT_MENU_BUTTON = 2;
 // Chromium's desktop repeated-click window and per-axis movement tolerance.
 const DOUBLE_CLICK_MS = 500;
@@ -581,11 +586,29 @@ export function installInput(document: Document, host: {
   dragImageMove?(pointerX: number, pointerY: number): void;
 }) {
   const postTask = host.postTask?.bind(host) ?? ((callback: () => void) => void Promise.resolve().then(callback));
-  const dragImage = host.dragImage === undefined
+  const ownDragImage = host.dragImage?.bind(host);
+  if (ownDragImage !== undefined) dragImageHosts.set(document, ownDragImage);
+  const dragImage = ownDragImage === undefined
     ? undefined
     : (element: Element | null, x: number, y: number, pointerX = 0, pointerY = 0) => {
-        if (element !== null && documentJournal(document)?.hasSink) flushDocument(document);
-        host.dragImage!(element === null ? 0 : nodeId(element), x, y, pointerX, pointerY);
+        if (element === null) {
+          ownDragImage(0, 0, 0, 0, 0);
+          return;
+        }
+        const owner = element.ownerDocument ?? document;
+        const targetHost = owner === document ? ownDragImage : dragImageHosts.get(owner);
+        if (targetHost === undefined) {
+          ownDragImage(0, 0, 0, 0, 0);
+          return;
+        }
+        if (documentJournal(owner)?.hasSink) flushDocument(owner);
+        try {
+          targetHost(nodeId(element), x, y, pointerX, pointerY);
+        } catch {
+          ownDragImage(0, 0, 0, 0, 0);
+          return;
+        }
+        if (owner !== document) host.dragImageMove?.(pointerX, pointerY);
       };
   const dragImageMove = host.dragImageMove?.bind(host);
   const controller = new InputController(document, host.os, { postTask, dragImage, dragImageMove });

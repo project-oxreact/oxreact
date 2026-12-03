@@ -200,6 +200,8 @@ impl WindowState {
                     self.start_key_decisions();
                 }
                 self.menu.set(menu);
+                #[cfg(target_os = "linux")]
+                self.publish_menu();
                 #[cfg(windows)]
                 {
                     self.native_menu.take();
@@ -215,6 +217,14 @@ impl WindowState {
                 }
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn publish_menu(&self) {
+        let _ = self
+            .threads
+            .tasks
+            .send(DocumentTask::WindowMenu(self.menu.presentation()));
     }
 
     fn start_key_decisions(&mut self) {
@@ -250,6 +260,10 @@ impl WindowState {
                 && let Some(value) = self.menu.checked(&selection)
             {
                 menu.set_checked(&selection, value);
+            }
+            #[cfg(target_os = "linux")]
+            if self.menu.checked(&selection).is_some() {
+                self.publish_menu();
             }
             self.activate(activation);
         }
@@ -656,6 +670,12 @@ impl WindowState {
             WindowUpdate::ImeArea(area) => self.ime_area(area),
             WindowUpdate::Fullscreen { id, enter } => self.set_fullscreen(id, enter),
             WindowUpdate::WindowOp(op) => self.window_op(events, op),
+            #[cfg(target_os = "linux")]
+            WindowUpdate::DrawnMenuSelection(generation, path) => {
+                if let Some(selection) = self.menu.presented_item(&generation, &path) {
+                    self.select_menu_item(selection);
+                }
+            }
             WindowUpdate::Shortcut(action) => match action {
                 WindowAction::Menu(selection) => self.select_menu_item(selection),
                 #[cfg(target_os = "macos")]

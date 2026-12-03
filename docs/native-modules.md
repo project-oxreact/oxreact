@@ -290,7 +290,22 @@ Windows attaches the menu bar to its owning native window. On macOS the
 menu bar shows the key window’s items beside the named application menu.
 After the last window closes, New Window (Cmd+N) opens another window and
 Quit (Cmd+Q) exits. Quit asks every live window to close and honors a veto
-before closing any of them. Linux menu commands support accelerators.
+before closing any of them.
+
+On Linux, setting a menu draws a bar inside that window and reduces the
+app’s CSS viewport height. Call `await native.window.setMenu(null)` or pass
+an empty template to restore the space. Each window keeps its own commands
+and checkmarks. App selectors, styles and `window.frames` see only app
+content. Labels render as text in the system colour scheme. Use `&F` for
+an underlined mnemonic and `&&` for a literal ampersand. Shortcut labels
+use Linux spelling such as `Ctrl+O`.
+
+Press Alt or F10 to activate the bar. Click a label or press Alt with its
+mnemonic to open that menu. Arrow keys, Home and End navigate enabled items. Enter or Space
+selects an item, and Escape backs out. Submenus open over app content. A
+press outside dismisses the popup and consumes that gesture. Keyboard input
+then resumes in the previously focused field, including inside an iframe.
+Editing roles act on that field. Selecting a checkbox toggles it once.
 
 ## Tauri apps
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-import { Document, Element, nodeId } from "./document.js";
+import { Document, Element, ancestorsOfDocument, implementsNode, nodeId } from "./document.js";
+import { shared } from "./related-realms.js";
 import { DOMException } from "./events.js";
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -28,6 +29,11 @@ type IntersectionWire = {
   observer: number; target: number; time: number; rootBounds: Rect | null;
   boundingClientRect: Rect; intersectionRect: Rect; isIntersecting: boolean; intersectionRatio: number;
 };
+
+type ReceiveIntersection = (entry: IntersectionWire) => void;
+type ObserveInDocument = (target: number, options: IntersectionOptions, receive: ReceiveIntersection) => () => void;
+
+const intersectionDocuments = shared("observers.intersectionDocuments", () => new WeakMap<Document, ObserveInDocument>());
 
 export class DOMRectReadOnly {
   constructor(readonly x = 0, readonly y = 0, readonly width = 0, readonly height = 0) { Object.freeze(this); }
@@ -134,10 +140,9 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
     }
   }
   const resize = new Map<number, ResizeObserver>();
-  const intersection = new Map<number, IntersectionObserver>();
+  const intersection = new Map<number, ReceiveIntersection>();
   const queued = new Set<IntersectionObserver>();
   let deliverResizeGroup: (observer: ResizeObserver, entries: ResizeWire[]) => void;
-  let enqueueIntersection: (observer: IntersectionObserver, entry: IntersectionWire) => void;
   let deliverIntersection: (observer: IntersectionObserver) => void;
   let taskQueued = false;
   let nextId = 1;
@@ -203,12 +208,28 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
     }
   }
 
+  const document = global.document as Document;
+  intersectionDocuments.set(document, (target, options, receive) => {
+    const key = id();
+    host.observeIntersection(key, target, options);
+    intersection.set(key, receive);
+    return () => {
+      intersection.delete(key);
+      if (document.defaultView) host.disconnectIntersection(key);
+    };
+  });
+
   class IntersectionObserver {
     #id = id();
     #root: Element | Document | null;
     #margins: Length[];
     #thresholds: readonly number[];
     #targets = new Map<number, Element>();
+    #foreign = new Map<Element, () => void>();
+    #receive = (entry: IntersectionWire) => {
+      const target = this.#targets.get(entry.target);
+      if (target) this.#record(target, entry);
+    };
     #queued: IntersectionObserverEntry[] = [];
     #callback: (entries: IntersectionObserverEntry[], observer: IntersectionObserver) => void;
     constructor(callback: (entries: IntersectionObserverEntry[], observer: IntersectionObserver) => void, options?: {
@@ -226,25 +247,43 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
     get rootMargin(): string { return this.#margins.map(length => length.value + length.unit).join(" "); }
     get thresholds(): readonly number[] { return this.#thresholds; }
     observe(target: Element): void {
-      element(target);
-      const key = nodeId(target);
-      if (this.#targets.has(key)) return;
-      host.observeIntersection(this.#id, key, {
+      if (!implementsNode(target, Element)) throw new TypeError("Expected an Element");
+      const options = {
         root: this.#root === null ? null : nodeId(this.#root),
         rootMargin: this.#margins, thresholds: [...this.#thresholds],
-      });
+      };
+      const owner = target.ownerDocument;
+      if (owner !== document && (owner.defaultView || !(target instanceof Element))) {
+        if (this.#foreign.has(target)) return;
+        const observe = intersectionDocuments.get(owner);
+        if (this.#root !== null || !observe || !ancestorsOfDocument(owner).includes(document)) {
+          throw new TypeError("Expected an Element from the observer's document or an implicit-root descendant");
+        }
+        // Node IDs and registrations belong to the target engine. The record
+        // and its delivery task belong to the realm that created the observer.
+        const remove = observe(nodeId(target), options, entry => this.#record(target, entry));
+        this.#foreign.set(target, remove);
+        return;
+      }
+      const key = nodeId(target);
+      if (this.#targets.has(key)) return;
+      host.observeIntersection(this.#id, key, options);
       this.#targets.set(key, target);
-      intersection.set(this.#id, this);
+      intersection.set(this.#id, this.#receive);
     }
     unobserve(target: Element): void {
-      element(target);
+      if (!implementsNode(target, Element)) throw new TypeError("Expected an Element");
+      const remove = this.#foreign.get(target);
+      if (remove) { remove(); this.#foreign.delete(target); return; }
       const key = nodeId(target);
-      if (!this.#targets.has(key)) return;
+      if (this.#targets.get(key) !== target) return;
       host.unobserveIntersection(this.#id, key);
       this.#targets.delete(key);
       if (this.#targets.size === 0) intersection.delete(this.#id);
     }
     disconnect(): void {
+      for (const remove of this.#foreign.values()) remove();
+      this.#foreign.clear();
       if (this.#targets.size === 0) return;
       host.disconnectIntersection(this.#id);
       this.#targets.clear();
@@ -256,13 +295,17 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
       queued.delete(this);
       return entries;
     }
+    #record(target: Element, entry: IntersectionWire): void {
+      this.#queued.push(new IntersectionObserverEntry(token, target, entry));
+      queued.add(this);
+      if (taskQueued) return;
+      taskQueued = true;
+      host.postTask(() => {
+        taskQueued = false;
+        for (const observer of [...queued]) deliverIntersection(observer);
+      });
+    }
     static {
-      enqueueIntersection = (observer, entry) => {
-        const target = observer.#targets.get(entry.target);
-        if (target === undefined) return;
-        observer.#queued.push(new IntersectionObserverEntry(token, target, entry));
-        queued.add(observer);
-      };
       deliverIntersection = observer => {
         const entries = observer.takeRecords();
         if (entries.length !== 0) notify(observer.#callback, entries, observer);
@@ -271,16 +314,7 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
   }
 
   function queueIntersection(entries: IntersectionWire[]): void {
-    for (const entry of entries) {
-      const observer = intersection.get(entry.observer);
-      if (observer !== undefined) enqueueIntersection(observer, entry);
-    }
-    if (taskQueued || queued.size === 0) return;
-    taskQueued = true;
-    host.postTask(() => {
-      taskQueued = false;
-      for (const observer of [...queued]) deliverIntersection(observer);
-    });
+    for (const entry of entries) intersection.get(entry.observer)?.(entry);
   }
 
   Object.assign(global, {

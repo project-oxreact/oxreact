@@ -9,7 +9,7 @@ import { AtomKind, ElementState, FocusFlags, Journal, NO_STRING, NodeType, Opcod
 import type { JournalAtom } from "./journal.js";
 import {
   aliasEventTarget, CompositionEvent, createLegacyEvent, CustomEvent, defaultPassive, dispatchTrustedEvent, DOMException,
-  ErrorEvent, Event, eventActivation, EventTarget, eventParent, FocusEvent, InputEvent, installShadowTrees, installWindowEventTarget,
+  ErrorEvent, Event, eventActivation, EventTarget, eventParent, FocusEvent, InputEvent, installShadowTrees, installDocumentWindow,
   KeyboardEvent, listenerFlagsChanged, MouseEvent, observeListenerFlags, PointerEvent, ProgressEvent, retarget, SubmitEvent, UIEvent,
   WheelEvent, Window,
 } from "./events.js";
@@ -106,27 +106,26 @@ type TrackedNode = { id: number; ref: WeakRef<Node>; parent: number; tracker: No
 type NodeTracker = {
   journal: Journal;
   index: Map<number, TrackedNode>;
+  cleanup: FinalizationRegistry<TrackedNode>;
   decodingImages?: Set<HTMLImageElement>;
 };
 const runtimeNodes = shared("document.runtimeNodes", () => new WeakMap<Journal, NodeTracker>());
 
-const cleanupNodes = shared("document.cleanupNodes", () => new FinalizationRegistry<TrackedNode>(
-  ({ id, tracker: { index, journal } }) => {
-    // Mirror release detaches children. A parent and child retain each other
-    // in JS, so an unreachable child can release its unreachable ancestors first.
-    const chain: TrackedNode[] = [];
-    let entry = index.get(id);
-    while (entry !== undefined) {
-      if (entry.ref.deref() !== undefined) return;
-      chain.push(entry);
-      entry = index.get(entry.parent);
-    }
-    for (const node of chain.reverse()) {
-      journal.release(node.id);
-      index.delete(node.id);
-    }
-  },
-));
+function releaseCollectedNode({ id, tracker: { index, journal } }: TrackedNode): void {
+  // Mirror release detaches children. A parent and child retain each other
+  // in JS, so an unreachable child can release its unreachable ancestors first.
+  const chain: TrackedNode[] = [];
+  let entry = index.get(id);
+  while (entry !== undefined) {
+    if (entry.ref.deref() !== undefined) return;
+    chain.push(entry);
+    entry = index.get(entry.parent);
+  }
+  for (const node of chain.reverse()) {
+    journal.release(node.id);
+    index.delete(node.id);
+  }
+}
 
 function rememberNode(journal: Journal | null, state: NodeState, node: Node, finalize: boolean): void {
   if (journal === null) return;
@@ -137,7 +136,7 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
   state.tracked = tracked;
   tracker.index.set(id, tracked);
   // The document belongs to the engine until the isolate is torn down.
-  if (finalize) cleanupNodes.register(node, tracked, node);
+  if (finalize) tracker.cleanup.register(node, tracked, node);
 }
 
 type DocumentState = {
@@ -149,12 +148,14 @@ type DocumentState = {
   contentType: string;
   view: EventTarget | null;
   frames?: FrameList;
+  windowElements?: Map<string, Element[]>;
   frameOwner?: HTMLIFrameElement;
   browsingFocusRevision?: number;
   frameNetwork?: FrameNetwork;
   loaded?: () => void;
   parsed?: boolean;
   fallbackBase?: string;
+  frameServiceBase?: string;
   baseElements?: boolean;
   loadScript?: (script: HTMLScriptElement) => void;
   platform?: PlatformActions;
@@ -1572,7 +1573,7 @@ function childDocument(owner: Element | null): Document | undefined {
   return documents.get(owner.ownerDocument)?.frames?.children.get(owner);
 }
 
-function ancestorsOfDocument(document: Document): Document[] {
+export function ancestorsOfDocument(document: Document): Document[] {
   const path = [document];
   for (let owner = documents.get(document)?.frameOwner; owner; owner = documents.get(owner.ownerDocument)?.frameOwner) {
     path.push(owner.ownerDocument);
@@ -3364,26 +3365,86 @@ type FrameList = {
   windows: Map<HTMLIFrameElement, FrameWindow>;
   names: Map<HTMLIFrameElement, { value: string }>;
   properties: Map<string, () => FrameWindow>;
+  namedWindows: Map<string, FrameWindow>;
 };
 
+const windowNameTags = new Set(["embed", "form", "img", "object"]);
+
+function windowElements(document: Document): Map<string, Element[]> {
+  const state = documents.get(document)!;
+  if (state.windowElements) return state.windowElements;
+  const elements = new Map<string, Element[]>();
+  function add(key: string | null, element: Element): void {
+    if (!key) return;
+    const matches = elements.get(key);
+    if (matches) matches.push(element);
+    else elements.set(key, [element]);
+  }
+  for (const node of descendants(document)) {
+    if (!implementsNode(node, Element)) continue;
+    const id = node.getAttributeNS(null, "id");
+    add(id, node);
+    if (node.namespaceURI === HTML_NAMESPACE && windowNameTags.has(node.localName)) {
+      const name = node.getAttributeNS(null, "name");
+      if (name !== id) add(name, node);
+    }
+  }
+  return state.windowElements = elements;
+}
+
+function windowNamedProperties(document: Document): object {
+  const target = Object.create(EventTarget.prototype);
+  Object.defineProperty(target, Symbol.toStringTag, { value: "WindowProperties", configurable: true });
+  const lists = new Map<string, WeakRef<HTMLCollection<Element>>>();
+  const lookup = (key: PropertyKey) => {
+    if (typeof key !== "string" || !key || Reflect.has(target, key)) return undefined;
+    const frame = documents.get(document)?.frames?.namedWindows.get(key);
+    if (frame) return frame;
+    const matches = windowElements(document).get(key);
+    if (!matches || matches.length === 1) return matches?.[0];
+    const cached = lists.get(key)?.deref();
+    if (cached) return cached;
+    const list = new HTMLCollection(() => windowElements(document).get(key) ?? []);
+    lists.set(key, new WeakRef(list));
+    return list;
+  };
+  return new Proxy(target, {
+    get(target, key, receiver) {
+      return lookup(key) ?? Reflect.get(target, key, receiver);
+    },
+    has(target, key) { return Reflect.has(target, key) || lookup(key) !== undefined; },
+    getOwnPropertyDescriptor(target, key) {
+      const value = lookup(key);
+      return value === undefined ? Reflect.getOwnPropertyDescriptor(target, key) :
+        { value, writable: true, enumerable: false, configurable: true };
+    },
+    // An assignment on Window or Window.prototype may shadow a name. The
+    // named properties object itself does not store expandos for DOM names.
+    defineProperty(target, key, descriptor) {
+      return Reflect.has(target, key) && Reflect.defineProperty(target, key, descriptor);
+    },
+    deleteProperty(target, key) { return Reflect.has(target, key) && Reflect.deleteProperty(target, key); },
+    setPrototypeOf(target, proto) { return Reflect.getPrototypeOf(target) === proto; },
+    preventExtensions() { return false; },
+  });
+}
+
 function updateFrameProperties(list: FrameList, document: Document): void {
-  // Tree order can differ from connection order after insertBefore.
+  // Indexed children are own properties. Their browsing-context names live below Window.prototype.
   const properties = new Map<string, FrameWindow>();
-  let index = 0;
-  for (const node of shadowIncludingDescendants(document)) {
-    if (!implementsNode(node, HTMLIFrameElement)) continue;
-    const window = list.windows.get(node);
-    if (!window) continue;
-    properties.set(String(index++), window);
+  list.namedWindows.clear();
+  for (const [node, window] of list.windows) {
+    if (rootOf(node) !== document) continue;
+    properties.set(String(properties.size), window);
     const name = list.names.get(node)?.value;
-    if (name && !properties.has(name)) properties.set(name, window);
+    if (name && !list.namedWindows.has(name)) list.namedWindows.set(name, window);
   }
   for (const [key, get] of list.properties) {
     if (Object.getOwnPropertyDescriptor(list.global, key)?.get === get) delete list.global[key];
   }
   list.properties.clear();
   for (const [key, window] of properties) {
-    if (key in list.global) continue;
+    if (Object.hasOwn(list.global, key)) continue;
     const get = () => window;
     Object.defineProperty(list.global, key, { get, configurable: true, enumerable: true });
     list.properties.set(key, get);
@@ -3411,15 +3472,17 @@ function navigateFrame(frame: HTMLIFrameElement, connected: boolean): void {
   const inline = frame.getAttribute("srcdoc");
   const src = frame.getAttribute("src")?.trim() || "about:blank";
   const target = inline !== null ? "about:srcdoc" : src === "about:blank" ? src : frameURL(src, base)?.href;
-  const origin = frameURL(state.fallbackBase ?? document.URL, base)?.origin;
+  const serviceBase = documentServiceBase(document);
+  const origin = frameURL(serviceBase, base)?.origin;
   const allowed = (url: string) => {
     const parsed = frameURL(url, base);
     return parsed && parsed.origin === origin && /^https?:/.test(parsed.href) && !parsed.username && !parsed.password;
   };
-  const opaque = frame.hasAttribute("sandbox") || !target ||
-    (inline === null && target !== "about:blank" && !allowed(target));
+  const opaque = frame.hasAttribute("sandbox") ||
+    (target !== undefined && inline === null && target !== "about:blank" && !allowed(target));
   const install = (url: string, quirks: QuirksMode, denied: boolean, reuse = false) => {
-    const content = list.attach(nodeId(frame), frame, /^https?:/.test(url) ? url : base, url, quirks, denied, reuse);
+    const engineBase = /^https?:/.test(url) ? url : /^https?:/.test(base) ? base : serviceBase;
+    const content = list.attach(nodeId(frame), frame, engineBase, url, quirks, denied, reuse);
     list.windows.set(frame, content.window);
     list.children.delete(frame);
     if (!denied) {
@@ -3465,7 +3528,12 @@ function navigateFrame(frame: HTMLIFrameElement, connected: boolean): void {
         if (opaque) return;
         const reuse = list.initial.has(frame);
         if (target === "about:blank") { install(target, 2, false); return; }
-        let url = target!;
+        if (target === undefined) {
+          list.initial.delete(frame);
+          install("about:blank#blocked", 2, false, reuse);
+          return;
+        }
+        let url = target;
         let html = inline;
         if (html === null) {
           const response = await state.frameNetwork!.fetch(url, { signal: controller.signal });
@@ -3529,12 +3597,12 @@ export function installFrames(global: Record<PropertyKey, unknown>, document: Do
       const view = documents.get(document)!.view;
       if (view) dispatchTrustedEvent(view, new FocusEvent(type), time);
     },
-    windows: new Map(), names: new Map(), properties: new Map(), loads: new Map(), opaque: new Set(), initial: new Set(),
+    windows: new Map(), names: new Map(), properties: new Map(), namedWindows: new Map(), loads: new Map(), opaque: new Set(), initial: new Set(),
   };
   documents.get(document)!.frames = list;
   Object.defineProperties(global, {
     frames: { get: () => global, configurable: true, enumerable: true },
-    length: { get: () => list.windows.size, configurable: true, enumerable: true },
+    length: { get: () => list.properties.size, configurable: true, enumerable: true },
   });
   for (const node of shadowIncludingDescendants(document)) {
     if (implementsNode(node, HTMLIFrameElement)) connectFrame(node);
@@ -3688,7 +3756,7 @@ export function dispatchImageResult(document: Document, id: number, generation: 
 }
 
 Object.defineProperty(HTMLImageElement.prototype, Symbol.toStringTag, { value: "HTMLImageElement", configurable: true });
-reflect(HTMLImageElement.prototype, { alt: "alt", srcset: "srcset", sizes: "sizes", loading: "loading", crossOrigin: "crossorigin" });
+reflect(HTMLImageElement.prototype, { name: "name", alt: "alt", srcset: "srcset", sizes: "sizes", loading: "loading", crossOrigin: "crossorigin" });
 
 export class HTMLAnchorElement extends HTMLElement {
   get href(): string { return resolvedURL(this, "href"); }
@@ -3738,6 +3806,7 @@ export function defineElementInterface(type: typeof HTMLElement, ...localNames: 
 }
 
 function treeChanged(parent: Node, child: Node, inserted: boolean): void {
+  documents.get(ownerOf(parent))!.windowElements = undefined;
   if (nodeState(parent).editable) updateEditability(child, inserted);
   selectionTreeChanged(ownerOf(parent));
   for (let node: Node | null = parent; node !== null; node = node.parentNode) {
@@ -4693,9 +4762,16 @@ function storeAttribute(element: Element, attribute: Attribute): void {
   }
 }
 
+function invalidateWindowName(element: Element, attribute: Attribute): void {
+  if (attribute.namespaceURI === null && (attribute.localName === "id" || attribute.localName === "name")) {
+    documents.get(element.ownerDocument)!.windowElements = undefined;
+  }
+}
+
 function writeAttribute(element: Element, attribute: Attribute, initial = false): void {
   const oldValue = initial ? null : element.getAttributeNS(attribute.namespaceURI, attribute.localName);
   storeAttribute(element, attribute);
+  invalidateWindowName(element, attribute);
   const journal = journalFor(element);
   if (journal !== null) {
     journal.record(Opcode.SetAttr, nodeId(element), attributeAtomFor(journal, attribute), attribute.value);
@@ -4712,6 +4788,7 @@ function eraseAttribute(element: Element, attribute: Attribute): void {
   const key = attributeKey(attribute.namespaceURI, attribute.localName);
   detachAttr(element, key, attribute);
   nodeState(element).attributes!.delete(key);
+  invalidateWindowName(element, attribute);
   const journal = journalFor(element);
   if (journal !== null) {
     journal.record(Opcode.RemoveAttr, nodeId(element), attributeAtomFor(journal, attribute), 0);
@@ -4871,7 +4948,7 @@ function demoteSubtree(sourceJournal: Journal, targetDoc: Document, root: Node):
     if (state.shadow !== undefined) detachAndRelease(state.shadow);
     if (id !== 0 && !implementsNode(node, Document)) {
       if (state.tracked !== undefined) {
-        cleanupNodes.unregister(node);
+        state.tracked.tracker.cleanup.unregister(node);
         tracker?.index.delete(id);
         state.tracked = undefined;
       }
@@ -5108,7 +5185,8 @@ export function bootstrapDocument(
 ): Document {
   const allocator = { nextSlot: (documentId & MAX_SLOT) + 1 };
   const document = new Document(journal, documentId, quirks, allocator, true);
-  runtimeNodes.set(journal, { journal, index: new Map() });
+  // Registry holdings include the node tracker and its realm. Retire both with this journal.
+  runtimeNodes.set(journal, { journal, index: new Map(), cleanup: new FinalizationRegistry(releaseCollectedNode) });
   rememberNode(journal, nodeState(document), document, false);
   const byId = new Map<number, Node>([[documentId, document]]);
   const atoms = new Map<number, JournalAtom>();
@@ -5242,17 +5320,21 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   realmDocument = document;
   const state = documents.get(document)!;
   state.ready = "loading";
-  state.view = installWindowEventTarget(global);
+  const { view, windowType } = installDocumentWindow(global, windowNamedProperties(document));
+  state.view = view;
   if (state.packedEditingRoots) {
     for (const root of state.packedEditingRoots) updateEditability(root, isEditable(root.parentElement));
     delete state.packedEditingRoots;
   }
   observeListenerFlags(state.view, flags => state.journal?.record(Opcode.Listeners, 0, flags, 0));
   if (options?.url !== undefined) state.url = options.url;
-  state.fallbackBase = options?.fallbackBase;
+  state.frameServiceBase = options?.fallbackBase;
+  state.fallbackBase = options?.url === "about:blank#blocked" ? options.url
+    : options?.frameElement && (options.url === "about:blank" || options.url === "about:srcdoc")
+      ? options.frameElement.ownerDocument.baseURI : options?.fallbackBase;
   installCustomElements(global, document);
   const interfaces = {
-    Window, Node, Element, CharacterData, Text, Comment, DocumentFragment,
+    Window: windowType, Node, Element, CharacterData, Text, Comment, DocumentFragment,
     Document, XMLDocument, DOMParser, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
     PointerEvent, WheelEvent, InputEvent, SubmitEvent, ErrorEvent, ProgressEvent,
     CSSStyleSheet, CSSRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
@@ -5317,7 +5399,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       report(error);
     };
   }
-  if (options?.frameElement && options.url === "about:blank" && !document.documentElement) {
+  if (options?.frameElement && (options.url === "about:blank" || options.url === "about:blank#blocked") && !document.documentElement) {
     const html = document.appendChild(document.createElement("html"));
     html.append(document.createElement("head"), document.createElement("body"));
   }
@@ -5330,6 +5412,9 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   }
   return document;
 }
+
+/** The HTTP(S) base used by native services, including for an inherited origin. */
+export function documentServiceBase(document: Document): string { return documents.get(document)!.frameServiceBase ?? document.URL; }
 
 export function fallbackBaseURL(document: Document): string { return documents.get(document)!.fallbackBase ?? document.URL; }
 

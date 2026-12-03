@@ -27,6 +27,7 @@ pub(crate) struct InputRouter {
     inside: bool,
     buttons: u16,
     mouse_target: DocumentNode,
+    drop_document: Option<DocumentId>,
     touches: HashMap<(DeviceId, u64), Contact>,
     touch_id: i32,
     request: u32,
@@ -41,6 +42,7 @@ impl Default for InputRouter {
             inside: false,
             buttons: 0,
             mouse_target: NO_TARGET,
+            drop_document: None,
             touches: HashMap::new(),
             touch_id: 1,
             request: 0,
@@ -191,9 +193,19 @@ impl InputRouter {
             snapshot: snapshot.filter(|hit| hit.viewport == viewport),
         };
         let target = match &drop {
-            squark_types::host::DropInput::Hover { css, .. }
-            | squark_types::host::DropInput::Drop { css, .. } => view.target(*css),
-            squark_types::host::DropInput::Leave { .. } => NO_TARGET,
+            squark_types::host::DropInput::Hover { css, .. } => {
+                let target = view.target(*css);
+                self.drop_document = Some(target.document);
+                target
+            }
+            squark_types::host::DropInput::Drop { css, .. } => {
+                self.drop_document = None;
+                view.target(*css)
+            }
+            squark_types::host::DropInput::Leave { .. } => self
+                .drop_document
+                .take()
+                .map_or(NO_TARGET, |document| document.node(NodeId::NONE)),
         };
         self.make_task(
             target,
@@ -1068,5 +1080,257 @@ mod tests {
             color.rgba,
             [221.0 / 255.0, 102.0 / 255.0, 34.0 / 255.0, 1.0]
         );
+    }
+
+    #[test]
+    fn drop_leave_targets_last_hovered_document_and_resets_after_drop() {
+        use std::collections::BTreeMap;
+
+        use squark_paint::{CommittedFrame, build_window_frame};
+        use squark_types::{
+            Rect, Size,
+            fragment::{
+                AtomId, DisplayKind, Edges, Fragment, FragmentContent, FragmentId, FragmentKind,
+                FragmentTree, Links, MirrorRead, NodeKind, NodeRead, PaintColor, PaintValues,
+            },
+            host::DropInput,
+            render::{EmbeddedDocument, FrameId, ResourceSeq},
+        };
+
+        struct MiniMirror {
+            doc: NodeId,
+            child: NodeId,
+        }
+        impl MirrorRead for MiniMirror {
+            fn document(&self) -> NodeId {
+                self.doc
+            }
+            fn node(&self, id: NodeId) -> Option<NodeRead<'_>> {
+                Some(NodeRead {
+                    kind: if id == self.doc {
+                        NodeKind::Document
+                    } else {
+                        NodeKind::Element
+                    },
+                    links: Links {
+                        parent: (id == self.child).then_some(self.doc),
+                        ..Links::default()
+                    },
+                    name: None,
+                    attrs: Vec::new(),
+                    text: None,
+                    state: Default::default(),
+                    own: Default::default(),
+                    descendants: Default::default(),
+                    listeners: Default::default(),
+                })
+            }
+            fn atom(&self, _id: AtomId) -> Option<&[u16]> {
+                None
+            }
+        }
+
+        let make_fragment = |id, owner, kind, parent, children: &[FragmentId], rect| {
+            let mut style = PaintValues::default();
+            style.stacking.display = DisplayKind::Block;
+            style.art.background_color = PaintColor::srgb(1.0, 1.0, 1.0, 1.0);
+            Fragment {
+                id,
+                owner,
+                kind,
+                parent,
+                containing_block: parent,
+                children: children.to_vec().into_boxed_slice(),
+                border_box: rect,
+                padding: Edges::default(),
+                border: Edges::default(),
+                first_baseline: None,
+                last_baseline: None,
+                scrollable_overflow: rect,
+                scroll: None,
+                sticky: None,
+                content: FragmentContent::None,
+                style: Arc::new(style),
+            }
+        };
+
+        let root_doc = NodeId::new(1, 0).unwrap();
+        let iframe_owner = NodeId::new(2, 0).unwrap();
+        let child_doc = DocumentId(3);
+        let child_root = NodeId::new(1, 0).unwrap();
+        let child_node = NodeId::new(7, 0).unwrap();
+        let root_tree = FragmentTree {
+            root: FragmentId(1),
+            ime_area: None,
+            caret: None,
+            nodes: BTreeMap::from([
+                (
+                    FragmentId(1),
+                    make_fragment(
+                        FragmentId(1),
+                        root_doc,
+                        FragmentKind::Viewport,
+                        None,
+                        &[FragmentId(2)],
+                        Rect::new(0.0, 0.0, 200.0, 100.0),
+                    ),
+                ),
+                (
+                    FragmentId(2),
+                    make_fragment(
+                        FragmentId(2),
+                        iframe_owner,
+                        FragmentKind::EmbeddedDocument,
+                        Some(FragmentId(1)),
+                        &[],
+                        Rect::new(50.0, 10.0, 100.0, 80.0),
+                    ),
+                ),
+            ]),
+            generation: 1,
+        };
+        let child_tree = FragmentTree {
+            root: FragmentId(1),
+            ime_area: None,
+            caret: None,
+            nodes: BTreeMap::from([
+                (
+                    FragmentId(1),
+                    make_fragment(
+                        FragmentId(1),
+                        child_root,
+                        FragmentKind::Viewport,
+                        None,
+                        &[FragmentId(2)],
+                        Rect::new(0.0, 0.0, 100.0, 80.0),
+                    ),
+                ),
+                (
+                    FragmentId(2),
+                    make_fragment(
+                        FragmentId(2),
+                        child_node,
+                        FragmentKind::Box,
+                        Some(FragmentId(1)),
+                        &[],
+                        Rect::new(0.0, 0.0, 100.0, 80.0),
+                    ),
+                ),
+            ]),
+            generation: 1,
+        };
+        let root_mirror = MiniMirror {
+            doc: root_doc,
+            child: iframe_owner,
+        };
+        let child_mirror = MiniMirror {
+            doc: child_root,
+            child: child_node,
+        };
+        let frame = build_window_frame(
+            DocumentId::ROOT,
+            &root_tree,
+            &root_mirror,
+            ResourceSeq(0),
+            1.0,
+            squark_types::render::WindowDocuments {
+                children: &[EmbeddedDocument {
+                    id: child_doc,
+                    owner: DocumentId::ROOT.node(iframe_owner),
+                    fragments: &child_tree,
+                    mirror: &child_mirror,
+                }],
+                menu: None,
+            },
+            squark_paint::SelectionPaint {
+                focus: Default::default(),
+                caret_visible: true,
+            },
+        )
+        .unwrap();
+        let viewport = Viewport {
+            css: Size {
+                width: 200.0,
+                height: 100.0,
+            },
+            device: [200, 100],
+            scale: 1.0,
+            epoch: 1,
+        };
+        let committed = CommittedFrame {
+            id: FrameId(1),
+            viewport,
+            frame,
+            publication: None,
+            drag_overlay: None,
+        };
+        let snapshot = HitSnapshot::new(&committed);
+        let mut router = InputRouter::default();
+        let now = Instant::now();
+
+        let hover = router.drop_task(
+            DropInput::Hover {
+                css: Point { x: 80.0, y: 40.0 },
+                mimes: Box::new(["text/plain".into()]),
+            },
+            now,
+            viewport,
+            Some(&snapshot),
+        );
+        assert_eq!(hover.document, child_doc);
+        assert_eq!(hover.target, child_node);
+
+        // Leave addresses the previously hovered child document.
+        let leave = router.drop_task(
+            DropInput::Leave {
+                css: Point { x: 0.0, y: 0.0 },
+            },
+            now,
+            viewport,
+            Some(&snapshot),
+        );
+        assert_eq!(leave.document, child_doc);
+        assert!(leave.target.is_none());
+
+        // A second leave with no active hover falls back to root.
+        let leave_again = router.drop_task(
+            DropInput::Leave {
+                css: Point { x: 0.0, y: 0.0 },
+            },
+            now,
+            viewport,
+            Some(&snapshot),
+        );
+        assert_eq!(leave_again.document, DocumentId::ROOT);
+
+        // Hover then drop clears tracked document so a subsequent leave falls back to root.
+        let _ = router.drop_task(
+            DropInput::Hover {
+                css: Point { x: 80.0, y: 40.0 },
+                mimes: Box::new([]),
+            },
+            now,
+            viewport,
+            Some(&snapshot),
+        );
+        let dropped = router.drop_task(
+            DropInput::Drop {
+                css: Point { x: 80.0, y: 40.0 },
+                files: Box::new([]),
+            },
+            now,
+            viewport,
+            Some(&snapshot),
+        );
+        assert_eq!(dropped.document, child_doc);
+        let after_drop = router.drop_task(
+            DropInput::Leave {
+                css: Point { x: 0.0, y: 0.0 },
+            },
+            now,
+            viewport,
+            Some(&snapshot),
+        );
+        assert_eq!(after_drop.document, DocumentId::ROOT);
     }
 }

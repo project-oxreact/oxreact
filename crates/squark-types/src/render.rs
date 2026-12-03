@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    DocumentId, NodeId, Point, Size,
+    DocumentId, DocumentNode, NodeId, Point, Size,
     fragment::{FragmentTree, MirrorRead},
 };
 
@@ -109,10 +109,15 @@ impl fmt::Display for PaintError {
 
 impl std::error::Error for PaintError {}
 
-/// Description of an active in-page drag image, in document-local CSS coordinates.
+/// Description of an active in-page drag image.
+///
+/// `target` identifies the dragged element in its owning document; `hotspot` is
+/// the offset from that element's top-left corner to the pointer in the owning
+/// document's CSS pixels; `pointer` is the current pointer position in window
+/// viewport CSS pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DragImageSpec {
-    pub target: NodeId,
+    pub target: DocumentNode,
     pub hotspot: Point,
     pub pointer: Point,
     pub dpr: f64,
@@ -121,8 +126,15 @@ pub struct DragImageSpec {
 /// Resource fallback for a detached `<img>` or `<canvas>` passed to `DataTransfer.setDragImage`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DragImageFallback {
-    Image { key: ImageKey, size: Size },
-    Canvas { id: NodeId, size: Size },
+    Image {
+        document: DocumentId,
+        key: ImageKey,
+        size: Size,
+    },
+    Canvas {
+        id: DocumentNode,
+        size: Size,
+    },
 }
 
 /// Focus sampled on the document thread after rendering callbacks, for one window commit.
@@ -160,6 +172,33 @@ impl fmt::Debug for EmbeddedDocument<'_> {
     }
 }
 
+/// Additional documents painted in one window presentation. Iframes paint
+/// at their DOM owners. The private menu paints last in window coordinates.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct WindowDocuments<'a> {
+    pub children: &'a [EmbeddedDocument<'a>],
+    pub menu: Option<MenuSnapshot<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct MenuSnapshot<'a> {
+    pub active: bool,
+    pub id: DocumentId,
+    pub fragments: &'a FragmentTree,
+    pub mirror: &'a dyn MirrorRead,
+    /// App viewport below the measured bar, in window CSS pixels.
+    pub app_viewport: crate::Rect,
+}
+
+impl fmt::Debug for MenuSnapshot<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MenuSnapshot")
+            .field("id", &self.id)
+            .field("app_viewport", &self.app_viewport)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Document-thread paint hooks. Only the render-side crates see the resulting frame.
 pub trait FramePainter {
     fn document_id(&self) -> DocumentId {
@@ -178,7 +217,7 @@ pub trait FramePainter {
         tick: &FrameTick,
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
-        _children: &[EmbeddedDocument<'_>],
+        _documents: WindowDocuments<'_>,
         _focus: FrameFocus,
     ) -> Result<FrameId, PaintError> {
         self.commit(tick, fragments, mirror)

@@ -1196,3 +1196,549 @@ fn only_the_active_sibling_document_paints_its_insertion_caret() {
         .unwrap();
     assert!(sample(&mut runner, 8, 506).1.is_empty());
 }
+
+#[test]
+fn iframe_drag_image_follows_offset_clip_and_scroll_and_external_drop_routes_to_child() {
+    use squark_compositor::{Compositor, DragOverlaySlot, HitSnapshots};
+    use squark_types::{
+        DocumentId,
+        host::{DropInput, FileHandle, Input, InputTask, PointerKind, PointerType},
+        render::ResourceSeq,
+    };
+
+    support::initialize_v8();
+    let now = Instant::now();
+    let owned_pack = domparser_tests::open_basic_pack();
+    let pack = &owned_pack;
+    let (resources, _updates) = resource_channel();
+    let mailbox = Arc::<FrameMailbox>::default();
+    let hits = Arc::<HitSnapshots>::default();
+    let slot = Arc::<DragOverlaySlot>::default();
+    let root_painter = Painter::new(mailbox.clone(), resources.clone())
+        .with_hit_snapshots(hits.clone())
+        .with_drag_overlay(slot.clone());
+    let child_painters = root_painter.child_painters();
+    let mut compositor =
+        Compositor::new(mailbox.clone(), hits.clone()).with_drag_overlay(slot.clone());
+    let mut runner = DocumentRunner::new_with_frame_factory(
+        options(now, true),
+        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
+        Box::new(StaticDocument::from_pack(pack, URL.parse().unwrap(), resources.clone()).unwrap()),
+        Box::new(root_painter),
+        Instant::now,
+        Default::default(),
+        Some(Box::new(move |root, quirks, base| {
+            let child_resources = resources.child_document().unwrap();
+            Ok(ChildDocumentServices {
+                canvas: None,
+                engine: Box::new(
+                    StaticDocument::blank(
+                        pack,
+                        root,
+                        quirks,
+                        base.clone(),
+                        child_resources.clone(),
+                    )
+                    .unwrap(),
+                ),
+                painter: Box::new(child_painters(child_resources)),
+            })
+        })),
+    )
+    .unwrap();
+
+    runner
+        .eval(
+            r#"
+        document.body.innerHTML = '';
+        document.body.style.cssText = 'margin:0;width:320px;height:240px';
+        const parentZone = document.body.appendChild(document.createElement('div'));
+        parentZone.style.cssText = 'position:absolute;left:10px;top:10px;width:50px;height:50px';
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        frame.style.cssText = 'position:absolute;left:70px;top:40px;border:5px solid #000;padding:5px;width:160px;height:100px';
+        frame.srcdoc = `<!doctype html><style>
+            html, body { margin:0; padding:0; height:300px; }
+            #card { position:absolute; left:10px; top:30px; width:60px; height:50px; background:#0000ff; }
+            #drop { position:absolute; left:80px; top:40px; width:70px; height:60px; background:#00aa00; }
+        </style>
+        <div id="card" draggable="true"></div>
+        <div id="drop"></div>`;
+        globalThis.__frame = frame;
+        globalThis.__parentDrops = [];
+        globalThis.__childDrops = [];
+        parentZone.addEventListener('dragenter', e => { e.preventDefault(); __parentDrops.push(['enter', Math.round(e.clientX), Math.round(e.clientY)]); });
+        parentZone.addEventListener('dragover', e => { e.preventDefault(); __parentDrops.push(['over', Math.round(e.clientX), Math.round(e.clientY)]); });
+        parentZone.addEventListener('drop', e => { e.preventDefault(); __parentDrops.push(['drop', Math.round(e.clientX), Math.round(e.clientY), e.dataTransfer.files[0]?.name]); });
+    "#,
+        )
+        .unwrap();
+    network_tests::await_result(
+        &mut runner,
+        "__frame.contentDocument?.getElementById('card') ? true : null",
+    );
+    runner
+        .eval(
+            r#"
+        const w = __frame.contentWindow;
+        const d = __frame.contentDocument;
+        // Scroll child down by 40px: #card (layout y=30..80) becomes viewport y=-10..40 (top 10px clipped),
+        // #drop (layout y=40..100) becomes viewport y=0..60.
+        w.scrollTo(0, 40);
+        const drop = d.getElementById('drop');
+        drop.addEventListener('dragenter', e => { e.preventDefault(); parent.__childDrops.push(['enter', Math.round(e.clientX), Math.round(e.clientY)]); });
+        drop.addEventListener('dragover', e => { e.preventDefault(); parent.__childDrops.push(['over', Math.round(e.clientX), Math.round(e.clientY)]); });
+        drop.addEventListener('drop', e => { e.preventDefault(); parent.__childDrops.push(['drop', Math.round(e.clientX), Math.round(e.clientY), e.dataTransfer.files[0]?.name]); });
+    "#,
+        )
+        .unwrap();
+
+    let t = tick(now, 1, 16);
+    runner.frame(t).unwrap();
+    compositor
+        .adopt_latest(t.viewport, ResourceSeq(u64::MAX))
+        .unwrap();
+    assert!(compositor.mark_presented());
+    let snapshot = hits.latest().unwrap();
+
+    // Iframe content origin in window space is (70+5+5, 40+5+5) = (80, 50).
+    // #card visible rect in window space is (90..150, 50..90).
+    // Press at window (105, 65) -> child viewport (25, 15).
+    // Card unclipped viewport rect is (10, -10, 60, 50) -> unclipped hotspot = (15, 25);
+    // top 10px clipped -> clipped drag image size 60x40, adjusted hotspot = (15, 15).
+    // Drag to window (140, 85) -> drag image origin = (125, 70).
+    let pointer_at = {
+        let snapshot = snapshot.clone();
+        move |req: u32, kind: PointerKind, x: f32, y: f32, buttons: u16| {
+            let css = Point { x, y };
+            let hit = squark_paint::hit_test(&snapshot, css).unwrap();
+            DocumentTask::Input {
+                coordinates: Some(snapshot.clone()),
+                reply: None,
+                task: InputTask {
+                    document: hit.document,
+                    target: hit.target,
+                    related: NodeId::NONE,
+                    request: req,
+                    time: now + Duration::from_millis(u64::from(req)),
+                    modifiers: Default::default(),
+                    input: Input::Pointer {
+                        kind,
+                        boundary_update: false,
+                        scrollbar: false,
+                        click_count: None,
+                        id: 1,
+                        device: PointerType::Mouse,
+                        primary: true,
+                        css,
+                        pressure: 0.5,
+                        button: if kind == PointerKind::Move { -1 } else { 0 },
+                        buttons,
+                        samples: Box::default(),
+                    },
+                },
+            }
+        }
+    };
+    let drop_at = {
+        let snapshot = snapshot.clone();
+        move |req: u32, x: f32, y: f32, drop: DropInput| {
+            let hit = squark_paint::hit_test(&snapshot, Point { x, y }).unwrap();
+            DocumentTask::Input {
+                coordinates: Some(snapshot.clone()),
+                reply: None,
+                task: InputTask {
+                    document: hit.document,
+                    target: hit.target,
+                    related: NodeId::NONE,
+                    request: req,
+                    time: now + Duration::from_millis(u64::from(req)),
+                    modifiers: Default::default(),
+                    input: Input::Drop(drop),
+                },
+            }
+        }
+    };
+    let sample_file = |name: &str| FileHandle {
+        name: name.into(),
+        mime: "text/plain".into(),
+        last_modified_ms: 1000,
+        bytes: Arc::from(&b"hi"[..]),
+    };
+
+    let child_hit = squark_paint::hit_test(&snapshot, Point { x: 185.0, y: 75.0 }).unwrap();
+    assert_ne!(child_hit.document, DocumentId::ROOT);
+    let parent_hit = squark_paint::hit_test(&snapshot, Point { x: 30.0, y: 35.0 }).unwrap();
+    assert_eq!(parent_hit.document, DocumentId::ROOT);
+
+    let slot_check = slot.clone();
+    let (tx, rx) = mpsc::channel();
+    tx.send(pointer_at(1, PointerKind::Down, 105.0, 65.0, 1))
+        .unwrap();
+    tx.send(pointer_at(2, PointerKind::Move, 140.0, 85.0, 1))
+        .unwrap();
+    let (mid_reply, mid_wait) = mpsc::channel();
+    tx.send(DocumentTask::Eval {
+        script: "true".into(),
+        reply: mid_reply,
+    })
+    .unwrap();
+
+    let driver = std::thread::spawn(move || {
+        mid_wait.recv().unwrap().unwrap();
+        let (_, overlay) = slot_check.snapshot();
+        let overlay = overlay.expect("iframe drag must publish DragOverlay");
+        assert_eq!(overlay.document, child_hit.document);
+        assert_eq!(
+            overlay.image.size,
+            squark_types::Size {
+                width: 60.0,
+                height: 40.0
+            }
+        );
+        assert_eq!(overlay.hotspot, Point { x: 15.0, y: 15.0 });
+        assert_eq!(overlay.origin(), Point { x: 125.0, y: 70.0 });
+
+        // Move drag image inside iframe.
+        tx.send(pointer_at(3, PointerKind::Move, 160.0, 95.0, 1))
+            .unwrap();
+        let (move_reply, move_wait) = mpsc::channel();
+        tx.send(DocumentTask::Eval {
+            script: "true".into(),
+            reply: move_reply,
+        })
+        .unwrap();
+        move_wait.recv().unwrap().unwrap();
+        let (_, moved) = slot_check.snapshot();
+        assert_eq!(moved.unwrap().origin(), Point { x: 145.0, y: 80.0 });
+
+        // Release -> overlay clears.
+        tx.send(pointer_at(4, PointerKind::Up, 160.0, 95.0, 0))
+            .unwrap();
+        let (up_reply, up_wait) = mpsc::channel();
+        tx.send(DocumentTask::Eval {
+            script: "true".into(),
+            reply: up_reply,
+        })
+        .unwrap();
+        up_wait.recv().unwrap().unwrap();
+        assert!(slot_check.snapshot().1.is_none());
+
+        // External file drop over iframe (window 185,75 -> child-local 105,25).
+        tx.send(drop_at(
+            5,
+            185.0,
+            75.0,
+            DropInput::Hover {
+                css: Point { x: 185.0, y: 75.0 },
+                mimes: Box::new(["text/plain".into()]),
+            },
+        ))
+        .unwrap();
+        tx.send(drop_at(
+            6,
+            185.0,
+            75.0,
+            DropInput::Drop {
+                css: Point { x: 185.0, y: 75.0 },
+                files: Box::new([sample_file("child.txt")]),
+            },
+        ))
+        .unwrap();
+
+        // External file drop over parent outside iframe (window 30,35 -> parent 30,35).
+        tx.send(drop_at(
+            7,
+            30.0,
+            35.0,
+            DropInput::Hover {
+                css: Point { x: 30.0, y: 35.0 },
+                mimes: Box::new(["text/plain".into()]),
+            },
+        ))
+        .unwrap();
+        tx.send(drop_at(
+            8,
+            30.0,
+            35.0,
+            DropInput::Drop {
+                css: Point { x: 30.0, y: 35.0 },
+                files: Box::new([sample_file("parent.txt")]),
+            },
+        ))
+        .unwrap();
+
+        let (done_reply, done_wait) = mpsc::channel();
+        tx.send(DocumentTask::Eval {
+            script: "[__childDrops, __parentDrops]".into(),
+            reply: done_reply,
+        })
+        .unwrap();
+        let summary = done_wait.recv().unwrap().unwrap();
+        tx.send(DocumentTask::Shutdown).unwrap();
+        summary
+    });
+
+    runner.run(rx, |_| {}).unwrap();
+    let summary = driver.join().unwrap();
+    assert_eq!(
+        summary,
+        r#"[[["enter",80,45],["over",80,45],["drop",80,45,null],["enter",105,25],["over",105,25],["drop",105,25,"child.txt"]],[["enter",30,35],["over",30,35],["drop",30,35,"parent.txt"]]]"#
+    );
+}
+
+#[test]
+fn invalid_src_loads_a_readable_blank_document() {
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const f = document.createElement('iframe'), invalid = 'http://:80/invalid-url';
+        let loads = 0;
+        f.onload = () => loads++;
+        f.src = invalid;
+        document.body.append(f);
+        const win = f.contentWindow;
+        win.marker = 42;
+        [win.location.href, win.document.baseURI, loads]
+    "#
+            )
+            .unwrap(),
+        r#"["about:blank","http://squark.invalid/index.html",0]"#
+    );
+    assert_eq!(
+        network_tests::await_result(
+            &mut runner,
+            r#"
+        loads === 1 ? [win === f.contentWindow, win.marker, win.location.href, win.origin,
+        win.document.baseURI, win.document.body.localName, win.document.readyState] : null
+    "#
+        ),
+        r#"[true,42,"about:blank#blocked","http://squark.invalid","about:blank#blocked","body","complete"]"#
+    );
+    assert_eq!(runner.eval("win.document.body.appendChild(win.document.createElement('iframe')).contentDocument.baseURI").unwrap(), r#""about:blank#blocked""#);
+    runner.eval("f.srcdoc = '<p>replacement</p>'").unwrap();
+    network_tests::await_result(&mut runner, "loads === 2 ? true : null");
+    runner.eval("f.removeAttribute('srcdoc')").unwrap();
+    assert_eq!(
+        network_tests::await_result(
+            &mut runner,
+            "loads === 3 ? [win.location.href,win.document.body.textContent] : null"
+        ),
+        r#"["about:blank#blocked",""]"#
+    );
+}
+
+#[test]
+fn parent_observer_collects_entries_from_distinct_child_engines() {
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        const targets = [0, 1].map(i => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            f.style.cssText = 'position:fixed;top:0;width:60px;height:60px;border:0;left:' + (i * 80) + 'px';
+            const d = f.contentDocument, el = d.body.appendChild(d.createElement('div'));
+            el.style.cssText = 'position:fixed;left:0;top:0;width:80px;height:20px';
+            return el;
+        });
+        let batches = [];
+        const values = entries => entries.map(e => [targets.indexOf(e.target), e.intersectionRatio,
+            e.boundingClientRect.x, e.rootBounds.width, e instanceof IntersectionObserverEntry, e.time]);
+        const observer = new IntersectionObserver(entries => batches.push(values(entries)), {threshold:[0,1]});
+        for (const target of targets) { observer.observe(target); observer.observe(target); }
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert_eq!(
+        runner.eval("values(observer.takeRecords())").unwrap(),
+        "[[0,0.75,0,320,true,16],[1,0.75,0,320,true,16]]"
+    );
+    runner.eval("observer.unobserve(targets[0]); for (const target of targets) target.style.width = '40px'").unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("batches").unwrap(), "[[[1,1,0,320,true,32]]]");
+    runner
+        .eval("targets[1].ownerDocument.defaultView.frameElement.remove(); observer.disconnect()")
+        .unwrap();
+    runner.frame(tick(origin, 3, 48)).unwrap();
+    assert_eq!(runner.eval("batches.length").unwrap(), "1");
+}
+
+#[test]
+fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_removal() {
+    use squark_types::{
+        DocumentId,
+        host::{DropInput, Input, InputTask},
+    };
+
+    let now = Instant::now();
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner
+        .eval(
+            r#"
+        document.body.innerHTML = '';
+        document.body.style.cssText = 'margin:0;width:320px;height:200px';
+        const parentZone = document.body.appendChild(document.createElement('div'));
+        parentZone.style.cssText = 'position:absolute;left:10px;top:10px;width:80px;height:80px';
+        const makeFrame = (id, left) => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            f.id = id;
+            f.style.cssText = 'position:absolute;top:10px;border:0;width:90px;height:80px;left:' + left + 'px';
+            f.srcdoc = '<!doctype html><style>html,body{margin:0;width:90px;height:80px}#z{width:90px;height:80px}</style><div id=z></div>';
+            return f;
+        };
+        globalThis.__f1 = makeFrame('f1', 110);
+        globalThis.__f2 = makeFrame('f2', 220);
+        globalThis.__log = [];
+        globalThis.__wire = (name, el) => {
+            for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+                el.addEventListener(type, e => {
+                    if (type === 'dragenter' || type === 'dragover') e.preventDefault();
+                    window.__log.push(name + ':' + type);
+                });
+            }
+        };
+        __wire('parent', parentZone);
+    "#,
+        )
+        .unwrap();
+    network_tests::await_result(
+        &mut runner,
+        "(__f1.contentDocument?.getElementById('z') && __f2.contentDocument?.getElementById('z')) ? true : null",
+    );
+    runner
+        .eval(
+            r#"
+        __wire('f1', __f1.contentDocument.getElementById('z'));
+        __wire('f2', __f2.contentDocument.getElementById('z'));
+    "#,
+        )
+        .unwrap();
+
+    runner.frame(tick(now, 1, 16)).unwrap();
+    let snapshot = Arc::new(squark_paint::HitSnapshot::new(
+        &mailbox.take_latest().unwrap(),
+    ));
+    let parent_pt = Point { x: 50.0, y: 50.0 };
+    let f1_pt = Point { x: 150.0, y: 50.0 };
+    let f2_pt = Point { x: 260.0, y: 50.0 };
+    assert_eq!(
+        squark_paint::hit_test(&snapshot, parent_pt)
+            .unwrap()
+            .document,
+        DocumentId::ROOT
+    );
+    let f1_doc = squark_paint::hit_test(&snapshot, f1_pt).unwrap().document;
+    let f2_doc = squark_paint::hit_test(&snapshot, f2_pt).unwrap().document;
+    assert_ne!(f1_doc, DocumentId::ROOT);
+    assert_ne!(f2_doc, DocumentId::ROOT);
+    assert_ne!(f1_doc, f2_doc);
+
+    let hover = move |req: u32, snap: &Arc<squark_paint::HitSnapshot>, pt: Point| {
+        let hit = squark_paint::hit_test(snap, pt).unwrap();
+        DocumentTask::Input {
+            coordinates: Some(snap.clone()),
+            reply: None,
+            task: InputTask {
+                document: hit.document,
+                target: hit.target,
+                related: NodeId::NONE,
+                request: req,
+                time: now + Duration::from_millis(u64::from(req)),
+                modifiers: Default::default(),
+                input: Input::Drop(DropInput::Hover {
+                    css: pt,
+                    mimes: Box::new(["text/plain".into()]),
+                }),
+            },
+        }
+    };
+    let leave = move |req: u32, snap: &Arc<squark_paint::HitSnapshot>, doc: DocumentId| {
+        DocumentTask::Input {
+            coordinates: Some(snap.clone()),
+            reply: None,
+            task: InputTask {
+                document: doc,
+                target: NodeId::NONE,
+                related: NodeId::NONE,
+                request: req,
+                time: now + Duration::from_millis(u64::from(req)),
+                modifiers: Default::default(),
+                input: Input::Drop(DropInput::Leave {
+                    css: Point { x: 0.0, y: 0.0 },
+                }),
+            },
+        }
+    };
+
+    let (tx, rx) = mpsc::channel();
+    let driver = std::thread::spawn(move || {
+        let eval = |tx: &mpsc::Sender<DocumentTask>, script: &str| {
+            let (reply, wait) = mpsc::channel();
+            tx.send(DocumentTask::Eval {
+                script: script.into(),
+                reply,
+            })
+            .unwrap();
+            wait.recv().unwrap().unwrap()
+        };
+
+        // 1. Parent -> child iframe f1: parent gets dragleave before f1 gets dragenter/dragover.
+        tx.send(hover(1, &snapshot, parent_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["parent:dragenter","parent:dragover"]"#
+        );
+        tx.send(hover(2, &snapshot, f1_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["parent:dragleave","f1:dragenter","f1:dragover"]"#
+        );
+
+        // 2. Child iframe f1 -> sibling iframe f2: f1 gets dragleave before f2 gets dragenter/dragover.
+        tx.send(hover(3, &snapshot, f2_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["f1:dragleave","f2:dragenter","f2:dragover"]"#
+        );
+
+        // 3. Sibling iframe f2 -> parent: f2 gets dragleave before parent gets dragenter/dragover.
+        tx.send(hover(4, &snapshot, parent_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["f2:dragleave","parent:dragenter","parent:dragover"]"#
+        );
+
+        // 4. Child iframe f1 -> out of window (Leave): even if Leave arrives with ROOT,
+        //    DocumentRunner delivers dragleave to the tracked child f1 and nothing to parent.
+        tx.send(hover(5, &snapshot, f1_pt)).unwrap();
+        let _ = eval(&tx, "__log.splice(0)");
+        tx.send(leave(6, &snapshot, DocumentId::ROOT)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["f1:dragleave"]"#);
+
+        // 5. Child iframe f1 removed mid-drag -> hover over parent: retired f1 gets no events,
+        //    parent receives dragenter/dragover.
+        tx.send(hover(7, &snapshot, f1_pt)).unwrap();
+        let _ = eval(&tx, "__log.splice(0); __f1.remove(); true");
+        tx.send(hover(8, &snapshot, parent_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["parent:dragenter","parent:dragover"]"#
+        );
+
+        // Stale hover addressed to retired f1 is discarded and does not disturb parent.
+        tx.send(hover(9, &snapshot, f1_pt)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), "[]");
+        tx.send(leave(10, &snapshot, DocumentId::ROOT)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["parent:dragleave"]"#);
+
+        tx.send(DocumentTask::Shutdown).unwrap();
+    });
+
+    runner.run(rx, |_| {}).unwrap();
+    driver.join().unwrap();
+}

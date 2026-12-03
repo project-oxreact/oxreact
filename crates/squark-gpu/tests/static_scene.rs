@@ -2245,7 +2245,7 @@ fn drag_image_overlay_composites_translucently_without_invalidating_tiles() {
         squark_paint::build_drag_image(
             &scene.tree,
             &scene.mirror,
-            blue_owner,
+            squark_types::DocumentId::ROOT.node(blue_owner),
             None,
             ResourceSeq(0),
             1.0,
@@ -2255,6 +2255,7 @@ fn drag_image_overlay_composites_translucently_without_invalidating_tiles() {
 
     // Composite at origin (80, 70): pointer (90, 80) - hotspot (10, 10).
     frame.drag_overlay = Some(squark_paint::DragOverlay {
+        document: squark_types::DocumentId::ROOT,
         image: Arc::clone(&drag_image),
         hotspot: Point { x: 10.0, y: 10.0 },
         pointer: Point { x: 90.0, y: 80.0 },
@@ -2291,6 +2292,7 @@ fn drag_image_overlay_composites_translucently_without_invalidating_tiles() {
 
     // Move overlay so its origin is (-5, -5) (partially clipped off top-left).
     frame.drag_overlay = Some(squark_paint::DragOverlay {
+        document: squark_types::DocumentId::ROOT,
         image: Arc::clone(&drag_image),
         hotspot: Point { x: 20.0, y: 20.0 },
         pointer: Point { x: 15.0, y: 15.0 },
@@ -2323,6 +2325,64 @@ fn drag_image_overlay_composites_translucently_without_invalidating_tiles() {
     };
     assert_eq!(gpu.tile_stats().rasterized, 0);
     assert_eq!(cleared.data, baseline.data);
+
+    // Child-document drag overlay resolves resources owned by its DocumentId.
+    let child_doc = squark_types::DocumentId(7);
+    let image_key = ImageKey(99);
+    let mut red_pixels = Vec::with_capacity(20 * 20 * 4);
+    for _ in 0..(20 * 20) {
+        red_pixels.extend_from_slice(&[255, 0, 0, 255]);
+    }
+    gpu.apply_resources([ResourceMessage {
+        document: child_doc,
+        seq: ResourceSeq(1),
+        update: ResourceUpdate::PutImage {
+            key: image_key,
+            bitmap: Bitmap {
+                size: [20, 20],
+                stride: 80,
+                format: BitmapFormat::Rgba8SrgbPremultiplied,
+                pixels: Arc::from(red_pixels),
+            },
+        },
+    }])
+    .unwrap();
+    let child_drag = Arc::new(
+        squark_paint::build_drag_image(
+            &scene.tree,
+            &scene.mirror,
+            child_doc.node(NodeId::new(99, 0).unwrap()),
+            Some(squark_types::render::DragImageFallback::Image {
+                document: child_doc,
+                key: image_key,
+                size: Size {
+                    width: 20.0,
+                    height: 20.0,
+                },
+            }),
+            ResourceSeq(1),
+            1.0,
+        )
+        .expect("child document image drag fallback"),
+    );
+    frame.drag_overlay = Some(squark_paint::DragOverlay {
+        document: child_doc,
+        image: child_drag,
+        hotspot: Point { x: 5.0, y: 5.0 },
+        pointer: Point { x: 105.0, y: 85.0 },
+    });
+    let child_composited = Pixels {
+        width: 160,
+        data: gpu.render_cached_rgba(&frame).unwrap(),
+    };
+    let child_px = child_composited.at(110, 90);
+    assert_eq!(child_px[0], 255);
+    assert_eq!(child_px[3], 255);
+    assert!(
+        child_px[1] > 40 && child_px[1] < 220 && child_px[1] == child_px[2],
+        "expected translucent red child-document drag image, got {child_px:?}"
+    );
+    assert_eq!(child_composited.at(99, 90), WHITE);
 }
 
 #[test]

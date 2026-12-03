@@ -663,7 +663,7 @@ impl FramePainter for Paint {
         let entry = match spec {
             Some(spec) => format!(
                 "drag-image:{}:{},{}:{},{}",
-                spec.target.raw(),
+                spec.target.node.raw(),
                 spec.hotspot.x,
                 spec.hotspot.y,
                 spec.pointer.x,

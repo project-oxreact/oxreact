@@ -525,7 +525,12 @@ export function dispatchTrustedEvent(target: EventTarget, event: Event, time?: n
 type WindowErrorHandler = (event: Event | string, source?: string, line?: number, column?: number, error?: unknown) => unknown;
 const windowErrorHandlers = new WeakMap<Window, { callback: WindowErrorHandler; listener: (event: Event) => void }>();
 
+const windowTargets = new WeakSet<object>();
 export class Window extends EventTarget {
+  static [Symbol.hasInstance](value: object): boolean {
+    return (this === Window && windowTargets.has(value)) || Function.prototype[Symbol.hasInstance].call(this, value);
+  }
+
   private constructor() {
     super();
     throw new TypeError("Illegal Window constructor");
@@ -560,6 +565,16 @@ export class Window extends EventTarget {
   }
 
   override [defaultPassive](): boolean { return true; }
+}
+
+/** Give each installed document its own Window prototype and named properties object. */
+export function installDocumentWindow(global: object, namedProperties: object) {
+  const windowType = function Window() { throw new TypeError("Illegal Window constructor"); };
+  Object.setPrototypeOf(windowType, EventTarget);
+  windowType.prototype = Object.create(namedProperties, Object.getOwnPropertyDescriptors(Window.prototype));
+  Object.defineProperty(windowType.prototype, "constructor", { value: windowType, writable: true, configurable: true });
+  windowTargets.add(global);
+  return { view: installWindowEventTarget(global, windowType.prototype), windowType };
 }
 
 const installedWindows = new WeakSet<object>();

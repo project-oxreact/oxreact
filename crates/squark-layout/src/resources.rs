@@ -36,6 +36,10 @@ impl Uploads {
         }
     }
 
+    pub fn document(&self) -> squark_types::DocumentId {
+        self.sender.document()
+    }
+
     pub fn send(&self, update: ResourceUpdate) -> Result<(), EngineError> {
         self.sender
             .send(update)
