@@ -332,3 +332,34 @@ fn related_realms_clone_into_the_receiver_and_reject_foreign_dom_objects() {
         [correct,received.source[1],source.byteLength,live,cloneError()]
     "#).unwrap(), r#"[true,6,0,"DataCloneError","DataCloneError"]"#);
 }
+
+#[test]
+fn attached_and_navigated_frames_share_the_window_session() {
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _updates) = real_frame_runner(&pack, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const first = document.body.appendChild(document.createElement('iframe'));
+        const second = document.body.appendChild(document.createElement('iframe'));
+        const observed = [];
+        onstorage = e => observed.push([e.key, e.newValue, e.storageArea === sessionStorage]);
+        sessionStorage.setItem('preview', 'root');
+        const initial = first.contentWindow.sessionStorage.preview;
+        second.contentWindow.sessionStorage.setItem('preview', 'sibling');
+        first.srcdoc = '<script>window.seen=sessionStorage.preview</script>';
+        [initial, sessionStorage.preview]
+    "#
+            )
+            .unwrap(),
+        r#"["root","sibling"]"#
+    );
+    assert_eq!(
+        network_tests::await_result(
+            &mut runner,
+            "first.contentWindow.seen && observed.length ? [first.contentWindow.seen,observed] : null"
+        ),
+        r#"["sibling",[["preview","sibling",true]]]"#
+    );
+}

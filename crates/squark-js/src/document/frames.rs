@@ -6,10 +6,13 @@ use std::{
     path::PathBuf,
     ptr::NonNull,
     rc::Rc,
+    sync::Arc,
     time::Instant,
 };
 
-use squark_types::{NodeId, engine::DocumentEngine, pack::QuirksMode, render::FramePainter};
+use squark_types::{
+    NodeId, engine::DocumentEngine, host::WindowSession, pack::QuirksMode, render::FramePainter,
+};
 use url::Url;
 use v8::{Function, FunctionCallbackArguments, Global, Local, Object, PinScope, ReturnValue};
 
@@ -95,6 +98,7 @@ pub(super) struct FrameTree<'engine> {
     factory: Box<ChildDocumentFactory<'engine>>,
     sources: SharedSources,
     storage: Option<PathBuf>,
+    session: Arc<WindowSession>,
     shutdown: DocumentShutdown,
     options: DocumentOptions,
     clock: Rc<dyn Fn() -> Instant>,
@@ -115,6 +119,7 @@ impl<'engine> FrameTree<'engine> {
         Self {
             factory,
             sources: sources.share(),
+            session: sources.session.clone(),
             storage: sources.storage_root.clone(),
             shutdown: sources.shutdown.clone(),
             options: options.clone(),
@@ -211,7 +216,12 @@ impl<'engine> FrameTree<'engine> {
         let (tick, media) = with_bridge(scope, |bridge| (bridge.input.tick, bridge.input.media));
         let mut sources =
             ScriptSources::from(self.sources.clone()).with_shutdown(self.shutdown.clone());
-        sources.storage_root.clone_from(&self.storage);
+        if !opaque {
+            sources.session.clone_from(&self.session);
+            sources.storage_root.clone_from(&self.storage);
+        } else {
+            sources.origins = Default::default();
+        }
         let init = RealmInit {
             options: DocumentOptions {
                 url: base.into(),
