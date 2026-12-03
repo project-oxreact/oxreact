@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use squark_types::NodeId;
+use squark_types::journal::DocumentSelection as Selection;
 use squark_types::journal::{
     AtomKind, DecodeError, ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, FontFaceAction,
     ListenerFlags, NO_STRING, NodeType, Opcode, RECORD_SIZE, Record, SELECTION_BACKWARD,
@@ -126,6 +127,7 @@ impl BatchDecoder {
         let flags_valid = match op {
             FontFace => FontFaceAction::from_raw(flags).is_some(),
             SetStyle => flags & !STYLE_IMPORTANT == 0,
+            DocumentSelection => flags & !(Selection::CARET | Selection::UPSTREAM) == 0,
             SetSelection => flags & !SELECTION_BACKWARD == 0,
             _ => flags == 0,
         };
@@ -261,6 +263,19 @@ impl BatchDecoder {
                 node(a)?;
                 if b > c {
                     return Err(Operand("selection start exceeds end"));
+                }
+            }
+            DocumentSelection => {
+                let units = (c != NO_STRING)
+                    .then(|| string(c))
+                    .transpose()?
+                    .map(|s| s.units());
+                if let Some(selection) = Selection::decode(record, units).map_err(Operand)? {
+                    node(a)?;
+                    node(b)?;
+                    if let Some(host) = selection.host {
+                        node(host.raw())?;
+                    }
                 }
             }
             SetPreedit => {
