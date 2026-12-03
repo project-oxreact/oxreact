@@ -101,6 +101,8 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
                     (document_tasks, wake_tasks),
                     document,
                     HostRuntime {
+                        location: None,
+                        window_context: None,
                         test_control: true,
                         clipboard: ClipboardMode::Memory(service_clipboard),
                         file_dialogs: FileDialogMode::Queued(service_file_dialogs),
@@ -194,7 +196,7 @@ struct Session {
 
 impl Session {
     fn select_menu_item(&mut self, selection: MenuSelection) -> bool {
-        let action = lock(&self.menu).resolve(selection);
+        let action = lock(&self.menu).resolve(&selection);
         action.is_none_or(|action| self.activate(action))
     }
 
@@ -208,6 +210,11 @@ impl Session {
                 let _ = self.tasks.send(DocumentTask::Menu(id));
                 true
             }
+            Activation::Edit(command) => {
+                let _ = self.tasks.send(DocumentTask::MenuEdit(command));
+                true
+            }
+            Activation::About(_) => true,
             Activation::Close | Activation::Quit => self.native.as_ref().is_some_and(|native| {
                 native.close_requested() == squark_types::native::CloseRequest::Prevent
             }),
@@ -293,6 +300,21 @@ impl Session {
                     let menu = lock(&self.menu).to_json();
                     control::send(reply, Ok(json!({ "menu": menu })));
                 }
+                Request::MenuSelect { path } => {
+                    let item = lock(&self.menu).item(&path);
+                    let Some(item) = item else {
+                        control::send(
+                            reply,
+                            Err(failure("ControlError", "no enabled menu item at that path")),
+                        );
+                        continue;
+                    };
+                    let keep_open = self.select_menu_item(item);
+                    control::send(reply, Ok(json!({"ok":true})));
+                    if !keep_open {
+                        break;
+                    }
+                }
                 Request::MenuActivate { id } => {
                     let activation = lock(&self.menu).command(&id);
                     match activation {
@@ -319,7 +341,7 @@ impl Session {
                         "windowId": AppWindowId::PRIMARY.to_string(), "label": "main", "focused": true, "ready": true
                     }]})),
                 ),
-                Request::OpenWindow {} => {
+                Request::OpenWindow { .. } => {
                     control::send(
                         reply,
                         Err(failure(

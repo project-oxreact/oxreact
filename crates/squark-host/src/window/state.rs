@@ -37,13 +37,14 @@ use crate::{
 };
 
 pub(super) struct WindowState {
+    lease: Option<super::context::Lease>,
     pub(super) label: String,
     window: Arc<Window>,
     pub(super) threads: Threads,
     proxy: WindowProxy,
     native: Option<NativeRuntime>,
     stores: ControlStores,
-    menu: MenuState,
+    pub(super) menu: MenuState,
     /// Waits for the page's verdict on menu and window shortcuts.
     key_decisions: Option<KeyDecisions<WindowAction>>,
     input: InputRouter,
@@ -71,10 +72,12 @@ impl WindowState {
         proxy: WindowProxy,
         native: Option<NativeRuntime>,
         stores: ControlStores,
+        lease: super::context::Lease,
     ) -> Self {
         let size = window.inner_size();
         let scale = window.scale_factor();
         let mut state = Self {
+            lease: Some(lease),
             label,
             window,
             threads,
@@ -196,7 +199,15 @@ impl WindowState {
     }
 
     pub(super) fn select_menu_item(&mut self, selection: MenuSelection) {
-        if let Some(activation) = self.menu.resolve(selection) {
+        if let Some(activation) = self.menu.resolve(&selection) {
+            #[cfg(target_os = "macos")]
+            if let Some(checked) = self.menu.checked(&selection) {
+                let _ = self.proxy.events.send_event(Event::MenuChecked(
+                    self.proxy.address,
+                    selection,
+                    checked,
+                ));
+            }
             self.activate(activation);
         }
     }
@@ -209,6 +220,23 @@ impl WindowState {
                     native.dispatcher.menu(&id);
                 }
                 let _ = self.threads.tasks.send(DocumentTask::Menu(id));
+            }
+            Activation::Edit(command) => {
+                let _ = self.threads.tasks.send(DocumentTask::MenuEdit(command));
+            }
+            Activation::About(info) => {
+                let title = info.name.unwrap_or_else(|| self.window.title());
+                let details = [info.version, info.comments, info.copyright, info.website]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                std::thread::spawn(move || {
+                    rfd::MessageDialog::new()
+                        .set_title(title)
+                        .set_description(details)
+                        .show();
+                });
             }
             Activation::Close => self.request_close(),
             Activation::Quit => {
@@ -240,7 +268,17 @@ impl WindowState {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn address(&self) -> super::WindowAddress {
+        self.proxy.address
+    }
+
+    pub(super) fn focus(&self) {
+        self.window.focus_window();
+    }
+
     pub(super) fn retire(&mut self) {
+        self.lease.take();
         self.detach_native();
         self.window.set_visible(false);
         self.threads.begin_stop();
@@ -374,6 +412,17 @@ impl WindowState {
             Request::MenuGet {} => {
                 control::send(reply, Ok(json!({ "menu": self.menu.to_json() })));
             }
+            Request::MenuSelect { path } => {
+                let result = self
+                    .menu
+                    .item(&path)
+                    .ok_or_else(|| failure("ControlError", "no enabled menu item at that path"))
+                    .map(|item| {
+                        self.select_menu_item(item);
+                        json!({"ok":true})
+                    });
+                control::send(reply, result);
+            }
             Request::MenuActivate { id } => match self.menu.command(&id) {
                 Some(activation) => {
                     self.select_menu_item(activation);
@@ -395,7 +444,7 @@ impl WindowState {
             | Request::FileDialogQueue { .. }
             | Request::WindowList {}
             | Request::Quit {}
-            | Request::OpenWindow {}
+            | Request::OpenWindow { .. }
             | Request::CloseWindow {} => {
                 unreachable!("handled by the app")
             }
@@ -533,6 +582,15 @@ impl WindowState {
                 WindowAction::Menu(selection) => self.select_menu_item(selection),
                 #[cfg(target_os = "macos")]
                 WindowAction::Quit => self.activate(Activation::Quit),
+                #[cfg(target_os = "macos")]
+                WindowAction::New => {
+                    let _ = self.proxy.events.send_event(Event::NewWindow);
+                }
+                #[cfg(target_os = "macos")]
+                WindowAction::HideOthers => {
+                    use winit::platform::macos::ActiveEventLoopExtMacOS;
+                    events.hide_other_applications();
+                }
                 #[cfg(target_os = "macos")]
                 WindowAction::Hide => {
                     use winit::platform::macos::ActiveEventLoopExtMacOS;

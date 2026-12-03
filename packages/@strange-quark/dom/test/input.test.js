@@ -256,3 +256,26 @@ test("host input checkpoints microtasks after each listener that runs with no ot
   button.click();
   assert.deepEqual(order, ["button", "nested", "body"], "a dispatch from script never checkpoints");
 });
+
+test("menu editing uses focused control defaults without emitting keyboard events", async () => {
+  const { menuEdit } = await import("../dist/document.js");
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const editor = body.appendChild(document.createElement("textarea"));
+  editor.value = "drawing";
+  editor.focus();
+  const keys = [];
+  editor.addEventListener("keydown", event => keys.push(event.key));
+  menuEdit(document, "selectAll", 1);
+  assert.deepEqual([editor.selectionStart, editor.selectionEnd], [0, 7]);
+  const dispatch = installInput(document, {inputResult() {}});
+  dispatch({id: 1, target: 0, related: 0, time: 2, cancelable: true, type: "keydown",
+    fields: {key: "a", code: "KeyA", location: 0, repeat: false, isComposing: false,
+      ctrlKey: false, altKey: false, shiftKey: false, metaKey: false}});
+  assert.equal(editor.value, "a");
+  menuEdit(document, "undo", 3);
+  assert.equal(editor.value, "drawing");
+  menuEdit(document, "redo", 4);
+  assert.equal(editor.value, "a");
+  assert.deepEqual(keys, ["a"]);
+});

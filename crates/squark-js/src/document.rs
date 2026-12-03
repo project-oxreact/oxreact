@@ -161,6 +161,7 @@ pub enum DocumentTask {
     /// The user activated a menu command (`MenuItem::Command`'s id), by its
     /// item or its accelerator.
     Menu(String),
+    MenuEdit(squark_types::native::EditCommand),
     FontResult {
         face: FaceId,
         result: Result<(), String>,
@@ -549,6 +550,7 @@ impl<'engine> DocumentRunner<'engine> {
                         self.window_state(focused, visible)?
                     }
                     DocumentTask::Menu(id) => self.menu(&id)?,
+                    DocumentTask::MenuEdit(edit) => self.menu_message("edit", edit.as_str())?,
                     DocumentTask::FontResult { face, result } => self.font_result(face, result)?,
                     DocumentTask::Eval { script, reply } => {
                         let _ = reply.send(self.eval(&script));
@@ -659,13 +661,16 @@ impl<'engine> DocumentRunner<'engine> {
 
     /// Tell the page's native API listeners that a menu command ran.
     pub fn menu(&mut self, id: &str) -> Result<(), DocumentError> {
+        self.menu_message("menu", id)
+    }
+
+    fn menu_message(&mut self, kind: &str, id: &str) -> Result<(), DocumentError> {
         self.enter(|scope, realm| {
             let Some(dispatch) = &realm.native else {
                 return Ok(());
             };
             let dispatch = Local::new(scope, dispatch);
-            let (Some(kind), Some(id)) =
-                (v8::String::new(scope, "menu"), v8::String::new(scope, id))
+            let (Some(kind), Some(id)) = (v8::String::new(scope, kind), v8::String::new(scope, id))
             else {
                 return Err(DocumentError::JavaScript("menu id too long".into()));
             };

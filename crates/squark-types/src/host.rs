@@ -14,6 +14,28 @@ pub use crate::journal::ListenerFlags;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AppWindowId(pub std::num::NonZeroU64);
 
+/// A message-only window proxy's host handle. Closing goes through the
+/// owning window's close handlers and respects script-close eligibility.
+pub trait AuxiliaryWindow: Send + Sync {
+    fn id(&self) -> AppWindowId;
+    fn closed(&self) -> bool;
+    fn focus(&self);
+    fn request_close(&self);
+}
+
+/// Host capabilities bound to one top-level document. Resolve relative URLs
+/// against the caller before opening. Reservation returns synchronously; a
+/// failed asynchronous creation marks the returned handle closed.
+pub trait WindowContext: Send + Sync {
+    fn current(&self) -> Arc<dyn AuxiliaryWindow>;
+    fn opener(&self) -> Option<Arc<dyn AuxiliaryWindow>>;
+    fn open(
+        &self,
+        absolute_url: &str,
+        noopener: bool,
+    ) -> Result<Arc<dyn AuxiliaryWindow>, HostError>;
+}
+
 impl AppWindowId {
     pub const PRIMARY: Self = Self(std::num::NonZeroU64::MIN);
 }

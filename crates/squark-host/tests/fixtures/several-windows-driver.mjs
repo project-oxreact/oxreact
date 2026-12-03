@@ -16,7 +16,9 @@ try {
   const list = async () => (await driver.request("window.list")).windows;
   const [main] = await list();
   assert.equal(main.label, "main");
-  const { windowId: child } = await driver.request("window.open");
+  await assert.rejects(driver.request("window.open", {url: "https://example.org/"}), /app origin/);
+  await assert.rejects(driver.request("window.open", {url: "/other%2ehtml"}), /cannot open this document/);
+  const { windowId: child } = await driver.request("window.open", {url: "/draw/board?mode=edit#top"});
   const target = (windowId, method, params = {}) => driver.request(method, params, { windowId });
   const evaluate = async (windowId, script) => (await target(windowId, "dom.eval", { script })).value;
   const fill = color => `(() => {
@@ -34,6 +36,7 @@ try {
   };
 
   assert.deepEqual((await list()).map(w => [w.windowId, w.ready]), [[main.windowId, true], [child, true]]);
+  assert.equal(await evaluate(child, "location.pathname + location.search + location.hash"), "/draw/board?mode=edit#top");
   await evaluate(main.windowId, fill("red"));
   assert.equal(await evaluate(child, "typeof globalThis.marker"), "undefined");
   await evaluate(child, fill("blue"));

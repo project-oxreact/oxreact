@@ -2898,6 +2898,19 @@ export function spaceActivates(target: Element | null): target is HTMLElement {
     ["button", "submit", "reset", "radio", "checkbox"].includes(target.type);
 }
 
+/** Run a desktop menu's editing default on the current focus. */
+export function menuEdit(document: Document, command: string, time: number, target = focusedElement(document)): boolean {
+  if (target === null) return false;
+  if (command === "cut" || command === "copy" || command === "paste") {
+    documents.get(document)!.platform?.clipboard?.(target, command === "cut" ? "x" : command === "copy" ? "c" : "v", time);
+    return false;
+  }
+  if (target !== focusedElement(document) || !target.isConnected || disabledControl(target) || !textControl(target)) return false;
+  if (command === "selectAll") setTextSelection(target, 0, target.value.length);
+  if (command === "undo" || command === "redo") return applyEditHistory(target, command === "redo", time);
+  return false;
+}
+
 export function keyboardDefault(document: Document, target: Element, key: KeyboardEvent, time: number, text: string | null): boolean {
   if (key.type === "keydown" && key.key === "Escape" && !key.ctrlKey && !key.altKey && !key.metaKey) {
     const session = compositions.get(document);
@@ -2912,21 +2925,18 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
   if (!key.isComposing && key.type === "keydown" && (key.ctrlKey || key.metaKey) && !key.altKey && !key.shiftKey) {
     const letter = key.key.toLowerCase();
     if (letter === "c" || letter === "x" || letter === "v") {
-      documents.get(document)!.platform?.clipboard?.(target, letter, time);
-      return false;
+      return menuEdit(document, letter === "c" ? "copy" : letter === "x" ? "cut" : "paste", time, target);
     }
   }
   if (!key.isComposing && key.type === "keydown" && key.key.toLowerCase() === "a" &&
-      (key.ctrlKey || key.metaKey) && !key.altKey && !key.shiftKey &&
-      target === focusedElement(document) && target.isConnected && !disabledControl(target) && textControl(target)) {
-    setTextSelection(target, 0, target.value.length);
-    return false;
+      (key.ctrlKey || key.metaKey) && !key.altKey && !key.shiftKey) {
+    return menuEdit(document, "selectAll", time, target);
   }
   if (!key.isComposing && key.type === "keydown" && !key.altKey && target === focusedElement(document) &&
       target.isConnected && !disabledControl(target) && textControl(target)) {
     const letter = key.key.toLowerCase();
     if ((key.ctrlKey || key.metaKey) && (letter === "z" || letter === "y" && !key.shiftKey)) {
-      return applyEditHistory(target, key.shiftKey || letter === "y", time);
+      return menuEdit(document, key.shiftKey || letter === "y" ? "redo" : "undo", time, target);
     }
     if (movementKeys.has(key.key)) {
       moveTextCaret(target, key);
