@@ -1488,7 +1488,9 @@ impl Realm {
             frame_viewport::intersection_ancestors(scope, &mut ancestors);
         }
         with_bridge(scope, |bridge| {
-            bridge.engine.embedded_intersections(vsync, &ancestors)
+            bridge
+                .engine
+                .embedded_intersections(self.origin, vsync, &ancestors)
         })
     }
 

@@ -1396,3 +1396,83 @@ fn iframe_drag_image_follows_offset_clip_and_scroll_and_external_drop_routes_to_
         r#"[[["enter",80,45],["over",80,45],["drop",80,45,null],["enter",105,25],["over",105,25],["drop",105,25,"child.txt"]],[["enter",30,35],["over",30,35],["drop",30,35,"parent.txt"]]]"#
     );
 }
+
+#[test]
+fn invalid_src_loads_a_readable_blank_document() {
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const f = document.createElement('iframe'), invalid = 'http://:80/invalid-url';
+        let loads = 0;
+        f.onload = () => loads++;
+        f.src = invalid;
+        document.body.append(f);
+        const win = f.contentWindow;
+        win.marker = 42;
+        [win.location.href, win.document.baseURI, loads]
+    "#
+            )
+            .unwrap(),
+        r#"["about:blank","http://squark.invalid/index.html",0]"#
+    );
+    assert_eq!(
+        network_tests::await_result(
+            &mut runner,
+            r#"
+        loads === 1 ? [win === f.contentWindow, win.marker, win.location.href, win.origin,
+        win.document.baseURI, win.document.body.localName, win.document.readyState] : null
+    "#
+        ),
+        r#"[true,42,"about:blank#blocked","http://squark.invalid","about:blank#blocked","body","complete"]"#
+    );
+    assert_eq!(runner.eval("win.document.body.appendChild(win.document.createElement('iframe')).contentDocument.baseURI").unwrap(), r#""about:blank#blocked""#);
+    runner.eval("f.srcdoc = '<p>replacement</p>'").unwrap();
+    network_tests::await_result(&mut runner, "loads === 2 ? true : null");
+    runner.eval("f.removeAttribute('srcdoc')").unwrap();
+    assert_eq!(
+        network_tests::await_result(
+            &mut runner,
+            "loads === 3 ? [win.location.href,win.document.body.textContent] : null"
+        ),
+        r#"["about:blank#blocked",""]"#
+    );
+}
+
+#[test]
+fn parent_observer_collects_entries_from_distinct_child_engines() {
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        const targets = [0, 1].map(i => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            f.style.cssText = 'position:fixed;top:0;width:60px;height:60px;border:0;left:' + (i * 80) + 'px';
+            const d = f.contentDocument, el = d.body.appendChild(d.createElement('div'));
+            el.style.cssText = 'position:fixed;left:0;top:0;width:80px;height:20px';
+            return el;
+        });
+        let batches = [];
+        const values = entries => entries.map(e => [targets.indexOf(e.target), e.intersectionRatio,
+            e.boundingClientRect.x, e.rootBounds.width, e instanceof IntersectionObserverEntry, e.time]);
+        const observer = new IntersectionObserver(entries => batches.push(values(entries)), {threshold:[0,1]});
+        for (const target of targets) { observer.observe(target); observer.observe(target); }
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert_eq!(
+        runner.eval("values(observer.takeRecords())").unwrap(),
+        "[[0,0.75,0,320,true,16],[1,0.75,0,320,true,16]]"
+    );
+    runner.eval("observer.unobserve(targets[0]); for (const target of targets) target.style.width = '40px'").unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("batches").unwrap(), "[[[1,1,0,320,true,32]]]");
+    runner
+        .eval("targets[1].ownerDocument.defaultView.frameElement.remove(); observer.disconnect()")
+        .unwrap();
+    runner.frame(tick(origin, 3, 48)).unwrap();
+    assert_eq!(runner.eval("batches.length").unwrap(), "1");
+}
