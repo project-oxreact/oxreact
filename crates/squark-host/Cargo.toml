@@ -8,6 +8,9 @@ repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[build-dependencies]
+squark-cli = { version = "=0.3.0", path = "../squark-cli" }
+
 [dependencies]
 arboard.workspace = true
 base64 = "0.22"

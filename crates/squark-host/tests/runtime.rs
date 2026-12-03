@@ -23,6 +23,28 @@ fn request() -> ScreenshotRequest {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_menu_document_runs_from_the_host_build_pack() {
+    if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let output = timeout::output(
+        Command::new("node")
+            .arg(pack().with_file_name("linux-menu-document-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_squark-runtime"))
+            .arg(concat!(env!("OUT_DIR"), "/linux-menu.sqpak")),
+        Duration::from_secs(55),
+    )
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn rejects_an_invalid_viewport_before_initializing_vulkan() {
     let error = render_headless(ScreenshotRequest {
