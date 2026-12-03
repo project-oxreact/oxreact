@@ -14,8 +14,7 @@ use std::{sync::Arc, time::Instant};
 use arc_swap::ArcSwapOption;
 use squark_paint::{
     AnimationSample, CommittedFrame, Damage, DragOverlay, Frame, FramePublication, HitSnapshot,
-    build_drag_image, build_frame_for_document, build_hit_test_for_document, frame_damage,
-    hit_test_tree,
+    build_drag_image, build_hit_test_for_document, build_window_frame, frame_damage, hit_test_tree,
 };
 use squark_types::{
     NodeId, Point, ScrollOffset,
@@ -49,6 +48,7 @@ pub struct Painter {
     previous: Option<Arc<CommittedFrame>>,
     /// The fragment tree generation `previous` was built from.
     previous_generation: u64,
+    previous_children: Vec<(squark_types::DocumentId, squark_types::DocumentNode, u64)>,
     scroll: Arc<ScrollOffsets>,
     hit_snapshots: Arc<HitSnapshots>,
     drag_overlay: Arc<DragOverlaySlot>,
@@ -61,6 +61,7 @@ impl Painter {
             resources,
             previous: None,
             previous_generation: 0,
+            previous_children: Vec::new(),
             scroll: Arc::default(),
             hit_snapshots: Arc::default(),
             drag_overlay: Arc::default(),
@@ -94,6 +95,16 @@ impl FramePainter for Painter {
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
     ) -> Result<FrameId, PaintError> {
+        self.commit_documents(tick, fragments, mirror, &[])
+    }
+
+    fn commit_documents(
+        &mut self,
+        tick: &FrameTick,
+        fragments: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        children: &[squark_types::render::EmbeddedDocument<'_>],
+    ) -> Result<FrameId, PaintError> {
         #[cfg(debug_assertions)]
         puffin::profile_scope!("paint and commit");
         let paint_started = Instant::now();
@@ -109,6 +120,10 @@ impl FramePainter for Painter {
         );
         let viewport = tick.viewport;
         let watermark = self.resources.watermark();
+        let child_generations = children
+            .iter()
+            .map(|child| (child.id, child.owner, child.fragments.generation))
+            .collect::<Vec<_>>();
         let frame = match &self.previous {
             // The engine has not changed the tree since the previous commit,
             // so its paint would be the same. Only the resource prefix moves,
@@ -116,6 +131,8 @@ impl FramePainter for Painter {
             Some(previous)
                 if fragments.generation != 0
                     && fragments.generation == self.previous_generation
+                    && child_generations == self.previous_children
+                    && children.iter().all(|c| c.fragments.generation != 0)
                     && previous.viewport == viewport =>
             {
                 let built = &previous.frame;
@@ -136,12 +153,13 @@ impl FramePainter for Painter {
                 }
             }
             previous => {
-                let mut frame = build_frame_for_document(
+                let mut frame = build_window_frame(
                     self.document_id(),
                     fragments,
                     mirror,
                     watermark,
                     tick.viewport.scale,
+                    children,
                 )?;
                 if let Some(previous) = previous {
                     frame.damage = frame_damage(previous, viewport, &frame);
@@ -150,6 +168,7 @@ impl FramePainter for Painter {
             }
         };
         self.previous_generation = fragments.generation;
+        self.previous_children = child_generations;
         let frame = Arc::new(CommittedFrame {
             id,
             viewport,

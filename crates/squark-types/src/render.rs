@@ -120,6 +120,24 @@ pub enum DragImageFallback {
     Canvas { id: NodeId, size: Size },
 }
 
+/// An active iframe generation and its layout snapshot at the window commit.
+pub struct EmbeddedDocument<'a> {
+    pub id: DocumentId,
+    pub owner: crate::DocumentNode,
+    pub fragments: &'a FragmentTree,
+    pub mirror: &'a dyn MirrorRead,
+}
+
+impl fmt::Debug for EmbeddedDocument<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddedDocument")
+            .field("id", &self.id)
+            .field("owner", &self.owner)
+            .field("generation", &self.fragments.generation)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Document-thread paint hooks. Only the render-side crates see the resulting frame.
 pub trait FramePainter {
     fn document_id(&self) -> DocumentId {
@@ -132,6 +150,16 @@ pub trait FramePainter {
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
     ) -> Result<FrameId, PaintError>;
+
+    fn commit_documents(
+        &mut self,
+        tick: &FrameTick,
+        fragments: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        _children: &[EmbeddedDocument<'_>],
+    ) -> Result<FrameId, PaintError> {
+        self.commit(tick, fragments, mirror)
+    }
 
     fn hit_test(
         &self,

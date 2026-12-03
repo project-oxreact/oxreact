@@ -24,6 +24,8 @@ pub struct HitTestTree {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitRegion {
+    pub document: squark_types::DocumentId,
+    pub document_space: crate::TransformId,
     pub target: NodeId,
     pub props: PropertyRefs,
     pub shape: RoundedRect,
@@ -51,8 +53,10 @@ pub struct ScrollbarHit<'a> {
     pub geometry: Option<crate::ScrollbarGeometry>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
+    pub document: squark_types::DocumentId,
+    pub local: Point,
     pub target: NodeId,
     pub cursor: Cursor,
     pub listeners: ListenerFlags,
@@ -141,6 +145,8 @@ pub fn hit_test(snapshot: &HitSnapshot, css: Point) -> Option<Hit> {
         css,
     )?;
     Some(Hit {
+        document: region.document,
+        local: snapshot.resolved.inverse[region.document_space.0 as usize]?.project(css)?,
         target: region.target,
         cursor: region.cursor,
         listeners: region.listeners,

@@ -745,3 +745,100 @@ fn presented_overlay_hits_respect_visibility_transforms_and_occlusion() {
         .unwrap();
     assert_eq!(outside.local, point(140., 250.));
 }
+
+#[test]
+fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay() {
+    use squark_types::{
+        DocumentId,
+        render::{FrameId, Viewport},
+    };
+    let root = DocumentId::ROOT;
+    let child = DocumentId(1);
+    let mut iframe = fragment(
+        2,
+        Some(1),
+        &[],
+        PaintValues {
+            position: Position::Relative,
+            transform: Some(crate::properties::translation(20., 0., 0.)),
+            radii: [Size {
+                width: 20.,
+                height: 20.,
+            }; 4],
+            ..ink()
+        },
+    );
+    iframe.kind = FragmentKind::EmbeddedDocument;
+    iframe.border_box = Rect::new(10., 10., 80., 80.);
+    iframe.border = [2.; 4];
+    iframe.padding = [3.; 4];
+    let mut overlay = fragment(
+        3,
+        Some(1),
+        &[],
+        PaintValues {
+            position: Position::Relative,
+            z_index: Some(2),
+            ..ink()
+        },
+    );
+    overlay.border_box = Rect::new(50., 40., 10., 10.);
+    let parent = tree([
+        fragment(1, None, &[2, 3], PaintValues::default()),
+        iframe,
+        overlay,
+    ]);
+    let mut fixed = fragment(
+        2,
+        Some(1),
+        &[],
+        PaintValues {
+            position: Position::Fixed,
+            top_layer: Some(1),
+            ..ink()
+        },
+    );
+    fixed.containing_block = None;
+    let mut contents = tree([fragment(1, None, &[2], PaintValues::default()), fixed]);
+    contents.document = child;
+    let frame = crate::build_resolved_documents(
+        &parent,
+        &Mirror::default(),
+        ResourceSeq(0),
+        BTreeMap::from([(root.node(node(2)), (contents, Mirror::default()))]),
+    )
+    .unwrap();
+    assert_eq!(
+        frame
+            .display_list
+            .iter()
+            .map(|i| (i.document, i.id.0.0))
+            .collect::<Vec<_>>(),
+        [(root, 2), (child, 2), (root, 3)]
+    );
+    let snapshot = crate::HitSnapshot::new(&crate::CommittedFrame {
+        id: FrameId(1),
+        frame,
+        viewport: Viewport {
+            css: Size {
+                width: 160.,
+                height: 120.,
+            },
+            device: [160, 120],
+            scale: 1.,
+            epoch: 0,
+        },
+        drag_overlay: None,
+        publication: None,
+    });
+    let hit = |x, y| crate::hit_test(&snapshot, point(x, y));
+    let inside = hit(65., 45.).unwrap();
+    assert_eq!(
+        (inside.document, inside.target, inside.local),
+        (child, node(2), point(30., 30.))
+    );
+    assert_eq!(hit(55., 45.).unwrap().target, node(3));
+    assert_eq!(hit(31., 50.).unwrap().document, root);
+    assert!(hit(35., 16.).is_none());
+    assert!(hit(120., 50.).is_none());
+}

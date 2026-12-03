@@ -192,6 +192,7 @@ pub struct PropertyTrees {
 #[derive(Debug)]
 pub(crate) struct PropertyBuilder {
     pub document: DocumentId,
+    pub viewport: PropertyRefs,
     transforms: Vec<TransformNode>,
     clips: Vec<ClipNode>,
     /// The fragment that introduced an overflow clip, if any.
@@ -199,13 +200,14 @@ pub(crate) struct PropertyBuilder {
     effects: Vec<EffectNode>,
     scrolls: Vec<ScrollNode>,
     animations: Vec<AnimationTarget>,
-    descendants: BTreeMap<FragmentId, PropertyRefs>,
+    descendants: BTreeMap<(DocumentId, FragmentId), PropertyRefs>,
 }
 
 impl PropertyBuilder {
     pub fn new() -> Self {
         Self {
             document: DocumentId::ROOT,
+            viewport: PropertyRefs::default(),
             transforms: vec![TransformNode {
                 fragment: None,
                 parent: TransformId(0),
@@ -292,15 +294,15 @@ impl PropertyBuilder {
         if matches!(style.position, Position::Absolute | Position::Fixed) {
             let containing = fragment
                 .containing_block
-                .and_then(|id| self.descendants.get(&id))
+                .and_then(|id| self.descendants.get(&(self.document, id)))
                 .copied()
-                .unwrap_or_default();
+                .unwrap_or(self.viewport);
             decoration.transform = containing.transform;
             decoration.scroll = containing.scroll;
             decoration.clip = self.out_of_flow_clip(inherited.clip, containing.clip);
         }
         if style.top_layer.is_some() {
-            decoration = PropertyRefs::default();
+            decoration = self.viewport;
         }
         let mut origin = style.transform_origin;
         origin[0] += fragment.border_box.origin.x;
@@ -386,7 +388,8 @@ impl PropertyBuilder {
                 preserve_3d: style.preserve_3d,
             });
         }
-        self.descendants.insert(fragment.id, descendants);
+        self.descendants
+            .insert((self.document, fragment.id), descendants);
         (decoration, content)
     }
 
@@ -482,7 +485,7 @@ impl PropertyBuilder {
     }
 
     pub fn descendants(&self, id: FragmentId) -> PropertyRefs {
-        self.descendants[&id]
+        self.descendants[&(self.document, id)]
     }
 
     fn scroll_content(

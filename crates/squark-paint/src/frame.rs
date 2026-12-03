@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use std::{collections::HashSet, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+    time::Instant,
+};
 
 use color::{ColorSpaceTag as Tag, DynamicColor};
 use squark_types::{
@@ -338,43 +342,39 @@ pub enum Primitive {
     Path(PathPaint),
 }
 
+#[cfg(test)]
 pub(crate) fn build_resolved_frame(
     tree: &FragmentTree,
     mirror: &dyn MirrorRead,
     resource_updates: ResourceSeq,
 ) -> Result<Frame, PaintError> {
-    let (mut properties, fragments) = prepare(tree)?;
-    // Content under opacity 0 paints nothing, so it gets no items, and the
-    // renderer composites no offscreen group for it. It still takes hits.
-    let hidden = properties.hidden_effects();
-    let paints = |refs: PropertyRefs| !hidden.get(refs.effect.0 as usize).copied().unwrap_or(false);
-    let mut display_list = Vec::new();
-    let mut hit_regions = Vec::new();
-    paint_order(&fragments, tree, |index, phase| {
-        let fragment = &fragments[index];
-        if !fragment.fragment.style.visible {
-            return;
-        }
-        let refs = match phase {
-            Phase::Content => fragment.content,
-            Phase::Chrome | Phase::Decoration | Phase::Outline => fragment.decoration,
-        };
-        if paints(refs) {
-            let mut painter = ItemBuilder::new(fragment, phase, &mut properties, &mut display_list);
-            match phase {
-                Phase::Decoration => painter.decoration(),
-                Phase::Content => painter.content(resource_updates),
-                Phase::Outline => painter.outline(),
-                Phase::Chrome => painter.scrollbars(),
-            }
-        }
-        append_hit_regions(&mut hit_regions, phase, fragment, mirror, &properties);
-    });
+    build_resolved_documents::<crate::shared::Mirror<'_>>(
+        tree,
+        mirror,
+        resource_updates,
+        BTreeMap::new(),
+    )
+}
+
+pub(crate) fn build_resolved_documents<M: MirrorRead>(
+    tree: &FragmentTree,
+    mirror: &dyn MirrorRead,
+    resource_updates: ResourceSeq,
+    children: BTreeMap<squark_types::DocumentNode, (FragmentTree, M)>,
+) -> Result<Frame, PaintError> {
+    let mut paint = WindowPaint {
+        properties: PropertyBuilder::new(),
+        display_list: Vec::new(),
+        hit_regions: Vec::new(),
+        resource_updates,
+        children,
+    };
+    paint.document(tree, mirror, PropertyRefs::default(), true)?;
     Ok(Frame {
-        display_list: Arc::new(display_list),
-        property_trees: properties.finish(),
+        display_list: Arc::new(paint.display_list),
+        property_trees: paint.properties.finish(),
         hit_test: HitTestTree {
-            regions: hit_regions.into(),
+            regions: paint.hit_regions.into(),
         },
         resource_updates,
         damage: Damage::Full,
@@ -382,12 +382,97 @@ pub(crate) fn build_resolved_frame(
     })
 }
 
+struct WindowPaint<M> {
+    properties: PropertyBuilder,
+    display_list: Vec<DisplayItem>,
+    hit_regions: Vec<HitRegion>,
+    resource_updates: ResourceSeq,
+    children: BTreeMap<squark_types::DocumentNode, (FragmentTree, M)>,
+}
+
+impl<M: MirrorRead> WindowPaint<M> {
+    fn document(
+        &mut self,
+        tree: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        viewport: PropertyRefs,
+        pickable: bool,
+    ) -> Result<(), PaintError> {
+        self.properties.document = tree.document;
+        self.properties.viewport = viewport;
+        let fragments = prepare(tree, &mut self.properties)?;
+        let hidden = self.properties.hidden_effects();
+        let mut result = Ok(());
+        paint_order(&fragments, tree, |index, phase| {
+            let paint = &fragments[index];
+            let fragment = paint.fragment;
+            if !fragment.style.visible || result.is_err() {
+                return;
+            }
+            let refs = match phase {
+                Phase::Content => paint.content,
+                _ => paint.decoration,
+            };
+            if !hidden[refs.effect.0 as usize] {
+                let mut painter =
+                    ItemBuilder::new(paint, phase, &mut self.properties, &mut self.display_list);
+                match phase {
+                    Phase::Decoration => painter.decoration(),
+                    Phase::Content => painter.content(self.resource_updates),
+                    Phase::Outline => painter.outline(),
+                    Phase::Chrome => painter.scrollbars(),
+                }
+            }
+            if pickable {
+                append_hit_regions(
+                    &mut self.hit_regions,
+                    phase,
+                    paint,
+                    mirror,
+                    &self.properties,
+                );
+            }
+            if matches!(phase, Phase::Content)
+                && fragment.kind == FragmentKind::EmbeddedDocument
+                && let Some((child, child_mirror)) =
+                    self.children.remove(&tree.document.node(fragment.owner))
+            {
+                let content = RoundedRect::new(fragment.border_box, fragment.style.radii)
+                    .inset(fragment.border)
+                    .inset(fragment.padding);
+                if content.rect.size.width > 0.0 && content.rect.size.height > 0.0 {
+                    let clipped = self
+                        .properties
+                        .add_clip(refs, ClipShape::RoundedRect(content));
+                    let origin = content.rect.origin;
+                    let space = self.properties.add_transform(
+                        clipped,
+                        fragment.owner,
+                        crate::properties::translation(origin.x, origin.y, 0.0),
+                    );
+                    result = self.document(
+                        &child,
+                        &child_mirror,
+                        space,
+                        pickable && fragment.style.pointer_events,
+                    );
+                    self.properties.document = tree.document;
+                    self.properties.viewport = viewport;
+                }
+            }
+        });
+        result
+    }
+}
+
 /// Rebuild the synchronous hit-test view from the current layout snapshot.
 pub(crate) fn build_resolved_hit_test(
     tree: &FragmentTree,
     mirror: &dyn MirrorRead,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
-    let (properties, fragments) = prepare(tree)?;
+    let mut properties = PropertyBuilder::new();
+    properties.document = tree.document;
+    let fragments = prepare(tree, &mut properties)?;
     let mut regions = Vec::new();
     paint_order(&fragments, tree, |index, phase| {
         let fragment = &fragments[index];
@@ -403,9 +488,10 @@ pub(crate) fn build_resolved_hit_test(
     ))
 }
 
-fn prepare(tree: &FragmentTree) -> Result<(PropertyBuilder, Vec<PaintFragment<'_>>), PaintError> {
-    let mut properties = PropertyBuilder::new();
-    properties.document = tree.document;
+fn prepare<'a>(
+    tree: &'a FragmentTree,
+    properties: &mut PropertyBuilder,
+) -> Result<Vec<PaintFragment<'a>>, PaintError> {
     let mut fragments = Vec::new();
     let mut visited = HashSet::new();
     let mut pending = vec![(tree.root, None)];
@@ -420,7 +506,7 @@ fn prepare(tree: &FragmentTree) -> Result<(PropertyBuilder, Vec<PaintFragment<'_
         if fragment.style.display == Display::None {
             continue;
         }
-        let inherited = parent.map_or(PropertyRefs::default(), |id| properties.descendants(id));
+        let inherited = parent.map_or(properties.viewport, |id| properties.descendants(id));
         let (decoration, content) = properties.add(fragment, inherited);
         fragments.push(PaintFragment {
             fragment,
@@ -435,7 +521,7 @@ fn prepare(tree: &FragmentTree) -> Result<(PropertyBuilder, Vec<PaintFragment<'_
                 .map(|child| (*child, Some(id))),
         );
     }
-    Ok((properties, fragments))
+    Ok(fragments)
 }
 
 fn append_hit_regions(
@@ -459,6 +545,8 @@ fn append_hit_regions(
             };
             let target = target.unwrap_or(fragment.owner);
             regions.push(HitRegion {
+                document: properties.document,
+                document_space: properties.viewport.transform,
                 target,
                 props: paint.decoration,
                 shape: RoundedRect::new(bounds, Default::default()),
@@ -510,6 +598,8 @@ fn build_hit_region(
     }
     let target = element_target(mirror, fragment.owner)?;
     Some(HitRegion {
+        document: properties.document,
+        document_space: properties.viewport.transform,
         target,
         props: paint.decoration,
         shape: RoundedRect::new(fragment.border_box, fragment.style.radii),
