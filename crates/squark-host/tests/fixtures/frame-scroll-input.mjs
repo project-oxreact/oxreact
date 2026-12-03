@@ -5,7 +5,8 @@ import { SquarkDriver } from "../../../../tests/compat/src/squark-driver.mjs";
 const [binaryPath, pack] = process.argv.slice(2);
 const driver = await SquarkDriver.launch({
   binaryPath, args: [pack], width: 400, height: 320,
-  env: { SQUARK_VISIBLE_SCROLLBARS: "1" },
+  // The drag starts at a fixed point inside the child viewport thumb.
+  env: { SQUARK_VISIBLE_SCROLLBARS: "1", SQUARK_TEST_CLASSIC_SCROLLBARS: "1" },
 });
 try {
   await driver.eval(`(() => {

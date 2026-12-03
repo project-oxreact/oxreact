@@ -233,7 +233,9 @@ fn real_runner<'a>(
     let painter = Paint(Trace::default());
     let lookup = pack.clone();
     let engine = StaticDocument::from_pack(pack, URL.parse().unwrap(), resources).unwrap();
-    let runner = DocumentRunner::new(
+    let mut media = MediaState::default();
+    media.scrollbars.theme = squark_types::engine::ScrollbarTheme::Fluent;
+    let runner = DocumentRunner::new_with_media(
         options(origin, true),
         bytes,
         sources(move |path| {
@@ -246,6 +248,7 @@ fn real_runner<'a>(
         Box::new(engine),
         Box::new(painter),
         move || origin,
+        media,
     )
     .unwrap();
     (runner, receiver)
@@ -947,11 +950,11 @@ fn scroll_into_view_aligns_with_the_usable_viewport() {
                 r#"
         edge.scrollIntoView({block:'end',inline:'end'});
         const target = edge.getBoundingClientRect(), bounds = port.getBoundingClientRect();
-        [target.right === bounds.right, target.bottom === bounds.bottom, scrollY > 0];
+        [bounds.left, target.right === bounds.right, target.bottom === bounds.bottom, scrollY > 0];
     "#
             )
             .unwrap(),
-        "[true,true,true]"
+        "[15,true,true,true]"
     );
 }
 

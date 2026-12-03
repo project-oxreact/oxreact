@@ -607,7 +607,13 @@ fn focuses_once_and_keeps_prevent_scroll_and_fixed_geometry() {
 
 #[test]
 fn focus_respects_the_visible_port_on_each_axis() {
-    for (x, y, expected_x, expected_y) in [(230, 200, 0.0, 9.0), (343, 223, 232.0, 128.0)] {
+    use squark_types::engine::ScrollbarTheme::{Fluent, MacOverlay};
+    for (theme, x, y, expected_x, expected_y) in [
+        (Fluent, 230, 200, 0.0, 9.0),
+        (MacOverlay, 230, 200, 0.0, 0.0),
+        (Fluent, 343, 223, 232.0, 128.0),
+        (MacOverlay, 343, 223, 0.0, 17.0),
+    ] {
         let mut f = Fixture::new(&format!(
             "body {{ margin: 0 }} #scroller {{ width: 358px; height: 238px; overflow: scroll }}
              #track {{ position: relative; width: 1000px; height: 1000px }}
@@ -622,7 +628,7 @@ fn focus_respects_the_visible_port_on_each_axis() {
             StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
                 .unwrap()
                 .with_visible_scrollbars(true);
-        let frame = input();
+        let frame = super::scrollbar_tests::input(theme);
         flush(&mut engine, &[record(Opcode::Focus, button, 0, 0)]);
         engine
             .query(&frame, Query::FocusScroll(id(button)))
