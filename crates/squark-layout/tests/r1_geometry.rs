@@ -57,7 +57,12 @@ fn compares_r1_layout_to_chromium() {
         let named: BTreeMap<_, _> = tree
             .nodes
             .values()
-            .filter(|frag| matches!(frag.kind, FragmentKind::Box | FragmentKind::Replaced))
+            .filter(|frag| {
+                matches!(
+                    frag.kind,
+                    FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument
+                )
+            })
             .filter_map(|frag| {
                 let name = String::from_utf16_lossy(doc.attribute(frag.owner, "data-geom")?);
                 Some((name, frag))

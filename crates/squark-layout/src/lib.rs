@@ -269,6 +269,7 @@ enum Content {
 }
 
 enum Replacement {
+    IFrame,
     Image(Image),
     Canvas([u32; 2]),
     BrokenImage,

@@ -52,7 +52,7 @@ pub(crate) fn publish(
     }
     for fragment in tree.nodes.values_mut() {
         let pseudo = match fragment.kind {
-            FragmentKind::Box | FragmentKind::Replaced => None,
+            FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument => None,
             FragmentKind::Before => Some(PseudoElement::Before),
             FragmentKind::After => Some(PseudoElement::After),
             _ => continue,

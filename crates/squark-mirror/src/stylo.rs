@@ -411,6 +411,8 @@ fn hint_attributes(element: &Element) -> &'static [&'static str] {
         &SVG_PAINT_ATTRIBUTES
     } else if element.namespace == ns!(html) && TABLE_PARTS.contains(&element.name.as_ref()) {
         &TABLE_PART_ATTRIBUTES
+    } else if element.namespace == ns!(html) && element.name == LocalName::from("iframe") {
+        &["width", "height", "frameborder"]
     } else {
         &[]
     }
@@ -422,9 +424,34 @@ fn hint_declaration<'a>(
     element: &Element,
     name: &'a str,
     value: &'a str,
-) -> Option<(&'a str, &'a str)> {
+) -> Option<(&'a str, std::borrow::Cow<'a, str>)> {
     if element.namespace == ns!(svg) {
-        return Some((name, value));
+        return Some((name, value.into()));
+    }
+    if element.name == LocalName::from("iframe") {
+        if name == "frameborder" {
+            return (value.trim() == "0").then(|| ("border-width", "0px".into()));
+        }
+        // HTML dimension attributes accept a non-negative numeric prefix,
+        // optionally followed by a percent sign. Author CSS wins in the cascade.
+        let value = value.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+        let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let mut end = digits;
+        if value.as_bytes().get(end) == Some(&b'.') {
+            end += 1 + value[end + 1..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count();
+        }
+        let unit = if value[end..].starts_with('%') {
+            "%"
+        } else {
+            "px"
+        };
+        return Some((name, format!("{}{unit}", &value[..end]).into()));
     }
     // A table part's `align`: Chromium keeps block children in line with the
     // text through the -webkit- keywords, and passes other values through.
@@ -443,7 +470,7 @@ fn hint_declaration<'a>(
     } else {
         value
     };
-    Some(("text-align", value))
+    Some(("text-align", value.into()))
 }
 
 /// Whether a hint attribute differs between two versions of an element.
@@ -482,7 +509,7 @@ fn presentational_hints(
         if parse_one_declaration_into(
             &mut declarations,
             id,
-            value,
+            &value,
             Origin::Author,
             url,
             None,
