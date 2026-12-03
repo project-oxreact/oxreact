@@ -89,7 +89,7 @@ impl App {
                 self.windows
                     .ordered()
                     .iter()
-                    .map(|(_, window)| &window.label)
+                    .map(|(_, window)| window.label())
                     .collect::<Vec<_>>()
             ),
             Command::Emit {
@@ -99,7 +99,7 @@ impl App {
             } => {
                 let payload = payload.to_string();
                 for (_, window) in self.windows.ordered() {
-                    if label.as_ref().is_none_or(|label| *label == window.label) {
+                    if label.as_ref().is_none_or(|label| label == window.label()) {
                         window.emit(&event, &payload);
                     }
                 }
@@ -110,7 +110,7 @@ impl App {
                     .windows
                     .ordered()
                     .into_iter()
-                    .find(|(_, w)| w.label == label)
+                    .find(|(_, w)| w.label() == label)
                     .map(|(address, _)| *address)
                 else {
                     reply(Err(

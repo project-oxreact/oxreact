@@ -480,7 +480,7 @@ impl App {
         location: url::Url,
         reserved: Option<context::Lease>,
     ) -> Result<WindowAddress, HostError> {
-        let in_use = |label: &str| self.windows.any(|window| window.label == label);
+        let in_use = |label: &str| self.windows.any(|window| window.label() == label);
         let label = match options.label.as_deref() {
             Some("") => return Err(failure("WindowError", "a window label cannot be empty")),
             Some(label) if in_use(label) => {
@@ -500,9 +500,14 @@ impl App {
                 .expect("window labels exhausted"),
         };
         let system = WindowSystem::of(events);
+        let title = options
+            .title
+            .as_ref()
+            .unwrap_or(&self.settings.title)
+            .clone();
         let attrs = system.app_id(
             Window::default_attributes()
-                .with_title(options.title.as_ref().unwrap_or(&self.settings.title))
+                .with_title(&title)
                 .with_inner_size(self.settings.size_for(&options)?)
                 .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
                 .with_visible(!system.presents_while_hidden),
@@ -580,7 +585,7 @@ impl App {
                     }
                 })?;
                 Ok(WindowState::new(
-                    window, label, threads, proxy, native, stores, lease,
+                    window, title, threads, proxy, native, stores, lease,
                 ))
             })?;
         // App actions must work while the first Metal drawable is occluded.
@@ -636,7 +641,7 @@ impl App {
         match call.request {
             Request::WindowList {} => {
                 let windows: Vec<_> = self.windows.ordered().into_iter().map(|(address, window)| {
-                    json!({"windowId": address.id().to_string(), "label": window.label, "focused": window.focused, "ready": window.shown})
+                    json!({"windowId": address.id().to_string(), "label": window.label(), "focused": window.focused, "ready": window.shown})
                 }).collect();
                 control::send(call.reply, Ok(json!({"windows":windows})));
                 return;

@@ -30,6 +30,7 @@ try {
   await assert.rejects(command({...create, label: "outside", url: "https://example.org/"}), /app origin/);
   assert.deepEqual(await command({op: "list"}), ["main", "editor"]);
   const act = (action, label = "editor") => command({op: "window", label, action});
+  assert.equal(await act("title"), "Draft");
   await act({setTitle: "Notes"});
   assert.equal(await act("title"), "Notes");
   assert.notEqual(await act("title", "main"), "Notes");
