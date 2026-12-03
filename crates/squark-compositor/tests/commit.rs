@@ -549,3 +549,84 @@ fn an_unchanged_tree_reuses_its_paint_and_follows_new_resources() {
         ));
     }
 }
+
+#[test]
+fn scrollbar_inputs_present_independent_generations_for_two_root_owners() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let snapshots = Arc::new(HitSnapshots::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(mailbox.clone(), sender).with_scroll_offsets(offsets.clone());
+    let mut compositor =
+        Compositor::new(mailbox, snapshots.clone()).with_scroll_offsets(offsets.clone());
+    let tick = tick(1, 1);
+    let mut tree = tree(10.);
+    // The child document has a synthetic owner until composition supplies its qualified ID.
+    for id in [ROOT, BOX] {
+        let fragment = tree.nodes.get_mut(&id).unwrap();
+        fragment.scroll = Some(ScrollFrame {
+            owner: fragment.owner,
+            offset: Point::default(),
+            generation: 0,
+            scrollport: fragment.border_box,
+            content: Rect::new(0., 0., 500., 500.),
+            gutter: Default::default(),
+            scroll_x: true,
+            scroll_y: true,
+            clip_x: true,
+            clip_y: true,
+        });
+    }
+    let frame = painter.commit(&tick, &tree, &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.mark_presented();
+    let list = compositor.current().unwrap().frame.display_list.clone();
+    for (owner, value, generation) in [
+        (NodeId::NONE, 41., 1),
+        (TARGET, 63., 1),
+        (NodeId::NONE, 94., 2),
+    ] {
+        let presented = snapshots.latest().unwrap();
+        let node = presented
+            .scrolls
+            .iter()
+            .find(|node| node.owner == owner && node.axes[1])
+            .unwrap();
+        assert!(offsets.scrollbar(node, squark_paint::ScrollAxis::Vertical, value, false));
+        assert!(compositor.latch_scroll());
+        assert!(compositor.take_scroll_echo().is_empty());
+        assert!(compositor.mark_presented());
+        assert_eq!(snapshots.latest().unwrap().frame, frame);
+        assert!(Arc::ptr_eq(
+            &list,
+            &compositor.current().unwrap().frame.display_list
+        ));
+        assert_eq!(
+            compositor.take_scroll_echo(),
+            [ScrollOffset {
+                owner,
+                offset: Point { x: 0., y: value },
+                generation
+            }]
+        );
+    }
+    painter.commit(&tick, &tree, &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.mark_presented();
+    let stale = snapshots.latest().unwrap();
+    for (owner, value, generation) in [(NodeId::NONE, 94., 2), (TARGET, 63., 1)] {
+        let node = stale
+            .scrolls
+            .iter()
+            .find(|node| node.owner == owner && node.axes[1])
+            .unwrap();
+        assert_eq!(
+            (node.initial_offset.y, node.generation),
+            (value, generation)
+        );
+    }
+}
