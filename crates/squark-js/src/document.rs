@@ -5,8 +5,11 @@
 mod context;
 #[cfg(test)]
 mod context_tests;
+mod frame_viewport;
+mod frames;
 mod scheduling;
 use context::{DocumentIsolate, RealmInit};
+pub use frames::{ChildDocumentFactory, ChildDocumentServices};
 
 use std::{
     collections::VecDeque,
@@ -83,7 +86,7 @@ impl From<FrameTick> for InitialViewport {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DocumentOptions {
     pub url: String,
     pub initial_tick: FrameTick,
@@ -330,6 +333,30 @@ impl<'engine> DocumentRunner<'engine> {
         clock: impl Fn() -> Instant + 'static,
         initial_media: MediaState,
     ) -> Result<Self, DocumentError> {
+        Self::new_with_frame_factory(
+            options,
+            packed,
+            sources,
+            engine,
+            painter,
+            clock,
+            initial_media,
+            None,
+        )
+    }
+
+    /// Start a window with an optional factory for connected iframe owners.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_frame_factory(
+        options: DocumentOptions,
+        packed: &[u8],
+        sources: ScriptSources,
+        engine: Box<dyn DocumentEngine + 'engine>,
+        painter: Box<dyn FramePainter + 'engine>,
+        clock: impl Fn() -> Instant + 'static,
+        initial_media: MediaState,
+        factory: Option<Box<ChildDocumentFactory<'engine>>>,
+    ) -> Result<Self, DocumentError> {
         let shutdown = sources.shutdown.clone();
         shutdown.check()?;
         let mut sources = sources;
@@ -340,13 +367,22 @@ impl<'engine> DocumentRunner<'engine> {
         let origins = sources.origins.clone();
         let blobs = sources.blobs.clone();
         let mut isolate = DocumentIsolate::new();
+        let clock: Rc<dyn Fn() -> Instant> = Rc::new(clock);
+        isolate.frames = factory.map(|factory| {
+            Box::new(frames::FrameTree::new(
+                factory,
+                &sources,
+                &options,
+                clock.clone(),
+            ))
+        });
         let mut realm = isolate.bootstrap(RealmInit {
             options,
             packed,
             sources,
             engine,
             painter,
-            clock: Rc::new(clock),
+            clock,
             initial_media,
         })?;
         shutdown.attach(isolate.handle())?;
@@ -819,6 +855,9 @@ impl<'engine> DocumentRunner<'engine> {
             self.enter(|scope, realm| realm.prepare_render(scope, tick.vsync))?;
         for child in &mut self.children {
             self.isolate.enter(child, |scope, realm| {
+                if frames::retired(scope) {
+                    return Ok(());
+                }
                 let (_, intersections) = realm.prepare_render(scope, tick.vsync)?;
                 realm.finish_render(scope, intersections)
             })?;
@@ -908,7 +947,9 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn with_realm<T>(&mut self, run: impl FnOnce(&mut PinScope<'_, '_>, &mut Realm) -> T) -> T {
-        self.isolate.enter(&mut self.realm, run)
+        let value = self.isolate.enter(&mut self.realm, run);
+        self.sync_frame_tree();
+        value
     }
 }
 
@@ -1005,6 +1046,9 @@ impl Realm {
         limit: usize,
     ) -> Result<(), DocumentError> {
         for _ in 0..limit {
+            if frames::retired(scope) {
+                return Ok(());
+            }
             if !crate::broadcast::dispatch(scope) {
                 break;
             }
@@ -1014,6 +1058,9 @@ impl Realm {
             }
         }
         for _ in 0..limit {
+            if frames::retired(scope) {
+                return Ok(());
+            }
             let Some(event) = network::next(scope) else {
                 break;
             };
@@ -1044,6 +1091,9 @@ impl Realm {
         if let Some(dispatch) = &self.workers {
             let dispatch = Local::new(scope, dispatch);
             for _ in 0..limit {
+                if frames::retired(scope) {
+                    return Ok(());
+                }
                 let Some(packet) = worker::next(scope) else {
                     break;
                 };
@@ -1131,6 +1181,8 @@ impl Realm {
         if tick.is_some() {
             self.in_frame = true;
         }
+        frame_viewport::sync(scope)?;
+        let embedded_resize = frame_viewport::take_resize(scope);
         let (viewport, resized, preference_changed) = with_bridge(scope, |bridge| {
             let previous = bridge.input.tick.viewport;
             let old_media = bridge.input.media;
@@ -1149,7 +1201,8 @@ impl Realm {
             }
             let viewport = bridge.input.tick.viewport;
             let preference_changed = old_media != bridge.input.media;
-            let resized = previous.css != viewport.css || previous.scale != viewport.scale;
+            let resized =
+                embedded_resize || previous.css != viewport.css || previous.scale != viewport.scale;
             if previous != viewport || preference_changed {
                 bridge
                     .engine
@@ -1224,6 +1277,7 @@ impl Realm {
     }
 
     fn layout(&self, scope: &mut PinScope<'_, '_>) -> Result<(), DocumentError> {
+        frame_viewport::sync(scope)?;
         self.flush(scope)?;
         observer::apply_registrations(scope);
         with_bridge(scope, |bridge| {
@@ -1432,6 +1486,9 @@ fn set_viewport(
         ("innerHeight", viewport.css.height.into()),
         ("devicePixelRatio", viewport.scale),
     ] {
+        if frame_viewport::is_embedded(scope) && name != "devicePixelRatio" {
+            continue;
+        }
         let value = v8::Number::new(scope, value);
         set(scope, global, name, value.into())
             .ok_or_else(|| setup("could not install viewport"))?;

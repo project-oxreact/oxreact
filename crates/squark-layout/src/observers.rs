@@ -121,9 +121,9 @@ impl Observers {
                     block_size: f64::from(block_size),
                 }
             };
-            let fragment = geometry.boxes(target).find(|f| {
-                f.kind == FragmentKind::Replaced || f.style.stacking.display != DisplayKind::Inline
-            });
+            let fragment = geometry
+                .boxes(target)
+                .find(|f| f.kind.is_replaced() || f.style.stacking.display != DisplayKind::Inline);
             let content = fragment.map_or_else(Rect::default, |f| {
                 let inner = inset(inset(f.border_box, f.border), f.padding);
                 f.scroll.map_or(inner, |scroll| inset(inner, scroll.gutter))

@@ -56,6 +56,10 @@ test("Worker validates its arguments and delivers worker packets", () => {
   worker.postMessage({ buffer }, [buffer]);
   worker.postMessage(2, { transfer: [] });
   assert.deepEqual(posted, [[1, { buffer }, [buffer]], [1, 2, []]]);
+  const other = runInContext("new ArrayBuffer(3)", createContext({}));
+  worker.postMessage(other, [other]);
+  assert.equal(posted.at(-1)[2][0], other);
+  assert.throws(() => worker.postMessage(1, [{ [Symbol.toStringTag]: "ArrayBuffer" }]), { name: "DataCloneError" });
   assert.throws(() => worker.postMessage(1, [new Uint8Array(1)]), { name: "DataCloneError" });
   assert.throws(() => worker.postMessage(1, [buffer, buffer]), { name: "DataCloneError", message: /duplicate/ });
   assert.throws(() => worker.postMessage(1, [new MessageChannel().port1]), { name: "DataCloneError", message: /MessagePort/ });

@@ -30,7 +30,7 @@ fn runner(
     .unwrap()
 }
 
-fn await_result(runner: &mut DocumentRunner<'_>, expression: &str) -> String {
+pub(super) fn await_result(runner: &mut DocumentRunner<'_>, expression: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         runner.run_ready().unwrap();
@@ -43,14 +43,14 @@ fn await_result(runner: &mut DocumentRunner<'_>, expression: &str) -> String {
     }
 }
 
-struct Vite {
+pub(super) struct Vite {
     child: Child,
     port: u16,
     deadline: Option<crate::timeout::Deadline>,
 }
 
 impl Vite {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let mut child = Command::new("node")
             .arg(key("crates/squark-js/tests/fixtures/network-server.mjs"))
             .current_dir(key(""))
@@ -77,7 +77,7 @@ impl Vite {
         }
     }
 
-    fn origin(&self) -> String {
+    pub(super) fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 }

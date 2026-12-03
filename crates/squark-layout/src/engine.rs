@@ -683,6 +683,12 @@ impl DocumentEngine for StaticDocument<'_> {
         (&self.snapshot, &self.document)
     }
 
+    fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
+        self.geometry()
+            .boxes(owner)
+            .find_map(|f| f.embedded_viewport())
+    }
+
     fn resize_entries(&mut self, deeper_than: u32) -> ResizeDelivery {
         let geometry = Geometry {
             document: &self.document,

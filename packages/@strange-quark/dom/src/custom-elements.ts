@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import { shared, sharedSymbol } from "./related-realms.js";
+
 // Autonomous custom elements (HTML "Custom elements"). Customized built-ins
 // are rejected the way Safari rejects them, so their feature checks fail.
 
@@ -14,7 +16,7 @@ type LifecycleName = "connectedCallback" | "disconnectedCallback" | "adoptedCall
 const lifecycleNames: readonly LifecycleName[] = ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"];
 const formNames = ["formAssociatedCallback", "formResetCallback", "formDisabledCallback", "formStateRestoreCallback"];
 
-const alreadyConstructed = Symbol("already constructed");
+const alreadyConstructed: unique symbol = sharedSymbol("custom-elements.alreadyConstructed") as typeof alreadyConstructed;
 
 export type CustomElementDefinition = {
   readonly name: string;
@@ -32,15 +34,15 @@ type Reaction = { upgrade: CustomElementDefinition } | { callback: Callback; arg
 // Elements without a record are "undefined" or "uncustomized"; both may upgrade.
 type ElementRecord = { state: "failed" | "precustomized" | "custom"; definition: CustomElementDefinition | null };
 
-const records = new WeakMap<Element, ElementRecord>();
-const reactionQueues = new WeakMap<Element, Reaction[]>();
-const definitionsByConstructor = new WeakMap<Function, CustomElementDefinition>();
-const registries = new WeakMap<Document, CustomElementRegistry>();
+const records = shared("custom-elements.records", () => new WeakMap<Element, ElementRecord>());
+const reactionQueues = shared("custom-elements.reactionQueues", () => new WeakMap<Element, Reaction[]>());
+const definitionsByConstructor = shared("custom-elements.definitionsByConstructor", () => new WeakMap<Function, CustomElementDefinition>());
+const registries = shared("custom-elements.registries", () => new WeakMap<Document, (name: string) => CustomElementDefinition | undefined>());
 
 /** True once any registry has a definition; until then no reaction can exist. */
-export let customElementsActive = false;
+export const customElementsActive = shared("custom-elements.active", () => ({ enabled: false }));
 
-const reactionStack: Element[][] = [];
+const reactionStack = shared<Element[][]>("custom-elements.stack", () => []);
 let backupQueue: Element[] = [];
 let backupScheduled = false;
 
@@ -134,7 +136,7 @@ export function withCEReactions<T>(operation: () => T): T {
 /** Wraps a method or setter so that it behaves as a [CEReactions] member. */
 export function ceWrap<T extends Function>(original: T): T {
   const wrapped = function (this: unknown): unknown {
-    if (!customElementsActive) return Reflect.apply(original, this, arguments);
+    if (!customElementsActive.enabled) return Reflect.apply(original, this, arguments);
     reactionStack.push([]);
     try {
       return Reflect.apply(original, this, arguments);
@@ -186,9 +188,9 @@ function upgrade(element: Element, definition: CustomElementDefinition): void {
 
 /** The definition `document` would use to create an element, if any. */
 export function lookupDefinition(document: Document, namespace: string | null, localName: string): CustomElementDefinition | null {
-  if (!customElementsActive || namespace !== HTML_NAMESPACE) return null;
+  if (!customElementsActive.enabled || namespace !== HTML_NAMESPACE) return null;
   const registry = registries.get(document);
-  return registry === undefined ? null : definitionNamed(registry, localName) ?? null;
+  return registry === undefined ? null : registry(localName) ?? null;
 }
 
 export function isCustom(element: Element): boolean {
@@ -214,27 +216,27 @@ function tryUpgrade(element: Element): void {
 
 /** Insertion steps for one inclusive descendant of an inserted node. */
 export function customElementInserted(node: Node, connected: boolean): void {
-  if (!customElementsActive || !connected || !isElement(node)) return;
+  if (!customElementsActive.enabled || !connected || !isElement(node)) return;
   if (isCustom(node)) enqueueCallback(node, "connectedCallback", []);
   else tryUpgrade(node);
 }
 
 /** Removing steps for one inclusive descendant of a removed node. */
 export function customElementRemoved(node: Node, parentConnected: boolean): void {
-  if (customElementsActive && parentConnected && isElement(node) && isCustom(node)) {
+  if (customElementsActive.enabled && parentConnected && isElement(node) && isCustom(node)) {
     enqueueCallback(node, "disconnectedCallback", []);
   }
 }
 
 export function customElementAdopted(node: Node, oldDocument: Document, newDocument: Document): void {
-  if (customElementsActive && isElement(node) && isCustom(node)) {
+  if (customElementsActive.enabled && isElement(node) && isCustom(node)) {
     enqueueCallback(node, "adoptedCallback", [oldDocument, newDocument]);
   }
 }
 
 export function customElementAttributeChanged(element: Element, localName: string, oldValue: string | null,
                                               value: string | null, namespace: string | null): void {
-  if (customElementsActive && isCustom(element)) {
+  if (customElementsActive.enabled && isCustom(element)) {
     enqueueCallback(element, "attributeChangedCallback", [localName, oldValue, value, namespace]);
   }
 }
@@ -356,7 +358,7 @@ export class CustomElementRegistry {
       this.#byName.set(name, definition);
       this.#byConstructor.set(constructor, definition);
       definitionsByConstructor.set(constructor, definition);
-      customElementsActive = true;
+      customElementsActive.enabled = true;
       for (const node of shadowIncludingDescendants(this.#document)) {
         if (isElement(node) && node.namespaceURI === HTML_NAMESPACE && node.localName === name) enqueueUpgrade(node, definition);
       }
@@ -412,7 +414,7 @@ Object.defineProperty(CustomElementRegistry.prototype, Symbol.toStringTag, { val
 /** Gives the window of `document` its CustomElementRegistry. */
 export function installCustomElements(global: Record<PropertyKey, unknown>, document: Document): CustomElementRegistry {
   const registry = new CustomElementRegistry(registryToken, document);
-  registries.set(document, registry);
+  registries.set(document, name => definitionNamed(registry, name));
   realmGlobal = global as RealmGlobal;
   Object.defineProperty(global, "customElements", { value: registry, configurable: true, enumerable: true, writable: true });
   global.CustomElementRegistry = CustomElementRegistry;

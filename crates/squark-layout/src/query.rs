@@ -25,8 +25,10 @@ impl BoxIndex {
         let mut pending = vec![tree.root];
         while let Some(id) = pending.pop() {
             let fragment = &tree.nodes[&id];
-            if matches!(fragment.kind, FragmentKind::Box | FragmentKind::Replaced)
-                && !anonymous.contains(&id)
+            if matches!(
+                fragment.kind,
+                FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument
+            ) && !anonymous.contains(&id)
             {
                 boxes.entry(fragment.owner).or_default().push(id);
             }
@@ -128,9 +130,7 @@ impl<'a> Geometry<'a> {
                         .then_translate(euclid::vec3(origin.x, origin.y, 0.0));
                 }
             }
-            if item.style.stacking.display != DisplayKind::Inline
-                || item.kind == FragmentKind::Replaced
-            {
+            if item.style.stacking.display != DisplayKind::Inline || item.kind.is_replaced() {
                 let props = &item.style.properties;
                 let reference = transform_reference_box(item);
                 let origin = reference_point(reference, props.transform_origin);
@@ -221,8 +221,8 @@ impl<'a> Geometry<'a> {
         let origin = offset_parent
             .and_then(|id| self.boxes(id).next())
             .map_or(Point::default(), |f| inset(f.border_box, f.border).origin);
-        let inline = first.style.stacking.display == DisplayKind::Inline
-            && first.kind != FragmentKind::Replaced;
+        let inline =
+            first.style.stacking.display == DisplayKind::Inline && !first.kind.is_replaced();
         let html_root = self.document.html_element(owner) == Some("html")
             && self.document.quirks() != style::context::QuirksMode::Quirks;
         let quirks_body = self.document.html_element(owner) == Some("body")
@@ -698,7 +698,7 @@ fn used_value(
         }
         Width | Height
             if fragment.style.stacking.display != DisplayKind::Inline
-                || fragment.kind == FragmentKind::Replaced =>
+                || fragment.kind.is_replaced() =>
         {
             let size = if *css.get_box_sizing() == CssBoxSizing::BorderBox {
                 box_rect.size

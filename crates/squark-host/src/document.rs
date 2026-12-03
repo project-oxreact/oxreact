@@ -12,7 +12,10 @@ use squark_assets::Pack;
 use squark_compositor::Painter;
 use squark_js::{
     DocumentShutdown, ScriptSources,
-    document::{DocumentOptions, DocumentRunner, DocumentTask, InitialViewport},
+    document::{
+        ChildDocumentServices, DocumentError, DocumentOptions, DocumentRunner, DocumentTask,
+        InitialViewport,
+    },
 };
 use squark_layout::StaticDocument;
 use squark_types::{
@@ -211,15 +214,15 @@ fn manifest_location(manifest: Option<&serde_json::Value>) -> Result<(Url, bool)
     Ok((url, origin.is_some()))
 }
 
-pub(crate) fn runner(
-    pack: &Arc<Pack>,
+pub(crate) fn runner<'pack>(
+    pack: &'pack Arc<Pack>,
     painter: Painter,
     channels: DocumentChannels,
     initial: impl Into<InitialViewport>,
     test_control: bool,
     control: DocumentControl,
     clock: impl Fn() -> Instant + 'static,
-) -> Result<DocumentRunner<'_>, HostError> {
+) -> Result<DocumentRunner<'pack>, HostError> {
     let DocumentControl {
         shutdown,
         frame_demand,
@@ -245,16 +248,24 @@ pub(crate) fn runner(
     };
     let registry = origins.blobs.for_document(&url);
     let engine_registry = registry.clone();
-    let engine = StaticDocument::from_pack(pack, url.clone(), resources)
-        .map_err(|error| failure("DocumentError", error))?
-        // Keep runtime and Chromium comparisons on the same mode during the baseline migration.
-        .with_visible_scrollbars(std::env::var("SQUARK_VISIBLE_SCROLLBARS").as_deref() == Ok("1"))
-        .with_image_frame_demand(frame_demand.clone())
-        .with_blob_resolver(Arc::new(move |url| {
-            engine_registry
-                .resolve(url)
-                .map(|asset| (asset.bytes, asset.mime))
-        }));
+    let resolver: Arc<squark_assets::BlobResolver> = Arc::new(move |url| {
+        engine_registry
+            .resolve(url)
+            .map(|asset| (asset.bytes, asset.mime))
+    });
+    let image_demand = frame_demand.clone();
+    // Use the same scrollbar profile for every document in the window.
+    let scrollbars = std::env::var("SQUARK_VISIBLE_SCROLLBARS").as_deref() == Ok("1");
+    let configure = move |engine: StaticDocument<'pack>| {
+        engine
+            .with_visible_scrollbars(scrollbars)
+            .with_image_frame_demand(image_demand.clone())
+            .with_blob_resolver(resolver.clone())
+    };
+    let engine = configure(
+        StaticDocument::from_pack(pack, url.clone(), resources)
+            .map_err(|error| failure("DocumentError", error))?,
+    );
     let sources_pack = Arc::clone(pack);
     let mut sources = ScriptSources::new(
         move |path| {
@@ -284,7 +295,7 @@ pub(crate) fn runner(
     } else {
         sources
     };
-    DocumentRunner::new_with_media(
+    DocumentRunner::new_with_frame_factory(
         DocumentOptions {
             url: url.into(),
             initial_tick,
@@ -298,6 +309,15 @@ pub(crate) fn runner(
         Box::new(painter),
         clock,
         media,
+        Some(Box::new(move |root, quirks, base| {
+            let resources = ResourceSender::unpublished();
+            let child = StaticDocument::blank(pack, root, quirks, base.clone(), resources.clone())
+                .map_err(DocumentError::Engine)?;
+            Ok(ChildDocumentServices {
+                engine: Box::new(configure(child)),
+                painter: Box::new(Painter::new(Arc::default(), resources)),
+            })
+        })),
     )
     .map_err(|error| failure("DocumentError", error))
 }

@@ -123,7 +123,7 @@ export type FetchHost = {
   utf8Decode(input: Uint8Array): string;
   markBlob?(object: object, bytes: Uint8Array, mime: string, name?: string, modified?: number): void;
   blobMetadata?(object: object): BlobMetadata | undefined;
-  fetchStart(id: number, url: string, method: string, headers: HeaderPairs, body: Uint8Array | undefined, redirect: RedirectMode): void;
+  fetchStart(id: number, url: string, method: string, headers: HeaderPairs, body: Uint8Array | undefined, redirect: RedirectMode | "same-origin"): void;
   fetchCredit(id: number, bytes: number): void;
   fetchCancel(id: number): void;
 };
@@ -442,6 +442,7 @@ type FetchAPI = {
   Blob: new (parts?: Iterable<BodyInit>, options?: BlobOptions) => NetworkBlob;
   File: new (parts: Iterable<BodyInit>, name: string, options?: BlobOptions & { lastModified?: number }) => NetworkBlob;
   fetch: Fetch;
+  fetchSameOrigin: Fetch;
 };
 
 export function createFetch(
@@ -611,7 +612,7 @@ export function createFetch(
     }
   }
 
-  async function fetch(input: string | { toString(): string } | Request, init?: RequestInit): Promise<Response> {
+  async function requestResource(frame: boolean, input: string | { toString(): string } | Request, init?: RequestInit): Promise<Response> {
     const request = new Request(input, init);
     request.signal.throwIfAborted();
     return new Promise<Response>((resolve, reject) => {
@@ -669,11 +670,12 @@ export function createFetch(
         }
       });
       signal.addEventListener("abort", abort, { once: true });
-      host.fetchStart(id, request.url, request.method, [...request.headers], requests.get(request) ?? undefined, request.redirect);
+      host.fetchStart(id, request.url, request.method, [...request.headers], requests.get(request) ?? undefined, frame ? "same-origin" : request.redirect);
     });
   }
 
-  return { Request, Response, Blob, File, fetch };
+  return { Request, Response, Blob, File, fetch: (input, init) => requestResource(false, input, init),
+    fetchSameOrigin: (input, init) => requestResource(true, input, init) };
 }
 
 export type NetworkPacket = Packet;

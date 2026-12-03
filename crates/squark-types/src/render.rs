@@ -272,7 +272,7 @@ pub struct ResourceMessage {
 /// results through this stream before committing a dependent frame.
 #[derive(Clone, Debug)]
 pub struct ResourceSender {
-    sender: mpsc::Sender<ResourceMessage>,
+    sender: Option<mpsc::Sender<ResourceMessage>>,
     watermark: Arc<Mutex<ResourceSeq>>,
 }
 
@@ -297,7 +297,7 @@ pub fn resource_channel() -> (ResourceSender, mpsc::Receiver<ResourceMessage>) {
     let (sender, receiver) = mpsc::channel();
     (
         ResourceSender {
-            sender,
+            sender: Some(sender),
             watermark: Arc::new(Mutex::new(ResourceSeq(0))),
         },
         receiver,
@@ -305,7 +305,19 @@ pub fn resource_channel() -> (ResourceSender, mpsc::Receiver<ResourceMessage>) {
 }
 
 impl ResourceSender {
+    /// Layout-only documents have no presented resource prefix. Consume their
+    /// uploads immediately so local resource keys cannot affect a window.
+    pub fn unpublished() -> Self {
+        Self {
+            sender: None,
+            watermark: Default::default(),
+        }
+    }
+
     pub fn send(&self, update: ResourceUpdate) -> Result<ResourceSeq, ResourceSendError> {
+        let Some(sender) = &self.sender else {
+            return Ok(ResourceSeq(0));
+        };
         let mut watermark = self
             .watermark
             .lock()
@@ -315,7 +327,7 @@ impl ResourceSender {
             .checked_add(1)
             .ok_or(ResourceSendError::SequenceExhausted)?;
         let seq = ResourceSeq(next);
-        self.sender
+        sender
             .send(ResourceMessage { seq, update })
             .map_err(|_| ResourceSendError::Disconnected)?;
         *watermark = seq;
@@ -333,6 +345,22 @@ impl ResourceSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpublished_uploads_release_their_payload_without_advancing_a_prefix() {
+        let resources = ResourceSender::unpublished();
+        let stream: Arc<[u8]> = vec![1, 2, 3].into();
+        let observer = Arc::downgrade(&stream);
+        let seq = resources
+            .send(ResourceUpdate::SubmitCanvas {
+                id: NodeId::from_raw(1),
+                stream,
+            })
+            .unwrap();
+        assert_eq!(seq, ResourceSeq(0));
+        assert_eq!(resources.watermark(), seq);
+        assert!(observer.upgrade().is_none());
+    }
 
     #[test]
     fn glyph_keys_share_device_phase_and_an_integer_raster_anchor() {

@@ -24,6 +24,16 @@ pub trait DocumentEngine {
     fn resize_entries(&mut self, deeper_than: u32) -> ResizeDelivery;
     fn intersection_entries(&mut self, now: Instant) -> Vec<IntersectionEntry>;
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead);
+    /// Content rectangle of an iframe in the last layout, before transforms.
+    fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
+        self.snapshot()
+            .0
+            .nodes
+            .values()
+            .filter(|f| f.owner == owner)
+            .find_map(|f| f.embedded_viewport())
+    }
+
     fn query(
         &mut self,
         input: &FrameInput<'_>,

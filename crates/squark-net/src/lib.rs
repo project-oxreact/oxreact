@@ -102,6 +102,7 @@ pub struct Request {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Redirect {
     Follow,
+    SameOrigin,
     Error,
     Manual,
 }
@@ -382,13 +383,16 @@ async fn fetch(
                         .map_err(|_| ())?;
                     return events.send((id, Event::End)).map_err(|_| ());
                 }
-                Redirect::Follow => {}
+                Redirect::Follow | Redirect::SameOrigin => {}
             }
             let next = request
                 .url
                 .join(location.to_str().map_err(|_| ())?)
                 .map_err(|_| ())?;
             if next.origin() != request.url.origin() {
+                if request.redirect == Redirect::SameOrigin {
+                    return Err(());
+                }
                 headers.remove(header::AUTHORIZATION);
                 headers.remove(header::COOKIE);
             }
