@@ -233,7 +233,9 @@ fn real_runner<'a>(
     let painter = Paint(Trace::default());
     let lookup = pack.clone();
     let engine = StaticDocument::from_pack(pack, URL.parse().unwrap(), resources).unwrap();
-    let runner = DocumentRunner::new(
+    let mut media = MediaState::default();
+    media.scrollbars.theme = squark_types::engine::ScrollbarTheme::Fluent;
+    let runner = DocumentRunner::new_with_media(
         options(origin, true),
         bytes,
         sources(move |path| {
@@ -246,6 +248,7 @@ fn real_runner<'a>(
         Box::new(engine),
         Box::new(painter),
         move || origin,
+        media,
     )
     .unwrap();
     (runner, receiver)
@@ -947,11 +950,11 @@ fn scroll_into_view_aligns_with_the_usable_viewport() {
                 r#"
         edge.scrollIntoView({block:'end',inline:'end'});
         const target = edge.getBoundingClientRect(), bounds = port.getBoundingClientRect();
-        [target.right === bounds.right, target.bottom === bounds.bottom, scrollY > 0];
+        [bounds.left, target.right === bounds.right, target.bottom === bounds.bottom, scrollY > 0];
     "#
             )
             .unwrap(),
-        "[true,true,true]"
+        "[15,true,true,true]"
     );
 }
 
@@ -973,6 +976,255 @@ fn serializes_and_validates_inline_scrollbar_declarations() {
             )
             .unwrap(),
         r#"["thin","stable both-edges","rgb(255, 0, 0) rgb(0, 255, 0)"]"#
+    );
+}
+
+#[test]
+fn copy_projection_reads_selectable_text_and_passive_reads_do_not_reveal() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    runner
+        .eval(
+            r#"
+        const abc = document.body.appendChild(document.createElement('div'));
+        abc.id = 'abc'; abc.style.userSelect = 'none';
+        abc.innerHTML = 'A<span style="user-select:text">B</span>C';
+        abc.getBoundingClientRect(); // Publish the DOM journal before calling the raw binding.
+    "#,
+        )
+        .unwrap();
+    let parent = get_node(&mut runner, &pack, "abc").raw();
+
+    assert_eq!(
+        runner
+            .eval(&format!("__squark.query(18,{parent},[0,{parent},3])"))
+            .unwrap(),
+        r#""B""#
+    );
+    assert_eq!(
+        runner
+            .eval(&format!("__squark.query(17,{parent},[{parent},0])"))
+            .unwrap(),
+        "false"
+    );
+}
+
+#[test]
+fn selection_modify_updates_directed_endpoints_through_layout() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const editor = document.body.appendChild(document.createElement('div'));
+        editor.contentEditable='true'; editor.innerHTML='<b>first</b> next';
+        const a=editor.firstChild.firstChild, b=editor.lastChild, s=getSelection();
+        s.removeAllRanges();
+        s.modify('move','forward','word');
+        const empty=s.rangeCount;
+        s.collapse(a,4);
+        s.modify('EXTEND','BACKWARD','WORD');
+        const backwards=[s.anchorNode===a,s.anchorOffset,s.focusNode===a,s.focusOffset,s.direction];
+        s.modify('move','right','character');
+        s.modify('move','forward','character');
+        s.modify('extend','forward','character');
+        const cross=[s.anchorNode===a,s.anchorOffset,s.focusNode===b,s.focusOffset];
+        s.modify('move','up','word');
+        const invalid=s.focusOffset;
+        s.modify('move','left','character');
+        const left = [s.focusNode===a,s.focusOffset];
+        [empty,backwards,cross,invalid,left,Selection.prototype.modify.length]
+    "#
+            )
+            .unwrap(),
+        r#"[0,[true,4,true,0,"backward"],[true,5,true,1],1,[true,5],0]"#
+    );
+}
+
+#[test]
+fn selection_modify_retains_line_coordinate_until_a_script_moves_the_caret() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const host = document.body.appendChild(document.createElement('div'));
+        host.contentEditable = 'true';
+        host.style.fontFamily = 'monospace';
+        host.innerHTML = '<div>abcdefgh</div><div>x</div><div>abcdefgh</div>';
+        const [first, short, last] = Array.from(host.children, child => child.firstChild);
+        const s = getSelection();
+        s.collapse(first, 6);
+        s.modify('move', 'forward', 'line');
+        const clamped = [s.focusNode === short, s.focusOffset];
+        s.modify('extend', 'forward', 'line');
+        const extended = [s.anchorNode === short, s.focusNode === last, s.focusOffset];
+        s.collapse(short, 0);
+        s.modify('move', 'forward', 'line');
+        [clamped, extended, s.focusNode === last, s.focusOffset]
+    "#
+            )
+            .unwrap(),
+        "[[true,1],[true,true,6],true,0]"
+    );
+}
+
+#[test]
+fn pointer_hit_binding_resolves_bidi_word_in_scrolled_content() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    runner.eval(r#"
+        const scroller = document.body.appendChild(document.createElement('div'));
+        scroller.style.cssText = 'width:150px;height:64px;overflow:auto;transform:translateX(6px)';
+        scroller.innerHTML = '<div style="height:130px"></div><div id="rtl" dir="rtl">שלום עולם</div>';
+        scroller.scrollTop = 120;
+        const word = document.getElementById('rtl');
+        const range = document.createRange(); range.setStart(word.firstChild,1); range.setEnd(word.firstChild,2);
+        const bounds = range.getBoundingClientRect();
+    "#).unwrap();
+    let target = get_node(&mut runner, &pack, "rtl").raw();
+    assert_eq!(runner.eval(&format!(r#"
+        const hit = __squark.query(20,{target},{{x:bounds.left+bounds.width/2,y:bounds.top+bounds.height/2,clickCount:2,anchor:0,anchorOffset:0}});
+        [hit[0][0]===hit[1][0], hit[0].slice(1),hit[1].slice(1),scroller.scrollTop>0]
+    "#)).unwrap(), "[true,[0,false],[4,true],true]");
+}
+
+#[test]
+fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '<div id="p">one <b id="mark">two</b> three</div><div id="next">next</div>';
+        const p = document.getElementById('p'), mark = p.children[0], s = getSelection();
+        p.style.cssText = 'font:20px/26px monospace';
+        const [a, b, c] = [p.firstChild, mark.firstChild, p.lastChild];
+        const at = (node,offset) => {
+            const r = document.createRange(); r.setStart(node,offset); r.setEnd(node,offset+1);
+            const bounds = r.getBoundingClientRect(); return [bounds.left+0.1,bounds.top+bounds.height/2];
+        };
+        const log = [];
+        p.addEventListener('selectstart', e => log.push([e.target.nodeName,e.isTrusted,e.cancelable]));
+        const changes = []; document.addEventListener("selectionchange", () => changes.push(s.direction));
+        const result = () => [[a,b,c].indexOf(s.anchorNode),s.anchorOffset,[a,b,c].indexOf(s.focusNode),s.focusOffset,s.direction];
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 0)).unwrap();
+    let paragraph = get_node(&mut runner, &pack, "p");
+    let mark = get_node(&mut runner, &pack, "mark");
+    let mut position = |expression| {
+        let p: [f32; 2] = serde_json::from_str(&runner.eval(expression).unwrap()).unwrap();
+        Point { x: p[0], y: p[1] }
+    };
+    let first = position("at(a,1)");
+    let middle = position("at(b,1)");
+    let last = position("at(c,2)");
+    let mut request = 0;
+    let mut dispatch = |r: &mut DocumentRunner<'_>, target, point, kind, count, shift| {
+        request += 1;
+        let mut task = input(
+            target,
+            origin,
+            request,
+            Input::Pointer {
+                kind,
+                boundary_update: false,
+                scrollbar: false,
+                click_count: Some(count),
+                id: 1,
+                device: PointerType::Mouse,
+                primary: true,
+                css: point,
+                pressure: 0.,
+                button: if kind == PointerKind::Move { -1 } else { 0 },
+                buttons: if matches!(kind, PointerKind::Up | PointerKind::Cancel) {
+                    0
+                } else {
+                    1
+                },
+                samples: Box::new([]),
+            },
+        );
+        task.modifiers.shift = shift;
+        r.input(&task).unwrap();
+    };
+    use PointerKind::{Cancel, Down, Move, Up};
+    let dir = |direction: &'static str| {
+        if cfg!(target_os = "macos") {
+            "none"
+        } else {
+            direction
+        }
+    };
+    let shifted = if cfg!(target_os = "macos") {
+        r#"[0,0,2,2,"none"]"#
+    } else {
+        r#"[1,3,2,2,"forward"]"#
+    };
+    dispatch(&mut runner, mark, middle, Down, 2, false);
+    assert_eq!(
+        runner.eval("result()").unwrap(),
+        format!(r#"[1,0,1,3,"{}"]"#, dir("forward"))
+    );
+    dispatch(&mut runner, paragraph, last, Move, 2, false);
+    assert_eq!(
+        runner.eval("result()").unwrap(),
+        format!(r#"[1,0,2,6,"{}"]"#, dir("forward"))
+    );
+    dispatch(&mut runner, paragraph, first, Move, 2, false);
+    assert_eq!(
+        runner.eval("result()").unwrap(),
+        format!(r#"[1,3,0,0,"{}"]"#, dir("backward"))
+    );
+    dispatch(&mut runner, paragraph, first, Up, 2, false);
+    dispatch(&mut runner, paragraph, last, Down, 1, true);
+    assert_eq!(runner.eval("result()").unwrap(), shifted);
+    dispatch(&mut runner, paragraph, last, Cancel, 1, true);
+    runner.run_ready().unwrap();
+    assert_eq!(
+        runner.eval("changes.at(-1)").unwrap(),
+        format!(r#""{}""#, dir("forward"))
+    );
+    runner.eval("changes.length=0").unwrap();
+    runner
+        .eval("p.onselectstart=e=>e.preventDefault()")
+        .unwrap();
+    dispatch(&mut runner, paragraph, first, Down, 1, false);
+    dispatch(&mut runner, mark, middle, Move, 1, false);
+    dispatch(&mut runner, mark, middle, Up, 1, false);
+    assert_eq!(runner.eval("result()").unwrap(), shifted);
+    runner
+        .eval("p.onselectstart=null; p.onmousedown=e=>e.preventDefault()")
+        .unwrap();
+    dispatch(&mut runner, paragraph, first, Down, 1, false);
+    dispatch(&mut runner, paragraph, first, Up, 1, false);
+    assert_eq!(
+        runner.eval("log").unwrap(),
+        r##"[["#text",true,true],["#text",true,true],["#text",true,true]]"##
+    );
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("changes.length").unwrap(), "0");
+    runner.eval("p.onmousedown=null").unwrap();
+    dispatch(&mut runner, paragraph, first, Down, 3, false);
+    assert_eq!(
+        runner
+            .eval(
+                "[s.anchorNode===a,s.anchorOffset,s.focusNode===p.nextElementSibling,s.focusOffset]"
+            )
+            .unwrap(),
+        "[true,0,true,0]"
+    );
+    dispatch(&mut runner, paragraph, first, Up, 3, false);
+    runner
+        .eval("s.collapse(a,0); mark.onselectstart=()=>mark.remove()")
+        .unwrap();
+    dispatch(&mut runner, mark, middle, Down, 1, false);
+    assert_eq!(
+        runner
+            .eval("[s.anchorNode===a,s.focusNode===a,s.focusOffset]")
+            .unwrap(),
+        "[true,true,0]"
     );
 }
 
@@ -1144,4 +1396,89 @@ fn synchronous_reads_observe_the_directed_document_selection_in_the_mirror() {
     );
     assert_eq!(read("sel.collapse(host, 0)").unwrap().focus, (host, 0));
     assert_eq!(read("sel.removeAllRanges()"), None);
+}
+
+#[test]
+fn host_navigation_keys_apply_after_dispatch_without_editing() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner.eval(r#"
+        const h=document.body.appendChild(document.createElement('div'));
+        h.contentEditable='true'; h.style.cssText='font:16px/20px monospace;width:200px;height:24px;overflow:auto';
+        h.innerHTML='<div>one two three</div><div>x</div><div>one two three</div>';
+        const a=h.firstChild.firstChild,b=h.children[1].firstChild,c=h.lastChild.firstChild;
+        const s=getSelection(), events=[];
+        h.addEventListener('beforeinput',e=>events.push(e.type)); h.addEventListener('input',e=>events.push(e.type));
+        h.focus(); s.collapse(a,0);
+    "#).unwrap();
+    let press = |r: &mut DocumentRunner<'_>, key: &str, modifiers: Modifiers, repeat, composing| {
+        let mut task = input(
+            BODY,
+            origin,
+            1,
+            Input::Key {
+                kind: KeyKind::Down,
+                key: key.into(),
+                code: key.into(),
+                location: 0,
+                repeat,
+                composing,
+            },
+        );
+        task.modifiers = modifiers;
+        r.input(&task).unwrap();
+    };
+    let word = Modifiers {
+        shift: true,
+        ctrl: !cfg!(target_os = "macos"),
+        alt: cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    press(&mut runner, "ArrowRight", word, false, false);
+    assert_eq!(
+        runner
+            .eval("[s.anchorNode===a,s.anchorOffset,s.focusOffset]")
+            .unwrap(),
+        if cfg!(target_os = "windows") {
+            "[true,0,4]"
+        } else {
+            "[true,0,3]"
+        }
+    );
+    runner.eval("s.collapse(a,7)").unwrap();
+    press(&mut runner, "ArrowDown", Default::default(), false, false);
+    assert_eq!(
+        runner.eval("[s.focusNode===b,s.focusOffset]").unwrap(),
+        "[true,1]"
+    );
+    press(&mut runner, "ArrowDown", Default::default(), true, false);
+    assert_eq!(
+        runner
+            .eval("[s.focusNode===c,s.focusOffset,h.scrollTop>0]")
+            .unwrap(),
+        "[true,7,true]"
+    );
+    let edge = if cfg!(target_os = "macos") {
+        "ArrowRight"
+    } else {
+        "End"
+    };
+    press(
+        &mut runner,
+        edge,
+        Modifiers {
+            meta: cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+        false,
+        false,
+    );
+    assert_eq!(runner.eval("s.focusOffset").unwrap(), "13");
+    runner
+        .eval("h.addEventListener('keydown',e=>e.preventDefault(),{once:true})")
+        .unwrap();
+    press(&mut runner, "ArrowLeft", Default::default(), false, false);
+    press(&mut runner, "ArrowLeft", Default::default(), false, true);
+    assert_eq!(runner.eval("[s.focusOffset,events]").unwrap(), "[13,[]]");
 }

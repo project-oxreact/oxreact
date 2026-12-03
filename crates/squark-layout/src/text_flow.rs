@@ -7,6 +7,10 @@
 //! next to frames, so the index from Text nodes and line fragments to
 //! paragraphs is built on the first query after a layout.
 
+pub(crate) mod movement;
+pub(crate) mod selectability;
+pub(crate) mod selection;
+
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use parley::{Layout, Line, PositionedLayoutItem};
@@ -43,6 +47,7 @@ pub(crate) struct Flow {
 pub(crate) struct Flows {
     flows: Vec<Flow>,
     index: Option<Index>,
+    movement: Option<movement::Navigation>,
 }
 
 #[derive(Debug)]
@@ -125,7 +130,7 @@ impl Flows {
             let end_byte = last.map_or(head.byte as usize, |source| flow.end_of(source));
             let before = rects.len();
             if start < end && start_byte < end_byte {
-                flow.pieces(start_byte..end_byte, &mut |rect| {
+                flow.pieces(start_byte..end_byte, false, &mut |_, rect| {
                     rects.push((flow.fragment, rect));
                 });
             }
@@ -215,7 +220,10 @@ impl Flow {
                 let advance = cluster.advance();
                 let kind = if cluster.is_hard_line_break() {
                     StopKind::Newline
-                } else if self.source(bytes.start).is_some() {
+                } else if self
+                    .source(bytes.start)
+                    .is_some_and(|s| s.range.start_utf16 != s.range.end_utf16)
+                {
                     if bytes.start >= hang {
                         StopKind::Hanging
                     } else {
@@ -246,9 +254,9 @@ impl Flow {
         stops
     }
 
-    fn pieces(&self, bytes: Range<usize>, push: &mut impl FnMut(Rect)) {
-        let mut push = |rect: Rect| push(self.place(rect));
-        for line in self.painted_lines() {
+    fn pieces(&self, bytes: Range<usize>, object: bool, push: &mut impl FnMut(FragmentId, Rect)) {
+        for (line, &id) in self.painted_lines().zip(&self.lines) {
+            let mut push = |rect: Rect| push(id, self.place(rect));
             let range = line.text_range();
             if range.end <= bytes.start || range.start >= bytes.end {
                 continue;
@@ -256,7 +264,8 @@ impl Flow {
             let vertical = Vertical::new(&line);
             let mut piece: Option<(Rect, bool, StopKind)> = None;
             for stop in self.stops(&line) {
-                let selected = matches!(stop.kind, StopKind::Text | StopKind::Hanging)
+                let selected = (matches!(stop.kind, StopKind::Text | StopKind::Hanging)
+                    || object && stop.kind == StopKind::Object)
                     && bytes.contains(&stop.bytes.start);
                 if !selected {
                     if let Some((rect, _, _)) = piece.take() {
@@ -469,7 +478,7 @@ fn union(a: Rect, b: Rect) -> Rect {
     )
 }
 
-fn distance(rect: Rect, point: Point) -> f32 {
+pub(crate) fn distance(rect: Rect, point: Point) -> f32 {
     let dx = (rect.origin.x - point.x)
         .max(point.x - rect.max_x())
         .max(0.0);

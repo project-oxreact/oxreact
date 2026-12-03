@@ -8,7 +8,7 @@ use squark_types::{
 };
 use std::time::Instant;
 
-fn input(theme: ScrollbarTheme) -> FrameInput<'static> {
+pub(super) fn input(theme: ScrollbarTheme) -> FrameInput<'static> {
     let now = Instant::now();
     let mut frame = FrameInput {
         tick: FrameTick {

@@ -193,7 +193,17 @@ fn captures_sticky_scroll_geometry_and_propagates_body_background() {
     let sticky = fixture.element(scroller, "div", &[("id", "sticky")]);
     fixture.element(scroller, "div", &[("id", "tall")]);
 
-    let tree = layout(&fixture.pack());
+    let pack = fixture.pack();
+    let (send, _updates) = squark_types::render::resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, Url::parse("https://app.test/").unwrap(), send)
+            .unwrap()
+            .with_visible_scrollbars(true);
+    let theme = squark_types::engine::ScrollbarTheme::Fluent;
+    engine
+        .update_layout(&scrollbar_tests::input(theme))
+        .unwrap();
+    let (tree, _) = engine.snapshot();
     let root = &tree.nodes[&tree.root];
     assert_eq!(
         root.style.art.background_color,
@@ -203,18 +213,18 @@ fn captures_sticky_scroll_geometry_and_propagates_body_background() {
         root.style.box_paint.backgrounds[0].image,
         BackgroundImage::Gradient(_)
     ));
-    assert!(find(&tree, BODY).style.box_paint.background_propagated);
-    assert!(!find(&tree, HTML).style.box_paint.background_propagated);
-    let scroll = find(&tree, scroller).scroll.unwrap();
-    let width = 100.0 - squark_types::engine::ScrollbarTheme::default().gutter(false);
+    assert!(find(tree, BODY).style.box_paint.background_propagated);
+    assert!(!find(tree, HTML).style.box_paint.background_propagated);
+    let scroll = find(tree, scroller).scroll.unwrap();
+    let width = 85.0;
     assert_eq!(scroll.scrollport, Rect::new(0.0, 0.0, width, 60.0));
     assert_eq!(scroll.content, Rect::new(0.0, 0.0, width, 180.0));
     assert!(scroll.scroll_y && scroll.clip_y);
-    let constraint = find(&tree, sticky).sticky.unwrap();
+    let constraint = find(tree, sticky).sticky.unwrap();
     assert_eq!(constraint.containing_rect, scroll.scrollport);
     assert_eq!(constraint.scroll_owner.raw(), scroller);
     assert_eq!(constraint.insets.top, Some(6.0));
-    assert_eq!(find(&tree, sticky).border_box.origin.y, 0.0);
+    assert_eq!(find(tree, sticky).border_box.origin.y, 0.0);
 }
 
 #[test]

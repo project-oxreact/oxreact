@@ -293,6 +293,12 @@ jobs:
           SQUARK_GPU_ADAPTER: software
         run: timeout 300 cargo test --workspace --no-fail-fast
 
+      - name: Compare editing host input and selection pixels on lavapipe
+        env:
+          SQUARK_GPU_TESTS: "1"
+          SQUARK_GPU_ADAPTER: software
+        run: timeout 120 node --test tests/reftests/src/contenteditable-input.test.mjs
+
       - name: Run apps/counter build and headless runtime smoke test
         env:
           SQUARK_GPU_TESTS: "1"
@@ -832,6 +838,12 @@ jobs:
 
       - name: Test workspace (no window system, no GPU tests)
         run: cargo test --workspace --no-fail-fast
+
+      - name: Compare Windows editing host input and selection pixels on WARP
+        env:
+          SQUARK_GPU_TESTS: "1"
+          SQUARK_GPU_ADAPTER: software
+        run: node scripts/with-timeout.mjs 120 node --test tests/reftests/src/contenteditable-input.test.mjs
 
       - name: Exercise Win32 menu routing on two hidden windows
         env:

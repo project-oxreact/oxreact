@@ -21,6 +21,7 @@ const driver = await SquarkDriver.launch({
   height: 60,
   dpr: 1.5,
   headless,
+  env: { SQUARK_TEST_CLASSIC_SCROLLBARS: "1" },
 });
 
 function pixel(png, x, y) {

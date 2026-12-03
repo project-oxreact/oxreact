@@ -706,11 +706,26 @@ fn presented_pointer_capture_and_samples_follow_a_scaled_scrolled_nested_frame()
         const inner = frame(d,'left:5px;top:50px;width:40px;height:40px');
         outer.contentWindow.scrollTo(0,40);
         const target = inner.contentDocument.body;
-        target.style.cssText = 'margin:0;height:40px;background:red';
+        target.style.cssText = 'margin:0;height:40px;background:red;white-space:pre;font:16px/24px monospace';
+        target.append('abcdefghijklmnopqr');
+        // Derive the expected offsets from this machine's glyph advances.
+        const offsetAt = x => {
+          const r = inner.contentDocument.createRange();
+          for (let i=0;i<target.firstChild.length;i++) {
+            r.setStart(target.firstChild,i); r.setEnd(target.firstChild,i+1);
+            const bounds = r.getBoundingClientRect();
+            if (x < bounds.left + bounds.width/2) return i;
+          }
+          return target.firstChild.length;
+        };
         globalThis.trace = [];
         target.onpointerdown = e => { target.setPointerCapture(e.pointerId); trace.push(['down',e.clientX,e.screenX]); };
         target.onpointermove = e => trace.push(['move',e.clientX,e.screenX,e.getCoalescedEvents().map(s=>[s.clientX,s.screenX])]);
-        target.onpointerup = e => trace.push(['up',e.clientX,e.screenX]);
+        target.onpointerup = e => {
+          const s = inner.contentDocument.getSelection();
+          trace.push(['up',e.clientX,e.screenX,s.anchorNode===target.firstChild && s.anchorOffset===offsetAt(5),
+            s.focusNode===target.firstChild && s.focusOffset===offsetAt(84)]);
+        };
         target.addEventListener('lostpointercapture',()=>trace.push(['lost']));
     "#).unwrap();
     runner.frame(tick(now, 1, 16)).unwrap();
@@ -773,7 +788,7 @@ fn presented_pointer_capture_and_samples_follow_a_scaled_scrolled_nested_frame()
     runner.run(receive, |_| {}).unwrap();
     assert_eq!(
         result.try_recv().unwrap().unwrap(),
-        r#"[["down",5,40],["move",84,198,[[80,190]]],["up",85,200],["lost"]]"#
+        r#"[["down",5,40],["move",84,198,[[80,190]]],["up",85,200,true,true],["lost"]]"#
     );
 }
 
@@ -794,7 +809,8 @@ fn frame_ime_area_projects_to_window_css_before_device_scaling() {
     t.viewport.device = [640, 480];
     runner.frame(t).unwrap();
     let first = mailbox.take_latest().unwrap();
-    let (document, local) = first.frame.ime_area.unwrap();
+    let (document, target) = first.frame.ime_area.unwrap();
+    let local = target.rect();
     assert_ne!(document, squark_types::DocumentId::ROOT);
     let rect = first.frame.window_ime_area().unwrap();
     assert_eq!(rect.origin.x, 25. + 1.5 * local.origin.x);

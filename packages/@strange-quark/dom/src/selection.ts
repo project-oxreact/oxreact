@@ -2,7 +2,9 @@
 // The Selection API: one selection per document, holding a live Range, and
 // the selectionchange events for the document and for text controls.
 
-import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, journalFor, nodeId, queueDocumentTask, Text } from "./document.js";
+import { initialNavigation, measureMove, revealMove } from "./editing/movement.js";
+import type { Navigation, Point } from "./editing/movement.js";
+import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, journalFor, nativeRead, nodeId, queueDocumentTask, Text } from "./document.js";
 import type { Document, Element, HTMLTextAreaElement, Node } from "./document.js";
 import { editingHostFor, firstEditingPoint } from "./editing/host.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
@@ -22,7 +24,7 @@ type State = {
   control: TextControl | null;
   inControl: ControlSelection;
   scheduled: boolean;
-  upstream: boolean;
+  navigation: Navigation;
   structureChanged: boolean;
   published: DocumentSelection | null;
 };
@@ -37,7 +39,7 @@ function stateOf(document: Document): State {
   let state = states.get(document);
   if (state === undefined) {
     state = { document, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false,
-      upstream: false, structureChanged: false, published: null };
+      navigation: initialNavigation, structureChanged: false, published: null };
     states.set(document, state);
   }
   return state;
@@ -77,7 +79,7 @@ export function publishSelection(document: Document): void {
     const host = active && editingHostFor(focus) === active ? nodeId(active) : 0;
     next = { anchor: nodeId(anchor), anchorOffset: state.backward ? range.endOffset : range.startOffset,
       focus: nodeId(focus), focusOffset: state.backward ? range.startOffset : range.endOffset,
-      host, caret: host !== 0 && range.collapsed, upstream: state.upstream };
+      host, caret: host !== 0 && range.collapsed, upstream: state.navigation.upstream };
     if (previous && previous.anchor === next.anchor && previous.anchorOffset === next.anchorOffset &&
         previous.focus === next.focus && previous.focusOffset === next.focusOffset && previous.host === host &&
         previous.caret === next.caret && previous.upstream === next.upstream) return;
@@ -98,8 +100,8 @@ export function selectionTreeChanged(document: Document): void {
 /** A visual line or bidi boundary may have two caret positions at the same DOM offset. */
 export function setSelectionFocusAffinity(document: Document, upstream: boolean): void {
   const state = states.get(document);
-  if (state?.range && state.upstream !== upstream) {
-    state.upstream = upstream;
+  if (state?.range && state.navigation.upstream !== upstream) {
+    state.navigation = { ...state.navigation, upstream, anchorUpstream: state.range.collapsed ? upstream : state.navigation.anchorUpstream };
     publishSelection(document);
   }
 }
@@ -128,14 +130,14 @@ function scheduleControl(control: TextControl): void {
   });
 }
 
-function associate(state: State, range: Range | null, backward: boolean, control: TextControl | null = null): void {
+function associate(state: State, range: Range | null, backward: boolean, control: TextControl | null = null, navigation = initialNavigation): void {
   if (state.range !== null) watchRange(state.range, undefined);
   state.range = range;
   state.backward = backward;
   state.control = control;
-  state.upstream = false;
+  state.navigation = navigation;
   if (range !== null) watchRange(range, cause => {
-    state.upstream = false;
+    state.navigation = initialNavigation;
     if (cause === "script") rangeChanged(state, range);
     else if (cause === "childList") state.structureChanged = true;
     else {
@@ -150,6 +152,7 @@ function rangeChanged(state: State, range: Range): void {
   if (state.range !== range) return;
   // Chromium reselects the range from its start to its end.
   state.control = null;
+  state.navigation = initialNavigation;
   state.backward = false;
   // Chromium drops a selection whose range leaves the document.
   if (nodeRoot(range.startContainer) !== state.document) associate(state, null, false);
@@ -158,12 +161,61 @@ function rangeChanged(state: State, range: Range): void {
 }
 
 /** Sets the selection's range, firing selectionchange when the selection actually changed. */
-function select(state: State, range: Range | null, backward = false): void {
+function select(state: State, range: Range | null, backward = false, navigation = initialNavigation): void {
   const before = snapshot(state);
-  associate(state, range, backward);
+  associate(state, range, backward, null, navigation);
   publishSelection(state.document);
   const after = snapshot(state);
   if (before.length !== after.length || before.some((value, index) => value !== after[index])) scheduleDocument(state);
+}
+
+export function moveDocumentSelection(document: Document, alter: string, direction: string, granularity: string, reveal: boolean): boolean {
+  const state = stateOf(document);
+  const range = current(state);
+  if (range === null || state.control !== null) return false;
+  const selection = documentSelection(document);
+  const anchor = { node: selection.anchorNode!, offset: selection.anchorOffset, upstream: state.navigation.anchorUpstream };
+  const from = { node: selection.focusNode!, offset: selection.focusOffset, upstream: state.navigation.upstream };
+  const host = editingHostFor(from.node);
+  if (reveal && (host === null || host !== focusedElement(document, false))) return false;
+  const moved = measureMove(document, anchor, from, host, alter, direction, granularity, state.navigation.xHint);
+  if (moved === null) return false;
+  const focus = moved.focus;
+  applyDocumentSelection(document, alter === "extend" ? anchor : focus, focus, moved.xHint);
+  if (reveal && host !== null) revealMove(host, focus);
+  return true;
+}
+
+/** Apply a resolved pointer or navigation result through the document's associated Range. */
+export function applyDocumentSelection(document: Document, base: Point, focus: Point, xHint: number | null, directionless = false): void {
+  const state = stateOf(document);
+  const selection = documentSelection(document);
+  const navigation = { anchorUpstream: base.upstream, upstream: focus.upstream, xHint, directionless };
+  if (state.control === null && base.node === selection.anchorNode && base.offset === selection.anchorOffset &&
+      focus.node === selection.focusNode && focus.offset === selection.focusOffset) {
+    state.navigation = navigation;
+    publishSelection(document);
+  } else {
+    const backward = comparePoints(focus.node, focus.offset, base.node, base.offset) < 0;
+    const next = backward ? newRange(document, focus.node, focus.offset, base.node, base.offset) :
+      newRange(document, base.node, base.offset, focus.node, focus.offset);
+    select(state, next, backward, navigation);
+  }
+}
+
+export function documentSelectionAnchor(document: Document, hit?: Point): Point | null {
+  const state = stateOf(document);
+  const selection = documentSelection(document);
+  if (!selection.anchorNode || state.control) return null;
+  const anchor = { node: selection.anchorNode, offset: selection.anchorOffset, upstream: state.navigation.anchorUpstream };
+  if (!hit || !state.navigation.directionless || !selection.focusNode || selection.isCollapsed) return anchor;
+  // A directionless macOS drag extends whichever end is closer to the click.
+  const focus = { node: selection.focusNode, offset: selection.focusOffset, upstream: state.navigation.upstream };
+  const [start, end] = state.backward ? [focus, anchor] : [anchor, focus];
+  if (comparePoints(hit.node, hit.offset, start.node, start.offset) <= 0) return end;
+  if (comparePoints(hit.node, hit.offset, end.node, end.offset) >= 0) return start;
+  const length = (a: Point, b: Point) => (nativeRead(a.node, 18, [a.offset, nodeId(b.node), b.offset]) as string).length;
+  return length(start, hit) < length(hit, end) ? end : start;
 }
 
 function collapsedAt(state: State, node: Node, offset: number): Range {
@@ -268,7 +320,7 @@ export class Selection {
     if (range === null) return "none";
     if (state.control !== null) return state.inControl.start === state.inControl.end ? "none" : state.inControl.direction;
     // Chromium reports a collapsed selection as directionless.
-    if (range.collapsed) return "none";
+    if (range.collapsed || state.navigation.directionless) return "none";
     return state.backward ? "backward" : "forward";
   }
 
@@ -293,6 +345,16 @@ export class Selection {
     const state = this.#state;
     if (state.range !== range) fail("NotFoundError", "The range is not the selection's range");
     select(state, null);
+  }
+
+  modify(alter = "", direction = "", granularity = ""): void {
+    const operation = String(alter).toLowerCase();
+    const travel = String(direction).toLowerCase();
+    const unit = String(granularity).toLowerCase();
+    if ((operation !== "move" && operation !== "extend") ||
+        !["forward", "backward", "left", "right"].includes(travel) ||
+        !["character", "word", "sentence", "line", "paragraph", "lineboundary", "sentenceboundary", "paragraphboundary", "documentboundary"].includes(unit)) return;
+    moveDocumentSelection(this.#state.document, operation, travel, unit, false);
   }
 
   removeAllRanges(): void {

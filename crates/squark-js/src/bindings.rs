@@ -84,8 +84,13 @@ impl Bridge<'_> {
             );
         }
         self.update_scroll()?;
-        self.shutdown
-            .engine(self.engine.query(&self.input.as_input(), query))
+        let value = self
+            .shutdown
+            .engine(self.engine.query(&self.input.as_input(), query))?;
+        if matches!(query, Query::RevealCaret { .. }) && matches!(value, QueryValue::Bool(true)) {
+            self.scroll_dirty = true;
+        }
+        Ok(value)
     }
 
     pub fn layout(&mut self) -> Result<(), DocumentError> {
@@ -459,7 +464,7 @@ fn prepare_query(
             };
             return Some(Request::Selector(id, selector, mode));
         }
-        6 | 12 => {
+        6 | 12 | 20 => {
             let arg = Local::<v8::Object>::try_from(arg).ok()?;
             let x = Local::<v8::Number>::try_from(get(scope, arg, "x")?)
                 .ok()?
@@ -470,10 +475,25 @@ fn prepare_query(
             let point = Point { x, y };
             if kind == 6 {
                 Query::ElementFromPoint(point)
-            } else if x.is_finite() && y.is_finite() {
+            } else if !x.is_finite() || !y.is_finite() {
+                return None;
+            } else if kind == 12 {
                 Query::OffsetFromPoint(id, point)
             } else {
-                return None;
+                use squark_types::engine::PointerUnit;
+                let unit = match unsigned(get(scope, arg, "clickCount")?)? {
+                    0 | 1 => PointerUnit::Character,
+                    2 => PointerUnit::Word,
+                    _ => PointerUnit::Paragraph,
+                };
+                let node = NodeId::from_raw(unsigned(get(scope, arg, "anchor")?)?);
+                let offset = unsigned(get(scope, arg, "anchorOffset")?)?;
+                Query::SelectionAtHit {
+                    hit: id,
+                    point,
+                    unit,
+                    anchor: (node != NodeId::NONE).then_some((node, offset)),
+                }
             }
         }
         7 => Query::SvgBBox(id),
@@ -483,6 +503,26 @@ fn prepare_query(
         11 => Query::CaretRect(id, unsigned(arg)?),
         13 => Query::SheetLoaded(id),
         16 => Query::Scrollport(id),
+        19 => Query::CaretMove(caret_move(scope, id, arg)?),
+        17 => {
+            let args = Local::<v8::Array>::try_from(arg).ok()?;
+            let focus = NodeId::from_raw(unsigned(args.get_index(scope, 0)?)?);
+            let offset = unsigned(args.get_index(scope, 1)?)?;
+            Query::RevealCaret {
+                host: id,
+                focus: (focus, offset),
+            }
+        }
+        18 => {
+            let args = Local::<v8::Array>::try_from(arg).ok()?;
+            let start = unsigned(args.get_index(scope, 0)?)?;
+            let focus = NodeId::from_raw(unsigned(args.get_index(scope, 1)?)?);
+            let end = unsigned(args.get_index(scope, 2)?)?;
+            Query::SelectionText {
+                anchor: (id, start),
+                focus: (focus, end),
+            }
+        }
         14 => {
             let range = Local::<v8::Array>::try_from(arg).ok()?;
             let start = unsigned(range.get_index(scope, 0)?)?;
@@ -507,6 +547,93 @@ fn prepare_query(
         _ => return None,
     };
     Some(Request::Plain(plain))
+}
+
+fn caret_move(
+    scope: &mut PinScope<'_, '_>,
+    node: NodeId,
+    arg: Local<'_, Value>,
+) -> Option<squark_types::engine::CaretMove> {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,
+    };
+    let object = Local::<v8::Object>::try_from(arg).ok()?;
+    let mut number = |key| unsigned(get(scope, object, key)?);
+    let anchor = NodeId::from_raw(number("anchor")?);
+    let anchor_offset = number("anchorOffset")?;
+    let offset = number("offset")?;
+    let host = NodeId::from_raw(number("scope")?);
+    let mut text = |key| {
+        let v = get(scope, object, key)?;
+        string(scope, v)
+    };
+    let alter = match text("alter")?.as_str() {
+        "move" => CaretAlter::Move,
+        "extend" => CaretAlter::Extend,
+        _ => return None,
+    };
+    let direction = match text("direction")?.as_str() {
+        "forward" => D::Forward,
+        "backward" => D::Backward,
+        "left" => D::Left,
+        "right" => D::Right,
+        "up" => D::Up,
+        "down" => D::Down,
+        _ => return None,
+    };
+    let granularity = match text("granularity")?.as_str() {
+        "character" => G::Character,
+        "word" => G::Word,
+        "line" => G::Line,
+        "sentence" => G::Sentence,
+        "paragraph" => G::Paragraph,
+        "lineboundary" => G::LineBoundary,
+        "sentenceboundary" => G::SentenceBoundary,
+        "paragraphboundary" => G::ParagraphBoundary,
+        "documentboundary" => G::DocumentBoundary,
+        _ => return None,
+    };
+    let mut affinity = |key| {
+        Some(
+            if Local::<v8::Boolean>::try_from(get(scope, object, key)?)
+                .ok()?
+                .value()
+            {
+                Affinity::Upstream
+            } else {
+                Affinity::Downstream
+            },
+        )
+    };
+    let anchor = CaretPosition {
+        node: anchor,
+        offset: anchor_offset,
+        affinity: affinity("anchorUpstream")?,
+    };
+    let from = CaretPosition {
+        node,
+        offset,
+        affinity: affinity("upstream")?,
+    };
+    let hint = get(scope, object, "xHint")?;
+    let x_hint = if hint.is_null_or_undefined() {
+        None
+    } else {
+        let x = Local::<v8::Number>::try_from(hint).ok()?.value() as f32;
+        if !x.is_finite() {
+            return None;
+        }
+        Some(x)
+    };
+    Some(CaretMove {
+        anchor,
+        from,
+        scope: (host != NodeId::NONE).then_some(host),
+        alter,
+        direction,
+        granularity,
+        x_hint,
+    })
 }
 
 fn query_number(
@@ -568,7 +695,42 @@ fn query_value<'s>(scope: &mut PinScope<'s, '_>, response: QueryValue) -> Option
             let offset = v8::Integer::new_from_unsigned(scope, offset);
             v8::Array::new_with_elements(scope, &[node.into(), offset.into()]).into()
         }
-        QueryValue::Caret(None) => v8::null(scope).into(),
+        QueryValue::Caret(None) | QueryValue::CaretMove(None) | QueryValue::HitSelection(None) => {
+            v8::null(scope).into()
+        }
+        QueryValue::HitSelection(Some(hit)) => {
+            array(scope, vec![hit.start, hit.end], |scope, point| {
+                let node = node_value(scope, Some(point.node));
+                let offset = v8::Integer::new_from_unsigned(scope, point.offset);
+                let upstream = v8::Boolean::new(
+                    scope,
+                    point.affinity == squark_types::engine::Affinity::Upstream,
+                );
+                Some(
+                    v8::Array::new_with_elements(scope, &[node, offset.into(), upstream.into()])
+                        .into(),
+                )
+            })?
+            .into()
+        }
+        QueryValue::CaretMove(Some(moved)) => {
+            let object = v8::Object::new(scope);
+            let node = node_value(scope, Some(moved.focus.node));
+            set(scope, object, "node", node)?;
+            let offset = v8::Integer::new_from_unsigned(scope, moved.focus.offset);
+            set(scope, object, "offset", offset.into())?;
+            let affinity = v8::Boolean::new(
+                scope,
+                moved.focus.affinity == squark_types::engine::Affinity::Upstream,
+            );
+            set(scope, object, "upstream", affinity.into())?;
+            let hint = match moved.x_hint {
+                Some(x) => v8::Number::new(scope, f64::from(x)).into(),
+                None => v8::null(scope).into(),
+            };
+            set(scope, object, "xHint", hint)?;
+            object.into()
+        }
         QueryValue::Void => v8::undefined(scope).into(),
         QueryValue::BoxMetrics(metrics) => {
             let object = v8::Object::new(scope);
