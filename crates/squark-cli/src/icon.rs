@@ -221,7 +221,9 @@ fn square_fit(img: &DynamicImage, size: u32) -> RgbaImage {
         if w == size {
             return img.to_rgba8();
         }
-        return img.resize_exact(size, size, FilterType::Lanczos3).to_rgba8();
+        return img
+            .resize_exact(size, size, FilterType::Lanczos3)
+            .to_rgba8();
     }
     let resized = img.resize(size, size, FilterType::Lanczos3).to_rgba8();
     let (rw, rh) = resized.dimensions();
@@ -278,11 +280,10 @@ pub fn build_icns(source: &IconSource) -> Result<Option<Vec<u8>>, CliError> {
             out.extend_from_slice(&0u32.to_be_bytes());
             for (tag, size) in CHUNKS {
                 let payload = &encoded_by_size[&size];
-                let chunk_len = u32::try_from(8 + payload.len()).map_err(|_| {
-                    CliError::SizeOverflow {
+                let chunk_len =
+                    u32::try_from(8 + payload.len()).map_err(|_| CliError::SizeOverflow {
                         reason: "ICNS chunk exceeds u32::MAX",
-                    }
-                })?;
+                    })?;
                 out.extend_from_slice(&tag);
                 out.extend_from_slice(&chunk_len.to_be_bytes());
                 out.extend_from_slice(payload);
@@ -331,6 +332,111 @@ pub fn build_linux_png(icons: &ResolvedIcons) -> Result<Option<Vec<u8>>, CliErro
         return Ok(Some(encode_png(&square_fit(&img, target))?));
     }
     Ok(icons.window_png.clone())
+}
+
+/// Returns true when `runtime` starts with the ELF magic (`\x7fELF`).
+pub fn is_elf(runtime: &[u8]) -> bool {
+    runtime.starts_with(b"\x7fELF")
+}
+
+/// Paths of the `<binary>.png` and `<binary>.desktop` sidecar files written
+/// beside a Linux ELF binary when an icon is configured.
+pub fn linux_desktop_paths(out_binary: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let mut png = out_binary.as_os_str().to_owned();
+    png.push(".png");
+    let mut desktop = out_binary.as_os_str().to_owned();
+    desktop.push(".desktop");
+    (
+        std::path::PathBuf::from(png),
+        std::path::PathBuf::from(desktop),
+    )
+}
+
+/// Writes `<binary>.png` and `<binary>.desktop` beside `out_binary` so Wayland
+/// and X11 launchers can associate the app icon via `StartupWMClass`.
+pub fn write_linux_desktop_files(
+    out_binary: &Path,
+    app_name: &str,
+    display_name: &str,
+    png_bytes: &[u8],
+) -> Result<(std::path::PathBuf, std::path::PathBuf), CliError> {
+    let (png_path, desktop_path) = linux_desktop_paths(out_binary);
+    fs::write(&png_path, png_bytes).map_err(|source| CliError::Io {
+        path: png_path.clone(),
+        source,
+    })?;
+    let abs_binary = fs::canonicalize(out_binary).unwrap_or_else(|_| out_binary.to_path_buf());
+    let abs_icon = fs::canonicalize(&png_path).unwrap_or_else(|_| png_path.clone());
+    let contents = format_desktop_entry(display_name, app_name, &abs_binary, &abs_icon);
+    fs::write(&desktop_path, contents.as_bytes()).map_err(|source| CliError::Io {
+        path: desktop_path.clone(),
+        source,
+    })?;
+    Ok((png_path, desktop_path))
+}
+
+fn format_desktop_entry(
+    display_name: &str,
+    wm_class: &str,
+    executable: &Path,
+    icon: &Path,
+) -> String {
+    let name = sanitize_desktop_value(display_name);
+    let wm_class = sanitize_desktop_value(wm_class);
+    let exec = escape_desktop_exec(&executable.to_string_lossy());
+    let icon = sanitize_desktop_value(&icon.to_string_lossy());
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name={name}\n\
+         Exec={exec}\n\
+         Icon={icon}\n\
+         StartupWMClass={wm_class}\n\
+         Terminal=false\n"
+    )
+}
+
+fn sanitize_desktop_value(value: &str) -> String {
+    value.replace(['\r', '\n'], " ")
+}
+
+fn escape_desktop_exec(path: &str) -> String {
+    let cleaned = sanitize_desktop_value(path).replace('%', "%%");
+    let needs_quotes = cleaned.is_empty()
+        || cleaned.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\''
+                        | '\\'
+                        | '`'
+                        | '$'
+                        | '>'
+                        | '<'
+                        | '~'
+                        | '|'
+                        | '&'
+                        | ';'
+                        | '*'
+                        | '?'
+                        | '#'
+                        | '('
+                        | ')'
+                )
+        });
+    if !needs_quotes {
+        return cleaned;
+    }
+    let mut quoted = String::with_capacity(cleaned.len() + 2);
+    quoted.push('"');
+    for c in cleaned.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// Encodes a square RGBA image as an uncompressed 32-bit BGRA `BITMAPINFOHEADER`
@@ -424,16 +530,17 @@ fn extract_png_from_icns(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut pos = 8usize;
     let mut best: Option<&[u8]> = None;
     while pos + 8 <= limit {
-        let chunk_len =
-            u32::from_be_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]])
-                as usize;
+        let chunk_len = u32::from_be_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
         if chunk_len < 8 || pos + chunk_len > limit {
             break;
         }
         let payload = &bytes[pos + 8..pos + chunk_len];
-        if payload.starts_with(&PNG_MAGIC)
-            && best.is_none_or(|prev| payload.len() > prev.len())
-        {
+        if payload.starts_with(&PNG_MAGIC) && best.is_none_or(|prev| payload.len() > prev.len()) {
             best = Some(payload);
         }
         pos += chunk_len;
@@ -458,8 +565,7 @@ fn extract_png_from_ico(bytes: &[u8]) -> Option<Vec<u8>> {
             && end <= bytes.len()
         {
             let payload = &bytes[offset..end];
-            if payload.starts_with(&PNG_MAGIC)
-                && best.is_none_or(|prev| payload.len() > prev.len())
+            if payload.starts_with(&PNG_MAGIC) && best.is_none_or(|prev| payload.len() > prev.len())
             {
                 best = Some(payload);
             }
@@ -522,12 +628,9 @@ mod tests {
         let mut pos = 8;
         while pos + 8 <= icns.len() {
             let tag = &icns[pos..pos + 4];
-            let len = u32::from_be_bytes([
-                icns[pos + 4],
-                icns[pos + 5],
-                icns[pos + 6],
-                icns[pos + 7],
-            ]) as usize;
+            let len =
+                u32::from_be_bytes([icns[pos + 4], icns[pos + 5], icns[pos + 6], icns[pos + 7]])
+                    as usize;
             assert!(icns[pos + 8..pos + len].starts_with(&PNG_MAGIC));
             tags.push(std::str::from_utf8(tag).unwrap().to_owned());
             pos += len;
@@ -569,7 +672,10 @@ mod tests {
 
         // ICNS pass-through extracts PNG fallback when window.icon is omitted.
         let from_icns = load_icons(Some(&icns_path), None).unwrap();
-        assert_eq!(from_icns.app_source, Some(IconSource::Icns(icns_bytes.clone())));
+        assert_eq!(
+            from_icns.app_source,
+            Some(IconSource::Icns(icns_bytes.clone()))
+        );
         assert!(from_icns.window_png.is_some());
         assert_eq!(
             build_icns(from_icns.app_source.as_ref().unwrap()).unwrap(),
@@ -578,7 +684,10 @@ mod tests {
 
         // ICO pass-through with explicit window.icon uses window.icon for window_png.
         let from_ico = load_icons(Some(&ico_path), Some(&win_path)).unwrap();
-        assert_eq!(from_ico.app_source, Some(IconSource::Ico(ico_bytes.clone())));
+        assert_eq!(
+            from_ico.app_source,
+            Some(IconSource::Ico(ico_bytes.clone()))
+        );
         let win_img = image::load_from_memory_with_format(
             from_ico.window_png.as_ref().unwrap(),
             ImageFormat::Png,

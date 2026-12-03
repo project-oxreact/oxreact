@@ -12,4 +12,5 @@ pub mod icon;
 pub mod inspect;
 pub mod native;
 pub mod pack;
+pub mod pe_icon;
 pub mod screenshot;

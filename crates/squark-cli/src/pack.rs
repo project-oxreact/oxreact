@@ -430,10 +430,21 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
         }),
     })?;
 
-    // Avoid accidentally packing the output file if it lives inside `web_dir`.
-    let skip_paths: Vec<PathBuf> = [options.out_sqpak.as_ref(), options.out_binary.as_ref()]
-        .into_iter()
-        .flatten()
+    // Avoid accidentally packing the output file (or Linux desktop icon sidecars)
+    // if they live inside `web_dir`.
+    let mut skip_candidates: Vec<PathBuf> =
+        [options.out_sqpak.as_ref(), options.out_binary.as_ref()]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+    if let Some(out_binary) = &options.out_binary {
+        let (png, desktop) = crate::icon::linux_desktop_paths(out_binary);
+        skip_candidates.push(png);
+        skip_candidates.push(desktop);
+    }
+    let skip_paths: Vec<PathBuf> = skip_candidates
+        .iter()
         .filter_map(|p| normalize_output_path(p).ok())
         .collect();
 
@@ -550,21 +561,32 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
 
     let mut output = None;
     if let (Some(out_binary), Some(runtime_path)) = (&options.out_binary, &options.runtime_binary) {
-        let runtime_bytes = fs::read(runtime_path).map_err(|source| CliError::Io {
+        let mut runtime_bytes = fs::read(runtime_path).map_err(|source| CliError::Io {
             path: runtime_path.clone(),
             source,
         })?;
+        let name = options.app_name.as_deref().unwrap_or("app");
+        let display_name = options
+            .window
+            .as_ref()
+            .map_or(name, |window| window.title.as_str());
         if crate::bundle::is_mach_o(&runtime_bytes) {
-            let name = options.app_name.as_deref().unwrap_or("app");
-            let display_name = options
-                .window
+            let icon_icns = options
+                .icons
                 .as_ref()
-                .map_or(name, |window| window.title.as_str());
+                .and_then(|icons| icons.app_source.as_ref())
+                .map(crate::icon::build_icns)
+                .transpose()?
+                .flatten();
             let bundle = crate::bundle::write_app_bundle(
                 out_binary,
                 &runtime_bytes,
                 &sqpak,
-                &crate::bundle::BundleInfo { name, display_name },
+                &crate::bundle::BundleInfo {
+                    name,
+                    display_name,
+                    icon_icns: icon_icns.as_deref(),
+                },
                 crate::bundle::Signing::AdHocIfAvailable,
             )?;
             output = Some(RuntimeOutput {
@@ -573,8 +595,29 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
                 bytes: (runtime_bytes.len() + sqpak.len()) as u64,
             });
         } else {
+            if crate::pe_icon::is_pe(&runtime_bytes)
+                && let Some(app_source) = options
+                    .icons
+                    .as_ref()
+                    .and_then(|icons| icons.app_source.as_ref())
+                && let Some(ico) = crate::icon::build_ico(app_source)?
+            {
+                runtime_bytes = crate::pe_icon::embed_pe_icon(&runtime_bytes, &ico)?;
+            }
             let out_binary = windows_executable_path(out_binary, &runtime_bytes);
-            output = Some(write_appended_binary(&out_binary, &runtime_bytes, &sqpak)?);
+            let written = write_appended_binary(&out_binary, &runtime_bytes, &sqpak)?;
+            if crate::icon::is_elf(&runtime_bytes)
+                && let Some(icons) = &options.icons
+                && let Some(linux_png) = crate::icon::build_linux_png(icons)?
+            {
+                crate::icon::write_linux_desktop_files(
+                    &written.executable,
+                    name,
+                    display_name,
+                    &linux_png,
+                )?;
+            }
+            output = Some(written);
         }
     }
 
