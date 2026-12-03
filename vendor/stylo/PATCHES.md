@@ -26,3 +26,13 @@ KaTeX's fractional `vertical-align`, differed from Chromium's.
 
 In `properties/longhands.toml`, expose the existing ScrollbarGutter type to
 Servo's cascade. The embedding layout engine consumes the computed value.
+
+## Cascade WebKit scrollbar pseudo-elements in Servo builds
+
+`servo/selector_parser.rs` parses the scrollbar, thumb, track, corner and
+button as lazy pseudos. Scrollbar selectors can qualify a part by its axis,
+button position or interaction state. In `stylist.rs`, the embedding can
+supply those states while resolving the part. Only the pseudo-element's
+compound uses the supplied state. The originating element and its
+ancestors match through the ordinary selector engine, with normal
+stylesheet scope, declaration ordering and inheritance.
