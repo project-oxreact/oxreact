@@ -2,6 +2,8 @@
 //! Reserve physical scrollbar gutters before fragments are emitted.
 use std::rc::Rc;
 
+mod appearance;
+
 use squark_mirror::Document;
 use squark_style::Cascade;
 use squark_types::{NodeId, Size, engine::ScrollbarTheme, fragment::Edges};
@@ -56,10 +58,10 @@ fn thickness(
     owner: NodeId,
     theme: ScrollbarTheme,
     viewport: bool,
-) -> (f32, f32) {
+) -> (f32, f32, bool) {
     let width = *css.get_scrollbar_width();
     if width == ScrollbarWidth::None {
-        return (0.0, 0.0);
+        return (0.0, 0.0, false);
     }
     let standard = theme.gutter(width == ScrollbarWidth::Thin);
     // Chromium selects custom scrollbars from rules matching the base
@@ -101,7 +103,7 @@ fn thickness(
     };
     let vertical = thickness(ScrollbarState::Vertical);
     let horizontal = thickness(ScrollbarState::Horizontal);
-    (vertical, horizontal)
+    (vertical, horizontal, custom)
 }
 
 fn viewport_part_owner(
@@ -145,7 +147,7 @@ pub(crate) fn viewport_unit_gutter(
         .copied()
         .find(|&id| document.html_element(id) == Some("body"));
     let owner = viewport_part_owner(document, cascade, element, body);
-    let (width, height) = thickness(document, cascade, &css, owner, theme, true);
+    let (width, height, _) = thickness(document, cascade, &css, owner, theme, true);
     Size {
         width: if vertical {
             if css
@@ -164,6 +166,9 @@ pub(crate) fn viewport_unit_gutter(
 }
 
 struct Candidate {
+    owner: NodeId,
+    css: crate::Css,
+    custom: bool,
     id: Id,
     border: taffy::Rect<LengthPercentage>,
     row_flex_item: bool,
@@ -206,20 +211,28 @@ impl Candidate {
         if !(eligible(x) || eligible(y) || stable && y == Overflow::Hidden) {
             return None;
         }
-        let (vertical, horizontal) =
+        let (vertical, horizontal, custom) =
             thickness(document, cascade, css, owner, theme, viewport.is_some());
-        (vertical > 0.0 || horizontal > 0.0).then(|| Self {
-            id,
-            stable,
-            overflow: [x, y],
-            border: node.style.border,
-            row_flex_item,
-            vertical,
-            horizontal,
-            both_edges: css
-                .get_scrollbar_gutter()
-                .contains(ScrollbarGutter::BOTH_EDGES),
-        })
+        (vertical > 0.0
+            || horizontal > 0.0
+            || (theme == ScrollbarTheme::MacOverlay
+                && !custom
+                && *css.get_scrollbar_width() != ScrollbarWidth::None))
+            .then(|| Self {
+                owner,
+                css: css.clone(),
+                custom,
+                id,
+                stable,
+                overflow: [x, y],
+                border: node.style.border,
+                row_flex_item,
+                vertical,
+                horizontal,
+                both_edges: css
+                    .get_scrollbar_gutter()
+                    .contains(ScrollbarGutter::BOTH_EDGES),
+            })
     }
 
     fn edges(
@@ -556,5 +569,9 @@ pub(crate) fn layout(
                 node.cache.clear();
             }
         }
+    }
+    for bar in candidates {
+        let style = appearance::resolve(&bar, tree, document, cascade, theme);
+        tree[bar.id].scrollbars = style.map(std::sync::Arc::new);
     }
 }

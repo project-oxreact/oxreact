@@ -382,3 +382,103 @@ fn documents_reconcile_their_own_root_scroll_offsets_after_resize() {
     assert_eq!(root(&parent).offset, Point { x: 0., y: 20. });
     assert!(root(&parent).generation > 7);
 }
+
+#[test]
+fn publishes_used_scrollbar_parts_and_their_interaction_styles() {
+    use squark_types::fragment::{PaintColor, ScrollbarPart as Part};
+    let mut f = Fixture::new(
+        "body{margin:0} .port{overflow:scroll;width:100px;height:100px}
+        .port::-webkit-scrollbar{width:16px;height:13px}
+        .port::-webkit-scrollbar-thumb{background:red;border:2px solid black;border-radius:3px}
+        .port::-webkit-scrollbar-thumb:hover{background:lime}
+        .port::-webkit-scrollbar-thumb:active{background:yellow}
+        .port::-webkit-scrollbar-button:vertical:start:increment{display:block;height:8px}
+        .port::-webkit-scrollbar-button:horizontal{display:none}
+        #standard{scrollbar-color:blue lime} #none{scrollbar-width:none}",
+    );
+    let custom = f.element(BODY, "div", &[("class", "port")]);
+    f.element(custom, "div", &[("style", "width:200px;height:200px")]);
+    let standard = f.element(BODY, "div", &[("class", "port"), ("id", "standard")]);
+    let none = f.element(BODY, "div", &[("class", "port"), ("id", "none")]);
+    let tree = super::layout(&f.pack());
+    let bars = find(&tree, custom)
+        .style
+        .box_paint
+        .scrollbars
+        .as_ref()
+        .unwrap();
+    assert_eq!(bars.thickness, [13., 16.]);
+    let parts = bars.custom.as_ref().unwrap();
+    assert_eq!(
+        parts[1][Part::Corner as usize][0]
+            .as_ref()
+            .unwrap()
+            .background,
+        PaintColor::srgb(1., 1., 1., 1.)
+    );
+    let states = &parts[1][Part::Thumb as usize];
+    let rgb = |r, g, b| PaintColor::srgb(r, g, b, 1.);
+    for (style, color) in states
+        .iter()
+        .zip([rgb(1., 0., 0.), rgb(0., 1., 0.), rgb(1., 1., 0.)])
+    {
+        let style = style.as_ref().unwrap();
+        assert_eq!(style.background, color);
+        assert_eq!(style.widths, [2.; 4]);
+        assert_eq!(style.radii[0].x.px, 3.);
+    }
+    assert_eq!(
+        parts[1][Part::StartIncrement as usize][0]
+            .as_ref()
+            .unwrap()
+            .length,
+        8.
+    );
+    assert!(parts[0][Part::StartDecrement as usize][0].is_none());
+    let standard = find(&tree, standard)
+        .style
+        .box_paint
+        .scrollbars
+        .as_ref()
+        .unwrap();
+    assert_eq!(standard.colors, Some([rgb(0., 0., 1.), rgb(0., 1., 0.)]));
+    assert!(standard.custom.is_none());
+    assert!(find(&tree, none).style.box_paint.scrollbars.is_none());
+}
+
+#[test]
+fn custom_buttons_and_thumb_minima_follow_the_platform() {
+    use squark_types::fragment::ScrollbarPart as Part;
+    let mut f=Fixture::new("#p{width:100px;height:120px;overflow:scroll}#p::-webkit-scrollbar{width:14px}
+        #p::-webkit-scrollbar-thumb{background:red}#p::-webkit-scrollbar-button{height:12px;background:lime}
+        #p::-webkit-scrollbar-button:end:increment{display:block}");
+    let port = f.element(BODY, "div", &[("id", "p")]);
+    f.element(port, "div", &[("style", "height:10000px")]);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    for (theme, minimum, default_button) in [
+        (ScrollbarTheme::Fluent, 17., true),
+        (ScrollbarTheme::MacLegacy, 20., false),
+        (ScrollbarTheme::MacOverlay, 26., false),
+    ] {
+        engine.update_layout(&input(theme)).unwrap();
+        let skin = find(engine.snapshot().0, port)
+            .style
+            .box_paint
+            .scrollbars
+            .as_ref()
+            .unwrap();
+        let vertical = &skin.custom.as_ref().unwrap()[1];
+        assert_eq!(
+            vertical[Part::Thumb as usize][0].as_ref().unwrap().length,
+            minimum
+        );
+        assert_eq!(
+            vertical[Part::StartDecrement as usize][0].is_some(),
+            default_button
+        );
+        assert!(vertical[Part::EndIncrement as usize][0].is_some());
+    }
+}
