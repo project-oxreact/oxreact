@@ -565,3 +565,7 @@ fn report_callback_error(
         super::report(scope, error);
     }
 }
+
+#[cfg(test)]
+#[path = "stress_tests.rs"]
+mod stress_tests;
