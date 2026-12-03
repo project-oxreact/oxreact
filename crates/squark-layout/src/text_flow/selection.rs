@@ -222,13 +222,24 @@ impl LayoutEngine {
         point: (NodeId, u32),
         affinity: Affinity,
     ) -> Option<(FragmentId, Rect)> {
+        self.flows.inline_caret(document, point, affinity)
+    }
+}
+
+impl Flows {
+    pub(crate) fn inline_caret(
+        &mut self,
+        document: &Document,
+        point: Caret,
+        affinity: Affinity,
+    ) -> Option<(FragmentId, Rect)> {
         path(document, point)?;
-        self.flows.prepare();
+        self.prepare();
         let (node, offset) = point;
         let upstream = affinity == Affinity::Upstream;
         for before in [upstream, !upstream] {
             if document.is_text(node) {
-                if let Some(caret) = self.flows.leaf_caret(node, offset, before) {
+                if let Some(caret) = self.leaf_caret(node, offset, before) {
                     return Some(caret);
                 }
                 continue;
@@ -242,14 +253,13 @@ impl LayoutEngine {
             while let Some(leaf) = pending.pop() {
                 if document.is_text(leaf) {
                     if let Some(caret) =
-                        self.flows
-                            .leaf_caret(leaf, if before { u32::MAX } else { 0 }, before)
+                        self.leaf_caret(leaf, if before { u32::MAX } else { 0 }, before)
                     {
                         return Some(caret);
                     }
-                } else if !self.flows.runs(leaf).is_empty() {
-                    let (_, flow, run) = self.flows.runs(leaf).first()?;
-                    let flow = &self.flows.flows[*flow as usize];
+                } else if !self.runs(leaf).is_empty() {
+                    let (_, flow, run) = self.runs(leaf).first()?;
+                    let flow = &self.flows[*flow as usize];
                     let source = &flow.sources[run.start as usize];
                     let byte = if before {
                         flow.end_of(source)

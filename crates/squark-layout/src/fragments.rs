@@ -24,6 +24,7 @@ use crate::{
     text_flow::{Flow, Flows},
 };
 
+mod caret;
 mod highlight;
 
 type IdKey = (NodeId, u8, u32);
@@ -131,6 +132,7 @@ pub(crate) fn emit(
     let root_id = emit.ids_by_box[&root];
     emit.emit_box(root, None, None, document.root(), Some(canvas));
     emit.paint_document_selection();
+    let document_caret = emit.paint_document_caret();
     emit.ids.previous = emit.keys;
     Emitted {
         tree: FragmentTree {
@@ -141,6 +143,7 @@ pub(crate) fn emit(
         },
         margins: emit.margins,
         editing: emit.editing,
+        document_caret,
         table_parts: emit.table_parts,
         anonymous: emit.anonymous,
         flows: emit.flows,
@@ -151,6 +154,7 @@ pub(crate) struct Emitted {
     pub tree: FragmentTree,
     pub margins: Margins,
     pub editing: editing::Fields,
+    pub document_caret: Option<(FragmentId, Rect)>,
     pub table_parts: crate::table::Parts,
     /// Anonymous table boxes, which queries for their owner skip.
     pub anonymous: BTreeSet<FragmentId>,
@@ -1087,19 +1091,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 && selection.is_empty()
                 && let Some(css) = &edit_style
             {
-                let caret_color = match &css.get_caret_color().0 {
-                    style::values::generics::color::ColorOrAuto::Auto => {
-                        paint::color(css.get_color())
-                    }
-                    style::values::generics::color::ColorOrAuto::Color(color) => {
-                        paint::color(&color.resolve_to_absolute(css.get_color()))
-                    }
-                };
                 fragments.push(self.edit_rectangle(
                     owner,
                     parent,
                     field.active_caret(),
-                    caret_color,
+                    caret::color(css),
                     css,
                 ));
             }

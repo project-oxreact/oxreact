@@ -403,6 +403,19 @@ impl Fonts {
         layout
     }
 
+    /// Baseline-relative ink metrics placed within the first empty editing line.
+    pub fn empty_line_caret(&mut self, css: &ComputedValues) -> Option<(f32, f32)> {
+        let layout = self.shape_plain(" ", crate::style(NodeId::NONE, css), Direction::Ltr, false);
+        let line = layout.get(0)?;
+        line.items().find_map(|item| match item {
+            parley::PositionedLayoutItem::GlyphRun(run) => {
+                let span = run.span_metrics();
+                Some((run.baseline() - span.ascent, span.ascent + span.descent))
+            }
+            _ => None,
+        })
+    }
+
     pub fn control_metrics(&mut self, css: &ComputedValues) -> ControlMetrics {
         let mut style = crate::style(NodeId::NONE, css);
         style.letter_spacing = 0.0;

@@ -2882,3 +2882,72 @@ fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
             .any(|f| f.style.properties.clip.is_some())
     );
 }
+
+#[test]
+fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
+    use squark_types::fragment::{FragmentContent, ImeArea, PaintColor, SvgPaint};
+    use squark_types::journal::DocumentSelection;
+    let mut f = Fixture::new(
+        "body{margin:0} div{font:20px/32px monospace;color:blue;caret-color:currentColor} #empty{width:100px;min-height:32px;border:2px solid;padding:4px;text-align:right;transform:translateX(20px)} #wrap{width:2.5ch;word-break:break-all}",
+    );
+    let empty = f.element(BODY, "div", &[("contenteditable", ""), ("id", "empty")]);
+    let wrap = f.element(BODY, "div", &[("contenteditable", ""), ("id", "wrap")]);
+    f.text(wrap, "abcdef");
+    let text = f.next;
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    let frame = input();
+    let position = |engine: &mut StaticDocument<'_>, host, node, offset: u16, upstream| {
+        let mut set = record(Opcode::DocumentSelection, node, node, 0);
+        set.flags = DocumentSelection::CARET
+            | if upstream {
+                DocumentSelection::UPSTREAM
+            } else {
+                0
+            };
+        engine
+            .flush(DecodedBatch {
+                records: &[record(Opcode::Focus, host, FOCUS_PREVENT_SCROLL, 0), set],
+                strings: &[&[offset, 0, offset, 0, host as u16, 0]],
+                staged_bytes: &[],
+            })
+            .unwrap();
+        engine.update_layout(&frame).unwrap();
+        let Some(ImeArea::EditingHost(area)) = engine.snapshot().0.ime_area else {
+            panic!("missing editing host candidate")
+        };
+        assert_eq!(
+            engine
+                .query(&frame, Query::CaretRect(id(node), offset.into()))
+                .unwrap(),
+            QueryValue::Rect(area)
+        );
+        area
+    };
+    let rect = position(&mut engine, empty, empty, 0, false);
+    assert_eq!(rect.origin.x, 125.);
+    assert_eq!(rect.size.width, 1.);
+    assert!(rect.origin.y >= 6. && rect.size.height > 0.);
+    let blue = PaintColor::srgb(0., 0., 1., 1.);
+    let painted = engine.snapshot().0.nodes.values().find(|f| matches!(&f.content,FragmentContent::Svg(g) if g.paths.iter().any(|p| matches!(p.fill,Some(SvgPaint::Color(c)) if c==blue)))).unwrap();
+    assert_eq!(painted.border_box.origin.x + 20., rect.origin.x);
+    assert_eq!(painted.border_box.size, rect.size);
+    assert!((1..6).any(|offset| {
+        let up = position(&mut engine, wrap, text, offset, true);
+        let down = position(&mut engine, wrap, text, offset, false);
+        up.origin.y < down.origin.y
+    }));
+    flush(
+        &mut engine,
+        &[record(
+            Opcode::Focus,
+            wrap,
+            squark_types::journal::FOCUS_BLUR,
+            0,
+        )],
+    );
+    engine.update_layout(&frame).unwrap();
+    assert_eq!(engine.snapshot().0.ime_area, None);
+}

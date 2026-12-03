@@ -449,16 +449,26 @@ impl<'pack> StaticDocument<'pack> {
         self.geometry().client_rect(fragment, rect)
     }
 
-    fn ime_area(&self) -> Option<Rect> {
-        let field = self.layout.editing.get(&self.document.focused()?)?;
+    fn ime_area(&self) -> Option<squark_types::fragment::ImeArea> {
+        use squark_types::fragment::ImeArea;
+        let Some(field) = self
+            .document
+            .focused()
+            .and_then(|owner| self.layout.editing.get(&owner))
+        else {
+            let (fragment, rect) = self.layout.document_caret?;
+            return Some(ImeArea::EditingHost(
+                self.content_client_rect(fragment, rect),
+            ));
+        };
         let preedit = field.positions.preedit(&field.layout);
-        Some(if preedit.is_empty() {
+        Some(ImeArea::Field(if preedit.is_empty() {
             self.field_client_rect(field, field.active_caret())
         } else {
             query::bounding(preedit.into_iter().map(|(rect, _)| {
                 self.field_client_rect(field, crate::editing::place(field.origin, rect))
             }))
-        })
+        }))
     }
 
     /// Applies scroll offsets, caret reveals and scroll commands to the
@@ -535,7 +545,7 @@ impl<'pack> StaticDocument<'pack> {
                 }
             }
         }
-        let ime_area = self.ime_area().map(squark_types::fragment::ImeArea::Field);
+        let ime_area = self.ime_area();
         changed |= ime_area != self.snapshot.ime_area;
         self.snapshot.ime_area = ime_area;
         changed
@@ -893,6 +903,13 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::CaretRect(_, offset) => {
                 let rect = if let Some(field) = self.layout.editing.get(&node) {
                     self.field_client_rect(field, field.caret(offset))
+                } else if self
+                    .document
+                    .document_selection()
+                    .is_some_and(|sel| sel.focus == (node, offset))
+                    && let Some((fragment, rect)) = self.layout.document_caret
+                {
+                    self.content_client_rect(fragment, rect)
                 } else {
                     let (fragment, rect) = self
                         .layout
