@@ -89,7 +89,7 @@ const nodeInterfaces = new Map<string, Function>();
 const interfaceNames = new WeakMap<Function, string>();
 
 /** Web IDL accepts a wrapper created in a different same-origin realm. */
-function implementsNode<T>(value: unknown, type: Function & { prototype: T }): value is T {
+export function implementsNode<T>(value: unknown, type: Function & { prototype: T }): value is T {
   if (value instanceof type) return true;
   const interfaces = nodes.get(value as Node)?.interfaces;
   if (!interfaces || interfaces === nodeInterfaces) return false;

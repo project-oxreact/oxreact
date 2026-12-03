@@ -4,10 +4,11 @@
 
 import {
   CharacterData, childrenOf, Comment, connectedInputTarget, defaultDocument, Document, DocumentFragment, DocumentType,
-  DOMRect, Element, expectNode, HTMLInputElement, HTMLTextAreaElement, nativeRead, Node, parseMarkup, shadowHostOf,
+  DOMRect, Element, expectNode, HTMLInputElement, HTMLTextAreaElement, implementsNode, nativeRead, Node, parseMarkup, shadowHostOf,
   shadowIncludingRoot, Text,
 } from "./document.js";
 import { DOMException } from "./events.js";
+import { shared } from "./related-realms.js";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type RangeChange = "script" | "characterData" | "childList";
@@ -21,7 +22,7 @@ function fail(name: string, message: string): never { throw new DOMException(mes
 
 export function nodeLength(node: Node): number {
   if (node instanceof DocumentType) return 0;
-  if (node instanceof CharacterData) return node.length;
+  if (implementsNode(node, CharacterData)) return node.length;
   return childrenOf(node).length;
 }
 
@@ -63,24 +64,26 @@ export function comparePoints(nodeA: Node, offsetA: number, nodeB: Node, offsetB
   return siblings.indexOf(pathA[a - 1]) < siblings.indexOf(pathB[b - 1]) ? -1 : 1;
 }
 
-let pointsOf: (range: AbstractRange) => Points;
+// An adopted editing host retains its original prototype. Methods from both
+// realms can therefore repair or replace the same document selection.
+const boundaryPoints = shared("range.points", () => new WeakMap<AbstractRange, Points>());
+
+function pointsOf(range: AbstractRange): Points {
+  const points = boundaryPoints.get(range);
+  if (!points) throw new TypeError("Expected an AbstractRange");
+  return points;
+}
 
 export abstract class AbstractRange {
-  #points: Points;
-
   protected constructor(token: symbol, points: Points) {
     if (token !== constructing) throw new TypeError("Illegal constructor");
-    this.#points = points;
+    boundaryPoints.set(this, points);
   }
 
-  static {
-    pointsOf = (range) => range.#points;
-  }
-
-  get startOffset(): number { return this.#points.startOffset; }
-  get endOffset(): number { return this.#points.endOffset; }
+  get startOffset(): number { return pointsOf(this).startOffset; }
+  get endOffset(): number { return pointsOf(this).endOffset; }
   get collapsed(): boolean {
-    const points = this.#points;
+    const points = pointsOf(this);
     return points.startNode === points.endNode && points.startOffset === points.endOffset;
   }
 }
@@ -118,7 +121,7 @@ export class StaticRange extends NodeRange {
 }
 
 // Live ranges are tracked weakly so short-lived ranges leave the set once collected.
-const liveRanges = new Set<WeakRef<Points>>();
+const liveRanges = shared("range.live", () => new Set<WeakRef<Points>>());
 const releasedRanges = new FinalizationRegistry<WeakRef<Points>>((ref) => { liveRanges.delete(ref); });
 let nextDocument: Document | null = null;
 
