@@ -171,6 +171,7 @@ function verdict(report) {
 export async function generatePlatformSummary({
   outPath = path.join(suites.results, "platform/summary.json"),
   canvasChromium = null,
+  includeNative = true,
   squarkBin,
   runtimeBin,
   gpuAdapter,
@@ -182,15 +183,29 @@ export async function generatePlatformSummary({
   const lvpIcd = findLavapipeIcd();
   const softwareEnv = lvpIcd ? { VK_ICD_FILENAMES: lvpIcd } : null;
   const hardwareEnv = { VK_ICD_FILENAMES: null };
-  const [nativeSoftware, nativeHardware] = await Promise.all([
-    runCanvasWpt({ engine: "native", squarkBin, runtimeBin, gpuAdapter: "software", env: softwareEnv }),
-    runCanvasWpt({ engine: "native", squarkBin, runtimeBin, gpuAdapter: "auto", env: hardwareEnv }),
-  ]);
+  const nativeBlocked = {
+    status: "blocked",
+    reason: "set SQUARK_GPU_TESTS=1 to run native Canvas WPT",
+  };
+  const [nativeSoftware, nativeHardware] = includeNative
+    ? await Promise.all([
+        runCanvasWpt({ engine: "native", squarkBin, runtimeBin, gpuAdapter: "software", env: softwareEnv }),
+        runCanvasWpt({ engine: "native", squarkBin, runtimeBin, gpuAdapter: "auto", env: hardwareEnv }),
+      ])
+    : [nativeBlocked, nativeBlocked];
   const native = nativeSoftware;
   // R3 stages its cases in one shared directory, so the two adapters run
   // sequentially rather than racing on stageSuite's copy.
-  const r3Software = await r3Status({ squarkBin, runtimeBin, gpuAdapter: "software", env: softwareEnv });
-  const r3Hardware = await r3Status({ squarkBin, runtimeBin, gpuAdapter: "auto", env: hardwareEnv });
+  const r3Skipped = {
+    status: "not-run",
+    reason: "set SQUARK_GPU_TESTS=1 to run native R3 compare",
+  };
+  const r3Software = includeNative
+    ? await r3Status({ squarkBin, runtimeBin, gpuAdapter: "software", env: softwareEnv })
+    : r3Skipped;
+  const r3Hardware = includeNative
+    ? await r3Status({ squarkBin, runtimeBin, gpuAdapter: "auto", env: hardwareEnv })
+    : r3Skipped;
   const excalidrawSoftware = excalidrawStatus("platform/excalidraw-native.json");
   const excalidrawHardware = excalidrawStatus("platform/excalidraw-native-auto.json");
   const report = {

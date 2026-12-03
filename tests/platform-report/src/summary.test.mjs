@@ -14,7 +14,8 @@ import { generatePlatformSummary, repoRoot } from "./summary.mjs";
 const outPath = path.join(repoRoot, "target/platform-report/summary-test.json");
 
 test("the platform summary records every number", { timeout: 300_000 }, async () => {
-  const report = await generatePlatformSummary({ outPath });
+  const includeNative = process.env.SQUARK_GPU_TESTS === "1";
+  const report = await generatePlatformSummary({ outPath, includeNative });
 
   assert.ok(fs.existsSync(outPath), "summary.json must be written");
   assert.ok(report.referenceChromium.version.includes(report.referenceChromium.playwright.browserVersion));
@@ -51,5 +52,9 @@ test("the platform summary records every number", { timeout: 300_000 }, async ()
     assert.equal(report.excalidraw.status, "passing");
   } else {
     assert.equal(report.verdict, "blocked");
+  }
+  if (!includeNative) {
+    assert.equal(report.canvasWpt.native.status, "blocked");
+    assert.equal(report.r3.status, "not-run");
   }
 });
