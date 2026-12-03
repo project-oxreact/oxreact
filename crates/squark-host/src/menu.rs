@@ -10,6 +10,8 @@
 //! an editor keybinding runs once. Editing roles (undo, copy, …) register
 //! no accelerators: their keys are the page's own default actions.
 
+mod presentation;
+
 use std::{
     collections::HashMap,
     sync::{
@@ -309,10 +311,9 @@ impl MenuState {
                 MenuItem::Role {
                     role, accelerator, ..
                 } => match role {
-                    MenuRole::CloseWindow => accelerator.as_deref().or(Some("CmdOrCtrl+W")),
-                    MenuRole::Quit => accelerator
-                        .as_deref()
-                        .or((!cfg!(windows)).then_some("CmdOrCtrl+Q")),
+                    MenuRole::CloseWindow | MenuRole::Quit => {
+                        accelerator.as_deref().or_else(|| default_shortcut(role))
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -495,6 +496,28 @@ fn template(items: &[MenuItem]) -> Vec<Value> {
             }
         })
         .collect()
+}
+
+fn default_shortcut(role: &MenuRole) -> Option<&'static str> {
+    match role {
+        MenuRole::CloseWindow => Some("CmdOrCtrl+W"),
+        MenuRole::Quit if !cfg!(windows) => Some("CmdOrCtrl+Q"),
+        _ => None,
+    }
+}
+
+pub(crate) fn role_label(role: &MenuRole) -> &'static str {
+    match role {
+        MenuRole::Undo => "Undo",
+        MenuRole::Redo => "Redo",
+        MenuRole::Cut => "Cut",
+        MenuRole::Copy => "Copy",
+        MenuRole::Paste => "Paste",
+        MenuRole::SelectAll => "Select All",
+        MenuRole::CloseWindow => "Close Window",
+        MenuRole::Quit => "Quit",
+        MenuRole::About(_) => "About",
+    }
 }
 
 type Decision = Receiver<Result<InputResult, DocumentError>>;

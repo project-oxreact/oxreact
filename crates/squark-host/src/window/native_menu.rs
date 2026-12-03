@@ -63,25 +63,14 @@ impl MenuBindings {
                 role,
                 label,
                 accelerator,
-            } => {
-                let default = match role {
-                    MenuRole::Undo => "Undo",
-                    MenuRole::Redo => "Redo",
-                    MenuRole::Cut => "Cut",
-                    MenuRole::Copy => "Copy",
-                    MenuRole::Paste => "Paste",
-                    MenuRole::SelectAll => "Select All",
-                    MenuRole::CloseWindow => "Close Window",
-                    MenuRole::Quit => "Quit",
-                    MenuRole::About(_) => unreachable!(),
-                };
-                (
-                    label.as_deref().unwrap_or(default),
-                    true,
-                    None,
-                    accelerator.as_deref(),
-                )
-            }
+            } => (
+                label
+                    .as_deref()
+                    .unwrap_or_else(|| crate::menu::role_label(role)),
+                true,
+                None,
+                accelerator.as_deref(),
+            ),
             ModelItem::Separator => return Ok(Box::new(PredefinedMenuItem::separator())),
             ModelItem::Submenu {
                 label,

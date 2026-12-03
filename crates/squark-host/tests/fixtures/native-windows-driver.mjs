@@ -26,9 +26,10 @@ async function create(owner, label) {
   return evaluate(owner, "globalThis.opened");
 }
 
+let child;
 try {
   const [main] = (await driver.request("window.list")).windows;
-  const { id: child } = await create(main.windowId, "editor");
+  child = (await create(main.windowId, "editor")).id;
   assert.equal((await driver.request("window.list")).windows.find(w => w.label === "editor").windowId, child);
   assert.match((await create(main.windowId, "editor")).error, /already in use/);
   assert.match((await create(child, "preview")).error, /fixture child startup failed/);
@@ -43,18 +44,29 @@ try {
     await evaluate(id, "globalThis[Symbol.for('strange-quark.native')].invoke('fixture', 'owner').then(value => globalThis.owner = value), true");
     await waitFor(id, `globalThis.owner === ${Number(id)} && log.includes('menu-set')`);
   }
-  await request(child, "menu.activate", { id: "file.save" });
+  const view = async id => (await request(id, "menu.get", { presentation: true })).menu;
+  const mainMenu = await view(main.windowId);
+  const childMenu = await view(child);
+  const save = childMenu.items[0].submenu[1];
+  assert.equal(save.label, "Save");
+  const click = { path: save.path, generation: childMenu.generation };
+  await assert.rejects(request(main.windowId, "menu.select", click), /no enabled menu item/);
+  await request(child, "menu.select", click);
   await waitFor(child, "log.includes('menu:file.save')");
   assert.equal((await request(child, "menu.get")).menu[0].label, `Saved in ${child}`);
   assert.equal((await request(main.windowId, "menu.get")).menu[0].label, "&File");
   assert.deepEqual(await evaluate(main.windowId, "log"), ["menu-set"]);
+  assert.equal((await view(main.windowId)).generation, mainMenu.generation);
   assert.deepEqual(await request(child, "window.requestClose"), { closed: false });
   assert.deepEqual(await request(main.windowId, "window.requestClose"), { closed: true });
+  await assert.rejects(request(child, "menu.select", click), /no enabled menu item/);
   await request(child, "menu.activate", { id: "file.save" });
   await waitFor(child, "log.filter(item => item === 'menu:file.save').length === 2");
 } finally {
   await driver.close();
 }
+const routed = [...driver.stderrText().matchAll(/native-fixture menu (\d+) file\.save\b/g)].map(match => match[1]);
+assert.deepEqual(routed, [child, child]);
 const lifecycle = [...driver.stderrText().matchAll(/native-fixture (start|attach|detach|exit) (\d+)/g)]
   .map(([, operation, id]) => `${operation} ${id}`);
 assert.deepEqual(lifecycle, ["start 1", "attach 1", "attach 2", "attach 4", "detach 4", "attach 5", "detach 5", "detach 1", "detach 2", "exit 1"]);

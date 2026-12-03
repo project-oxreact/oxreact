@@ -451,13 +451,11 @@ impl WindowState {
                 self.window.set_minimized(minimized);
                 control::send(reply, Ok(json!({ "ok": true })));
             }
-            Request::MenuGet {} => {
-                control::send(reply, Ok(json!({ "menu": self.menu.to_json() })));
+            Request::MenuGet { presentation } => {
+                control::send(reply, Ok(control::menu_view(&self.menu, presentation)));
             }
-            Request::MenuSelect { path } => {
-                let result = self
-                    .menu
-                    .item(&path)
+            Request::MenuSelect { path, generation } => {
+                let result = control::menu_selection(&self.menu, &path, generation.as_deref())
                     .ok_or_else(|| failure("ControlError", "no enabled menu item at that path"))
                     .map(|item| {
                         self.select_menu_item(item);

@@ -81,14 +81,21 @@ pub(crate) enum Request {
     /// Minimize or restore the real window.
     #[serde(rename = "window.setMinimized")]
     SetMinimized { minimized: bool },
-    /// The window's menu, in the page API's template shape (null for none).
+    /// The app template by default, or the drawn menu document's display model.
     #[serde(rename = "menu.get")]
-    MenuGet {},
+    MenuGet {
+        #[serde(default)]
+        presentation: bool,
+    },
     /// Activate the enabled menu command `id`, as clicking it does.
     #[serde(rename = "menu.activate")]
     MenuActivate { id: String },
+    /// A selection from a snapshot can name its generation to reject a stale path.
     #[serde(rename = "menu.select")]
-    MenuSelect { path: Vec<usize> },
+    MenuSelect {
+        path: Vec<usize>,
+        generation: Option<String>,
+    },
     #[serde(rename = "window.list")]
     WindowList {},
     #[serde(rename = "window.open")]
@@ -97,6 +104,21 @@ pub(crate) enum Request {
     CloseWindow {},
     #[serde(rename = "app.quit")]
     Quit {},
+}
+
+pub(crate) fn menu_view(menu: &crate::menu::MenuState, presentation: bool) -> Value {
+    json!({ "menu": if presentation { menu.presentation() } else { menu.to_json() } })
+}
+
+pub(crate) fn menu_selection(
+    menu: &crate::menu::MenuState,
+    path: &[usize],
+    generation: Option<&str>,
+) -> Option<crate::menu::MenuSelection> {
+    match generation {
+        Some(original) => menu.presented_item(original, path),
+        None => menu.item(path),
+    }
 }
 
 impl Request {
