@@ -181,3 +181,190 @@ test(
     }
   },
 );
+
+const IFRAME_DROP_HTML = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: 420px; height: 240px; background: #ffffff; }
+  #parent-zone { position: absolute; left: 10px; top: 10px; width: 100px; height: 100px; background: #d0f0d0; }
+  #child-a {
+    position: absolute;
+    left: 130px;
+    top: 30px;
+    border: 5px solid #222;
+    padding: 5px;
+    width: 110px;
+    height: 100px;
+  }
+  #child-b {
+    position: absolute;
+    left: 280px;
+    top: 30px;
+    border: 0;
+    width: 100px;
+    height: 100px;
+  }
+</style>
+</head>
+<body>
+  <div id="parent-zone">Parent</div>
+  <iframe id="child-a" srcdoc='<!DOCTYPE html><style>html,body{margin:0;width:110px;height:100px}#zone{width:110px;height:100px;background:#d0d8ff}</style><div id="zone">A</div>'></iframe>
+  <iframe id="child-b" srcdoc='<!DOCTYPE html><style>html,body{margin:0;width:100px;height:100px}#zone{width:100px;height:100px;background:#ffe0d0}</style><div id="zone">B</div>'></iframe>
+  <script>
+    window.__events = [];
+    window.__dropped = [];
+    window.__pendingReads = 0;
+
+    function wire(name, el) {
+      for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
+        el.addEventListener(type, (e) => {
+          if (type === "dragenter" || type === "dragover" || type === "drop") {
+            e.preventDefault();
+          }
+          window.__events.push({
+            zone: name,
+            type,
+            clientX: Math.round(e.clientX),
+            clientY: Math.round(e.clientY),
+          });
+          if (type === "drop") {
+            const files = Array.from(e.dataTransfer.files);
+            window.__pendingReads += files.length;
+            for (const file of files) {
+              file.text().then((text) => {
+                window.__dropped.push({ zone: name, name: file.name, text });
+                window.__pendingReads -= 1;
+              });
+            }
+          }
+        });
+      }
+    }
+
+    wire("parent", document.getElementById("parent-zone"));
+    let loaded = 0;
+    for (const [id, name] of [["child-a", "child-a"], ["child-b", "child-b"]]) {
+      const f = document.getElementById(id);
+      const attach = () => {
+        const z = f.contentDocument?.getElementById("zone");
+        if (!z || f.__wired) return;
+        f.__wired = true;
+        wire(name, z);
+        loaded += 1;
+        if (loaded === 2) window.__ready = true;
+      };
+      f.addEventListener("load", attach);
+      attach();
+    }
+  </script>
+</body>
+</html>
+`;
+
+test(
+  "external file drops route to srcdoc iframes with child-local coordinates, parent outside, and fire dragleave across frames",
+  { skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 60_000 },
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sq-ext-drop-iframe-"));
+    const webDir = path.join(dir, "web");
+    fs.mkdirSync(webDir, { recursive: true });
+    fs.writeFileSync(path.join(webDir, "index.html"), IFRAME_DROP_HTML);
+
+    const sqpak = path.join(dir, "drop-iframe.sqpak");
+    execFileSync(squarkBin, ["pack", webDir, "--out", sqpak], { timeout: 20_000 });
+
+    const fileA = path.join(dir, "alpha.txt");
+    const fileB = path.join(dir, "beta.txt");
+    fs.writeFileSync(fileA, "into child");
+    fs.writeFileSync(fileB, "into parent");
+
+    const driver = await SquarkDriver.launch({
+      binaryPath: runtimeBin,
+      args: [sqpak],
+      headless: true,
+      width: 420,
+      height: 240,
+      gpuAdapter: process.env.SQUARK_GPU_ADAPTER || "auto",
+    });
+    try {
+      for (let i = 0; i < 20; i += 1) {
+        if (await driver.eval("!!window.__ready")) break;
+        await driver.waitForIdle(1);
+      }
+      await driver.waitForIdle();
+
+      // 1. Drop over child-a (content origin = 130+5+5=140, 30+5+5=40).
+      //    Window (185, 90) -> child-local (45, 50).
+      await driver.dropHover(185, 90, [fileA]);
+      await driver.dropFiles(185, 90, [fileA]);
+      await driver.waitForIdle();
+      for (let i = 0; i < 10; i += 1) {
+        if ((await driver.eval("window.__pendingReads")) === 0) break;
+        await driver.waitForIdle(1);
+      }
+      const childEvents = await driver.eval("window.__events.splice(0)");
+      assert.deepEqual(childEvents, [
+        { zone: "child-a", type: "dragenter", clientX: 45, clientY: 50 },
+        { zone: "child-a", type: "dragover", clientX: 45, clientY: 50 },
+        { zone: "child-a", type: "drop", clientX: 45, clientY: 50 },
+      ]);
+
+      // 2. Drop over parent outside iframe at window (50, 60).
+      await driver.dropHover(50, 60, [fileB]);
+      await driver.dropFiles(50, 60, [fileB]);
+      await driver.waitForIdle();
+      for (let i = 0; i < 10; i += 1) {
+        if ((await driver.eval("window.__pendingReads")) === 0) break;
+        await driver.waitForIdle(1);
+      }
+      const parentEvents = await driver.eval("window.__events.splice(0)");
+      assert.deepEqual(parentEvents, [
+        { zone: "parent", type: "dragenter", clientX: 50, clientY: 60 },
+        { zone: "parent", type: "dragover", clientX: 50, clientY: 60 },
+        { zone: "parent", type: "drop", clientX: 50, clientY: 60 },
+      ]);
+
+      const dropped = await driver.eval("window.__dropped");
+      assert.deepEqual(dropped, [
+        { zone: "child-a", name: "alpha.txt", text: "into child" },
+        { zone: "parent", name: "beta.txt", text: "into parent" },
+      ]);
+
+      // 3. Cross-frame hover transitions + window leave:
+      //    parent -> child-a -> child-b -> parent -> child-a -> leave window.
+      await driver.dropHover(50, 60, [fileA]);
+      await driver.dropHover(185, 90, [fileA]);
+      await driver.dropHover(310, 70, [fileA]);
+      await driver.dropHover(50, 60, [fileA]);
+      await driver.dropHover(185, 90, [fileA]);
+      await driver.dropLeave(0, 0);
+      await driver.waitForIdle();
+
+      const transitions = await driver.eval(
+        "window.__events.splice(0).map((e) => `${e.zone}:${e.type}`)",
+      );
+      assert.deepEqual(transitions, [
+        "parent:dragenter",
+        "parent:dragover",
+        "parent:dragleave",
+        "child-a:dragenter",
+        "child-a:dragover",
+        "child-a:dragleave",
+        "child-b:dragenter",
+        "child-b:dragover",
+        "child-b:dragleave",
+        "parent:dragenter",
+        "parent:dragover",
+        "parent:dragleave",
+        "child-a:dragenter",
+        "child-a:dragover",
+        "child-a:dragleave",
+      ]);
+    } finally {
+      await driver.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
