@@ -5431,7 +5431,9 @@ export function retireFrameDocument(document: Document): void {
 /** Replay in parser order, pausing at blocking scripts before inserting their following siblings. */
 export function frameWriter(document: Document) {
   const state = documents.get(document)!;
-  return async (parsed: ParsedHtmlDocument, active: () => boolean): Promise<void> => {
+  // Navigation calls from the parent. Start the parser in a child-owned job
+  // so its first inline script enters the same realm as subsequent scripts.
+  return (parsed: ParsedHtmlDocument, active: () => boolean) => Promise.resolve().then(async () => {
     const deferred: HTMLScriptElement[] = [];
     function* insert(parent: Node, items: readonly ParsedNode[]): Generator<HTMLScriptElement> {
       for (const item of items) {
@@ -5458,7 +5460,7 @@ export function frameWriter(document: Document) {
     const done = new Promise<void>(resolve => { state.loaded = resolve; });
     finishDocumentStartup(document);
     await done;
-  };
+  });
 }
 
 function materializeDocument(document: Document, parsed: readonly ParsedNode[], markScripts: boolean): void {

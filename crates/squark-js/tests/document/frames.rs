@@ -93,9 +93,10 @@ fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
     let painter = || Box::new(Paint(Trace::default()));
     let script = r#"
         globalThis.events = [];
+        onmessage = e => globalThis.parserSource = e.source === f.contentWindow;
         globalThis.f = document.createElement('iframe');
         f.src = '/unused';
-        f.srcdoc = '<!doctype html><base href="/preview/"><body><script>parent.events.push(document.getElementById("later") === null); onload = () => parent.events.push("child")</script><p id=later>visible</p><script type=module src="a.js"></script>';
+        f.srcdoc = '<!doctype html><base href="/preview/"><body><script>parent.postMessage("parser", "*"); parent.events.push(document.getElementById("later") === null); onload = () => parent.events.push("child")</script><p id=later>visible</p><script type=module src="a.js"></script>';
         f.onload = () => events.push('element');
         onload = () => events.push('parent');
         document.body.append(f);
@@ -119,6 +120,10 @@ fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
     assert_eq!(
         network_tests::await_result(&mut runner, "events.includes('parent') ? events : null"),
         r#"[true,"http://squark.invalid/preview/a.js","visible","child","element","parent"]"#
+    );
+    assert_eq!(
+        network_tests::await_result(&mut runner, "globalThis.parserSource ?? null"),
+        "true"
     );
     assert_eq!(runner.eval("[f.contentWindow === proxy, proxy.Array === array,proxy.marker, initial !== proxy.document, initial.defaultView,proxy.location.href,proxy.document.baseURI]").unwrap(),
         r#"[true,true,12,true,null,"about:srcdoc","http://squark.invalid/preview/"]"#);
