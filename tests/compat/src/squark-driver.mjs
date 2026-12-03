@@ -520,6 +520,32 @@ export class SquarkDriver extends AppDriver {
     });
   }
 
+  async dropHover(x, y, paths = []) {
+    await this.request("input.drop", {
+      kind: "hover",
+      x,
+      y,
+      paths,
+    });
+  }
+
+  async dropFiles(x, y, paths) {
+    await this.request("input.drop", {
+      kind: "drop",
+      x,
+      y,
+      paths,
+    });
+  }
+
+  async dropLeave(x = 0, y = 0) {
+    await this.request("input.drop", {
+      kind: "leave",
+      x,
+      y,
+    });
+  }
+
   async type(text) {
     for (const ch of text) {
       const code = keyToCode(ch);
