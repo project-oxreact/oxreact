@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use markup5ever::{LocalName, Namespace, ns};
 use squark_types::NodeId;
+use squark_types::journal::DocumentSelection;
 use style::context::QuirksMode;
 use style::data::ElementDataWrapper;
 use style::properties::PropertyDeclarationBlock;
@@ -33,6 +34,7 @@ pub struct Document {
     sheets: BTreeMap<u32, Vec<Box<[u16]>>>,
     window_listeners: u8,
     focused: Option<NodeId>,
+    document_selection: Option<DocumentSelection>,
     scroll_commands: Vec<ScrollCommand>,
     image_sources: Vec<ImageSource>,
     style_lock: SharedRwLock,
@@ -300,6 +302,7 @@ impl Document {
             sheets: BTreeMap::new(),
             window_listeners: 0,
             focused: None,
+            document_selection: None,
             scroll_commands: Vec::new(),
             image_sources: Vec::new(),
             style_lock: SharedRwLock::new(),
@@ -555,6 +558,10 @@ impl Document {
     /// such as a style property cleared and set back, change nothing.
     pub fn batch_rendered(&self) -> bool {
         self.batch_rendered
+    }
+
+    pub fn document_selection(&self) -> Option<DocumentSelection> {
+        self.document_selection
     }
 
     pub fn focused(&self) -> Option<NodeId> {

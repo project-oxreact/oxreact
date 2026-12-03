@@ -541,3 +541,38 @@ fn shadow_roots_slots_and_constructed_sheets_create_and_name_live_nodes() {
         .unwrap();
     decoder.validate(&writer.finish()[0]).unwrap().commit();
 }
+
+#[test]
+fn document_selection_matches_node_vector_and_rejects_invalid_projections() {
+    let golden =
+        include_bytes!("../../../packages/@strange-quark/dom/test/fixtures/document-selection.bin");
+    let mut writer = BatchWriter::new();
+    let units: &[u16] = &[2, 1, 0xd800, 0, 0, 0];
+    writer.record(DocumentSelection, 2, 1, 2, units).unwrap();
+    writer
+        .record(DocumentSelection, 0, 0, 0, NO_STRING)
+        .unwrap();
+    assert_eq!(writer.finish()[0], golden.as_slice());
+    let mut decoder = BatchDecoder::new(ROOT).unwrap();
+    let mut writer = BatchWriter::new();
+    writer.record(CreateText, 0, 2, "", 0).unwrap();
+    decoder.validate(&writer.finish()[0]).unwrap().commit();
+    decoder.validate(golden).unwrap().commit();
+    for (flags, a, b, c) in [
+        (4, 1, 2, squark_journal::Operand::Utf16(units)),
+        (0, 0, 2, units.into()),
+        (1, 1, 2, units.into()),
+        (0, 0x01000001, 2, units.into()),
+        (2, 0, 0, NO_STRING.into()),
+        (1, 0, 0, NO_STRING.into()),
+        (0, 1, 2, NO_STRING.into()),
+        (0, 1, 2, 1.into()),
+        (0, 1, 2, "short".into()),
+        (0, 1, 2, "toolong".into()),
+        (0, 1, 2, [0, 0, 0, 0, 7, 0][..].as_ref().into()),
+    ] {
+        let mut writer = BatchWriter::new();
+        writer.record(DocumentSelection, flags, a, b, c).unwrap();
+        assert!(decoder.validate(&writer.finish()[0]).is_err());
+    }
+}

@@ -163,6 +163,13 @@ mod tests {
         let replacement = AttachedMenu::new(second, &right).unwrap();
         assert!(replacement.action(&id).is_none());
         assert!(right.resolve(&selection).is_none());
+        probe(&b, "select");
+        let id = muda::MenuEvent::receiver().try_recv().unwrap().id;
+        assert!(primary.action(&id).is_none());
+        assert_eq!(
+            right.resolve(&replacement.action(&id).unwrap()),
+            Some(Activation::Command("save".into()))
+        );
         probe(&a, "select");
         let id = muda::MenuEvent::receiver().try_recv().unwrap().id;
         assert!(replacement.action(&id).is_none());

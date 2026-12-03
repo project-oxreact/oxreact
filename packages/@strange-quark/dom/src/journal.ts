@@ -36,6 +36,7 @@ export const Opcode = {
   AssignSlot: 0x19,
   CreateSheet: 0x1a,
   AdoptSheet: 0x1b,
+  DocumentSelection: 0x1c,
 } as const;
 
 export const AtomKind = {
@@ -88,6 +89,10 @@ type Opcode = (typeof Opcode)[keyof typeof Opcode];
 type AtomKind = (typeof AtomKind)[keyof typeof AtomKind];
 type Operand = number | string;
 type Flush = (buffer: ArrayBuffer, length: number) => number;
+export type DocumentSelection = {
+  anchor: number; anchorOffset: number; focus: number; focusOffset: number;
+  host: number; caret: boolean; upstream: boolean;
+};
 export type JournalAtom = { kind: AtomKind; text: string };
 
 function isWireOperand(value: Operand): boolean {
@@ -156,6 +161,17 @@ export class Journal {
   record(opcode: Opcode, a: number, b: Operand, c: Operand, flags = 0): void {
     this.#append(opcode, a, b, c, flags);
     this.#flushWhenFull();
+  }
+
+  documentSelection(value: DocumentSelection | null): void {
+    if (value === null) {
+      this.record(Opcode.DocumentSelection, 0, 0, NO_STRING);
+      return;
+    }
+    const { anchor, anchorOffset, focus, focusOffset, host, caret, upstream } = value;
+    const payload = String.fromCharCode(anchorOffset & 0xffff, anchorOffset >>> 16,
+      focusOffset & 0xffff, focusOffset >>> 16, host & 0xffff, host >>> 16);
+    this.record(Opcode.DocumentSelection, anchor, focus, payload, Number(caret) | (Number(upstream) << 1));
   }
 
   release(id: number): void {
