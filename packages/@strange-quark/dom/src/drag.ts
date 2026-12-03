@@ -210,24 +210,45 @@ export class DragController {
     this.#stepTarget(hit, init, time);
   }
 
-  #stepTarget(hit: Element | null, init: MouseInit, time?: number): void {
+  #enterTarget(hit: Element | null, init: MouseInit, time?: number): void {
     const operation = this.#operation!;
     const state = dragTransfer.state(operation.transfer);
+    const hadView = this.#document.defaultView !== null;
     if (hit !== operation.under) {
       const previous = operation.under;
       operation.under = hit;
       if (hit !== null) {
         state.dropEffect = defaultEffect(state.effectAllowed);
         this.#event("dragenter", hit, init, true, time);
+        if (hadView && this.#document.defaultView === null) {
+          this.#operation = null;
+          return;
+        }
       }
-      if (previous?.isConnected) this.#event("dragleave", previous, init, false, time);
+      if (previous?.isConnected) {
+        this.#event("dragleave", previous, init, false, time);
+        if (hadView && this.#document.defaultView === null) {
+          this.#operation = null;
+        }
+      }
     }
+  }
+
+  #overTarget(init: MouseInit, time?: number): void {
+    const operation = this.#operation;
+    if (operation === null) return;
+    const hadView = this.#document.defaultView !== null;
+    const state = dragTransfer.state(operation.transfer);
     if (operation.under === null) {
       operation.effect = "none";
       return;
     }
     state.dropEffect = defaultEffect(state.effectAllowed);
     const accepted = !this.#event("dragover", operation.under, init, true, time);
+    if (hadView && this.#document.defaultView === null) {
+      this.#operation = null;
+      return;
+    }
     if (accepted) {
       operation.effect = allows(state.effectAllowed, state.dropEffect) ? state.dropEffect : "none";
     } else {
@@ -238,11 +259,12 @@ export class DragController {
     }
   }
 
-  /**
-   * Files from another application entered or moved over the window.
-   * Returns true when the current target accepts the drop.
-   */
-  externalHover(hit: Element | null, mimes: readonly string[], init: MouseInit, time?: number): boolean {
+  #stepTarget(hit: Element | null, init: MouseInit, time?: number): void {
+    this.#enterTarget(hit, init, time);
+    this.#overTarget(init, time);
+  }
+
+  #ensureExternalOperation(mimes: readonly string[], init: MouseInit, time?: number): void {
     if (this.#operation !== null && this.#operation.source !== null) {
       this.cancel(init, false, time);
     }
@@ -255,6 +277,36 @@ export class DragController {
     } else if (mimes.length !== 0 && this.#operation.transfer.items.length === 0) {
       dragTransfer.setPendingFiles(this.#operation.transfer, mimes);
     }
+  }
+
+  /**
+   * Enter phase of a cross-document external drag: fires `dragenter` on `hit`
+   * without running `dragover` yet so the host can deliver `dragleave` to the
+   * previous document first (HTML DnD order: enter new -> leave old -> over new).
+   */
+  externalEnter(hit: Element | null, mimes: readonly string[], init: MouseInit, time?: number): boolean {
+    this.#ensureExternalOperation(mimes, init, time);
+    this.#enterTarget(hit, init, time);
+    return false;
+  }
+
+  /** Over phase following `externalEnter` after the previous document has left. */
+  externalOver(hit: Element | null, mimes: readonly string[], init: MouseInit, time?: number): boolean {
+    this.#ensureExternalOperation(mimes, init, time);
+    if (this.#operation !== null && hit !== this.#operation.under) {
+      this.#stepTarget(hit, init, time);
+    } else {
+      this.#overTarget(init, time);
+    }
+    return this.#operation !== null && this.#operation.effect !== "none";
+  }
+
+  /**
+   * Files from another application entered or moved over the window.
+   * Returns true when the current target accepts the drop.
+   */
+  externalHover(hit: Element | null, mimes: readonly string[], init: MouseInit, time?: number): boolean {
+    this.#ensureExternalOperation(mimes, init, time);
     this.#stepTarget(hit, init, time);
     return this.#operation !== null && this.#operation.effect !== "none";
   }

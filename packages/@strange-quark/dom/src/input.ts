@@ -34,7 +34,7 @@ type KeyFields = Modifiers & { key: string; code: string; location: number; repe
 type WheelFields = Modifiers & ScreenPoint & { x: number; y: number; deltaX: number; deltaY: number; deltaZ: number; deltaMode: number };
 type DropFileData = [name: string, mime: string, modified: number, bytes: Uint8Array<ArrayBuffer>];
 type DropFields = Modifiers & ScreenPoint & {
-  kind: "hover" | "leave" | "drop";
+  kind: "hover" | "enter" | "over" | "leave" | "drop";
   x: number;
   y: number;
   mimes?: string[];
@@ -430,6 +430,12 @@ class InputController {
         };
         if (kind === "hover") {
           return this.drag.externalHover(target, mimes ?? [], init, time);
+        }
+        if (kind === "enter") {
+          return this.drag.externalEnter(target, mimes ?? [], init, time);
+        }
+        if (kind === "over") {
+          return this.drag.externalOver(target, mimes ?? [], init, time);
         }
         if (kind === "leave") {
           return this.drag.externalLeave(init, time);

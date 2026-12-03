@@ -235,6 +235,13 @@ fn input_result(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DropHoverPhase {
+    Combined,
+    Enter,
+    Over,
+}
+
 pub(crate) fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     dispatcher: Local<'s, Function>,
@@ -242,9 +249,10 @@ pub(crate) fn dispatch<'s>(
     cancelable: bool,
     origin: Instant,
     coordinates: Option<&dyn InputCoordinates>,
+    drop_phase: DropHoverPhase,
 ) -> Result<InputResult, DocumentError> {
     let request = task.request;
-    let message = encode(scope, task, cancelable, origin, coordinates)
+    let message = encode(scope, task, cancelable, origin, coordinates, drop_phase)
         .ok_or_else(|| DocumentError::Setup("could not encode host input".into()))?;
     scope.set_context_slot(Reply {
         request,
@@ -279,6 +287,7 @@ fn encode<'s>(
     cancelable: bool,
     origin: Instant,
     coordinates: Option<&dyn InputCoordinates>,
+    drop_phase: DropHoverPhase,
 ) -> Option<Local<'s, Object>> {
     let msg = Object::new(scope);
     numbers(
@@ -449,7 +458,12 @@ fn encode<'s>(
         Input::Drop(drop) => {
             match drop {
                 DropInput::Hover { css, mimes } => {
-                    string(scope, fields, "kind", "hover")?;
+                    let kind = match drop_phase {
+                        DropHoverPhase::Combined => "hover",
+                        DropHoverPhase::Enter => "enter",
+                        DropHoverPhase::Over => "over",
+                    };
+                    string(scope, fields, "kind", kind)?;
                     position(scope, fields, *css)?;
                     let items = mimes
                         .iter()
@@ -554,7 +568,15 @@ mod tests {
         let click_count_name = v8::String::new(scope, "clickCount").unwrap();
 
         for (click_count, expected) in [(Some(2), Some(2.0)), (None, None)] {
-            let encoded = encode(scope, &task(click_count), true, origin, None).unwrap();
+            let encoded = encode(
+                scope,
+                &task(click_count),
+                true,
+                origin,
+                None,
+                DropHoverPhase::Combined,
+            )
+            .unwrap();
             let fields =
                 v8::Local::<Object>::try_from(encoded.get(scope, fields_name.into()).unwrap())
                     .unwrap();
@@ -614,6 +636,7 @@ mod tests {
             true,
             origin,
             None,
+            DropHoverPhase::Combined,
         )
         .unwrap();
         assert_eq!(get_str(scope, hover, "type"), "drop");
@@ -639,6 +662,7 @@ mod tests {
             true,
             origin,
             None,
+            DropHoverPhase::Combined,
         )
         .unwrap();
         let leave_fields = get_obj(scope, leave, "fields");
@@ -658,6 +682,7 @@ mod tests {
             true,
             origin,
             None,
+            DropHoverPhase::Combined,
         )
         .unwrap();
         let fields = get_obj(scope, drop_msg, "fields");

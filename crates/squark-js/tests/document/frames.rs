@@ -1657,6 +1657,25 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
             },
         }
     };
+    let drop_at = move |req: u32, snap: &Arc<squark_paint::HitSnapshot>, pt: Point| {
+        let hit = squark_paint::hit_test(snap, pt).unwrap();
+        DocumentTask::Input {
+            coordinates: Some(snap.clone()),
+            reply: None,
+            task: InputTask {
+                document: hit.document,
+                target: hit.target,
+                related: NodeId::NONE,
+                request: req,
+                time: now + Duration::from_millis(u64::from(req)),
+                modifiers: Default::default(),
+                input: Input::Drop(DropInput::Drop {
+                    css: pt,
+                    files: Box::new([]),
+                }),
+            },
+        }
+    };
     let leave = move |req: u32, snap: &Arc<squark_paint::HitSnapshot>, doc: DocumentId| {
         DocumentTask::Input {
             coordinates: Some(snap.clone()),
@@ -1675,6 +1694,7 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
         }
     };
 
+    let (committed_tx, committed_rx) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
     let driver = std::thread::spawn(move || {
         let eval = |tx: &mpsc::Sender<DocumentTask>, script: &str| {
@@ -1687,7 +1707,8 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
             wait.recv().unwrap().unwrap()
         };
 
-        // 1. Parent -> child iframe f1: parent gets dragleave before f1 gets dragenter/dragover.
+        // 1. Parent -> child iframe f1: Chromium / HTML DnD order is
+        //    dragenter new -> dragleave old -> dragover new.
         tx.send(hover(1, &snapshot, parent_pt)).unwrap();
         assert_eq!(
             eval(&tx, "__log.splice(0)"),
@@ -1696,21 +1717,21 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
         tx.send(hover(2, &snapshot, f1_pt)).unwrap();
         assert_eq!(
             eval(&tx, "__log.splice(0)"),
-            r#"["parent:dragleave","f1:dragenter","f1:dragover"]"#
+            r#"["f1:dragenter","parent:dragleave","f1:dragover"]"#
         );
 
-        // 2. Child iframe f1 -> sibling iframe f2: f1 gets dragleave before f2 gets dragenter/dragover.
+        // 2. Child iframe f1 -> sibling iframe f2: f2:dragenter -> f1:dragleave -> f2:dragover.
         tx.send(hover(3, &snapshot, f2_pt)).unwrap();
         assert_eq!(
             eval(&tx, "__log.splice(0)"),
-            r#"["f1:dragleave","f2:dragenter","f2:dragover"]"#
+            r#"["f2:dragenter","f1:dragleave","f2:dragover"]"#
         );
 
-        // 3. Sibling iframe f2 -> parent: f2 gets dragleave before parent gets dragenter/dragover.
+        // 3. Sibling iframe f2 -> parent: parent:dragenter -> f2:dragleave -> parent:dragover.
         tx.send(hover(4, &snapshot, parent_pt)).unwrap();
         assert_eq!(
             eval(&tx, "__log.splice(0)"),
-            r#"["f2:dragleave","parent:dragenter","parent:dragover"]"#
+            r#"["parent:dragenter","f2:dragleave","parent:dragover"]"#
         );
 
         // 4. Child iframe f1 -> out of window (Leave): even if Leave arrives with ROOT,
@@ -1720,25 +1741,160 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
         tx.send(leave(6, &snapshot, DocumentId::ROOT)).unwrap();
         assert_eq!(eval(&tx, "__log.splice(0)"), r#"["f1:dragleave"]"#);
 
-        // 5. Child iframe f1 removed mid-drag -> hover over parent: retired f1 gets no events,
-        //    parent receives dragenter/dragover.
+        // 5. Re-entrant removal in dragenter: f2's dragenter removes old iframe f1.
+        //    f1 gets no dragleave; f2 still gets dragover.
         tx.send(hover(7, &snapshot, f1_pt)).unwrap();
-        let _ = eval(&tx, "__log.splice(0); __f1.remove(); true");
-        tx.send(hover(8, &snapshot, parent_pt)).unwrap();
+        let _ = eval(
+            &tx,
+            "__log.splice(0); __f2.contentDocument.getElementById('z').addEventListener('dragenter', () => __f1.remove(), { once: true }); true",
+        );
+        tx.send(hover(8, &snapshot, f2_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["f2:dragenter","f2:dragover"]"#
+        );
+
+        // 6. Stale Hover and stale Drop targeting already-removed f1 while parent is hovered
+        //    must be discarded before touching drop_document (no spurious dragleave on parent),
+        //    and window exit still delivers exactly one dragleave to parent.
+        tx.send(hover(9, &snapshot, parent_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["parent:dragenter","f2:dragleave","parent:dragover"]"#
+        );
+        tx.send(hover(10, &snapshot, f1_pt)).unwrap();
+        tx.send(drop_at(11, &snapshot, f1_pt)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), "[]");
+        tx.send(leave(12, &snapshot, DocumentId::ROOT)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["parent:dragleave"]"#);
+        tx.send(leave(13, &snapshot, DocumentId::ROOT)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), "[]");
+
+        // 7. Re-entrant removal of the destination iframe itself in dragenter:
+        //    f2 removes itself during dragenter; parent still gets dragleave and f2 gets no dragover.
+        tx.send(hover(14, &snapshot, parent_pt)).unwrap();
+        let _ = eval(
+            &tx,
+            "__log.splice(0); __f2.contentDocument.getElementById('z').addEventListener('dragenter', () => __f2.remove(), { once: true }); true",
+        );
+        tx.send(hover(15, &snapshot, f2_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["f2:dragenter","parent:dragleave"]"#
+        );
+
+        // Subsequent hover on parent gets clean dragenter/dragover with no events to removed f2.
+        tx.send(hover(16, &snapshot, parent_pt)).unwrap();
         assert_eq!(
             eval(&tx, "__log.splice(0)"),
             r#"["parent:dragenter","parent:dragover"]"#
         );
-
-        // Stale hover addressed to retired f1 is discarded and does not disturb parent.
-        tx.send(hover(9, &snapshot, f1_pt)).unwrap();
-        assert_eq!(eval(&tx, "__log.splice(0)"), "[]");
-        tx.send(leave(10, &snapshot, DocumentId::ROOT)).unwrap();
+        tx.send(leave(17, &snapshot, DocumentId::ROOT)).unwrap();
         assert_eq!(eval(&tx, "__log.splice(0)"), r#"["parent:dragleave"]"#);
+
+        // 8. Child removed mid-drag before hovering parent: no events to removed child,
+        //    parent receives dragenter/dragover.
+        let _ = eval(
+            &tx,
+            r#"
+            globalThis.__f3 = document.body.appendChild(document.createElement('iframe'));
+            __f3.style.cssText = 'position:absolute;top:10px;border:0;width:90px;height:80px;left:110px';
+            __f3.contentDocument.body.style.cssText = 'margin:0;width:90px;height:80px';
+            __wire('f3', __f3.contentDocument.body);
+            true
+            "#,
+        );
+        tx.send(DocumentTask::Frame(tick(now, 2, 32))).unwrap();
+        committed_rx.recv().unwrap();
+        let snap2 = Arc::new(squark_paint::HitSnapshot::new(
+            &mailbox.take_latest().unwrap(),
+        ));
+        tx.send(hover(18, &snap2, f1_pt)).unwrap();
+        let _ = eval(&tx, "__log.splice(0); __f3.remove(); true");
+        tx.send(hover(19, &snap2, parent_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["parent:dragenter","parent:dragover"]"#
+        );
+        tx.send(leave(20, &snap2, DocumentId::ROOT)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["parent:dragleave"]"#);
+
+        // 9. First hover directly in a child (no previous hovered document) where
+        //    the child removes itself in dragenter -> only dragenter, no dragover.
+        let _ = eval(
+            &tx,
+            r#"
+            globalThis.__f4 = document.body.appendChild(document.createElement('iframe'));
+            __f4.style.cssText = 'position:absolute;top:10px;border:0;width:90px;height:80px;left:110px';
+            __f4.contentDocument.body.style.cssText = 'margin:0;width:90px;height:80px';
+            __wire('f4', __f4.contentDocument.body);
+            __f4.contentDocument.body.addEventListener('dragenter', () => __f4.remove(), { once: true });
+            __log.splice(0);
+            true
+            "#,
+        );
+        tx.send(DocumentTask::Frame(tick(now, 3, 48))).unwrap();
+        committed_rx.recv().unwrap();
+        let snap3 = Arc::new(squark_paint::HitSnapshot::new(
+            &mailbox.take_latest().unwrap(),
+        ));
+        tx.send(hover(21, &snap3, f1_pt)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["f4:dragenter"]"#);
+
+        // 10. Direct drop in a child (no preceding hover) where the child removes
+        //     itself in dragenter -> only dragenter, no dragover or drop.
+        let _ = eval(
+            &tx,
+            r#"
+            globalThis.__f5 = document.body.appendChild(document.createElement('iframe'));
+            __f5.style.cssText = 'position:absolute;top:10px;border:0;width:90px;height:80px;left:110px';
+            __f5.contentDocument.body.style.cssText = 'margin:0;width:90px;height:80px';
+            __wire('f5', __f5.contentDocument.body);
+            __f5.contentDocument.body.addEventListener('dragenter', () => __f5.remove(), { once: true });
+            __log.splice(0);
+            true
+            "#,
+        );
+        tx.send(DocumentTask::Frame(tick(now, 4, 64))).unwrap();
+        committed_rx.recv().unwrap();
+        let snap4 = Arc::new(squark_paint::HitSnapshot::new(
+            &mailbox.take_latest().unwrap(),
+        ));
+        tx.send(drop_at(22, &snap4, f1_pt)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["f5:dragenter"]"#);
+
+        // 11. Direct drop in a child (no preceding hover) where the child removes
+        //     itself in dragover -> dragenter + dragover, no drop.
+        let _ = eval(
+            &tx,
+            r#"
+            globalThis.__f6 = document.body.appendChild(document.createElement('iframe'));
+            __f6.style.cssText = 'position:absolute;top:10px;border:0;width:90px;height:80px;left:110px';
+            __f6.contentDocument.body.style.cssText = 'margin:0;width:90px;height:80px';
+            __wire('f6', __f6.contentDocument.body);
+            __f6.contentDocument.body.addEventListener('dragover', () => __f6.remove(), { once: true });
+            __log.splice(0);
+            true
+            "#,
+        );
+        tx.send(DocumentTask::Frame(tick(now, 5, 80))).unwrap();
+        committed_rx.recv().unwrap();
+        let snap5 = Arc::new(squark_paint::HitSnapshot::new(
+            &mailbox.take_latest().unwrap(),
+        ));
+        tx.send(drop_at(23, &snap5, f1_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["f6:dragenter","f6:dragover"]"#
+        );
 
         tx.send(DocumentTask::Shutdown).unwrap();
     });
 
-    runner.run(rx, |_| {}).unwrap();
+    runner
+        .run(rx, |_| {
+            let _ = committed_tx.send(());
+        })
+        .unwrap();
     driver.join().unwrap();
 }

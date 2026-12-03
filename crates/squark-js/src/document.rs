@@ -928,14 +928,14 @@ impl<'engine> DocumentRunner<'engine> {
             }
         }
         if let Input::Drop(drop) = &task.input {
-            let is_live = |runner: &Self, doc: squark_types::DocumentId| {
-                doc == runner.realm.document_id
-                    || runner.children.iter().any(|realm| realm.document_id == doc)
+            let can_deliver = |runner: &Self, doc: squark_types::DocumentId, css| {
+                runner.is_live_document(doc)
+                    && coordinates.is_none_or(|view| view.document_point(doc, css).is_some())
             };
             return match drop {
                 DropInput::Leave { css } => {
                     let target_doc = self.drop_document.take().unwrap_or(task.document);
-                    if !is_live(self, target_doc) {
+                    if !self.is_live_document(target_doc) {
                         return Ok(InputResult::discarded(task.request));
                     }
                     let mut leave = task.clone();
@@ -947,12 +947,28 @@ impl<'engine> DocumentRunner<'engine> {
                     self.input_in_document(&leave, cancelable, leave_coords)
                 }
                 DropInput::Hover { css, .. } => {
-                    if !is_live(self, task.document) {
+                    if !can_deliver(self, task.document, *css) {
                         return Ok(InputResult::discarded(task.request));
                     }
-                    let previous = self.drop_document.replace(task.document);
-                    if let Some(previous) = previous.filter(|&doc| doc != task.document)
-                        && is_live(self, previous)
+                    let previous = self
+                        .drop_document
+                        .replace(task.document)
+                        .filter(|&doc| doc != task.document && self.is_live_document(doc));
+                    if previous.is_none() && task.document == self.realm.document_id {
+                        return self.input_in_document(task, cancelable, coordinates);
+                    }
+                    // Chromium / HTML DnD order across frames (and for child frames
+                    // that may retire themselves inside dragenter): dragenter on the
+                    // new document, dragleave on the previous document if any, then
+                    // dragover on the new document, rechecking liveness after each.
+                    self.input_in_document_with_phase(
+                        task,
+                        false,
+                        coordinates,
+                        input::DropHoverPhase::Enter,
+                    )?;
+                    if let Some(previous) = previous
+                        && self.is_live_document(previous)
                     {
                         let mut leave = task.clone();
                         leave.document = previous;
@@ -963,24 +979,61 @@ impl<'engine> DocumentRunner<'engine> {
                             .filter(|view| view.document_point(previous, *css).is_some());
                         self.input_in_document(&leave, false, leave_coords)?;
                     }
-                    self.input_in_document(task, cancelable, coordinates)
+                    if !self.is_live_document(task.document) {
+                        if self.drop_document == Some(task.document) {
+                            self.drop_document = None;
+                        }
+                        return Ok(InputResult::discarded(task.request));
+                    }
+                    self.input_in_document_with_phase(
+                        task,
+                        cancelable,
+                        coordinates,
+                        input::DropHoverPhase::Over,
+                    )
                 }
-                DropInput::Drop { css, .. } => {
-                    let previous = self.drop_document.take();
-                    if let Some(previous) = previous.filter(|&doc| doc != task.document)
-                        && is_live(self, previous)
-                    {
-                        let mut leave = task.clone();
-                        leave.document = previous;
-                        leave.target = NodeId::NONE;
-                        leave.related = NodeId::NONE;
-                        leave.input = Input::Drop(DropInput::Leave { css: *css });
-                        let leave_coords = coordinates
-                            .filter(|view| view.document_point(previous, *css).is_some());
-                        self.input_in_document(&leave, false, leave_coords)?;
-                    }
-                    if !is_live(self, task.document) {
+                DropInput::Drop { css, files } => {
+                    if !can_deliver(self, task.document, *css) {
                         return Ok(InputResult::discarded(task.request));
+                    }
+                    let previous = self.drop_document.take();
+                    if previous != Some(task.document) {
+                        let leave_doc = previous
+                            .filter(|&doc| doc != task.document && self.is_live_document(doc));
+                        let mimes: Box<[String]> =
+                            files.iter().map(|file| file.mime.clone()).collect();
+                        let mut hover = task.clone();
+                        hover.input = Input::Drop(DropInput::Hover { css: *css, mimes });
+                        self.input_in_document_with_phase(
+                            &hover,
+                            false,
+                            coordinates,
+                            input::DropHoverPhase::Enter,
+                        )?;
+                        if let Some(previous) = leave_doc
+                            && self.is_live_document(previous)
+                        {
+                            let mut leave = task.clone();
+                            leave.document = previous;
+                            leave.target = NodeId::NONE;
+                            leave.related = NodeId::NONE;
+                            leave.input = Input::Drop(DropInput::Leave { css: *css });
+                            let leave_coords = coordinates
+                                .filter(|view| view.document_point(previous, *css).is_some());
+                            self.input_in_document(&leave, false, leave_coords)?;
+                        }
+                        if !self.is_live_document(task.document) {
+                            return Ok(InputResult::discarded(task.request));
+                        }
+                        self.input_in_document_with_phase(
+                            &hover,
+                            false,
+                            coordinates,
+                            input::DropHoverPhase::Over,
+                        )?;
+                        if !self.is_live_document(task.document) {
+                            return Ok(InputResult::discarded(task.request));
+                        }
                     }
                     self.input_in_document(task, cancelable, coordinates)
                 }
@@ -1065,11 +1118,34 @@ impl<'engine> DocumentRunner<'engine> {
         })
     }
 
+    fn is_live_document(&self, document: squark_types::DocumentId) -> bool {
+        document == self.realm.document_id
+            || self
+                .children
+                .iter()
+                .any(|realm| realm.document_id == document)
+    }
+
     fn input_in_document(
         &mut self,
         task: &InputTask,
         cancelable: bool,
         coordinates: Option<&dyn squark_types::render::InputCoordinates>,
+    ) -> Result<InputResult, DocumentError> {
+        self.input_in_document_with_phase(
+            task,
+            cancelable,
+            coordinates,
+            input::DropHoverPhase::Combined,
+        )
+    }
+
+    fn input_in_document_with_phase(
+        &mut self,
+        task: &InputTask,
+        cancelable: bool,
+        coordinates: Option<&dyn squark_types::render::InputCoordinates>,
+        drop_phase: input::DropHoverPhase,
     ) -> Result<InputResult, DocumentError> {
         let stale = InputResult::discarded(task.request);
         if let Some(view) = coordinates
@@ -1096,6 +1172,7 @@ impl<'engine> DocumentRunner<'engine> {
                 cancelable,
                 realm.origin,
                 coordinates,
+                drop_phase,
             );
             if !realm.is_active(scope) {
                 return Ok(stale);
