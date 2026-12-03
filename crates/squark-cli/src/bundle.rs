@@ -35,6 +35,9 @@ pub struct BundleInfo<'a> {
     pub name: &'a str,
     /// The name Finder, the Dock and the menu bar show.
     pub display_name: &'a str,
+    /// Optional `.icns` bytes written to `Contents/Resources/AppIcon.icns` and
+    /// referenced by `CFBundleIconFile` before signing.
+    pub icon_icns: Option<&'a [u8]>,
 }
 
 /// A written bundle.
@@ -120,6 +123,9 @@ pub fn write_app_bundle(
             .map_err(|source| io(&executable, source))?;
     }
     write(&resources.join(BUNDLE_PACK_NAME), sqpak)?;
+    if let Some(icns) = info.icon_icns {
+        write(&resources.join("AppIcon.icns"), icns)?;
+    }
     write(
         &contents.join("Info.plist"),
         info_plist(info, &executable_name).as_bytes(),
@@ -166,14 +172,12 @@ fn bundle_identifier(name: &str) -> String {
 }
 
 fn info_plist(info: &BundleInfo<'_>, executable: &str) -> String {
-    let entries = [
+    let bundle_id = bundle_identifier(info.name);
+    let mut pairs: Vec<(&str, Value<'_>)> = vec![
         ("CFBundleDevelopmentRegion", Value::Str("en")),
         ("CFBundleDisplayName", Value::Str(info.display_name)),
         ("CFBundleExecutable", Value::Str(executable)),
-        (
-            "CFBundleIdentifier",
-            Value::Str(&bundle_identifier(info.name)),
-        ),
+        ("CFBundleIdentifier", Value::Str(&bundle_id)),
         ("CFBundleInfoDictionaryVersion", Value::Str("6.0")),
         ("CFBundleName", Value::Str(info.name)),
         ("CFBundlePackageType", Value::Str("APPL")),
@@ -184,16 +188,21 @@ fn info_plist(info: &BundleInfo<'_>, executable: &str) -> String {
         ("NSHighResolutionCapable", Value::Bool(true)),
         // Lets dual-GPU Macs stay on the integrated GPU.
         ("NSSupportsAutomaticGraphicsSwitching", Value::Bool(true)),
-    ]
-    .map(|(key, value)| {
-        let value = match value {
-            Value::Str(text) => format!("<string>{}</string>", xml_escape(text)),
-            Value::Bool(true) => "<true/>".to_owned(),
-            Value::Bool(false) => "<false/>".to_owned(),
-        };
-        format!("\t<key>{key}</key>\n\t{value}\n")
-    })
-    .concat();
+    ];
+    if info.icon_icns.is_some() {
+        pairs.insert(3, ("CFBundleIconFile", Value::Str("AppIcon")));
+    }
+    let entries: String = pairs
+        .into_iter()
+        .map(|(key, value)| {
+            let value = match value {
+                Value::Str(text) => format!("<string>{}</string>", xml_escape(text)),
+                Value::Bool(true) => "<true/>".to_owned(),
+                Value::Bool(false) => "<false/>".to_owned(),
+            };
+            format!("\t<key>{key}</key>\n\t{value}\n")
+        })
+        .collect();
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
@@ -295,12 +304,14 @@ mod tests {
             &BundleInfo {
                 name: "my app_1",
                 display_name: "Tom & Jerry <beta>",
+                icon_icns: Some(b"icns\0\0\0\x08"),
             },
             "my app_1",
         );
         assert!(plist.contains("<string>Tom &amp; Jerry &lt;beta&gt;</string>"));
         assert!(plist.contains("<string>app.strange-quark.my-app-1</string>"));
         assert!(plist.contains("<key>CFBundleExecutable</key>\n\t<string>my app_1</string>"));
+        assert!(plist.contains("<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>"));
         assert!(plist.contains("<key>NSHighResolutionCapable</key>\n\t<true/>"));
     }
 
@@ -312,6 +323,7 @@ mod tests {
         let info = BundleInfo {
             name: "counter",
             display_name: "Counter",
+            icon_icns: Some(b"icns\0\0\0\x08"),
         };
         let written = write_app_bundle(&out, &runtime, b"SQPK", &info, Signing::Skip).unwrap();
         assert_eq!(written.bundle, dir.path().join("dist/counter.app"));
@@ -324,6 +336,10 @@ mod tests {
         assert_eq!(
             fs::read(contents.join("Resources").join(BUNDLE_PACK_NAME)).unwrap(),
             b"SQPK"
+        );
+        assert_eq!(
+            fs::read(contents.join("Resources").join("AppIcon.icns")).unwrap(),
+            b"icns\0\0\0\x08"
         );
         assert_eq!(fs::read(contents.join("PkgInfo")).unwrap(), b"APPL????");
         let pack = contents.join("Resources").join(BUNDLE_PACK_NAME);

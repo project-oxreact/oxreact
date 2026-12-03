@@ -82,6 +82,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         )?,
     };
     let prelude = preludes(&project_dir, &raw_cfg.preludes)?;
+    let icons = project.load_icons()?;
 
     let out_binary = match (&options.out_binary, &raw_cfg.build.out) {
         (Some(path), _) => resolve_path(&cwd, path),
@@ -109,6 +110,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         extra_assets: project.extra_assets(),
         native_modules: raw_cfg.native.modules.clone(),
         prelude,
+        icons: (!icons.is_empty()).then_some(icons),
     })?;
     let output = pack
         .output

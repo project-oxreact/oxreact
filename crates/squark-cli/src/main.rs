@@ -199,6 +199,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 extra_assets: Vec::new(),
                 native_modules: args.native_modules,
                 prelude: None,
+                icons: None,
             })?;
             println!(
                 "packed {} entries ({} bytes, crc32={:#010x}) from {} (nodes={}, batches={}, scripts={})",

@@ -33,12 +33,14 @@ test("resolveConfig infers defaults from package.json when no squark.config exis
     );
     const resolved = await resolveConfig(dir);
     assert.equal(resolved.name, "demo-app");
+    assert.equal(resolved.icon, null);
     assert.equal(resolved.configPath, null);
     assert.deepEqual(resolved.window, {
       title: "demo-app",
       width: 1280,
       height: 800,
       resizable: true,
+      icon: null,
     });
     assert.equal(resolved.build.entryHtml, "index.html");
     assert.equal(resolved.build.includeSourcemaps, false);
@@ -109,4 +111,33 @@ test("defineConfig accepts native modules and preludes, and rejects malformed on
   assert.throws(() => defineConfig({ preludes: [{ file: "" }] }), TypeError);
   assert.throws(() => defineConfig({ preludes: [{ file: "x.js", globals: [] }] }), TypeError);
   assert.throws(() => defineConfig({ preludes: {} }), TypeError);
+});
+
+test("defineConfig and resolveConfig handle icon and window.icon", async () => {
+  const cfg = defineConfig({
+    icon: "./assets/app.png",
+    window: { icon: "./assets/window.png" },
+  });
+  assert.equal(cfg.icon, "./assets/app.png");
+  assert.equal(cfg.window?.icon, "./assets/window.png");
+  assert.throws(() => defineConfig({ icon: "" }), TypeError);
+  assert.throws(() => defineConfig({ icon: "   " }), TypeError);
+  assert.throws(() => defineConfig({ window: { icon: "" } }), TypeError);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-cfg-icon-"));
+  try {
+    fs.writeFileSync(
+      path.join(dir, "squark.config.json"),
+      JSON.stringify({
+        name: "icon-app",
+        icon: "./app.png",
+        window: { icon: "./win.png" },
+      }),
+    );
+    const resolved = await resolveConfig(dir);
+    assert.equal(resolved.icon, "./app.png");
+    assert.equal(resolved.window.icon, "./win.png");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
