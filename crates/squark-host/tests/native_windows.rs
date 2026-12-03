@@ -12,7 +12,7 @@ use squark_types::{
     host::AppWindowId,
     native::{
         CloseRequest, Menu, MenuItem, NativeCall, NativeDispatcher, NativeEvents, NativeHost,
-        NativeReply, WindowOp,
+        NativeReply, WindowOp, WindowOptions,
     },
 };
 
@@ -58,11 +58,31 @@ impl NativeDispatcher for Fixture {
     }
 
     fn invoke(&self, call: NativeCall, reply: NativeReply) {
-        assert_eq!(
-            (call.module.as_str(), call.command.as_str()),
-            ("fixture", "owner")
-        );
-        reply(Ok(self.id.to_string()));
+        assert_eq!(call.module, "fixture");
+        let host = self.host.get().unwrap();
+        match call.command.as_str() {
+            "owner" => reply(Ok(self.id.to_string())),
+            "create" => {
+                let args: serde_json::Value = serde_json::from_str(&call.args).unwrap();
+                host.open_window(
+                    WindowOptions {
+                        label: Some(args["label"].as_str().unwrap().into()),
+                        title: Some("Native child".into()),
+                        width: Some(192),
+                        height: Some(144),
+                        ..Default::default()
+                    },
+                    Box::new(move |result| {
+                        reply(
+                            result
+                                .map(|id| id.to_string())
+                                .map_err(|error| serde_json::to_string(&error).unwrap()),
+                        )
+                    }),
+                );
+            }
+            _ => panic!("unknown fixture command"),
+        }
     }
 
     fn menu(&self, id: &str) {
@@ -75,10 +95,10 @@ impl NativeDispatcher for Fixture {
     }
 
     fn close_requested(&self) -> CloseRequest {
-        if self.id == AppWindowId::PRIMARY {
-            CloseRequest::Allow
-        } else {
+        if self.host.get().unwrap().label() == Some("editor") {
             CloseRequest::Prevent
+        } else {
+            CloseRequest::Allow
         }
     }
 

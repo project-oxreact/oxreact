@@ -40,19 +40,31 @@ impl<T> WindowRegistry<T> {
         self.primary
     }
 
+    pub(super) fn next_id(&self) -> AppWindowId {
+        AppWindowId(
+            self.generation
+                .checked_add(1)
+                .expect("window ID exhausted")
+                .try_into()
+                .unwrap(),
+        )
+    }
+
+    pub(super) fn any(&self, predicate: impl Fn(&T) -> bool) -> bool {
+        self.windows.values().any(|(_, window)| predicate(window))
+    }
+
     pub(super) fn insert<E>(
         &mut self,
         id: WindowId,
         start: impl FnOnce(WindowAddress) -> Result<T, E>,
     ) -> Result<WindowAddress, E> {
+        let next = self.next_id();
         let Entry::Vacant(entry) = self.windows.entry(id) else {
             panic!("duplicate live window ID");
         };
-        self.generation = self.generation.checked_add(1).expect("window ID exhausted");
-        let address = WindowAddress {
-            id,
-            app_id: AppWindowId(self.generation.try_into().unwrap()),
-        };
+        self.generation = next.0.get();
+        let address = WindowAddress { id, app_id: next };
         entry.insert((address, start(address)?));
         self.primary.get_or_insert(address);
         Ok(address)

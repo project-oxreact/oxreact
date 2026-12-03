@@ -24,7 +24,7 @@ use squark_paint::HitSnapshot;
 use squark_types::{
     Size,
     host::{AppWindowId, Input, InputTask},
-    native::{NativeDispatcher, WindowOp},
+    native::{NativeDispatcher, OpenWindowReply, WindowOp, WindowOptions},
     render::{FrameTick, Viewport, WindowFrameId},
 };
 use winit::{
@@ -51,7 +51,7 @@ use crate::{
     failure,
     ime::CursorArea,
     menu::Activation,
-    native::{ModuleDialogs, NativeRuntime, WindowSink},
+    native::{ModuleDialogs, NativeRuntime, WindowOpener, WindowSink},
     pipeline::{self, RenderPipeline},
     services::{
         ClipboardMode, FileDialogMode, FileDialogQueue, FullscreenMode, MemoryClipboard,
@@ -77,7 +77,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     crate::process_start();
     let setup_start = squark_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(open_pack(&request.input)?);
-    let settings = WindowSettings::load(manifest(&pack)?, &request)?;
+    let settings = WindowSettings::load(manifest(&pack)?)?;
     initialize_v8();
     let mut builder = EventLoop::<Event>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -112,6 +112,12 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         .run_app(&mut app)
         .map_err(|error| failure("WindowError", error));
     let mut shutdown = Ok(());
+    for (_, reply) in app.opening.drain() {
+        reply.finish(Err(failure(
+            "WindowError",
+            "app stopped before first presentation",
+        )));
+    }
     for mut window in app.windows.drain().chain(app.retiring.into_values()) {
         window.detach_native();
         shutdown = shutdown.and(window.threads.stop());
@@ -147,10 +153,7 @@ struct WindowSettings {
 }
 
 impl WindowSettings {
-    fn load(
-        manifest: Option<serde_json::Value>,
-        request: &WindowRequest,
-    ) -> Result<Self, HostError> {
+    fn load(manifest: Option<serde_json::Value>) -> Result<Self, HostError> {
         let manifest: WindowManifest = manifest
             .map(serde_json::from_value)
             .transpose()
@@ -161,29 +164,47 @@ impl WindowSettings {
             .app_name
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "squark-runtime".into());
-        let title = request
-            .title
-            .clone()
-            .or(window.title)
-            .unwrap_or_else(|| app_id.clone());
-        let width = request.width.or(window.width).unwrap_or(800);
-        let height = request.height.or(window.height).unwrap_or(600);
-        if width == 0 || height == 0 {
+        Ok(Self {
+            title: window.title.unwrap_or_else(|| app_id.clone()),
+            size: LogicalSize::new(window.width.unwrap_or(800), window.height.unwrap_or(600)),
+            resizable: window.resizable.unwrap_or(true),
+            app_id,
+        })
+    }
+
+    fn size_for(&self, options: &WindowOptions) -> Result<LogicalSize<u32>, HostError> {
+        let size = LogicalSize::new(
+            options.width.unwrap_or(self.size.width),
+            options.height.unwrap_or(self.size.height),
+        );
+        if size.width == 0 || size.height == 0 {
             return Err(failure(
                 "ViewportError",
                 "window dimensions must be positive",
             ));
         }
-        Ok(Self {
-            app_id,
-            title,
-            size: LogicalSize::new(width, height),
-            resizable: window.resizable.unwrap_or(true),
-        })
+        Ok(size)
+    }
+}
+
+enum OpenReply {
+    Control(mpsc::Sender<Reply>),
+    Native(OpenWindowReply),
+}
+
+impl OpenReply {
+    fn finish(self, result: Result<AppWindowId, HostError>) {
+        match self {
+            Self::Control(reply) => {
+                control::send(reply, result.map(|id| json!({"windowId": id.to_string()})))
+            }
+            Self::Native(reply) => reply(result.map_err(|error| error.to_string())),
+        }
     }
 }
 
 enum Event {
+    OpenWindow(WindowOptions, OpenWindowReply),
     FirstPresent(WindowAddress),
     Update(WindowAddress, WindowUpdate),
     Failed(WindowAddress, HostError),
@@ -201,6 +222,20 @@ struct WindowProxy {
 }
 
 impl WindowProxy {
+    fn opener(&self, label: String) -> WindowOpener {
+        let events = self.events.clone();
+        WindowOpener {
+            label,
+            open: Box::new(move |options, reply| {
+                if let Err(winit::event_loop::EventLoopClosed(Event::OpenWindow(_, reply))) =
+                    events.send_event(Event::OpenWindow(options, reply))
+                {
+                    reply(Err("the app event loop has closed".into()));
+                }
+            }),
+        }
+    }
+
     fn window_sink(&self) -> WindowSink {
         let proxy = self.clone();
         Arc::new(move |op| proxy.send(WindowUpdate::WindowOp(op)))
@@ -300,7 +335,7 @@ struct App {
     native: Option<NativeRuntime>,
     windows: WindowRegistry<WindowState>,
     retiring: HashMap<WindowAddress, WindowState>,
-    opening: HashMap<WindowAddress, mpsc::Sender<Reply>>,
+    opening: HashMap<WindowAddress, OpenReply>,
     control_renderers: ControlRenderers,
     graphics: Arc<WindowGraphics>,
     proxy: EventLoopProxy<Event>,
@@ -311,13 +346,33 @@ struct App {
 }
 
 impl App {
-    fn start(&mut self, events: &ActiveEventLoop) -> Result<WindowAddress, HostError> {
+    fn start(
+        &mut self,
+        events: &ActiveEventLoop,
+        options: WindowOptions,
+    ) -> Result<WindowAddress, HostError> {
+        let in_use = |label: &str| self.windows.any(|window| window.label == label);
+        let label = match options.label.as_deref() {
+            Some("") => return Err(failure("WindowError", "a window label cannot be empty")),
+            Some(label) if in_use(label) => {
+                return Err(failure(
+                    "WindowError",
+                    format!("window label {label:?} is already in use"),
+                ));
+            }
+            Some(label) => label.to_owned(),
+            None if self.windows.primary().is_none() => "main".into(),
+            None => (self.windows.next_id().0.get()..)
+                .map(|id| format!("window-{id}"))
+                .find(|label| !in_use(label))
+                .expect("window labels exhausted"),
+        };
         let system = WindowSystem::of(events);
         let attrs = system.app_id(
             Window::default_attributes()
-                .with_title(&self.settings.title)
-                .with_inner_size(self.settings.size)
-                .with_resizable(self.settings.resizable)
+                .with_title(options.title.as_ref().unwrap_or(&self.settings.title))
+                .with_inner_size(self.settings.size_for(&options)?)
+                .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
                 .with_visible(!system.presents_while_hidden),
             &self.settings.app_id,
         );
@@ -347,7 +402,12 @@ impl App {
                     } else {
                         ModuleDialogs::System
                     };
-                    root.bind_window(address.id(), proxy.window_sink(), dialogs)
+                    root.bind_window(
+                        address.id(),
+                        proxy.window_sink(),
+                        dialogs,
+                        proxy.opener(label.clone()),
+                    )
                 })
                 .transpose()?;
             let threads = Threads::start(
@@ -364,18 +424,29 @@ impl App {
                     native.dispatcher.detach();
                 }
             })?;
-            Ok(WindowState::new(window, threads, proxy, native, stores))
+            Ok(WindowState::new(
+                window, label, threads, proxy, native, stores,
+            ))
         })
+    }
+
+    fn open(&mut self, events: &ActiveEventLoop, options: WindowOptions, reply: OpenReply) {
+        match self.start(events, options) {
+            Ok(address) => {
+                self.opening.insert(address, reply);
+            }
+            Err(error) => reply.finish(Err(error)),
+        }
     }
 
     fn close(&mut self, address: WindowAddress) {
         if let Some(mut window) = self.windows.remove(address) {
             self.control_renderers.lock().unwrap().remove(&address.id());
             if let Some(reply) = self.opening.remove(&address) {
-                control::send(
-                    reply,
-                    Err(failure("WindowError", "window closed before first present")),
-                );
+                reply.finish(Err(failure(
+                    "WindowError",
+                    "window closed before first present",
+                )));
             }
             window.retire();
             self.retiring.insert(address, window);
@@ -397,8 +468,7 @@ impl App {
         match call.request {
             Request::WindowList {} => {
                 let windows: Vec<_> = self.windows.ordered().into_iter().map(|(address, window)| {
-                    let label = if self.windows.primary() == Some(*address) { "main".into() } else { format!("window-{}", address.id()) };
-                    json!({"windowId": address.id().to_string(), "label":label, "focused":window.focused, "ready":window.shown})
+                    json!({"windowId": address.id().to_string(), "label": window.label, "focused": window.focused, "ready": window.shown})
                 }).collect();
                 control::send(call.reply, Ok(json!({"windows":windows})));
                 return;
@@ -427,12 +497,11 @@ impl App {
                 return;
             }
             Request::OpenWindow {} => {
-                match self.start(events) {
-                    Ok(address) => {
-                        self.opening.insert(address, call.reply);
-                    }
-                    Err(error) => control::send(call.reply, Err(error)),
-                }
+                self.open(
+                    events,
+                    WindowOptions::default(),
+                    OpenReply::Control(call.reply),
+                );
                 return;
             }
             _ => {}
@@ -527,7 +596,15 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
 impl ApplicationHandler<Event> for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.windows.primary().is_none()
-            && let Err(error) = self.start(events)
+            && let Err(error) = self.start(
+                events,
+                WindowOptions {
+                    title: self.request.title.clone(),
+                    width: self.request.width,
+                    height: self.request.height,
+                    ..Default::default()
+                },
+            )
         {
             self.error = Some(error);
             events.exit();
@@ -542,6 +619,9 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            Event::OpenWindow(options, reply) => {
+                self.open(events, options, OpenReply::Native(reply))
+            }
             Event::FirstPresent(address) => {
                 let _window_map = squark_gpu::StartupSpan::new("show-window");
                 let primary = self.windows.primary() == Some(address);
@@ -571,7 +651,7 @@ impl ApplicationHandler<Event> for App {
                 }
                 window.show();
                 if let Some(reply) = self.opening.remove(&address) {
-                    control::send(reply, Ok(json!({"windowId": address.id().to_string()})));
+                    reply.finish(Ok(address.id()));
                 }
                 if self.request.exit_after_first_frame {
                     events.exit();
@@ -596,7 +676,7 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Failed(address, error) => {
                 if let Some(reply) = self.opening.remove(&address) {
-                    control::send(reply, Err(error));
+                    reply.finish(Err(error));
                     self.close(address);
                 } else if self.windows.get_mut(address).is_some() {
                     self.close(address);
@@ -1473,42 +1553,40 @@ mod tests {
 
     #[test]
     fn window_manifest_supplies_app_identity_and_individually_overridable_defaults() {
-        let mut request = WindowRequest {
-            input: PathBuf::new(),
-            width: None,
-            height: None,
-            title: None,
-            gpu_adapter: GpuAdapter::Auto,
-            exit_after_first_frame: false,
-            test_control: None,
-            native: None,
-        };
-        let legacy = WindowSettings::load(None, &request).unwrap();
+        let legacy = WindowSettings::load(None).unwrap();
         assert_eq!(legacy.title, "squark-runtime");
         assert_eq!(legacy.size, LogicalSize::new(800, 600));
         assert!(legacy.resizable);
 
-        let old_pack =
-            WindowSettings::load(Some(json!({ "window": { "width": 960 } })), &request).unwrap();
+        let old_pack = WindowSettings::load(Some(json!({ "window": { "width": 960 } }))).unwrap();
         assert!(old_pack.resizable);
 
         let manifest = json!({
             "app_name": "workbench",
             "window": { "title": "My Workbench", "width": 1200, "height": 700, "resizable": false },
         });
-        let defaults = WindowSettings::load(Some(manifest.clone()), &request).unwrap();
+        let defaults = WindowSettings::load(Some(manifest)).unwrap();
         assert_eq!(defaults.app_id, "workbench");
         assert_eq!(defaults.title, "My Workbench");
         assert_eq!(defaults.size, LogicalSize::new(1200, 700));
         assert!(!defaults.resizable);
 
-        request.title = Some("Testing".into());
-        request.width = Some(500);
-        let cli = WindowSettings::load(Some(manifest), &request).unwrap();
-        assert_eq!(cli.app_id, "workbench");
-        assert_eq!(cli.title, "Testing");
-        assert_eq!(cli.size, LogicalSize::new(500, 700));
-        assert!(!cli.resizable);
+        let options = WindowOptions {
+            width: Some(500),
+            ..Default::default()
+        };
+        assert_eq!(
+            defaults.size_for(&options).unwrap(),
+            LogicalSize::new(500, 700)
+        );
+        assert!(
+            defaults
+                .size_for(&WindowOptions {
+                    height: Some(0),
+                    ..options
+                })
+                .is_err()
+        );
     }
 
     #[test]

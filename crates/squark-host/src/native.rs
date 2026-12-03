@@ -10,7 +10,9 @@ use std::{
 };
 
 use squark_types::host::AppWindowId;
-use squark_types::native::{DialogRequest, NativeDispatcher, NativeHost, WindowOp};
+use squark_types::native::{
+    DialogRequest, NativeDispatcher, NativeHost, OpenWindowReply, WindowOp, WindowOptions,
+};
 
 use crate::services::{FileDialogKind, FileDialogQueue, open_external_url};
 
@@ -69,6 +71,7 @@ pub(crate) fn enabled_modules(manifest: Option<&serde_json::Value>) -> Vec<Strin
 pub(crate) struct NativeRuntime {
     id: AppWindowId,
     pub(crate) dispatcher: Arc<dyn NativeDispatcher>,
+    primary_host: Option<Arc<HostBridge>>,
 }
 
 impl NativeRuntime {
@@ -76,6 +79,7 @@ impl NativeRuntime {
         Self {
             id: AppWindowId::PRIMARY,
             dispatcher,
+            primary_host: None,
         }
     }
 
@@ -84,16 +88,28 @@ impl NativeRuntime {
         id: AppWindowId,
         window: WindowSink,
         dialogs: ModuleDialogs,
+        opener: WindowOpener,
     ) -> Result<Self, crate::HostError> {
+        let host = Arc::new(HostBridge {
+            window,
+            dialogs,
+            opener: Some(opener),
+        });
         if id == AppWindowId::PRIMARY {
-            return Ok(self.clone());
+            return Ok(Self {
+                primary_host: Some(host),
+                ..self.clone()
+            });
         }
-        let host = Arc::new(HostBridge { window, dialogs });
         let dispatcher = self
             .dispatcher
             .bind_window(id, host)
             .map_err(|error| crate::failure("NativeError", error))?;
-        Ok(Self { id, dispatcher })
+        Ok(Self {
+            id,
+            dispatcher,
+            primary_host: None,
+        })
     }
 
     pub(crate) fn start(
@@ -106,17 +122,40 @@ impl NativeRuntime {
             return;
         }
         let enabled = enabled_modules(manifest);
-        let host: Arc<dyn NativeHost> = Arc::new(HostBridge { window, dialogs });
+        let host = self.primary_host.clone().unwrap_or_else(|| {
+            Arc::new(HostBridge {
+                window,
+                dialogs,
+                opener: None,
+            })
+        });
         self.dispatcher.start(host, &enabled);
     }
 }
 
+pub(crate) struct WindowOpener {
+    pub(crate) label: String,
+    pub(crate) open: Box<dyn Fn(WindowOptions, OpenWindowReply) + Send + Sync>,
+}
+
 struct HostBridge {
+    opener: Option<WindowOpener>,
     window: WindowSink,
     dialogs: ModuleDialogs,
 }
 
 impl NativeHost for HostBridge {
+    fn label(&self) -> Option<&str> {
+        self.opener.as_ref().map(|opener| opener.label.as_str())
+    }
+
+    fn open_window(&self, options: WindowOptions, reply: OpenWindowReply) {
+        match &self.opener {
+            Some(opener) => (opener.open)(options, reply),
+            None => reply(Err("headless mode supports only the primary window".into())),
+        }
+    }
+
     fn window(&self, op: WindowOp) {
         let _ = (self.window)(op);
     }
@@ -208,6 +247,7 @@ mod tests {
         queue.push(FileDialogKind::Open, PathBuf::from("/work/project"));
         queue.push(FileDialogKind::Save, PathBuf::from("/work/out.txt"));
         let bridge = HostBridge {
+            opener: None,
             window: RecordedWindow::default().sink(),
             dialogs: ModuleDialogs::Queued(queue),
         };

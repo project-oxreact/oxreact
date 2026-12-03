@@ -18,10 +18,27 @@ async function waitFor(windowId, expression) {
   assert.fail(`window ${windowId} timed out waiting for ${expression}`);
 }
 
+async function create(owner, label) {
+  await evaluate(owner, `globalThis.opened = null,
+    globalThis[Symbol.for('strange-quark.native')].invoke('fixture', 'create', {label: ${JSON.stringify(label)}})
+      .then(id => globalThis.opened = {id: String(id)}, error => globalThis.opened = {error: String(error)}), true`);
+  await waitFor(owner, "globalThis.opened !== null");
+  return evaluate(owner, "globalThis.opened");
+}
+
 try {
   const [main] = (await driver.request("window.list")).windows;
-  const { windowId: child } = await driver.request("window.open");
-  await assert.rejects(driver.request("window.open"), /fixture child startup failed/);
+  const { id: child } = await create(main.windowId, "editor");
+  assert.equal((await driver.request("window.list")).windows.find(w => w.label === "editor").windowId, child);
+  assert.match((await create(main.windowId, "editor")).error, /already in use/);
+  assert.match((await create(child, "preview")).error, /fixture child startup failed/);
+  const { id: preview } = await create(child, "preview");
+  assert.equal((await driver.request("window.list")).windows.find(w => w.label === "preview").windowId, preview);
+  assert.deepEqual(await request(preview, "window.requestClose"), { closed: true });
+  const { id: replacement } = await create(child, "preview");
+  assert.notEqual(replacement, preview);
+  await assert.rejects(request(preview, "menu.get"), /window closed/);
+  assert.deepEqual(await request(replacement, "window.requestClose"), { closed: true });
   for (const id of [main.windowId, child]) {
     await evaluate(id, "globalThis[Symbol.for('strange-quark.native')].invoke('fixture', 'owner').then(value => globalThis.owner = value), true");
     await waitFor(id, `globalThis.owner === ${Number(id)} && log.includes('menu-set')`);
@@ -40,4 +57,4 @@ try {
 }
 const lifecycle = [...driver.stderrText().matchAll(/native-fixture (start|attach|detach|exit) (\d+)/g)]
   .map(([, operation, id]) => `${operation} ${id}`);
-assert.deepEqual(lifecycle, ["start 1", "attach 1", "attach 2", "detach 1", "detach 2", "exit 1"]);
+assert.deepEqual(lifecycle, ["start 1", "attach 1", "attach 2", "attach 4", "detach 4", "attach 5", "detach 5", "detach 1", "detach 2", "exit 1"]);

@@ -37,6 +37,7 @@ use crate::{
 };
 
 pub(super) struct WindowState {
+    pub(super) label: String,
     window: Arc<Window>,
     pub(super) threads: Threads,
     proxy: WindowProxy,
@@ -65,6 +66,7 @@ pub(super) struct WindowState {
 impl WindowState {
     pub(super) fn new(
         window: Arc<Window>,
+        label: String,
         threads: Threads,
         proxy: WindowProxy,
         native: Option<NativeRuntime>,
@@ -73,6 +75,7 @@ impl WindowState {
         let size = window.inner_size();
         let scale = window.scale_factor();
         let mut state = Self {
+            label,
             window,
             threads,
             proxy,
