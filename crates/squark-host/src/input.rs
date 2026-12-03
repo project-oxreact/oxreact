@@ -298,6 +298,7 @@ impl InputRouter {
     ) -> InputTask {
         self.request = self.request.wrapping_add(1).max(1);
         InputTask {
+            document: squark_types::DocumentId::ROOT,
             request: self.request,
             target,
             related,
@@ -493,6 +494,7 @@ impl PresentedMouse {
         }
         let related = std::mem::replace(&mut mouse.target, target);
         Some(InputTask {
+            document: squark_types::DocumentId::ROOT,
             // This internal input has no waiting reply.
             request: 0,
             target,
@@ -694,6 +696,7 @@ mod tests {
             position,
         })
         .unwrap();
+        assert_eq!(task.document, squark_types::DocumentId::ROOT);
         assert_eq!(task.target, hit.target);
         assert_eq!(task.related, NodeId::NONE);
         assert_eq!(task.request, 1);

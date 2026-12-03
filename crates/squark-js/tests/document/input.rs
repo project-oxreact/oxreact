@@ -94,6 +94,7 @@ fn pointer(origin: Instant, target: NodeId, kind: PointerKind, request: u32) -> 
     };
     let buttons = u16::from(kind == PointerKind::Down);
     InputTask {
+        document: squark_types::DocumentId::ROOT,
         request,
         target,
         related: NONE,
@@ -121,6 +122,7 @@ fn pointer(origin: Instant, target: NodeId, kind: PointerKind, request: u32) -> 
 
 fn wheel(origin: Instant, target: NodeId, request: u32) -> InputTask {
     InputTask {
+        document: squark_types::DocumentId::ROOT,
         request,
         target,
         related: NONE,
@@ -139,6 +141,7 @@ fn wheel(origin: Instant, target: NodeId, request: u32) -> InputTask {
 
 fn key_task(origin: Instant, key: &str, code: &str, request: u32) -> InputTask {
     InputTask {
+        document: squark_types::DocumentId::ROOT,
         request,
         target: BODY,
         related: NONE,
@@ -301,6 +304,7 @@ fn zoom_keys_preserve_the_logical_key_physical_code_and_modifiers() {
             let mut expected = Vec::new();
             for (kind, event) in [(KeyKind::Down, "keydown"), (KeyKind::Up, "keyup")] {
                 fixture.input(InputTask {
+                    document: squark_types::DocumentId::ROOT,
                     request: 1,
                     target: NONE,
                     related: NONE,
@@ -930,6 +934,7 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
     fixture.trace.borrow_mut().clear();
 
     let move_at = |origin, target, x, y, buttons, ms| InputTask {
+        document: squark_types::DocumentId::ROOT,
         request: ms as u32,
         target,
         related: NONE,
@@ -987,6 +992,7 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
 
     // External drop reaches the same document through Input::Drop.
     let hover = InputTask {
+        document: squark_types::DocumentId::ROOT,
         request: 50,
         target: zone,
         related: NONE,
@@ -999,6 +1005,7 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
     };
     assert!(fixture.input(hover).default_prevented);
     let drop_task = InputTask {
+        document: squark_types::DocumentId::ROOT,
         request: 51,
         target: zone,
         related: NONE,

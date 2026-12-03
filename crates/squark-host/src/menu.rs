@@ -556,6 +556,7 @@ mod tests {
 
     fn key(code: &str, modifiers: Modifiers) -> InputTask {
         InputTask {
+            document: squark_types::DocumentId::ROOT,
             request: 1,
             target: NodeId::NONE,
             related: NodeId::NONE,

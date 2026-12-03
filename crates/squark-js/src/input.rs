@@ -69,6 +69,7 @@ impl QueuedInput {
     pub fn coalesce(&mut self, next: &mut Self) -> bool {
         if self.reply.is_some()
             || next.reply.is_some()
+            || self.task.document != next.task.document
             || self.task.target != next.task.target
             || self.task.related != next.task.related
             || self.task.modifiers != next.task.modifiers
@@ -472,6 +473,7 @@ mod tests {
         crate::initialize_test_v8();
         let origin = Instant::now();
         let task = |click_count| InputTask {
+            document: squark_types::DocumentId::ROOT,
             request: 1,
             target: NodeId::NONE,
             related: NodeId::NONE,
@@ -523,6 +525,7 @@ mod tests {
         crate::initialize_test_v8();
         let origin = Instant::now();
         let make = |input| InputTask {
+            document: squark_types::DocumentId::ROOT,
             request: 7,
             target: NodeId::new(3, 0).unwrap(),
             related: NodeId::NONE,
