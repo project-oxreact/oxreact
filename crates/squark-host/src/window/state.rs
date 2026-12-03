@@ -37,6 +37,8 @@ use crate::{
 };
 
 pub(super) struct WindowState {
+    #[cfg(windows)]
+    pub(super) native_menu: Option<super::win32_menu::AttachedMenu>,
     lease: Option<super::context::Lease>,
     pub(super) label: String,
     window: Arc<Window>,
@@ -77,6 +79,8 @@ impl WindowState {
         let size = window.inner_size();
         let scale = window.scale_factor();
         let mut state = Self {
+            #[cfg(windows)]
+            native_menu: None,
             lease: Some(lease),
             label,
             window,
@@ -176,6 +180,19 @@ impl WindowState {
                     self.start_key_decisions();
                 }
                 self.menu.set(menu);
+                #[cfg(windows)]
+                {
+                    self.native_menu.take();
+                    if self.menu.model().is_some() {
+                        match super::win32_menu::AttachedMenu::new(self.window.clone(), &self.menu)
+                        {
+                            Ok(menu) => self.native_menu = Some(menu),
+                            Err(error) => eprintln!(
+                                "squark-runtime: could not install the window menu: {error}"
+                            ),
+                        }
+                    }
+                }
             }
         }
     }
@@ -207,6 +224,12 @@ impl WindowState {
                     selection,
                     checked,
                 ));
+            }
+            #[cfg(windows)]
+            if let Some(menu) = &self.native_menu
+                && let Some(value) = self.menu.checked(&selection)
+            {
+                menu.set_checked(&selection, value);
             }
             self.activate(activation);
         }
@@ -278,6 +301,8 @@ impl WindowState {
     }
 
     pub(super) fn retire(&mut self) {
+        #[cfg(windows)]
+        self.native_menu.take();
         self.lease.take();
         self.detach_native();
         self.window.set_visible(false);
