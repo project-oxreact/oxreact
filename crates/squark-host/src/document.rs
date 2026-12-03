@@ -101,6 +101,7 @@ impl<T> DocumentJoin<T> for ScopedJoinHandle<'_, T> {
 }
 
 pub(crate) struct DocumentChannels {
+    pub(crate) location: Option<Url>,
     pub(crate) resources: ResourceSender,
     pub(crate) host_requests: mpsc::Sender<HostRequest>,
     pub(crate) canvas: Option<crate::canvas::Backend>,
@@ -113,6 +114,7 @@ pub(crate) struct DocumentControl {
 }
 
 pub(crate) struct HostRuntime {
+    pub(crate) location: Option<Url>,
     pub(crate) test_control: bool,
     pub(crate) clipboard: ClipboardMode,
     pub(crate) file_dialogs: FileDialogMode,
@@ -153,7 +155,7 @@ pub(crate) fn initialize_v8() {
     });
 }
 
-fn document_location(pack: &Pack) -> Result<(Url, bool), HostError> {
+pub(crate) fn document_location(pack: &Pack) -> Result<(Url, bool), HostError> {
     manifest_location(manifest(pack)?.as_ref())
 }
 
@@ -214,6 +216,7 @@ pub(crate) fn runner(
         frame_demand,
     } = control;
     let DocumentChannels {
+        location,
         resources,
         host_requests,
         canvas,
@@ -266,7 +269,7 @@ pub(crate) fn runner(
     };
     DocumentRunner::new_with_media(
         DocumentOptions {
-            url: url.into(),
+            url: location.unwrap_or(url).into(),
             initial_tick,
             time_origin: initial_tick.vsync,
             test_control,
@@ -332,6 +335,7 @@ pub(crate) fn run_packed(
         &pack,
         pipeline.painter,
         DocumentChannels {
+            location: runtime.location,
             resources: pipeline.resources,
             host_requests: host_service.sender(),
             canvas: pipeline.canvas,
@@ -457,6 +461,7 @@ mod tests {
             &pack,
             painter,
             DocumentChannels {
+                location: None,
                 resources,
                 host_requests: host_service.sender(),
                 canvas: None,

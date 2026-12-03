@@ -395,7 +395,7 @@ impl WindowState {
             | Request::FileDialogQueue { .. }
             | Request::WindowList {}
             | Request::Quit {}
-            | Request::OpenWindow {}
+            | Request::OpenWindow { .. }
             | Request::CloseWindow {} => {
                 unreachable!("handled by the app")
             }

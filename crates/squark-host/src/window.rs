@@ -78,6 +78,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     let setup_start = squark_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(open_pack(&request.input)?);
     let settings = WindowSettings::load(manifest(&pack)?)?;
+    let entry = crate::document::document_location(&pack)?.0;
     initialize_v8();
     let mut builder = EventLoop::<Event>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -105,6 +106,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         request,
         pack,
         settings,
+        entry,
         server: None,
         error: None,
     };
@@ -187,6 +189,48 @@ impl WindowSettings {
     }
 }
 
+/// The pack contains one compiled document. Serve it for its entry and
+/// same-origin extensionless routes, keeping physical assets out of navigation.
+fn app_location(
+    entry: &url::Url,
+    requested: Option<&str>,
+    pack: &Pack,
+) -> Result<url::Url, HostError> {
+    let Some(requested) = requested else {
+        return Ok(entry.clone());
+    };
+    let url = entry
+        .join(requested)
+        .map_err(|error| failure("WindowError", error))?;
+    if url.origin() != entry.origin()
+        || !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(failure(
+            "WindowError",
+            "window URL must have the app origin",
+        ));
+    }
+    if url.path() != entry.path() && !(entry.path() == "/" && url.path() == "/index.html") {
+        let path = percent_encoding::percent_decode_str(url.path())
+            .decode_utf8()
+            .map_err(|error| failure("WindowError", error))?;
+        if path.starts_with("/__squark/")
+            || path.contains('\\')
+            || path.contains('\0')
+            || path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.contains('.'))
+            || pack.entry(&path).is_some()
+        {
+            return Err(failure("WindowError", "the pack cannot open this document"));
+        }
+    }
+    Ok(url)
+}
+
 enum OpenReply {
     Control(mpsc::Sender<Reply>),
     Native(OpenWindowReply),
@@ -217,6 +261,7 @@ enum Event {
 
 #[derive(Clone)]
 struct WindowProxy {
+    location: url::Url,
     events: EventLoopProxy<Event>,
     address: WindowAddress,
 }
@@ -332,6 +377,7 @@ struct App {
     request: WindowRequest,
     pack: Arc<Pack>,
     settings: WindowSettings,
+    entry: url::Url,
     native: Option<NativeRuntime>,
     windows: WindowRegistry<WindowState>,
     retiring: HashMap<WindowAddress, WindowState>,
@@ -350,6 +396,7 @@ impl App {
         &mut self,
         events: &ActiveEventLoop,
         options: WindowOptions,
+        location: url::Url,
     ) -> Result<WindowAddress, HostError> {
         let in_use = |label: &str| self.windows.any(|window| window.label == label);
         let label = match options.label.as_deref() {
@@ -385,6 +432,7 @@ impl App {
         drop(window_start);
         self.windows.insert(window.id(), |address| {
             let proxy = WindowProxy {
+                location,
                 events: self.proxy.clone(),
                 address,
             };
@@ -430,8 +478,16 @@ impl App {
         })
     }
 
-    fn open(&mut self, events: &ActiveEventLoop, options: WindowOptions, reply: OpenReply) {
-        match self.start(events, options) {
+    fn open(
+        &mut self,
+        events: &ActiveEventLoop,
+        options: WindowOptions,
+        url: Option<&str>,
+        reply: OpenReply,
+    ) {
+        let result = app_location(&self.entry, url, &self.pack)
+            .and_then(|location| self.start(events, options, location));
+        match result {
             Ok(address) => {
                 self.opening.insert(address, reply);
             }
@@ -496,10 +552,11 @@ impl App {
                 events.exit();
                 return;
             }
-            Request::OpenWindow {} => {
+            Request::OpenWindow { url } => {
                 self.open(
                     events,
                     WindowOptions::default(),
+                    url.as_deref(),
                     OpenReply::Control(call.reply),
                 );
                 return;
@@ -606,6 +663,7 @@ impl ApplicationHandler<Event> for App {
                     height: self.request.height,
                     ..Default::default()
                 },
+                self.entry.clone(),
             )
         {
             self.error = Some(error);
@@ -622,7 +680,7 @@ impl ApplicationHandler<Event> for App {
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
             Event::OpenWindow(options, reply) => {
-                self.open(events, options, OpenReply::Native(reply))
+                self.open(events, options, None, OpenReply::Native(reply))
             }
             Event::FirstPresent(address) => {
                 let _window_map = squark_gpu::StartupSpan::new("show-window");
@@ -857,6 +915,7 @@ impl Threads {
             }
         };
         let window_sink = proxy.window_sink();
+        let location = proxy.location.clone();
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
         let document_shutdown = shutdown.clone();
@@ -866,6 +925,7 @@ impl Threads {
                 (document_tasks, wake_tasks),
                 document,
                 HostRuntime {
+                    location: Some(location),
                     test_control,
                     clipboard,
                     file_dialogs,

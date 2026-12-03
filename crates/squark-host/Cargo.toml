@@ -24,6 +24,7 @@ url = "2.5"
 squark-gpu = { version = "=0.3.0", path = "../squark-gpu" }
 squark-paint = { version = "=0.3.0", path = "../squark-paint" }
 png = "0.18.1"
+percent-encoding = "2"
 pollster = "0.4.0"
 puffin = { version = "=0.20.0", features = ["serialization"] }
 serde = { version = "1", features = ["derive"] }

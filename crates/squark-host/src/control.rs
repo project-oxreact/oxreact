@@ -90,7 +90,7 @@ pub(crate) enum Request {
     #[serde(rename = "window.list")]
     WindowList {},
     #[serde(rename = "window.open")]
-    OpenWindow {},
+    OpenWindow { url: Option<String> },
     #[serde(rename = "window.requestClose")]
     CloseWindow {},
     #[serde(rename = "app.quit")]
@@ -105,7 +105,7 @@ impl Request {
                 | Self::ClipboardWrite { .. }
                 | Self::FileDialogQueue { .. }
                 | Self::WindowList {}
-                | Self::OpenWindow {}
+                | Self::OpenWindow { .. }
                 | Self::Quit {}
         )
     }
