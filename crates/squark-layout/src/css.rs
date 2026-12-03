@@ -130,7 +130,7 @@ pub(crate) fn containing_block_claims(
     }
 }
 
-fn overflow(input: stylo::Overflow) -> taffy::Overflow {
+pub(crate) fn overflow(input: stylo::Overflow) -> taffy::Overflow {
     match input {
         stylo::Overflow::Visible => taffy::Overflow::Visible,
         stylo::Overflow::Clip => taffy::Overflow::Clip,

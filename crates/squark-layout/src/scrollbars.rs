@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use squark_mirror::Document;
 use squark_style::Cascade;
-use squark_types::{Size, engine::ScrollbarTheme, fragment::Edges};
+use squark_types::{NodeId, Size, engine::ScrollbarTheme, fragment::Edges};
 use style::{
     selector_parser::{PseudoElement, ScrollbarState},
     values::{
@@ -49,6 +49,120 @@ fn constrained_size(
         .max(length(min).unwrap_or(0.0))
 }
 
+fn thickness(
+    document: &Document,
+    cascade: &Cascade<'_>,
+    css: &crate::Css,
+    owner: NodeId,
+    theme: ScrollbarTheme,
+    viewport: bool,
+) -> (f32, f32) {
+    let width = *css.get_scrollbar_width();
+    if width == ScrollbarWidth::None {
+        return (0.0, 0.0);
+    }
+    let standard = theme.gutter(width == ScrollbarWidth::Thin);
+    // Chromium selects custom scrollbars from rules matching the base
+    // part before it instantiates either axis or gives it state.
+    let custom = !(viewport && theme == ScrollbarTheme::MacOverlay)
+        && width == ScrollbarWidth::Auto
+        && matches!(css.get_scrollbar_color(), ScrollbarColor::Auto)
+        && cascade
+            .scrollbar_style(document, owner, &PseudoElement::WebkitScrollbar, &[])
+            .is_some();
+    let thickness = |axis| {
+        if !custom {
+            return standard;
+        }
+        let Some(part) = cascade.scrollbar_style(
+            document,
+            owner,
+            &PseudoElement::WebkitScrollbar,
+            &[axis, ScrollbarState::Enabled],
+        ) else {
+            return standard;
+        };
+        if part.get_display().is_none() {
+            return 0.0;
+        }
+        let pos = part.get_position();
+        let (size, min, max) = if axis == ScrollbarState::Vertical {
+            (&pos.width, &pos.min_width, &pos.max_width)
+        } else {
+            (&pos.height, &pos.min_height, &pos.max_height)
+        };
+        // Blink resolves scrollbar part percentages with a zero basis.
+        let auto = if theme == ScrollbarTheme::MacOverlay {
+            16.0
+        } else {
+            standard
+        };
+        constrained_size(size, min, max, Some(0.0), auto).trunc()
+    };
+    let vertical = thickness(ScrollbarState::Vertical);
+    let horizontal = thickness(ScrollbarState::Horizontal);
+    (vertical, horizontal)
+}
+
+fn viewport_part_owner(
+    document: &Document,
+    cascade: &Cascade<'_>,
+    element: NodeId,
+    body: Option<NodeId>,
+) -> NodeId {
+    body.filter(|&id| {
+        cascade
+            .scrollbar_style(document, id, &PseudoElement::WebkitScrollbar, &[])
+            .is_some()
+    })
+    .unwrap_or(element)
+}
+
+pub(crate) fn viewport_unit_gutter(
+    document: &Document,
+    cascade: &Cascade<'_>,
+    theme: ScrollbarTheme,
+) -> Size {
+    let Some(&element) = document
+        .children(document.root())
+        .unwrap_or_default()
+        .iter()
+        .find(|&&id| document.computed_style(id).is_some())
+    else {
+        return Size::default();
+    };
+    let css = document.computed_style(element).unwrap();
+    let stable = css.get_scrollbar_gutter().contains(ScrollbarGutter::STABLE);
+    let vertical = stable || *css.get_overflow_y() == Overflow::Scroll;
+    let horizontal = *css.get_overflow_x() == Overflow::Scroll;
+    if !vertical && !horizontal {
+        return Size::default();
+    }
+    let body = document
+        .children(element)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .find(|&id| document.html_element(id) == Some("body"));
+    let owner = viewport_part_owner(document, cascade, element, body);
+    let (width, height) = thickness(document, cascade, &css, owner, theme, true);
+    Size {
+        width: if vertical {
+            if css
+                .get_scrollbar_gutter()
+                .contains(ScrollbarGutter::BOTH_EDGES)
+            {
+                2.0 * width
+            } else {
+                width
+            }
+        } else {
+            0.0
+        },
+        height: if horizontal { height } else { 0.0 },
+    }
+}
+
 struct Candidate {
     id: Id,
     border: taffy::Rect<LengthPercentage>,
@@ -56,6 +170,8 @@ struct Candidate {
     vertical: f32,
     horizontal: f32,
     both_edges: bool,
+    stable: bool,
+    overflow: [Overflow; 2],
 }
 
 impl Candidate {
@@ -66,76 +182,36 @@ impl Candidate {
         cascade: &Cascade<'_>,
         theme: ScrollbarTheme,
         row_flex_item: bool,
+        viewport: Option<&(crate::Css, NodeId)>,
     ) -> Option<Self> {
-        let css = node.css.as_ref()?;
-        if !matches!(node.content, Content::Container) || node.anonymous {
+        use crate::controls::Kind;
+        let (css, owner) = viewport.map_or_else(
+            || node.css.as_ref().map(|css| (css, node.owner)),
+            |(css, owner)| Some((css, *owner)),
+        )?;
+        if node.anonymous
+            || !match &node.content {
+                Content::Container => true,
+                Content::Control(control) => matches!(control.kind, Kind::List | Kind::Multiline),
+                _ => false,
+            }
+        {
             return None;
         }
-        let x = *css.get_overflow_x();
-        let y = *css.get_overflow_y();
+        let [x, y] = node
+            .used_overflow
+            .unwrap_or([*css.get_overflow_x(), *css.get_overflow_y()]);
         let stable = css.get_scrollbar_gutter().contains(ScrollbarGutter::STABLE);
         let eligible = |axis| matches!(axis, Overflow::Auto | Overflow::Scroll);
         if !(eligible(x) || eligible(y) || stable && y == Overflow::Hidden) {
             return None;
         }
-        // The viewport consumes propagated overflow in a separate layout path.
-        if document.parent(node.owner) == Some(document.root())
-            || (document.html_element(node.owner) == Some("body")
-                && document
-                    .parent(node.owner)
-                    .and_then(|parent| document.computed_style(parent))
-                    .is_some_and(|root| {
-                        *root.get_overflow_x() == Overflow::Visible
-                            && *root.get_overflow_y() == Overflow::Visible
-                    }))
-        {
-            return None;
-        }
-        let width = *css.get_scrollbar_width();
-        if width == ScrollbarWidth::None {
-            return None;
-        }
-        let standard = theme.gutter(width == ScrollbarWidth::Thin);
-        // Chromium selects custom scrollbars from rules matching the base
-        // part before it instantiates either axis or gives it state.
-        let custom = width == ScrollbarWidth::Auto
-            && matches!(css.get_scrollbar_color(), ScrollbarColor::Auto)
-            && cascade
-                .scrollbar_style(document, node.owner, &PseudoElement::WebkitScrollbar, &[])
-                .is_some();
-        let thickness = |axis| {
-            if !custom {
-                return standard;
-            }
-            let Some(part) = cascade.scrollbar_style(
-                document,
-                node.owner,
-                &PseudoElement::WebkitScrollbar,
-                &[axis, ScrollbarState::Enabled],
-            ) else {
-                return standard;
-            };
-            if part.get_display().is_none() {
-                return 0.0;
-            }
-            let pos = part.get_position();
-            let (size, min, max) = if axis == ScrollbarState::Vertical {
-                (&pos.width, &pos.min_width, &pos.max_width)
-            } else {
-                (&pos.height, &pos.min_height, &pos.max_height)
-            };
-            // Blink resolves scrollbar part percentages with a zero basis.
-            let auto = if theme == ScrollbarTheme::MacOverlay {
-                16.0
-            } else {
-                standard
-            };
-            constrained_size(size, min, max, Some(0.0), auto).trunc()
-        };
-        let vertical = thickness(ScrollbarState::Vertical);
-        let horizontal = thickness(ScrollbarState::Horizontal);
+        let (vertical, horizontal) =
+            thickness(document, cascade, css, owner, theme, viewport.is_some());
         (vertical > 0.0 || horizontal > 0.0).then(|| Self {
             id,
+            stable,
+            overflow: [x, y],
             border: node.style.border,
             row_flex_item,
             vertical,
@@ -146,16 +222,20 @@ impl Candidate {
         })
     }
 
-    fn edges(&self, tree: &BoxTree<'_>, parent: Option<usize>, measure: bool) -> Edges<f32> {
+    fn edges(
+        &self,
+        tree: &BoxTree<'_>,
+        parent: Option<usize>,
+        viewport: Size,
+        measure: bool,
+    ) -> Edges<f32> {
         let node = &tree[self.id];
-        let css = node.css.as_ref().unwrap();
-        let (x, y) = (*css.get_overflow_x(), *css.get_overflow_y());
+        let [x, y] = self.overflow;
         let layout = &node.layout;
         let rect = tree.overflow_rect(self.id);
         let port = layout.size - layout.border.sum_axes();
-        let stable = css.get_scrollbar_gutter().contains(ScrollbarGutter::STABLE);
         let vertical = y == Overflow::Scroll
-            || stable && y.is_scrollable()
+            || self.stable && y.is_scrollable()
             || measure
                 && y == Overflow::Auto
                 && (rect.top < 0.0 || rect.bottom > port.height + 0.001);
@@ -163,7 +243,8 @@ impl Candidate {
             || measure
                 && x == Overflow::Auto
                 && (rect.left < -0.001 || rect.right > port.width + 0.001);
-        let rtl = node.style.direction == taffy::Direction::Rtl;
+        let rtl = node.kind != squark_types::fragment::FragmentKind::Viewport
+            && node.style.direction.is_rtl();
         let mut edges = node.gutter;
         if vertical {
             if rtl || self.both_edges {
@@ -182,6 +263,14 @@ impl Candidate {
             let l = &tree.boxes[index].layout;
             l.size - l.padding.sum_axes() - l.border.sum_axes()
         });
+        let Some(css) = &node.css else {
+            let Size { width, height } = viewport;
+            let inline = width / if self.both_edges { 2.0 } else { 1.0 };
+            edges.left = edges.left.min(inline);
+            edges.right = edges.right.min(inline);
+            edges.bottom = edges.bottom.min(height);
+            return edges;
+        };
         let pos = css.get_position();
         let extra = if node.style.box_sizing == BoxSizing::BorderBox {
             let resolve = |handle, basis| tree.calcs.resolve(handle, basis);
@@ -293,6 +382,68 @@ impl Candidate {
     }
 }
 
+fn use_overflow(node: &mut BoxNode, axes: [Overflow; 2]) {
+    node.used_overflow = Some(axes);
+    let [x, y] = axes.map(crate::css::overflow);
+    node.style.overflow = taffy::Point { x, y };
+}
+
+/// CSS Overflow propagates one element's overflow to the viewport. Keep
+/// computed styles on both elements available for CSSOM and pseudo matching.
+fn viewport_style(
+    tree: &mut BoxTree<'_>,
+    root: Id,
+    document: &Document,
+    cascade: &Cascade<'_>,
+) -> Option<(crate::Css, NodeId)> {
+    if tree[root].kind != squark_types::fragment::FragmentKind::Viewport {
+        return None;
+    }
+    let element = *tree[root].children.first()?;
+    let css = tree[element].css.clone()?;
+    let body = (document.html_element(tree[element].owner) == Some("html"))
+        .then(|| {
+            tree[element]
+                .children
+                .iter()
+                .copied()
+                .find(|&id| document.html_element(tree[id].owner) == Some("body"))
+        })
+        .flatten();
+    let uncontained = |id: Id| {
+        tree[id]
+            .css
+            .as_ref()
+            .is_some_and(|css| css.get_contain().is_empty())
+    };
+    let source = body
+        .filter(|&body| {
+            uncontained(element)
+                && uncontained(body)
+                && *css.get_overflow_x() == Overflow::Visible
+                && *css.get_overflow_y() == Overflow::Visible
+        })
+        .unwrap_or(element);
+    let source_css = tree[source].css.as_ref()?;
+    let axes =
+        [*source_css.get_overflow_x(), *source_css.get_overflow_y()].map(|axis| match axis {
+            Overflow::Visible => Overflow::Auto,
+            Overflow::Clip => Overflow::Hidden,
+            axis => axis,
+        });
+    let owner = viewport_part_owner(
+        document,
+        cascade,
+        tree[element].owner,
+        body.map(|id| tree[id].owner),
+    );
+    use_overflow(&mut tree[source], [Overflow::Visible; 2]);
+    use_overflow(&mut tree[root], axes);
+    tree[root].style.direction = tree[element].style.direction;
+    tree[root].style.box_sizing = BoxSizing::BorderBox;
+    Some((css, owner))
+}
+
 pub(crate) fn layout(
     tree: &mut BoxTree<'_>,
     root: Id,
@@ -315,6 +466,22 @@ pub(crate) fn layout(
         layout_root(tree);
         return;
     };
+    let viewport_style = viewport_style(tree, root, document, cascade);
+    for node in &mut tree.boxes {
+        if let Content::Control(control) = &mut node.content {
+            let css = node.css.as_ref().expect("styled control");
+            let x = *css.get_overflow_x();
+            let y = *css.get_overflow_y();
+            if control.kind == crate::controls::Kind::Multiline {
+                control.set_textarea_gutter(css, theme);
+            } else if control.kind == crate::controls::Kind::List
+                && x == Overflow::Clip
+                && y == Overflow::Clip
+            {
+                use_overflow(node, [Overflow::Hidden, Overflow::Scroll]);
+            }
+        }
+    }
     let mut parents = vec![None; tree.boxes.len()];
     for (i, node) in tree.boxes.iter().enumerate() {
         for &child in &node.children {
@@ -332,11 +499,19 @@ pub(crate) fn layout(
                     taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
                 )
             });
-            Candidate::new(Id::from(i), node, document, cascade, theme, row)
+            Candidate::new(
+                Id::from(i),
+                node,
+                document,
+                cascade,
+                theme,
+                row,
+                viewport_style.as_ref().filter(|_| Id::from(i) == root),
+            )
         })
         .collect();
     for bar in &candidates {
-        let edges = bar.edges(tree, parents[usize::from(bar.id)], false);
+        let edges = bar.edges(tree, parents[usize::from(bar.id)], viewport, false);
         if edges != Edges::default() {
             bar.apply(tree, edges);
         }
@@ -358,7 +533,7 @@ pub(crate) fn layout(
             if dirty[usize::from(bar.id)] {
                 continue;
             }
-            let edges = bar.edges(tree, parents[usize::from(bar.id)], true);
+            let edges = bar.edges(tree, parents[usize::from(bar.id)], viewport, true);
             if tree[bar.id].gutter == edges {
                 continue;
             }

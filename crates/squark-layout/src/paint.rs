@@ -233,7 +233,7 @@ fn repetition(value: BackgroundRepeatKeyword) -> Repeat {
     }
 }
 
-fn overflow(value: CssOverflow) -> Overflow {
+pub(crate) fn overflow(value: CssOverflow) -> Overflow {
     match value {
         CssOverflow::Visible => Overflow::Visible,
         CssOverflow::Clip => Overflow::Clip,

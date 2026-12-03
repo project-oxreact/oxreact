@@ -276,6 +276,17 @@ impl<'a> Cascade<'a> {
         self.update(document, self.media.clone())
     }
 
+    /// Update the reference size for viewport units after cascading the root.
+    pub fn set_viewport_scrollbars(&mut self, document: &mut Document, size: squark_types::Size) {
+        if self
+            .stylist
+            .device_mut()
+            .set_viewport_scrollbars(euclid::Size2D::new(size.width, size.height))
+        {
+            document.cascade(&mut self.stylist, &self.document_url.clone().into());
+        }
+    }
+
     pub fn sample_animations(&mut self, document: &mut Document) {
         document.restyle(&mut self.stylist, &self.document_url.clone().into());
     }

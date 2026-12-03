@@ -385,6 +385,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         {
             (overflow_x, overflow_y) = (Overflow::Hidden, Overflow::Auto);
         }
+        if let Some([x, y]) = data.used_overflow {
+            (overflow_x, overflow_y) = (x, y);
+        }
         let editable = matches!(
             &data.content,
             Content::Control(control)
@@ -494,6 +497,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 )
             })
         });
+        if let Some(overflow) = data.used_overflow {
+            style.box_paint.overflow = overflow.map(paint::overflow);
+        }
         style.stacking.flex_or_grid_item =
             parent
                 .and_then(|id| self.nodes.get(&id))
