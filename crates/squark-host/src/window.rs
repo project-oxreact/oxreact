@@ -108,6 +108,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     }
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
+    let icon = crate::icon::load_pack_icon(&pack);
     let mut app = App {
         origins: Default::default(),
         #[cfg(target_os = "macos")]
@@ -123,6 +124,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         file_dialogs: FileDialogQueue::default(),
         request,
         pack,
+        icon,
         settings,
         entry,
         server: None,
@@ -417,6 +419,7 @@ struct App {
     menu: macos_menu::AppMenu,
     request: WindowRequest,
     pack: Arc<Pack>,
+    icon: Option<winit::window::Icon>,
     settings: WindowSettings,
     entry: url::Url,
     native: Option<NativeRuntime>,
@@ -505,13 +508,16 @@ impl App {
             .as_ref()
             .unwrap_or(&self.settings.title)
             .clone();
-        let attrs = system.app_id(
-            Window::default_attributes()
-                .with_title(&title)
-                .with_inner_size(self.settings.size_for(&options)?)
-                .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
-                .with_visible(!system.presents_while_hidden),
-            &self.settings.app_id,
+        let attrs = crate::icon::apply_window_icon(
+            system.app_id(
+                Window::default_attributes()
+                    .with_title(&title)
+                    .with_inner_size(self.settings.size_for(&options)?)
+                    .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
+                    .with_visible(!system.presents_while_hidden),
+                &self.settings.app_id,
+            ),
+            self.icon.as_ref(),
         );
         let window_start = squark_gpu::StartupSpan::new("create-window");
         let window = Arc::new(
@@ -1040,13 +1046,13 @@ impl WindowSystem {
     /// to its desktop entry. Other window systems have no equivalent.
     #[cfg(target_os = "linux")]
     fn app_id(self, attrs: WindowAttributes, app_id: &str) -> WindowAttributes {
-        use winit::platform::wayland::WindowAttributesExtWayland;
+        use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
         // On Linux only X11 paces itself; the other window system is Wayland.
         let wayland = !self.self_paced;
         if wayland {
-            attrs.with_name(app_id, "")
+            WindowAttributesExtWayland::with_name(attrs, app_id, "")
         } else {
-            attrs
+            WindowAttributesExtX11::with_name(attrs, app_id, app_id)
         }
     }
 
