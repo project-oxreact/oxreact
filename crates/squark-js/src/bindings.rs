@@ -483,6 +483,25 @@ fn prepare_query(
         11 => Query::CaretRect(id, unsigned(arg)?),
         13 => Query::SheetLoaded(id),
         16 => Query::Scrollport(id),
+        17 => {
+            let args = Local::<v8::Array>::try_from(arg).ok()?;
+            let focus = NodeId::from_raw(unsigned(args.get_index(scope, 0)?)?);
+            let offset = unsigned(args.get_index(scope, 1)?)?;
+            Query::RevealCaret {
+                host: id,
+                focus: (focus, offset),
+            }
+        }
+        18 => {
+            let args = Local::<v8::Array>::try_from(arg).ok()?;
+            let start = unsigned(args.get_index(scope, 0)?)?;
+            let focus = NodeId::from_raw(unsigned(args.get_index(scope, 1)?)?);
+            let end = unsigned(args.get_index(scope, 2)?)?;
+            Query::SelectionText {
+                anchor: (id, start),
+                focus: (focus, end),
+            }
+        }
         14 => {
             let range = Local::<v8::Array>::try_from(arg).ok()?;
             let start = unsigned(range.get_index(scope, 0)?)?;

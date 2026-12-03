@@ -978,3 +978,33 @@ fn serializes_and_validates_inline_scrollbar_declarations() {
         r#"["thin","stable both-edges","rgb(255, 0, 0) rgb(0, 255, 0)"]"#
     );
 }
+
+#[test]
+fn copy_projection_reads_selectable_text_and_passive_reads_do_not_reveal() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    runner
+        .eval(
+            r#"
+        const abc = document.body.appendChild(document.createElement('div'));
+        abc.id = 'abc'; abc.style.userSelect = 'none';
+        abc.innerHTML = 'A<span style="user-select:text">B</span>C';
+        abc.getBoundingClientRect(); // Publish the DOM journal before calling the raw binding.
+    "#,
+        )
+        .unwrap();
+    let parent = get_node(&mut runner, &pack, "abc").raw();
+
+    assert_eq!(
+        runner
+            .eval(&format!("__squark.query(18,{parent},[0,{parent},3])"))
+            .unwrap(),
+        r#""B""#
+    );
+    assert_eq!(
+        runner
+            .eval(&format!("__squark.query(17,{parent},[{parent},0])"))
+            .unwrap(),
+        "false"
+    );
+}
