@@ -133,6 +133,7 @@ impl<'engine> DocumentIsolate<'engine> {
         &self,
         root: ContextKey,
         tick: &squark_types::render::FrameTick,
+        focus: squark_types::render::FrameFocus,
     ) -> Result<squark_types::render::FrameId, DocumentError> {
         let mut bridge = self.bridges[&root].borrow_mut();
         let Bridge {
@@ -140,7 +141,7 @@ impl<'engine> DocumentIsolate<'engine> {
         } = &mut *bridge;
         let (fragments, mirror) = engine.snapshot();
         let mut commit = |children: &[squark_types::render::EmbeddedDocument<'_>]| {
-            painter.commit_documents(tick, fragments, mirror, children)
+            painter.commit_documents(tick, fragments, mirror, children, focus)
         };
         match &self.frames {
             Some(tree) => tree.with_snapshots(commit),
@@ -326,8 +327,14 @@ impl<'engine> RealmInit<'_, 'engine> {
         let media = call(scope, install_media, &[global.into(), host.into()]).map_err(setup)?;
         let media = Local::<Function>::try_from(media).map_err(setup)?;
         let install_observers = function(scope, api, "installObservers")?;
-        let observers =
-            call(scope, install_observers, &[global.into(), host.into()]).map_err(setup)?;
+        let report = Function::new(scope, report_callback_error)
+            .ok_or_else(|| setup("observer error reporter"))?;
+        let observers = call(
+            scope,
+            install_observers,
+            &[global.into(), host.into(), report.into()],
+        )
+        .map_err(setup)?;
         let observers = Local::<Object>::try_from(observers).map_err(setup)?;
         let deliver_resize = function(scope, observers, "deliverResize")?;
         let queue_intersections = function(scope, observers, "queueIntersection")?;
@@ -403,6 +410,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             .map(|native| Global::new(scope, native));
         let image_resource = function(scope, api, "dispatchImageResult")?;
         let fullscreen_change = function(scope, api, "dispatchFullscreenChange")?;
+        let focused_document = function(scope, api, "focusedFrameDocument")?;
         let window_state = function(scope, api, "dispatchWindowState")?;
         clone_value::prepare(scope).ok_or_else(|| setup("failed to stash clone prototypes"))?;
         let install_fonts = function(scope, api, "installFonts")?;
@@ -457,6 +465,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             image_resource: Global::new(scope, image_resource),
             host_reply: Global::new(scope, host_reply),
             fullscreen_change: Global::new(scope, fullscreen_change),
+            focused_document: Global::new(scope, focused_document),
             window_state: Global::new(scope, window_state),
             drain_indexed_db: Global::new(scope, drain_indexed_db),
             flush_local_storage: Global::new(scope, flush_local_storage),
@@ -535,5 +544,24 @@ fn call_child_binding(
     let values: Vec<_> = (0..args.length()).map(|i| args.get(i)).collect();
     if let Some(value) = binding.call(scope, args.this().into(), &values) {
         result.set(value);
+    }
+}
+
+/// Web IDL reports a callback exception at the callback's global object.
+fn report_callback_error(
+    scope: &mut PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    let Ok(callback) = Local::<Function>::try_from(args.get(0)) else {
+        return;
+    };
+    let Some(context) = callback.get_creation_context(scope) else {
+        return;
+    };
+    let error = Local::new(scope, args.get(1));
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if !super::frames::retired(scope) {
+        super::report(scope, error);
     }
 }

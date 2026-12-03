@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<!-- reftest: {"width":360,"height":235} -->
+<style>
+  body { margin: 8px; background: #efe; line-height: 24px }
+  iframe { border: 2px solid #246 }
+  span { display: inline-block; width: 24px; height: 8px; background: #246 }
+</style>
+<div><span></span><iframe title="Default size" srcdoc="<style>html { background: #fc9 }</style>"></iframe></div>
+<div><span></span><iframe title="CSS size" style="width: 65px; height: 22px" srcdoc="<style>html { background: #8bc }</style>"></iframe></div>

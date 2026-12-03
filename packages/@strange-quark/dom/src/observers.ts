@@ -123,12 +123,16 @@ function element(target: unknown): asserts target is Element {
   if (!(target instanceof Element)) throw new TypeError("Expected an Element");
 }
 
-function report(global: Record<PropertyKey, unknown>, callback: () => void): void {
-  try { callback(); }
-  catch (error) { (global.reportError as ((error: unknown) => void) | undefined)?.(error); }
-}
+type ReportCallbackError = (callback: (...args: never[]) => unknown, error: unknown) => void;
 
-export function installObservers(global: Record<PropertyKey, unknown>, host: Host) {
+export function installObservers(global: Record<PropertyKey, unknown>, host: Host, reportError?: ReportCallbackError) {
+  function notify<Entry, Observer>(callback: (entries: Entry[], observer: Observer) => void, entries: Entry[], observer: Observer): void {
+    try { callback.call(observer, entries, observer); }
+    catch (error) {
+      if (reportError) reportError(callback, error);
+      else (global.reportError as ((error: unknown) => void) | undefined)?.(error);
+    }
+  }
   const resize = new Map<number, ResizeObserver>();
   const intersection = new Map<number, IntersectionObserver>();
   const queued = new Set<IntersectionObserver>();
@@ -181,7 +185,7 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
           const target = observer.#targets.get(entry.target)?.element;
           if (target !== undefined) result.push(new ResizeObserverEntry(token, target, entry));
         }
-        if (result.length !== 0) report(global, () => observer.#callback(result, observer));
+        if (result.length !== 0) notify(observer.#callback, result, observer);
       };
     }
   }
@@ -261,7 +265,7 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
       };
       deliverIntersection = observer => {
         const entries = observer.takeRecords();
-        if (entries.length !== 0) report(global, () => observer.#callback(entries, observer));
+        if (entries.length !== 0) notify(observer.#callback, entries, observer);
       };
     }
   }

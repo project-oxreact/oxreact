@@ -29,6 +29,35 @@ fn main() {
         "squark-dom compilation failed; run npm install at the workspace root"
     );
 
+    let menu_script = modules.join("linux-menu.js");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        let menu = package.join("linux-menu");
+        println!("cargo:rerun-if-changed={}", menu.display());
+        squark_cli::pack::pack_directory(&squark_cli::pack::PackOptions {
+            web_dir: menu,
+            extra_assets: vec![squark_cli::pack::ExtraAsset {
+                path: "/linux-menu.js".into(),
+                source: menu_script.clone(),
+            }],
+            out_sqpak: Some(out.join("linux-menu.sqpak")),
+            app_name: Some("Window menu".into()),
+            html_path: None,
+            out_binary: None,
+            runtime_binary: None,
+            include_sourcemaps: false,
+            skip_other_html: false,
+            window: None,
+            network_allow: vec![],
+            native_modules: vec![],
+            prelude: None,
+            icons: None,
+        })
+        .expect("pack the private Linux menu document");
+    }
+    // Only the private pack serves this module. Keep it out of the DOM
+    // module registry shared by every application document.
+    fs::remove_file(menu_script).expect("remove the private menu module from the registry input");
+
     let mut lookup =
         String::from("fn dom_module(path: &str) -> Option<&'static str> {\n    match path {\n");
     write_modules(&modules, &modules, &mut lookup);

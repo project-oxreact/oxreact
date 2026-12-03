@@ -1,0 +1,26 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<meta charset="utf-8">
+<title>Iframe and native menu</title>
+<style>
+  body { font: 16px sans-serif; margin: 24px }
+  label, iframe { display: block; margin: 12px 0 }
+  iframe { width: 300px; height: 120px; border: 2px solid #555 }
+</style>
+<label>Before preview <input id="before"></label>
+<iframe title="Preview" src="preview.html"></iframe>
+<label>After preview <input id="after"></label>
+<p id="counts">Preview saves: 0 / Menu saves: 0</p>
+<script>
+  const frame = document.querySelector("iframe");
+  const api = globalThis[Symbol.for("strange-quark.native")];
+  let previewSaves = 0, menuSaves = 0;
+  function render() {
+    document.getElementById("counts").textContent = "Preview saves: " + previewSaves + " / Menu saves: " + menuSaves;
+  }
+  window.addEventListener("message", e => {
+    if (e.source === frame.contentWindow && e.data === "preview-save") { previewSaves++; render(); }
+  });
+  api.onMenu(id => { if (id === "save") { menuSaves++; render(); } });
+  api.window.setMenu([{label:"Preview", submenu:[{label:"Save preview", id:"save", accelerator:"CmdOrCtrl+S"}]}]);
+</script>

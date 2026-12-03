@@ -32,7 +32,7 @@ use squark_types::{
     },
     host::{HostError, HostValue, InputTask},
     pack::{DOCUMENT_HEADER_SIZE, DocumentHeader, ScriptKind},
-    render::{FrameDemand, FrameId, FramePainter, FrameTick, Viewport},
+    render::{FrameDemand, FrameFocus, FrameId, FramePainter, FrameTick, Viewport},
 };
 use url::Url;
 use v8::{Function, Global, Local, Object, PinScope, Value};
@@ -249,6 +249,7 @@ struct Realm {
     image_resource: Global<Function>,
     host_reply: Global<Function>,
     fullscreen_change: Global<Function>,
+    focused_document: Global<Function>,
     window_state: Global<Function>,
     drain_indexed_db: Global<Function>,
     flush_local_storage: Global<Function>,
@@ -279,6 +280,7 @@ pub struct DocumentRunner<'engine> {
     realm: Realm,
     children: Vec<Realm>,
     pointer_documents: std::collections::HashMap<i32, squark_types::DocumentId>,
+    window_active: bool,
     next_turn: usize,
     wake_sender: Option<Sender<DocumentTask>>,
     shutdown: DocumentShutdown,
@@ -404,6 +406,7 @@ impl<'engine> DocumentRunner<'engine> {
             session,
             children: Vec::new(),
             pointer_documents: Default::default(),
+            window_active: true,
             next_turn: 0,
             wake_sender: None,
             realm,
@@ -775,6 +778,10 @@ impl<'engine> DocumentRunner<'engine> {
     /// Apply the window's focus and visibility (window focus/blur and
     /// visibilitychange events).
     pub fn window_state(&mut self, focused: bool, visible: bool) -> Result<(), DocumentError> {
+        if self.window_active != focused {
+            self.window_active = focused;
+            self.realm.demand.request_frame();
+        }
         self.enter(|scope, realm| {
             let dispatch = Local::new(scope, &realm.window_state);
             let document = Local::new(scope, &realm.document);
@@ -854,12 +861,35 @@ impl<'engine> DocumentRunner<'engine> {
         self.shutdown.check()?;
         self.sync_frame_tree();
         use squark_types::host::{Input, PointerKind, PointerType};
+        if matches!(task.input, Input::Key { .. } | Input::Ime { .. })
+            && !self.children.is_empty()
+            && task.document == self.realm.document_id
+        {
+            let focused = self.active_document()?;
+            if focused != self.realm.document_id {
+                let mut addressed = task.clone();
+                addressed.document = focused;
+                addressed.target = NodeId::NONE;
+                addressed.related = NodeId::NONE;
+                return self.input_in_document(&addressed, cancelable, coordinates);
+            }
+        }
         let Input::Pointer {
             id, kind, device, ..
         } = task.input
         else {
             return self.input_in_document(task, cancelable, coordinates);
         };
+        // A queued hit can outlive its document. Discard it before changing hover
+        // or delivering the event to a live pointer capture in another document.
+        if task.document != self.realm.document_id
+            && !self
+                .children
+                .iter()
+                .any(|realm| realm.document_id == task.document)
+        {
+            return Ok(InputResult::discarded(task.request));
+        }
         let previous = self.pointer_documents.get(&id).copied();
         if kind == PointerKind::Cancel || (device == PointerType::Touch && kind == PointerKind::Up)
         {
@@ -906,16 +936,30 @@ impl<'engine> DocumentRunner<'engine> {
         self.input_in_document(task, cancelable, coordinates)
     }
 
+    fn active_document(&mut self) -> Result<squark_types::DocumentId, DocumentError> {
+        if self.children.is_empty() {
+            return Ok(self.realm.document_id);
+        }
+        self.isolate.enter(&mut self.realm, |scope, realm| {
+            let query = Local::new(scope, &realm.focused_document);
+            let doc = Local::new(scope, &realm.document);
+            let focused = call(scope, query, &[doc.into()]).map_err(js_error)?;
+            let focused = Local::<Object>::try_from(focused).map_err(setup)?;
+            Ok(self
+                .children
+                .iter()
+                .find(|child| Local::new(scope, &child.document) == focused)
+                .map_or(realm.document_id, |child| child.document_id))
+        })
+    }
+
     fn input_in_document(
         &mut self,
         task: &InputTask,
         cancelable: bool,
         coordinates: Option<&dyn squark_types::render::InputCoordinates>,
     ) -> Result<InputResult, DocumentError> {
-        let stale = InputResult {
-            request: task.request,
-            default_prevented: true,
-        };
+        let stale = InputResult::discarded(task.request);
         if let Some(view) = coordinates
             && let Some(window) = input::position(&task.input)
             && view.document_point(task.document, window).is_none()
@@ -1003,7 +1047,11 @@ impl<'engine> DocumentRunner<'engine> {
             child_entries.push(entries);
         }
         self.shutdown.check()?;
-        let frame = self.isolate.commit_window(self.realm.key, &tick)?;
+        let focus = FrameFocus {
+            active_document: self.active_document()?,
+            window_active: self.window_active,
+        };
+        let frame = self.isolate.commit_window(self.realm.key, &tick, focus)?;
         for (child, entries) in self.children.iter_mut().zip(child_entries) {
             self.isolate
                 .enter(child, |scope, realm| realm.finish_render(scope, entries))?;

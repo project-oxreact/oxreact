@@ -1,0 +1,57 @@
+{
+  "suite": "iframes",
+  "mode": "compare",
+  "gpuAdapter": "auto",
+  "total": 4,
+  "passed": 4,
+  "failed": 0,
+  "renderErrors": 0,
+  "passRate": 1,
+  "cases": [
+    {
+      "id": "nested-fixed-scroll",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "replaced-inline-baseline",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "rounded-transform-stacking",
+      "pass": true,
+      "diffRatio": 0.0044140625,
+      "maxDelta": 62,
+      "diffPixels": 226,
+      "meanChannelError": 0.0540380859375,
+      "diffBounds": {
+        "x": 35,
+        "y": 20,
+        "width": 108,
+        "height": 88
+      },
+      "reason": null
+    },
+    {
+      "id": "transparent-and-resized",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    }
+  ]
+}

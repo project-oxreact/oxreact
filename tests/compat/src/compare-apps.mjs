@@ -16,6 +16,7 @@ import { launchable } from "../../excalidraw/src/build.mjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
 import { LIBRARY_APPS } from "./library-apps.mjs";
 import { SquarkDriver } from "./squark-driver.mjs";
+import { runFramePreviewScript } from "./scripts/frame-preview.mjs";
 import { runCounterScript } from "./scripts/counter.mjs";
 import { runShadcnScript } from "./scripts/shadcn.mjs";
 import { runTodoMvcScript } from "./scripts/todomvc.mjs";
@@ -35,6 +36,7 @@ export const APP_SCREENSHOT_TOLERANCE = Object.freeze({
 
 export const REACT_APPS = {
   counter: { dir: "apps/counter", script: runCounterScript },
+  "frame-preview": { dir: "apps/frame-preview", script: runFramePreviewScript },
   todomvc: { dir: "apps/todomvc", script: runTodoMvcScript },
 };
 
@@ -256,7 +258,7 @@ export async function compareAppAcrossEngines({
 
 function parseArgs(argv) {
   const opts = {
-    apps: ["counter", "todomvc"],
+    apps: Object.keys(REACT_APPS),
     squarkBin: defaultSquarkBin(),
     runtimeBin: defaultRuntimeBin(),
     gpuAdapter: process.env.SQUARK_GPU_ADAPTER || "auto",

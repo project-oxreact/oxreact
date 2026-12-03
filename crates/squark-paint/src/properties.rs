@@ -288,12 +288,14 @@ impl PropertyBuilder {
         &mut self,
         fragment: &Fragment,
         inherited: PropertyRefs,
+        root: FragmentId,
     ) -> (PropertyRefs, PropertyRefs) {
         let style = &fragment.style;
         let mut decoration = inherited;
         if matches!(style.position, Position::Absolute | Position::Fixed) {
             let containing = fragment
                 .containing_block
+                .filter(|&id| style.position != Position::Fixed || id != root)
                 .and_then(|id| self.descendants.get(&(self.document, id)))
                 .copied()
                 .unwrap_or(self.viewport);

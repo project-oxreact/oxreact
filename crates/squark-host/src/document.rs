@@ -428,7 +428,7 @@ mod tests {
     use squark_paint::Primitive;
     use squark_types::{
         Size,
-        render::{Viewport, resource_channel},
+        render::{FrameTick, Viewport, resource_channel},
     };
 
     #[test]
@@ -476,10 +476,15 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn successive_ticks_update_device_metrics_before_the_resize_handler() {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-js.sqpak");
-        let pack = Arc::new(open_pack(&fixture).unwrap());
+    fn test_runner(
+        pack: &Arc<Pack>,
+        demand: FrameDemand,
+    ) -> (
+        HostService,
+        DocumentRunner<'_>,
+        Arc<FrameMailbox>,
+        FrameTick,
+    ) {
         initialize_v8();
         let mailbox = Arc::new(FrameMailbox::default());
         let (resources, _updates) = resource_channel();
@@ -502,8 +507,8 @@ mod tests {
             crate::native::RecordedWindow::default().sink(),
         )
         .unwrap();
-        let mut runner = runner(
-            &pack,
+        let runner = runner(
+            pack,
             painter,
             DocumentChannels {
                 document: None,
@@ -513,14 +518,78 @@ mod tests {
                 native: None,
             },
             first,
-            false,
+            true,
             DocumentControl {
                 shutdown: DocumentShutdown::default(),
-                frame_demand: Default::default(),
+                frame_demand: demand,
             },
             move || first.vsync,
         )
         .unwrap();
+        (host_service, runner, mailbox, first)
+    }
+
+    fn fixture_pack() -> Arc<Pack> {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-js.sqpak");
+        Arc::new(open_pack(&fixture).unwrap())
+    }
+
+    #[test]
+    fn paint_follows_frame_focus_and_native_activation_without_a_journal_edit() {
+        use squark_types::{DocumentId, render::FrameFocus};
+        let pack = fixture_pack();
+        let (send, redraws) = mpsc::channel();
+        let demand = FrameDemand::new(move || {
+            let _ = send.send(());
+        });
+        let (_service, mut runner, mailbox, tick) = test_runner(&pack, demand.clone());
+        runner.eval("const f = document.body.appendChild(document.createElement('iframe')); const child = f.contentDocument; child.body.appendChild(child.createElement('input')).focus()").unwrap();
+        runner.frame(tick).unwrap();
+        let active = mailbox.take_latest().unwrap();
+        let focused = active.frame.focus.active_document;
+        assert_ne!(focused, DocumentId::ROOT);
+        assert!(
+            active
+                .frame
+                .display_list
+                .iter()
+                .any(|item| item.document == focused)
+        );
+        assert!(active.frame.focus.window_active);
+
+        demand.begin_tick();
+        while redraws.try_recv().is_ok() {}
+        runner.window_state(false, true).unwrap();
+        assert!(redraws.try_recv().is_ok());
+        runner.frame(tick).unwrap();
+        let inactive = mailbox.take_latest().unwrap();
+        assert_eq!(
+            inactive.frame.focus,
+            FrameFocus {
+                active_document: focused,
+                window_active: false
+            }
+        );
+        assert_eq!(inactive.frame.damage, squark_paint::Damage::Full);
+
+        runner.window_state(true, true).unwrap();
+        runner.frame(tick).unwrap();
+        assert_eq!(
+            mailbox.take_latest().unwrap().frame.focus,
+            active.frame.focus
+        );
+        runner.eval("f.remove()").unwrap();
+        runner.frame(tick).unwrap();
+        assert_eq!(
+            mailbox.take_latest().unwrap().frame.focus,
+            FrameFocus::default()
+        );
+    }
+
+    #[test]
+    fn successive_ticks_update_device_metrics_before_the_resize_handler() {
+        let pack = fixture_pack();
+        let (_service, mut runner, mailbox, first) = test_runner(&pack, FrameDemand::default());
         runner.frame(first).unwrap();
         let resized = crate::static_tick(Viewport {
             css: Size {
