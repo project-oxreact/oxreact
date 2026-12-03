@@ -110,19 +110,14 @@ fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
         painter(), Instant::now, Default::default(), Some(Box::new(|root, quirks, base| Ok(ChildDocumentServices {
             engine: Box::new(StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone()).unwrap()), painter: painter(),
         })))).unwrap();
-    for sequence in 1..8 {
-        runner.frame(tick(origin, sequence, sequence * 16)).unwrap();
-    }
     assert_eq!(
-        runner.eval("events").unwrap(),
+        network_tests::await_result(&mut runner, "events.includes('parent') ? events : null"),
         r#"[true,"http://squark.invalid/preview/a.js","visible","child","element","parent"]"#
     );
     assert_eq!(runner.eval("[f.contentWindow === proxy, proxy.Array === array,proxy.marker, initial !== proxy.document, initial.defaultView,proxy.location.href,proxy.document.baseURI]").unwrap(),
         r#"[true,true,12,true,null,"about:srcdoc","http://squark.invalid/preview/"]"#);
     runner.eval("f.src = '/served/page.html'; f.removeAttribute('srcdoc'); f.srcdoc = 'superseded'; f.removeAttribute('srcdoc')").unwrap();
-    for sequence in 8..15 {
-        runner.frame(tick(origin, sequence, sequence * 16)).unwrap();
-    }
+    network_tests::await_result(&mut runner, "events.length > 6 ? true : null");
     assert_eq!(runner.eval("[f.contentWindow === proxy,proxy.Array !== array,typeof proxy.marker,proxy.document.body.textContent,proxy.location.href,events.slice(6)]").unwrap(),
         r#"[true,true,"undefined","served","http://squark.invalid/served/page.html",["element"]]"#);
     runner
@@ -140,11 +135,8 @@ fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
             "f.removeAttribute('sandbox'); f.removeAttribute('srcdoc'); f.removeAttribute('src');",
         )
         .unwrap();
-    for sequence in 16..20 {
-        runner.frame(tick(origin, sequence, sequence * 16)).unwrap();
-    }
     assert_eq!(
-        runner.eval("f.contentDocument.URL").unwrap(),
+        network_tests::await_result(&mut runner, "f.contentDocument?.URL"),
         r#""about:blank""#
     );
 }
