@@ -537,6 +537,7 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
             | "input.wheel"
             | "input.key"
             | "input.ime"
+            | "input.drop"
             | "frame.waitIdle"
             | "frame.nextPresented"
             | "frame.screenshot"
@@ -866,5 +867,20 @@ mod tests {
                 ..
             })
         ));
+
+        let line = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "input.drop",
+            "params": { "kind": "leave" }
+        }))
+        .unwrap();
+        let response = handle_line(&line, &|call| {
+            assert!(matches!(call.request, Request::Drop(_)));
+            send(call.reply, Ok(json!({ "ok": true })));
+            true
+        });
+        assert_eq!(response["id"], 7);
+        assert_eq!(response["result"]["ok"], true);
     }
 }
