@@ -125,6 +125,7 @@ pub(crate) struct HostRuntime {
 
 pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
     MediaState {
+        scrollbars: crate::scrollbars::profile(),
         color_scheme: if theme == Some(Theme::Dark) {
             ColorScheme::Dark
         } else {
@@ -231,6 +232,8 @@ pub(crate) fn runner(
     let engine_registry = registry.clone();
     let engine = StaticDocument::from_pack(pack, url.clone(), resources)
         .map_err(|error| failure("DocumentError", error))?
+        // Keep runtime and Chromium comparisons on the same mode during the baseline migration.
+        .with_visible_scrollbars(std::env::var("SQUARK_VISIBLE_SCROLLBARS").as_deref() == Ok("1"))
         .with_image_frame_demand(frame_demand.clone())
         .with_blob_resolver(Arc::new(move |url| {
             engine_registry

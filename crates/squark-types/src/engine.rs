@@ -216,6 +216,7 @@ pub struct ScrollSync<'a> {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MediaState {
+    pub scrollbars: ScrollbarProfile,
     pub color_scheme: ColorScheme,
     pub reduced_motion: bool,
     pub contrast: Contrast,
@@ -224,6 +225,34 @@ pub struct MediaState {
     pub any_coarse_pointer: bool,
     pub primary_hover: bool,
     pub any_hover: bool,
+}
+
+/// The effective desktop settings for scrollbars in one window.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ScrollbarProfile {
+    pub theme: ScrollbarTheme,
+    pub jump_on_track_click: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ScrollbarTheme {
+    #[cfg_attr(not(target_os = "macos"), default)]
+    Fluent,
+    #[cfg_attr(target_os = "macos", default)]
+    MacOverlay,
+    MacLegacy,
+}
+
+impl ScrollbarTheme {
+    /// Space occupied by an unstyled scrollbar, in CSS pixels.
+    pub fn gutter(self, thin: bool) -> f32 {
+        match (self, thin) {
+            (Self::MacOverlay, _) => 0.0,
+            (_, false) => 15.0,
+            (Self::MacLegacy, true) => 11.0,
+            (Self::Fluent, true) => 10.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -366,6 +395,11 @@ pub enum Pseudo {
     Placeholder,
     FirstLetter,
     FirstLine,
+    WebkitScrollbar,
+    WebkitScrollbarThumb,
+    WebkitScrollbarTrack,
+    WebkitScrollbarCorner,
+    WebkitScrollbarButton,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

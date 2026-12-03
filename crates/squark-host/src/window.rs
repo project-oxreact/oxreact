@@ -733,6 +733,7 @@ struct ControlStores {
 }
 
 struct Threads {
+    media: squark_types::engine::MediaState,
     commands: mpsc::Sender<Command>,
     hits: Arc<HitSnapshots>,
     tasks: mpsc::Sender<DocumentTask>,
@@ -827,8 +828,9 @@ impl Threads {
         let document_thread = Arc::new(Mutex::new(None));
         let (commands, requests) = mpsc::channel();
         let (tasks, document_tasks) = mpsc::channel();
+        let media = desktop_media(window.theme());
         tasks
-            .send(DocumentTask::Media(desktop_media(window.theme())))
+            .send(DocumentTask::Media(media))
             .map_err(|error| failure("ThreadError", error))?;
         let signal = commands.clone();
         let (wake, demand) = FrameWake::pair(move || {
@@ -908,6 +910,7 @@ impl Threads {
         });
         match render {
             Ok(render) => Ok(Self {
+                media,
                 commands,
                 hits,
                 tasks,

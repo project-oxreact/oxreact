@@ -11,6 +11,7 @@ mod image_loads;
 mod query;
 mod resources;
 mod scroll;
+mod scrollbars;
 mod svg;
 mod svg_text;
 pub use engine::StaticDocument;
@@ -63,6 +64,8 @@ pub struct LayoutEngine {
     table_parts: table::Parts,
     anonymous: std::collections::BTreeSet<squark_types::fragment::FragmentId>,
     flows: text_flow::Flows,
+    scrollbar_theme: squark_types::engine::ScrollbarTheme,
+    hide_scrollbars: bool,
     measure_timings: bool,
 }
 
@@ -92,13 +95,13 @@ impl LayoutEngine {
             viewport,
         );
         let boxes_done = self.measure_timings.then(std::time::Instant::now);
-        taffy::compute_root_layout(
+        scrollbars::layout(
             &mut tree,
             root,
-            taffy::Size {
-                width: AvailableSpace::Definite(viewport.width),
-                height: AvailableSpace::Definite(viewport.height),
-            },
+            document,
+            cascade,
+            viewport,
+            (!self.hide_scrollbars).then_some(self.scrollbar_theme),
         );
         tree.lines.finish_layout();
         let taffy_done = self.measure_timings.then(std::time::Instant::now);
@@ -243,6 +246,7 @@ struct BoxNode {
     children: Vec<Id>,
     hoisted: Vec<Id>,
     layout: Layout,
+    gutter: squark_types::fragment::Edges<f32>,
     cache: Cache,
     baselines: Baselines,
     details: DetailedLayoutInfo<style::Atom>,
@@ -289,6 +293,37 @@ impl BoxNode {
 }
 
 impl BoxTree<'_> {
+    fn overflow_rect(&self, id: Id) -> taffy::Rect<f32> {
+        let node = &self[id];
+        let layout = &node.layout;
+        let mut rect = layout.scrollable_overflow_rect.rect();
+        if layout.padding.bottom > 0.0
+            && node
+                .css
+                .as_ref()
+                .is_some_and(|css| css.get_overflow_y().is_scrollable())
+            && matches!(node.content, Content::Container | Content::Table(_))
+        {
+            // Include end padding beyond in-flow margin boxes when Taffy's
+            // overflow result ends at the child.
+            for child in node.children.iter().map(|&id| &self[id]) {
+                if !child.style.position.is_out_of_flow()
+                    && child.style.display != taffy::Display::None
+                {
+                    let child = &child.layout;
+                    rect.bottom = rect.bottom.max(
+                        child.location.y
+                            + child.size.height
+                            + child.margin.bottom
+                            + layout.padding.bottom
+                            - layout.border.top,
+                    );
+                }
+            }
+        }
+        rect
+    }
+
     fn add(
         &mut self,
         owner: NodeId,
@@ -314,6 +349,7 @@ impl BoxTree<'_> {
             children: Vec::new(),
             hoisted: Vec::new(),
             layout: Layout::new(),
+            gutter: Default::default(),
             cache: Cache::new(),
             baselines: Baselines::NONE,
             details: DetailedLayoutInfo::None,

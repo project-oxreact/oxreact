@@ -130,6 +130,13 @@ impl<'pack> StaticDocument<'pack> {
         self
     }
 
+    /// Select the same scrollbar visibility as the host's rendering mode.
+    pub fn with_visible_scrollbars(mut self, visible: bool) -> Self {
+        self.layout.hide_scrollbars = !visible;
+        self.changed = true;
+        self
+    }
+
     pub fn with_image_frame_demand(mut self, demand: FrameDemand) -> Self {
         self.font_loads.set_frame_demand(demand.clone());
         self.image_loads.set_frame_demand(demand);
@@ -602,6 +609,7 @@ impl DocumentEngine for StaticDocument<'_> {
         self.font_loads
             .start_used(&self.document, self.cascade.resources())?;
         let layout_start = self.measure_timings.then(Instant::now);
+        self.layout.scrollbar_theme = input.media.scrollbars.theme;
         let mut snapshot = self
             .layout
             .layout(&self.document, &self.cascade, viewport.css);

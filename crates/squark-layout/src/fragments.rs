@@ -345,17 +345,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if data.anonymous {
             self.anonymous.insert(id);
         }
-        let border = edges(layout.border);
+        let layout_border = edges(layout.border);
+        let gutter = data.gutter;
+        let border = Edges {
+            left: layout_border.left - gutter.left,
+            right: layout_border.right - gutter.right,
+            top: layout_border.top - gutter.top,
+            bottom: layout_border.bottom - gutter.bottom,
+        };
         let padding = edges(layout.padding);
         self.margins.insert(id, edges(layout.margin));
-        let scrollport = inset(rect, border);
+        let scrollport = inset(rect, layout_border);
         let content_box = inset(scrollport, padding);
-        let overflow_rect = layout.scrollable_overflow_rect.rect();
+        let overflow_rect = self.tree.overflow_rect(node);
         let mut overflow = Rect::new(
             scrollport.origin.x + overflow_rect.left,
             scrollport.origin.y + overflow_rect.top,
-            (overflow_rect.right - overflow_rect.left).max(scrollport.size.width),
-            (overflow_rect.bottom - overflow_rect.top).max(scrollport.size.height),
+            overflow_rect.right.max(scrollport.size.width) - overflow_rect.left,
+            overflow_rect.bottom.max(scrollport.size.height) - overflow_rect.top,
         );
         let (mut overflow_x, mut overflow_y) =
             data.css
@@ -372,32 +379,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         contained(*css.get_overflow_y()),
                     )
                 });
-        if overflow_y.is_scrollable()
-            && padding.bottom > 0.0
-            && matches!(data.content, Content::Container | Content::Table(_))
-        {
-            // Taffy includes child overflow but can omit the parent's end
-            // padding beyond its in-flow margin boxes.
-            let bottom = data
-                .children
-                .iter()
-                .filter_map(|&child| {
-                    let child = &self.tree[child];
-                    let layout = child.layout;
-                    (!child.style.position.is_out_of_flow()
-                        && child.style.display != taffy::Display::None)
-                        .then_some(
-                            origin.y
-                                + layout.location.y
-                                + layout.size.height
-                                + layout.margin.bottom,
-                        )
-                })
-                .fold(overflow.max_y(), |end, child_end| {
-                    end.max(child_end + padding.bottom)
-                });
-            overflow.size.height = bottom - overflow.origin.y;
-        }
         if let Content::Control(control) = &data.content
             && control.kind == crate::controls::Kind::List
             && (overflow_x, overflow_y) == (Overflow::Clip, Overflow::Clip)
@@ -462,11 +443,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     generation: 0,
                     scrollport,
                     content: overflow,
-                    gutter: Edges {
-                        right: layout.scrollbar_size.width,
-                        bottom: layout.scrollbar_size.height,
-                        ..Default::default()
-                    },
+                    gutter,
                     scroll_x: is_viewport || scrolling(overflow_x),
                     scroll_y: is_viewport || scrolling(overflow_y),
                     clip_x: is_viewport || overflow_x != Overflow::Visible,

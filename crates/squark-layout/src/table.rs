@@ -318,7 +318,10 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         let padding = style.padding.resolve_or_zero(Some(width), resolve);
         let border = style.border.resolve_or_zero(Some(width), resolve);
         let adjustment = match style.box_sizing {
-            BoxSizing::ContentBox => padding.top + padding.bottom + border.top + border.bottom,
+            BoxSizing::ContentBox => {
+                padding.top + padding.bottom + border.top + border.bottom
+                    - tree[child].gutter.bottom
+            }
             BoxSizing::BorderBox => 0.0,
         };
         let specified = [
@@ -738,7 +741,7 @@ fn horizontal_edges(tree: &BoxTree<'_>, child: Id) -> HorizontalEdges {
     HorizontalEdges {
         sum,
         adjustment: match style.box_sizing {
-            BoxSizing::ContentBox => sum,
+            BoxSizing::ContentBox => sum - tree[child].gutter.left - tree[child].gutter.right,
             BoxSizing::BorderBox => 0.0,
         },
     }

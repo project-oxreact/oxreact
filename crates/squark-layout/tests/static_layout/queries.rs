@@ -428,6 +428,7 @@ fn resolves_geometry_and_styles_after_scroll() {
         body { margin: 0 }
         #scroll { position: relative; overflow: auto; width: 200px; height: 100px;
                   padding: 10px; border: 5px solid }
+        #scroll::-webkit-scrollbar { width:25px }
         #fixed { position: fixed; left: 12px; top: 20px; width: 20px; height: 10px }
         #target { position: relative; left: 5%; width: 50%; height: 30px;
                   padding: 2% 10px; margin: 0 5%; transform: translateX(7px);
@@ -461,7 +462,7 @@ fn resolves_geometry_and_styles_after_scroll() {
         engine
             .query(&frame, Query::BoundingRect(id(target)))
             .unwrap(),
-        QueryValue::Rect(Rect::new(42.0, 100.0, 120.0, 38.0))
+        QueryValue::Rect(Rect::new(39.5, 100.0, 107.5, 37.0))
     );
     assert_eq!(
         engine
@@ -473,7 +474,7 @@ fn resolves_geometry_and_styles_after_scroll() {
         engine
             .query(&input(), Query::BoundingRect(id(target)))
             .unwrap(),
-        QueryValue::Rect(Rect::new(42.0, 100.0, 120.0, 38.0))
+        QueryValue::Rect(Rect::new(39.5, 100.0, 107.5, 37.0))
     );
     assert_eq!(
         engine
@@ -494,10 +495,10 @@ fn resolves_geometry_and_styles_after_scroll() {
             metrics.offset_width,
             metrics.offset_height
         ),
-        (30, 140, 120, 38)
+        (28, 140, 108, 37)
     );
-    assert_eq!((metrics.client_width, metrics.client_height), (120, 38));
-    assert_eq!((metrics.scroll_width, metrics.scroll_height), (120, 38));
+    assert_eq!((metrics.client_width, metrics.client_height), (108, 37));
+    assert_eq!((metrics.scroll_width, metrics.scroll_height), (108, 37));
     let mut style = |node, pseudo, property| {
         engine
             .query(
@@ -511,14 +512,14 @@ fn resolves_geometry_and_styles_after_scroll() {
             .unwrap()
     };
     for (property, value) in [
-        ("width", "100px"),
-        ("inline-size", "100px"),
-        ("left", "10px"),
-        ("margin", "0px 10px"),
-        ("padding", "4px 10px"),
+        ("width", "87.5px"),
+        ("inline-size", "87.5px"),
+        ("left", "8.75px"),
+        ("margin", "0px 8.75px"),
+        ("padding", "3.5px 10px"),
         ("--accent", "orange"),
         ("transform", "matrix(1, 0, 0, 1, 7, 0)"),
-        ("transform-origin", "60px 19px"),
+        ("transform-origin", "53.75px 18.5px"),
         ("unknown-property", ""),
     ] {
         assert_eq!(
@@ -2440,4 +2441,50 @@ fn maps_the_align_attribute_of_table_parts_to_text_align() {
     assert_eq!(style(&mut engine, cells[0]), "-webkit-right");
     let (left, right) = horizontal_space(&mut engine, 0);
     assert!(left > 0.0 && right.abs() < 0.01);
+}
+
+#[test]
+fn queries_authored_scrollbar_parts_under_standard_overrides() {
+    let mut f = Fixture::new(
+        "
+        #port { overflow: auto; scrollbar-width: thin; scrollbar-color: red blue; --bar: 23px }
+        #port::-webkit-scrollbar { width: var(--bar) }
+        #port::-webkit-scrollbar-track { height: 12px }
+        #port::-webkit-scrollbar-thumb { width: 8px }
+        #port::-webkit-scrollbar-button { width: 13px }
+        #port::-webkit-scrollbar-corner { width: 7px }
+    ",
+    );
+    let port = f.element(BODY, "div", &[("id", "port")]);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let mut frame = input();
+    for (part, property, value) in [
+        (Pseudo::WebkitScrollbar, "width", "23px"),
+        (Pseudo::WebkitScrollbarTrack, "height", "12px"),
+        (Pseudo::WebkitScrollbarThumb, "width", "8px"),
+        (Pseudo::WebkitScrollbarButton, "width", "13px"),
+        (Pseudo::WebkitScrollbarCorner, "width", "7px"),
+    ] {
+        assert_eq!(
+            engine
+                .query(
+                    &frame,
+                    Query::ComputedStyle {
+                        node: id(port),
+                        pseudo: Some(part),
+                        property
+                    }
+                )
+                .unwrap(),
+            QueryValue::String(value.into())
+        );
+    }
+    let generation = engine.snapshot().0.generation;
+    frame.media.scrollbars.jump_on_track_click = !frame.media.scrollbars.jump_on_track_click;
+    engine.update_layout(&frame).unwrap();
+    assert_ne!(generation, engine.snapshot().0.generation);
 }

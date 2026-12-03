@@ -27,6 +27,8 @@ mod control_tests;
 mod image_tests;
 #[path = "static_layout/queries.rs"]
 mod query_tests;
+#[path = "static_layout/scrollbars.rs"]
+mod scrollbar_tests;
 #[path = "static_layout/shadow.rs"]
 mod shadow_tests;
 #[path = "static_layout/tables.rs"]
@@ -203,8 +205,9 @@ fn captures_sticky_scroll_geometry_and_propagates_body_background() {
     assert!(find(&tree, BODY).style.box_paint.background_propagated);
     assert!(!find(&tree, HTML).style.box_paint.background_propagated);
     let scroll = find(&tree, scroller).scroll.unwrap();
-    assert_eq!(scroll.scrollport, Rect::new(0.0, 0.0, 100.0, 60.0));
-    assert_eq!(scroll.content, Rect::new(0.0, 0.0, 100.0, 180.0));
+    let width = 100.0 - squark_types::engine::ScrollbarTheme::default().gutter(false);
+    assert_eq!(scroll.scrollport, Rect::new(0.0, 0.0, width, 60.0));
+    assert_eq!(scroll.content, Rect::new(0.0, 0.0, width, 180.0));
     assert!(scroll.scroll_y && scroll.clip_y);
     let constraint = find(&tree, sticky).sticky.unwrap();
     assert_eq!(constraint.containing_rect, scroll.scrollport);

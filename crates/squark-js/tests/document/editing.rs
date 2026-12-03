@@ -704,8 +704,8 @@ fn document_scroll_reads_reconcile_commands_before_compositor_acknowledgement() 
         "0"
     );
     assert_eq!(
-        runner.eval("pane.scrollTop = 9000; [pane.scrollTop === pane.scrollHeight - pane.clientHeight, pane.scrollLeft]").unwrap(),
-        "[true,60]"
+        runner.eval("pane.scrollTop = 9000; [pane.scrollTop === pane.scrollHeight - pane.clientHeight, pane.scrollLeft === 180 - pane.clientWidth]").unwrap(),
+        "[true,true]"
     );
     runner.frame(tick(origin, 2, 10)).unwrap();
     assert_eq!(
@@ -866,4 +866,59 @@ fn text_rect_and_caret_queries_hit_test_through_the_painter() {
         format!("[[{text},7],[{},0],null,[]]", cover.raw())
     );
     assert!(runner.eval("__squark.query(15, 1, [NaN, 20])").is_err());
+}
+
+#[test]
+fn reads_computed_scrollbar_parts() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const port = document.body.appendChild(document.createElement("div"));
+        port.style.scrollbarWidth = "none";
+        const names = ["", "-thumb", "-track", "-corner", "-button"];
+        const sheet = document.head.appendChild(document.createElement("style"));
+        sheet.textContent = names.map((name, i) =>
+            "div::-webkit-scrollbar" + name + " {width:" + (10 + i) + "px}").join("\n");
+        names.map(name => getComputedStyle(port, "::-webkit-scrollbar" + name).width)
+    "#
+            )
+            .unwrap(),
+        r#"["10px","11px","12px","13px","14px"]"#
+    );
+}
+
+#[test]
+fn container_gutters_reflow_after_dom_and_stylesheet_edits() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r##"
+        const sheet = document.head.appendChild(document.createElement("style"));
+        sheet.textContent = "#port::-webkit-scrollbar {width:23px;height:11px}";
+        const port = document.body.appendChild(document.createElement("div"));
+        port.id = "port";
+        port.style.cssText = "width:100px;height:80px;overflow:auto";
+        const metrics = () => [port.clientWidth, port.clientHeight, port.offsetWidth];
+        const sizes = [metrics()];
+        const child = port.appendChild(document.createElement("div"));
+        child.style.cssText = "width:90px;height:81px";
+        sizes.push(metrics());
+        sheet.textContent = "#port::-webkit-scrollbar {width:5px;height:11px}";
+        sizes.push(metrics());
+        child.remove();
+        sizes.push(metrics());
+        port.style.overflow = "scroll";
+        port.style.setProperty("scrollbar-width", "none");
+        sizes.push(metrics());
+        sizes
+    "##
+            )
+            .unwrap(),
+        "[[100,80,100],[77,69,100],[95,80,100],[100,80,100],[100,80,100]]"
+    );
 }

@@ -26,7 +26,7 @@ const properties = new Set(`
   margin-top max-height max-width min-height min-width object-fit object-position opacity order
   outline outline-color outline-offset outline-style outline-width overflow overflow-wrap
   overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top perspective
-  pointer-events position resize right row-gap scroll-behavior text-align text-decoration
+  pointer-events position resize right row-gap scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width text-align text-decoration
   text-indent text-overflow text-shadow text-transform top touch-action transform transform-origin
   transition transition-delay transition-duration transition-property user-select vertical-align
   visibility white-space width will-change word-break word-spacing z-index
