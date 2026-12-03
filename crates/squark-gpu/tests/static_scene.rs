@@ -986,7 +986,14 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
             custom: None,
         }));
     let scrollport = Rect::new(5.0, 5.0, 40.0, 105.0);
-    let scroller = scene.add(ROOT, Rect::new(5., 5., 55., 105.), scroller_style);
+    let mut fixed = PaintValues::default();
+    fixed.stacking.position = PositionKind::Fixed;
+    fixed.properties.clip = Some(Clip {
+        reference_box: GeometryBox::Border,
+        shape: ClipShape::Box,
+    });
+    let ancestor = scene.add(ROOT, Rect::new(0., 0., 55., 100.), fixed).id;
+    let scroller = scene.add(ancestor, Rect::new(5., 5., 55., 105.), scroller_style);
     let scroll_owner = scroller.owner;
     let parent = scroller.id;
     scroller.scroll = Some(ScrollFrame {
@@ -1017,9 +1024,19 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
     });
 
     let mut frame = scene.commit(ResourceSeq(0));
-    let mut draw = |frame: &CommittedFrame| Pixels {
-        width: 65,
-        data: gpu.render_rgba(frame).unwrap(),
+    let mut draw = |frame: &CommittedFrame| {
+        assert_tiles_equal(&mut gpu, frame);
+        let pixels = Pixels {
+            width: 65,
+            data: gpu.render_rgba(frame).unwrap(),
+        };
+        assert_eq!(pixels.at(57, 42), WHITE, "the fixed ancestor clips the bar");
+        assert!(
+            squark_paint::HitSnapshot::new(frame)
+                .scrollbar_at(point(57., 42.))
+                .is_none()
+        );
+        pixels
     };
     let before = draw(&frame);
     assert_eq!(before.at(8, 8), WHITE);
@@ -1529,6 +1546,37 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
     frame.frame.property_trees.scrolls[1].generation = 2;
     assert_tiles_equal(&mut gpu, &frame);
     assert_eq!(gpu.tile_stats().rasterized, 6);
+
+    // A diagonal scroll can copy an overlay out of the rightmost column
+    // into the middle tile. The left tile's source and destination are clear.
+    let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+    Arc::make_mut(&mut root.style).box_paint.scrollbars =
+        Some(Arc::new(squark_types::fragment::ScrollbarAppearance {
+            theme: squark_types::engine::ScrollbarTheme::MacOverlay,
+            overlay: true,
+            left: false,
+            thin: false,
+            thickness: [0., 15.],
+            colors: None,
+            custom: None,
+        }));
+    let port = root.scroll.as_mut().unwrap();
+    port.scroll_x = true;
+    port.content.size.width = 1500.;
+    let mut frame = scene.commit(ResourceSeq(0));
+    let scroll = &mut frame.frame.property_trees.scrolls[1];
+    scroll.scrollbar_interaction[1].overlay_opacity = 1.;
+    gpu.render_cached(&frame).unwrap();
+    frame.frame.property_trees.scrolls[1].initial_offset = Point { x: 64., y: 40. };
+    assert_tiles_equal(&mut gpu, &frame);
+    assert_eq!(
+        gpu.tile_stats(),
+        TileStats {
+            rasterized: 5,
+            shifted: 1,
+            reused: 0
+        }
+    );
 }
 
 #[test]

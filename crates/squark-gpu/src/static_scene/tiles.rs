@@ -166,11 +166,11 @@ fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Option<PixelRe
     (right > x && bottom > y).then(|| [x, y, right - x, bottom - y])
 }
 
-#[derive(Clone, Copy)]
 struct Motion {
     port: PixelRect,
     common: PixelRect,
     delta: [i64; 2],
+    chrome: Vec<PixelRect>,
 }
 
 impl Motion {
@@ -190,21 +190,34 @@ impl Motion {
             port,
             common,
             delta,
+            chrome: Vec::new(),
         })
     }
 
-    fn update(self, tile: PixelRect) -> Update {
+    fn update(&self, tile: PixelRect) -> Update {
+        let hits_chrome = |area| {
+            self.chrome
+                .iter()
+                .any(|bar| intersection(area, *bar).is_some())
+        };
+        if hits_chrome(tile) {
+            return Update::Rasterize;
+        }
         let Some(part) = intersection(tile, self.port) else {
             return Update::Keep;
         };
         if intersection(tile, self.common) != Some(part) {
             return Update::Rasterize;
         }
+        let source = [
+            (i64::from(part[0]) - self.delta[0]) as u32,
+            (i64::from(part[1]) - self.delta[1]) as u32,
+        ];
+        if hits_chrome([source[0], source[1], part[2], part[3]]) {
+            return Update::Rasterize;
+        }
         Update::Shift {
-            source: [
-                (i64::from(part[0]) - self.delta[0]) as u32,
-                (i64::from(part[1]) - self.delta[1]) as u32,
-            ],
+            source,
             destination: part,
         }
     }
@@ -293,6 +306,7 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     let mut geometry = scroller.clone();
     geometry.initial_offset = previous.initial_offset;
     geometry.generation = previous.generation;
+    geometry.scrollbar_interaction = previous.scrollbar_interaction;
     if &geometry != previous {
         return None;
     }
@@ -320,7 +334,7 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     {
         return None;
     }
-    let motion = Motion::new(port_pixels, delta.map(|n| n.round() as i64))?;
+    let mut motion = Motion::new(port_pixels, delta.map(|n| n.round() as i64))?;
 
     let moving = |mut transform: TransformId| {
         while transform != TransformId(0) {
@@ -360,11 +374,6 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     };
 
     for item in next.frame.display_list.iter() {
-        // The owner's thumb moves in its stationary chrome, even in tiles
-        // entirely outside the scrollport. A content shift cannot reproduce it.
-        if matches!(&item.primitive, Primitive::Scrollbar { scroll, .. } if *scroll == id) {
-            return None;
-        }
         let props = item.properties;
         if moving(props.transform) {
             if !stationary_clip(props.clip)? {
@@ -384,6 +393,14 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
                 bounds.size.width + 2.0 * fringe,
                 bounds.size.height + 2.0 * fringe,
             );
+            // The chrome is stationary but its pixels change with the thumb.
+            // Neither a source nor a destination containing it can be copied.
+            if matches!(&item.primitive, Primitive::Scrollbar { scroll, .. } if *scroll == id) {
+                if let Some(area) = pixel_bounds(ink, next.viewport, false) {
+                    motion.chrome.push(area);
+                }
+                continue;
+            }
             if let Some(overlap) = ink.intersection(&port)
                 && overlap.size.width > 0.0
                 && overlap.size.height > 0.0
