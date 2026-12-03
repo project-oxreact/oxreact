@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { connectedInputTarget, Document, Element, readScrollOffset, recordScroll } from "./document.js";
+import { connectedInputTarget, Document, Element, nativeRead, readScrollOffset, recordScroll } from "./document.js";
 import { dispatchTrustedEvent, Event } from "./events.js";
 import type { CSSStyleDeclaration } from "./style.js";
 
@@ -14,12 +14,10 @@ type IntoView = {
 };
 type Edges = { left: number; top: number; right: number; bottom: number };
 type ScrollElement = Element & {
-  clientWidth: number; clientHeight: number; clientLeft: number; clientTop: number;
-  scrollWidth: number; scrollHeight: number;
   getClientRects(): ArrayLike<Edges>;
   getBoundingClientRect(): Edges;
 };
-type View = { innerWidth: number; innerHeight: number; getComputedStyle(element: Element): CSSStyleDeclaration };
+type View = { getComputedStyle(element: Element): CSSStyleDeclaration };
 type ScrollState = {
   offsets: WeakMap<Owner, Offset>;
   requested: WeakMap<Owner, Offset>;
@@ -130,34 +128,32 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true): void {
   const view = document.defaultView as unknown as View | null;
   if (scroller === null || view === null || element.getClientRects().length === 0) return;
   const targetBox = element.getBoundingClientRect();
-  const offsets: [Owner, Position][] = [];
   let movedX = 0, movedY = 0;
 
   for (let node = element.parentElement as ScrollElement | null; node !== null;
        node = node.parentElement as ScrollElement | null) {
     const owner = scrollOwner(node);
     const viewport = owner === document;
-    const style = viewport ? null : view.getComputedStyle(node);
-    const axisX = viewport || programmaticallyScrollable(style!.getPropertyValue("overflow-x"));
-    const axisY = viewport || programmaticallyScrollable(style!.getPropertyValue("overflow-y"));
+    const style = view.getComputedStyle(node);
+    const axisX = viewport || programmaticallyScrollable(style.getPropertyValue("overflow-x"));
+    const axisY = viewport || programmaticallyScrollable(style.getPropertyValue("overflow-y"));
     if (!axisX && !axisY) continue;
-    const width = viewport ? view.innerWidth : node.clientWidth;
-    const height = viewport ? view.innerHeight : node.clientHeight;
-    const bounds = viewport ? null : node.getBoundingClientRect();
-    const left = bounds === null ? 0 : bounds.left + node.clientLeft;
-    const top = bounds === null ? 0 : bounds.top + node.clientTop;
+    const port = nativeRead(owner, 16) as { x: number; y: number; width: number; height: number } | undefined;
+    if (port === undefined) continue;
+    const rtl = style.getPropertyValue("direction") === "rtl";
+    const horizontal = rtl && inline === "start" ? "end" : rtl && inline === "end" ? "start" : inline;
     const current = offset(owner);
-    const clamp = (value: number, overflow: number) => Math.max(0, Math.min(value, Math.max(0, overflow)));
-    const x = axisX ? clamp(current.left + delta(targetBox.left - movedX, targetBox.right - movedX, left, left + width, inline),
-      node.scrollWidth - width) : current.left;
-    const y = axisY ? clamp(current.top + delta(targetBox.top - movedY, targetBox.bottom - movedY, top, top + height, block),
-      node.scrollHeight - height) : current.top;
-    movedX += x - current.left;
-    movedY += y - current.top;
-    if (x !== current.left || y !== current.top) offsets.push([owner, { left: x, top: y }]);
+    const dx = axisX ? delta(targetBox.left - movedX, targetBox.right - movedX, port.x, port.x + port.width, horizontal) : 0;
+    const dy = axisY ? delta(targetBox.top - movedY, targetBox.bottom - movedY, port.y, port.y + port.height, block) : 0;
+    if (dx !== 0 || dy !== 0) {
+      write(owner, { left: current.left + dx, top: current.top + dy });
+      // Enclosing scrollports see the distance the inner one actually moved.
+      const actual = offset(owner);
+      movedX += actual.left - current.left;
+      movedY += actual.top - current.top;
+    }
     if (viewport || options?.container === "nearest") break;
   }
-  for (const [owner, position] of offsets) write(owner, position);
 }
 
 export function installScroll(global: Record<PropertyKey, unknown>, document: Document) {
