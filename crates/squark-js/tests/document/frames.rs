@@ -310,7 +310,7 @@ fn child_layout_reads_flush_resized_ancestors_in_the_same_task() {
             .eval(
                 r#"
         const nested = child.document.createElement('iframe');
-        nested.style.cssText = 'position:fixed;width:50%;border:0';
+        nested.style.cssText = 'position:fixed;top:0;width:50%;height:20px;border:0';
         child.document.body.append(nested);
         owner.style.width = '180px';
         const sized = nested.contentWindow.innerWidth;
