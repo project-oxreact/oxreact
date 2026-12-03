@@ -314,7 +314,6 @@ pub enum Primitive {
     Scrollbar {
         scroll: ScrollId,
         bar: crate::Scrollbar,
-        interaction: crate::ScrollbarInteraction,
     },
     Shadow {
         shape: RoundedRect,
@@ -368,11 +367,7 @@ pub(crate) fn build_resolved_frame(
                 Phase::Chrome => painter.scrollbars(),
             }
         }
-        if matches!(phase, Phase::Decoration)
-            && let Some(region) = build_hit_region(fragment, mirror, &properties)
-        {
-            hit_regions.push(region);
-        }
+        append_hit_regions(&mut hit_regions, phase, fragment, mirror, &properties);
     });
     Ok(Frame {
         display_list: Arc::new(display_list),
@@ -395,11 +390,8 @@ pub(crate) fn build_resolved_hit_test(
     let mut regions = Vec::new();
     paint_order(&fragments, tree, |index, phase| {
         let fragment = &fragments[index];
-        if matches!(phase, Phase::Decoration)
-            && fragment.fragment.style.visible
-            && let Some(region) = build_hit_region(fragment, mirror, &properties)
-        {
-            regions.push(region);
+        if fragment.fragment.style.visible {
+            append_hit_regions(&mut regions, phase, fragment, mirror, &properties);
         }
     });
     Ok((
@@ -444,6 +436,67 @@ fn prepare(tree: &FragmentTree) -> Result<(PropertyBuilder, Vec<PaintFragment<'_
     Ok((properties, fragments))
 }
 
+fn append_hit_regions(
+    regions: &mut Vec<HitRegion>,
+    phase: Phase,
+    paint: &PaintFragment<'_>,
+    mirror: &dyn MirrorRead,
+    properties: &PropertyBuilder,
+) {
+    if matches!(phase, Phase::Decoration) {
+        regions.extend(build_hit_region(paint, mirror, properties));
+    } else if matches!(phase, Phase::Chrome) {
+        let fragment = paint.fragment;
+        let viewport = fragment.kind == FragmentKind::Viewport;
+        let scroll = properties.descendants(fragment.id).scroll;
+        for (bounds, bar) in scrollbar_items(fragment) {
+            let target = if viewport {
+                mirror.document_element()
+            } else {
+                element_target(mirror, fragment.owner)
+            };
+            let target = target.unwrap_or(fragment.owner);
+            regions.push(HitRegion {
+                target,
+                props: paint.decoration,
+                shape: RoundedRect::new(bounds, Default::default()),
+                pointer_events: fragment.style.pointer_events,
+                cursor: Default::default(),
+                listeners: crate::hit::listeners(mirror, target),
+                scroll_chain: properties.scroll_chain(scroll),
+                scrollbar: Some(crate::ScrollbarRegion {
+                    scroll,
+                    bar,
+                    viewport,
+                }),
+            });
+        }
+    }
+}
+
+fn scrollbar_items(fragment: &Fragment) -> impl Iterator<Item = (Rect, crate::Scrollbar)> + '_ {
+    [
+        Some(ScrollAxis::Horizontal),
+        Some(ScrollAxis::Vertical),
+        None,
+    ]
+    .into_iter()
+    .filter_map(|axis| {
+        let appearance = fragment.style.scrollbars.as_ref()?;
+        if axis.is_none() && appearance.overlay {
+            return None;
+        }
+        let bar = crate::Scrollbar {
+            dark_surface: appearance.overlay
+                && crate::scrollbar::dark_background(fragment.style.background),
+            appearance: appearance.clone(),
+            axis,
+        };
+        let bounds = bar.bounds(fragment.scroll?.scrollport);
+        (bounds.size.width > 0. && bounds.size.height > 0.).then_some((bounds, bar))
+    })
+}
+
 fn build_hit_region(
     paint: &PaintFragment<'_>,
     mirror: &dyn MirrorRead,
@@ -462,6 +515,7 @@ fn build_hit_region(
         pointer_events: fragment.style.pointer_events,
         listeners: crate::hit::listeners(mirror, target),
         scroll_chain: properties.scroll_chain(paint.content.scroll),
+        scrollbar: None,
     })
 }
 
@@ -746,32 +800,9 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     }
 
     fn scrollbars(&mut self) {
-        let (Some(frame), Some(appearance)) =
-            (self.fragment.scroll, &self.fragment.style.scrollbars)
-        else {
-            return;
-        };
         let scroll = self.properties.descendants(self.fragment.id).scroll;
-        for axis in [
-            Some(ScrollAxis::Horizontal),
-            Some(ScrollAxis::Vertical),
-            None,
-        ] {
-            if axis.is_none() && appearance.overlay {
-                continue;
-            }
-            let bar = crate::Scrollbar {
-                appearance: appearance.clone(),
-                axis,
-            };
-            self.push(
-                bar.bounds(frame.scrollport),
-                Primitive::Scrollbar {
-                    scroll,
-                    bar,
-                    interaction: Default::default(),
-                },
-            );
+        for (bounds, bar) in scrollbar_items(self.fragment) {
+            self.push(bounds, Primitive::Scrollbar { scroll, bar });
         }
     }
 }

@@ -102,6 +102,7 @@ fn pointer(origin: Instant, target: NodeId, kind: PointerKind, request: u32) -> 
         input: Input::Pointer {
             kind,
             boundary_update: false,
+            scrollbar: false,
             click_count: None,
             id: 1,
             device: PointerType::Mouse,
@@ -937,6 +938,7 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
         input: Input::Pointer {
             kind: PointerKind::Move,
             boundary_update: false,
+            scrollbar: false,
             click_count: None,
             id: 1,
             device: PointerType::Mouse,
@@ -1017,5 +1019,36 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
     assert_eq!(
         fixture.eval("dropped"),
         r#"["readme.txt","text/plain",777,"hello drop"]"#
+    );
+}
+
+#[test]
+fn native_scrollbar_press_dispatches_to_owner_and_preserves_focus() {
+    let mut fixture = Fixture::script(
+        r#"
+      const field = document.body.appendChild(document.createElement("input"));
+      field.id = "field"; field.focus();
+      const bar = document.body.appendChild(document.createElement("button"));
+      bar.id = "bar";
+      globalThis.events = [];
+      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "gotpointercapture"]) {
+        bar.addEventListener(type, event => {
+          events.push(event.type);
+          if (event.type === "pointerdown") bar.setPointerCapture(event.pointerId);
+        });
+      }
+    "#,
+    );
+    let target = fixture.node("bar");
+    for (i, kind) in [PointerKind::Down, PointerKind::Up].into_iter().enumerate() {
+        let mut task = pointer(fixture.origin, target, kind, i as u32 + 1);
+        if let Input::Pointer { scrollbar, .. } = &mut task.input {
+            *scrollbar = true;
+        }
+        fixture.input(task);
+    }
+    assert_eq!(
+        fixture.eval("[events,document.activeElement.id]"),
+        r#"[["pointerdown","mousedown","pointerup","mouseup"],"field"]"#
     );
 }

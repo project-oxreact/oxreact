@@ -267,6 +267,7 @@ fn encode<'s>(
         Input::Pointer {
             kind,
             boundary_update,
+            scrollbar,
             click_count,
             id,
             device,
@@ -302,6 +303,7 @@ fn encode<'s>(
             )?;
             boolean(scope, fields, "isPrimary", *primary)?;
             boolean(scope, fields, "boundaryUpdate", *boundary_update)?;
+            boolean(scope, fields, "scrollbar", *scrollbar)?;
             if let Some(click_count) = click_count {
                 numbers(scope, fields, [("clickCount", f64::from(*click_count))])?;
             }
@@ -478,6 +480,7 @@ mod tests {
             input: Input::Pointer {
                 kind: PointerKind::Up,
                 boundary_update: false,
+                scrollbar: false,
                 click_count,
                 id: 1,
                 device: PointerType::Mouse,
