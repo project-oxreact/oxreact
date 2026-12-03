@@ -227,8 +227,11 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
       case "webview":
         if (command === "create_webview_window" && host.request) {
           const options = args.options as Extract<WindowCommand, {op: "create"}>;
-          if (!/^[a-zA-Z0-9_:/-]+$/.test(options.label)) return Promise.reject("invalid window label");
-          return host.request({...options, op: "create"});
+          if (!options.label || /[^\p{Alphabetic}\p{Number}_:/-]/u.test(options.label)) return Promise.reject("invalid window label");
+          // Tauri accepts fractional logical pixels. The native host stores
+          // the initial size in whole logical pixels.
+          const size = (n: number | undefined) => n === undefined ? undefined : Math.round(n);
+          return host.request({...options, op: "create", width: size(options.width), height: size(options.height)});
         }
         if (command === "get_all_webviews") return list().then(labels => labels.map(label => ({label, windowLabel: label})));
         if (command === "set_webview_zoom" && host.request) return windowAction({setZoom: Number(args.value)});

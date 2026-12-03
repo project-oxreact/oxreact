@@ -373,6 +373,12 @@ fn labeled_windows_share_commands_and_keep_their_native_identity() {
     let primary = host("workbench");
     root.start(primary.clone(), &["app".into()]);
     let app = tauri::AppHandle::from_native(root.app().clone());
+    let invalid =
+        tauri::WebviewWindowBuilder::new(&app, "has spaces", tauri::WebviewUrl::App("edit".into()));
+    assert_eq!(
+        invalid.build().unwrap_err().to_string(),
+        "invalid window label"
+    );
     let editor = host("editor");
     let id = AppWindowId(2.try_into().unwrap());
     let child_dispatch = root.bind_window(id, editor.clone()).unwrap();

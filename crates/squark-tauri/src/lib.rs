@@ -398,7 +398,22 @@ impl<R: Runtime> WebviewWindowBuilder<R> {
         self
     }
 
+    fn validate_label(&self) -> Result<()> {
+        let valid = self.options.label.as_deref().is_some_and(|label| {
+            !label.is_empty()
+                && label
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '/' | ':' | '_'))
+        });
+        if valid {
+            Ok(())
+        } else {
+            Err(Error("invalid window label".into()))
+        }
+    }
+
     pub fn build(self) -> Result<WebviewWindow<R>> {
+        self.validate_label()?;
         let open = || self.app.app.create_window_blocking(self.options);
         let native = match tokio::runtime::Handle::try_current() {
             Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
@@ -411,6 +426,7 @@ impl<R: Runtime> WebviewWindowBuilder<R> {
     }
 
     pub async fn build_async(self) -> Result<WebviewWindow<R>> {
+        self.validate_label()?;
         let native = self
             .app
             .app

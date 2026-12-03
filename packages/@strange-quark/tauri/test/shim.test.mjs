@@ -205,6 +205,7 @@ test("the upstream WebviewWindow gets creation, lookup and addressed operations 
       if (command.op === "list") return [...labels.keys()];
       if (command.op === "create") {
         if (labels.has(command.label)) throw new Error("label in use");
+        if (command.label === "carnet-été") assert.deepEqual([command.width, command.height], [321, 200]);
         labels.set(command.label, command.title);
       } else if (command.op === "emit") {
         backend.emit(command.event, command.payload);
@@ -240,4 +241,8 @@ test("the upstream WebviewWindow gets creation, lookup and addressed operations 
   await editor.destroy();
   assert.equal(await WebviewWindow.getByLabel("editor"), null);
   await assert.rejects(editor.title(), /unknown window/);
+  const [carnet] = await opened("carnet-été", {width: 320.5, height: 200.25}, "tauri://created");
+  assert.equal(carnet.label, "carnet-été");
+  const [, invalid] = await opened("has spaces", {}, "tauri://error");
+  assert.match(String(invalid), /invalid window label/);
 });
