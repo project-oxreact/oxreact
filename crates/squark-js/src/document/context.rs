@@ -148,6 +148,13 @@ impl<'engine> RealmInit<'_, 'engine> {
         let task_clock = Rc::clone(&clock);
         let origin = options.time_origin;
         let host = install_task_host(scope, move || millis(task_clock(), origin)).map_err(setup)?;
+        crate::broadcast::install(
+            scope,
+            host,
+            url.origin().ascii_serialization(),
+            sources.origins.broadcast.clone(),
+        )
+        .ok_or_else(|| setup("broadcast bindings"))?;
         network::install(scope, host, url.clone(), &sources, true)
             .ok_or_else(|| setup("failed to install networking bindings"))?;
         canvas::install(scope, host, sources.canvas.take())

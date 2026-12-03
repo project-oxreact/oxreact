@@ -97,6 +97,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let mut app = App {
+        origins: Default::default(),
         #[cfg(target_os = "macos")]
         menu: macos_menu::AppMenu::new(events.create_proxy()),
         native,
@@ -388,6 +389,7 @@ impl ViewportState {
 type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 
 struct App {
+    origins: squark_js::AppOrigins,
     #[cfg(target_os = "macos")]
     menu: macos_menu::AppMenu,
     request: WindowRequest,
@@ -509,7 +511,11 @@ impl App {
             .windows
             .insert_reserved(window.id(), lease.handle.id, |address| {
                 let proxy = WindowProxy {
-                    document: crate::document::WindowDocument { context, location },
+                    document: crate::document::WindowDocument {
+                        context,
+                        location,
+                        origins: self.origins.clone(),
+                    },
                     events: self.proxy.clone(),
                     address,
                 };

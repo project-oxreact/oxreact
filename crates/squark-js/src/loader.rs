@@ -26,6 +26,7 @@ type RuntimeLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 /// modules to these lookups. Keys are absolute canonical paths. Workers read
 /// the same lookups from their own threads.
 pub struct ScriptSources {
+    pub origins: crate::AppOrigins,
     /// Top-level window capabilities. Workers have no browsing context.
     pub window_context: Option<Arc<dyn squark_types::host::WindowContext>>,
     pack: Arc<PackLookup>,
@@ -47,6 +48,7 @@ impl ScriptSources {
     ) -> Self {
         Self {
             window_context: None,
+            origins: Default::default(),
             pack: Arc::new(pack),
             runtime: Arc::new(runtime),
             dev: false,
@@ -116,6 +118,7 @@ impl ScriptSources {
     /// runtime modules, the dev server and the document's object URLs.
     pub(crate) fn share(&self) -> SharedSources {
         SharedSources {
+            origins: self.origins.clone(),
             pack: Arc::clone(&self.pack),
             runtime: Arc::clone(&self.runtime),
             dev: self.dev,
@@ -127,6 +130,7 @@ impl ScriptSources {
 /// The thread-safe part of a document's ScriptSources.
 #[derive(Clone)]
 pub(crate) struct SharedSources {
+    origins: crate::AppOrigins,
     pack: Arc<PackLookup>,
     runtime: Arc<RuntimeLookup>,
     dev: bool,
@@ -139,6 +143,7 @@ impl From<SharedSources> for ScriptSources {
         Self {
             window_context: None,
             pack: shared.pack,
+            origins: shared.origins,
             runtime: shared.runtime,
             dev: shared.dev,
             module_cache: false,

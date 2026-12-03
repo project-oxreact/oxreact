@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-import { DOMException, Event, EventTarget } from "./events.js";
+import { dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
+import { reflectedEvent } from "./handlers.js";
 import { installPerformance } from "./performance.js";
 
 type Callback = (...args: unknown[]) => void;
 type FrameCallback = (timestamp: number) => void;
 type IdleCallback = (deadline: object) => void;
 type TimingHost = {
+  channelOpen?(name: string, deliver: (type: string, data: unknown, origin: string) => void): number;
+  channelPost?(id: number, data: unknown): void;
+  channelClose?(id: number): void;
   now(): number;
   armTimer(deadline: number | null): void;
   queueMicrotask(callback: () => void): void;
@@ -101,6 +105,36 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
   let nextTimer = 1;
   let order = 0;
   let nesting = 0;
+  if (host.channelOpen) {
+    class BroadcastChannel extends EventTarget {
+      readonly #name: string;
+      #id?: number;
+      constructor(name: string) {
+        super();
+        if (arguments.length === 0) throw new TypeError("BroadcastChannel requires a name");
+        this.#name = String(name);
+        this.#id = host.channelOpen!(this.#name, (type, data, origin) => {
+          dispatchTrustedEvent(this, new MessageEvent(type, {data, origin}));
+        });
+      }
+      get name(): string { return this.#name; }
+      postMessage(data: unknown): void {
+        if (arguments.length === 0) throw new TypeError("postMessage requires data");
+        if (this.#id === undefined) throw new DOMException("The channel is closed", "InvalidStateError");
+        try { host.channelPost!(this.#id, data); }
+        catch (error) {
+          if (error instanceof Error && error.name === "DataCloneError") throw new DOMException(error.message, error.name);
+          throw error;
+        }
+      }
+      close(): void {
+        if (this.#id !== undefined) host.channelClose!(this.#id);
+        this.#id = undefined;
+      }
+    }
+    for (const type of ["message", "messageerror"]) reflectedEvent(BroadcastChannel.prototype, type);
+    global.BroadcastChannel = BroadcastChannel;
+  }
   const timers = new Map<number, Timer>();
   const heap = new TimerHeap();
 

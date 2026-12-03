@@ -103,6 +103,7 @@ impl<T> DocumentJoin<T> for ScopedJoinHandle<'_, T> {
 /// The location and host endpoint belong to the same top-level document.
 #[derive(Clone)]
 pub(crate) struct WindowDocument {
+    pub(crate) origins: squark_js::AppOrigins,
     pub(crate) location: Url,
     pub(crate) context: Arc<dyn squark_types::host::WindowContext>,
 }
@@ -238,9 +239,9 @@ pub(crate) fn runner(
         .entry(DOCUMENT_PATH)
         .ok_or_else(|| failure("PackError", "missing document.bin"))?;
     let (entry, dev) = document_location(pack)?;
-    let (url, context) = match document {
-        Some(window) => (window.location, Some(window.context)),
-        None => (entry, None),
+    let (url, context, origins) = match document {
+        Some(window) => (window.location, Some(window.context), window.origins),
+        None => (entry, None, Default::default()),
     };
     let registry = BlobRegistry::default();
     let engine_registry = registry.clone();
@@ -267,6 +268,7 @@ pub(crate) fn runner(
     .with_host_requests(host_requests)
     .with_shutdown(shutdown);
     sources.window_context = context;
+    sources.origins = origins;
     let sources = if let Some(canvas) = canvas {
         sources.with_canvas_backend(canvas)
     } else {

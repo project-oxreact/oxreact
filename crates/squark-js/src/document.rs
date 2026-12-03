@@ -267,6 +267,7 @@ struct Realm {
 }
 
 pub struct DocumentRunner<'engine> {
+    origins: crate::AppOrigins,
     realm: Realm,
     children: Vec<Realm>,
     next_turn: usize,
@@ -329,6 +330,7 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<Self, DocumentError> {
         let shutdown = sources.shutdown.clone();
         shutdown.check()?;
+        let origins = sources.origins.clone();
         let mut isolate = DocumentIsolate::new();
         let mut realm = isolate.bootstrap(RealmInit {
             options,
@@ -349,6 +351,7 @@ impl<'engine> DocumentRunner<'engine> {
             Ok(())
         })?;
         Ok(Self {
+            origins,
             children: Vec::new(),
             next_turn: 0,
             wake_sender: None,
@@ -991,6 +994,15 @@ impl Realm {
         deadline: Instant,
         limit: usize,
     ) -> Result<(), DocumentError> {
+        for _ in 0..limit {
+            if !crate::broadcast::dispatch(scope) {
+                break;
+            }
+            self.tasks.checkpoint_after_startup(scope);
+            if (self.clock)() >= deadline {
+                break;
+            }
+        }
         for _ in 0..limit {
             let Some(event) = network::next(scope) else {
                 break;

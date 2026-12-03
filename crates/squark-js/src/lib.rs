@@ -6,6 +6,12 @@
 
 mod bindings;
 mod bitmap;
+mod broadcast;
+/// Resources shared by related windows and inherited by their frames and workers.
+#[derive(Clone, Default, Debug)]
+pub struct AppOrigins {
+    broadcast: broadcast::BroadcastHub,
+}
 pub mod bootstrap;
 mod canvas;
 mod clone_value;

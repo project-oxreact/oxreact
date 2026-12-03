@@ -70,6 +70,28 @@ try {
   })()`), [0, "SyntaxError"]);
   await until(() => evaluate(child, "replies.length === 1"), "cloned reply");
   assert.deepEqual(await evaluate(child, "replies"), [["http://squark.invalid", true, true, [8,13], true]]);
+  await evaluate(editor, `globalThis.channel = new BroadcastChannel("edit");
+    globalThis.broadcasts = []; channel.onmessage = e => broadcasts.push([e.data[0], e.origin, e.source]); true`);
+  assert.deepEqual(await evaluate(child, `(() => {
+    globalThis.sender = new BroadcastChannel("edit");
+    globalThis.peer = new BroadcastChannel("edit");
+    globalThis.echo = []; sender.onmessage = () => echo.push("self");
+    peer.onmessage = e => echo.push(e.data[0]);
+    const bytes = new Uint8Array([42]); sender.postMessage(bytes); bytes[0] = 12;
+    peer.close();
+    let error; try { peer.postMessage(1); } catch(e) { error = e.name; }
+    return [bytes.byteLength, error];
+  })()`), [1, "InvalidStateError"]);
+  await until(() => evaluate(editor, "broadcasts.length === 1"), "window broadcast");
+  assert.deepEqual(await evaluate(editor, "broadcasts"), [[42, "http://squark.invalid", null]]);
+  assert.deepEqual(await evaluate(child, "echo"), []);
+  await evaluate(child, `globalThis.workerEcho = null;
+    globalThis.broadcastWorker = new Worker(URL.createObjectURL(new Blob([
+      'const c = new BroadcastChannel("edit"); c.onmessage = e => postMessage(e.data); postMessage("ready")'
+    ], {type:"text/javascript"})));
+    broadcastWorker.onmessage = e => { if(e.data === "ready") sender.postMessage(19); else workerEcho = e.data; }; true`);
+  await until(() => evaluate(child, "workerEcho === 19"), "worker broadcast");
+  await evaluate(child, "broadcastWorker.terminate(), sender.close(), true");
   await evaluate(child, "editor.close(), true");
   await until(() => evaluate(child, "editor.closed"), "closed proxy");
   assert.equal(await evaluate(child, "open('/private', 'editor', 'noreferrer') === null"), true);
