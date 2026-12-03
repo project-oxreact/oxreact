@@ -58,16 +58,10 @@ async function nativeScreenshot(file, root, pack, bins) {
   try {
     await driver.waitForIdle(2);
     await driver.eval('document.dispatchEvent(new Event("TestRendered"))');
-    try {
-      await awaitPageResult(expr => driver.eval(expr), new InputDispatcher(nativeBackend(driver)), timeoutMs, ready, "reftest-wait");
-    } catch (error) {
-      if (error.message.startsWith("reftest-wait did not report completion") &&
-          file.includes("scrollbar-gutter-fullscreen-") &&
-          await driver.eval('typeof target === "undefined" && !!document.getElementById("target")')) {
-        throw new Error("Fullscreen callback cannot resolve the named element target");
-      }
-      throw error;
-    }
+    const probe = `window.__scrollbarReftestError ? {report: {error: window.__scrollbarReftestError}} : (${ready})`;
+    const result = await awaitPageResult(expr => driver.eval(expr),
+      new InputDispatcher(nativeBackend(driver)), timeoutMs, probe, "reftest-wait");
+    if (result.error) throw new Error(result.error);
     await driver.waitForIdle(2);
     return await driver.screenshot();
   } finally {
@@ -79,7 +73,12 @@ async function referencePairs(engine, entries, out, bins) {
   const work = fs.mkdtempSync(path.join(repoRoot, "target/scrollbar-wpt-"));
   let browser, server;
   try {
-    const { root } = stageVendorPages(vendorRoot, entries.map(([file]) => file))(work);
+    const { root, resources } = stageVendorPages(vendorRoot, entries.map(([file]) => file))(work);
+    if (engine === "native") {
+      // The upstream page can throw during parsing, before the first poll.
+      fs.appendFileSync(path.join(resources, "testdriver-vendor.js"),
+        '\nwindow.addEventListener("error", event => { window.__scrollbarReftestError ??= event.message; });\n');
+    }
     if (engine === "chromium") {
       server = await startStaticServer({ routes: [{ prefix: "/", dir: root }] });
       browser = await chromium.launch({ executablePath: findChromiumPath(),
@@ -151,7 +150,7 @@ export async function runScrollbars({ engine, out, filter = "" }) {
   const knownPairs = engine === "native" ? prerequisites.nativePairs : prerequisites.chromiumPairs;
   for (const entry of report.pairs.filter(entry => !entry.pass)) {
     const reason = knownPairs[entry.file];
-    const knownResult = reason === "fullscreen" ? entry.error === "Fullscreen callback cannot resolve the named element target"
+    const knownResult = reason === "activationHitTest" ? entry.error === "Uncaught Error: document.elementsFromPoint unsupported"
       : reason && entry.comparisons?.some(comparison => !comparison.pass);
     if (knownResult) entry.prerequisite = prerequisites.reasons[reason];
     else {
