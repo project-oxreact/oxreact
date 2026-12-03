@@ -33,6 +33,7 @@ fn packed_and_nested_blank_frames_have_live_related_windows() {
             );
             builds.set(builds.get() + 1);
             Ok(ChildDocumentServices {
+                canvas: None,
                 engine: Box::new(Engine::new(trace.clone())),
                 painter: Box::new(Paint(trace.clone())),
             })
@@ -108,6 +109,7 @@ fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
         }; Some((mime.into(), data.as_bytes().to_vec()))
     }), Box::new(StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap()),
         painter(), Instant::now, Default::default(), Some(Box::new(|root, quirks, base| Ok(ChildDocumentServices {
+                canvas: None,
             engine: Box::new(StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone()).unwrap()), painter: painter(),
         })))).unwrap();
     assert_eq!(
@@ -164,6 +166,7 @@ fn dev_frame_redirects_stay_on_the_app_origin_and_removal_cancels_load() {
         Default::default(),
         Some(Box::new(|root, quirks, base| {
             Ok(ChildDocumentServices {
+                canvas: None,
                 engine: Box::new(
                     StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone())
                         .unwrap(),
@@ -206,38 +209,41 @@ fn real_frame_runner(
     origin: Instant,
 ) -> (
     DocumentRunner<'_>,
+    Arc<FrameMailbox>,
     mpsc::Receiver<squark_types::render::ResourceMessage>,
 ) {
     support::initialize_v8();
     let (resources, updates) = resource_channel();
-    let painter = || Box::new(Paint(Trace::default()));
+    let mailbox = Arc::<FrameMailbox>::default();
     let runner = DocumentRunner::new_with_frame_factory(
         options(origin, true),
         pack.entry(DOCUMENT_PATH).unwrap().bytes,
         sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
         Box::new(StaticDocument::from_pack(pack, URL.parse().unwrap(), resources.clone()).unwrap()),
-        painter(),
+        Box::new(Painter::new(mailbox.clone(), resources.clone())),
         Instant::now,
         Default::default(),
         Some(Box::new(move |root, quirks, base| {
+            let resources = resources.child_document().unwrap();
             Ok(ChildDocumentServices {
+                canvas: None,
                 engine: Box::new(
                     StaticDocument::blank(pack, root, quirks, base.clone(), resources.clone())
                         .unwrap(),
                 ),
-                painter: painter(),
+                painter: Box::new(Painter::new(Arc::default(), resources)),
             })
         })),
     )
     .unwrap();
-    (runner, updates)
+    (runner, mailbox, updates)
 }
 
 #[test]
 fn same_origin_adoption_preserves_wrappers_reactions_and_engine_ownership() {
     let pack = domparser_tests::open_basic_pack();
     let origin = Instant::now();
-    let (mut runner, _updates) = real_frame_runner(&pack, origin);
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
     assert_eq!(runner.eval(r#"
         const childWindow = document.body.appendChild(document.createElement('iframe')).contentWindow;
         const child = childWindow.document, reactions = [];
@@ -273,7 +279,7 @@ fn same_origin_adoption_preserves_wrappers_reactions_and_engine_ownership() {
 fn child_layout_reads_flush_resized_ancestors_in_the_same_task() {
     let pack = domparser_tests::open_basic_pack();
     let origin = Instant::now();
-    let (mut runner, _updates) = real_frame_runner(&pack, origin);
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
     assert_eq!(
         runner
             .eval(
@@ -319,7 +325,7 @@ fn child_layout_reads_flush_resized_ancestors_in_the_same_task() {
 #[test]
 fn related_realms_clone_into_the_receiver_and_reject_foreign_dom_objects() {
     let pack = domparser_tests::open_basic_pack();
-    let (mut runner, _updates) = real_frame_runner(&pack, Instant::now());
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, Instant::now());
     assert_eq!(runner.eval(r#"
         const owner = document.body.appendChild(document.createElement('iframe'));
         const child = owner.contentWindow, foreign = child.document.body;
@@ -336,7 +342,7 @@ fn related_realms_clone_into_the_receiver_and_reject_foreign_dom_objects() {
 #[test]
 fn attached_and_navigated_frames_share_the_window_session() {
     let pack = domparser_tests::open_basic_pack();
-    let (mut runner, _updates) = real_frame_runner(&pack, Instant::now());
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, Instant::now());
     assert_eq!(
         runner
             .eval(
@@ -362,4 +368,204 @@ fn attached_and_navigated_frames_share_the_window_session() {
         ),
         r#"["sibling",[["preview","sibling",true]]]"#
     );
+}
+
+#[test]
+fn scroll_echo_reaches_only_the_addressed_frame_generation() {
+    use squark_types::DocumentId;
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, Instant::now());
+    runner
+        .eval(
+            r#"
+        const make = () => {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            frame.contentDocument.body.style.height = '2000px';
+            return frame;
+        };
+        const left = make(), right = make();
+        [left.contentDocument.body.offsetHeight, right.contentDocument.body.offsetHeight];
+    "#,
+        )
+        .unwrap();
+    let sample = |doc, y| ScrollOffset {
+        owner: DocumentId(doc).node(NodeId::from_raw(1)),
+        generation: 1,
+        offset: Point { x: 0., y },
+    };
+    runner
+        .scroll_sync(FrameId(1), 1, &[sample(1, 20.), sample(2, 45.)])
+        .unwrap();
+    assert_eq!(
+        runner
+            .eval("[scrollY, left.contentWindow.scrollY, right.contentWindow.scrollY]")
+            .unwrap(),
+        "[0,20,45]"
+    );
+    runner
+        .eval("left.remove(); globalThis.replacement = make()")
+        .unwrap();
+    runner
+        .scroll_sync(FrameId(2), 2, &[sample(1, 88.)])
+        .unwrap();
+    assert_eq!(
+        runner
+            .eval("[scrollY, replacement.contentWindow.scrollY, right.contentWindow.scrollY]")
+            .unwrap(),
+        "[0,0,45]"
+    );
+}
+
+#[test]
+fn a_child_only_change_and_removal_reach_one_window_mailbox() {
+    use squark_paint::{Damage, HitSnapshot, hit_test};
+    use squark_types::DocumentId;
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.style.cssText = 'position:absolute;left:20px;top:30px;width:100px;height:80px;border:0';
+        const d = f.contentDocument;
+        const block = d.body.appendChild(d.createElement('div'));
+        block.style.cssText = 'position:fixed;left:5px;top:5px;width:40px;height:30px;background:red';
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    let first = mailbox.take_latest().unwrap();
+    assert_eq!(first.id, FrameId(1));
+    let point = Point { x: 40., y: 50. };
+    let hit = hit_test(&HitSnapshot::new(&first), point).unwrap();
+    assert_ne!(hit.document, DocumentId::ROOT);
+    assert_eq!(hit.local, Point { x: 20., y: 20. });
+    assert_eq!(
+        runner
+            .eval("[document.elementFromPoint(40,50)===f, d.elementFromPoint(20,20)===block]")
+            .unwrap(),
+        "[true,true]"
+    );
+    runner.eval("block.style.backgroundColor='blue'").unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    let changed = mailbox.take_latest().unwrap();
+    assert_eq!(changed.id, FrameId(2));
+    assert!(
+        matches!(&changed.frame.damage, Damage::Rects {base,rects} if *base == first.id && !rects.is_empty() && rects.iter().all(|rect| rect.contains(point)))
+    );
+    runner.frame(tick(origin, 3, 48)).unwrap();
+    let same = mailbox.take_latest().unwrap();
+    assert!(Arc::ptr_eq(
+        &same.frame.display_list,
+        &changed.frame.display_list
+    ));
+    runner.eval("f.remove()").unwrap();
+    runner.frame(tick(origin, 4, 64)).unwrap();
+    let removed = mailbox.take_latest().unwrap();
+    assert_eq!(removed.id, FrameId(4));
+    assert!(
+        removed
+            .frame
+            .display_list
+            .iter()
+            .all(|i| i.document == DocumentId::ROOT)
+    );
+    assert!(
+        hit_test(&HitSnapshot::new(&removed), point)
+            .is_none_or(|item| item.document == DocumentId::ROOT)
+    );
+}
+
+#[test]
+fn a_child_observer_can_resize_a_sibling_and_replace_its_own_frame_before_commit() {
+    use squark_paint::{HitSnapshot, hit_test};
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        const make = (left) => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            f.style.cssText = 'border:0;position:absolute;top:0;left:'+left+'px;width:40px;height:60px';
+            const b = f.contentDocument.body;
+            b.style.cssText = 'margin:0;height:60px;background:red';
+            return f;
+        };
+        const earlier = make(0), later = make(150);
+        const first = earlier.contentWindow, second = later.contentWindow;
+        const events = [];
+        new second.ResizeObserver(() => {
+            events.push('resize');
+            earlier.style.width = '110px';
+            later.remove();
+            globalThis.replacement = make(190);
+        }).observe(second.document.body);
+        first.requestAnimationFrame(() => events.push('raf'));
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    let presented = mailbox.take_latest().unwrap();
+    let snapshot = HitSnapshot::new(&presented);
+    let hit = |x| hit_test(&snapshot, Point { x, y: 20. }).map(|hit| hit.document);
+    assert_eq!(hit(100.), Some(squark_types::DocumentId(1)));
+    assert_eq!(hit(200.), Some(squark_types::DocumentId(3)));
+    assert_ne!(hit(155.), Some(squark_types::DocumentId(2)));
+    assert_eq!(
+        runner
+            .eval("[events,first.innerWidth,replacement.contentWindow.innerWidth]")
+            .unwrap(),
+        r#"[["raf","resize"],110,40]"#
+    );
+    runner.eval("earlier.style.display = 'none'").unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    assert_eq!(runner.eval("first.innerWidth").unwrap(), "0");
+    let hidden = mailbox.take_latest().unwrap();
+    assert!(
+        hidden
+            .frame
+            .display_list
+            .iter()
+            .all(|item| item.document != squark_types::DocumentId(1))
+    );
+}
+
+#[test]
+fn child_intersection_observers_use_outer_clips_only_for_an_implicit_root() {
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        document.documentElement.style.overflow = 'hidden';
+        const clip = document.body.appendChild(document.createElement('div'));
+        clip.style.cssText = 'position:absolute;left:40px;top:20px;width:70px;height:90px;overflow:hidden';
+        const f = clip.appendChild(document.createElement('iframe'));
+        f.style.cssText = 'border:0;width:100px;height:80px;transform-origin:0 0;transform:scale(2);display:block';
+        const w = f.contentWindow,d = w.document;
+        d.documentElement.style.overflow = 'hidden';
+        const t = d.body.appendChild(d.createElement('div'));
+        t.style.cssText = 'position:absolute;left:0;top:0;width:100px;height:80px';
+        function create(root) {
+            const observer = new w.IntersectionObserver(() => {}, {root});
+            observer.observe(t);
+            return observer;
+        }
+        const implicit = create(null), explicit = create(d);
+        const read = o => o.takeRecords().map(e => [e.isIntersecting,
+            e.intersectionRect.width, e.intersectionRect.height, e.rootBounds.width, e.rootBounds.height]);
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert_eq!(
+        runner.eval("[read(implicit),read(explicit)]").unwrap(),
+        "[[[true,35,45,320,240]],[[true,100,80,100,80]]]"
+    );
+    runner.eval("clip.style.left='400px'").unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    assert_eq!(
+        runner.eval("[read(implicit),read(explicit)]").unwrap(),
+        "[[[false,0,0,320,240]],[]]"
+    );
+    runner.eval(r#"
+        clip.style.cssText = 'position:absolute;left:130px;top:20px;width:60px;height:60px;overflow:hidden;transform-origin:0 0;transform:rotate(45deg)';
+        f.style.transform = 'none';
+    "#).unwrap();
+    runner.frame(tick(origin, 3, 48)).unwrap();
+    assert_eq!(runner.eval("implicit.takeRecords().map(e => [e.intersectionRect.x,e.intersectionRect.y,e.intersectionRect.width,e.intersectionRect.height,e.intersectionRatio].map(Math.round))").unwrap(),"[[-30,-30,120,120,1]]");
 }

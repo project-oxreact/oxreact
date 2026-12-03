@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    NodeId, Point, Size,
+    DocumentId, NodeId, Point, Size,
     fragment::{FragmentTree, MirrorRead},
 };
 
@@ -120,14 +120,46 @@ pub enum DragImageFallback {
     Canvas { id: NodeId, size: Size },
 }
 
+/// An active iframe generation and its layout snapshot at the window commit.
+pub struct EmbeddedDocument<'a> {
+    pub id: DocumentId,
+    pub owner: crate::DocumentNode,
+    pub fragments: &'a FragmentTree,
+    pub mirror: &'a dyn MirrorRead,
+}
+
+impl fmt::Debug for EmbeddedDocument<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddedDocument")
+            .field("id", &self.id)
+            .field("owner", &self.owner)
+            .field("generation", &self.fragments.generation)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Document-thread paint hooks. Only the render-side crates see the resulting frame.
 pub trait FramePainter {
+    fn document_id(&self) -> DocumentId {
+        DocumentId::ROOT
+    }
+
     fn commit(
         &mut self,
         tick: &FrameTick,
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
     ) -> Result<FrameId, PaintError>;
+
+    fn commit_documents(
+        &mut self,
+        tick: &FrameTick,
+        fragments: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        _children: &[EmbeddedDocument<'_>],
+    ) -> Result<FrameId, PaintError> {
+        self.commit(tick, fragments, mirror)
+    }
 
     fn hit_test(
         &self,
@@ -226,6 +258,8 @@ pub struct Bitmap {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResourceUpdate {
+    /// Stop using the document at this prefix. Earlier frames retain their versions.
+    RetireDocument,
     /// An immutable font instance used by shaped Canvas 2D runs. Publish
     /// it before the first canvas submission that references its ID.
     PutFont {
@@ -264,6 +298,7 @@ pub enum ResourceUpdate {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceMessage {
+    pub document: DocumentId,
     pub seq: ResourceSeq,
     pub update: ResourceUpdate,
 }
@@ -271,9 +306,34 @@ pub struct ResourceMessage {
 /// Clones share one ordered stream. The document thread sends worker
 /// results through this stream before committing a dependent frame.
 #[derive(Clone, Debug)]
-pub struct ResourceSender {
-    sender: Option<mpsc::Sender<ResourceMessage>>,
-    watermark: Arc<Mutex<ResourceSeq>>,
+pub struct ResourceSender(Arc<DocumentResources>);
+
+#[derive(Debug)]
+struct DocumentResources {
+    document: DocumentId,
+    stream: Arc<ResourceStream>,
+}
+
+#[derive(Debug)]
+struct ResourceStream {
+    sender: mpsc::Sender<ResourceMessage>,
+    state: Mutex<StreamState>,
+}
+
+#[derive(Debug, Default)]
+struct StreamState {
+    seq: ResourceSeq,
+    last_document: u64,
+}
+
+impl Drop for DocumentResources {
+    fn drop(&mut self) {
+        if self.document != DocumentId::ROOT {
+            let _ = self
+                .stream
+                .send(self.document, ResourceUpdate::RetireDocument);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,50 +355,78 @@ impl std::error::Error for ResourceSendError {}
 
 pub fn resource_channel() -> (ResourceSender, mpsc::Receiver<ResourceMessage>) {
     let (sender, receiver) = mpsc::channel();
-    (
-        ResourceSender {
-            sender: Some(sender),
-            watermark: Arc::new(Mutex::new(ResourceSeq(0))),
-        },
-        receiver,
-    )
+    (ResourceSender::root(sender), receiver)
+}
+
+impl ResourceStream {
+    fn send(
+        &self,
+        document: DocumentId,
+        update: ResourceUpdate,
+    ) -> Result<ResourceSeq, ResourceSendError> {
+        let mut state = self.state.lock().expect("resource sequence lock poisoned");
+        let seq = ResourceSeq(
+            state
+                .seq
+                .0
+                .checked_add(1)
+                .ok_or(ResourceSendError::SequenceExhausted)?,
+        );
+        self.sender
+            .send(ResourceMessage {
+                document,
+                seq,
+                update,
+            })
+            .map_err(|_| ResourceSendError::Disconnected)?;
+        state.seq = seq;
+        Ok(seq)
+    }
 }
 
 impl ResourceSender {
-    /// Layout-only documents have no presented resource prefix. Consume their
-    /// uploads immediately so local resource keys cannot affect a window.
-    pub fn unpublished() -> Self {
-        Self {
-            sender: None,
-            watermark: Default::default(),
-        }
+    fn root(sender: mpsc::Sender<ResourceMessage>) -> Self {
+        Self(Arc::new(DocumentResources {
+            document: DocumentId::ROOT,
+            stream: Arc::new(ResourceStream {
+                sender,
+                state: Default::default(),
+            }),
+        }))
+    }
+
+    /// Allocate a fresh resource owner on the same ordered window queue.
+    pub fn child_document(&self) -> Result<Self, ResourceSendError> {
+        let stream = &self.0.stream;
+        let mut state = stream
+            .state
+            .lock()
+            .expect("resource sequence lock poisoned");
+        state.last_document = state
+            .last_document
+            .checked_add(1)
+            .ok_or(ResourceSendError::SequenceExhausted)?;
+        Ok(Self(Arc::new(DocumentResources {
+            document: DocumentId(state.last_document),
+            stream: stream.clone(),
+        })))
+    }
+
+    pub fn document(&self) -> DocumentId {
+        self.0.document
     }
 
     pub fn send(&self, update: ResourceUpdate) -> Result<ResourceSeq, ResourceSendError> {
-        let Some(sender) = &self.sender else {
-            return Ok(ResourceSeq(0));
-        };
-        let mut watermark = self
-            .watermark
-            .lock()
-            .expect("resource sequence lock poisoned");
-        let next = watermark
-            .0
-            .checked_add(1)
-            .ok_or(ResourceSendError::SequenceExhausted)?;
-        let seq = ResourceSeq(next);
-        sender
-            .send(ResourceMessage { seq, update })
-            .map_err(|_| ResourceSendError::Disconnected)?;
-        *watermark = seq;
-        Ok(seq)
+        self.0.stream.send(self.document(), update)
     }
 
     pub fn watermark(&self) -> ResourceSeq {
-        *self
-            .watermark
+        self.0
+            .stream
+            .state
             .lock()
             .expect("resource sequence lock poisoned")
+            .seq
     }
 }
 
@@ -347,19 +435,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unpublished_uploads_release_their_payload_without_advancing_a_prefix() {
-        let resources = ResourceSender::unpublished();
-        let stream: Arc<[u8]> = vec![1, 2, 3].into();
-        let observer = Arc::downgrade(&stream);
-        let seq = resources
-            .send(ResourceUpdate::SubmitCanvas {
-                id: NodeId::from_raw(1),
-                stream,
-            })
-            .unwrap();
-        assert_eq!(seq, ResourceSeq(0));
-        assert_eq!(resources.watermark(), seq);
-        assert!(observer.upgrade().is_none());
+    fn document_resources_retire_once_after_the_last_sender_in_queue_order() {
+        let (root, incoming) = resource_channel();
+        let child = root.child_document().unwrap();
+        let last = child.clone();
+        let sibling = root.child_document().unwrap();
+        let id = child.document();
+        let update = ResourceUpdate::ResizeCanvas {
+            id: NodeId::from_raw(7),
+            size: [2, 3],
+        };
+        child.send(update.clone()).unwrap();
+        drop(child);
+        sibling.send(update).unwrap();
+        drop(last);
+        let messages: Vec<_> = incoming.try_iter().collect();
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| (m.document, m.seq.0))
+                .collect::<Vec<_>>(),
+            [(id, 1), (sibling.document(), 2), (id, 3)]
+        );
+        assert_eq!(messages[2].update, ResourceUpdate::RetireDocument);
+        assert_ne!(id, sibling.document());
+        assert_eq!(root.watermark(), ResourceSeq(3));
     }
 
     #[test]

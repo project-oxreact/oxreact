@@ -29,6 +29,7 @@ use crate::{
 };
 
 pub struct ChildDocumentServices<'engine> {
+    pub canvas: Option<Box<dyn crate::CanvasBackend>>,
     pub engine: Box<dyn DocumentEngine + 'engine>,
     pub painter: Box<dyn FramePainter + 'engine>,
 }
@@ -86,12 +87,12 @@ pub(super) fn retired(scope: &PinScope) -> bool {
 
 struct Child<'engine> {
     parent: ContextKey,
-    owner: NodeId,
+    owner: squark_types::DocumentNode,
     opaque: bool,
     live: Live,
     // Pin the bridge until the scheduler has left the retired context.
     context: Global<v8::Context>,
-    _bridge: Box<RefCell<Bridge<'engine>>>,
+    bridge: Box<RefCell<Bridge<'engine>>>,
 }
 
 pub(super) struct FrameTree<'engine> {
@@ -213,10 +214,17 @@ impl<'engine> FrameTree<'engine> {
         };
         let token = parent.get_security_token(scope);
         let services = (self.factory)(ROOT, quirks, &base)?;
-        let (tick, media) = with_bridge(scope, |bridge| (bridge.input.tick, bridge.input.media));
+        let (tick, media, parent_document) = with_bridge(scope, |bridge| {
+            (
+                bridge.input.tick,
+                bridge.input.media,
+                bridge.painter.document_id(),
+            )
+        });
         let mut sources =
             ScriptSources::from(self.sources.clone()).with_shutdown(self.shutdown.clone());
         if !opaque {
+            sources.canvas = services.canvas;
             sources.session.clone_from(&self.session);
             sources.storage_root.clone_from(&self.storage);
         } else {
@@ -240,7 +248,7 @@ impl<'engine> FrameTree<'engine> {
             .borrow()
             .values()
             .find(|child| {
-                child.live.0.get() && child.parent == parent_key && child.owner == owner_id
+                child.live.0.get() && child.parent == parent_key && child.owner.node == owner_id
             })
             .map(|child| (child.context.clone(), child.opaque));
         let context = if let Some((old, was_opaque)) = old {
@@ -294,11 +302,11 @@ impl<'engine> FrameTree<'engine> {
                     key,
                     Child {
                         parent: parent_key,
-                        owner: owner_id,
+                        owner: parent_document.node(owner_id),
                         opaque,
                         live,
                         context: Global::new(scope, context),
-                        _bridge: bridge,
+                        bridge,
                     },
                 );
             })
@@ -337,6 +345,34 @@ impl<'engine> FrameTree<'engine> {
         outcome
     }
 
+    /// Keep native engine snapshots borrowed only during the synchronous paint call.
+    pub(super) fn with_snapshots<R>(
+        &self,
+        paint: impl FnOnce(&[squark_types::render::EmbeddedDocument<'_>]) -> R,
+    ) -> R {
+        let children = self.children.borrow();
+        let bridges: Vec<_> = children
+            .values()
+            .filter(|child| child.live.0.get())
+            .map(|child| (child.owner, child.bridge.borrow()))
+            .collect();
+        let snapshots: Vec<_> = bridges
+            .iter()
+            .filter_map(|(owner, bridge)| {
+                let (fragments, mirror) = bridge.engine.snapshot();
+                fragments.nodes.contains_key(&fragments.root).then(|| {
+                    squark_types::render::EmbeddedDocument {
+                        id: bridge.painter.document_id(),
+                        owner: *owner,
+                        fragments,
+                        mirror,
+                    }
+                })
+            })
+            .collect();
+        paint(&snapshots)
+    }
+
     fn retire_children(
         &self,
         scope: &mut PinScope,
@@ -348,7 +384,7 @@ impl<'engine> FrameTree<'engine> {
         let mut removed: Vec<_> = children
             .iter()
             .filter_map(|(&key, child)| {
-                (child.parent == parent && child.owner == owner && child.live.0.replace(false))
+                (child.parent == parent && child.owner.node == owner && child.live.0.replace(false))
                     .then_some(key)
             })
             .collect();
@@ -356,7 +392,7 @@ impl<'engine> FrameTree<'engine> {
         let root_parent = parent;
         while let Some(parent) = removed.pop() {
             let child = &children[&parent];
-            let detach = !reuse || child.owner != owner || child.parent != root_parent;
+            let detach = !reuse || child.owner.node != owner || child.parent != root_parent;
             contexts.push((child.context.clone(), detach));
             for (&key, child) in children.iter() {
                 if child.parent == parent && child.live.0.replace(false) {
@@ -429,7 +465,12 @@ impl DocumentRunner<'_> {
                 });
             }
         }
-        self.children.append(&mut added);
+        if !added.is_empty() {
+            self.children.append(&mut added);
+            // A child can create another iframe in its initial load handler.
+            // Contexts were allocated parent first, even if the inner load finished first.
+            self.children.sort_by_key(|realm| realm.key);
+        }
         for key in retired {
             if let Some(index) = self.children.iter().position(|child| child.key == key) {
                 self.isolate.retire(self.children.remove(index));

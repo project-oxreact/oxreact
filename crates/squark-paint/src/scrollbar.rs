@@ -595,7 +595,7 @@ mod tests {
         let port = Rect::new(15.5, 8.25, 103.5, 83.75);
         let mut node = ScrollNode {
             parent: ScrollId(0),
-            owner: squark_types::NodeId::NONE,
+            owner: squark_types::DocumentId::ROOT.node(squark_types::NodeId::NONE),
             space: TransformId(0),
             scrollport: port,
             overflow: Rect::new(-85., 8.25, 204., 278.75),

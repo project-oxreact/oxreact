@@ -416,6 +416,7 @@ mod tests {
         let resize = |scene: &mut StaticRenderer, seq, size| {
             scene
                 .apply_resources([ResourceMessage {
+                    document: squark_types::DocumentId::ROOT,
                     seq: ResourceSeq(seq),
                     update: ResourceUpdate::ResizeCanvas { id, size },
                 }])

@@ -46,6 +46,23 @@ pub(super) fn is_embedded(scope: &PinScope) -> bool {
     scope.context_slot::<Embedding>().is_some()
 }
 
+/// Read the final layout snapshots from the observer's parent up to the window.
+pub(super) fn intersection_ancestors(
+    scope: &mut PinScope,
+    chain: &mut Vec<squark_types::engine::IntersectionEmbedding>,
+) {
+    let Some(embedding) = scope.context_slot::<Embedding>() else {
+        return;
+    };
+    let owner = embedding.owner;
+    let context = Local::new(scope, &embedding.parent);
+    let scope = &mut ContextScope::new(scope, context);
+    if let Some(frame) = with_bridge(scope, |bridge| bridge.engine.intersection_embedding(owner)) {
+        chain.push(frame);
+        intersection_ancestors(scope, chain);
+    }
+}
+
 /// Flush from the outermost document inward. The owner can have resized in
 /// this very JS task, before the window's next rendering opportunity.
 pub(super) fn sync(scope: &mut PinScope) -> Result<(), DocumentError> {

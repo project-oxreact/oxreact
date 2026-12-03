@@ -356,7 +356,8 @@ impl Prepared {
                     stop_range,
                     repeating,
                 } => {
-                    let resource = resources.get(ResourceKey::Gradient(*key), prefix)?;
+                    let resource =
+                        resources.get(item.document, ResourceKey::Gradient(*key), prefix)?;
                     let place = &resource.levels[0];
                     let shape =
                         snap_shape(*shape, scene.matrices[props.transform.0 as usize], scale);
@@ -385,7 +386,8 @@ impl Prepared {
                         }
                     }
                     BackgroundImage::Image(key) => {
-                        let resource = resources.get(ResourceKey::Image(key), prefix)?;
+                        let resource =
+                            resources.get(item.document, ResourceKey::Image(key), prefix)?;
                         let [_, _, w, h] = resource.levels[0].rect;
                         let intrinsic = Size {
                             width: w as f32,
@@ -415,10 +417,10 @@ impl Prepared {
                 Primitive::Image(image) => {
                     let resource = match image.source {
                         ImageSource::Decoded(key) => {
-                            resources.get(ResourceKey::Image(key), prefix)?
+                            resources.get(item.document, ResourceKey::Image(key), prefix)?
                         }
                         ImageSource::Canvas { id, .. } => {
-                            let Some(canvas) = resources.canvas(id, prefix) else {
+                            let Some(canvas) = resources.canvas(item.document, id, prefix) else {
                                 continue;
                             };
                             canvas
@@ -451,7 +453,8 @@ impl Prepared {
                 }
                 Primitive::GlyphRun(run) => {
                     for &(key, position) in &run.glyphs {
-                        let resource = resources.get(ResourceKey::Glyph(key), prefix)?;
+                        let resource =
+                            resources.get(item.document, ResourceKey::Glyph(key), prefix)?;
                         let Some(placed) = resource.levels.first() else {
                             continue;
                         };

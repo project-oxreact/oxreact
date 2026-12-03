@@ -120,7 +120,7 @@ impl<'engine> DocumentRunner<'engine> {
         let mut budget = MAX_IDLE_PERIOD_MS;
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             self.isolate.enter(realm, |scope, realm| {
-                if super::frames::retired(scope) {
+                if !realm.is_active(scope) {
                     return Ok(());
                 }
                 realm.dispatch_media(scope)?;
@@ -140,7 +140,7 @@ impl<'engine> DocumentRunner<'engine> {
                 break;
             }
             self.isolate.enter(realm, |scope, realm| {
-                if super::frames::retired(scope) {
+                if !realm.is_active(scope) {
                     return;
                 }
                 if let Err(error) = realm
@@ -231,7 +231,7 @@ impl Realm {
         scope: &mut PinScope<'_, '_>,
         tick: FrameTick,
     ) -> Result<(), DocumentError> {
-        if super::frames::retired(scope) {
+        if !self.is_active(scope) {
             return Ok(());
         }
         if std::mem::take(&mut self.viewport_changed) {

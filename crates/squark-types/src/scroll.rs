@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Scroll offsets shared by the compositor, squark-js and the engine.
 
-use crate::{NodeId, Point};
+use crate::{DocumentNode, Point};
 
 /// One scroll container's offset, with the generation that orders it.
 ///
@@ -11,7 +11,7 @@ use crate::{NodeId, Point};
 /// it applied for that owner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollOffset {
-    pub owner: NodeId,
+    pub owner: DocumentNode,
     pub offset: Point,
     pub generation: u64,
 }
@@ -30,7 +30,7 @@ mod tests {
     #[test]
     fn newer_generations_win() {
         let o = ScrollOffset {
-            owner: NodeId::new(1, 0).unwrap(),
+            owner: crate::DocumentId::ROOT.node(crate::NodeId::new(1, 0).unwrap()),
             offset: Point { x: 0.0, y: 10.0 },
             generation: 3,
         };

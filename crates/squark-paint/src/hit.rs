@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use std::{sync::Arc, time::Instant};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use kurbo::Shape;
 use squark_types::{
-    NodeId, Point, Rect, Size,
+    DocumentId, DocumentNode, NodeId, Point, Rect, Size,
     fragment::Cursor,
     host::ListenerFlags,
     render::{FrameId, Viewport},
@@ -16,21 +16,23 @@ use crate::{
     properties::{StickyNode, multiply, translation},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct HitTestTree {
+    pub(crate) document_spaces: Arc<BTreeMap<DocumentId, crate::TransformId>>,
     /// Back-to-front CSS paint order.
     pub regions: Arc<[HitRegion]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitRegion {
+    pub document: squark_types::DocumentId,
     pub target: NodeId,
     pub props: PropertyRefs,
     pub shape: RoundedRect,
     pub cursor: Cursor,
     pub pointer_events: bool,
     pub listeners: ListenerFlags,
-    pub scroll_chain: Box<[NodeId]>,
+    pub scroll_chain: Box<[DocumentNode]>,
     pub scrollbar: Option<ScrollbarRegion>,
 }
 
@@ -51,12 +53,14 @@ pub struct ScrollbarHit<'a> {
     pub geometry: Option<crate::ScrollbarGeometry>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
+    pub document: squark_types::DocumentId,
+    pub local: Point,
     pub target: NodeId,
     pub cursor: Cursor,
     pub listeners: ListenerFlags,
-    pub scroll_chain: Box<[NodeId]>,
+    pub scroll_chain: Box<[DocumentNode]>,
 }
 
 #[derive(Debug)]
@@ -81,6 +85,13 @@ impl HitSnapshot {
             sampled_at: None,
         }
     }
+    /// Convert any window CSS point to a presented document's viewport, including
+    /// coalesced samples and captured pointers outside the iframe's hit region.
+    pub fn document_point(&self, document: DocumentId, css: Point) -> Option<Point> {
+        let space = self.regions.document_spaces.get(&document)?;
+        self.resolved.inverse[space.0 as usize]?.project(css)
+    }
+
     pub fn scrollbar_at(&self, point: Point) -> Option<ScrollbarHit<'_>> {
         if !Rect::new(0., 0., self.viewport.css.width, self.viewport.css.height).contains(point) {
             return None;
@@ -93,7 +104,7 @@ impl HitSnapshot {
     /// the viewport and across resize. The latest presentation supplies the range.
     pub fn captured_scrollbar(
         &self,
-        owner: NodeId,
+        owner: DocumentNode,
         slot: usize,
         point: Point,
     ) -> Option<ScrollbarHit<'_>> {
@@ -141,6 +152,8 @@ pub fn hit_test(snapshot: &HitSnapshot, css: Point) -> Option<Hit> {
         css,
     )?;
     Some(Hit {
+        document: region.document,
+        local: snapshot.document_point(region.document, css)?,
         target: region.target,
         cursor: region.cursor,
         listeners: region.listeners,

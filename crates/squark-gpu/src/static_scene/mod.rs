@@ -166,8 +166,18 @@ impl StaticRenderer {
         prefix: ResourceSeq,
         region: Option<([i32; 2], [u32; 2])>,
     ) -> Result<CanvasPixels, Error> {
+        self.read_document_canvas(squark_types::DocumentId::ROOT, id, prefix, region)
+    }
+
+    pub fn read_document_canvas(
+        &self,
+        document: squark_types::DocumentId,
+        id: NodeId,
+        prefix: ResourceSeq,
+        region: Option<([i32; 2], [u32; 2])>,
+    ) -> Result<CanvasPixels, Error> {
         self.resources.verify_prefix(prefix)?;
-        let bitmap = self.resources.canvas_bitmap(id, prefix);
+        let bitmap = self.resources.canvas_bitmap(document, id, prefix);
         let bounds = bitmap.map_or([0, 0], |bitmap| [bitmap.width(), bitmap.height()]);
         let (origin, size) = region.unwrap_or(([0, 0], bounds));
         let clipped = [0, 1].map(|axis| {
