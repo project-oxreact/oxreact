@@ -10,7 +10,10 @@ use ring::rand::{SecureRandom, SystemRandom};
 use url::Url;
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue};
 
-use crate::bindings::{set, string, throw, unsigned};
+use crate::{
+    bindings::{set, string, throw, unsigned},
+    context_slots::ContextSlots,
+};
 
 #[derive(Clone, Debug)]
 pub struct BlobAsset {
@@ -44,7 +47,7 @@ impl BlobRegistry {
 
 pub(crate) fn registry<'a>(scope: &'a PinScope<'_, '_>) -> &'a BlobRegistry {
     &scope
-        .get_slot::<Data>()
+        .context_slot::<Data>()
         .expect("data bindings installed")
         .registry
 }
@@ -112,7 +115,7 @@ pub(crate) fn install(
     document: &Url,
     registry: BlobRegistry,
 ) -> Option<()> {
-    scope.set_slot(Data {
+    scope.set_context_slot(Data {
         origin: document.origin().ascii_serialization(),
         registry,
         decoders: TextDecoders::default(),
@@ -150,7 +153,9 @@ fn blob_register(
         throw(scope, "invalid blob URL arguments", false);
         return;
     };
-    let data = scope.get_slot::<Data>().expect("data bindings installed");
+    let data = scope
+        .context_slot::<Data>()
+        .expect("data bindings installed");
     let url = data.registry.register(
         &data.origin,
         BlobAsset {
@@ -217,7 +222,7 @@ fn text_decoder_open(
     };
     let ignore_bom = args.get(1).is_true();
     let decoders = &mut scope
-        .get_slot_mut::<Data>()
+        .context_slot_mut::<Data>()
         .expect("data bindings installed")
         .decoders;
     decoders.next = decoders.next.wrapping_add(1).max(1);
@@ -247,7 +252,7 @@ fn text_decoder_decode(
     let flush = args.get(2).is_true();
     let fatal = args.get(3).is_true();
     let Some(state) = scope
-        .get_slot_mut::<Data>()
+        .context_slot_mut::<Data>()
         .expect("data bindings installed")
         .decoders
         .open
@@ -273,7 +278,7 @@ fn text_decoder_close(
 ) {
     if let Some(id) = unsigned(args.get(0)) {
         scope
-            .get_slot_mut::<Data>()
+            .context_slot_mut::<Data>()
             .expect("data bindings installed")
             .decoders
             .open

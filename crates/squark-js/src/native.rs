@@ -19,7 +19,10 @@ use std::{
 use squark_types::native::{NativeCall, NativeDispatcher, NativeEvents, NativeResult};
 use v8::{FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 
-use crate::bindings::{set, string, throw, unsigned};
+use crate::{
+    bindings::{set, string, throw, unsigned},
+    context_slots::ContextSlots,
+};
 
 enum Message {
     Reply { id: u32, result: NativeResult },
@@ -94,7 +97,7 @@ pub(crate) fn install(
     let inbox = Arc::new(Inbox::default());
     dispatcher.attach(inbox.clone());
     let modules = dispatcher.modules();
-    scope.set_slot(Native { dispatcher, inbox });
+    scope.set_context_slot(Native { dispatcher, inbox });
     let names = modules
         .iter()
         .map(|name| v8::String::new(scope, name).map(Into::into))
@@ -123,7 +126,7 @@ fn native_invoke(
         throw(scope, "invalid native call", false);
         return;
     };
-    let Some(native) = scope.get_slot::<Native>() else {
+    let Some(native) = scope.context_slot::<Native>() else {
         throw(scope, "native modules are not available", false);
         return;
     };
@@ -135,7 +138,7 @@ fn native_invoke(
 }
 
 pub(crate) fn set_waker(scope: &mut PinScope<'_, '_>, wake: impl Fn() + Send + Sync + 'static) {
-    if let Some(native) = scope.get_slot::<Native>() {
+    if let Some(native) = scope.context_slot::<Native>() {
         *native
             .inbox
             .wake
@@ -145,13 +148,13 @@ pub(crate) fn set_waker(scope: &mut PinScope<'_, '_>, wake: impl Fn() + Send + S
 }
 
 pub(crate) fn wakeup(scope: &mut PinScope<'_, '_>) -> Option<Duration> {
-    let native = scope.get_slot::<Native>()?;
+    let native = scope.context_slot::<Native>()?;
     (!native.inbox.is_empty()).then_some(Duration::ZERO)
 }
 
 /// Drop events and replies that arrive after the document stops.
 pub(crate) fn close(scope: &mut PinScope<'_, '_>) {
-    if let Some(native) = scope.get_slot::<Native>() {
+    if let Some(native) = scope.context_slot::<Native>() {
         native.inbox.closed.store(true, Ordering::Release);
     }
 }
@@ -159,7 +162,7 @@ pub(crate) fn close(scope: &mut PinScope<'_, '_>) {
 /// The next message for squark-dom's native dispatcher:
 /// `["reply", id, ok, json]` or `["event", name, json]`.
 pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
-    let message = scope.get_slot::<Native>()?.inbox.pop()?;
+    let message = scope.context_slot::<Native>()?.inbox.pop()?;
     let values: Vec<Local<Value>> = match message {
         Message::Reply { id, result } => {
             let (ok, json) = match result {
