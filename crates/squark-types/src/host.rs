@@ -56,7 +56,13 @@ pub type WindowReceiver = Box<dyn Fn(WindowDelivery) + Send + Sync>;
 /// Host capabilities bound to one top-level document. Resolve relative URLs
 /// against the caller before opening. Reservation returns synchronously; a
 /// failed asynchronous creation marks the returned handle closed.
+pub type StorageEntries = Vec<(Vec<u16>, Vec<u16>)>;
+/// One top-level session, indexed by document origin. Frame realms inherit
+/// the same session and an auxiliary window with an opener copies the map.
+pub type WindowSession = std::sync::Mutex<std::collections::HashMap<String, StorageEntries>>;
+
 pub trait WindowContext: Send + Sync {
+    fn session(&self) -> Arc<WindowSession>;
     fn current(&self) -> Arc<dyn AuxiliaryWindow>;
     fn opener(&self) -> Option<Arc<dyn AuxiliaryWindow>>;
     fn receive(&self, receiver: WindowReceiver);

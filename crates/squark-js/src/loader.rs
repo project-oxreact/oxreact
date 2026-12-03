@@ -27,6 +27,7 @@ type RuntimeLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 /// the same lookups from their own threads.
 pub struct ScriptSources {
     pub origins: crate::AppOrigins,
+    pub(crate) session: Arc<squark_types::host::WindowSession>,
     /// Top-level window capabilities. Workers have no browsing context.
     pub window_context: Option<Arc<dyn squark_types::host::WindowContext>>,
     pack: Arc<PackLookup>,
@@ -48,6 +49,7 @@ impl ScriptSources {
     ) -> Self {
         Self {
             window_context: None,
+            session: Default::default(),
             origins: Default::default(),
             pack: Arc::new(pack),
             runtime: Arc::new(runtime),
@@ -142,6 +144,7 @@ impl From<SharedSources> for ScriptSources {
     fn from(shared: SharedSources) -> Self {
         Self {
             window_context: None,
+            session: Default::default(),
             pack: shared.pack,
             origins: shared.origins,
             runtime: shared.runtime,

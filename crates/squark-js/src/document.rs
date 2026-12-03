@@ -268,6 +268,7 @@ struct Realm {
 
 pub struct DocumentRunner<'engine> {
     origins: crate::AppOrigins,
+    session: Arc<squark_types::host::WindowSession>,
     realm: Realm,
     children: Vec<Realm>,
     next_turn: usize,
@@ -330,6 +331,11 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<Self, DocumentError> {
         let shutdown = sources.shutdown.clone();
         shutdown.check()?;
+        let mut sources = sources;
+        if let Some(window) = &sources.window_context {
+            sources.session = window.session();
+        }
+        let session = sources.session.clone();
         let origins = sources.origins.clone();
         let mut isolate = DocumentIsolate::new();
         let mut realm = isolate.bootstrap(RealmInit {
@@ -352,6 +358,7 @@ impl<'engine> DocumentRunner<'engine> {
         })?;
         Ok(Self {
             origins,
+            session,
             children: Vec::new(),
             next_turn: 0,
             wake_sender: None,

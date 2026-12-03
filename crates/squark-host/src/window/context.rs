@@ -44,10 +44,15 @@ impl Lease {
         opener: Option<Arc<Handle>>,
         script_opened: bool,
     ) -> Self {
+        let session = opener
+            .as_ref()
+            .map(|w| w.session.lock().unwrap().clone())
+            .unwrap_or_default();
         let group = opener.as_ref().map(|w| w.group.clone()).unwrap_or_default();
         Self {
             handle: Arc::new(Handle {
                 group,
+                session: Arc::new(Mutex::new(session)),
                 name: Default::default(),
                 inbox: Default::default(),
                 id,
@@ -74,6 +79,7 @@ struct Inbox {
 }
 
 pub(super) struct Handle {
+    session: Arc<squark_types::host::WindowSession>,
     group: Arc<Mutex<Vec<Weak<Handle>>>>,
     name: Mutex<String>,
     inbox: Mutex<Inbox>,
@@ -140,6 +146,9 @@ impl Context {
 }
 
 impl WindowContext for Context {
+    fn session(&self) -> Arc<squark_types::host::WindowSession> {
+        self.current.session.clone()
+    }
     fn current(&self) -> Arc<dyn AuxiliaryWindow> {
         self.current.clone()
     }

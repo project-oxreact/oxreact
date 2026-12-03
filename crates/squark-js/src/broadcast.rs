@@ -21,7 +21,13 @@ struct Hub {
     channels: BTreeMap<u32, Subscription>,
 }
 
-type Subscription = (String, String, Weak<Mutex<Inbox>>);
+#[derive(Debug, PartialEq)]
+enum Topic {
+    Channel(String),
+    Storage(Option<usize>),
+}
+
+type Subscription = (String, Topic, Weak<Mutex<Inbox>>);
 
 #[derive(Default)]
 struct Inbox {
@@ -78,6 +84,17 @@ fn open(
     ) else {
         return;
     };
+    rv.set_uint32(subscribe(scope, Topic::Channel(name), f));
+}
+
+pub(crate) fn storage_listener(
+    scope: &mut PinScope<'_, '_>,
+    session: Option<usize>,
+    f: Local<'_, Function>,
+) -> u32 {
+    subscribe(scope, Topic::Storage(session), f)
+}
+fn subscribe(scope: &mut PinScope<'_, '_>, topic: Topic, f: Local<'_, Function>) -> u32 {
     let callback = Global::new(scope, f);
     let state = scope.context_slot_mut::<State>().unwrap();
     let mut hub = state.hub.0.lock().unwrap();
@@ -88,10 +105,10 @@ fn open(
     let id = hub.next;
     hub.channels.insert(
         id,
-        (state.origin.clone(), name, Arc::downgrade(&state.inbox)),
+        (state.origin.clone(), topic, Arc::downgrade(&state.inbox)),
     );
     state.callbacks.insert(id, callback);
-    rv.set_uint32(id);
+    id
 }
 
 fn close(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, _: ReturnValue<'_>) {
@@ -108,15 +125,27 @@ fn post(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, _: Re
     let Some(id) = unsigned(args.get(0)) else {
         return;
     };
+    let state = scope.context_slot::<State>().unwrap();
+    let own = state.callbacks.contains_key(&id)
+        && state
+            .hub
+            .0
+            .lock()
+            .unwrap()
+            .channels
+            .get(&id)
+            .is_some_and(|(_, topic, _)| matches!(topic, Topic::Channel(_)));
+    if own {
+        publish(scope, id, args.get(1));
+    }
+}
+
+pub(crate) fn publish(scope: &mut PinScope<'_, '_>, id: u32, data: Local<'_, v8::Value>) {
     let empty = v8::undefined(scope).into();
-    let Some(message) = clone_value::serialize_message(scope, args.get(1), empty).map(Arc::new)
-    else {
+    let Some(message) = clone_value::serialize_message(scope, data, empty).map(Arc::new) else {
         return;
     };
     let state = scope.context_slot::<State>().unwrap();
-    if !state.callbacks.contains_key(&id) {
-        return;
-    }
     let hub = state.hub.0.lock().unwrap();
     let Some((origin, name, _)) = hub.channels.get(&id) else {
         return;

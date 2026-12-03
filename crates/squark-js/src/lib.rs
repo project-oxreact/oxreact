@@ -11,6 +11,7 @@ mod broadcast;
 #[derive(Clone, Default, Debug)]
 pub struct AppOrigins {
     broadcast: broadcast::BroadcastHub,
+    storage: storage::StorageAreas,
 }
 pub mod bootstrap;
 mod canvas;

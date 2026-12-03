@@ -45,12 +45,22 @@ try {
     assert.fail(description);
   }
   const readyOther = () => until(async () => (await list()).find(w => w.ready && ![child, main.windowId].includes(w.windowId)), "new document");
+  await evaluate(child, "sessionStorage.setItem('draft', 'initial'), true");
   assert.deepEqual(await evaluate(child, `globalThis.editor = open("notes", "editor"),
     [editor.closed, typeof editor.document, open("", "editor") === editor, open("/other.html") === null]`),
     [false, "undefined", true, true]);
   const {windowId: editor} = await readyOther();
   assert.deepEqual(await evaluate(editor, "[location.pathname, window.name, opener.closed, typeof opener.document]"),
     ["/draw/notes", "editor", false, "undefined"]);
+  assert.equal(await evaluate(editor, "sessionStorage.draft"), "initial");
+  await evaluate(editor, `globalThis.changes = [], onstorage = e => changes.push([e.key,e.oldValue,e.newValue,e.url,
+    e.storageArea === localStorage,e.isTrusted]), sessionStorage.draft = 'independent', true`);
+  assert.equal(await evaluate(child, "sessionStorage.draft"), "initial");
+  await evaluate(child, `localStorage.setItem("k","a"), localStorage.setItem("k","a"),
+    localStorage.setItem("k","b"), localStorage.removeItem("k"), true`);
+  await until(() => evaluate(editor, "changes.length >= 3"), "peer storage events");
+  assert.deepEqual(await evaluate(editor, "changes"), [[null,"a"],["a","b"],["b",null]].map(
+    ([oldValue,newValue]) => ["k",oldValue,newValue,"http://squark.invalid/draw/board?mode=edit#top",true,true]));
   assert.equal(await evaluate(child, "open('other', 'editor') === editor"), true);
   await until(() => evaluate(editor, "location.pathname === '/draw/other'"), "named target navigation");
   await evaluate(child, `globalThis.replies = [], onmessage = event => {
@@ -96,7 +106,7 @@ try {
   await until(() => evaluate(child, "editor.closed"), "closed proxy");
   assert.equal(await evaluate(child, "open('/private', 'editor', 'noreferrer') === null"), true);
   const {windowId: privateId} = await readyOther();
-  assert.equal(await evaluate(privateId, "window.opener === null"), true);
+  assert.deepEqual(await evaluate(privateId, "[window.opener === null, sessionStorage.getItem('draft')]"), [true, null]);
   await target(privateId, "window.requestClose");
 
   assert.deepEqual((await list()).map(w => [w.windowId, w.ready]), [[main.windowId, true], [child, true]]);
