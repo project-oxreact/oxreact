@@ -10,7 +10,7 @@ use winit::window::WindowId;
 
 /// Background work may outlive the native window whose ID it carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct WindowAddress {
+pub(crate) struct WindowAddress {
     id: WindowId,
     app_id: AppWindowId,
 }

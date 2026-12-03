@@ -3951,10 +3951,13 @@ dependencies = [
  "squark-types",
  "url",
  "v8",
+ "wayland-backend",
  "wayland-client",
  "wayland-protocols-misc",
+ "wayland-sys",
  "windows-sys 0.61.2",
  "winit",
+ "x11rb",
 ]
 
 [[package]]

@@ -34,27 +34,35 @@ winit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSControl", "NSResponder", "NSScroller", "NSView"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSControl", "NSEvent", "NSResponder", "NSScroller", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSUserDefaults"] }
 
 # Native menu bars on AppKit and Win32. Linux draws the document menu.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 muda = { version = "=0.20.0", default-features = false }
 
-# The control socket checks its peer's uid with SO_PEERCRED.
+# The control socket checks its peer's uid with SO_PEERCRED; Wayland file drops
+# attach a non-blocking wl_data_device queue and X11 queries pointer coordinates.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["net", "process"] }
+rustix = { version = "1.1", features = ["net", "pipe", "process"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-sys = { version = "0.31", features = ["client"] }
+x11rb = "0.13"
 
-# The test-control channel is a named pipe that only the current user may open.
+# The test-control channel is a named pipe that only the current user may open,
+# and OS file drops query the cursor position on the live HWND.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 # The Wayland IME test drives a compositor over a Unix socket.

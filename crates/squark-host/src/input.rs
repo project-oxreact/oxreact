@@ -179,6 +179,31 @@ impl InputRouter {
         Some(self.make_task(target, related, time, self.modifiers, input))
     }
 
+    pub fn drop_task(
+        &mut self,
+        drop: squark_types::host::DropInput,
+        time: Instant,
+        viewport: Viewport,
+        snapshot: Option<&HitSnapshot>,
+    ) -> InputTask {
+        let view = InputViewport {
+            viewport,
+            snapshot: snapshot.filter(|hit| hit.viewport == viewport),
+        };
+        let target = match &drop {
+            squark_types::host::DropInput::Hover { css, .. }
+            | squark_types::host::DropInput::Drop { css, .. } => view.target(*css),
+            squark_types::host::DropInput::Leave { .. } => NO_TARGET,
+        };
+        self.make_task(
+            target,
+            NodeId::NONE,
+            time,
+            self.modifiers,
+            Input::Drop(drop),
+        )
+    }
+
     pub fn synthetic(
         &mut self,
         request: crate::control::Request,
