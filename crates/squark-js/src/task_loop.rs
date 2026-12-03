@@ -167,6 +167,14 @@ fn post_task(
     let after_microtasks = Local::<Function>::try_from(args.get(1))
         .ok()
         .map(|function| Global::new(scope, function));
+    enqueue_posted(scope, callback, after_microtasks);
+}
+
+pub(crate) fn enqueue_posted(
+    scope: &mut PinScope,
+    callback: Global<Function>,
+    after_microtasks: Option<Global<Function>>,
+) {
     let queue = scope.context_slot_mut::<Queue>().unwrap();
     let ready_at = (queue.clock)();
     let order = queue.order();

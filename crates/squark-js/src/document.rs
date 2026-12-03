@@ -5,6 +5,7 @@
 mod context;
 #[cfg(test)]
 mod context_tests;
+mod frame_messages;
 mod frame_viewport;
 mod frames;
 mod scheduling;

@@ -214,6 +214,16 @@ window.opener?.postMessage({ ready: true }, location.origin);
 return `null` to the caller. A new `about:blank` document is unsupported.
 External HTTP and HTTPS links use the system browser.
 
+Within one app window, a same-origin iframe can post to its parent or a
+sibling. A message from a child's own timer or message handler carries the
+child's Window as `event.source`, so the receiver can reply with
+`event.source.postMessage(reply, event.origin)`. Strange Quark uses V8's
+entered or microtask context to identify the sender. If a parent calls a
+child-defined function synchronously and that function posts to a sibling,
+the sibling sees the parent as `event.source`. Chromium reports the child.
+A reply through `event.source` therefore goes to different windows in this
+nested case.
+
 Same-origin windows share localStorage and IndexedDB. A new auxiliary window
 receives a snapshot of its opener’s sessionStorage. Each window can then
 edit its own session independently. A localStorage change fires a storage

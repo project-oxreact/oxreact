@@ -32,7 +32,7 @@ export { Selection } from "./selection.js";
 
 export { installScroll } from "./scroll.js";
 
-export { installNavigation } from "./navigation.js";
+export { installNavigation, installFrameMessaging } from "./navigation.js";
 
 export { installNetworking } from "./network.js";
 

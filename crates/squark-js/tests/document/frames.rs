@@ -569,3 +569,68 @@ fn child_intersection_observers_use_outer_clips_only_for_an_implicit_root() {
     runner.frame(tick(origin, 3, 48)).unwrap();
     assert_eq!(runner.eval("implicit.takeRecords().map(e => [e.intersectionRect.x,e.intersectionRect.y,e.intersectionRect.width,e.intersectionRect.height,e.intersectionRatio].map(Math.round))").unwrap(),"[[-30,-30,120,120,1]]");
 }
+
+#[test]
+fn posted_messages_use_the_entered_window_and_the_receivers_realm() {
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _, _) = real_frame_runner(&pack, Instant::now());
+    assert_eq!(runner.eval(r#"
+        const make = () => document.body.appendChild(document.createElement('iframe'));
+        const a = make().contentWindow, b = make().contentWindow;
+        const events = [];
+        a.Function("onmessage = e => parent.eventsFromA.push([e.data,e.source===parent.frames[1]])")();
+        globalThis.eventsFromA = events;
+        b.Function(`onmessage = e => {
+          parent.eventsFromA.push([e.data.tag,e.source===parent.frames[0],e.source===parent,
+              e.origin===origin,e.isTrusted,e.data instanceof Object,e.data.bytes[0]]);
+          if(e.data.tag==='own') e.source.postMessage('reply');
+        }`)();
+        a.Function(`globalThis.send = tag => {
+          const bytes = new Uint8Array([17]);
+          parent.frames[1].postMessage({tag, bytes}, {transfer:[bytes.buffer]});
+          if (bytes.byteLength) throw Error('transfer did not detach');
+        }; setTimeout(()=>send('own'),0)`)();
+        a.send('nested');
+        const bytes = new ArrayBuffer(4);
+        b.postMessage('skip','https://elsewhere.test',[bytes]);
+        function error(fn) { try { fn(); } catch(e) { return e.name; } }
+        [events.length, bytes.byteLength, error(()=>b.postMessage(0,'bad url')),
+         error(()=>b.postMessage(()=>0)), error(()=>b.postMessage.call({},0))]
+    "#).unwrap(), r#"[0,0,"SyntaxError","DataCloneError","TypeError"]"#);
+    let result = network_tests::await_result(
+        &mut runner,
+        "events.length >= 3 ? events.slice().sort((a,b)=>a[0].localeCompare(b[0])) : null",
+    );
+    assert_eq!(
+        result,
+        r#"[["nested",false,true,true,true,true,17],["own",true,false,true,true,true,17],["reply",true]]"#
+    );
+}
+
+#[test]
+fn retired_receivers_drop_messages_already_queued_or_being_cloned() {
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _, _) = real_frame_runner(&pack, Instant::now());
+    runner
+        .eval(
+            r#"
+        globalThis.seen = [];
+        const make = () => {
+          const f = document.body.appendChild(document.createElement('iframe'));
+          f.contentWindow.onmessage = e => seen.push(e.data);
+          return f;
+        };
+        const first = make(), second = make();
+        first.contentWindow.postMessage('queued'); first.remove();
+        second.contentWindow.postMessage({get x(){ second.remove(); return 1; }});
+        const live = make();
+        queueMicrotask(() => seen.push('microtask'));
+        live.contentWindow.postMessage('live');
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        network_tests::await_result(&mut runner, "seen.includes('live') ? seen : null"),
+        r#"["microtask","live"]"#
+    );
+}
