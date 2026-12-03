@@ -488,6 +488,9 @@ impl DocumentRunner<'_> {
                 let realm = self.children.remove(index);
                 self.pointer_documents
                     .retain(|_, doc| *doc != realm.document_id);
+                if self.drop_document == Some(realm.document_id) {
+                    self.drop_document = None;
+                }
                 self.isolate.retire(realm);
             }
             self.isolate

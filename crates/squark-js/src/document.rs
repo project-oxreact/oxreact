@@ -280,6 +280,7 @@ pub struct DocumentRunner<'engine> {
     realm: Realm,
     children: Vec<Realm>,
     pointer_documents: std::collections::HashMap<i32, squark_types::DocumentId>,
+    drop_document: Option<squark_types::DocumentId>,
     window_active: bool,
     next_turn: usize,
     wake_sender: Option<Sender<DocumentTask>>,
@@ -406,6 +407,7 @@ impl<'engine> DocumentRunner<'engine> {
             session,
             children: Vec::new(),
             pointer_documents: Default::default(),
+            drop_document: None,
             window_active: true,
             next_turn: 0,
             wake_sender: None,
@@ -860,7 +862,7 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<InputResult, DocumentError> {
         self.shutdown.check()?;
         self.sync_frame_tree();
-        use squark_types::host::{Input, PointerKind, PointerType};
+        use squark_types::host::{DropInput, Input, PointerKind, PointerType};
         if matches!(task.input, Input::Key { .. } | Input::Ime { .. })
             && !self.children.is_empty()
             && task.document == self.realm.document_id
@@ -873,6 +875,65 @@ impl<'engine> DocumentRunner<'engine> {
                 addressed.related = NodeId::NONE;
                 return self.input_in_document(&addressed, cancelable, coordinates);
             }
+        }
+        if let Input::Drop(drop) = &task.input {
+            let is_live = |runner: &Self, doc: squark_types::DocumentId| {
+                doc == runner.realm.document_id
+                    || runner.children.iter().any(|realm| realm.document_id == doc)
+            };
+            return match drop {
+                DropInput::Leave { css } => {
+                    let target_doc = self.drop_document.take().unwrap_or(task.document);
+                    if !is_live(self, target_doc) {
+                        return Ok(InputResult::discarded(task.request));
+                    }
+                    let mut leave = task.clone();
+                    leave.document = target_doc;
+                    leave.target = NodeId::NONE;
+                    leave.related = NodeId::NONE;
+                    let leave_coords =
+                        coordinates.filter(|view| view.document_point(target_doc, *css).is_some());
+                    self.input_in_document(&leave, cancelable, leave_coords)
+                }
+                DropInput::Hover { css, .. } => {
+                    if !is_live(self, task.document) {
+                        return Ok(InputResult::discarded(task.request));
+                    }
+                    let previous = self.drop_document.replace(task.document);
+                    if let Some(previous) = previous.filter(|&doc| doc != task.document)
+                        && is_live(self, previous)
+                    {
+                        let mut leave = task.clone();
+                        leave.document = previous;
+                        leave.target = NodeId::NONE;
+                        leave.related = NodeId::NONE;
+                        leave.input = Input::Drop(DropInput::Leave { css: *css });
+                        let leave_coords = coordinates
+                            .filter(|view| view.document_point(previous, *css).is_some());
+                        self.input_in_document(&leave, false, leave_coords)?;
+                    }
+                    self.input_in_document(task, cancelable, coordinates)
+                }
+                DropInput::Drop { css, .. } => {
+                    let previous = self.drop_document.take();
+                    if let Some(previous) = previous.filter(|&doc| doc != task.document)
+                        && is_live(self, previous)
+                    {
+                        let mut leave = task.clone();
+                        leave.document = previous;
+                        leave.target = NodeId::NONE;
+                        leave.related = NodeId::NONE;
+                        leave.input = Input::Drop(DropInput::Leave { css: *css });
+                        let leave_coords = coordinates
+                            .filter(|view| view.document_point(previous, *css).is_some());
+                        self.input_in_document(&leave, false, leave_coords)?;
+                    }
+                    if !is_live(self, task.document) {
+                        return Ok(InputResult::discarded(task.request));
+                    }
+                    self.input_in_document(task, cancelable, coordinates)
+                }
+            };
         }
         let Input::Pointer {
             id, kind, device, ..
