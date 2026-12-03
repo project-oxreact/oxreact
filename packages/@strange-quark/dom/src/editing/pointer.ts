@@ -9,7 +9,7 @@ import { revealMove } from "./movement.js";
 import type { Point } from "./movement.js";
 
 type Unit = { start: Point; end: Point };
-export type DocumentPress = { target: Element; host: Element | null; clickCount: number; base: Unit };
+export type DocumentPress = { target: Element; host: Element | null; clickCount: number; directionless: boolean; base: Unit };
 
 function hitUnit(target: Element, x: number, y: number, clickCount: number, anchor: Point | null): Unit | null {
   if (!target.isConnected) return null;
@@ -39,12 +39,12 @@ function extendPress(press: DocumentPress, unit: Unit): void {
   if (press.host && !press.host.contains(focus.node)) {
     focus = { node: press.host, offset: backward ? 0 : press.host.childNodes.length, upstream: !backward };
   }
-  applyDocumentSelection(press.target.ownerDocument, base, focus, null);
+  applyDocumentSelection(press.target.ownerDocument, base, focus, null, press.directionless);
   if (press.host && base.node === focus.node && base.offset === focus.offset) revealMove(press.host, focus);
 }
 
 export function beginDocumentPress(document: Document, target: Element, x: number, y: number,
-  clickCount: number, shift: boolean, time: number): DocumentPress | null {
+  clickCount: number, shift: boolean, directionless: boolean, time: number): DocumentPress | null {
   const anchor = shift ? documentSelectionAnchor(document) : null;
   const first = hitUnit(target, x, y, 1, anchor);
   if (!first || !dispatchTrustedEvent(first.start.node, new Event("selectstart", { bubbles: true, cancelable: true }), time)) return null;
@@ -52,9 +52,9 @@ export function beginDocumentPress(document: Document, target: Element, x: numbe
   if (!target.isConnected || target.ownerDocument !== document || !document.defaultView) return null;
   const unit = hitUnit(target, x, y, clickCount, anchor);
   if (!unit) return null;
-  const liveAnchor = anchor && nodeRoot(anchor.node) === document && anchor.offset <= nodeLength(anchor.node) ? anchor : null;
+  const liveAnchor = shift ? documentSelectionAnchor(document, unit.start) : null;
   const base = liveAnchor ? { start: liveAnchor, end: liveAnchor } : unit;
-  const press = { target, host: editingHostFor(base.start.node), clickCount, base };
+  const press = { target, host: editingHostFor(base.start.node), clickCount, directionless, base };
   extendPress(press, unit);
   return press;
 }

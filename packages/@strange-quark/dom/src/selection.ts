@@ -4,7 +4,7 @@
 
 import { initialNavigation, measureMove, revealMove } from "./editing/movement.js";
 import type { Navigation, Point } from "./editing/movement.js";
-import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, journalFor, nodeId, queueDocumentTask, Text } from "./document.js";
+import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, journalFor, nativeRead, nodeId, queueDocumentTask, Text } from "./document.js";
 import type { Document, Element, HTMLTextAreaElement, Node } from "./document.js";
 import { editingHostFor, firstEditingPoint } from "./editing/host.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
@@ -187,10 +187,10 @@ export function moveDocumentSelection(document: Document, alter: string, directi
 }
 
 /** Apply a resolved pointer or navigation result through the document's associated Range. */
-export function applyDocumentSelection(document: Document, base: Point, focus: Point, xHint: number | null): void {
+export function applyDocumentSelection(document: Document, base: Point, focus: Point, xHint: number | null, directionless = false): void {
   const state = stateOf(document);
   const selection = documentSelection(document);
-  const navigation = { anchorUpstream: base.upstream, upstream: focus.upstream, xHint };
+  const navigation = { anchorUpstream: base.upstream, upstream: focus.upstream, xHint, directionless };
   if (state.control === null && base.node === selection.anchorNode && base.offset === selection.anchorOffset &&
       focus.node === selection.focusNode && focus.offset === selection.focusOffset) {
     state.navigation = navigation;
@@ -203,11 +203,19 @@ export function applyDocumentSelection(document: Document, base: Point, focus: P
   }
 }
 
-export function documentSelectionAnchor(document: Document): Point | null {
+export function documentSelectionAnchor(document: Document, hit?: Point): Point | null {
   const state = stateOf(document);
   const selection = documentSelection(document);
-  const node = selection.anchorNode;
-  return node && !state.control ? { node, offset: selection.anchorOffset, upstream: state.navigation.anchorUpstream } : null;
+  if (!selection.anchorNode || state.control) return null;
+  const anchor = { node: selection.anchorNode, offset: selection.anchorOffset, upstream: state.navigation.anchorUpstream };
+  if (!hit || !state.navigation.directionless || !selection.focusNode || selection.isCollapsed) return anchor;
+  // A directionless macOS drag extends whichever end is closer to the click.
+  const focus = { node: selection.focusNode, offset: selection.focusOffset, upstream: state.navigation.upstream };
+  const [start, end] = state.backward ? [focus, anchor] : [anchor, focus];
+  if (comparePoints(hit.node, hit.offset, start.node, start.offset) <= 0) return end;
+  if (comparePoints(hit.node, hit.offset, end.node, end.offset) >= 0) return start;
+  const length = (a: Point, b: Point) => (nativeRead(a.node, 18, [a.offset, nodeId(b.node), b.offset]) as string).length;
+  return length(start, hit) < length(hit, end) ? end : start;
 }
 
 function collapsedAt(state: State, node: Node, offset: number): Range {
@@ -312,7 +320,7 @@ export class Selection {
     if (range === null) return "none";
     if (state.control !== null) return state.inControl.start === state.inControl.end ? "none" : state.inControl.direction;
     // Chromium reports a collapsed selection as directionless.
-    if (range.collapsed) return "none";
+    if (range.collapsed || state.navigation.directionless) return "none";
     return state.backward ? "backward" : "forward";
   }
 

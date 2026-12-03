@@ -1150,18 +1150,42 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
         r.input(&task).unwrap();
     };
     use PointerKind::{Cancel, Down, Move, Up};
+    let dir = |direction: &'static str| {
+        if cfg!(target_os = "macos") {
+            "none"
+        } else {
+            direction
+        }
+    };
+    let shifted = if cfg!(target_os = "macos") {
+        r#"[0,0,2,2,"none"]"#
+    } else {
+        r#"[1,3,2,2,"forward"]"#
+    };
     dispatch(&mut runner, mark, middle, Down, 2, false);
-    assert_eq!(runner.eval("result()").unwrap(), r#"[1,0,1,3,"forward"]"#);
+    assert_eq!(
+        runner.eval("result()").unwrap(),
+        format!(r#"[1,0,1,3,"{}"]"#, dir("forward"))
+    );
     dispatch(&mut runner, paragraph, last, Move, 2, false);
-    assert_eq!(runner.eval("result()").unwrap(), r#"[1,0,2,6,"forward"]"#);
+    assert_eq!(
+        runner.eval("result()").unwrap(),
+        format!(r#"[1,0,2,6,"{}"]"#, dir("forward"))
+    );
     dispatch(&mut runner, paragraph, first, Move, 2, false);
-    assert_eq!(runner.eval("result()").unwrap(), r#"[1,3,0,0,"backward"]"#);
+    assert_eq!(
+        runner.eval("result()").unwrap(),
+        format!(r#"[1,3,0,0,"{}"]"#, dir("backward"))
+    );
     dispatch(&mut runner, paragraph, first, Up, 2, false);
     dispatch(&mut runner, paragraph, last, Down, 1, true);
-    assert_eq!(runner.eval("result()").unwrap(), r#"[1,3,2,2,"forward"]"#);
+    assert_eq!(runner.eval("result()").unwrap(), shifted);
     dispatch(&mut runner, paragraph, last, Cancel, 1, true);
     runner.run_ready().unwrap();
-    assert_eq!(runner.eval("changes.at(-1)").unwrap(), r#""forward""#);
+    assert_eq!(
+        runner.eval("changes.at(-1)").unwrap(),
+        format!(r#""{}""#, dir("forward"))
+    );
     runner.eval("changes.length=0").unwrap();
     runner
         .eval("p.onselectstart=e=>e.preventDefault()")
@@ -1169,7 +1193,7 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
     dispatch(&mut runner, paragraph, first, Down, 1, false);
     dispatch(&mut runner, mark, middle, Move, 1, false);
     dispatch(&mut runner, mark, middle, Up, 1, false);
-    assert_eq!(runner.eval("result()").unwrap(), r#"[1,3,2,2,"forward"]"#);
+    assert_eq!(runner.eval("result()").unwrap(), shifted);
     runner
         .eval("p.onselectstart=null; p.onmousedown=e=>e.preventDefault()")
         .unwrap();

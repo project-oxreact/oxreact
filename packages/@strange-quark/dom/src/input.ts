@@ -319,7 +319,7 @@ class InputController {
           pointer.selection = beginPointerSelection(this.document, target, fields.x, fields.y, fields.shiftKey);
           if (pointer.selection === null && !isComposing(this.document) && !elementChain(target).some(el =>
             el.localName === "input" || el.localName === "textarea" || el.localName === "select")) {
-            pointer.selection = beginDocumentPress(this.document, target, fields.x, fields.y, detail, fields.shiftKey, time);
+            pointer.selection = beginDocumentPress(this.document, target, fields.x, fields.y, detail, fields.shiftKey, this.os === "macos", time);
           }
         }
       } else if (fields.button === 0) {

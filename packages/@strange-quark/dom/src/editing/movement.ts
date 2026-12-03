@@ -5,8 +5,8 @@ import { nodeRoot } from "../range.js";
 import { syncCaretScroll } from "../scroll.js";
 
 export type Point = { node: Node; offset: number; upstream: boolean };
-export type Navigation = { anchorUpstream: boolean; upstream: boolean; xHint: number | null };
-export const initialNavigation: Navigation = { anchorUpstream: false, upstream: false, xHint: null };
+export type Navigation = { anchorUpstream: boolean; upstream: boolean; xHint: number | null; directionless: boolean };
+export const initialNavigation: Navigation = { anchorUpstream: false, upstream: false, xHint: null, directionless: false };
 type Moved = { node: number; offset: number; upstream: boolean; xHint: number | null };
 
 /** Measure one move. The caller decides whether to publish a new selection. */
