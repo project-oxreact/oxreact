@@ -463,6 +463,9 @@ pub struct CaretMove {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MovedCaret {
+    /// Equivalent DOM boundary on the selected side of an inline join.
+    /// During extension the caller publishes this anchor with the new focus.
+    pub canonical_anchor: Option<CaretPosition>,
     pub focus: CaretPosition,
     pub x_hint: Option<f32>,
 }

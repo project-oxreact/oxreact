@@ -3328,3 +3328,56 @@ fn backward_movement_across_a_br_after_lf_stays_before_the_br() {
     };
     assert_eq!((moved.focus.node, moved.focus.offset), (id(pre), 1));
 }
+
+#[test]
+fn extending_at_inline_text_joins_returns_the_anchor_on_the_selected_side() {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new("");
+    let host = f.element(BODY, "div", &[("contenteditable", "")]);
+    let bold = f.element(host, "b", &[]);
+    f.text(bold, "two");
+    let a = f.next;
+    f.text(host, " next");
+    let b = f.next;
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let pos = |node, offset, affinity| CaretPosition {
+        node: id(node),
+        offset,
+        affinity,
+    };
+    let left = pos(a, 3, Affinity::Upstream);
+    let right = pos(b, 0, Affinity::Downstream);
+    let mut extend = |anchor, from, direction| {
+        let QueryValue::CaretMove(Some(movement)) = engine
+            .query(
+                &input(),
+                Query::CaretMove(CaretMove {
+                    anchor,
+                    from,
+                    direction,
+                    scope: Some(id(host)),
+                    alter: CaretAlter::Extend,
+                    granularity: CaretGranularity::Character,
+                    x_hint: None,
+                }),
+            )
+            .unwrap()
+        else {
+            panic!("missing movement")
+        };
+        movement
+    };
+    let fwd = extend(left, left, D::Forward);
+    assert_eq!(fwd.canonical_anchor, Some(right));
+    assert_eq!((fwd.focus.node, fwd.focus.offset), (id(b), 1));
+    let collapsed = extend(right, fwd.focus, D::Backward);
+    assert_eq!(collapsed.canonical_anchor, Some(left));
+    assert_eq!(collapsed.focus, left);
+    let back = extend(right, right, D::Backward);
+    assert_eq!(back.canonical_anchor, Some(left));
+    assert_eq!((back.focus.node, back.focus.offset), (id(a), 2));
+    assert_eq!(extend(right, right, D::Forward).canonical_anchor, None);
+}
