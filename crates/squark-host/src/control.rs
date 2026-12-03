@@ -53,6 +53,8 @@ pub(crate) enum Request {
     Key(Key),
     #[serde(rename = "input.ime")]
     Ime(ImeInput),
+    #[serde(rename = "input.drop")]
+    Drop(DropControl),
     #[serde(rename = "frame.waitIdle")]
     WaitIdle {
         #[serde(default = "default_idle_frames")]
@@ -81,14 +83,21 @@ pub(crate) enum Request {
     /// Minimize or restore the real window.
     #[serde(rename = "window.setMinimized")]
     SetMinimized { minimized: bool },
-    /// The window's menu, in the page API's template shape (null for none).
+    /// The app template by default, or the drawn menu document's display model.
     #[serde(rename = "menu.get")]
-    MenuGet {},
+    MenuGet {
+        #[serde(default)]
+        presentation: bool,
+    },
     /// Activate the enabled menu command `id`, as clicking it does.
     #[serde(rename = "menu.activate")]
     MenuActivate { id: String },
+    /// A selection from a snapshot can name its generation to reject a stale path.
     #[serde(rename = "menu.select")]
-    MenuSelect { path: Vec<usize> },
+    MenuSelect {
+        path: Vec<usize>,
+        generation: Option<String>,
+    },
     #[serde(rename = "window.list")]
     WindowList {},
     #[serde(rename = "window.open")]
@@ -97,6 +106,21 @@ pub(crate) enum Request {
     CloseWindow {},
     #[serde(rename = "app.quit")]
     Quit {},
+}
+
+pub(crate) fn menu_view(menu: &crate::menu::MenuState, presentation: bool) -> Value {
+    json!({ "menu": if presentation { menu.presentation() } else { menu.to_json() } })
+}
+
+pub(crate) fn menu_selection(
+    menu: &crate::menu::MenuState,
+    path: &[usize],
+    generation: Option<&str>,
+) -> Option<crate::menu::MenuSelection> {
+    match generation {
+        Some(original) => menu.presented_item(original, path),
+        None => menu.item(path),
+    }
 }
 
 impl Request {
@@ -161,6 +185,26 @@ pub(crate) struct NextPresented {}
 
 fn default_idle_frames() -> u32 {
     2
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DropKind {
+    Hover,
+    Drop,
+    Leave,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DropControl {
+    pub kind: DropKind,
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default)]
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -515,6 +559,7 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
             | "input.wheel"
             | "input.key"
             | "input.ime"
+            | "input.drop"
             | "frame.waitIdle"
             | "frame.nextPresented"
             | "frame.screenshot"
@@ -799,5 +844,65 @@ mod tests {
                 "rect": { "x": 2.0, "y": 3.0, "width": 4.0, "height": 5.0 }
             })
         );
+    }
+
+    #[test]
+    fn drop_parses_hover_drop_and_leave_requests() {
+        let hover: Request = serde_json::from_value(json!({
+            "method": "input.drop",
+            "params": { "kind": "hover", "x": 40.0, "y": 50.0, "paths": ["/tmp/a.txt"] }
+        }))
+        .unwrap();
+        assert!(matches!(
+            hover,
+            Request::Drop(DropControl {
+                kind: DropKind::Hover,
+                x,
+                y,
+                ref paths,
+            }) if x == 40.0 && y == 50.0 && paths == &[PathBuf::from("/tmp/a.txt")]
+        ));
+
+        let drop: Request = serde_json::from_value(json!({
+            "method": "input.drop",
+            "params": { "kind": "drop", "x": 40.0, "y": 50.0, "paths": ["/tmp/a.txt", "/tmp/b.png"] }
+        }))
+        .unwrap();
+        assert!(matches!(
+            drop,
+            Request::Drop(DropControl {
+                kind: DropKind::Drop,
+                ref paths,
+                ..
+            }) if paths.len() == 2
+        ));
+
+        let leave: Request = serde_json::from_value(json!({
+            "method": "input.drop",
+            "params": { "kind": "leave" }
+        }))
+        .unwrap();
+        assert!(matches!(
+            leave,
+            Request::Drop(DropControl {
+                kind: DropKind::Leave,
+                ..
+            })
+        ));
+
+        let line = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "input.drop",
+            "params": { "kind": "leave" }
+        }))
+        .unwrap();
+        let response = handle_line(&line, &|call| {
+            assert!(matches!(call.request, Request::Drop(_)));
+            send(call.reply, Ok(json!({ "ok": true })));
+            true
+        });
+        assert_eq!(response["id"], 7);
+        assert_eq!(response["result"]["ok"], true);
     }
 }

@@ -5,6 +5,10 @@ mod canvas;
 mod clock;
 mod control;
 mod document;
+mod drop;
+mod drop_cursor;
+#[cfg(target_os = "linux")]
+mod drop_wayland;
 mod fullscreen;
 mod headless;
 mod icon;

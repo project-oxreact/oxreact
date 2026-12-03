@@ -8,7 +8,8 @@ use std::{
 use serde_json::json;
 use squark_js::document::{DocumentError, DocumentTask, InputResult};
 use squark_types::{
-    host::{HostValue, Input, InputTask},
+    Point,
+    host::{DropInput, FileHandle, HostValue, Input, InputTask},
     native::{CloseRequest, WindowOp},
 };
 use winit::{
@@ -50,6 +51,7 @@ pub(super) struct WindowState {
     /// Waits for the page's verdict on menu and window shortcuts.
     key_decisions: Option<KeyDecisions<WindowAction>>,
     input: InputRouter,
+    drop: crate::drop::DropTracker,
     ime: ImeState,
     control_ime_pending: bool,
     fullscreen: FullscreenTracker,
@@ -91,6 +93,7 @@ impl WindowState {
             menu: MenuState::default(),
             key_decisions: None,
             input: InputRouter::default(),
+            drop: crate::drop::DropTracker::default(),
             ime: ImeState::default(),
             control_ime_pending: false,
             fullscreen: FullscreenTracker::default(),
@@ -451,13 +454,11 @@ impl WindowState {
                 self.window.set_minimized(minimized);
                 control::send(reply, Ok(json!({ "ok": true })));
             }
-            Request::MenuGet {} => {
-                control::send(reply, Ok(json!({ "menu": self.menu.to_json() })));
+            Request::MenuGet { presentation } => {
+                control::send(reply, Ok(control::menu_view(&self.menu, presentation)));
             }
-            Request::MenuSelect { path } => {
-                let result = self
-                    .menu
-                    .item(&path)
+            Request::MenuSelect { path, generation } => {
+                let result = control::menu_selection(&self.menu, &path, generation.as_deref())
                     .ok_or_else(|| failure("ControlError", "no enabled menu item at that path"))
                     .map(|item| {
                         self.select_menu_item(item);
@@ -480,6 +481,38 @@ impl WindowState {
             },
             Request::Ime(input) => {
                 control::send(reply, self.control_ime(input));
+            }
+            Request::Drop(args) => {
+                let Some(viewport) = self.viewport.active else {
+                    control::send(
+                        reply,
+                        Err(failure("ViewportError", "window has no active viewport")),
+                    );
+                    return;
+                };
+                match crate::drop::control_drop_input(&args) {
+                    Ok(drop) => {
+                        let snapshot = self
+                            .threads
+                            .hits
+                            .latest()
+                            .filter(|hit| hit.viewport == viewport);
+                        let task = self.input.drop_task(
+                            drop,
+                            Instant::now(),
+                            viewport,
+                            snapshot.as_deref(),
+                        );
+                        self.send(Command::Input {
+                            task,
+                            mouse: self.input.mouse_position(),
+                            snapshot,
+                            reply: Some(reply),
+                            decision: None,
+                        });
+                    }
+                    Err(error) => control::send(reply, Err(error)),
+                }
             }
             Request::ClipboardRead {}
             | Request::ClipboardWrite { .. }
@@ -596,6 +629,9 @@ impl WindowState {
                 self.report_window_state();
                 self.native_input(&event);
             }
+            WindowEvent::HoveredFile(path) => self.drop.hovered_file(path),
+            WindowEvent::HoveredFileCancelled => self.drop.hovered_file_cancelled(),
+            WindowEvent::DroppedFile(path) => self.drop.dropped_file(path),
             event => self.native_input(&event),
         }
     }
@@ -647,7 +683,83 @@ impl WindowState {
         }
     }
 
+    fn dispatch_drop(&mut self, drop: DropInput) {
+        let Some(viewport) = self.viewport.active else {
+            return;
+        };
+        if !self.shown {
+            return;
+        }
+        let snapshot = self
+            .threads
+            .hits
+            .latest()
+            .filter(|hit| hit.viewport == viewport);
+        let task = self
+            .input
+            .drop_task(drop, Instant::now(), viewport, snapshot.as_deref());
+        self.send(Command::Input {
+            task,
+            mouse: self.input.mouse_position(),
+            snapshot,
+            reply: None,
+            decision: None,
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn logical_to_css(&self, logical: Point) -> Point {
+        Point {
+            x: (f64::from(logical.x) / self.zoom) as f32,
+            y: (f64::from(logical.y) / self.zoom) as f32,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn wayland_drop_hover(&mut self, logical: Point) {
+        let css = self.logical_to_css(logical);
+        self.dispatch_drop(DropInput::Hover {
+            css,
+            mimes: Box::new([]),
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn wayland_drop_leave(&mut self) {
+        self.dispatch_drop(DropInput::Leave {
+            css: Point { x: 0.0, y: 0.0 },
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn wayland_drop_complete(&mut self, logical: Point, files: Vec<FileHandle>) {
+        let css = self.logical_to_css(logical);
+        if files.is_empty() {
+            self.dispatch_drop(DropInput::Leave { css });
+            return;
+        }
+        let mimes: Box<[String]> = files.iter().map(|f| f.mime.clone()).collect();
+        self.dispatch_drop(DropInput::Hover { css, mimes });
+        self.dispatch_drop(DropInput::Drop {
+            css,
+            files: files.into_boxed_slice(),
+        });
+    }
+
     pub(super) fn before_wait(&mut self, now: Instant) -> Option<Instant> {
+        if self.drop.has_pending()
+            && let Some(viewport) = self.viewport.active
+        {
+            let css = crate::drop_cursor::window_cursor_css(&self.window, viewport).or_else(|| {
+                self.input.mouse_position().map(|pos| Point {
+                    x: (pos.x / viewport.scale) as f32,
+                    y: (pos.y / viewport.scale) as f32,
+                })
+            });
+            for drop in self.drop.flush(css) {
+                self.dispatch_drop(drop);
+            }
+        }
         // AppKit wakes its run loop when the effective scroller preference changes.
         #[cfg(target_os = "macos")]
         {

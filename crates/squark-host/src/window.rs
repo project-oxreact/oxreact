@@ -43,10 +43,8 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 
-use self::{
-    registry::{WindowAddress, WindowRegistry},
-    state::WindowState,
-};
+pub(crate) use self::registry::WindowAddress;
+use self::{registry::WindowRegistry, state::WindowState};
 use crate::{
     GpuAdapter, HostError,
     canvas::PendingCanvasRequests,
@@ -113,6 +111,8 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         origins: Default::default(),
         #[cfg(target_os = "macos")]
         menu: macos_menu::AppMenu::new(events.create_proxy()),
+        #[cfg(target_os = "linux")]
+        wayland_drops: None,
         native,
         windows: WindowRegistry::new(),
         retiring: HashMap::new(),
@@ -279,6 +279,8 @@ enum Event {
     MenuChecked(WindowAddress, crate::menu::MenuSelection, bool),
     #[cfg(target_os = "macos")]
     NewWindow,
+    #[cfg(target_os = "linux")]
+    WaylandDropComplete(crate::drop_wayland::WaylandDropComplete),
     OpenAuxiliary(context::Lease, url::Url),
     FocusWindow(AppWindowId),
     CloseAuxiliary(AppWindowId),
@@ -417,6 +419,8 @@ struct App {
     origins: squark_js::AppOrigins,
     #[cfg(target_os = "macos")]
     menu: macos_menu::AppMenu,
+    #[cfg(target_os = "linux")]
+    wayland_drops: Option<crate::drop_wayland::WaylandDrops>,
     request: WindowRequest,
     pack: Arc<Pack>,
     icon: Option<winit::window::Icon>,
@@ -591,13 +595,23 @@ impl App {
                     }
                 })?;
                 Ok(WindowState::new(
-                    window, title, threads, proxy, native, stores, lease,
+                    Arc::clone(&window),
+                    title,
+                    threads,
+                    proxy,
+                    native,
+                    stores,
+                    lease,
                 ))
             })?;
         // App actions must work while the first Metal drawable is occluded.
         #[cfg(target_os = "macos")]
         if self.menu.owner.is_none() {
             self.install_menu(Some(address));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(drops) = &mut self.wayland_drops {
+            drops.register_window(address, &window);
         }
         Ok(address)
     }
@@ -614,6 +628,10 @@ impl App {
     }
 
     fn close(&mut self, address: WindowAddress) {
+        #[cfg(target_os = "linux")]
+        if let Some(drops) = &mut self.wayland_drops {
+            drops.unregister_window(address);
+        }
         if let Some(mut window) = self.windows.remove(address) {
             self.control_renderers.lock().unwrap().remove(&address.id());
             if let Some(reply) = self.opening.remove(&address) {
@@ -794,6 +812,13 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
 
 impl ApplicationHandler<Event> for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        if self.wayland_drops.is_none() {
+            let proxy = self.proxy.clone();
+            self.wayland_drops = crate::drop_wayland::WaylandDrops::attach(events, move |done| {
+                let _ = proxy.send_event(Event::WaylandDropComplete(done));
+            });
+        }
         if self.windows.primary().is_none()
             && let Err(error) = self.start(
                 events,
@@ -856,6 +881,15 @@ impl ApplicationHandler<Event> for App {
             }
             #[cfg(target_os = "macos")]
             Event::NewWindow => self.menu_action(events, macos_menu::Action::New),
+            #[cfg(target_os = "linux")]
+            Event::WaylandDropComplete(done) => {
+                if let Some(drops) = &mut self.wayland_drops {
+                    drops.finish_drop(done.offer_id);
+                }
+                if let Some(window) = self.windows.get_mut(done.address) {
+                    window.wayland_drop_complete(done.logical, done.files);
+                }
+            }
             Event::OpenAuxiliary(lease, location) => {
                 if let Err(error) =
                     self.start(events, WindowOptions::default(), location, Some(lease))
@@ -980,9 +1014,33 @@ impl ApplicationHandler<Event> for App {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        if let Some(drops) = &mut self.wayland_drops {
+            for event in drops.dispatch_pending() {
+                match event {
+                    crate::drop_wayland::WaylandDropEvent::Hover { address, logical } => {
+                        if let Some(window) = self.windows.get_mut(address) {
+                            window.wayland_drop_hover(logical);
+                        }
+                    }
+                    crate::drop_wayland::WaylandDropEvent::Leave { address } => {
+                        if let Some(window) = self.windows.get_mut(address) {
+                            window.wayland_drop_leave();
+                        }
+                    }
+                }
+            }
+        }
         let now = Instant::now();
         let next = self.windows.before_wait(|window| window.before_wait(now));
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn exiting(&mut self, _events: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        {
+            self.wayland_drops = None;
+        }
     }
 }
 
