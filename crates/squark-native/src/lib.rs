@@ -48,7 +48,7 @@ use serde::Serialize;
 pub use squark_native_macros::{export, handlers};
 pub use squark_types::host::AppWindowId;
 pub use squark_types::native::{
-    AboutInfo, CloseRequest, DialogRequest, Menu, MenuItem, MenuRole, WindowOp,
+    AboutInfo, CloseRequest, DialogRequest, Menu, MenuItem, MenuRole, WindowOp, WindowOptions,
 };
 use squark_types::native::{
     NativeCall, NativeDispatcher, NativeEvents, NativeHost, NativeReply, NativeResult,
@@ -196,9 +196,15 @@ impl Module {
     }
 }
 
+struct WindowSlot {
+    host: Arc<OnceLock<Arc<dyn NativeHost>>>,
+    label: String,
+    events: Option<Arc<dyn NativeEvents>>,
+}
+
 struct Shared {
     states: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
-    events: RwLock<BTreeMap<AppWindowId, Option<Arc<dyn NativeEvents>>>>,
+    windows: RwLock<BTreeMap<AppWindowId, WindowSlot>>,
     runtime: OnceLock<tokio::runtime::Handle>,
 }
 
@@ -219,14 +225,20 @@ impl fmt::Debug for App {
 
 impl App {
     fn new() -> Self {
+        let host = Arc::new(OnceLock::new());
+        let primary = WindowSlot {
+            host: Arc::clone(&host),
+            label: "main".into(),
+            events: None,
+        };
         Self {
             shared: Arc::new(Shared {
                 states: RwLock::default(),
-                events: RwLock::new(BTreeMap::from([(AppWindowId::PRIMARY, None)])),
+                windows: RwLock::new(BTreeMap::from([(AppWindowId::PRIMARY, primary)])),
                 runtime: OnceLock::new(),
             }),
             id: AppWindowId::PRIMARY,
-            host: Arc::default(),
+            host,
         }
     }
 
@@ -237,12 +249,11 @@ impl App {
         let json = serde_json::to_string(&payload).map_err(|error| Error(error.to_string()))?;
         let events = self
             .shared
-            .events
+            .windows
             .read()
             .unwrap_or_else(|poison| poison.into_inner())
             .values()
-            .flatten()
-            .cloned()
+            .filter_map(|slot| slot.events.clone())
             .collect::<Vec<_>>();
         for sink in events {
             sink.emit(event, json.clone());
@@ -282,6 +293,50 @@ impl App {
 
     pub fn window(&self) -> Window {
         Window(self.clone())
+    }
+
+    /// Look up a live window by its host label.
+    pub fn window_by_label(&self, label: &str) -> Option<Window> {
+        let windows = self
+            .shared
+            .windows
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (&id, slot) = windows.iter().find(|(_, slot)| slot.label == label)?;
+        Some(self.bound_window(id, slot))
+    }
+
+    fn bound_window(&self, id: AppWindowId, slot: &WindowSlot) -> Window {
+        Window(Self {
+            shared: self.shared.clone(),
+            id,
+            host: slot.host.clone(),
+        })
+    }
+
+    /// Open the app entry and wait for its first presentation.
+    pub async fn create_window(&self, options: WindowOptions) -> Result<Window, String> {
+        let host = self
+            .host
+            .get()
+            .ok_or("the window system is not available")?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        host.open_window(
+            options,
+            Box::new(move |result| {
+                let _ = send.send(result);
+            }),
+        );
+        let id = receive
+            .await
+            .map_err(|_| "the app stopped before the window opened")??;
+        let windows = self
+            .shared
+            .windows
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let slot = windows.get(&id).ok_or("the new window has closed")?;
+        Ok(self.bound_window(id, slot))
     }
 
     /// Show a native dialog. Blocks the calling thread, so call it from a
@@ -341,11 +396,11 @@ impl Window {
         let sink = self
             .0
             .shared
-            .events
+            .windows
             .read()
             .unwrap_or_else(|poison| poison.into_inner())
             .get(&self.id())
-            .and_then(Clone::clone);
+            .and_then(|slot| slot.events.clone());
         if let Some(sink) = sink {
             sink.emit(event, json);
         }
@@ -477,6 +532,17 @@ impl NativeDispatcher for Dispatcher {
     }
 
     fn start(&self, host: Arc<dyn NativeHost>, enabled: &[String]) {
+        if let Some(label) = host.label()
+            && let Some(primary) = self
+                .app
+                .shared
+                .windows
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .get_mut(&self.app.id)
+        {
+            primary.label = label.to_owned();
+        }
         let _ = self.app.host.set(host);
         *self
             .modules
@@ -513,21 +579,33 @@ impl NativeDispatcher for Dispatcher {
         id: AppWindowId,
         host: Arc<dyn NativeHost>,
     ) -> Result<Arc<dyn NativeDispatcher>, String> {
-        let mut events = self
+        let label = host
+            .label()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("window-{id}"));
+        let host = Arc::new(OnceLock::from(host));
+        let mut windows = self
             .app
             .shared
-            .events
+            .windows
             .write()
             .unwrap_or_else(|poison| poison.into_inner());
-        let std::collections::btree_map::Entry::Vacant(slot) = events.entry(id) else {
+        if windows.values().any(|slot| slot.label == label) {
+            return Err(format!("window label {label:?} is already in use"));
+        }
+        let std::collections::btree_map::Entry::Vacant(slot) = windows.entry(id) else {
             return Err(format!("native window {id} already exists"));
         };
-        slot.insert(None);
+        slot.insert(WindowSlot {
+            host: host.clone(),
+            label,
+            events: None,
+        });
         Ok(Arc::new(Self {
             app: App {
                 shared: Arc::clone(&self.app.shared),
                 id,
-                host: Arc::new(OnceLock::from(host)),
+                host,
             },
             modules: Arc::clone(&self.modules),
         }))
@@ -536,7 +614,7 @@ impl NativeDispatcher for Dispatcher {
     fn detach(&self) {
         self.app
             .shared
-            .events
+            .windows
             .write()
             .unwrap_or_else(|poison| poison.into_inner())
             .remove(&self.app.id);
@@ -546,12 +624,12 @@ impl NativeDispatcher for Dispatcher {
         if let Some(slot) = self
             .app
             .shared
-            .events
+            .windows
             .write()
             .unwrap_or_else(|poison| poison.into_inner())
             .get_mut(&self.app.id)
         {
-            *slot = Some(events);
+            slot.events = Some(events);
         }
     }
 

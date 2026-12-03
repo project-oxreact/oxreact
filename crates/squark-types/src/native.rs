@@ -172,8 +172,29 @@ pub enum DialogRequest {
     },
 }
 
+/// Open the packed app entry in a new top-level window. Unspecified
+/// attributes use the app defaults. Labels identify live windows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowOptions {
+    pub label: Option<String>,
+    pub title: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub resizable: Option<bool>,
+}
+
+/// Resolves on first presentation or creation failure. Must not block.
+pub type OpenWindowReply = Box<dyn FnOnce(Result<AppWindowId, String>) + Send>;
+
 /// The host side: what a module may ask of the window system.
 pub trait NativeHost: Send + Sync {
+    /// The live window label assigned by the host, when available.
+    fn label(&self) -> Option<&str> {
+        None
+    }
+    fn open_window(&self, _options: WindowOptions, reply: OpenWindowReply) {
+        reply(Err("this host cannot open another window".into()));
+    }
     fn window(&self, op: WindowOp);
     /// Blocks the calling (module worker) thread until the user answers.
     /// `None` when cancelled.

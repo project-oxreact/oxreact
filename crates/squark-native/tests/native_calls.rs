@@ -378,3 +378,57 @@ fn native_commands_menus_and_events_keep_their_window() {
         "survivors"
     );
 }
+
+#[tokio::test]
+async fn named_windows_resolve_after_presentation_and_leave_lookup_on_close() {
+    use squark_native::{AppWindowId, WindowOptions};
+    use squark_types::native::OpenWindowReply;
+    struct HostWindow(&'static str, mpsc::Sender<(WindowOptions, OpenWindowReply)>);
+    impl NativeHost for HostWindow {
+        fn label(&self) -> Option<&str> {
+            Some(self.0)
+        }
+        fn open_window(&self, options: WindowOptions, reply: OpenWindowReply) {
+            self.1.send((options, reply)).unwrap();
+        }
+        fn window(&self, _: WindowOp) {}
+        fn dialog(&self, _: DialogRequest) -> Option<Vec<PathBuf>> {
+            None
+        }
+        fn open_external(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let (send, receive) = mpsc::channel();
+    let owner = dispatcher([]);
+    owner.start(Arc::new(HostWindow("main", send.clone())), &[]);
+    let id = AppWindowId(2.try_into().unwrap());
+    let options = WindowOptions {
+        label: Some("editor".into()),
+        ..Default::default()
+    };
+    let app = owner.app().clone();
+    let expected = options.clone();
+    let worker = std::thread::spawn(move || {
+        let (actual, reply) = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(actual, expected);
+        let child_host = Arc::new(HostWindow("editor", send));
+        let child = owner.bind_window(id, child_host.clone()).unwrap();
+        assert!(
+            owner
+                .bind_window(AppWindowId(3.try_into().unwrap()), child_host)
+                .is_err()
+        );
+        reply(Ok(id));
+        child
+    });
+    let child = app.create_window(options).await.unwrap();
+    assert_eq!(child.id(), id);
+    assert_eq!(app.window_by_label("editor").unwrap().id(), id);
+    worker.join().unwrap().detach();
+    assert!(app.window_by_label("editor").is_none());
+    assert_eq!(
+        app.window_by_label("main").unwrap().id(),
+        AppWindowId::PRIMARY
+    );
+}
