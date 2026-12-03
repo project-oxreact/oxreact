@@ -375,6 +375,7 @@ fn radix_traps_focus_in_a_portal_and_dismisses_on_escape_and_outside_pointer() {
             Input::Pointer {
                 kind: PointerKind::Down,
                 boundary_update: false,
+                scrollbar: false,
                 click_count: None,
                 id: 1,
                 device: PointerType::Mouse,
@@ -749,6 +750,7 @@ fn pointer_selects_text_using_the_engine_caret_geometry() {
             Input::Pointer {
                 kind,
                 boundary_update: false,
+                scrollbar: false,
                 click_count: None,
                 id: 1,
                 device: PointerType::Mouse,

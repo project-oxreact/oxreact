@@ -130,6 +130,8 @@ pub enum Input {
         /// The last pointer position hit a different target after presentation.
         /// The pointer position and buttons themselves did not change.
         boundary_update: bool,
+        /// The native scrollbar owns the default action for this pointer sequence.
+        scrollbar: bool,
         /// Explicit click count supplied by test control, when present.
         click_count: Option<u32>,
         id: i32,

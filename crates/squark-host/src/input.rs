@@ -326,6 +326,7 @@ impl InputRouter {
         Input::Pointer {
             kind,
             boundary_update: false,
+            scrollbar: false,
             click_count: None,
             id: 1,
             device: PointerType::Mouse,
@@ -392,6 +393,7 @@ impl InputRouter {
             Input::Pointer {
                 kind,
                 boundary_update: false,
+                scrollbar: false,
                 click_count: None,
                 id: contact.id,
                 device: PointerType::Touch,
@@ -500,6 +502,7 @@ impl PresentedMouse {
             input: Input::Pointer {
                 kind: PointerKind::Move,
                 boundary_update: true,
+                scrollbar: false,
                 click_count: None,
                 id: mouse.id,
                 device: PointerType::Mouse,
@@ -701,6 +704,7 @@ mod tests {
             Input::Pointer {
                 kind: PointerKind::Move,
                 boundary_update: false,
+                scrollbar: false,
                 click_count: None,
                 id: 1,
                 device: PointerType::Mouse,
