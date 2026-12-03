@@ -18,8 +18,8 @@ Production mappings from the same files live in crates/squark-text/src/css.rs
 and crates/squark-layout/src/css.rs.
 
 Servo Stylo 0.24.0, used under MPL-2.0, in vendor/stylo. Commit
-32359dc3f17780ee269980cb7a3a7f8597a1dc0e. Two files are patched,
-values/specified/ui.rs and values/specified/font.rs;
+32359dc3f17780ee269980cb7a3a7f8597a1dc0e. The patched files include
+values/specified/ui.rs, values/specified/font.rs and properties/longhands.toml;
 vendor/stylo/PATCHES.md describes the changes, and the patched files stay
 under MPL-2.0.
 

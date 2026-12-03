@@ -21,3 +21,8 @@ to whole app units (1/60 px); Chromium keeps the float. KaTeX sizes its
 formulas at 1.21em, so under a 14px paragraph Chromium computes 16.94px
 where the snapped size is 16.9333px, and every em length below it, such as
 KaTeX's fractional `vertical-align`, differed from Chromium's.
+
+## Parse scrollbar-gutter in Servo builds
+
+In `properties/longhands.toml`, expose the existing ScrollbarGutter type to
+Servo's cascade. The embedding layout engine consumes the computed value.
