@@ -353,6 +353,27 @@ fn windowed_canvas_readback_runs_between_commits() {
 }
 
 #[test]
+fn scrollbar_visibility_switch_selects_the_client_area() {
+    if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let fixture = pack().with_file_name("runtime-control.sqpak");
+    let run = timeout::output(
+        Command::new("node")
+            .arg(fixture.with_file_name("scrollbar-mode.mjs"))
+            .arg(env!("CARGO_BIN_EXE_squark-runtime"))
+            .arg(fixture),
+        Duration::from_secs(45),
+    )
+    .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn squark_driver_controls_the_real_runtime() {
     if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
         return;
