@@ -26,6 +26,7 @@ pub(crate) trait ContextSlots {
     fn context_slot_mut<T: 'static>(&mut self) -> Option<&mut T>;
     fn set_context_slot<T: 'static>(&mut self, value: T);
     fn remove_context_slot<T: 'static>(&mut self) -> Option<T>;
+    fn clear_context_slots(&mut self);
 }
 
 impl ContextSlots for PinScope<'_, '_> {
@@ -73,5 +74,14 @@ impl ContextSlots for PinScope<'_, '_> {
         let key = self.get_current_context().get_slot::<ContextKey>()?;
         let slots = self.get_slot_mut::<Contexts>()?.slots.get_mut(&key.0)?;
         Some(*slots.remove(&TypeId::of::<T>())?.downcast().ok()?)
+    }
+
+    fn clear_context_slots(&mut self) {
+        if let Some(key) = self.get_current_context().remove_slot::<ContextKey>() {
+            self.get_slot_mut::<Contexts>()
+                .unwrap()
+                .slots
+                .remove(&key.0);
+        }
     }
 }

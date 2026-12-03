@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-//! One V8 realm on a document thread. Host messages and replies own their data.
+//! A window’s document thread. Host messages and replies own their data.
+
+mod context;
+#[cfg(test)]
+mod context_tests;
+use context::{DocumentIsolate, RealmInit};
 
 use std::{
-    cell::RefCell,
     collections::VecDeque,
     fmt,
     rc::Rc,
@@ -30,14 +34,12 @@ use v8::{Function, Global, Local, Object, PinScope, Value};
 
 use crate::{
     DocumentShutdown,
-    bindings::{self, Bridge, FrameState, get, set, with_bridge},
-    bitmap,
-    bootstrap::{self, PackedDocument},
-    canvas, clone_value, crypto, css, data, fonts,
+    bindings::{get, set, with_bridge},
+    css, fonts,
     input::{self, QueuedInput},
-    loader::{self, RUNTIME_ENTRY, RUNTIME_JOURNAL, ScriptSources},
-    native, navigation, network, observer, platform, scroll,
-    task_loop::{MAX_IDLE_PERIOD_MS, TaskLoop, call, install_task_host},
+    loader::{self, ScriptSources},
+    native, network, observer, platform, scroll,
+    task_loop::{MAX_IDLE_PERIOD_MS, TaskLoop, call},
     wasm, worker,
 };
 
@@ -255,10 +257,8 @@ struct Realm {
 pub struct DocumentRunner<'engine> {
     realm: Realm,
     shutdown: DocumentShutdown,
-    // V8 handles must drop before the isolate.
-    isolate: v8::OwnedIsolate,
-    // The isolate holds a pointer to this stable allocation.
-    _bridge: Box<RefCell<Bridge<'engine>>>,
+    // Realm handles drop before their isolate.
+    isolate: DocumentIsolate<'engine>,
 }
 
 impl fmt::Debug for DocumentRunner<'_> {
@@ -306,7 +306,7 @@ impl<'engine> DocumentRunner<'engine> {
     pub fn new_with_media(
         options: DocumentOptions,
         packed: &[u8],
-        mut sources: ScriptSources,
+        sources: ScriptSources,
         engine: Box<dyn DocumentEngine + 'engine>,
         painter: Box<dyn FramePainter + 'engine>,
         clock: impl Fn() -> Instant + 'static,
@@ -314,291 +314,29 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<Self, DocumentError> {
         let shutdown = sources.shutdown.clone();
         shutdown.check()?;
-        let packed = PackedDocument::read(packed).map_err(setup)?;
-        let url = Url::parse(&options.url).map_err(setup)?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(setup("packed document URL must be HTTP or HTTPS"));
-        }
-        let clock: Rc<dyn Fn() -> Instant> = Rc::new(clock);
-        let bridge;
-        let mut isolate = v8::Isolate::new(Default::default());
-        let isolate_handle = isolate.thread_safe_handle();
-        let realm = {
-            v8::scope!(let scope, &mut isolate);
-            let context = v8::Context::new(scope, Default::default());
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let task_clock = Rc::clone(&clock);
-            let origin = options.time_origin;
-            let host =
-                install_task_host(scope, move || millis(task_clock(), origin)).map_err(setup)?;
-            network::install(scope, host, url.clone(), &sources, true)
-                .ok_or_else(|| setup("failed to install networking bindings"))?;
-            canvas::install(scope, host, sources.canvas.take())
-                .ok_or_else(|| setup("failed to install canvas bindings"))?;
-            bitmap::install(scope, host)
-                .ok_or_else(|| setup("failed to install bitmap binding"))?;
-            data::install(scope, host, &url, sources.blobs.clone())
-                .ok_or_else(|| setup("failed to install blob bindings"))?;
-            crypto::install(scope, host)
-                .ok_or_else(|| setup("failed to install crypto bindings"))?;
-            clone_value::install(scope, host)
-                .ok_or_else(|| setup("failed to install clone bindings"))?;
-            fonts::install(scope, host).ok_or_else(|| setup("failed to install font bindings"))?;
-            platform::install(scope, host, sources.host_requests.take())
-                .ok_or_else(|| setup("failed to install host services"))?;
-            let dev = sources.dev;
-            native::install(scope, host, sources.native.take())
-                .ok_or_else(|| setup("failed to install native module bindings"))?;
-            let console = bindings::console_enabled(dev, options.test_control);
-            worker::install(scope, host, &sources, console)
-                .ok_or_else(|| setup("failed to install worker bindings"))?;
-            loader::install(scope, url, sources);
-            bindings::install(scope, host, console)
-                .ok_or_else(|| setup("failed to install native bindings"))?;
-            navigation::install(scope, host)
-                .ok_or_else(|| setup("failed to install URL bindings"))?;
-            input::install(scope, host).ok_or_else(|| setup("failed to install inputResult"))?;
-            wasm::install(scope, host)
-                .ok_or_else(|| setup("failed to install WebAssembly task tracking"))?;
-            observer::install(scope, host)
-                .ok_or_else(|| setup("failed to install observer bindings"))?;
-            css::install(scope, host)
-                .ok_or_else(|| setup("failed to install stylesheet bindings"))?;
-            let global = context.global(scope);
-            set(scope, global, "__squark", host.into())
-                .ok_or_else(|| setup("failed to install __squark"))?;
-            set_viewport(scope, global, options.initial_tick.viewport)?;
-            let api = runtime_module(scope, RUNTIME_ENTRY)?;
-            let journal_module = runtime_module(scope, RUNTIME_JOURNAL)?;
-            let constructor = function(scope, journal_module, "Journal")?;
-            let sink = get(scope, host, "flush").ok_or_else(|| setup("missing journal sink"))?;
-            let journal = constructor
-                .new_instance(scope, &[sink])
-                .ok_or_else(|| setup("could not create Journal"))?;
-            let replay = function(scope, api, "bootstrapDocument")?;
-            let (document, decoder) =
-                bootstrap::replay_document(scope, &packed, replay, journal).map_err(setup)?;
-            bridge = Box::new(RefCell::new(Bridge {
-                shutdown: shutdown.clone(),
-                engine,
-                painter,
-                decoder,
-                dirty: false,
-                staging: Default::default(),
-                scroll_dirty: false,
-                scroll_delivery: Vec::new(),
-                input: FrameState {
-                    tick: options.initial_tick,
-                    media: initial_media,
-                    scroll: Default::default(),
-                },
-            }));
-            // SAFETY: The bridge is boxed before registration and drops after
-            // the isolate, including if the rest of initialization fails.
-            unsafe { bindings::register(scope, &bridge) };
-            with_bridge(scope, |bridge| {
-                bridge
-                    .engine
-                    .set_media_state(&bridge.input.tick.viewport, &bridge.input.media);
-            });
-            let dom_options = Object::new(scope);
-            let url = v8::String::new(scope, &options.url).ok_or_else(|| setup("document URL"))?;
-            set(scope, dom_options, "url", url.into()).ok_or_else(|| setup("document URL"))?;
-            let install = function(scope, api, "installDOM")?;
-            call(
-                scope,
-                install,
-                &[global.into(), document.into(), dom_options.into()],
-            )
-            .map_err(setup)?;
-            let install_native = function(scope, api, "installDocumentBindings")?;
-            call(
-                scope,
-                install_native,
-                &[global.into(), document.into(), host.into()],
-            )
-            .map_err(setup)?;
-            let packed_links = css::packed_stylesheets(scope, &packed)
-                .ok_or_else(|| setup("packed stylesheet links"))?;
-            let install_cssom = function(scope, api, "installCSSOM")?;
-            call(
-                scope,
-                install_cssom,
-                &[document.into(), host.into(), packed_links.into()],
-            )
-            .map_err(setup)?;
-            let install_scroll = function(scope, api, "installScroll")?;
-            let scroll =
-                call(scope, install_scroll, &[global.into(), document.into()]).map_err(setup)?;
-            let scroll = Local::<Object>::try_from(scroll).map_err(setup)?;
-            let sync_scroll = function(scope, scroll, "sync")?;
-            let dispatch_scroll = function(scope, scroll, "dispatch")?;
-            let install_media = function(scope, api, "installMedia")?;
-            let media = call(scope, install_media, &[global.into(), host.into()]).map_err(setup)?;
-            let media = Local::<Function>::try_from(media).map_err(setup)?;
-            let install_observers = function(scope, api, "installObservers")?;
-            let observers =
-                call(scope, install_observers, &[global.into(), host.into()]).map_err(setup)?;
-            let observers = Local::<Object>::try_from(observers).map_err(setup)?;
-            let deliver_resize = function(scope, observers, "deliverResize")?;
-            let queue_intersections = function(scope, observers, "queueIntersection")?;
-            let animation = function(scope, api, "dispatchAnimationEvent")?;
-            let pending_records = function(scope, api, "hasPendingRecords")?;
-            let install_input = function(scope, api, "installInput")?;
-            let input =
-                call(scope, install_input, &[document.into(), host.into()]).map_err(setup)?;
-            let input = Local::<Function>::try_from(input).map_err(setup)?;
-            let timing = function(scope, api, "installTiming")?;
-            let timing = call(scope, timing, &[global.into(), host.into()]).map_err(setup)?;
-            let timing = Local::<Object>::try_from(timing).map_err(setup)?;
-            let tasks = TaskLoop::new(scope, timing).map_err(setup)?;
-            let install_workers = function(scope, api, "installWorkers")?;
-            let workers = call(
-                scope,
-                install_workers,
-                &[global.into(), document.into(), host.into()],
-            )
-            .map_err(setup)?;
-            let workers = Local::<Function>::try_from(workers)
-                .ok()
-                .map(|workers| Global::new(scope, workers));
-            let install_navigation = function(scope, api, "installNavigation")?;
-            call(
-                scope,
-                install_navigation,
-                &[global.into(), document.into(), host.into()],
-            )
-            .map_err(setup)?;
-            let install_network = function(scope, api, "installNetworking")?;
-            let network = call(
-                scope,
-                install_network,
-                &[global.into(), document.into(), host.into()],
-            )
-            .map_err(setup)?;
-            let network = Local::<Object>::try_from(network).map_err(setup)?;
-            let flush_local_storage = function(scope, network, "flushLocalStorage")?;
-            let load_script = function(scope, network, "loadScript")?;
-            let fetch_module = function(scope, network, "fetchModule")?;
-            loader::install_dev_fetch(scope, fetch_module);
-            let network = function(scope, network, "dispatch")?;
-            for name in [
-                "installConsole",
-                "installFiles",
-                "installCrypto",
-                "installFormData",
-                "installWasm",
-                "installCSSNamespace",
-            ] {
-                let install = function(scope, api, name)?;
-                call(scope, install, &[global.into(), host.into()]).map_err(setup)?;
-            }
-            let install_indexed_db = function(scope, api, "installIndexedDB")?;
-            let drain_indexed_db =
-                call(scope, install_indexed_db, &[global.into(), host.into()]).map_err(setup)?;
-            let drain_indexed_db = Local::<Function>::try_from(drain_indexed_db).map_err(setup)?;
-            let install_platform = function(scope, api, "installPlatform")?;
-            let host_reply = call(
-                scope,
-                install_platform,
-                &[global.into(), document.into(), host.into()],
-            )
-            .map_err(setup)?;
-            let host_reply = Local::<Function>::try_from(host_reply).map_err(setup)?;
-            let install_native = function(scope, api, "installNative")?;
-            let native =
-                call(scope, install_native, &[global.into(), host.into()]).map_err(setup)?;
-            let native = Local::<Function>::try_from(native)
-                .ok()
-                .map(|native| Global::new(scope, native));
-            let image_resource = function(scope, api, "dispatchImageResult")?;
-            let fullscreen_change = function(scope, api, "dispatchFullscreenChange")?;
-            let window_state = function(scope, api, "dispatchWindowState")?;
-            clone_value::prepare(scope).ok_or_else(|| setup("failed to stash clone prototypes"))?;
-            let install_fonts = function(scope, api, "installFonts")?;
-            let font_resource = call(
-                scope,
-                install_fonts,
-                &[global.into(), document.into(), host.into()],
-            )
-            .map_err(setup)?;
-            let font_resource = Local::<Function>::try_from(font_resource).map_err(setup)?;
-            let install_canvas = function(scope, api, "installCanvas")?;
-            call(
-                scope,
-                install_canvas,
-                &[global.into(), document.into(), host.into()],
-            )
-            .map_err(setup)?;
-            let flush = function(scope, api, "flushDocument")?;
-            let focus_fixup = function(scope, api, "runFocusFixup")?;
-            let finish = function(scope, api, "finishDocumentStartup")?;
-            let resize = function(scope, api, "notifyWindowResize")?;
-            let scripts = packed
-                .scripts()
-                .filter(|(entry, _, _)| entry.kind != ScriptKind::ExternalStylesheet)
-                .map(|(entry, source, base)| StartupScript {
-                    kind: entry.kind,
-                    node: entry.node_id,
-                    source: source.units().collect(),
-                    base: String::from_utf16_lossy(&base.units().collect::<Vec<_>>()),
-                })
-                .collect();
-            let mut realm = Realm {
-                context: Global::new(scope, context),
-                tasks,
-                flush: Global::new(scope, flush),
-                finish: Global::new(scope, finish),
-                resize: Global::new(scope, resize),
-                sync_scroll: Global::new(scope, sync_scroll),
-                dispatch_scroll: Global::new(scope, dispatch_scroll),
-                media: Global::new(scope, media),
-                animation: Global::new(scope, animation),
-                deliver_resize: Global::new(scope, deliver_resize),
-                focus_fixup: Global::new(scope, focus_fixup),
-                queue_intersections: Global::new(scope, queue_intersections),
-                pending_records: Global::new(scope, pending_records),
-                network: Global::new(scope, network),
-                load_script: Global::new(scope, load_script),
-                font_resource: Global::new(scope, font_resource),
-                image_resource: Global::new(scope, image_resource),
-                host_reply: Global::new(scope, host_reply),
-                fullscreen_change: Global::new(scope, fullscreen_change),
-                window_state: Global::new(scope, window_state),
-                drain_indexed_db: Global::new(scope, drain_indexed_db),
-                flush_local_storage: Global::new(scope, flush_local_storage),
-                network_queued: Arc::default(),
-                native,
-                native_queued: Arc::default(),
-                workers,
-                worker_queued: Arc::default(),
-                demand: options.frame_demand,
-                media_changed: false,
-                in_frame: false,
-                input: Global::new(scope, input),
-                viewport_changed: false,
-                document: Global::new(scope, document),
-                scripts,
-                pending: None,
-                started: false,
-                document_id: packed.header.document_node_id,
-                origin,
-                clock,
-                test_control: options.test_control,
-            };
-            shutdown.attach(isolate_handle)?;
+        let mut isolate = DocumentIsolate::new();
+        let mut realm = isolate.bootstrap(RealmInit {
+            options,
+            packed,
+            sources,
+            engine,
+            painter,
+            clock: Rc::new(clock),
+            initial_media,
+        })?;
+        shutdown.attach(isolate.handle())?;
+        isolate.enter(&mut realm, |scope, realm| {
             let startup = realm.advance_startup(scope);
             if !shutdown.is_closed() {
                 startup?;
                 realm.request_frame_if_needed(scope);
             }
-            realm
-        };
+            Ok(())
+        })?;
         Ok(Self {
             realm,
             shutdown,
             isolate,
-            _bridge: bridge,
         })
     }
 
@@ -665,9 +403,9 @@ impl<'engine> DocumentRunner<'engine> {
         }
         // Run only trusted storage drains. Explicit microtask policy keeps
         // the page's tasks, event handlers and promises suspended.
-        self.isolate.cancel_terminate_execution();
+        let isolate = self.isolate.handle();
+        isolate.cancel_terminate_execution();
         let (done, finished) = std::sync::mpsc::channel::<()>();
-        let isolate = self.isolate.thread_safe_handle();
         let Ok(watchdog) = std::thread::Builder::new()
             .name("squark-idb-shutdown".into())
             .spawn(move || {
@@ -1236,10 +974,7 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn with_realm<T>(&mut self, run: impl FnOnce(&mut PinScope<'_, '_>, &mut Realm) -> T) -> T {
-        v8::scope!(let scope, &mut self.isolate);
-        let context = Local::new(scope, &self.realm.context);
-        let scope = &mut v8::ContextScope::new(scope, context);
-        run(scope, &mut self.realm)
+        self.isolate.enter(&mut self.realm, run)
     }
 }
 

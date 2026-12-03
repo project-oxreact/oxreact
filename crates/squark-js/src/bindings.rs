@@ -163,7 +163,8 @@ fn native_units(text: squark_journal::Utf16<'_>) -> std::borrow::Cow<'_, [u16]> 
 struct BridgePointer(NonNull<()>);
 
 /// # Safety
-/// The cell must stay at the same address and outlive the isolate.
+/// The cell must stay at the same address until the context slots are cleared
+/// or its isolate is disposed.
 pub(crate) unsafe fn register(scope: &mut PinScope<'_, '_>, bridge: &RefCell<Bridge<'_>>) {
     scope.set_context_slot(BridgePointer(NonNull::from(bridge).cast()));
 }
@@ -176,9 +177,8 @@ pub(crate) fn with_bridge<R>(
         .context_slot::<BridgePointer>()
         .expect("document bindings installed")
         .0;
-    // SAFETY: DocumentRunner registers its boxed RefCell once, before startup.
-    // The box stays at the same address through all callbacks and outlives the
-    // isolate. The borrow is checked by RefCell and cannot escape the closure.
+    // SAFETY: DocumentIsolate keeps the registered cell pinned while its
+    // context can reach it. RefCell checks the borrow, which cannot escape.
     let bridge = unsafe { address.cast::<RefCell<Bridge<'_>>>().as_ref() };
     f(&mut bridge.borrow_mut())
 }
