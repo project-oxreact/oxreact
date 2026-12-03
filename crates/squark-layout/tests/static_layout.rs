@@ -1655,7 +1655,8 @@ fn iframe_viewports_match_chromium_replaced_box_sizes() {
     let flex_child = f.element(flex, "iframe", &[]);
     let grid = f.element(BODY, "div", &[("class", "grid")]);
     let grid_child = f.element(grid, "iframe", &[]);
-    let attrs = f.element(BODY, "iframe", &[("width", "25%"), ("height", "30")]);
+    let container = f.element(BODY, "div", &[("style", "width:640px")]);
+    let attrs = f.element(container, "iframe", &[("width", "25%"), ("height", "30")]);
     let legacy_border = ["0", "no", " 00px", "+1px", "-1"]
         .map(|value| f.element(BODY, "iframe", &[("frameborder", value)]));
     let hidden = f.element(BODY, "iframe", &[("style", "display:none")]);
