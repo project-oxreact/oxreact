@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Navigation over the rendered text, indexed once for each retained layout.
+mod lines;
+use lines::OnLine;
 use std::{collections::HashMap, ops::Range};
 
 use squark_mirror::Document;
@@ -86,6 +88,8 @@ struct Unit {
     hi: Order,
     flow: usize,
     word: usize,
+    sentence: usize,
+    visual: OnLine,
     kind: WordKind,
     block: NodeId,
     editable: bool,
@@ -106,7 +110,8 @@ struct Edge {
 }
 
 impl Navigation {
-    fn new(flows: &Flows, doc: &Document) -> Self {
+    fn new(flows: &Flows, geometry: &Geometry<'_>) -> Self {
+        let doc = geometry.document;
         let order = OrderIndex::new(doc);
         let mut units = Vec::new();
         for (fid, flow) in flows.flows.iter().enumerate() {
@@ -119,6 +124,11 @@ impl Navigation {
                 map.push((text.len(), source));
                 text.push_str(&flow.text[source.byte as usize..flow.end_of(source)]);
             }
+            let stops = OnLine::positions(flow);
+            let sentences: Vec<_> = text
+                .split_sentence_bound_indices()
+                .map(|(i, _)| i)
+                .collect();
             let mut words = text.split_word_bound_indices().peekable();
             let mut word = 0;
             let mut kind = WordKind::Space;
@@ -160,7 +170,18 @@ impl Navigation {
                             selectability::selectable(doc, head.range.node, false),
                         )
                     });
+                let byte = head.byte as usize;
+                let Some((_, visual)) = stops
+                    .get(stops.partition_point(|(r, _)| r.end <= byte))
+                    .filter(|(r, _)| r.contains(&byte))
+                else {
+                    continue;
+                };
                 units.push(Unit {
+                    visual: stops
+                        .get(stops.partition_point(|(r, _)| r.end <= tail.byte as usize))
+                        .map_or(*visual, |(_, last)| visual.through(*last)),
+                    sentence: sentences.partition_point(|&s| s <= offset),
                     start,
                     end,
                     lo,
@@ -174,6 +195,42 @@ impl Navigation {
                     rtl_block: flow.layout.is_rtl(),
                 });
             }
+        }
+        // Empty editable blocks contribute an actual line even though Parley
+        // has no text to shape for them.
+        for f in geometry.tree.nodes.values() {
+            if f.kind != squark_types::fragment::FragmentKind::Box
+                || !doc.children(f.owner).is_some_and(|c| c.is_empty())
+                || !selectability::editable(doc, f.owner)
+                || selectability::block(doc, f.owner) != f.owner
+            {
+                continue;
+            }
+            let at = (f.owner, 0);
+            let Some(rank) = order.point(doc, at) else {
+                continue;
+            };
+            let point = squark_types::Point {
+                x: f.border_box.origin.x + f.border.left + f.padding.left,
+                y: f.border_box.origin.y + f.border.top + f.padding.top,
+            };
+            units.push(Unit {
+                start: at,
+                end: at,
+                lo: rank,
+                hi: rank,
+                flow: usize::MAX,
+                word: 0,
+                sentence: 0,
+                kind: WordKind::Space,
+                block: f.owner,
+                editable: true,
+                selectable: true,
+                rtl_block: doc.computed_style(f.owner).is_some_and(|css| {
+                    *css.get_direction() == style::computed_values::direction::T::Rtl
+                }),
+                visual: OnLine::empty(f.id, point),
+            });
         }
         units.sort_by_key(|u| u.lo);
         Self { order, units }
@@ -195,10 +252,11 @@ impl Navigation {
 
     fn request(
         &self,
-        doc: &Document,
+        geometry: &Geometry<'_>,
         req: CaretMove,
         platform: EditingPlatform,
     ) -> Option<MovedCaret> {
+        let doc = geometry.document;
         let from = self.order.point(doc, (req.from.node, req.from.offset))?;
         let anchor = self
             .order
@@ -224,19 +282,28 @@ impl Navigation {
         let before = self.units.partition_point(|u| u.lo < from);
         let next = (after..limits.end).find(|&i| allowed(i));
         let prev = (limits.start..before).rev().find(|&i| allowed(i));
-        let current = if req.from.affinity == Affinity::Upstream {
-            prev.or(next)
+        let up = prev.map(|index| Edge { index, end: true });
+        let down = next.map(|index| Edge { index, end: false });
+        let empty = after
+            .checked_sub(1)
+            .filter(|&i| allowed(i) && self.units[i].lo == from && self.units[i].hi == from);
+        let current = if let Some(i) = empty {
+            Some(Edge {
+                index: i,
+                end: false,
+            })
+        } else if req.from.affinity == Affinity::Upstream
+            && prev.is_some_and(|i| self.units[i].hi == from)
+        {
+            up
+        } else if next.is_some_and(|i| self.units[i].lo == from) {
+            down
+        } else if prev.is_some_and(|i| self.units[i].hi == from) {
+            up
         } else {
-            next.or(prev)
-        };
-        let Some(current) = current else {
-            return (req.scope == Some(req.from.node) && doc.children(req.from.node)?.is_empty())
-                .then_some(MovedCaret {
-                    focus: req.from,
-                    x_hint: None,
-                });
-        };
-        let rtl = self.units[current].rtl_block;
+            down.or(up)
+        }?;
+        let rtl = self.units[current.index].rtl_block;
         let forward = match req.direction {
             CaretDirection::Forward | CaretDirection::Down => true,
             CaretDirection::Backward | CaretDirection::Up => false,
@@ -371,7 +438,7 @@ impl Navigation {
                     end: forward,
                 }
             }
-            _ => return None,
+            _ => return self.structural(geometry, req, current, forward, limits.clone(), allowed),
         };
         result(self.position(edge))
     }
@@ -385,10 +452,8 @@ impl Flows {
         request: CaretMove,
     ) -> Option<MovedCaret> {
         if self.movement.is_none() {
-            self.movement = Some(Navigation::new(self, geometry.document));
+            self.movement = Some(Navigation::new(self, geometry));
         }
-        self.movement
-            .as_ref()?
-            .request(geometry.document, request, platform)
+        self.movement.as_ref()?.request(geometry, request, platform)
     }
 }

@@ -3080,3 +3080,74 @@ fn caret_move_uses_platform_word_breaks_and_graphemes_across_marks() {
         assert_eq!((p.node, p.offset), (id(b), 6));
     }
 }
+
+#[test]
+fn caret_move_keeps_preferred_x_across_short_and_empty_lines() {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new(
+        "body{margin:0;font:20px/26px monospace} .short{margin-left:1ch} .empty{height:26px}",
+    );
+    let host = f.element(BODY, "section", &[("contenteditable", "")]);
+    let para = f.element(host, "div", &[]);
+    f.text(para, "abcdefghij");
+    let a = f.next;
+    let para = f.element(host, "div", &[("class", "short")]);
+    f.text(para, "xy");
+    let b = f.next;
+    let e = f.element(host, "div", &[("class", "empty")]);
+    let para = f.element(host, "div", &[]);
+    f.text(para, "First.  Next one! End.");
+    let c = f.next;
+    let pack = f.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut step = |from: CaretPosition, dir, gran, x_hint| {
+        let q = CaretMove {
+            anchor: from,
+            from,
+            scope: Some(id(host)),
+            alter: CaretAlter::Extend,
+            direction: dir,
+            granularity: gran,
+            x_hint,
+        };
+        let QueryValue::CaretMove(Some(v)) = engine.query(&input(), Query::CaretMove(q)).unwrap()
+        else {
+            panic!("missing {q:?}")
+        };
+        v
+    };
+    let pos = |n, offset| CaretPosition {
+        node: id(n),
+        offset,
+        affinity: Affinity::Downstream,
+    };
+    let mut r = step(pos(a, 7), D::Down, G::Line, None);
+    assert_eq!((r.focus.node, r.focus.offset), (id(b), 2));
+    let hint = r.x_hint.unwrap();
+    assert!(hint > 0.);
+    for (dir, n, offset) in [
+        (D::Down, e, 0),
+        (D::Down, c, 7),
+        (D::Up, e, 0),
+        (D::Up, b, 2),
+        (D::Up, a, 7),
+    ] {
+        r = step(r.focus, dir, G::Line, r.x_hint);
+        assert_eq!((r.focus.node, r.focus.offset), (id(n), offset));
+        assert_eq!(r.x_hint, Some(hint));
+    }
+    let start = step(pos(c, 3), D::Backward, G::DocumentBoundary, None);
+    assert_eq!(
+        (start.focus.node, start.focus.offset, start.x_hint),
+        (id(a), 0, None)
+    );
+    let end = step(pos(c, 3), D::Forward, G::SentenceBoundary, None);
+    // Normal white-space collapses the pair after the full stop.
+    assert_eq!((end.focus.node, end.focus.offset), (id(c), 7));
+    let end = step(pos(c, 3), D::Forward, G::ParagraphBoundary, None);
+    assert_eq!((end.focus.node, end.focus.offset), (id(c), 22));
+}
