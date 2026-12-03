@@ -14,15 +14,129 @@ packages) and the Rust crates share one version number.
 
 ### Added
 
-- App routes can open in separate native windows with independent JavaScript
-  heaps and a shared GPU device. Windows exchange structured-cloned
-  messages through their opener or a BroadcastChannel. Rust modules and
-  Tauri apps can create windows and look them up by label.
-- Native menus attach to each window on Windows and follow the key window
-  on macOS. The macOS application menu supports New Window after the last
-  close and lets any open window veto Quit.
-- Test control can list windows, drive input and capture frames by window
-  ID, and request a close for one window.
+- **Several native windows.** `window.open("/editor", "editor")` opens an
+  app route in its own window, with its own document and JavaScript
+  globals, and reuses the named window while it is open; `"_blank"` opens
+  a fresh one. Windows share one GPU device, and closing the first window
+  leaves the others running. A window handle exposes `postMessage()`,
+  `focus()`, `close()` and `closed`, but not the other window's
+  `document`. External HTTP and HTTPS links open in the system browser.
+- **Messages and storage across windows.** A child replies to its opener
+  with `event.source.postMessage()`, and same-origin windows exchange
+  messages on a named `BroadcastChannel`, transferring `ArrayBuffer`s.
+  They share `localStorage` and IndexedDB, and a child opened by another
+  window starts with a copy of its opener's `sessionStorage`.
+- **Native and Tauri windows by label.** Rust modules create windows with
+  `app.create_window(...)`. Tauri apps use `new WebviewWindow(...)` and
+  `WebviewWindow.getByLabel(...)`. The first window is labelled `"main"`,
+  or `primaryWindowLabel` (the Tauri helper's `label` option).
+- **Menus for every window.** `app.window().set_menu(...)` from Rust or
+  `native.window.setMenu(template)` from the page sets a window's menu.
+  On Windows each window gets its own menu bar. On macOS the application
+  menu is back, the other menus follow the key window, New Window works
+  after the last window closes, and any window can veto Quit. On Linux
+  each window draws its own menu bar above the page: Alt or F10 opens it,
+  the arrow keys move through nested menus, and Escape or an outside
+  click closes it and returns the keyboard to the field that had it,
+  even inside an iframe. Two-window tests on Wayland, X11 and hidden
+  Win32 windows check that each selection reaches only its own window.
+- **Same-origin iframes.** Embed another page of the app with `src` or
+  inline HTML with `srcdoc` (which wins over `src`). A new frame has a
+  readable `about:blank` document at once, and a saved `contentWindow`
+  keeps its identity across navigation. Each frame has its own DOM and
+  custom element registry; frames exchange messages with
+  `postMessage()`, share `sessionStorage` within a window, and nest,
+  scroll, clip and stack as in Chromium. Tab and Shift+Tab move through
+  frames, and typing, IME composition and pointer input reach the
+  focused child. A parent `IntersectionObserver` with the default root
+  observes elements inside a child. Removing or navigating a frame
+  releases its JavaScript documents: 1,200 attach, navigate and remove
+  cycles left one live context. On Linux, the iframe pixel comparisons
+  match Chromium (three of four pixel for pixel, the fourth 226 pixels
+  off along a rounded, transformed clip), and the pinned iframe Web
+  Platform Tests pass 142 of 194 assertions natively and 187 in Chromium.
+  Sandboxed frames and external URLs load an empty document and expose
+  `null` through `contentDocument`.
+- **A React frame preview app.** `apps/frame-preview` renders into an
+  iframe with `createPortal`, switches to `srcDoc`, then opens a packaged
+  page. All nine checkpoints match Chromium on Linux.
+- **Visible, styleable scrollbars.** `scrollbar-width` (`auto`, `thin`,
+  `none`), `scrollbar-color`, `scrollbar-gutter` (`stable`,
+  `stable both-edges`) and the `::-webkit-scrollbar` pseudo-elements
+  (`-thumb`, `-track`, `-button`, `-corner`) style them. Thumb, track and
+  arrow colours match Chromium at two display scales on Linux; dragging
+  the thumb and clicking the track scroll as far as in Chromium. A
+  selector list containing `::-webkit-scrollbar-track-piece` is dropped
+  as a whole.
+- **Files dropped from other apps.** Dragging files from the desktop or a
+  file manager fires `dragenter`, `dragover`, `dragleave` and `drop`, with
+  `DataTransfer.types` of `["Files"]` and guessed MIME types during hover,
+  and `File` objects in `DataTransfer.files` on drop. Files are read only
+  when dropped, and only if a `dragover` listener called
+  `preventDefault()`, as in Chromium. Drops reach iframes in child
+  coordinates, with Chromium's event order when the pointer moves between
+  frames. On Wayland the position follows the pointer during the drag; on
+  X11, macOS and Windows it is read when the drag enters and when it
+  drops, because winit reports no motion in between. Text, URLs,
+  directories and dragging out to other apps are not supported yet.
+- **Painted drag images.** Dragging a `draggable` element shows a
+  translucent image of it under the pointer, at the point where it was
+  grabbed, and `DataTransfer.setDragImage()` with an element, `<img>` or
+  `<canvas>` replaces it. Drags that start inside an iframe paint at the
+  right place in the window. Moving the image does not repaint the page.
+  Screenshot tests check its pixels, and its events match the pinned
+  Chromium.
+- **App and window icons.** `icon` in `squark.config` takes a PNG (512×512
+  or larger) or a ready-made `.icns` or `.ico`, and `window.icon` can
+  override the window and taskbar icon. `squark build` puts the icon in
+  the macOS app bundle and in the Windows executable's resources, and
+  writes `<name>.png` and a `<name>.desktop` entry beside the Linux
+  binary. The runtime also sets it on each window on Windows and X11; on
+  macOS and Wayland the bundle and the desktop entry provide it.
+- **Editable regions and the text selection.** `contentEditable`,
+  `isContentEditable`, `:read-write` and `:read-only` work, and clicking
+  or tabbing into an editing host places the caret. Mouse selection
+  (drag, double-click a word, triple-click a paragraph, Shift-click),
+  Shift+arrow extension and `Selection.modify()` move as Chromium does
+  for the platform, including the preferred column on Up and Down.
+  `::selection` and `caret-color` paint, only the focused document's
+  caret blinks, and an unfocused frame or window shows the inactive
+  selection colours. Selection pixels match Chromium on Linux and macOS.
+  Typing, deletion, formatting and IME composition inside editing hosts
+  come in a later release.
+- **Test control for windows and drops.** Test control lists windows,
+  drives input and captures frames by window ID, requests a close for one
+  window, and sends file drops (`input.drop`; `dropHover()`,
+  `dropFiles()` and `dropLeave()` in `SquarkDriver`).
+
+### Changed
+
+- **Scrollbars are visible by default.** Classic scrollbars take up space
+  on Linux and Windows; on macOS the system setting chooses classic bars
+  or overlay bars that fade after scrolling. Set
+  `SQUARK_VISIBLE_SCROLLBARS=0` to hide them as before. Excalidraw and
+  the 18 library apps match Chromium at every checkpoint either way.
+- **Named access on `window`.** `window.preview` finds a child frame named
+  `preview`, then elements with that `id` or `name` (a live
+  `HTMLCollection` when there are several), after the window's own
+  properties.
+- **`DataTransfer.setDragImage()` paints** the image it is given. It was
+  recorded but not drawn.
+- **`localStorage.setItem()` writes one key** instead of copying the
+  store. A burst of 1,000 writes takes 26 ms on Linux, down from 245 ms.
+- **Linux builds with an `icon`** write `<name>.png` and `<name>.desktop`
+  beside the binary, and later packs of `dist/` leave them out.
+
+### Fixed
+
+- Replacing selected text, `splitText()` and `normalize()` fire
+  `selectionchange` when they move the selection; inserting or removing
+  nodes moves it silently, as in Chromium.
+- `DataTransferItem.getAsFile()` and `getAsString()` return nothing
+  during `dragenter` and `dragover`, as the drag data store is protected
+  until `drop`.
+- An iframe with an invalid `src` has a readable `about:blank` document,
+  whose URL becomes `about:blank#blocked` after `load`, as in Chromium.
 
 ## [0.3.0] - 2026-12-01
 
