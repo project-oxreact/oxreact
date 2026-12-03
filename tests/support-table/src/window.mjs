@@ -10,7 +10,7 @@ import vm from "node:vm";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 export const DOM_DIST = resolve(repoRoot, "packages/@strange-quark/dom/dist");
-export const RUNTIME_SOURCE = resolve(repoRoot, "crates/squark-js/src/document.rs");
+export const RUNTIME_SOURCE = resolve(repoRoot, "crates/squark-js/src/document/context.rs");
 
 /**
  * Every name a window defines, own or inherited below Object.prototype,
@@ -93,7 +93,7 @@ export function stubHost() {
 
 /**
  * The install calls squark-js makes on a new document realm, in its order
- * (crates/squark-js/src/document.rs). A test keeps the two lists equal.
+ * (crates/squark-js/src/document/context.rs). A test keeps the two lists equal.
  */
 export const INSTALLERS = [
   ["installDOM", (api, global, document, host) => api.installDOM(global, document, { url: "https://app.invalid/" })],
