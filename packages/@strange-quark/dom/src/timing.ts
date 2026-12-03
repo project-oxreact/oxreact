@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
+import { messageListenersChanged, dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
 import { reflectedEvent } from "./handlers.js";
 import { installPerformance } from "./performance.js";
 
@@ -106,6 +106,14 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
   let order = 0;
   let nesting = 0;
   if (host.channelOpen) {
+    const listening = new Set<EventTarget>();
+    const collected = new FinalizationRegistry<number>(id => host.channelClose!(id));
+    function receiver(ref: WeakRef<EventTarget>) {
+      return (type: string, data: unknown, origin: string) => {
+        const target = ref.deref();
+        if (target) dispatchTrustedEvent(target, new MessageEvent(type, {data, origin}));
+      };
+    }
     class BroadcastChannel extends EventTarget {
       readonly #name: string;
       #id?: number;
@@ -113,10 +121,13 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
         super();
         if (arguments.length === 0) throw new TypeError("BroadcastChannel requires a name");
         this.#name = String(name);
-        this.#id = host.channelOpen!(this.#name, (type, data, origin) => {
-          dispatchTrustedEvent(this, new MessageEvent(type, {data, origin}));
-        });
+        this.#id = host.channelOpen!(this.#name, receiver(new WeakRef(this)));
+        collected.register(this, this.#id, this);
       }
+      override [messageListenersChanged] = (active: boolean) => {
+        if (active && this.#id !== undefined) listening.add(this);
+        else listening.delete(this);
+      };
       get name(): string { return this.#name; }
       postMessage(data: unknown): void {
         if (arguments.length === 0) throw new TypeError("postMessage requires data");
@@ -130,6 +141,8 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
       close(): void {
         if (this.#id !== undefined) host.channelClose!(this.#id);
         this.#id = undefined;
+        listening.delete(this);
+        collected.unregister(this);
       }
     }
     for (const type of ["message", "messageerror"]) reflectedEvent(BroadcastChannel.prototype, type);

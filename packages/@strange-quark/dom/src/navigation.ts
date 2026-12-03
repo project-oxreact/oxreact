@@ -155,7 +155,10 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
   }
 
   const currentId = host.windowInfo?.("current");
-  const proxies = new Map<string, object>();
+  const proxies = new Map<string, WeakRef<object>>();
+  const retired = new FinalizationRegistry<string>(id => {
+    if (!proxies.get(id)?.deref()) proxies.delete(id);
+  });
   function post(id: string) {
     return function postMessage(data: unknown, options: unknown = "/", transfer?: unknown) {
       if (arguments.length === 0) throw new TypeError("postMessage requires data");
@@ -179,15 +182,16 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
   function proxy(id: string | undefined): object | null {
     if (id === undefined) return null;
     if (id === currentId) return global;
-    let value = proxies.get(id);
+    let value = proxies.get(id)?.deref();
     if (!value) {
       value = Object.assign(Object.create(null), {
         postMessage: post(id),
         focus: () => host.windowAction!(id, "focus"),
         close: () => host.windowAction!(id, "close"),
       }) as object;
-      Object.defineProperty(value, "closed", { get: () => host.windowAction!(id, "closed") });
-      proxies.set(id, value);
+      Object.defineProperty(value, "closed", { get: () => host.windowAction!(id, "closed") ?? true });
+      proxies.set(id, new WeakRef(value));
+      retired.register(value, id);
     }
     return value;
   }

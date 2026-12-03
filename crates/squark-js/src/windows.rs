@@ -5,13 +5,16 @@ use crate::{
     context_slots::ContextSlots,
 };
 use squark_types::host::{AppWindowId, AuxiliaryWindow, WindowContext};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue};
 
 struct Windows {
     origin: String,
     context: Arc<dyn WindowContext>,
-    handles: HashMap<AppWindowId, Arc<dyn AuxiliaryWindow>>,
+    handles: HashMap<AppWindowId, Weak<dyn AuxiliaryWindow>>,
 }
 
 pub(crate) fn install(
@@ -25,7 +28,7 @@ pub(crate) fn install(
         .into_iter()
         .flatten()
     {
-        handles.insert(window.id(), window);
+        handles.insert(window.id(), Arc::downgrade(&window));
     }
     scope.set_context_slot(Windows {
         context,
@@ -73,7 +76,8 @@ fn open(
         return;
     }
     let id = handle.id();
-    w.handles.insert(id, handle);
+    w.handles.retain(|_, handle| handle.strong_count() != 0);
+    w.handles.insert(id, Arc::downgrade(&handle));
     rv.set(v8::String::new(scope, &id.to_string()).unwrap().into());
 }
 
@@ -113,7 +117,7 @@ fn handle(
     id: Local<'_, v8::Value>,
 ) -> Option<Arc<dyn AuxiliaryWindow>> {
     let id = AppWindowId(string(scope, id)?.parse().ok()?);
-    scope.context_slot::<Windows>()?.handles.get(&id).cloned()
+    scope.context_slot::<Windows>()?.handles.get(&id)?.upgrade()
 }
 
 fn action(
@@ -171,7 +175,8 @@ pub(crate) fn deliver<'s>(
                 return Ok(());
             }
             let source = packet.source.id();
-            w.handles.insert(source, packet.source);
+            w.handles.retain(|_, handle| handle.strong_count() != 0);
+            w.handles.insert(source, Arc::downgrade(&packet.source));
             let data = crate::clone_value::deserialize_message(scope, packet.data);
             let kind = if data.is_some() {
                 "message"

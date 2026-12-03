@@ -85,6 +85,8 @@ try {
   assert.deepEqual(await evaluate(child, `(() => {
     globalThis.sender = new BroadcastChannel("edit");
     globalThis.peer = new BroadcastChannel("edit");
+    globalThis.siblingMessages = [];
+    { const sibling = new BroadcastChannel("edit"); sibling.addEventListener("message", e => siblingMessages.push(e.data[0]), {once:true}); }
     globalThis.echo = []; sender.onmessage = () => echo.push("self");
     peer.onmessage = e => echo.push(e.data[0]);
     const bytes = new Uint8Array([42]); sender.postMessage(bytes); bytes[0] = 12;
@@ -95,6 +97,7 @@ try {
   await until(() => evaluate(editor, "broadcasts.length === 1"), "window broadcast");
   assert.deepEqual(await evaluate(editor, "broadcasts"), [[42, "http://squark.invalid", null]]);
   assert.deepEqual(await evaluate(child, "echo"), []);
+  assert.deepEqual(await evaluate(child, "siblingMessages"), [42]);
   await evaluate(child, `globalThis.workerEcho = null;
     globalThis.broadcastWorker = new Worker(URL.createObjectURL(new Blob([
       'const c = new BroadcastChannel("edit"); c.onmessage = e => postMessage(e.data); postMessage("ready")'
