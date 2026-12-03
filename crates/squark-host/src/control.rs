@@ -16,7 +16,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use squark_js::document::DocumentError;
-use squark_types::{Rect, host::ClipboardItem, render::FrameId};
+use squark_types::{
+    Rect,
+    host::{AppWindowId, ClipboardItem},
+    render::WindowFrameId,
+};
 use winit::event::Ime;
 
 use crate::{
@@ -83,12 +87,28 @@ pub(crate) enum Request {
     /// Activate the enabled menu command `id`, as clicking it does.
     #[serde(rename = "menu.activate")]
     MenuActivate { id: String },
+    #[serde(rename = "window.list")]
+    WindowList {},
     #[serde(rename = "window.open")]
     OpenWindow {},
     #[serde(rename = "window.requestClose")]
     CloseWindow {},
     #[serde(rename = "app.quit")]
     Quit {},
+}
+
+impl Request {
+    fn app_wide(&self) -> bool {
+        matches!(
+            self,
+            Self::ClipboardRead {}
+                | Self::ClipboardWrite { .. }
+                | Self::FileDialogQueue { .. }
+                | Self::WindowList {}
+                | Self::OpenWindow {}
+                | Self::Quit {}
+        )
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -242,6 +262,7 @@ impl ImeInput {
 #[derive(Debug)]
 pub(crate) struct Call {
     pub request: Request,
+    pub window_id: Option<AppWindowId>,
     pub received_at: Instant,
     pub reply: mpsc::Sender<Reply>,
 }
@@ -353,9 +374,10 @@ pub(crate) fn leave_fullscreen(
     Ok(json!({ "changed": changed }))
 }
 
-pub(crate) fn presented(frame: FrameId, at: Instant) -> Value {
+pub(crate) fn presented(frame: WindowFrameId, at: Instant) -> Value {
     json!({
-        "frameId": frame.0,
+        "windowId": frame.window.to_string(),
+        "frameId": frame.frame.0,
         "presentedAtMs": at.saturating_duration_since(crate::process_start()).as_secs_f64() * 1000.0,
     })
 }
@@ -504,6 +526,7 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
             | "window.setMinimized"
             | "menu.get"
             | "menu.activate"
+            | "window.list"
             | "window.open"
             | "window.requestClose"
             | "app.quit"
@@ -511,9 +534,27 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
         return rpc_error(id.clone(), -32601, "Method not found");
     }
     let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
-    let request = match serde_json::from_value(json!({ "method": method, "params": params })) {
-        Ok(request) => request,
-        Err(error) => return rpc_error(id.clone(), -32602, error.to_string()),
+    let request: Request =
+        match serde_json::from_value(json!({ "method": method, "params": params })) {
+            Ok(request) => request,
+            Err(error) => return rpc_error(id.clone(), -32602, error.to_string()),
+        };
+    let window_id = match value.get("windowId") {
+        None => None,
+        Some(_) if request.app_wide() => {
+            return rpc_error(id.clone(), -32602, "method addresses the app");
+        }
+        Some(raw) => {
+            let Some(number) = raw
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .map(AppWindowId)
+                .filter(|id| raw.as_str() == Some(&id.to_string()))
+            else {
+                return rpc_error(id.clone(), -32602, "invalid windowId");
+            };
+            Some(number)
+        }
     };
     if let Request::Pointer(pointer) = &request
         && let Err(error) = pointer.validate()
@@ -528,6 +569,7 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
     let (reply, result) = mpsc::channel();
     if !submit(Call {
         request,
+        window_id,
         received_at,
         reply,
     }) {
@@ -542,6 +584,35 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_is_separate_from_request_id_and_global_methods_reject_targets() {
+        let call = |method, target| {
+            serde_json::to_vec(&json!({
+                "jsonrpc":"2.0","id":"same","method":method,"windowId":target,"params":{}
+            }))
+            .unwrap()
+        };
+        for invalid in [json!(0), json!("0"), json!("01"), json!("+1"), Value::Null] {
+            assert_eq!(
+                handle_line(&call("frame.nextPresented", invalid), &|_| panic!())["error"]["code"],
+                -32602
+            );
+        }
+        assert_eq!(
+            handle_line(&call("app.quit", json!("2")), &|_| panic!())["error"]["code"],
+            -32602
+        );
+        for target in ["1", "2"] {
+            let response = handle_line(&call("frame.nextPresented", json!(target)), &|call| {
+                assert_eq!(call.window_id.unwrap().to_string(), target);
+                send(call.reply, Ok(json!(target)));
+                true
+            });
+            assert_eq!(response["id"], "same");
+            assert_eq!(response["result"], target);
+        }
+    }
 
     #[test]
     fn set_minimized_dispatches_to_the_window() {
@@ -684,7 +755,16 @@ mod tests {
             &|call| {
                 assert!(matches!(call.request, Request::NextPresented(_)));
                 assert!(call.received_at >= start);
-                send(call.reply, Ok(presented(FrameId(12), Instant::now())));
+                send(
+                    call.reply,
+                    Ok(presented(
+                        WindowFrameId {
+                            window: AppWindowId::PRIMARY,
+                            frame: squark_types::render::FrameId(12),
+                        },
+                        Instant::now(),
+                    )),
+                );
                 true
             },
         );

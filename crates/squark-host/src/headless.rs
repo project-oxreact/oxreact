@@ -13,8 +13,9 @@ use squark_compositor::HitSnapshots;
 use squark_gpu::StaticRenderer;
 use squark_js::{DocumentShutdown, document::DocumentTask};
 use squark_types::{
+    host::AppWindowId,
     native::{NativeDispatcher, WindowOp},
-    render::{FrameId, Viewport},
+    render::{FrameId, Viewport, WindowFrameId},
 };
 
 use crate::{
@@ -225,6 +226,7 @@ impl Session {
             };
             let Call {
                 request,
+                window_id,
                 reply,
                 received_at,
             } = match event {
@@ -250,6 +252,10 @@ impl Session {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
+            if window_id.is_some_and(|id| id != AppWindowId::PRIMARY) {
+                control::send(reply, Err(failure("ControlError", "unknown windowId")));
+                continue;
+            }
             if !matches!(&request, Request::Ime(_))
                 && let Some(edit) = self.ime.flush()
             {
@@ -301,6 +307,12 @@ impl Session {
                     let result = self.control_ime(input, monotonic_now(&self.floor));
                     control::send(reply, result);
                 }
+                Request::WindowList {} => control::send(
+                    reply,
+                    Ok(json!({"windows": [{
+                        "windowId": AppWindowId::PRIMARY.to_string(), "label": "main", "focused": true, "ready": true
+                    }]})),
+                ),
                 Request::OpenWindow {} => {
                     control::send(
                         reply,
@@ -394,7 +406,13 @@ impl Session {
         } else {
             self.advance_frame(true)?.0
         };
-        Ok(control::presented(frame, Instant::now()))
+        Ok(control::presented(
+            WindowFrameId {
+                window: AppWindowId::PRIMARY,
+                frame,
+            },
+            Instant::now(),
+        ))
     }
 
     fn advance(&mut self) -> Result<(FrameId, bool), HostError> {

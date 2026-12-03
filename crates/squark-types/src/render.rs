@@ -78,6 +78,13 @@ impl fmt::Debug for FrameDemand {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FrameId(pub u64);
 
+/// Identifies a presentation outside its window's local render pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowFrameId {
+    pub window: crate::host::AppWindowId,
+    pub frame: FrameId,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaintError {
     MissingFragment(u64),

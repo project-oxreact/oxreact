@@ -23,9 +23,9 @@ use squark_js::{
 use squark_paint::HitSnapshot;
 use squark_types::{
     Size,
-    host::{Input, InputTask},
+    host::{AppWindowId, Input, InputTask},
     native::{NativeDispatcher, WindowOp},
-    render::{FrameId, FrameTick, Viewport},
+    render::{FrameTick, Viewport, WindowFrameId},
 };
 use winit::{
     application::ApplicationHandler,
@@ -100,6 +100,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         windows: WindowRegistry::new(),
         retiring: HashMap::new(),
         opening: HashMap::new(),
+        control_renderers: Default::default(),
         graphics: Arc::new(WindowGraphics::new(request.gpu_adapter)),
         proxy: events.create_proxy(),
         clipboard: MemoryClipboard::default(),
@@ -287,6 +288,8 @@ impl ViewportState {
     }
 }
 
+type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
+
 struct App {
     request: WindowRequest,
     pack: Arc<Pack>,
@@ -295,6 +298,7 @@ struct App {
     windows: WindowRegistry<WindowState>,
     retiring: HashMap<WindowAddress, WindowState>,
     opening: HashMap<WindowAddress, mpsc::Sender<Reply>>,
+    control_renderers: ControlRenderers,
     graphics: Arc<WindowGraphics>,
     proxy: EventLoopProxy<Event>,
     clipboard: MemoryClipboard,
@@ -352,6 +356,7 @@ impl App {
 
     fn close(&mut self, address: WindowAddress) {
         if let Some(window) = self.windows.remove(address) {
+            self.control_renderers.lock().unwrap().remove(&address.id());
             if let Some(reply) = self.opening.remove(&address) {
                 control::send(
                     reply,
@@ -376,6 +381,32 @@ impl App {
 
     fn control(&mut self, events: &ActiveEventLoop, call: Call) {
         match call.request {
+            Request::WindowList {} => {
+                let windows: Vec<_> = self.windows.ordered().into_iter().map(|(address, window)| {
+                    let label = if self.windows.primary() == Some(*address) { "main".into() } else { format!("window-{}", address.id()) };
+                    json!({"windowId": address.id().to_string(), "label":label, "focused":window.focused, "ready":window.shown})
+                }).collect();
+                control::send(call.reply, Ok(json!({"windows":windows})));
+                return;
+            }
+            Request::ClipboardRead {} => {
+                control::send(call.reply, Ok(control::clipboard_read(&self.clipboard)));
+                return;
+            }
+            Request::ClipboardWrite { items } => {
+                control::send(
+                    call.reply,
+                    Ok(control::clipboard_write(items, &self.clipboard)),
+                );
+                return;
+            }
+            Request::FileDialogQueue { kind, path } => {
+                control::send(
+                    call.reply,
+                    Ok(control::file_dialog_queue(kind, path, &self.file_dialogs)),
+                );
+                return;
+            }
             Request::Quit {} => {
                 control::send(call.reply, Ok(json!({"ok": true})));
                 events.exit();
@@ -402,23 +433,25 @@ impl App {
             }
             _ => {}
         }
-        let Some(primary) = self.windows.primary() else {
-            control::send(
-                call.reply,
-                Err(failure("ControlError", "no primary window")),
-            );
-            return;
+        let address = match self.windows.lookup(call.window_id) {
+            Ok(address) => address,
+            Err(error) => {
+                control::send(call.reply, Err(failure("ControlError", error)));
+                return;
+            }
         };
-        if self.windows.get_mut(primary).is_none() {
-            control::send(
-                call.reply,
-                Err(failure("ControlError", "primary window closed")),
-            );
-        } else if matches!(call.request, Request::CloseWindow {}) {
-            let closed = self.request_close(primary);
+        if matches!(call.request, Request::CloseWindow {}) {
+            let closed = self.request_close(address);
             control::send(call.reply, Ok(json!({"closed": closed})));
-        } else if let Some(window) = self.windows.get_mut(primary) {
-            window.control(call);
+        } else if let Some(window) = self.windows.get_mut(address) {
+            if window.shown {
+                window.control(call);
+            } else {
+                control::send(
+                    call.reply,
+                    Err(failure("ControlError", "window has not presented")),
+                );
+            }
         }
     }
 }
@@ -426,19 +459,24 @@ impl App {
 fn start_control(
     path: &Path,
     proxy: EventLoopProxy<Event>,
-    commands: mpsc::Sender<Command>,
+    primary: AppWindowId,
+    renderers: ControlRenderers,
 ) -> Result<Server, HostError> {
     Server::start(path, move |call| {
-        if matches!(call.request, Request::NextPresented(_)) {
-            commands
+        if matches!(call.request, Request::NextPresented(_))
+            && let Some(commands) = renderers
+                .lock()
+                .unwrap()
+                .get(&call.window_id.unwrap_or(primary))
+        {
+            return commands
                 .send(Command::NextPresented(PresentationProbe {
                     after: call.received_at,
                     reply: call.reply,
                 }))
-                .is_ok()
-        } else {
-            proxy.send_event(Event::Control(call)).is_ok()
+                .is_ok();
         }
+        proxy.send_event(Event::Control(call)).is_ok()
     })
     .map_err(|error| failure("ControlError", error))
 }
@@ -506,8 +544,19 @@ impl ApplicationHandler<Event> for App {
                 let Some(window) = self.windows.get_mut(address) else {
                     return;
                 };
+                if self.request.test_control.is_some() {
+                    self.control_renderers
+                        .lock()
+                        .unwrap()
+                        .insert(address.id(), window.threads.commands.clone());
+                }
                 if primary && let Some(path) = &self.request.test_control {
-                    match start_control(path, self.proxy.clone(), window.threads.commands.clone()) {
+                    match start_control(
+                        path,
+                        self.proxy.clone(),
+                        address.id(),
+                        self.control_renderers.clone(),
+                    ) {
                         Ok(server) => self.server = Some(server),
                         Err(error) => {
                             self.error = Some(error);
@@ -1187,7 +1236,7 @@ fn run_render(
             && let Some(publication) = publication
             && presentations
                 .back()
-                .is_none_or(|previous| previous.frame != frame_id)
+                .is_none_or(|previous| previous.frame.frame != frame_id)
         {
             while presentations.front().is_some_and(|frame| {
                 presented_at.saturating_duration_since(frame.presented_at)
@@ -1196,7 +1245,10 @@ fn run_render(
                 presentations.pop_front();
             }
             presentations.push_back(PresentedFrame {
-                frame: frame_id,
+                frame: WindowFrameId {
+                    window: proxy.address.id(),
+                    frame: frame_id,
+                },
                 committed_at: publication.committed,
                 presented_at,
             });
@@ -1320,7 +1372,7 @@ impl Capture {
 
 #[derive(Clone, Copy)]
 struct PresentedFrame {
-    frame: FrameId,
+    frame: WindowFrameId,
     committed_at: Instant,
     presented_at: Instant,
 }
@@ -1388,6 +1440,7 @@ fn wake_window(proxy: &WindowProxy, clock: &FrameClock, tick: FrameTick) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use squark_types::render::FrameId;
 
     #[test]
     #[cfg(target_os = "macos")]
@@ -1462,19 +1515,28 @@ mod tests {
         let (reply, response) = mpsc::channel();
         let probe = PresentationProbe { after, reply };
         let old = PresentedFrame {
-            frame: FrameId(13),
+            frame: WindowFrameId {
+                window: AppWindowId::PRIMARY,
+                frame: FrameId(13),
+            },
             committed_at: after - Duration::from_millis(1),
             presented_at: after + Duration::from_millis(2),
         };
         assert!(!probe.complete([&old], old.presented_at));
         assert!(response.try_recv().is_err());
         let next = PresentedFrame {
-            frame: FrameId(14),
+            frame: WindowFrameId {
+                window: AppWindowId::PRIMARY,
+                frame: FrameId(14),
+            },
             committed_at: after + Duration::from_millis(1),
             presented_at: after + Duration::from_millis(5),
         };
         let later = PresentedFrame {
-            frame: FrameId(15),
+            frame: WindowFrameId {
+                window: AppWindowId::PRIMARY,
+                frame: FrameId(15),
+            },
             committed_at: after + Duration::from_millis(6),
             presented_at: after + Duration::from_millis(9),
         };

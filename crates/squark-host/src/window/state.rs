@@ -52,14 +52,14 @@ pub(super) struct WindowState {
     viewport: ViewportState,
     /// Page zoom, applied on top of the window's scale factor.
     zoom: f64,
-    focused: bool,
+    pub(super) focused: bool,
     /// The (focused, visible) state the page last heard about.
     reported_window_state: Option<(bool, bool)>,
     redraw_at: Option<Instant>,
     #[cfg(windows)]
     commit_deadline: Option<Instant>,
     occluded: bool,
-    shown: bool,
+    pub(super) shown: bool,
 }
 
 impl WindowState {
@@ -336,6 +336,7 @@ impl WindowState {
             request,
             reply,
             received_at,
+            ..
         }: Call,
     ) {
         if !matches!(&request, Request::Ime(_)) {
@@ -343,17 +344,6 @@ impl WindowState {
         }
         let tasks = &self.threads.tasks;
         match request {
-            Request::ClipboardRead {} => {
-                control::send(reply, Ok(control::clipboard_read(&self.stores.clipboard)));
-            }
-            Request::ClipboardWrite { items } => {
-                let result = control::clipboard_write(items, &self.stores.clipboard);
-                control::send(reply, Ok(result));
-            }
-            Request::FileDialogQueue { kind, path } => {
-                let result = control::file_dialog_queue(kind, path, &self.stores.file_dialogs);
-                control::send(reply, Ok(result));
-            }
             Request::Fullscreen {} => {
                 control::send(reply, Ok(control::fullscreen(&self.stores.fullscreen)));
             }
@@ -384,7 +374,13 @@ impl WindowState {
             Request::Ime(input) => {
                 control::send(reply, self.control_ime(input));
             }
-            Request::Quit {} | Request::OpenWindow {} | Request::CloseWindow {} => {
+            Request::ClipboardRead {}
+            | Request::ClipboardWrite { .. }
+            | Request::FileDialogQueue { .. }
+            | Request::WindowList {}
+            | Request::Quit {}
+            | Request::OpenWindow {}
+            | Request::CloseWindow {} => {
                 unreachable!("handled by the app")
             }
             Request::Eval { .. } | Request::QueryRect { .. } => {

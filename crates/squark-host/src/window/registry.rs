@@ -5,18 +5,19 @@ use std::{
     time::Instant,
 };
 
+use squark_types::host::AppWindowId;
 use winit::window::WindowId;
 
 /// Background work may outlive the native window whose ID it carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct WindowAddress {
     id: WindowId,
-    generation: u64,
+    app_id: AppWindowId,
 }
 
 impl WindowAddress {
-    pub(super) fn id(self) -> u64 {
-        self.generation
+    pub(super) fn id(self) -> AppWindowId {
+        self.app_id
     }
 }
 
@@ -50,7 +51,7 @@ impl<T> WindowRegistry<T> {
         self.generation = self.generation.checked_add(1).expect("window ID exhausted");
         let address = WindowAddress {
             id,
-            generation: self.generation,
+            app_id: AppWindowId(self.generation.try_into().unwrap()),
         };
         entry.insert((address, start(address)?));
         self.primary.get_or_insert(address);
@@ -64,6 +65,32 @@ impl<T> WindowRegistry<T> {
     pub(super) fn get_mut(&mut self, address: WindowAddress) -> Option<&mut T> {
         let (current, window) = self.windows.get_mut(&address.id)?;
         (*current == address).then_some(window)
+    }
+
+    pub(super) fn lookup(
+        &self,
+        requested: Option<AppWindowId>,
+    ) -> Result<WindowAddress, &'static str> {
+        let id = requested
+            .or(self.primary.map(WindowAddress::id))
+            .ok_or("no primary window")?;
+        self.windows
+            .values()
+            .find(|(address, _)| address.id() == id)
+            .map(|(address, _)| *address)
+            .ok_or(if requested.is_none() {
+                "primary window closed; supply windowId"
+            } else if id.0.get() <= self.generation {
+                "window closed"
+            } else {
+                "unknown windowId"
+            })
+    }
+
+    pub(super) fn ordered(&self) -> Vec<&(WindowAddress, T)> {
+        let mut windows: Vec<_> = self.windows.values().collect();
+        windows.sort_unstable_by_key(|(address, _)| address.id());
+        windows
     }
 
     pub(super) fn remove(&mut self, address: WindowAddress) -> Option<T> {
@@ -81,10 +108,8 @@ impl<T> WindowRegistry<T> {
 
     /// Consult all handlers in creation order before committing to an app-wide quit.
     pub(super) fn allows_quit(&self, mut allows_close: impl FnMut(&T) -> bool) -> bool {
-        let mut windows: Vec<_> = self.windows.values().collect();
-        windows.sort_unstable_by_key(|(address, _)| address.id());
         let mut allowed = true;
-        for (_, window) in windows {
+        for (_, window) in self.ordered() {
             allowed &= allows_close(window);
         }
         allowed
