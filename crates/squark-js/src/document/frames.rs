@@ -485,7 +485,10 @@ impl DocumentRunner<'_> {
         }
         for key in retired {
             if let Some(index) = self.children.iter().position(|child| child.key == key) {
-                self.isolate.retire(self.children.remove(index));
+                let realm = self.children.remove(index);
+                self.pointer_documents
+                    .retain(|_, doc| *doc != realm.document_id);
+                self.isolate.retire(realm);
             }
             self.isolate
                 .frames

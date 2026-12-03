@@ -682,9 +682,10 @@ fn addressed_wheels_use_the_presented_document_generation() {
     assert_eq!(a.target, b.target);
     assert!(runner.input(&a).unwrap().default_prevented);
     assert!(!runner.input(&b).unwrap().default_prevented);
-    runner.eval("a.remove(); make(0)").unwrap();
+    runner.eval("b.contentWindow.addEventListener('wheel', () => b.remove(), {once:true}); a.remove(); make(0)").unwrap();
     assert!(runner.input(&a).unwrap().default_prevented);
-    assert_eq!(runner.eval("log").unwrap(), r#"["a","b"]"#);
+    assert!(runner.input(&b).unwrap().default_prevented);
+    assert_eq!(runner.eval("log").unwrap(), r#"["a","b","b"]"#);
 }
 
 #[test]

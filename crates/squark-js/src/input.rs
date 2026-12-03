@@ -242,10 +242,10 @@ pub(crate) fn dispatch<'s>(
         prevented: None,
     });
     let result = call(scope, dispatcher, &[message.into()]);
-    let reply = scope.remove_context_slot::<Reply>().unwrap();
+    let reply = scope.remove_context_slot::<Reply>();
     result.map_err(|error| DocumentError::JavaScript(error.to_string()))?;
     let default_prevented = reply
-        .prevented
+        .and_then(|reply| reply.prevented)
         .ok_or_else(|| DocumentError::JavaScript("host input did not return inputResult".into()))?;
     Ok(InputResult {
         request,

@@ -941,11 +941,12 @@ impl<'engine> DocumentRunner<'engine> {
                 realm.origin,
                 coordinates,
             );
-            if realm.is_active(scope) {
-                realm.tasks.checkpoint_after_startup(scope);
-                realm.advance_startup(scope)?;
-                realm.request_frame_if_needed(scope);
+            if !realm.is_active(scope) {
+                return Ok(stale);
             }
+            realm.tasks.checkpoint_after_startup(scope);
+            realm.advance_startup(scope)?;
+            realm.request_frame_if_needed(scope);
             decision
         });
         self.sync_frame_tree();
