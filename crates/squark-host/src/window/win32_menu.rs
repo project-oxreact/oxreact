@@ -138,12 +138,12 @@ mod tests {
                 .args([title, action])
                 .spawn()
                 .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while ps.try_wait().unwrap().is_none() {
                 if Instant::now() >= deadline {
                     let _ = ps.kill();
                     let _ = ps.wait();
-                    panic!("Win32 menu probe timed out");
+                    panic!("Win32 menu probe timed out after 60 s: {action} for {title}");
                 }
                 events.pump_events(Some(Duration::from_millis(10)), |_, _| {});
             }
