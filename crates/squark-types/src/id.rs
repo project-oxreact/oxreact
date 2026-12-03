@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Node identity (docs/architecture.md §4, "Node identity and lifetime").
 
+/// One active document generation within a window's rendering pipeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DocumentId(pub u64);
+
+impl DocumentId {
+    pub const ROOT: Self = Self(0);
+}
+
 /// A node's id as the journal carries it: a slot index in the low 24 bits and
 /// a generation in the high 8 bits. Id 0 is never a node; records use it for
 /// "none" (for example, `before = 0` in INSERT appends).

@@ -53,6 +53,7 @@ pub struct ItemId(pub FragmentId, pub u32);
 
 #[derive(Debug, PartialEq)]
 pub struct DisplayItem {
+    pub document: squark_types::DocumentId,
     pub id: ItemId,
     pub bounds: Rect,
     pub properties: PropertyRefs,
@@ -503,6 +504,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn push_with(&mut self, properties: PropertyRefs, bounds: Rect, primitive: Primitive) {
         if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
             self.list.push(DisplayItem {
+                document: squark_types::DocumentId::ROOT,
                 id: ItemId(self.fragment.id, self.slot),
                 bounds,
                 properties,

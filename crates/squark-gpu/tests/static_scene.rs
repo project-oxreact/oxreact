@@ -411,6 +411,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
     assert!(scene.render(&mut gpu, before_free).is_err());
     assert!(
         gpu.apply_resources([ResourceMessage {
+            document: squark_types::DocumentId::ROOT,
             seq: ResourceSeq(freed.0 + 2),
             update: ResourceUpdate::Free {
                 key: ResourceKey::Glyph(glyph)
@@ -942,6 +943,7 @@ fn paints_resource_gradients_background_tiles_and_preserved_depth() {
     let items = Arc::get_mut(&mut frame.frame.display_list).unwrap();
     let rect = Rect::new(0.0, 19.0, 20.0, 10.0);
     items.push(DisplayItem {
+        document: squark_types::DocumentId::ROOT,
         id: ItemId(ROOT, 0),
         bounds: rect,
         properties: PropertyRefs::default(),
@@ -2074,4 +2076,84 @@ fn mac_legacy_scrollbars_inset_the_knob_and_respect_authored_track_colors() {
         pixels.near(117, 10, track, 1);
         pixels.near(112, 20, track, 1);
     }
+}
+
+#[test]
+fn sibling_documents_draw_and_retire_their_own_image_and_canvas_versions() {
+    let Some(mut gpu) = gpu() else { return };
+    let (root, queue) = resource_channel();
+    let left = root.child_document().unwrap();
+    let right = root.child_document().unwrap();
+    let left_id = left.document();
+    let right_id = right.document();
+    let canvas = NodeId::new(2, 0).unwrap();
+    let image = ImageKey(1);
+    let rect = [0., 0., 2., 2.];
+    for (document, color) in [(&left, RED), (&right, BLUE)] {
+        document
+            .send(ResourceUpdate::PutImage {
+                key: image,
+                bitmap: Bitmap {
+                    size: [2, 2],
+                    stride: 8,
+                    format: BitmapFormat::Rgba8SrgbPremultiplied,
+                    pixels: color.repeat(4).into(),
+                },
+            })
+            .unwrap();
+        document
+            .send(ResourceUpdate::ResizeCanvas {
+                id: canvas,
+                size: [2, 2],
+            })
+            .unwrap();
+        document
+            .send(ResourceUpdate::SubmitCanvas {
+                id: canvas,
+                stream: canvas_stream(&[canvas_draw_image(0, image.0 as u32, rect, rect)]),
+            })
+            .unwrap();
+    }
+    let visible = root.watermark();
+    let mut scene = Scene::new([4, 2], 1., solid(color(1., 1., 1.)));
+    canvas_fragment(&mut scene, canvas, Rect::new(0., 0., 2., 2.), [2, 2]);
+    canvas_fragment(&mut scene, canvas, Rect::new(2., 0., 2., 2.), [2, 2]);
+    let mut frame = scene.commit(visible);
+    for item in Arc::get_mut(&mut frame.frame.display_list).unwrap() {
+        if matches!(item.primitive, squark_paint::Primitive::Image(_)) {
+            item.document = if item.bounds.origin.x == 0. {
+                left_id
+            } else {
+                right_id
+            };
+        }
+    }
+    left.send(ResourceUpdate::ResizeCanvas {
+        id: canvas,
+        size: [1, 1],
+    })
+    .unwrap();
+    drop(left);
+    let retired = gpu.drain_resources(&queue).unwrap();
+    let rendered = gpu.render_rgba(&frame).unwrap();
+    assert_eq!(&rendered[..16], [RED, RED, BLUE, BLUE].concat());
+    assert_eq!(
+        gpu.read_document_canvas(left_id, canvas, visible, None)
+            .unwrap()
+            .rgba,
+        RED.repeat(4)
+    );
+    assert_eq!(
+        gpu.read_document_canvas(left_id, canvas, retired, None)
+            .unwrap()
+            .size,
+        [0, 0]
+    );
+    gpu.retire_resources(retired).unwrap();
+    assert_eq!(
+        gpu.read_document_canvas(right_id, canvas, retired, None)
+            .unwrap()
+            .rgba,
+        BLUE.repeat(4)
+    );
 }
