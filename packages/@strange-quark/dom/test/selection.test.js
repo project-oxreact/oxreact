@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDocument, installDOM, Range, Selection, StaticRange } from "@strange-quark/dom";
 import { Journal } from "@strange-quark/dom/journal";
+import { documentJournal, retireFrameDocument } from "../dist/document.js";
+import { setSelectionFocusAffinity } from "../dist/selection.js";
 
 function setup() {
   const window = {};
@@ -405,4 +407,28 @@ test("a selectionchange listener can replace a repaired selection before another
   text.deleteData(0, 1);
   await tick();
   assert.deepEqual(offsets, [2, 0, 0]);
+});
+
+test("affinity-only changes publish once and retiring a document clears its projection", async () => {
+  const { document, selection, text, events } = setup();
+  const journal = documentJournal(document);
+  const write = journal.documentSelection.bind(journal);
+  const records = [];
+  journal.documentSelection = record => { records.push(record); write(record); };
+  selection.collapse(text, 1);
+  await tick();
+  events.length = 0;
+  setSelectionFocusAffinity(document, true);
+  setSelectionFocusAffinity(document, true);
+  assert.deepEqual(records.map(record => record.upstream), [false, true]);
+  selection.collapse(text, 1);
+  assert.equal(records.at(-1).upstream, false);
+  await tick();
+  assert.deepEqual(events, []);
+  retireFrameDocument(document);
+  assert.equal(document.getSelection(), null);
+  assert.equal(records.pop(), null);
+  assert.equal(records.length, 3);
+  selection.collapse(text, 2);
+  assert.equal(records.length, 3);
 });

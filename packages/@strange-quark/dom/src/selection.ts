@@ -2,10 +2,12 @@
 // The Selection API: one selection per document, holding a live Range, and
 // the selectionchange events for the document and for text controls.
 
-import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, queueDocumentTask, Text } from "./document.js";
+import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, journalFor, nodeId, queueDocumentTask, Text } from "./document.js";
 import type { Document, Element, HTMLTextAreaElement, Node } from "./document.js";
 import { editingHostFor, firstEditingPoint } from "./editing/host.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
+import type { DocumentSelection } from "./journal.js";
+import { shared } from "./related-realms.js";
 import { comparePoints, newRange, nodeIndex, nodeLength, nodeRoot, Range, StaticRange, watchRange } from "./range.js";
 
 type TextControl = HTMLInputElement | HTMLTextAreaElement;
@@ -20,9 +22,12 @@ type State = {
   control: TextControl | null;
   inControl: ControlSelection;
   scheduled: boolean;
+  upstream: boolean;
+  structureChanged: boolean;
+  published: DocumentSelection | null;
 };
 
-const states = new WeakMap<Document, State>();
+const states = shared("selection.states", () => new WeakMap<Document, State>());
 const scheduledControls = new WeakSet<Element>();
 const token = Symbol("Selection constructor");
 
@@ -31,7 +36,8 @@ function fail(name: string, message: string): never { throw new DOMException(mes
 function stateOf(document: Document): State {
   let state = states.get(document);
   if (state === undefined) {
-    state = { document, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false };
+    state = { document, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false,
+      upstream: false, structureChanged: false, published: null };
     states.set(document, state);
   }
   return state;
@@ -53,6 +59,49 @@ function current(state: State): Range | null {
         range.endContainer !== parent || range.startOffset !== nodeIndex(control) || !range.collapsed) state.control = null;
   }
   return range;
+}
+
+/** Publish before synchronous layout or event handlers can observe new boundaries. */
+export function publishSelection(document: Document): void {
+  const state = states.get(document);
+  if (!state) return;
+  const journal = journalFor(document);
+  if (!journal) return;
+  const range = document.defaultView === null ? null : current(state);
+  const previous = state.published;
+  let next: DocumentSelection | null = null;
+  if (range && state.control === null) {
+    const anchor = state.backward ? range.endContainer : range.startContainer;
+    const focus = state.backward ? range.startContainer : range.endContainer;
+    const active = focusedElement(document, false);
+    const host = active && editingHostFor(focus) === active ? nodeId(active) : 0;
+    next = { anchor: nodeId(anchor), anchorOffset: state.backward ? range.endOffset : range.startOffset,
+      focus: nodeId(focus), focusOffset: state.backward ? range.startOffset : range.endOffset,
+      host, caret: host !== 0 && range.collapsed, upstream: state.upstream };
+    if (previous && previous.anchor === next.anchor && previous.anchorOffset === next.anchorOffset &&
+        previous.focus === next.focus && previous.focusOffset === next.focusOffset && previous.host === host &&
+        previous.caret === next.caret && previous.upstream === next.upstream) return;
+  } else if (previous === null) return;
+  journal.documentSelection(next);
+  state.published = next;
+}
+
+/** Structural range fixups precede the Insert/Remove record that makes their new offset valid. */
+export function selectionTreeChanged(document: Document): void {
+  const state = states.get(document);
+  if (state && (state.structureChanged || state.control !== null)) {
+    state.structureChanged = false;
+    publishSelection(document);
+  }
+}
+
+/** A visual line or bidi boundary may have two caret positions at the same DOM offset. */
+export function setSelectionFocusAffinity(document: Document, upstream: boolean): void {
+  const state = states.get(document);
+  if (state?.range && state.upstream !== upstream) {
+    state.upstream = upstream;
+    publishSelection(document);
+  }
 }
 
 function snapshot(state: State): readonly unknown[] {
@@ -84,9 +133,15 @@ function associate(state: State, range: Range | null, backward: boolean, control
   state.range = range;
   state.backward = backward;
   state.control = control;
+  state.upstream = false;
   if (range !== null) watchRange(range, cause => {
+    state.upstream = false;
     if (cause === "script") rangeChanged(state, range);
-    else if (cause === "characterData") scheduleDocument(state);
+    else if (cause === "childList") state.structureChanged = true;
+    else {
+      publishSelection(state.document);
+      scheduleDocument(state);
+    }
   });
 }
 
@@ -98,6 +153,7 @@ function rangeChanged(state: State, range: Range): void {
   state.backward = false;
   // Chromium drops a selection whose range leaves the document.
   if (nodeRoot(range.startContainer) !== state.document) associate(state, null, false);
+  publishSelection(state.document);
   scheduleDocument(state);
 }
 
@@ -105,6 +161,7 @@ function rangeChanged(state: State, range: Range): void {
 function select(state: State, range: Range | null, backward = false): void {
   const before = snapshot(state);
   associate(state, range, backward);
+  publishSelection(state.document);
   const after = snapshot(state);
   if (before.length !== after.length || before.some((value, index) => value !== after[index])) scheduleDocument(state);
 }
@@ -131,6 +188,7 @@ function enterControl(state: State, control: TextControl, selection: ControlSele
   if (parent === null) return;
   associate(state, collapsedAt(state, parent, nodeIndex(control)), false, control);
   state.inControl = { ...selection };
+  publishSelection(state.document);
 }
 
 export function editingHostFocused(host: Element, read: Parameters<typeof firstEditingPoint>[1]): void {

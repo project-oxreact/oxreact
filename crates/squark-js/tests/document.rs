@@ -334,6 +334,7 @@ struct CssDouble {
 }
 
 struct Engine {
+    on_flush: Option<Box<dyn FnMut(DecodedBatch<'_>)>>,
     trace: Trace,
     snapshot: FragmentTree,
     journal: Rc<RefCell<JournalLog>>,
@@ -346,6 +347,7 @@ impl Engine {
     fn new(trace: Trace) -> Self {
         Self {
             trace,
+            on_flush: None,
             journal: Default::default(),
             css: Default::default(),
             scroll_reads: Default::default(),
@@ -377,6 +379,9 @@ impl MirrorRead for Engine {
 
 impl DocumentEngine for Engine {
     fn flush(&mut self, batch: DecodedBatch<'_>) -> Result<FlushReport, EngineError> {
+        if let Some(on_flush) = &mut self.on_flush {
+            on_flush(batch);
+        }
         self.journal.borrow_mut().record(batch);
         self.trace("flush");
         for text in batch.strings {
@@ -460,7 +465,7 @@ impl DocumentEngine for Engine {
                     .map(str::to_owned)
                     .collect(),
             )),
-            Query::BoundingRect(BODY) => Ok(QueryValue::Rect(RECT)),
+            Query::BoundingRect(_) => Ok(QueryValue::Rect(RECT)),
             Query::ClientRects(BODY) => Ok(QueryValue::Rects(vec![RECT])),
             Query::BoxMetrics(BODY) => Ok(QueryValue::BoxMetrics(BoxMetrics {
                 offset_width: RECT.size.width as i32,

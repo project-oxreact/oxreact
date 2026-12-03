@@ -1044,3 +1044,99 @@ fn tab_through_nested_editing_hosts_and_controls() {
         r#"["backward","or"]"#
     );
 }
+
+#[test]
+fn synchronous_reads_observe_the_directed_document_selection_in_the_mirror() {
+    support::initialize_v8();
+    let pack = fixture_pack();
+    let (mirror, _, _) = squark_style::Cascade::from_pack(
+        &pack,
+        URL.parse().unwrap(),
+        squark_style::screen(320., 240., 1.),
+    )
+    .unwrap();
+    let mirror = Rc::new(RefCell::new(mirror));
+    let trace = Trace::default();
+    let mut engine = Engine::new(trace.clone());
+    let journal = engine.journal.clone();
+    let destination = mirror.clone();
+    engine.on_flush = Some(Box::new(move |batch| {
+        destination.borrow_mut().apply_decoded(batch).unwrap();
+    }));
+    let origin = Instant::now();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        sources(|_| None),
+        Box::new(engine),
+        Box::new(Paint(trace)),
+        move || origin,
+    )
+    .unwrap();
+    let mut read = |script: &str| {
+        runner
+            .eval(&format!(
+                "{script}; document.body.getBoundingClientRect(); 0"
+            ))
+            .unwrap();
+        mirror.borrow().document_selection()
+    };
+    let start = read(
+        r#"
+        const sel = getSelection();
+        const host = document.body.appendChild(document.createElement('div'));
+        host.contentEditable = 'true'; host.append('abc');
+        const text = host.firstChild;
+        host.focus(); sel.collapse(text, 1)
+    "#,
+    )
+    .unwrap();
+    let host = mirror.borrow().focused().unwrap();
+    assert_eq!(start.host, Some(host));
+    assert!(start.caret);
+    assert_eq!(start.anchor, start.focus);
+    assert_eq!(start.focus.1, 1);
+
+    let backward = read("sel.setBaseAndExtent(text, 3, text, 1)").unwrap();
+    assert_eq!(backward.anchor, (start.focus.0, 3));
+    assert_eq!(backward.focus, start.focus);
+    assert!(!backward.caret);
+    let count = || {
+        journal
+            .borrow()
+            .records
+            .iter()
+            .filter(|r| r.op == Opcode::DocumentSelection)
+            .count()
+    };
+    let previous = count();
+    assert_eq!(
+        read("sel.setBaseAndExtent(text, 3, text, 1)"),
+        Some(backward)
+    );
+    assert_eq!(count(), previous);
+
+    let split = read("const tail = text.splitText(2)").unwrap();
+    assert_ne!(split.anchor.0, start.focus.0);
+    assert_eq!(split.anchor.1, 1);
+    assert_eq!(split.focus, start.focus);
+    assert_eq!(read("host.normalize()"), Some(backward));
+    assert_eq!(read("text.deleteData(0, 1)").unwrap().focus.1, 0);
+    let removed = read("text.remove()").unwrap();
+    assert_eq!(removed.anchor, (host, 0));
+    assert_eq!(removed.anchor, removed.focus);
+    assert!(removed.caret);
+    let inserted = read("host.append('one'); sel.collapse(host, 1); host.prepend('two')").unwrap();
+    assert_eq!(inserted.focus, (host, 2));
+    assert_eq!(read("host.blur()").unwrap().host, None);
+    assert!(read("host.focus()").unwrap().caret);
+    assert_eq!(read("host.contentEditable = 'false'").unwrap().host, None);
+    assert_eq!(
+        read(
+            "const field = document.body.appendChild(document.createElement('input')); field.focus()"
+        ),
+        None
+    );
+    assert_eq!(read("sel.collapse(host, 0)").unwrap().focus, (host, 0));
+    assert_eq!(read("sel.removeAllRanges()"), None);
+}

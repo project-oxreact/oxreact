@@ -28,7 +28,7 @@ import {
   AbstractRange, createRange, installRangeGeometry, NodeRange, Range, rangesAfterInsert, rangesBeforeRemove, rangesMergeText,
   rangesReplaceData, rangesSplitText, StaticRange,
 } from "./range.js";
-import { documentSelection, editingHostFocused, Selection, textControlFocused, textControlSelectionChanged } from "./selection.js";
+import { documentSelection, editingHostFocused, publishSelection, Selection, selectionTreeChanged, textControlFocused, textControlSelectionChanged } from "./selection.js";
 import {
   ceReactions, ceWrap, customElementAdopted, customElementAttributeChanged, customElementInserted, customElementRemoved,
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
@@ -227,7 +227,7 @@ function allocate(document: Document): number {
   return allocator.nextSlot++;
 }
 
-function journalFor(node: Node): Journal | null { return documents.get(ownerOf(node))!.journal; }
+export function journalFor(node: Node): Journal | null { return documents.get(ownerOf(node))!.journal; }
 
 export function nodeId(node: Node): number {
   const state = nodeState(node);
@@ -1554,8 +1554,8 @@ function focusDelegate(host: Element, known = new Map<Element, boolean>()): HTML
 }
 
 /** The focused element, without retargeting: document.activeElement shows its host instead. */
-export function focusedElement(document: Document): Element | null {
-  return documents.get(document)!.active ?? document.body ?? document.documentElement;
+export function focusedElement(document: Document, fallback = true): Element | null {
+  return documents.get(document)!.active ?? (fallback ? document.body ?? document.documentElement : null);
 }
 
 export function changeStateChain(previous: readonly Element[], next: readonly Element[], mask: number): void {
@@ -1577,6 +1577,7 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
     stateOn(previous, ElementState.Focus | ElementState.FocusVisible, false);
     for (const host of focusHosts(previous)) stateOn(host, ElementState.Focus, false);
     journalFor(previous)?.record(Opcode.Focus, nodeId(previous), FocusFlags.Blur, 0);
+    publishSelection(document);
     dispatchTrustedEvent(previous, new FocusEvent("blur", { relatedTarget: next, composed: true }), time);
     const relatedTarget = revision === state.focusRevision ? next : null;
     dispatchTrustedEvent(previous, new FocusEvent("focusout", { bubbles: true, relatedTarget, composed: true }), time);
@@ -1587,9 +1588,10 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
     state.focusVisible = state.keyboardModality || textControl(next) || isEditingHost(next);
     stateOn(next, ElementState.Focus | (state.focusVisible ? ElementState.FocusVisible : 0), true);
     for (const host of focusHosts(next)) stateOn(host, ElementState.Focus, true);
+    journalFor(next)?.record(Opcode.Focus, nodeId(next), preventScroll ? FocusFlags.PreventScroll : 0, 0);
     if (textControl(next)) textControlFocused(next, selectionFor(next));
     else if (isEditingHost(next)) editingHostFocused(next, renderedStyle);
-    journalFor(next)?.record(Opcode.Focus, nodeId(next), preventScroll ? FocusFlags.PreventScroll : 0, 0);
+    publishSelection(document);
   }
   const chain = elementChain(state.active);
   changeStateChain(state.focusChain, chain, ElementState.FocusWithin);
@@ -1937,6 +1939,7 @@ export class HTMLElement extends Element {
     if (name === "contenteditable") {
       const parent = this.parentElement;
       updateEditability(this, parent !== null && !!nodeState(parent).editable);
+      publishSelection(this.ownerDocument);
     }
     if (name === "href" && this.localName === "base") documents.get(this.ownerDocument)!.baseElements = true;
     if (name === "disabled" && (implementsNode(this, HTMLInputElement) || implementsNode(this, HTMLTextAreaElement) ||
@@ -3609,6 +3612,7 @@ export function defineElementInterface(type: typeof HTMLElement, ...localNames: 
 
 function treeChanged(parent: Node, child: Node, inserted: boolean): void {
   if (nodeState(parent).editable) updateEditability(child, inserted);
+  selectionTreeChanged(ownerOf(parent));
   for (let node: Node | null = parent; node !== null; node = node.parentNode) {
     if (implementsNode(node, HTMLSelectElement)) {
       node.updateSelection();
@@ -3659,6 +3663,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
       for (const host of focusHosts(active)) stateOn(host, ElementState.Focus, false);
       changeStateChain(state.focusChain, [], ElementState.FocusWithin);
       state.focusChain = [];
+      publishSelection(document);
     }
   }
 }
@@ -5326,6 +5331,7 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
 export function retireFrameDocument(document: Document): void {
   const state = documents.get(document)!;
   state.view = null;
+  publishSelection(document);
   state.journal = null;
   for (const load of state.frames?.loads.values() ?? []) load.abort();
   state.frames?.loads.clear();
