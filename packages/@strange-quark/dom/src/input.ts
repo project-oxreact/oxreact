@@ -4,7 +4,7 @@ import { DragController, dragSource } from "./drag.js";
 import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, Element, elementChain, flatTreeContains,
-  focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, noteKeyboardModality, notePointerModality,
+  focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality, notePointerModality,
   onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
@@ -557,9 +557,17 @@ export function installInput(document: Document, host: {
   postTask?(callback: () => void): void;
   /** Runs the realm's microtasks; each listener of host input is followed by one. */
   microtaskCheckpoint?(): void;
+  dragImage?(nodeId: number, x: number, y: number, pointerX: number, pointerY: number): void;
+  dragImageMove?(pointerX: number, pointerY: number): void;
 }) {
   const postTask = host.postTask?.bind(host) ?? ((callback: () => void) => void Promise.resolve().then(callback));
-  const controller = new InputController(document, host.os, { postTask });
+  const dragImage = host.dragImage === undefined
+    ? undefined
+    : (element: Element | null, x: number, y: number, pointerX = 0, pointerY = 0) => {
+        host.dragImage!(element === null ? 0 : nodeId(element), x, y, pointerX, pointerY);
+      };
+  const dragImageMove = host.dragImageMove?.bind(host);
+  const controller = new InputController(document, host.os, { postTask, dragImage, dragImageMove });
   controllers.set(document, controller);
   for (const [name, value] of Object.entries({ setPointerCapture, releasePointerCapture, hasPointerCapture })) {
     Object.defineProperty(Element.prototype, name, { value, configurable: true, writable: true });

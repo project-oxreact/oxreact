@@ -38,7 +38,9 @@ type Operation = {
 export type DragHost = {
   postTask(callback: () => void): void;
   /** The drag image changed (null when the drag ends). */
-  dragImage?(element: Element | null, x: number, y: number): void;
+  dragImage?(element: Element | null, x: number, y: number, pointerX?: number, pointerY?: number): void;
+  /** The pointer moved while an in-page drag image is active. */
+  dragImageMove?(pointerX: number, pointerY: number): void;
 };
 
 function attribute(element: Element, name: string): string | null {
@@ -81,6 +83,16 @@ function allows(allowed: EffectAllowed, effect: DropEffect): boolean {
     case "linkMove": return effect === "link" || effect === "move";
     default: return allowed === effect;
   }
+}
+
+function defaultHotspot(source: Element, armedX: number, armedY: number): [number, number] {
+  const getRect = (source as unknown as {
+    getBoundingClientRect?: () => { left: number; top: number; width: number; height: number };
+  }).getBoundingClientRect;
+  if (typeof getRect !== "function") return [0, 0];
+  const rect = getRect.call(source);
+  if (!rect || (rect.width === 0 && rect.height === 0)) return [0, 0];
+  return [armedX - rect.left, armedY - rect.top];
 }
 
 function editable(element: Element | null): boolean {
@@ -172,7 +184,18 @@ export class DragController {
       }
       cancelPointer();
       const image = dragTransfer.state(transfer).image;
-      this.#host.dragImage?.((image?.element as Element | undefined) ?? source, image?.x ?? 0, image?.y ?? 0);
+      const [hotspotX, hotspotY] = image !== null
+        ? [image.x, image.y]
+        : defaultHotspot(source, armed.x, armed.y);
+      this.#host.dragImage?.(
+        (image?.element as Element | undefined) ?? source,
+        hotspotX,
+        hotspotY,
+        init.clientX,
+        init.clientY,
+      );
+    } else {
+      this.#host.dragImageMove?.(init.clientX, init.clientY);
     }
     this.#step(hit, init, time);
     return true;
@@ -324,6 +347,6 @@ export class DragController {
     if (operation.source?.isConnected) this.#event("dragend", operation.source, init, false, time);
     else this.#event("dragend", this.#document as unknown as Element, init, false, time);
     this.#operation = null;
-    this.#host.dragImage?.(null, 0, 0);
+    this.#host.dragImage?.(null, 0, 0, 0, 0);
   }
 }

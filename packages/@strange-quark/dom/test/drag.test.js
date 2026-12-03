@@ -321,3 +321,54 @@ test("installInput routes drop messages to DragController and constructs File in
   assert.equal(received.lastModified, 4242);
   assert.equal(await received.text(), "from-host");
 });
+
+test("in-page drags report default grab hotspot, setDragImage override, pointer moves, and clear", async () => {
+  const { bootstrapDocument, installInput } = await import("@strange-quark/dom");
+  const { Journal } = await import("@strange-quark/dom/journal");
+  const { nodeId } = await import("../dist/document.js");
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const root = document.appendChild(document.createElement("html"));
+  const body = root.appendChild(document.createElement("body"));
+  const item = body.appendChild(document.createElement("div"));
+  const custom = body.appendChild(document.createElement("div"));
+  item.setAttribute("draggable", "true");
+  item.getBoundingClientRect = () => ({ left: 100, top: 40, width: 80, height: 30 });
+
+  const calls = [];
+  const dispatch = installInput(document, {
+    inputResult() {},
+    dragImage(id, x, y, px, py) { calls.push(["set", id, x, y, px, py]); },
+    dragImageMove(px, py) { calls.push(["move", px, py]); },
+  });
+
+  let time = 0;
+  const pointer = (type, target, x, y, buttons) => dispatch({
+    id: 1, type, target: nodeId(target), related: 0, time: time += 5, cancelable: true, fields: {
+      pointerType: "mouse", pointerId: 1, button: type === "pointermove" ? -1 : 0, buttons, isPrimary: true,
+      boundaryUpdate: false, x, y, pressure: buttons ? 0.5 : 0, samples: [], clickCount: null,
+      ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    },
+  });
+
+  // Default drag image: hotspot is grab point (115 - 100, 52 - 40) = (15, 12).
+  pointer("pointerdown", item, 115, 52, 1);
+  pointer("pointermove", item, 125, 60, 1);
+  pointer("pointermove", body, 200, 90, 1);
+  pointer("pointerup", body, 200, 90, 0);
+  assert.deepEqual(calls, [
+    ["set", nodeId(item), 15, 12, 125, 60],
+    ["move", 200, 90],
+    ["set", 0, 0, 0, 0, 0],
+  ]);
+
+  // Custom setDragImage overrides element and hotspot.
+  calls.length = 0;
+  item.addEventListener("dragstart", event => event.dataTransfer.setDragImage(custom, 7, 9));
+  pointer("pointerdown", item, 115, 52, 1);
+  pointer("pointermove", item, 130, 62, 1);
+  pointer("pointerup", body, 130, 62, 0);
+  assert.deepEqual(calls, [
+    ["set", nodeId(custom), 7, 9, 130, 62],
+    ["set", 0, 0, 0, 0, 0],
+  ]);
+});
