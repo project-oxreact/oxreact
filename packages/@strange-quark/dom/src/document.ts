@@ -64,6 +64,7 @@ type Attribute = {
 };
 
 type NodeState = {
+  editable?: boolean;
   interfaces: Map<string, Function>;
   id: number;
   type: number;
@@ -140,6 +141,7 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
 }
 
 type DocumentState = {
+  packedEditingRoots?: Element[];
   journal: Journal | null;
   allocator: Allocator | null;
   quirks: QuirksMode;
@@ -1450,6 +1452,25 @@ export function disabledControl(element: Element): boolean {
   return false;
 }
 
+/** Propagate a changed inherited bit through light DOM. An explicit boundary
+ * with unchanged effective state also leaves its entire subtree unchanged. */
+function updateEditability(root: Node, inherited: boolean): void {
+  if (!implementsNode(root, Element) || root.namespaceURI !== HTML_NAMESPACE) return;
+  const pending: [Element, boolean][] = [[root, inherited]];
+  while (pending.length) {
+    const [element, parentEditable] = pending.pop()!;
+    const state = nodeState(element);
+    const declaration = editingState(element);
+    const editable = declaration === "inherit" ? parentEditable : declaration !== "false";
+    if (editable === (state.editable ?? false)) continue;
+    state.editable = editable;
+    stateOn(element, ElementState.Editable, editable);
+    for (const child of state.children ?? noChildren) {
+      if (implementsNode(child, Element) && child.namespaceURI === HTML_NAMESPACE) pending.push([child, editable]);
+    }
+  }
+}
+
 function naturalTabIndex(element: HTMLElement): number {
   return formControl(element) || implementsNode(element, HTMLIFrameElement) ||
     (element.localName === "a" || element.localName === "area") && element.hasAttribute("href") ? 0 : -1;
@@ -1913,6 +1934,10 @@ export class HTMLElement extends Element {
   }
 
   [attributeChanged](name: string, _oldValue?: string | null): void {
+    if (name === "contenteditable") {
+      const parent = this.parentElement;
+      updateEditability(this, parent !== null && !!nodeState(parent).editable);
+    }
     if (name === "href" && this.localName === "base") documents.get(this.ownerDocument)!.baseElements = true;
     if (name === "disabled" && (implementsNode(this, HTMLInputElement) || implementsNode(this, HTMLTextAreaElement) ||
       implementsNode(this, HTMLSelectElement) || implementsNode(this, HTMLOptionElement) || implementsNode(this, HTMLButtonElement) ||
@@ -3581,6 +3606,7 @@ export function defineElementInterface(type: typeof HTMLElement, ...localNames: 
 }
 
 function treeChanged(parent: Node, child: Node, inserted: boolean): void {
+  if (nodeState(parent).editable) updateEditability(child, inserted);
   for (let node: Node | null = parent; node !== null; node = node.parentNode) {
     if (implementsNode(node, HTMLSelectElement)) {
       node.updateSelection();
@@ -4622,6 +4648,7 @@ function recordSubtree(journal: Journal, allocateId: () => number, node: Node,
     for (const attribute of state.attributes?.values() ?? []) {
       journal.record(Opcode.SetAttr, id, attributeAtomFor(journal, attribute), attribute.value);
     }
+    if (state.editable) journal.record(Opcode.SetState, id, ElementState.Editable, ElementState.Editable);
     if (implementsNode(node, HTMLInputElement) || implementsNode(node, HTMLTextAreaElement) || implementsNode(node, HTMLSelectElement)) {
       const value = node.value;
       if (value !== "") journal.record(Opcode.SetValue, id, value, 0);
@@ -5045,6 +5072,13 @@ export function bootstrapDocument(
       state.raw ||= state.text !== "";
     }
   }
+  // The Rust bridge is registered after bootstrap. A large editable subtree
+  // may fill a journal batch, so publish its inherited state during install.
+  for (const item of byId.values()) {
+    if (implementsNode(item, Element) && item.namespaceURI === HTML_NAMESPACE && item.hasAttribute("contenteditable")) {
+      (documents.get(document)!.packedEditingRoots ??= []).push(item);
+    }
+  }
   journal.restoreAtoms(atoms);
   return document;
 }
@@ -5070,6 +5104,10 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   const state = documents.get(document)!;
   state.ready = "loading";
   state.view = installWindowEventTarget(global);
+  if (state.packedEditingRoots) {
+    for (const root of state.packedEditingRoots) updateEditability(root, isEditable(root.parentElement));
+    delete state.packedEditingRoots;
+  }
   observeListenerFlags(state.view, flags => state.journal?.record(Opcode.Listeners, 0, flags, 0));
   if (options?.url !== undefined) state.url = options.url;
   state.fallbackBase = options?.fallbackBase;
@@ -5276,6 +5314,7 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
     const item = materialize(document, journal, child, markScripts);
     const childId = linkFreshChild(target, parent, item);
     journal?.record(Opcode.Insert, parent.id, childId, 0);
+    if (parent.editable) updateEditability(item, true);
   }
   if (implementsNode(element, HTMLSelectElement)) element.updateSelection();
   return element;
