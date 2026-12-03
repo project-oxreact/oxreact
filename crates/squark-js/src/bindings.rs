@@ -459,7 +459,7 @@ fn prepare_query(
             };
             return Some(Request::Selector(id, selector, mode));
         }
-        6 | 12 => {
+        6 | 12 | 20 => {
             let arg = Local::<v8::Object>::try_from(arg).ok()?;
             let x = Local::<v8::Number>::try_from(get(scope, arg, "x")?)
                 .ok()?
@@ -470,10 +470,25 @@ fn prepare_query(
             let point = Point { x, y };
             if kind == 6 {
                 Query::ElementFromPoint(point)
-            } else if x.is_finite() && y.is_finite() {
+            } else if !x.is_finite() || !y.is_finite() {
+                return None;
+            } else if kind == 12 {
                 Query::OffsetFromPoint(id, point)
             } else {
-                return None;
+                use squark_types::engine::PointerUnit;
+                let unit = match unsigned(get(scope, arg, "clickCount")?)? {
+                    0 | 1 => PointerUnit::Character,
+                    2 => PointerUnit::Word,
+                    _ => PointerUnit::Paragraph,
+                };
+                let node = NodeId::from_raw(unsigned(get(scope, arg, "anchor")?)?);
+                let offset = unsigned(get(scope, arg, "anchorOffset")?)?;
+                Query::SelectionAtHit {
+                    hit: id,
+                    point,
+                    unit,
+                    anchor: (node != NodeId::NONE).then_some((node, offset)),
+                }
             }
         }
         7 => Query::SvgBBox(id),

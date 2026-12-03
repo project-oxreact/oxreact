@@ -1070,3 +1070,23 @@ fn selection_modify_retains_line_coordinate_until_a_script_moves_the_caret() {
         "[[true,1],[true,true,6],true,0]"
     );
 }
+
+#[test]
+fn pointer_hit_binding_resolves_bidi_word_in_scrolled_content() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    runner.eval(r#"
+        const scroller = document.body.appendChild(document.createElement('div'));
+        scroller.style.cssText = 'width:150px;height:64px;overflow:auto;transform:translateX(6px)';
+        scroller.innerHTML = '<div style="height:130px"></div><div id="rtl" dir="rtl">שלום עולם</div>';
+        scroller.scrollTop = 120;
+        const word = document.getElementById('rtl');
+        const range = document.createRange(); range.setStart(word.firstChild,1); range.setEnd(word.firstChild,2);
+        const bounds = range.getBoundingClientRect();
+    "#).unwrap();
+    let target = get_node(&mut runner, &pack, "rtl").raw();
+    assert_eq!(runner.eval(&format!(r#"
+        const hit = __squark.query(20,{target},{{x:bounds.left+bounds.width/2,y:bounds.top+bounds.height/2,clickCount:2,anchor:0,anchorOffset:0}});
+        [hit[0][0]===hit[1][0], hit[0].slice(1),hit[1].slice(1),scroller.scrollTop>0]
+    "#)).unwrap(), "[true,[0,false],[4,true],true]");
+}
