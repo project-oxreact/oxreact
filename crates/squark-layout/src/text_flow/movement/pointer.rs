@@ -56,6 +56,11 @@ impl Flows {
                 end,
             });
         }
+        // A caret in an empty block has no word or paragraph on this line.
+        // A double click there must not expand into an adjacent block.
+        let block = super::selectability::block(geometry.document, caret.node);
+        let following = following.filter(|&i| units[i].block == block);
+        let previous = previous.filter(|&i| units[i].block == block);
         let i = if let Some((i, _)) = paragraph_end {
             Some(i)
         } else if caret.affinity == Affinity::Upstream {

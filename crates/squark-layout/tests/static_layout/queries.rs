@@ -3188,6 +3188,8 @@ fn pointer_selection_resolves_words_click_halves_and_wrapped_paragraphs() {
     let t = f.next;
     let last = f.element(host, "div", &[]);
     f.text(last, "next");
+    let overlay = f.element(BODY, "div", &[("style", "position:fixed;inset:0")]);
+    f.text(BODY, "unrelated text after the overlay");
     let pack = f.pack();
     let (mut engine, _updates) = text_engine(&pack);
     let frame = input();
@@ -3239,6 +3241,20 @@ fn pointer_selection_resolves_words_click_halves_and_wrapped_paragraphs() {
         ),
         (id(last), 0, Affinity::Downstream)
     );
+    for unit in [Unit::Word, Unit::Paragraph] {
+        let selection = engine
+            .query(
+                &frame,
+                Query::SelectionAtHit {
+                    hit: id(overlay),
+                    point: Point { x: 10., y: 10. },
+                    unit,
+                    anchor: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(selection, QueryValue::HitSelection(None));
+    }
 }
 
 #[test]
