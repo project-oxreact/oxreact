@@ -14,9 +14,10 @@ html, body { margin: 0; overflow: hidden; background: transparent; pointer-event
   overflow: auto; padding: 3px; border: 1px solid ButtonBorder; }
 .item { display: flex; align-items: center; gap: .6em; line-height: 1.5; padding: 2px .65em; white-space: nowrap; }
 .item[aria-disabled=true] { color: GrayText; }
-.item.current, .item[aria-expanded=true] { background: Highlight; color: HighlightText; }
-[role=menubar] > .item:hover:not([aria-disabled=true]) { background: Highlight; color: HighlightText; }
-.label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.item.current, .item[aria-expanded=true] { background: SelectedItem; color: SelectedItemText; }
+[role=menubar] > .item:hover:not([aria-disabled=true]) { background: SelectedItem; color: SelectedItemText; }
+[role=menubar] > .item { min-width: 0; overflow: hidden; }
+[role=menu] .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mark { width: 1em; flex-shrink: 0; }
 .shortcut { margin-left: auto; padding-left: 1em; }
 [role=separator] { margin: 3px .5em; border-top: 1px solid ButtonBorder; }
@@ -27,7 +28,19 @@ html, body { margin: 0; overflow: hidden; background: transparent; pointer-event
 <script type="module">
 import { installLinuxMenu } from "./linux-menu.js";
 
-const menu = installLinuxMenu(document, detail => document.dispatchEvent(new CustomEvent("menuaction", { detail })));
+const actions = [];
+const menu = installLinuxMenu(document, detail => {
+  actions.push(detail);
+  document.dispatchEvent(new CustomEvent("menuaction", { detail }));
+});
+globalThis.__squarkWindowMenu = (op, data) => {
+  if (op === "update") {
+    menu.update(JSON.parse(data));
+    return document.querySelector("[role=menubar]").getBoundingClientRect().height;
+  }
+  if (op === "dismiss") menu.dismiss();
+  if (op === "actions") return JSON.stringify(actions.splice(0));
+};
 document.addEventListener("menumodel", event => menu.update(event.detail));
 document.addEventListener("menudismiss", () => menu.dismiss());
 </script>
