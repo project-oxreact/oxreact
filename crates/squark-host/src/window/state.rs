@@ -472,10 +472,11 @@ impl WindowState {
                 self.resize(window.inner_size(), scale_factor)
             }
             WindowEvent::ThemeChanged(theme) => {
-                let _ = self
-                    .threads
-                    .tasks
-                    .send(DocumentTask::Media(desktop_media(Some(theme))));
+                crate::scrollbars::refresh(
+                    &mut self.threads.media,
+                    desktop_media(Some(theme)),
+                    &self.threads.tasks,
+                );
             }
             WindowEvent::RedrawRequested if !self.occluded => self.send(Command::Redraw {
                 at: Instant::now(),
@@ -547,6 +548,15 @@ impl WindowState {
     }
 
     pub(super) fn before_wait(&mut self, now: Instant) -> Option<Instant> {
+        // AppKit wakes its run loop when the effective scroller preference changes.
+        #[cfg(target_os = "macos")]
+        {
+            let media = squark_types::engine::MediaState {
+                scrollbars: crate::scrollbars::profile(),
+                ..self.threads.media
+            };
+            crate::scrollbars::refresh(&mut self.threads.media, media, &self.threads.tasks);
+        }
         if !self.control_ime_pending {
             self.flush_ime();
         }

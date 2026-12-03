@@ -13,6 +13,7 @@ mod menu;
 mod native;
 mod pipeline;
 mod runtime;
+mod scrollbars;
 mod services;
 mod timeline;
 mod wheel;
@@ -96,6 +97,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
     let document = document.with_canvas(move |request| send.send(request).is_ok());
     let mut renderer = pollster::block_on(StaticRenderer::headless_on(request.gpu_adapter))
         .map_err(|error| failure("GpuError", error))?;
+    let media = document::desktop_media(None);
     thread::scope(|scope| {
         let document = thread::Builder::new()
             .name("squark-document".into())
@@ -120,10 +122,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
                             canvas: document.canvas,
                             native: None,
                         },
-                        InitialViewport {
-                            tick,
-                            media: document::desktop_media(None),
-                        },
+                        InitialViewport { tick, media },
                         false,
                         document::DocumentControl {
                             shutdown: document_shutdown.clone(),

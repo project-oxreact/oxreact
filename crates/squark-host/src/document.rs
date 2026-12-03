@@ -125,6 +125,7 @@ pub(crate) struct HostRuntime {
 
 pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
     MediaState {
+        scrollbars: crate::scrollbars::profile(),
         color_scheme: if theme == Some(Theme::Dark) {
             ColorScheme::Dark
         } else {
