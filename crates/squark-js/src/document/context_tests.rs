@@ -337,4 +337,17 @@ fn window_turns_drive_live_children_and_discard_retired_work() {
     });
     assert!(runner.remove_child_document(survivor));
     assert!(runner.next_wakeup().is_none());
+
+    runner.realm.demand.begin_tick();
+    runner.next_caret_blink = Some(now.get() + Duration::from_millis(500));
+    assert_eq!(runner.next_wakeup(), Some(Duration::from_millis(500)));
+    now.set(now.get() + Duration::from_millis(500));
+    runner.run_ready().unwrap();
+    assert_eq!(redraws.load(Ordering::Relaxed), 3);
+    assert!(
+        runner.next_wakeup().is_none(),
+        "wait for the requested frame"
+    );
+    runner.run_ready().unwrap();
+    assert_eq!(redraws.load(Ordering::Relaxed), 3);
 }

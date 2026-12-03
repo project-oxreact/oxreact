@@ -281,6 +281,8 @@ pub struct DocumentRunner<'engine> {
     children: Vec<Realm>,
     pointer_documents: std::collections::HashMap<i32, squark_types::DocumentId>,
     window_active: bool,
+    window_visible: bool,
+    next_caret_blink: Option<Instant>,
     next_turn: usize,
     wake_sender: Option<Sender<DocumentTask>>,
     shutdown: DocumentShutdown,
@@ -407,6 +409,8 @@ impl<'engine> DocumentRunner<'engine> {
             children: Vec::new(),
             pointer_documents: Default::default(),
             window_active: true,
+            window_visible: true,
+            next_caret_blink: None,
             next_turn: 0,
             wake_sender: None,
             realm,
@@ -657,7 +661,15 @@ impl<'engine> DocumentRunner<'engine> {
     /// nothing else ready it ends in an idle period, kept to the task budget
     /// while a frame is wanted so that idle callbacks cannot delay it.
     pub fn run_ready(&mut self) -> Result<(), DocumentError> {
-        self.run_tasks((self.realm.clock)() + TASK_BUDGET)?;
+        let now = (self.realm.clock)();
+        if self
+            .next_caret_blink
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.next_caret_blink = None;
+            self.realm.demand.request_frame();
+        }
+        self.run_tasks(now + TASK_BUDGET)?;
         self.run_idle()
     }
 
@@ -778,8 +790,11 @@ impl<'engine> DocumentRunner<'engine> {
     /// Apply the window's focus and visibility (window focus/blur and
     /// visibilitychange events).
     pub fn window_state(&mut self, focused: bool, visible: bool) -> Result<(), DocumentError> {
-        if self.window_active != focused {
+        if self.window_active != focused || self.window_visible != visible {
             self.window_active = focused;
+            self.window_visible = visible;
+            self.next_caret_blink = None;
+            self.isolate.reset_caret_blink(self.realm.key, visible);
             self.realm.demand.request_frame();
         }
         self.enter(|scope, realm| {
@@ -1051,7 +1066,8 @@ impl<'engine> DocumentRunner<'engine> {
             active_document: self.active_document()?,
             window_active: self.window_active,
         };
-        let frame = self.isolate.commit_window(self.realm.key, &tick, focus)?;
+        let (frame, deadline) = self.isolate.commit_window(self.realm.key, &tick, focus)?;
+        self.next_caret_blink = deadline;
         for (child, entries) in self.children.iter_mut().zip(child_entries) {
             self.isolate
                 .enter(child, |scope, realm| realm.finish_render(scope, entries))?;
@@ -1119,7 +1135,10 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn next_wakeup(&mut self) -> Option<Duration> {
-        self.realms_wakeup(true)
+        let blink = self
+            .next_caret_blink
+            .map(|at| at.saturating_duration_since((self.realm.clock)()));
+        self.realms_wakeup(true).into_iter().chain(blink).min()
     }
 
     fn enter<T>(

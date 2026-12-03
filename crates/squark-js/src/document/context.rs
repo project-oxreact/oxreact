@@ -129,12 +129,19 @@ impl<'engine> DocumentIsolate<'engine> {
         realm
     }
 
+    pub(super) fn reset_caret_blink(&self, root: ContextKey, visible: bool) {
+        self.bridges[&root]
+            .borrow_mut()
+            .painter
+            .reset_caret_blink(visible);
+    }
+
     pub(super) fn commit_window(
         &self,
         root: ContextKey,
         tick: &squark_types::render::FrameTick,
         focus: squark_types::render::FrameFocus,
-    ) -> Result<squark_types::render::FrameId, DocumentError> {
+    ) -> Result<(squark_types::render::FrameId, Option<Instant>), DocumentError> {
         let mut bridge = self.bridges[&root].borrow_mut();
         let Bridge {
             engine, painter, ..
@@ -143,11 +150,12 @@ impl<'engine> DocumentIsolate<'engine> {
         let mut commit = |children: &[squark_types::render::EmbeddedDocument<'_>]| {
             painter.commit_documents(tick, fragments, mirror, children, focus)
         };
-        match &self.frames {
+        let id = match &self.frames {
             Some(tree) => tree.with_snapshots(commit),
             None => commit(&[]),
         }
-        .map_err(DocumentError::Paint)
+        .map_err(DocumentError::Paint)?;
+        Ok((id, painter.next_caret_blink()))
     }
 
     pub(super) fn retire(&mut self, mut realm: Realm) {
