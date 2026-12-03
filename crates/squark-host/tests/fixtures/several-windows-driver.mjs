@@ -102,6 +102,33 @@ try {
     broadcastWorker.onmessage = e => { if(e.data === "ready") sender.postMessage(19); else workerEcho = e.data; }; true`);
   await until(() => evaluate(child, "workerEcho === 19"), "worker broadcast");
   await evaluate(child, "broadcastWorker.terminate(), sender.close(), true");
+  const setupDatabase = `globalThis.dbLog = [];
+    globalThis.openDb = version => {
+      const req = indexedDB.open("sibling", version);
+      req.onupgradeneeded = () => { if (!req.result.objectStoreNames.includes("items")) req.result.createObjectStore("items"); };
+      req.onblocked = e => dbLog.push("blocked:" + e.oldVersion + ":" + e.newVersion);
+      req.onsuccess = () => { globalThis.db = req.result; dbLog.push("open:" + db.version);
+        db.onversionchange = e => dbLog.push("change:" + e.oldVersion + ":" + e.newVersion); };
+    };
+    globalThis.put = key => { const tx = db.transaction("items","readwrite");
+      tx.objectStore("items").put(key,key); tx.oncomplete = () => dbLog.push("put:" + key); };
+    openDb(1), true`;
+  for (const id of [child,editor]) {
+    await evaluate(id, setupDatabase);
+    await until(() => evaluate(id, "dbLog.includes('open:1')"), "database connection");
+  }
+  await Promise.all([evaluate(child,"put('a'), true"), evaluate(editor,"put('b'), true")]);
+  for (const [id,k] of [[child,"a"],[editor,"b"]])
+    await until(() => evaluate(id, `dbLog.includes('put:${k}')`), "concurrent write");
+  await evaluate(child, `db.close(), openDb(2), true`);
+  await until(() => evaluate(editor, "dbLog.includes('change:1:2')"), "old connection versionchange");
+  await until(() => evaluate(child, "dbLog.includes('blocked:1:2')"), "blocked upgrade");
+  await evaluate(editor, "db.close(), true");
+  await until(() => evaluate(child, "dbLog.includes('open:2')"), "resumed upgrade");
+  await evaluate(child, `globalThis.keys = []; const tx = db.transaction("items");
+    for (const k of ["a","b"]) {const r = tx.objectStore("items").get(k); r.onsuccess = () => keys.push(r.result);} true`);
+  await until(() => evaluate(child, "keys.length === 2"), "both writes survived upgrade");
+  assert.deepEqual(await evaluate(child, "keys"), ["a","b"]);
   await evaluate(child, "editor.close(), true");
   await until(() => evaluate(child, "editor.closed"), "closed proxy");
   assert.equal(await evaluate(child, "open('/private', 'editor', 'noreferrer') === null"), true);

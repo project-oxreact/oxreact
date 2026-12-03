@@ -32,6 +32,7 @@ impl StorageAreas {
 
 #[derive(Default, Debug)]
 pub(crate) struct OriginStorage {
+    pub(crate) idb: crate::idb_coordinator::Coordinator,
     pub(crate) entries: Entries,
     pub(crate) databases: HashMap<Vec<u16>, (u32, Option<Vec<u8>>)>,
 }

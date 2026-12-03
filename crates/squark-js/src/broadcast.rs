@@ -25,6 +25,7 @@ struct Hub {
 enum Topic {
     Channel(String),
     Storage(Option<usize>),
+    Database,
 }
 
 type Subscription = (String, Topic, Weak<Mutex<Inbox>>);
@@ -32,7 +33,50 @@ type Subscription = (String, Topic, Weak<Mutex<Inbox>>);
 #[derive(Default)]
 struct Inbox {
     wake: Option<Box<dyn Fn() + Send + Sync>>,
-    messages: VecDeque<(u32, Arc<Message>)>,
+    messages: VecDeque<(u32, Packet)>,
+}
+
+enum Packet {
+    Message(Arc<Message>),
+    Database(crate::idb_coordinator::Notice),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Signal {
+    pub id: u32,
+    inbox: Weak<Mutex<Inbox>>,
+}
+impl Signal {
+    pub(crate) fn send(&self, kind: &'static str, name: &[u16], number: u32, version: Option<f64>) {
+        if let Some(inbox) = self.inbox.upgrade() {
+            inbox.lock().unwrap().push(
+                self.id,
+                Packet::Database(crate::idb_coordinator::Notice {
+                    kind,
+                    name: name.into(),
+                    number,
+                    version,
+                }),
+            );
+        }
+    }
+}
+impl Inbox {
+    fn push(&mut self, id: u32, packet: Packet) {
+        self.messages.push_back((id, packet));
+        if self.messages.len() == 1
+            && let Some(wake) = &self.wake
+        {
+            wake();
+        }
+    }
+}
+pub(crate) fn signal(scope: &mut PinScope<'_, '_>, callback: Local<'_, Function>) -> Signal {
+    let id = subscribe(scope, Topic::Database, callback);
+    Signal {
+        id,
+        inbox: Arc::downgrade(&scope.context_slot::<State>().unwrap().inbox),
+    }
 }
 
 struct State {
@@ -156,13 +200,10 @@ pub(crate) fn publish(scope: &mut PinScope<'_, '_>, id: u32, data: Local<'_, v8:
             && n == name
             && let Some(inbox) = inbox.upgrade()
         {
-            let mut inbox = inbox.lock().unwrap();
-            inbox.messages.push_back((peer, message.clone()));
-            if inbox.messages.len() == 1
-                && let Some(wake) = &inbox.wake
-            {
-                wake();
-            }
+            inbox
+                .lock()
+                .unwrap()
+                .push(peer, Packet::Message(message.clone()));
         }
     }
 }
@@ -194,6 +235,25 @@ pub(crate) fn dispatch(scope: &mut PinScope<'_, '_>) -> bool {
         return true;
     };
     let origin = state.origin.clone();
+    let message = match message {
+        Packet::Message(message) => message,
+        Packet::Database(n) => {
+            let kind = v8::String::new(scope, n.kind).unwrap().into();
+            let name = crate::bindings::two_byte(scope, &n.name).unwrap().into();
+            let number = v8::Integer::new_from_unsigned(scope, n.number).into();
+            let version = n
+                .version
+                .map(|v| v8::Number::new(scope, v).into())
+                .unwrap_or_else(|| v8::null(scope).into());
+            let callback = Local::new(scope, callback);
+            if let Err(error) =
+                crate::task_loop::call(scope, callback, &[kind, name, number, version])
+            {
+                eprintln!("squark-js: {error}");
+            }
+            return true;
+        }
+    };
     let data = clone_value::deserialize_message(scope, Arc::unwrap_or_clone(message));
     let event = if data.is_some() {
         "message"

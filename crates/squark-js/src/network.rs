@@ -76,11 +76,13 @@ pub(crate) fn install(
         .as_deref()
         .filter(|_| storage)
         .and_then(|app| Storage::new(app, sources.storage_root.as_deref()));
+    let area = sources
+        .origins
+        .storage
+        .area(document.origin().ascii_serialization());
+    crate::idb_coordinator::install(scope, host, area.lock().unwrap().idb.clone())?;
     scope.set_context_slot(Network {
-        area: sources
-            .origins
-            .storage
-            .area(document.origin().ascii_serialization()),
+        area,
         session: sources.session.clone(),
         origin: document.origin().ascii_serialization(),
         storage_listeners: [None; 2],

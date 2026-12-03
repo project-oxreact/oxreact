@@ -22,6 +22,7 @@ mod css;
 mod data;
 pub mod document;
 mod fonts;
+mod idb_coordinator;
 mod input;
 mod loader;
 mod menu;
