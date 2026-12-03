@@ -60,6 +60,18 @@ async function exercise(evaluate, input, capture) {
     await chord("Shift", "ShiftLeft", { shift: true }, "ArrowRight");
     await record(`Shift+Right ${i + 1}`);
   }
+  for (const [start, offset, key, direction] of [
+    ["second", 3, "ArrowRight", "forward"],
+    ["last", 0, "ArrowLeft", "backward"],
+  ]) {
+    const collapse = `getSelection().collapse(document.getElementById("${start}").firstChild, ${offset})`;
+    await evaluate(collapse);
+    await chord("Shift", "ShiftLeft", { shift: true }, key);
+    await record(`Shift extension ${direction} at the bold boundary`);
+    await evaluate(collapse);
+    await evaluate(`getSelection().modify("extend", "${direction}", "character")`);
+    await record(`script extension ${direction} at the bold boundary`);
+  }
   const mac = process.platform === "darwin";
   await chord(mac ? "Alt" : "Control", mac ? "AltLeft" : "ControlLeft", mac ? { alt: true } : { ctrl: true }, "ArrowLeft");
   await record("word backward");
