@@ -248,7 +248,7 @@ pub(crate) fn runner(
     let engine = StaticDocument::from_pack(pack, url.clone(), resources)
         .map_err(|error| failure("DocumentError", error))?
         // Keep runtime and Chromium comparisons on the same mode during the baseline migration.
-        .with_visible_scrollbars(std::env::var("SQUARK_VISIBLE_SCROLLBARS").as_deref() == Ok("1"))
+        .with_visible_scrollbars(std::env::var("SQUARK_VISIBLE_SCROLLBARS").as_deref() != Ok("0"))
         .with_image_frame_demand(frame_demand.clone())
         .with_blob_resolver(Arc::new(move |url| {
             engine_registry
