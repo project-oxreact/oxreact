@@ -22,12 +22,25 @@ pub struct SelectionSpan<'a> {
     pub fragment: FragmentId,
     pub bytes: Range<usize>,
     pub text: &'a str,
-    pub rects: Vec<Rect>,
+    flow: &'a Flow,
+    object: bool,
+}
+
+impl SelectionSpan<'_> {
+    /// Materialize visual pieces only for paint; plain-text copy needs none.
+    pub fn rects(&self) -> Vec<Rect> {
+        let mut rects = Vec::new();
+        self.flow
+            .pieces(self.bytes.clone(), self.object, &mut |rect| {
+                rects.push(rect)
+            });
+        rects
+    }
 }
 
 /// Child slots on the path from the document to an endpoint, followed by its
 /// offset. Lexicographic order puts (parent, i) immediately before child i.
-fn path(document: &Document, (mut node, offset): Caret) -> Option<Vec<u32>> {
+pub(super) fn path(document: &Document, (mut node, offset): Caret) -> Option<Vec<u32>> {
     let len = document
         .text(node)
         .map(<[_]>::len)
@@ -51,7 +64,7 @@ fn path(document: &Document, (mut node, offset): Caret) -> Option<Vec<u32>> {
 
 /// Visit only the subtree between the two boundaries. Child indices include
 /// comments and invisible elements even when those nodes supply no glyphs.
-fn visit_range(
+pub(super) fn visit_range(
     document: &Document,
     anchor: Caret,
     focus: Caret,
@@ -160,14 +173,13 @@ impl Flow {
             .source(bytes.start)
             .is_some_and(|s| s.range.start_utf16 == s.range.end_utf16)
             && text == "\u{fffc}";
-        let mut rects = Vec::new();
-        self.pieces(bytes.clone(), object, &mut |rect| rects.push(rect));
         SelectionSpan {
             node,
             fragment: self.fragment,
             text: if object { "" } else { text },
             bytes,
-            rects,
+            flow: self,
+            object,
         }
     }
 }
@@ -183,7 +195,11 @@ impl LayoutEngine {
     ) -> Vec<SelectionSpan<'_>> {
         self.flows.prepare();
         let mut spans = Vec::new();
+        let editing = super::selectability::editable_range(document, anchor, focus);
         visit_range(document, anchor, focus, |node, range| {
+            if !super::selectability::selectable(document, node, editing) {
+                return;
+            }
             self.flows
                 .append_spans(node, range, !document.is_text(node), &mut spans);
         });

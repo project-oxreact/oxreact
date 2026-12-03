@@ -2721,8 +2721,8 @@ fn document_selection_resolves_child_slots_utf16_and_visual_affinity() {
         spans.iter().map(|s| s.text).collect::<Vec<_>>(),
         ["bcdef", "a😀 b", "\n", "אב", ""]
     );
-    assert!(spans[0].rects.len() >= 2);
-    assert!(spans.last().unwrap().rects[0].size.width > 0.);
+    assert!(spans[0].rects().len() >= 2);
+    assert!(spans.last().unwrap().rects()[0].size.width > 0.);
     let forward = layout.selection_spans(&doc, (id(BODY), 2), (marked, 3));
     assert_eq!(forward.len(), 1);
     assert_eq!(forward[0].text, "a😀");
@@ -2749,4 +2749,69 @@ fn document_selection_resolves_child_slots_utf16_and_visual_affinity() {
         layout.inline_caret(&doc, (id(mark), 0), Affinity::Downstream),
         layout.inline_caret(&doc, (marked, 0), Affinity::Downstream)
     );
+}
+
+#[test]
+fn document_selection_copies_selectable_spans_and_resolves_pointer_units() {
+    use super::{Cascade, LayoutEngine, Url, screen};
+    use squark_layout::SelectionUnit;
+    let mut f = Fixture::new(".none{user-select:none}.text{user-select:text}.all{user-select:all}");
+    let parent = f.element(BODY, "div", &[("class", "none")]);
+    f.text(parent, "A");
+    let a = id(f.next);
+    let yes = f.element(parent, "span", &[("class", "text")]);
+    f.text(yes, "B");
+    let b = id(f.next);
+    let no = f.element(parent, "span", &[]);
+    f.text(no, "C");
+    let c = id(f.next);
+    let all = f.element(BODY, "p", &[("class", "all")]);
+    f.text(all, "D");
+    let d = id(f.next);
+    let child = f.element(all, "i", &[]);
+    f.text(child, "E");
+    let e = id(f.next);
+    let editable = f.element(BODY, "div", &[("class", "none"), ("contenteditable", "")]);
+    f.text(editable, "editable");
+    let edit_text = id(f.next);
+    let pack = f.pack();
+    let media = screen(VIEWPORT.width, VIEWPORT.height, 1.0);
+    let (mut doc, _, mut cascade) = Cascade::from_pack(
+        &pack,
+        Url::parse("https://app.test/").unwrap(),
+        media.clone(),
+    )
+    .unwrap();
+    cascade.update(&mut doc, media).unwrap();
+    let mut layout = LayoutEngine::default();
+    layout.layout(&doc, &cascade, VIEWPORT);
+    assert_eq!(layout.selection_text(&doc, (a, 0), (c, 1)), "B");
+    assert_eq!(layout.selection_text(&doc, (e, 1), (a, 0)), "B\n\nDE");
+    assert_eq!(
+        layout.selection_text(&doc, (edit_text, 0), (edit_text, 8)),
+        "editable"
+    );
+    let spans = layout.selection_spans(&doc, (a, 0), (c, 1));
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].node, b);
+    assert_eq!(layout.selection_unit(&doc, id(no), (c, 0), None), None);
+    assert_eq!(
+        layout.selection_unit(&doc, id(yes), (b, 0), None),
+        Some(SelectionUnit {
+            start: (b, 0),
+            end: (b, 0)
+        })
+    );
+    assert_eq!(
+        layout.selection_unit(&doc, id(child), (e, 1), None),
+        Some(SelectionUnit {
+            start: (d, 0),
+            end: (e, 1)
+        })
+    );
+    let drag = layout
+        .selection_unit(&doc, id(no), (c, 1), Some((b, 0)))
+        .unwrap();
+    assert_eq!(layout.selection_text(&doc, (b, 0), drag.end), "B");
+    assert_eq!(layout.selection_text(&doc, (b, 1), (b, 0)), "B");
 }

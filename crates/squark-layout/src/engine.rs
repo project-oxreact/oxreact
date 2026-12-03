@@ -786,6 +786,7 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::OffsetFromPoint(id, _) => id,
             Query::ComputedStyle { node, .. } | Query::TextRects { node, .. } => node,
             Query::Selector { scope, .. } => scope,
+            Query::SelectionText { anchor, .. } => anchor.0,
             Query::CaretAtHit { hit, .. } => hit,
             // The document-thread bridge owns FramePainter, and handles these
             // queries against the fresh snapshot without reversing the
@@ -882,6 +883,9 @@ impl DocumentEngine for StaticDocument<'_> {
                 crate::svg_text::measure(&mut self.layout.fonts, &self.document, node).length,
             ),
             Query::FocusScroll(_) => QueryValue::Void,
+            Query::SelectionText { anchor, focus } => {
+                QueryValue::String(self.layout.selection_text(&self.document, anchor, focus))
+            }
             Query::CaretRect(_, offset) => {
                 let rect = if let Some(field) = self.layout.editing.get(&node) {
                     self.field_client_rect(field, field.caret(offset))

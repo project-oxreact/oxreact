@@ -418,6 +418,12 @@ pub enum Query<'a> {
     /// Whether the engine holds a stylesheet for a `<style>` or `<link>` owner:
     /// `QueryValue::Bool(false)` for a link whose resource did not load.
     SheetLoaded(NodeId),
+    /// Rendered text copied by a document selection, including selectable
+    /// descendants and visible block breaks. Range.toString uses DOM data.
+    SelectionText {
+        anchor: (NodeId, u32),
+        focus: (NodeId, u32),
+    },
     CaretRect(NodeId, u32),
     OffsetFromPoint(NodeId, Point),
     /// Client rects of the rendered text that the UTF-16 range of a Text node

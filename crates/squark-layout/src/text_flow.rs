@@ -7,6 +7,7 @@
 //! next to frames, so the index from Text nodes and line fragments to
 //! paragraphs is built on the first query after a layout.
 
+pub(crate) mod selectability;
 pub(crate) mod selection;
 
 use std::{collections::HashMap, ops::Range, rc::Rc};

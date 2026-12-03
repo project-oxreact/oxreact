@@ -29,6 +29,7 @@ mod paint;
 mod table;
 mod taffy_tree;
 mod text_flow;
+pub use text_flow::selectability::SelectionUnit;
 pub use text_flow::selection::{Affinity, SelectionSpan};
 
 use std::{
