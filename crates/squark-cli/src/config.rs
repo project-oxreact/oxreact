@@ -31,6 +31,7 @@ pub struct RawAssetConfig {
 #[serde(rename_all = "camelCase")]
 pub struct RawSquarkConfig {
     pub name: Option<String>,
+    pub icon: Option<String>,
     #[serde(default)]
     pub assets: Vec<RawAssetConfig>,
     #[serde(default)]
@@ -92,6 +93,7 @@ pub struct RawWindowConfig {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub resizable: Option<bool>,
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -172,15 +174,42 @@ impl ProjectConfig {
             .unwrap_or_else(|| self.app_name.clone())
     }
 
+    fn config_base_dir(&self) -> &Path {
+        self.config_path
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or(&self.dir)
+    }
+
+    /// Resolved path of `squark.config`'s top-level `icon`, if configured.
+    pub fn app_icon_path(&self) -> Option<PathBuf> {
+        self.raw
+            .icon
+            .as_deref()
+            .map(|p| resolve_path(self.config_base_dir(), Path::new(p)))
+    }
+
+    /// Resolved path of `squark.config`'s `window.icon`, if configured.
+    pub fn window_icon_path(&self) -> Option<PathBuf> {
+        self.raw
+            .window
+            .icon
+            .as_deref()
+            .map(|p| resolve_path(self.config_base_dir(), Path::new(p)))
+    }
+
+    /// Loads and validates `icon` and `window.icon` from the project config.
+    pub fn load_icons(&self) -> Result<crate::icon::ResolvedIcons, CliError> {
+        let app_icon = self.app_icon_path();
+        let window_icon = self.window_icon_path();
+        crate::icon::load_icons(app_icon.as_deref(), window_icon.as_deref())
+    }
+
     /// Files the config declares for exact pack paths. `assets[].file` resolves
     /// against the config file's directory, so a repo-owned config can point
     /// into a vendored app without writing files inside it.
     pub fn extra_assets(&self) -> Vec<crate::pack::ExtraAsset> {
-        let base = self
-            .config_path
-            .as_deref()
-            .and_then(Path::parent)
-            .unwrap_or(&self.dir);
+        let base = self.config_base_dir();
         self.raw
             .assets
             .iter()
@@ -637,15 +666,18 @@ mod tests {
         let raw: RawSquarkConfig = serde_json::from_str(
             r#"{
               "name": "demo",
+              "icon": "./assets/app.png",
               "network": {"allow": ["https://api.example.test"]},
-              "window": {"width": 1024, "height": 768, "resizable": false},
+              "window": {"width": 1024, "height": 768, "resizable": false, "icon": "./assets/win.png"},
               "build": {"distDir": "build", "entryHtml": "app.html"}
             }"#,
         )
         .unwrap();
+        assert_eq!(raw.icon.as_deref(), Some("./assets/app.png"));
         assert_eq!(raw.network.allow, ["https://api.example.test"]);
         assert_eq!(raw.window.width, Some(1024));
         assert_eq!(raw.window.resizable, Some(false));
+        assert_eq!(raw.window.icon.as_deref(), Some("./assets/win.png"));
         assert_eq!(raw.build.entry_html.as_deref(), Some("app.html"));
     }
 }

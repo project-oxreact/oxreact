@@ -10,6 +10,8 @@ export interface SquarkWindowConfig {
   width?: number;
   height?: number;
   resizable?: boolean;
+  /** Optional PNG override for the runtime window/taskbar icon (defaults to top-level `icon`). */
+  icon?: string;
 }
 
 export interface SquarkBuildConfig {
@@ -70,6 +72,8 @@ export interface SquarkPrelude {
 
 export interface SquarkConfig {
   name?: string;
+  /** App icon file relative to the config file (PNG recommended; `.icns` and `.ico` pass through). */
+  icon?: string;
   /** Extra files packed at exact paths the app build did not emit. */
   assets?: SquarkAssetConfig[];
   window?: SquarkWindowConfig;
@@ -82,12 +86,14 @@ export interface SquarkConfig {
 
 export interface ResolvedSquarkConfig {
   name: string;
+  icon: string | null;
   configPath: string | null;
   window: {
     title: string;
     width: number;
     height: number;
     resizable: boolean;
+    icon: string | null;
   };
   build: {
     command: string | null;
@@ -128,9 +134,15 @@ export function validateConfig(config: unknown): asserts config is SquarkConfig 
   if (c.name !== undefined && (typeof c.name !== "string" || c.name.trim() === "")) {
     throw new TypeError("squark.config.name must be a non-empty string");
   }
+  if (c.icon !== undefined && (typeof c.icon !== "string" || c.icon.trim() === "")) {
+    throw new TypeError("squark.config.icon must be a non-empty string");
+  }
   if (c.window !== undefined) {
     if (typeof c.window !== "object" || c.window === null) {
       throw new TypeError("squark.config.window must be an object");
+    }
+    if (c.window.icon !== undefined && (typeof c.window.icon !== "string" || c.window.icon.trim() === "")) {
+      throw new TypeError("squark.config.window.icon must be a non-empty string");
     }
     if (
       c.window.width !== undefined &&
@@ -276,12 +288,14 @@ export async function resolveConfig(
 
   return {
     name,
+    icon: raw.icon ?? null,
     configPath,
     window: {
       title,
       width: raw.window?.width ?? 1280,
       height: raw.window?.height ?? 800,
       resizable: raw.window?.resizable ?? true,
+      icon: raw.window?.icon ?? null,
     },
     build: {
       command: raw.build?.command ?? null,

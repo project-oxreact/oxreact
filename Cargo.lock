@@ -3860,6 +3860,7 @@ dependencies = [
  "crc32fast",
  "dunce",
  "html5ever",
+ "image",
  "markup5ever",
  "serde",
  "serde_json",

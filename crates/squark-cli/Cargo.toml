@@ -20,6 +20,7 @@ workspace = true
 clap = { version = "4", features = ["derive"] }
 crc32fast = "1.5"
 html5ever.workspace = true
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
 squark-journal.workspace = true
 squark-types.workspace = true
 markup5ever = "0.40.0"

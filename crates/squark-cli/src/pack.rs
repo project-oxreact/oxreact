@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use squark_types::pack::{
-    BUILTIN_MIMES, DOCUMENT_PATH, MANIFEST_PATH, MIME_CUSTOM, PACK_DATA_ALIGN,
+    BUILTIN_MIMES, DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH, MIME_CUSTOM, PACK_DATA_ALIGN,
     PACK_ENTRY_DATA_ALIGN, PACK_ENTRY_SIZE, PACK_HEADER_SIZE, PackEntry, PackHeader, PackTrailer,
     TRAILER_ALIGN, TRAILER_MAGIC, TRAILER_SIZE, fnv1a_64, is_valid_pack_path,
     mime_id_for_extension, mime_id_from_str,
@@ -284,6 +284,8 @@ pub struct PackOptions {
     /// A classic script run before every script of the entry HTML, such as
     /// a compatibility shim (see `native::preludes`).
     pub prelude: Option<Prelude>,
+    /// Validated app and window icons resolved from `squark.config`.
+    pub icons: Option<crate::icon::ResolvedIcons>,
 }
 
 /// A classic script packed at `path` and run first (see `PackOptions::prelude`).
@@ -438,6 +440,13 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
     let mut builder = PackBuilder::new();
     builder.add_entry(DOCUMENT_PATH, MimeSpec::Builtin(0), compiled.bytes.clone())?;
     builder.add_entry(MANIFEST_PATH, MimeSpec::Builtin(4), manifest_bytes)?;
+    if let Some(window_png) = options
+        .icons
+        .as_ref()
+        .and_then(|icons| icons.window_png.as_ref())
+    {
+        builder.add_entry(ICON_PATH, MimeSpec::Builtin(8), window_png.clone())?;
+    }
     if let Some(prelude) = &options.prelude {
         builder.add_entry(
             prelude.path.clone(),
@@ -510,7 +519,7 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
             .strip_prefix(&web_dir)
             .expect("walkdir yielded path outside web_dir");
         let pack_path = relative_to_pack_path(rel)?;
-        if pack_path == DOCUMENT_PATH || pack_path == MANIFEST_PATH {
+        if pack_path == DOCUMENT_PATH || pack_path == MANIFEST_PATH || pack_path == ICON_PATH {
             return Err(CliError::DuplicatePackPath { path: pack_path });
         }
         let bytes = fs::read(&file_path).map_err(|source| CliError::Io {
