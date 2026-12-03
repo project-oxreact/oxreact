@@ -66,6 +66,13 @@ pub(crate) fn enabled_modules(manifest: Option<&serde_json::Value>) -> Vec<Strin
         .unwrap_or_default()
 }
 
+pub(crate) fn primary_label(manifest: Option<&serde_json::Value>) -> &str {
+    manifest
+        .and_then(|m| m.pointer("/window/label"))
+        .and_then(|label| label.as_str())
+        .unwrap_or("main")
+}
+
 /// An app runtime's native modules and the host they are started with.
 #[derive(Clone)]
 pub(crate) struct NativeRuntime {
@@ -127,11 +134,7 @@ impl NativeRuntime {
             Arc::new(HostBridge {
                 window,
                 dialogs,
-                label: manifest
-                    .and_then(|m| m.pointer("/window/label"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("main")
-                    .into(),
+                label: primary_label(manifest).into(),
                 opener: None,
             })
         });
@@ -246,6 +249,19 @@ fn system_dialog(request: DialogRequest) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_labels_follow_the_window_manifest() {
+        assert_eq!(primary_label(None), "main");
+        assert_eq!(
+            primary_label(Some(&serde_json::json!({"window":{"width":400}}))),
+            "main"
+        );
+        assert_eq!(
+            primary_label(Some(&serde_json::json!({"window":{"label":"notes"}}))),
+            "notes"
+        );
+    }
 
     #[test]
     fn manifest_lists_the_enabled_modules() {

@@ -45,6 +45,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
     crate::process_start();
     let viewport = screenshot_viewport(&request)?;
     let pack = Arc::new(open_pack(&request.input)?);
+    let label = crate::native::primary_label(crate::document::manifest(&pack)?.as_ref()).to_owned();
     initialize_v8();
     let (document, render, hits) = pipeline::connect();
     let pending_canvas = document.pending_canvas();
@@ -123,6 +124,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
             })
             .map_err(|error| failure("ThreadError", error))?;
         let mut session = Session {
+            label,
             viewport,
             hits,
             render,
@@ -170,6 +172,7 @@ enum Event {
 }
 
 struct Session {
+    label: String,
     viewport: Viewport,
     hits: Arc<HitSnapshots>,
     render: RenderPipeline,
@@ -337,7 +340,7 @@ impl Session {
                 Request::WindowList {} => control::send(
                     reply,
                     Ok(json!({"windows": [{
-                        "windowId": AppWindowId::PRIMARY.to_string(), "label": "main", "focused": true, "ready": true
+                        "windowId": AppWindowId::PRIMARY.to_string(), "label": self.label, "focused": true, "ready": true
                     }]})),
                 ),
                 Request::OpenWindow { .. } => {
