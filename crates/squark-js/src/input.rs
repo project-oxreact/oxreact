@@ -4,13 +4,16 @@
 
 use std::{sync::mpsc::Sender, time::Instant};
 
-use squark_types::host::{
-    DropInput, ImeKind, Input, InputTask, KeyKind, PointerKind, PointerSample, PointerType,
+use squark_types::{
+    Point,
+    host::{
+        DropInput, ImeKind, Input, InputTask, KeyKind, PointerKind, PointerSample, PointerType,
+    },
 };
 use v8::{Function, Local, Object, PinScope, Value};
 
 use crate::{
-    bindings::set,
+    bindings::{set, unsigned, with_bridge},
     context_slots::ContextSlots,
     document::{DocumentError, millis},
     task_loop::call,
@@ -126,7 +129,53 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> 
     let callback = Function::new(scope, input_result)?;
     set(scope, host, "inputResult", callback.into())?;
     let checkpoint = Function::new(scope, microtask_checkpoint)?;
-    set(scope, host, "microtaskCheckpoint", checkpoint.into())
+    set(scope, host, "microtaskCheckpoint", checkpoint.into())?;
+    let drag_image = Function::new(scope, drag_image)?;
+    set(scope, host, "dragImage", drag_image.into())?;
+    let drag_image_move = Function::new(scope, drag_image_move)?;
+    set(scope, host, "dragImageMove", drag_image_move.into())
+}
+
+fn finite_f32(scope: &mut PinScope<'_, '_>, value: Local<'_, Value>) -> Option<f32> {
+    let number = value.number_value(scope)?;
+    number.is_finite().then_some(number as f32)
+}
+
+fn drag_image(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    let Some(raw_id) = unsigned(args.get(0)) else {
+        return;
+    };
+    let (Some(hx), Some(hy), Some(px), Some(py)) = (
+        finite_f32(scope, args.get(1)),
+        finite_f32(scope, args.get(2)),
+        finite_f32(scope, args.get(3)),
+        finite_f32(scope, args.get(4)),
+    ) else {
+        return;
+    };
+    with_bridge(scope, |bridge| {
+        bridge.set_drag_image(raw_id, Point { x: hx, y: hy }, Point { x: px, y: py });
+    });
+}
+
+fn drag_image_move(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    let (Some(px), Some(py)) = (
+        finite_f32(scope, args.get(0)),
+        finite_f32(scope, args.get(1)),
+    ) else {
+        return;
+    };
+    with_bridge(scope, |bridge| {
+        bridge.move_drag_image(Point { x: px, y: py });
+    });
 }
 
 /// squark-dom calls this after each listener of host input, when the only

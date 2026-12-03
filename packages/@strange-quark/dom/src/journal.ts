@@ -280,6 +280,7 @@ export class Journal {
 
   // The sink borrows the first length bytes for the duration of the call.
   get hasPendingRecords(): boolean { return this.#recordBytes !== 0 || this.#pending !== undefined; }
+  get hasSink(): boolean { return this.#sink !== undefined; }
 
   // A deferred draw can refer to a detached source. Keep it alive until
   // the engine has consumed the batch that names it.
