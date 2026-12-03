@@ -32,7 +32,7 @@ use squark_types::{
     },
     host::{HostError, HostValue, InputTask},
     pack::{DOCUMENT_HEADER_SIZE, DocumentHeader, ScriptKind},
-    render::{FrameDemand, FrameId, FramePainter, FrameTick, Viewport},
+    render::{FrameDemand, FrameFocus, FrameId, FramePainter, FrameTick, Viewport},
 };
 use url::Url;
 use v8::{Function, Global, Local, Object, PinScope, Value};
@@ -280,6 +280,7 @@ pub struct DocumentRunner<'engine> {
     realm: Realm,
     children: Vec<Realm>,
     pointer_documents: std::collections::HashMap<i32, squark_types::DocumentId>,
+    window_active: bool,
     next_turn: usize,
     wake_sender: Option<Sender<DocumentTask>>,
     shutdown: DocumentShutdown,
@@ -405,6 +406,7 @@ impl<'engine> DocumentRunner<'engine> {
             session,
             children: Vec::new(),
             pointer_documents: Default::default(),
+            window_active: true,
             next_turn: 0,
             wake_sender: None,
             realm,
@@ -776,6 +778,10 @@ impl<'engine> DocumentRunner<'engine> {
     /// Apply the window's focus and visibility (window focus/blur and
     /// visibilitychange events).
     pub fn window_state(&mut self, focused: bool, visible: bool) -> Result<(), DocumentError> {
+        if self.window_active != focused {
+            self.window_active = focused;
+            self.realm.demand.request_frame();
+        }
         self.enter(|scope, realm| {
             let dispatch = Local::new(scope, &realm.window_state);
             let document = Local::new(scope, &realm.document);
@@ -859,18 +865,10 @@ impl<'engine> DocumentRunner<'engine> {
             && !self.children.is_empty()
             && task.document == self.realm.document_id
         {
-            let focused = self.isolate.enter(&mut self.realm, |scope, realm| {
-                let query = Local::new(scope, &realm.focused_document);
-                let doc = Local::new(scope, &realm.document);
-                let focused = call(scope, query, &[doc.into()]).map_err(js_error)?;
-                Ok::<_, DocumentError>(Global::new(
-                    scope,
-                    Local::<Object>::try_from(focused).map_err(setup)?,
-                ))
-            })?;
-            if let Some(child) = self.children.iter().find(|child| child.document == focused) {
+            let focused = self.active_document()?;
+            if focused != self.realm.document_id {
                 let mut addressed = task.clone();
-                addressed.document = child.document_id;
+                addressed.document = focused;
                 addressed.target = NodeId::NONE;
                 addressed.related = NodeId::NONE;
                 return self.input_in_document(&addressed, cancelable, coordinates);
@@ -926,6 +924,23 @@ impl<'engine> DocumentRunner<'engine> {
             self.input_in_document(&old, false, coordinates)?;
         }
         self.input_in_document(task, cancelable, coordinates)
+    }
+
+    fn active_document(&mut self) -> Result<squark_types::DocumentId, DocumentError> {
+        if self.children.is_empty() {
+            return Ok(self.realm.document_id);
+        }
+        self.isolate.enter(&mut self.realm, |scope, realm| {
+            let query = Local::new(scope, &realm.focused_document);
+            let doc = Local::new(scope, &realm.document);
+            let focused = call(scope, query, &[doc.into()]).map_err(js_error)?;
+            let focused = Local::<Object>::try_from(focused).map_err(setup)?;
+            Ok(self
+                .children
+                .iter()
+                .find(|child| Local::new(scope, &child.document) == focused)
+                .map_or(realm.document_id, |child| child.document_id))
+        })
     }
 
     fn input_in_document(
@@ -1025,7 +1040,11 @@ impl<'engine> DocumentRunner<'engine> {
             child_entries.push(entries);
         }
         self.shutdown.check()?;
-        let frame = self.isolate.commit_window(self.realm.key, &tick)?;
+        let focus = FrameFocus {
+            active_document: self.active_document()?,
+            window_active: self.window_active,
+        };
+        let frame = self.isolate.commit_window(self.realm.key, &tick, focus)?;
         for (child, entries) in self.children.iter_mut().zip(child_entries) {
             self.isolate
                 .enter(child, |scope, realm| realm.finish_render(scope, entries))?;

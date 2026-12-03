@@ -22,6 +22,7 @@ use crate::{
 
 #[derive(Clone, Debug)]
 pub struct Frame {
+    pub focus: squark_types::render::FrameFocus,
     pub display_list: Arc<Vec<DisplayItem>>,
     pub property_trees: PropertyTrees,
     pub hit_test: HitTestTree,
@@ -366,6 +367,7 @@ pub(crate) fn build_resolved_frame(
         mirror,
         resource_updates,
         BTreeMap::new(),
+        Default::default(),
     )
 }
 
@@ -374,6 +376,7 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     mirror: &dyn MirrorRead,
     resource_updates: ResourceSeq,
     children: BTreeMap<squark_types::DocumentNode, (FragmentTree, M)>,
+    focus: squark_types::render::FrameFocus,
 ) -> Result<Frame, PaintError> {
     let mut paint = WindowPaint {
         properties: PropertyBuilder::new(),
@@ -385,6 +388,7 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     };
     paint.document(tree, mirror, PropertyRefs::default(), true)?;
     Ok(Frame {
+        focus,
         display_list: Arc::new(paint.display_list),
         property_trees: paint.properties.finish(),
         hit_test: HitTestTree {

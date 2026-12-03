@@ -32,7 +32,18 @@ pub fn build_frame_for_document(
     resource_updates: ResourceSeq,
     dpr: f64,
 ) -> Result<Frame, PaintError> {
-    build_window_frame(document, fragments, mirror, resource_updates, dpr, &[])
+    build_window_frame(
+        document,
+        fragments,
+        mirror,
+        resource_updates,
+        dpr,
+        &[],
+        squark_types::render::FrameFocus {
+            active_document: document,
+            window_active: true,
+        },
+    )
 }
 
 pub fn build_window_frame(
@@ -42,6 +53,7 @@ pub fn build_window_frame(
     resource_updates: ResourceSeq,
     dpr: f64,
     children: &[squark_types::render::EmbeddedDocument<'_>],
+    focus: squark_types::render::FrameFocus,
 ) -> Result<Frame, PaintError> {
     let projected = children
         .iter()
@@ -60,6 +72,7 @@ pub fn build_window_frame(
         &Mirror(mirror),
         resource_updates,
         projected,
+        focus,
     )?;
     frame.ime_area = fragments.ime_area.map(|area| (document, area)).or_else(|| {
         children.iter().find_map(|child| {

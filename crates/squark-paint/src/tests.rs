@@ -806,6 +806,7 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
         &Mirror::default(),
         ResourceSeq(0),
         BTreeMap::from([(root.node(node(2)), (contents, Mirror::default()))]),
+        Default::default(),
     )
     .unwrap();
     assert_eq!(

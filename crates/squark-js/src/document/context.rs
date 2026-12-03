@@ -133,6 +133,7 @@ impl<'engine> DocumentIsolate<'engine> {
         &self,
         root: ContextKey,
         tick: &squark_types::render::FrameTick,
+        focus: squark_types::render::FrameFocus,
     ) -> Result<squark_types::render::FrameId, DocumentError> {
         let mut bridge = self.bridges[&root].borrow_mut();
         let Bridge {
@@ -140,7 +141,7 @@ impl<'engine> DocumentIsolate<'engine> {
         } = &mut *bridge;
         let (fragments, mirror) = engine.snapshot();
         let mut commit = |children: &[squark_types::render::EmbeddedDocument<'_>]| {
-            painter.commit_documents(tick, fragments, mirror, children)
+            painter.commit_documents(tick, fragments, mirror, children, focus)
         };
         match &self.frames {
             Some(tree) => tree.with_snapshots(commit),
