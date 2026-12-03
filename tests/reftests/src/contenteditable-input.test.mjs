@@ -72,7 +72,50 @@ async function exercise(evaluate, input, capture) {
       getSelection().modify("extend","backward","word")`);
     await record("trimmed word " + name);
   }
+  await checkSelectionPixels(evaluate, capture);
   return trace;
+}
+
+async function checkSelectionPixels(evaluate, capture) {
+  const boxes = await evaluate(`(() => {
+    document.body.innerHTML = '<div id="prose"><b>alpha</b> <i>bravo</i></div><div id="empty" contenteditable></div>';
+    const sheet = document.head.appendChild(document.createElement("style"));
+    sheet.textContent = "#prose {width:8ch} #prose ::selection {background:#8236de;color:#f5d518} " +
+      "#empty {min-height:28px;caret-color:#ea1542;outline:none}";
+    const prose = document.getElementById("prose");
+    const a = prose.firstChild.firstChild, b = prose.lastChild.firstChild;
+    getSelection().setBaseAndExtent(a, 0, b, b.length);
+    return [a,b].map(node => {
+      const r = document.createRange(); r.selectNodeContents(node);
+      const {x,y,width,height} = r.getBoundingClientRect();
+      return { x,y,width,height };
+    });
+  })()`);
+  assert.ok(boxes[1].y > boxes[0].y, "selection spans a wrap");
+  const count = (image, rect, color) => {
+    let pixels = 0;
+    for (let y = Math.max(0, Math.floor(rect.y)); y < Math.min(image.height, Math.ceil(rect.y + rect.height)); y++) {
+      for (let x = Math.max(0, Math.floor(rect.x)); x < Math.min(image.width, Math.ceil(rect.x + rect.width)); x++) {
+        const offset = 4 * (y * image.width + x);
+        if (image.data.readUIntBE(offset, 3) === color) pixels++;
+      }
+    }
+    return pixels;
+  };
+  const selected = PNG.sync.read(await capture());
+  for (const box of boxes) {
+    assert.ok(count(selected, box, 0x8236de) > 0, "selected background on each line");
+    assert.ok(count(selected, box, 0xf5d518) > 0, "selected glyph ink on each line");
+  }
+  const emptyBox = await evaluate(`(() => {
+    const host = document.getElementById("empty");
+    host.focus(); getSelection().collapse(host, 0);
+    const {x,y,width,height} = host.getBoundingClientRect();
+    return {x,y,width,height};
+  })()`);
+  const collapsed = PNG.sync.read(await capture());
+  for (const box of boxes) assert.equal(count(collapsed, box, 0x8236de), 0, "previous highlight is cleared");
+  assert.ok(count(collapsed, emptyBox, 0xea1542) > 0, "empty editing host has its authored caret");
 }
 
 test("packed editing host matches the Chromium selection after pointer and keyboard input", {
@@ -91,7 +134,7 @@ test("packed editing host matches the Chromium selection after pointer and keybo
         else if (kind === "up") await page.mouse.up();
         else await page.mouse.move(x, y, { steps: 3 });
       },
-    }, () => page.screenshot());
+    }, () => page.screenshot({ caret: "initial" }));
   } finally { await browser.close(); }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sq-editing-input-"));
   try {
