@@ -347,6 +347,27 @@ impl Session {
                     let result = self.control_ime(input, monotonic_now(&self.floor));
                     control::send(reply, result);
                 }
+                Request::Drop(args) => {
+                    let result = crate::drop::control_drop_input(&args).and_then(|drop| {
+                        let snapshot = self.hits.latest();
+                        let task = self.input.drop_task(
+                            drop,
+                            monotonic_now(&self.floor),
+                            self.viewport,
+                            snapshot.as_deref(),
+                        );
+                        self.render
+                            .dispatch_input(
+                                &self.tasks,
+                                task,
+                                self.input.mouse_position(),
+                                snapshot,
+                                None,
+                            )
+                            .and_then(|()| self.advance().map(|_| json!({ "ok": true })))
+                    });
+                    control::send(reply, result);
+                }
                 Request::WindowList {} => control::send(
                     reply,
                     Ok(json!({"windows": [{

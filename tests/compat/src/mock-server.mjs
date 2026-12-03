@@ -121,6 +121,7 @@ export async function startMockTestControlServer(socketPath, options = {}) {
       }
       case "input.wheel":
       case "input.key":
+      case "input.drop":
         return { ok: true };
       case "frame.waitIdle": {
         frameId += params.frames ?? 2;

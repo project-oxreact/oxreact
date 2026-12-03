@@ -64,10 +64,14 @@ issue that says exactly what you need.
   `rust-toolchain.toml`, and `[lints] workspace = true` in every crate.
 - **`unsafe`** is denied across the workspace. Only `squark-js` (V8) opts in
   at the crate root. `squark-mirror` opts in only in the module that
-  implements Stylo's DOM traits. In `squark-host` the Windows named-pipe
-  transport uses Win32 calls std does not wrap. On Windows,
-  `window/win32_menu.rs` attaches and detaches a muda menu from the live
-  winit HWND on its owning thread. Every `unsafe` block or `unsafe fn` impl carries a
+  implements Stylo's DOM traits. In `squark-host`, narrow `unsafe` opt-ins are
+  limited to: the Windows named-pipe transport (`control/pipe.rs`) for Win32
+  calls std does not wrap; Windows `window/win32_menu.rs` to attach and detach
+  a muda menu on the live winit HWND on its owning thread; Linux
+  `drop_wayland.rs` to attach a private `wl_data_device` queue to winit's
+  `wl_display` and read `wl_surface` object IDs; and Windows/macOS
+  `drop_cursor.rs` to query the live cursor position on an OS file drop (X11
+  uses safe `x11rb`). Every `unsafe` block or `unsafe fn` impl carries a
   `// SAFETY:` comment. Prefer a maintained safe crate, `bytemuck` and safe
   wgpu APIs; a new opt-in needs agreement in an issue first.
 - **TypeScript** (strict) for packages, shipped as ESM. squark-dom must run

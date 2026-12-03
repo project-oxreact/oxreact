@@ -298,7 +298,13 @@ fn mime_extensions(mime: &str) -> Option<Vec<String>> {
     })
 }
 
-fn read_file(path: &Path) -> Result<FileHandle, HostError> {
+pub(crate) fn guess_mime(path: &Path) -> String {
+    mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .to_string()
+}
+
+pub(crate) fn read_file(path: &Path) -> Result<FileHandle, HostError> {
     let bytes = fs::read(path).map_err(|error| file_error("read", path, error))?;
     let metadata =
         fs::metadata(path).map_err(|error| file_error("read metadata for", path, error))?;
@@ -314,9 +320,7 @@ fn read_file(path: &Path) -> Result<FileHandle, HostError> {
         .into_owned();
     Ok(FileHandle {
         name,
-        mime: mime_guess::from_path(path)
-            .first_or_octet_stream()
-            .to_string(),
+        mime: guess_mime(path),
         last_modified_ms: modified.as_millis().try_into().unwrap_or(u64::MAX),
         bytes: Arc::from(bytes),
     })

@@ -124,6 +124,26 @@ test("SquarkDriver.contextClick presses and releases the secondary button", asyn
   }
 });
 
+test("SquarkDriver drop helpers send input.drop hover, drop, and leave calls", async () => {
+  const sock = tempSock("drop");
+  const server = await startMockTestControlServer(sock);
+  const driver = await SquarkDriver.connect({ socketPath: sock });
+  try {
+    await driver.dropHover(25, 35, ["/tmp/a.txt"]);
+    await driver.dropFiles(25, 35, ["/tmp/a.txt", "/tmp/b.png"]);
+    await driver.dropLeave(10, 15);
+    const dropCalls = server.calls.filter((c) => c.method === "input.drop").map((c) => c.params);
+    assert.deepEqual(dropCalls, [
+      { kind: "hover", x: 25, y: 35, paths: ["/tmp/a.txt"] },
+      { kind: "drop", x: 25, y: 35, paths: ["/tmp/a.txt", "/tmp/b.png"] },
+      { kind: "leave", x: 10, y: 15 },
+    ]);
+  } finally {
+    await driver.close();
+    await server.close();
+  }
+});
+
 test("SquarkDriver.launch spawns a process with --test-control and shuts down on app.quit", async () => {
   const screenshotDir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-driver-spawn-"));
   const driver = await SquarkDriver.launch({
