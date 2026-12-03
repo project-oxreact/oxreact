@@ -63,6 +63,38 @@ fn cascades_packed_styles_in_tree_order_and_reacts_to_viewport_media() {
 }
 
 #[test]
+fn cascades_scrollbar_gutter_and_reports_the_layout_gap() {
+    use style::values::computed::ScrollbarGutter as Gutter;
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    let sheet = "body { scrollbar-gutter: stable both-edges }
+        .card { scrollbar-gutter: inherit; scrollbar-gutter: both-edges }
+        .card > span { scrollbar-gutter: stable; scrollbar-gutter: auto stable }
+        .card > b { scrollbar-gutter: inherit; scrollbar-gutter: unset }";
+    doc.apply_journal(
+        &mut decoder,
+        &batch_bytes(&[record(Opcode::SetText, CSS, 0, 0)], &[sheet]),
+    )
+    .unwrap();
+    cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+    let gutter = |slot| *doc.computed_style(id(slot)).unwrap().get_scrollbar_gutter();
+    assert_eq!(gutter(CARD), Gutter::STABLE | Gutter::BOTH_EDGES);
+    assert_eq!(gutter(CHILD), Gutter::STABLE);
+    assert_eq!(gutter(SIBLING), Gutter::AUTO);
+    assert_eq!(gutter(UNRELATED), Gutter::AUTO);
+    let supports = |value| {
+        cascade.css_supports(
+            &format!("scrollbar-gutter: {value}")
+                .encode_utf16()
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert!(supports("auto"));
+    assert!(!supports("stable"));
+    assert!(!supports("both-edges"));
+}
+
+#[test]
 fn incremental_class_attribute_style_and_state_match_full_cascade() {
     let pack = fixture();
     let media = screen(800.0, 600.0, 1.0);

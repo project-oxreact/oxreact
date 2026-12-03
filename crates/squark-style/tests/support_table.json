@@ -421,6 +421,7 @@
     {"name":"scale","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"scroll-behavior","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"scrollbar-color","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
+    {"name":"scrollbar-gutter","kind":"longhand","support":"ignored","by":"layout","noOps":["auto"],"cssSupports":false},
     {"name":"scrollbar-width","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"stroke","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"stroke-dasharray","kind":"longhand","support":"supported","cssSupports":true},

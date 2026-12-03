@@ -290,6 +290,7 @@ pub const GAPS: &[Gap] = &[
             "column-width",
             "column-count",
             "columns",
+            "scrollbar-gutter",
             "column-fill",
             "column-span",
             "hyphens",
@@ -381,7 +382,7 @@ pub const GAPS: &[Gap] = &[
 const NO_OPS: &[(&[&str], &[&str])] = &[
     (&["hyphens"], &["none", "manual"]),
     (&["column-width", "column-count", "columns"], &["auto"]),
-    (&["clip"], &["auto"]),
+    (&["clip", "scrollbar-gutter"], &["auto"]),
     (&["transform-box"], &["border-box"]),
     (&["backface-visibility"], &["visible"]),
     (&["writing-mode"], &["horizontal-tb"]),
