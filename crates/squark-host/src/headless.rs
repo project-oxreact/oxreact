@@ -13,8 +13,9 @@ use squark_compositor::HitSnapshots;
 use squark_gpu::StaticRenderer;
 use squark_js::{DocumentShutdown, document::DocumentTask};
 use squark_types::{
+    host::AppWindowId,
     native::{NativeDispatcher, WindowOp},
-    render::{FrameId, Viewport},
+    render::{FrameId, Viewport, WindowFrameId},
 };
 
 use crate::{
@@ -29,7 +30,7 @@ use crate::{
     failure,
     ime::{CursorArea, Edit, ImeState},
     input::InputRouter,
-    menu::{Activation, KeyDecisions, MenuState},
+    menu::{Activation, KeyDecisions, MenuSelection, MenuState},
     native::{NativeRuntime, RecordedWindow, WindowSink},
     pipeline::{self, RenderPipeline},
     screenshot_viewport,
@@ -105,7 +106,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
                         file_dialogs: FileDialogMode::Queued(service_file_dialogs),
                         fullscreen: FullscreenMode::Recorded(service_fullscreen),
                         window: window_sink,
-                        native: native.map(|dispatcher| NativeRuntime { dispatcher }),
+                        native: native.map(NativeRuntime::primary),
                     },
                     crate::document::DocumentControl {
                         frame_demand: demand,
@@ -148,6 +149,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
         let document = join_scoped_document_thread(doc);
         drop(session);
         if let Some(native) = &exit_native {
+            native.detach();
             native.exit();
         }
         result.and(document)
@@ -160,7 +162,7 @@ fn lock(menu: &Mutex<MenuState>) -> std::sync::MutexGuard<'_, MenuState> {
 
 enum Event {
     Call(Call),
-    Menu(Activation),
+    Menu(MenuSelection),
     Demand,
     Committed(Result<(), HostError>),
     ReadCanvas(ReadCanvas),
@@ -174,7 +176,7 @@ struct Session {
     tasks: mpsc::Sender<DocumentTask>,
     events: mpsc::Receiver<Event>,
     pending_calls: VecDeque<Call>,
-    pending_menus: VecDeque<Activation>,
+    pending_menus: VecDeque<MenuSelection>,
     clock: FrameClock,
     wake: FrameWake,
     now: Instant,
@@ -186,11 +188,16 @@ struct Session {
     fullscreen: RecordedFullscreen,
     menu: Arc<Mutex<MenuState>>,
     menu_events: mpsc::Sender<Event>,
-    key_decisions: Option<KeyDecisions<Activation>>,
+    key_decisions: Option<KeyDecisions<MenuSelection>>,
     native: Option<Arc<dyn NativeDispatcher>>,
 }
 
 impl Session {
+    fn select_menu_item(&mut self, selection: MenuSelection) -> bool {
+        let action = lock(&self.menu).resolve(selection);
+        action.is_none_or(|action| self.activate(action))
+    }
+
     /// Run a menu item. Returns false when it closed the app.
     fn activate(&mut self, activation: Activation) -> bool {
         match activation {
@@ -201,7 +208,7 @@ impl Session {
                 let _ = self.tasks.send(DocumentTask::Menu(id));
                 true
             }
-            Activation::Close => self.native.as_ref().is_some_and(|native| {
+            Activation::Close | Activation::Quit => self.native.as_ref().is_some_and(|native| {
                 native.close_requested() == squark_types::native::CloseRequest::Prevent
             }),
         }
@@ -225,12 +232,13 @@ impl Session {
             };
             let Call {
                 request,
+                window_id,
                 reply,
                 received_at,
             } = match event {
                 Ok(Event::Call(call)) => call,
                 Ok(Event::Menu(activation)) => {
-                    if !self.activate(activation) {
+                    if !self.select_menu_item(activation) {
                         break;
                     }
                     continue;
@@ -250,6 +258,10 @@ impl Session {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
+            if window_id.is_some_and(|id| id != AppWindowId::PRIMARY) {
+                control::send(reply, Err(failure("ControlError", "unknown windowId")));
+                continue;
+            }
             if !matches!(&request, Request::Ime(_))
                 && let Some(edit) = self.ime.flush()
             {
@@ -285,7 +297,7 @@ impl Session {
                     let activation = lock(&self.menu).command(&id);
                     match activation {
                         Some(activation) => {
-                            self.activate(activation);
+                            self.select_menu_item(activation);
                             control::send(reply, Ok(json!({ "ok": true })));
                         }
                         None => control::send(
@@ -300,6 +312,28 @@ impl Session {
                 Request::Ime(input) => {
                     let result = self.control_ime(input, monotonic_now(&self.floor));
                     control::send(reply, result);
+                }
+                Request::WindowList {} => control::send(
+                    reply,
+                    Ok(json!({"windows": [{
+                        "windowId": AppWindowId::PRIMARY.to_string(), "label": "main", "focused": true, "ready": true
+                    }]})),
+                ),
+                Request::OpenWindow {} => {
+                    control::send(
+                        reply,
+                        Err(failure(
+                            "NotSupportedError",
+                            "headless runs have one document",
+                        )),
+                    );
+                }
+                Request::CloseWindow {} => {
+                    let closed = !self.activate(Activation::Close);
+                    control::send(reply, Ok(json!({ "closed": closed })));
+                    if closed {
+                        break;
+                    }
                 }
                 Request::Quit {} => {
                     control::send(reply, Ok(json!({ "ok": true })));
@@ -378,7 +412,13 @@ impl Session {
         } else {
             self.advance_frame(true)?.0
         };
-        Ok(control::presented(frame, Instant::now()))
+        Ok(control::presented(
+            WindowFrameId {
+                window: AppWindowId::PRIMARY,
+                frame,
+            },
+            Instant::now(),
+        ))
     }
 
     fn advance(&mut self) -> Result<(FrameId, bool), HostError> {

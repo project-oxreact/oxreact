@@ -11,7 +11,10 @@
 //! no accelerators: their keys are the page's own default actions.
 
 use std::{
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -28,8 +31,8 @@ use squark_types::{
 pub(crate) enum Activation {
     /// A `MenuItem::Command`: tell the modules and the page.
     Command(String),
-    /// Close and Quit roles: a close request, as the title bar's button.
     Close,
+    Quit,
 }
 
 /// A parsed accelerator: exact modifiers and a physical key
@@ -243,15 +246,25 @@ fn w3c_code(lower: &str) -> Option<(String, bool)> {
     Some((code, false))
 }
 
+/// A queued click or shortcut belongs to the installed menu that produced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MenuSelection {
+    generation: u64,
+    action: Activation,
+}
+
 /// The window's menu and its accelerator table.
 #[derive(Default)]
 pub(crate) struct MenuState {
+    generation: u64,
     menu: Option<Menu>,
     accelerators: Vec<(Accelerator, Activation)>,
 }
 
 impl MenuState {
     pub(crate) fn set(&mut self, menu: Option<Menu>) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
         self.accelerators.clear();
         if let Some(menu) = &menu {
             collect(&menu.items, &mut self.accelerators);
@@ -259,8 +272,19 @@ impl MenuState {
         self.menu = menu;
     }
 
+    pub(crate) fn resolve(&self, selection: MenuSelection) -> Option<Activation> {
+        (self.generation == selection.generation).then_some(selection.action)
+    }
+
+    fn select(&self, action: Activation) -> MenuSelection {
+        MenuSelection {
+            generation: self.generation,
+            action,
+        }
+    }
+
     /// The menu action a key starts, if the page leaves the key alone.
-    pub(crate) fn accelerator(&self, task: &InputTask) -> Option<Activation> {
+    pub(crate) fn accelerator(&self, task: &InputTask) -> Option<MenuSelection> {
         let Input::Key {
             kind: KeyKind::Down,
             code,
@@ -273,11 +297,11 @@ impl MenuState {
         self.accelerators
             .iter()
             .find(|(accelerator, _)| accelerator.matches(task.modifiers, code))
-            .map(|(_, activation)| activation.clone())
+            .map(|(_, activation)| self.select(activation.clone()))
     }
 
     /// The enabled command `id`, as an activation, if the menu has it.
-    pub(crate) fn command(&self, id: &str) -> Option<Activation> {
+    pub(crate) fn command(&self, id: &str) -> Option<MenuSelection> {
         fn find(items: &[MenuItem], id: &str) -> bool {
             items.iter().any(|item| match item {
                 MenuItem::Command {
@@ -288,7 +312,7 @@ impl MenuState {
             })
         }
         let menu = self.menu.as_ref()?;
-        find(&menu.items, id).then(|| Activation::Command(id.to_owned()))
+        find(&menu.items, id).then(|| self.select(Activation::Command(id.to_owned())))
     }
 
     /// The menu in the page API's template shape, for test control.
@@ -327,7 +351,14 @@ fn collect(items: &[MenuItem], into: &mut Vec<(Accelerator, Activation)>) {
                 let Some(text) = accelerator.as_deref().or(default) else {
                     continue;
                 };
-                (text, Activation::Close)
+                (
+                    text,
+                    if *role == MenuRole::Quit {
+                        Activation::Quit
+                    } else {
+                        Activation::Close
+                    },
+                )
             }
             _ => continue,
         };
@@ -596,7 +627,9 @@ mod tests {
             ],
         }));
         assert_eq!(
-            state.accelerator(&key("KeyO", ctrl())),
+            state
+                .accelerator(&key("KeyO", ctrl()))
+                .and_then(|item| state.resolve(item)),
             Some(Activation::Command("file.open".into()))
         );
         assert_eq!(state.accelerator(&key("KeyS", ctrl())), None, "disabled");
@@ -610,8 +643,10 @@ mod tests {
             None,
             "modifiers must match exactly"
         );
-        let quit = state.accelerator(&key("KeyQ", ctrl()));
-        assert_eq!(quit, (!cfg!(windows)).then_some(Activation::Close));
+        let quit = state
+            .accelerator(&key("KeyQ", ctrl()))
+            .and_then(|item| state.resolve(item));
+        assert_eq!(quit, (!cfg!(windows)).then_some(Activation::Quit));
         let mut up = key("KeyO", ctrl());
         if let Input::Key { kind, .. } = &mut up.input {
             *kind = KeyKind::Up;
@@ -619,7 +654,9 @@ mod tests {
         assert_eq!(state.accelerator(&up), None);
 
         assert_eq!(
-            state.command("file.open"),
+            state
+                .command("file.open")
+                .and_then(|item| state.resolve(item)),
             Some(Activation::Command("file.open".into()))
         );
         assert_eq!(state.command("file.save"), None);
@@ -632,6 +669,33 @@ mod tests {
         state.set(None);
         assert_eq!(state.accelerator(&key("KeyO", ctrl())), None);
         assert_eq!(state.to_json(), Value::Null);
+    }
+
+    #[test]
+    fn queued_selections_only_activate_the_menu_that_created_them() {
+        let menu = Menu {
+            items: vec![MenuItem::command("save", "Save").with_accelerator("CmdOrCtrl+S")],
+        };
+        let mut editor = MenuState::default();
+        let mut preview = MenuState::default();
+        editor.set(Some(menu.clone()));
+        preview.set(Some(menu.clone()));
+        let click = editor.command("save").unwrap();
+        let key = editor.accelerator(&key("KeyS", ctrl())).unwrap();
+        let other = preview.command("save").unwrap();
+        assert_eq!(
+            editor.resolve(click.clone()),
+            Some(Activation::Command("save".into()))
+        );
+        assert_eq!(preview.resolve(click.clone()), None);
+        editor.set(Some(menu));
+        assert_eq!(editor.resolve(key), None);
+        editor.set(None);
+        assert_eq!(editor.resolve(click), None);
+        assert_eq!(
+            preview.resolve(other),
+            Some(Activation::Command("save".into()))
+        );
     }
 
     #[test]

@@ -11,6 +11,8 @@
 
 use std::{fmt, path::PathBuf, sync::Arc};
 
+use crate::host::AppWindowId;
+
 /// One command call from JavaScript. `args` is a JSON object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeCall {
@@ -40,7 +42,7 @@ pub enum WindowOp {
     SetTitle(String),
     /// Page zoom: CSS pixels per device-independent pixel, as browser zoom.
     SetZoom(f64),
-    /// Close the window and end the app, bypassing close interception.
+    /// Close this window, bypassing close interception.
     Close,
     /// Start the app again with the same arguments, then exit.
     Relaunch,
@@ -170,8 +172,29 @@ pub enum DialogRequest {
     },
 }
 
+/// Open the packed app entry in a new top-level window. Unspecified
+/// attributes use the app defaults. Labels identify live windows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowOptions {
+    pub label: Option<String>,
+    pub title: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub resizable: Option<bool>,
+}
+
+/// Resolves on first presentation or creation failure. Must not block.
+pub type OpenWindowReply = Box<dyn FnOnce(Result<AppWindowId, String>) + Send>;
+
 /// The host side: what a module may ask of the window system.
 pub trait NativeHost: Send + Sync {
+    /// The live window label assigned by the host, when available.
+    fn label(&self) -> Option<&str> {
+        None
+    }
+    fn open_window(&self, _options: WindowOptions, reply: OpenWindowReply) {
+        reply(Err("this host cannot open another window".into()));
+    }
     fn window(&self, op: WindowOp);
     /// Blocks the calling (module worker) thread until the user answers.
     /// `None` when cancelled.
@@ -198,6 +221,18 @@ pub trait NativeDispatcher: Send + Sync {
     /// manifest enables (`native.modules` in squark.config.ts). Calls to
     /// other modules must fail.
     fn start(&self, host: Arc<dyn NativeHost>, enabled: &[String]);
+    /// Bind another document to its window. Its commands and lifecycle
+    /// callbacks share the process's module state. Only the primary
+    /// dispatcher receives startup and exit.
+    fn bind_window(
+        &self,
+        _id: AppWindowId,
+        _host: Arc<dyn NativeHost>,
+    ) -> Result<Arc<dyn NativeDispatcher>, String> {
+        Err("this native dispatcher supports only one window".into())
+    }
+    /// Disconnect this window's event receiver, including any later attach.
+    fn detach(&self) {}
     /// Called when a document starts; its events go to `events`.
     fn attach(&self, events: Arc<dyn NativeEvents>);
     /// Run a command. `reply` must be called exactly once, on any thread.

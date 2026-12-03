@@ -87,8 +87,8 @@ export async function startMockTestControlServer(socketPath, options = {}) {
     return fn(fakeDocument);
   }
 
-  function handleRpc(method, params) {
-    calls.push({ method, params });
+  function handleRpc(method, params, windowId) {
+    calls.push({ method, params, windowId });
 
     if (options.failMethod === method) {
       const err = new Error(`forced error for ${method}`);
@@ -172,7 +172,7 @@ export async function startMockTestControlServer(socketPath, options = {}) {
         if (!line) continue;
         const req = JSON.parse(line);
         try {
-          const result = handleRpc(req.method, req.params ?? {});
+          const result = handleRpc(req.method, req.params ?? {}, req.windowId);
           socket.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\n");
           if (req.method === "app.quit" && options.exitOnQuit) {
             setImmediate(() => {

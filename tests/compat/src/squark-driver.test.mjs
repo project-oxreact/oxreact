@@ -93,6 +93,20 @@ test("SquarkDriver covers drag, wheel, type, press, modifiers, and JSON-RPC erro
   }
 });
 
+test("a request can target a window without changing subsequent requests", async () => {
+  const sock = tempSock("windows");
+  const server = await startMockTestControlServer(sock);
+  const driver = await SquarkDriver.connect({ socketPath: sock });
+  try {
+    await driver.request("frame.waitIdle", { frames: 0 }, { windowId: "2" });
+    await driver.waitForIdle(0);
+    assert.deepEqual(server.calls.map(call => call.windowId), ["2", undefined]);
+  } finally {
+    await driver.close();
+    await server.close();
+  }
+});
+
 test("SquarkDriver.contextClick presses and releases the secondary button", async () => {
   const sock = tempSock("context");
   const server = await startMockTestControlServer(sock);

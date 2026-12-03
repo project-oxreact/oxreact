@@ -21,8 +21,8 @@ use winit::{
 #[cfg(target_os = "macos")]
 use super::macos_window_action;
 use super::{
-    Capture, Command, ControlStores, PresentationProbe, Threads, ViewportState, WindowAction,
-    WindowProxy, WindowUpdate, refresh_interval,
+    Capture, Command, ControlStores, Event, PresentationProbe, Threads, ViewportState,
+    WindowAction, WindowProxy, WindowUpdate, refresh_interval,
 };
 use crate::{
     HostError,
@@ -32,11 +32,12 @@ use crate::{
     fullscreen::FullscreenTracker,
     ime::{CursorArea, Edit, ImeState},
     input::InputRouter,
-    menu::{Activation, KeyDecisions, MenuState},
+    menu::{Activation, KeyDecisions, MenuSelection, MenuState},
     native::NativeRuntime,
 };
 
 pub(super) struct WindowState {
+    pub(super) label: String,
     window: Arc<Window>,
     pub(super) threads: Threads,
     proxy: WindowProxy,
@@ -52,19 +53,20 @@ pub(super) struct WindowState {
     viewport: ViewportState,
     /// Page zoom, applied on top of the window's scale factor.
     zoom: f64,
-    focused: bool,
+    pub(super) focused: bool,
     /// The (focused, visible) state the page last heard about.
     reported_window_state: Option<(bool, bool)>,
     redraw_at: Option<Instant>,
     #[cfg(windows)]
     commit_deadline: Option<Instant>,
     occluded: bool,
-    shown: bool,
+    pub(super) shown: bool,
 }
 
 impl WindowState {
     pub(super) fn new(
         window: Arc<Window>,
+        label: String,
         threads: Threads,
         proxy: WindowProxy,
         native: Option<NativeRuntime>,
@@ -73,6 +75,7 @@ impl WindowState {
         let size = window.inner_size();
         let scale = window.scale_factor();
         let mut state = Self {
+            label,
             window,
             threads,
             proxy,
@@ -153,7 +156,7 @@ impl WindowState {
                 self.zoom = zoom.clamp(0.25, 5.0);
                 self.resize(self.window.inner_size(), self.window.scale_factor());
             }
-            WindowOp::Close => events.exit(),
+            WindowOp::Close => unreachable!("handled by the app"),
             WindowOp::Exit(code) => {
                 crate::request_exit_code(code);
                 events.exit();
@@ -192,8 +195,14 @@ impl WindowState {
         Some(self.key_decisions.as_ref()?.watch(action?))
     }
 
+    pub(super) fn select_menu_item(&mut self, selection: MenuSelection) {
+        if let Some(activation) = self.menu.resolve(selection) {
+            self.activate(activation);
+        }
+    }
+
     /// Run a menu item: commands go to the modules and the page.
-    fn activate(&mut self, events: &ActiveEventLoop, activation: Activation) {
+    fn activate(&mut self, activation: Activation) {
         match activation {
             Activation::Command(id) => {
                 if let Some(native) = &self.native {
@@ -201,19 +210,40 @@ impl WindowState {
                 }
                 let _ = self.threads.tasks.send(DocumentTask::Menu(id));
             }
-            Activation::Close => self.close_requested(events),
+            Activation::Close => self.request_close(),
+            Activation::Quit => {
+                let _ = self
+                    .proxy
+                    .events
+                    .send_event(Event::RequestQuit(self.proxy.address));
+            }
         }
     }
 
     /// The user asked to close the window; native modules may keep it open.
-    fn close_requested(&mut self, events: &ActiveEventLoop) {
-        let prevent = self
-            .native
+    fn request_close(&self) {
+        let _ = self
+            .proxy
+            .events
+            .send_event(Event::RequestClose(self.proxy.address));
+    }
+
+    pub(super) fn allows_close(&self) -> bool {
+        self.native
             .as_ref()
-            .is_some_and(|native| native.dispatcher.close_requested() == CloseRequest::Prevent);
-        if !prevent {
-            events.exit();
+            .is_none_or(|native| native.dispatcher.close_requested() == CloseRequest::Allow)
+    }
+
+    pub(super) fn detach_native(&mut self) {
+        if let Some(native) = self.native.take() {
+            native.dispatcher.detach();
         }
+    }
+
+    pub(super) fn retire(&mut self) {
+        self.detach_native();
+        self.window.set_visible(false);
+        self.threads.begin_stop();
     }
 
     fn native_input(&mut self, event: &WindowEvent) {
@@ -318,11 +348,11 @@ impl WindowState {
 
     pub(super) fn control(
         &mut self,
-        events: &ActiveEventLoop,
         Call {
             request,
             reply,
             received_at,
+            ..
         }: Call,
     ) {
         if !matches!(&request, Request::Ime(_)) {
@@ -330,17 +360,6 @@ impl WindowState {
         }
         let tasks = &self.threads.tasks;
         match request {
-            Request::ClipboardRead {} => {
-                control::send(reply, Ok(control::clipboard_read(&self.stores.clipboard)));
-            }
-            Request::ClipboardWrite { items } => {
-                let result = control::clipboard_write(items, &self.stores.clipboard);
-                control::send(reply, Ok(result));
-            }
-            Request::FileDialogQueue { kind, path } => {
-                let result = control::file_dialog_queue(kind, path, &self.stores.file_dialogs);
-                control::send(reply, Ok(result));
-            }
             Request::Fullscreen {} => {
                 control::send(reply, Ok(control::fullscreen(&self.stores.fullscreen)));
             }
@@ -357,7 +376,7 @@ impl WindowState {
             }
             Request::MenuActivate { id } => match self.menu.command(&id) {
                 Some(activation) => {
-                    self.activate(events, activation);
+                    self.select_menu_item(activation);
                     control::send(reply, Ok(json!({ "ok": true })));
                 }
                 None => control::send(
@@ -371,9 +390,14 @@ impl WindowState {
             Request::Ime(input) => {
                 control::send(reply, self.control_ime(input));
             }
-            Request::Quit {} => {
-                control::send(reply, Ok(json!({ "ok": true })));
-                events.exit();
+            Request::ClipboardRead {}
+            | Request::ClipboardWrite { .. }
+            | Request::FileDialogQueue { .. }
+            | Request::WindowList {}
+            | Request::Quit {}
+            | Request::OpenWindow {}
+            | Request::CloseWindow {} => {
+                unreachable!("handled by the app")
             }
             Request::Eval { .. } | Request::QueryRect { .. } => {
                 control::dom_task(request, tasks, reply);
@@ -427,7 +451,7 @@ impl WindowState {
         let _ = self.threads.commands.send(command);
     }
 
-    pub(super) fn window_event(&mut self, events: &ActiveEventLoop, event: WindowEvent) {
+    pub(super) fn window_event(&mut self, event: WindowEvent) {
         if let WindowEvent::Ime(ime) = event {
             self.native_ime(ime);
             return;
@@ -437,7 +461,7 @@ impl WindowState {
         }
         let window = &self.window;
         match event {
-            WindowEvent::CloseRequested => self.close_requested(events),
+            WindowEvent::CloseRequested => self.request_close(),
             WindowEvent::Resized(size) => {
                 self.resize(size, window.scale_factor());
                 // Win32 sends a resize on minimize and restore.
@@ -505,7 +529,9 @@ impl WindowState {
             WindowUpdate::Fullscreen { id, enter } => self.set_fullscreen(id, enter),
             WindowUpdate::WindowOp(op) => self.window_op(events, op),
             WindowUpdate::Shortcut(action) => match action {
-                WindowAction::Menu(activation) => self.activate(events, activation),
+                WindowAction::Menu(selection) => self.select_menu_item(selection),
+                #[cfg(target_os = "macos")]
+                WindowAction::Quit => self.activate(Activation::Quit),
                 #[cfg(target_os = "macos")]
                 WindowAction::Hide => {
                     use winit::platform::macos::ActiveEventLoopExtMacOS;

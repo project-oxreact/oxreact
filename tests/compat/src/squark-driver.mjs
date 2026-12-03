@@ -370,14 +370,16 @@ export class SquarkDriver extends AppDriver {
   }
 
   /**
-   * Sends a JSON-RPC 2.0 request over the NDJSON Unix socket.
+   * Send a request to the primary window, or pass { windowId, timeoutMs }
+   * to inspect another window. A numeric third argument sets only the timeout.
    */
-  request(method, params = {}, timeoutMs = this._timeoutMs) {
+  request(method, params = {}, options = {}) {
+    const { windowId, timeoutMs = this._timeoutMs } = typeof options === "number" ? { timeoutMs: options } : options;
     if (this._closed) {
       return Promise.reject(new Error(`SquarkDriver is closed (cannot call ${method})`));
     }
     const id = this._nextId++;
-    const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
+    const payload = JSON.stringify({ jsonrpc: "2.0", id, windowId, method, params }) + "\n";
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this._pending.delete(id);
