@@ -1572,12 +1572,17 @@ export function focusedFrameDocument(document: Document): Document {
 
 function focus(document: Document, next: HTMLElement | null, preventScroll: boolean, time?: number): void {
   if (next !== null && !focusable(next)) return;
+  const state = documents.get(document)!;
+  if (!state.frames) {
+    setLocalFocus(document, next, preventScroll, time);
+    return;
+  }
+  if (!state.view) return;
   const path = ancestorsOfDocument(document);
   const root = documents.get(path[0])!;
   const old = focusedFrameDocument(path[0]);
-  if (!documents.get(document)!.view) return;
   const revision = root.browsingFocusRevision = (root.browsingFocusRevision ?? 0) + 1;
-  if (old === document || root.frames === undefined) {
+  if (old === document) {
     setLocalFocus(document, next, preventScroll, time);
     return;
   }
