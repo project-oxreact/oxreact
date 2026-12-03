@@ -3210,6 +3210,7 @@ type FrameList = {
   initial: Set<HTMLIFrameElement>;
   detach: (id: number) => void;
   windows: Map<HTMLIFrameElement, FrameWindow>;
+  names: Map<HTMLIFrameElement, { value: string }>;
   properties: Map<string, () => FrameWindow>;
 };
 
@@ -3222,7 +3223,7 @@ function updateFrameProperties(list: FrameList, document: Document): void {
     const window = list.windows.get(node);
     if (!window) continue;
     properties.set(String(index++), window);
-    const name = node.getAttribute("name");
+    const name = list.names.get(node)?.value;
     if (name && !properties.has(name) && !/^(0|[1-9][0-9]*)$/.test(name)) properties.set(name, window);
   }
   for (const [key, get] of list.properties) {
@@ -3249,6 +3250,7 @@ function navigateFrame(frame: HTMLIFrameElement, connected: boolean): void {
   const list = state.frames;
   if (!list || !frame.isConnected) return;
   if (connected ? list.windows.has(frame) : !list.windows.has(frame)) return;
+  if (connected) list.names.set(frame, { value: frame.getAttribute("name") ?? "" });
   list.loads.get(frame)?.abort();
   const controller = new AbortController();
   list.loads.set(frame, controller);
@@ -3267,6 +3269,17 @@ function navigateFrame(frame: HTMLIFrameElement, connected: boolean): void {
   const install = (url: string, quirks: QuirksMode, denied: boolean, reuse = false) => {
     const content = list.attach(nodeId(frame), frame, /^https?:/.test(url) ? url : base, url, quirks, denied, reuse);
     list.windows.set(frame, content.window);
+    if (!denied && !reuse) {
+      const name = list.names.get(frame)!;
+      Object.defineProperty(content.window, "name", {
+        configurable: true, enumerable: true,
+        get: () => name.value,
+        set: value => {
+          name.value = String(value);
+          if (list.names.get(frame) === name) updateFrameProperties(list, document);
+        },
+      });
+    }
     if (denied) { list.initial.delete(frame); list.opaque.add(frame); } else list.opaque.delete(frame);
     updateFrameProperties(list, document);
     return content;
@@ -3326,6 +3339,7 @@ function disconnectFrame(frame: HTMLIFrameElement): void {
   if (!list?.windows.delete(frame)) return;
   list.loads.get(frame)?.abort();
   list.loads.delete(frame);
+  list.names.delete(frame);
   list.opaque.delete(frame);
   list.initial.delete(frame);
   list.detach(nodeId(frame));
@@ -3342,7 +3356,7 @@ export function installFrames(global: Record<PropertyKey, unknown>, document: Do
       set: value => Object.defineProperty(global, key, { value, writable: true, configurable: true, enumerable: true }),
     });
   }
-  const list: FrameList = { global, attach, detach, windows: new Map(), properties: new Map(), loads: new Map(), opaque: new Set(), initial: new Set() };
+  const list: FrameList = { global, attach, detach, windows: new Map(), names: new Map(), properties: new Map(), loads: new Map(), opaque: new Set(), initial: new Set() };
   documents.get(document)!.frames = list;
   Object.defineProperties(global, {
     frames: { get: () => global, configurable: true, enumerable: true },
@@ -3358,8 +3372,6 @@ export class HTMLIFrameElement extends HTMLElement {
   get contentDocument(): Document | null { return documents.get(this.ownerDocument)?.frames?.opaque.has(this) ? null : this.contentWindow?.document ?? null; }
   override [attributeChanged](name: string, oldValue?: string | null): void {
     super[attributeChanged](name, oldValue);
-    const list = documents.get(this.ownerDocument)?.frames;
-    if (name === "name" && list?.windows.has(this)) updateFrameProperties(list, this.ownerDocument);
     if (name === "srcdoc" || name === "sandbox" || (name === "src" && !this.hasAttribute("srcdoc"))) navigateFrame(this, false);
   }
 }
@@ -5261,6 +5273,7 @@ export function retireFrameDocument(document: Document): void {
   state.frames?.loads.clear();
   state.loaded?.();
   state.frames?.windows.clear();
+  state.frames?.names.clear();
   if (state.frames) updateFrameProperties(state.frames, document);
   state.frames = undefined;
 }
