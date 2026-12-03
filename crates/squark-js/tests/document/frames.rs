@@ -64,6 +64,10 @@ fn packed_and_nested_blank_frames_have_live_related_windows() {
         r#"[1,2,true,true,true,true,true,true,true,true,true,true,true,"about:blank","about:blank","http://squark.invalid/index.html",null,"BackCompat"]"#
     );
     assert_eq!(
+        runner.eval("win.name = '3'; const named = frames[3]; win.name = '0'; const indexed = frames[0]; win.name = 'preview'; [named === win, indexed !== win, frames[3] === undefined]").unwrap(),
+        "[true,true,true]"
+    );
+    assert_eq!(
         runner
             .eval("win.eval('const notify = () => parent.leaked = true; Promise.resolve().then(notify)'); owner.remove(); [length,owner.contentWindow,typeof preview]")
             .unwrap(),

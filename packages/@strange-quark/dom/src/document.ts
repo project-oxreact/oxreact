@@ -3339,7 +3339,7 @@ function updateFrameProperties(list: FrameList, document: Document): void {
     if (!window) continue;
     properties.set(String(index++), window);
     const name = list.names.get(node)?.value;
-    if (name && !properties.has(name) && !/^(0|[1-9][0-9]*)$/.test(name)) properties.set(name, window);
+    if (name && !properties.has(name)) properties.set(name, window);
   }
   for (const [key, get] of list.properties) {
     if (Object.getOwnPropertyDescriptor(list.global, key)?.get === get) delete list.global[key];
