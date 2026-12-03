@@ -1573,7 +1573,7 @@ function childDocument(owner: Element | null): Document | undefined {
   return documents.get(owner.ownerDocument)?.frames?.children.get(owner);
 }
 
-function ancestorsOfDocument(document: Document): Document[] {
+export function ancestorsOfDocument(document: Document): Document[] {
   const path = [document];
   for (let owner = documents.get(document)?.frameOwner; owner; owner = documents.get(owner.ownerDocument)?.frameOwner) {
     path.push(owner.ownerDocument);

@@ -1150,3 +1150,39 @@ fn invalid_src_loads_a_readable_blank_document() {
         r#"["about:blank#blocked",""]"#
     );
 }
+
+#[test]
+fn parent_observer_collects_entries_from_distinct_child_engines() {
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        const targets = [0, 1].map(i => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            f.style.cssText = 'position:fixed;top:0;width:60px;height:60px;border:0;left:' + (i * 80) + 'px';
+            const d = f.contentDocument, el = d.body.appendChild(d.createElement('div'));
+            el.style.cssText = 'position:fixed;left:0;top:0;width:80px;height:20px';
+            return el;
+        });
+        let batches = [];
+        const values = entries => entries.map(e => [targets.indexOf(e.target), e.intersectionRatio,
+            e.boundingClientRect.x, e.rootBounds.width, e instanceof IntersectionObserverEntry]);
+        const observer = new IntersectionObserver(entries => batches.push(values(entries)), {threshold:[0,1]});
+        for (const target of targets) { observer.observe(target); observer.observe(target); }
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert_eq!(
+        runner.eval("values(observer.takeRecords())").unwrap(),
+        "[[0,0.75,0,320,true],[1,0.75,0,320,true]]"
+    );
+    runner.eval("observer.unobserve(targets[0]); for (const target of targets) target.style.width = '40px'").unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("batches").unwrap(), "[[[1,1,0,320,true]]]");
+    runner
+        .eval("targets[1].ownerDocument.defaultView.frameElement.remove(); observer.disconnect()")
+        .unwrap();
+    runner.frame(tick(origin, 3, 48)).unwrap();
+    assert_eq!(runner.eval("batches.length").unwrap(), "1");
+}
