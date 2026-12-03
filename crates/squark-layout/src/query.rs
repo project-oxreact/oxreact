@@ -83,14 +83,7 @@ impl<'a> Geometry<'a> {
     }
 
     pub fn document_point(&self, fragment: &Fragment, point: Point) -> Option<Point> {
-        use euclid::default::Transform3D;
-        let m = self.client_transform(fragment);
-        // Invert the projection on the plane of the text itself, which
-        // can be tilted in 3D while the input point only has viewport x/y.
-        let plane = Transform3D::<f32>::new(
-            m.m11, m.m12, 0.0, m.m14, m.m21, m.m22, 0.0, m.m24, 0.0, 0.0, 1.0, 0.0, m.m41, m.m42,
-            0.0, m.m44,
-        );
+        let plane = self.client_plane(fragment);
         let point = plane
             .inverse()?
             .transform_point2d(euclid::point2(point.x, point.y))?;
@@ -100,10 +93,16 @@ impl<'a> Geometry<'a> {
         })
     }
 
-    pub(crate) fn client_transform(
-        &self,
-        fragment: &Fragment,
-    ) -> euclid::default::Transform3D<f32> {
+    /// The projection on the fragment's own plane, including a 3D tilt.
+    pub(crate) fn client_plane(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
+        let m = self.client_transform(fragment);
+        euclid::default::Transform3D::new(
+            m.m11, m.m12, 0.0, m.m14, m.m21, m.m22, 0.0, m.m24, 0.0, 0.0, 1.0, 0.0, m.m41, m.m42,
+            0.0, m.m44,
+        )
+    }
+
+    fn client_transform(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
         use euclid::default::Transform3D;
         let mut transform = Transform3D::<f32>::identity();
         let root_fixed = |f: &Fragment| {

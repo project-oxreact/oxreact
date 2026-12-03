@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use squark_types::{
     NodeId, Rect, Size,
     engine::{
-        CssLength, IntersectionEmbedding, IntersectionEntry, IntersectionOptions, LogicalSize,
-        ResizeBox, ResizeDelivery, ResizeEntry,
+        CssLength, IntersectionClip, IntersectionEmbedding, IntersectionEntry, IntersectionOptions,
+        LogicalSize, ResizeBox, ResizeDelivery, ResizeEntry,
     },
     fragment::{DisplayKind, Fragment, FragmentKind, PositionKind},
 };
@@ -275,37 +275,34 @@ pub(crate) fn embedding(geometry: &Geometry<'_>, owner: NodeId) -> IntersectionE
     let root = geometry.viewport();
     let mut embedding = IntersectionEmbedding {
         to_parent: Transform::identity().to_arrays(),
-        clip: None,
+        viewport: None,
+        overflow: Vec::new(),
         parent_viewport: root_clip(root),
     };
     if let Some((frame, content)) = geometry
         .boxes(owner)
         .find_map(|f| Some((f, f.embedded_viewport()?)))
     {
-        let transform = Transform::translation(content.origin.x, content.origin.y, 0.)
-            .then(&geometry.client_transform(frame));
-        // Each document is painted onto its own plane. Flatten Z at its boundary.
-        embedding.to_parent = Transform::new(
-            transform.m11,
-            transform.m12,
-            0.,
-            transform.m14,
-            transform.m21,
-            transform.m22,
-            0.,
-            transform.m24,
-            0.,
-            0.,
-            1.,
-            0.,
-            transform.m41,
-            transform.m42,
-            0.,
-            transform.m44,
-        )
-        .to_arrays();
-        embedding.clip =
-            clip_ancestors(geometry, frame, root, geometry.client_rect(frame, content));
+        embedding.viewport = Some(Rect::new(0., 0., content.size.width, content.size.height));
+        embedding.to_parent = Transform::translation(content.origin.x, content.origin.y, 0.)
+            .then(&geometry.client_plane(frame))
+            .to_arrays();
+        let fixed_to_viewport = frame.style.stacking.position == PositionKind::Fixed
+            && frame.containing_block == Some(root.id);
+        if !fixed_to_viewport {
+            embedding.overflow = geometry
+                .ancestors(frame)
+                .take_while(|f| f.id != root.id)
+                .filter_map(|ancestor| {
+                    let scroll = ancestor.scroll.filter(|s| s.clip_x || s.clip_y)?;
+                    Some(IntersectionClip {
+                        rect: scroll.scrollport,
+                        axes: [scroll.clip_x, scroll.clip_y],
+                        to_parent: geometry.client_plane(ancestor).to_arrays(),
+                    })
+                })
+                .collect();
+        }
     }
     embedding
 }
@@ -324,39 +321,56 @@ fn through_embeddings(
     let mut world = Transform::identity();
     for ancestor in ancestors {
         let transform = Transform::from_arrays(ancestor.to_parent);
-        for p in &mut polygon {
-            *p = transform.transform_point2d(*p)?;
-        }
+        clip_polygon(&mut polygon, ancestor.viewport?, [true; 2]);
+        project_points(&mut polygon, transform)?;
         world = world.then(&transform);
-        clip_polygon(&mut polygon, ancestor.clip?);
+        for clip in &ancestor.overflow {
+            let space = Transform::from_arrays(clip.to_parent);
+            project_points(&mut polygon, space.inverse()?)?;
+            clip_polygon(&mut polygon, clip.rect, clip.axes);
+            project_points(&mut polygon, space)?;
+        }
         if polygon.is_empty() {
             return None;
         }
     }
-    clip_polygon(&mut polygon, root);
+    clip_polygon(&mut polygon, root, [true; 2]);
     if polygon.is_empty() {
         return None;
     }
-    let inverse = world.inverse()?;
-    let projected = polygon
-        .into_iter()
-        .map(|p| inverse.transform_point2d(p))
-        .collect::<Option<Vec<_>>>()?;
-    let bounds = euclid::default::Box2D::from_points(projected);
-    overlap(
-        local,
-        Rect::new(bounds.min.x, bounds.min.y, bounds.width(), bounds.height()),
-    )
+    // The intersection is a rectangle in root space. Chromium maps its
+    // enclosing rectangle back to the observed document for intersectionRect.
+    let bounds = euclid::default::Box2D::from_points(polygon).to_rect();
+    let local = world.inverse()?.outer_transformed_rect(&bounds)?;
+    Some(Rect::new(
+        local.origin.x,
+        local.origin.y,
+        local.size.width,
+        local.size.height,
+    ))
+}
+
+fn project_points(
+    points: &mut [euclid::default::Point2D<f32>],
+    transform: Transform,
+) -> Option<()> {
+    for p in points {
+        *p = transform.transform_point2d(*p)?;
+    }
+    Some(())
 }
 
 /// Clip all four half-planes, retaining edge contact for isIntersecting.
-fn clip_polygon(points: &mut Vec<euclid::default::Point2D<f32>>, clip: Rect) {
+fn clip_polygon(points: &mut Vec<euclid::default::Point2D<f32>>, clip: Rect, axes: [bool; 2]) {
     for (x_axis, boundary, upper) in [
         (true, clip.origin.x, false),
         (true, clip.max_x(), true),
         (false, clip.origin.y, false),
         (false, clip.max_y(), true),
     ] {
+        if !axes[usize::from(!x_axis)] {
+            continue;
+        }
         let Some(mut prev) = points.last().copied() else {
             return;
         };

@@ -18,13 +18,21 @@ pub struct DecodedBatch<'a> {
     pub staged_bytes: &'a [(u32, &'a [u8])],
 }
 
-/// Maps child CSS pixels into the parent's viewport. The clip includes overflow
-/// ancestors of the owner and excludes the parent viewport's own root margin.
-#[derive(Clone, Copy, Debug)]
+/// Child CSS pixels map to the parent viewport through the iframe's content plane.
+#[derive(Clone, Debug)]
 pub struct IntersectionEmbedding {
     pub to_parent: [[f32; 4]; 4],
-    pub clip: Option<Rect>,
+    pub viewport: Option<Rect>,
+    pub overflow: Vec<IntersectionClip>,
     pub parent_viewport: Rect,
+}
+
+/// An ancestor's scrollport before transforms, and its plane in the parent viewport.
+#[derive(Clone, Debug)]
+pub struct IntersectionClip {
+    pub rect: Rect,
+    pub axes: [bool; 2],
+    pub to_parent: [[f32; 4]; 4],
 }
 
 pub trait DocumentEngine {

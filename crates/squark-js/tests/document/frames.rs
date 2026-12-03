@@ -562,4 +562,10 @@ fn child_intersection_observers_use_outer_clips_only_for_an_implicit_root() {
         runner.eval("[read(implicit),read(explicit)]").unwrap(),
         "[[[false,0,0,320,240]],[]]"
     );
+    runner.eval(r#"
+        clip.style.cssText = 'position:absolute;left:130px;top:20px;width:60px;height:60px;overflow:hidden;transform-origin:0 0;transform:rotate(45deg)';
+        f.style.transform = 'none';
+    "#).unwrap();
+    runner.frame(tick(origin, 3, 48)).unwrap();
+    assert_eq!(runner.eval("implicit.takeRecords().map(e => [e.intersectionRect.x,e.intersectionRect.y,e.intersectionRect.width,e.intersectionRect.height,e.intersectionRatio].map(Math.round))").unwrap(),"[[-30,-30,120,120,1]]");
 }
