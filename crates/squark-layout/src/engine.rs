@@ -868,10 +868,11 @@ impl DocumentEngine for StaticDocument<'_> {
             .any(|obs| obs.options.root.is_none())
     }
     fn intersection_entries(&mut self, now: Instant) -> Vec<IntersectionEntry> {
-        self.embedded_intersections(now, &[])
+        self.embedded_intersections(self.time_origin.unwrap_or(now), now, &[])
     }
     fn embedded_intersections(
         &mut self,
+        time_origin: Instant,
         now: Instant,
         ancestors: &[IntersectionEmbedding],
     ) -> Vec<IntersectionEntry> {
@@ -881,12 +882,8 @@ impl DocumentEngine for StaticDocument<'_> {
             index: &self.boxes,
             margins: &self.layout.margins,
         };
-        self.observers.intersection_entries(
-            &geometry,
-            self.time_origin.unwrap_or(now),
-            now,
-            ancestors,
-        )
+        self.observers
+            .intersection_entries(&geometry, time_origin, now, ancestors)
     }
 
     fn observe_resize(&mut self, observer: u32, target: NodeId, kind: ResizeBox) {

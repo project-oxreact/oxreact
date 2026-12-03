@@ -1167,19 +1167,19 @@ fn parent_observer_collects_entries_from_distinct_child_engines() {
         });
         let batches = [];
         const values = entries => entries.map(e => [targets.indexOf(e.target), e.intersectionRatio,
-            e.boundingClientRect.x, e.rootBounds.width, e instanceof IntersectionObserverEntry]);
+            e.boundingClientRect.x, e.rootBounds.width, e instanceof IntersectionObserverEntry, e.time]);
         const observer = new IntersectionObserver(entries => batches.push(values(entries)), {threshold:[0,1]});
         for (const target of targets) { observer.observe(target); observer.observe(target); }
     "#).unwrap();
     runner.frame(tick(origin, 1, 16)).unwrap();
     assert_eq!(
         runner.eval("values(observer.takeRecords())").unwrap(),
-        "[[0,0.75,0,320,true],[1,0.75,0,320,true]]"
+        "[[0,0.75,0,320,true,16],[1,0.75,0,320,true,16]]"
     );
     runner.eval("observer.unobserve(targets[0]); for (const target of targets) target.style.width = '40px'").unwrap();
     runner.frame(tick(origin, 2, 32)).unwrap();
     runner.run_ready().unwrap();
-    assert_eq!(runner.eval("batches").unwrap(), "[[[1,1,0,320,true]]]");
+    assert_eq!(runner.eval("batches").unwrap(), "[[[1,1,0,320,true,32]]]");
     runner
         .eval("targets[1].ownerDocument.defaultView.frameElement.remove(); observer.disconnect()")
         .unwrap();
