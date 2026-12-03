@@ -43,6 +43,14 @@ pub(super) fn editable(document: &Document, node: NodeId) -> bool {
         .unwrap_or(false)
 }
 
+/// The contiguous editable region stops at a false island or document root.
+pub(crate) fn editing_host(document: &Document, node: NodeId) -> Option<NodeId> {
+    ancestors(document, node)
+        .take_while(|&n| editable(document, n))
+        .filter(|&n| !document.is_text(n))
+        .last()
+}
+
 fn used(document: &Document, node: NodeId, editing: bool) -> Used {
     if editing && editable(document, node) {
         return Used::Text;

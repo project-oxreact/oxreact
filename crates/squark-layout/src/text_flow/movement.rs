@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Navigation over the rendered text, indexed once for each retained layout.
 mod lines;
+mod pointer;
 use lines::OnLine;
 use std::{collections::HashMap, ops::Range};
 
@@ -92,7 +93,8 @@ struct Unit {
     visual: OnLine,
     kind: WordKind,
     block: NodeId,
-    editable: bool,
+    newline: bool,
+    host: Option<NodeId>,
     selectable: bool,
     rtl_block: bool,
 }
@@ -162,11 +164,11 @@ impl Navigation {
                 let (Some(lo), Some(hi)) = (order.point(doc, start), order.point(doc, end)) else {
                     continue;
                 };
-                let (block, editable, selectable) =
+                let (block, host, selectable) =
                     *styles.entry(head.range.node).or_insert_with(|| {
                         (
                             selectability::block(doc, head.range.node),
-                            selectability::editable(doc, head.range.node),
+                            selectability::editing_host(doc, head.range.node),
                             selectability::selectable(doc, head.range.node, false),
                         )
                     });
@@ -190,8 +192,9 @@ impl Navigation {
                     word,
                     kind,
                     block,
-                    editable,
+                    host,
                     selectable,
+                    newline: g == "\n",
                     rtl_block: flow.layout.is_rtl(),
                 });
             }
@@ -223,8 +226,9 @@ impl Navigation {
                 word: 0,
                 sentence: 0,
                 kind: WordKind::Space,
+                newline: false,
                 block: f.owner,
-                editable: true,
+                host: selectability::editing_host(doc, f.owner),
                 selectable: true,
                 rtl_block: doc.computed_style(f.owner).is_some_and(|css| {
                     *css.get_direction() == style::computed_values::direction::T::Rtl
@@ -273,7 +277,7 @@ impl Navigation {
         let allowed = |i: usize| {
             limits.contains(&i)
                 && if req.scope.is_some() {
-                    self.units[i].editable
+                    self.units[i].host == req.scope
                 } else {
                     self.units[i].selectable
                 }
@@ -451,9 +455,14 @@ impl Flows {
         platform: EditingPlatform,
         request: CaretMove,
     ) -> Option<MovedCaret> {
+        self.navigation(geometry)
+            .request(geometry, request, platform)
+    }
+
+    fn navigation(&mut self, geometry: &Geometry<'_>) -> &Navigation {
         if self.movement.is_none() {
             self.movement = Some(Navigation::new(self, geometry));
         }
-        self.movement.as_ref()?.request(geometry, request, platform)
+        self.movement.as_ref().unwrap()
     }
 }

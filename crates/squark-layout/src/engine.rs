@@ -315,6 +315,73 @@ impl<'pack> StaticDocument<'pack> {
         }
     }
 
+    fn selection_at_hit(
+        &mut self,
+        hit: NodeId,
+        point: Point,
+        unit: squark_types::engine::PointerUnit,
+        anchor: Option<(NodeId, u32)>,
+    ) -> Option<squark_types::engine::HitSelection> {
+        use squark_types::engine::{Affinity, CaretPosition, HitSelection, PointerUnit};
+        self.layout.flows.prepare();
+        let caret = self.layout.flows.caret_at(&self.geometry(), hit, point)?;
+        let selected = self
+            .layout
+            .selection_unit(&self.document, hit, caret, anchor)?;
+        let position = |(node, offset), affinity| CaretPosition {
+            node,
+            offset,
+            affinity,
+        };
+        if selected.start != caret || selected.end != caret {
+            return Some(HitSelection {
+                start: position(selected.start, Affinity::Downstream),
+                end: position(
+                    selected.end,
+                    if selected.end == selected.start {
+                        Affinity::Downstream
+                    } else {
+                        Affinity::Upstream
+                    },
+                ),
+            });
+        }
+        let mut distance = |affinity| {
+            self.layout
+                .flows
+                .inline_caret(&self.document, caret, affinity)
+                .map(|(id, rect)| {
+                    crate::text_flow::distance(self.content_client_rect(id, rect), point)
+                })
+                .unwrap_or(f32::INFINITY)
+        };
+        let affinity = if distance(Affinity::Upstream) < distance(Affinity::Downstream) {
+            Affinity::Upstream
+        } else {
+            Affinity::Downstream
+        };
+        let caret = position(caret, affinity);
+        if unit == PointerUnit::Character {
+            return Some(HitSelection {
+                start: caret,
+                end: caret,
+            });
+        }
+        let geometry = Geometry {
+            document: &self.document,
+            tree: &self.snapshot,
+            index: &self.boxes,
+            margins: &self.layout.margins,
+        };
+        let host = crate::text_flow::selectability::editing_host(
+            &self.document,
+            anchor.map_or(caret.node, |p| p.0),
+        );
+        self.layout
+            .flows
+            .enclosing_unit(&geometry, caret, unit, host)
+    }
+
     fn svg_bounds(&mut self, target: NodeId) -> Option<(Rect, Rect, NodeId)> {
         let root = std::iter::successors(Some(target), |id| self.document.parent(*id))
             .filter(|&id| self.document.is_svg_root(id))
@@ -878,7 +945,7 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::SelectionText { anchor, .. } => anchor.0,
             Query::CaretMove(_) => self.document.root(),
             Query::RevealCaret { host, .. } => host,
-            Query::CaretAtHit { hit, .. } => hit,
+            Query::CaretAtHit { hit, .. } | Query::SelectionAtHit { hit, .. } => hit,
             // The document-thread bridge owns FramePainter, and handles these
             // queries against the fresh snapshot without reversing the
             // engine-to-paint seam. It asks for CaretAtHit with the hit element.
@@ -1054,6 +1121,12 @@ impl DocumentEngine for StaticDocument<'_> {
                         .collect(),
                 )
             }
+            Query::SelectionAtHit {
+                point,
+                unit,
+                anchor,
+                ..
+            } => QueryValue::HitSelection(self.selection_at_hit(node, point, unit, anchor)),
             Query::CaretAtHit { point, .. } => {
                 self.layout.flows.prepare();
                 QueryValue::Caret(self.layout.flows.caret_at(&self.geometry(), node, point))

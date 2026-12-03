@@ -478,7 +478,7 @@ fn union(a: Rect, b: Rect) -> Rect {
     )
 }
 
-fn distance(rect: Rect, point: Point) -> f32 {
+pub(crate) fn distance(rect: Rect, point: Point) -> f32 {
     let dx = (rect.origin.x - point.x)
         .max(point.x - rect.max_x())
         .max(0.0);

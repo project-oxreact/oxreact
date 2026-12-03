@@ -408,6 +408,19 @@ pub struct CaretPosition {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PointerUnit {
+    Character,
+    Word,
+    Paragraph,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HitSelection {
+    pub start: CaretPosition,
+    pub end: CaretPosition,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CaretDirection {
     Forward,
     Backward,
@@ -513,6 +526,14 @@ pub enum Query<'a> {
         hit: NodeId,
         point: Point,
     },
+    /// User selection at a painter-resolved target. An existing anchor lets
+    /// a drag stop at the boundary of an excluded subtree.
+    SelectionAtHit {
+        hit: NodeId,
+        point: Point,
+        unit: PointerUnit,
+        anchor: Option<(NodeId, u32)>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -589,6 +610,7 @@ pub enum QueryValue {
     /// other node and a child index. `None` when no position applies.
     Caret(Option<(NodeId, u32)>),
     CaretMove(Option<MovedCaret>),
+    HitSelection(Option<HitSelection>),
     Void,
 }
 

@@ -3151,3 +3151,143 @@ fn caret_move_keeps_preferred_x_across_short_and_empty_lines() {
     let end = step(pos(c, 3), D::Forward, G::ParagraphBoundary, None);
     assert_eq!((end.focus.node, end.focus.offset), (id(c), 22));
 }
+
+#[test]
+fn pointer_selection_resolves_words_click_halves_and_wrapped_paragraphs() {
+    use squark_types::engine::{Affinity, PointerUnit as Unit};
+    let mut f = Fixture::new(
+        "body {margin:0;font:16px/24px monospace} section {transform:translate(9px,13px);width:9ch;white-space:pre-wrap}",
+    );
+    let host = f.element(BODY, "section", &[("contenteditable", "true")]);
+    let first = f.element(host, "div", &[]);
+    f.text(first, "one  two, three");
+    let t = f.next;
+    let last = f.element(host, "div", &[]);
+    f.text(last, "next");
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let frame = input();
+    let mut hit = |offset, fraction, unit| {
+        let bounds = text_rects(&mut engine, &frame, t, [offset, offset + 1])[0];
+        let p = Point {
+            x: bounds.origin.x + bounds.size.width * fraction,
+            y: bounds.origin.y + bounds.size.height / 2.,
+        };
+        let QueryValue::HitSelection(Some(hit)) = engine
+            .query(
+                &frame,
+                Query::SelectionAtHit {
+                    hit: id(first),
+                    point: p,
+                    unit,
+                    anchor: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("no selection at {p:?}");
+        };
+        hit
+    };
+    for (offset, fraction, unit, lo, hi) in [
+        (1, 0.1, Unit::Character, 1, 1),
+        (1, 0.9, Unit::Character, 2, 2),
+        (2, 0.9, Unit::Word, 3, 5),
+        (3, 0.1, Unit::Word, 3, 5),
+        (5, 0.1, Unit::Word, 5, 8),
+        (8, 0.1, Unit::Word, 8, 9),
+        (12, 0.1, Unit::Word, 10, 15),
+    ] {
+        let h = hit(offset, fraction, unit);
+        assert_eq!(
+            (h.start.node, h.start.offset, h.end.node, h.end.offset),
+            (id(t), lo, id(t), hi),
+            "{offset} {fraction}"
+        );
+    }
+    let paragraph = hit(12, 0.5, Unit::Paragraph);
+    assert_eq!((paragraph.start.node, paragraph.start.offset), (id(t), 0));
+    assert_eq!(
+        (
+            paragraph.end.node,
+            paragraph.end.offset,
+            paragraph.end.affinity
+        ),
+        (id(last), 0, Affinity::Downstream)
+    );
+}
+
+#[test]
+fn pointer_affinity_distinguishes_the_two_sides_of_a_soft_wrap() {
+    use squark_types::engine::{Affinity, PointerUnit};
+    let mut f = Fixture::new(
+        "body{margin:0;font:20px/25px monospace} #wrap{width:4ch;word-break:break-all}",
+    );
+    let host = f.element(BODY, "div", &[("id", "wrap"), ("contenteditable", "true")]);
+    f.text(host, "abcdefgh");
+    let t = f.next;
+    let second_host = f.element(BODY, "div", &[("contenteditable", "true")]);
+    f.text(second_host, "separate host");
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let frame = input();
+    let lines = text_rects(&mut engine, &frame, t, [0, 8]);
+    assert!(lines.len() >= 2);
+    let wrap = (1..8)
+        .find(|&offset| {
+            text_rects(&mut engine, &frame, t, [offset, offset + 1])[0]
+                .origin
+                .y
+                > lines[0].origin.y
+        })
+        .unwrap();
+    let mut select = |x, y, unit| {
+        let QueryValue::HitSelection(Some(h)) = engine
+            .query(
+                &frame,
+                Query::SelectionAtHit {
+                    hit: id(host),
+                    point: Point { x, y },
+                    unit,
+                    anchor: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("missing hit");
+        };
+        h
+    };
+    let before = select(
+        lines[0].max_x() - 0.1,
+        lines[0].origin.y + 3.,
+        PointerUnit::Character,
+    );
+    let after = select(
+        lines[1].origin.x + 0.1,
+        lines[1].origin.y + 3.,
+        PointerUnit::Character,
+    );
+    assert_eq!(
+        (before.end.offset, before.end.affinity),
+        (wrap, Affinity::Upstream)
+    );
+    assert_eq!(
+        (after.start.offset, after.start.affinity),
+        (wrap, Affinity::Downstream)
+    );
+    let triple = select(
+        lines[0].origin.x + 1.,
+        lines[0].origin.y + 3.,
+        PointerUnit::Paragraph,
+    );
+    assert_eq!(
+        (
+            triple.start.node,
+            triple.start.offset,
+            triple.end.node,
+            triple.end.offset
+        ),
+        (id(t), 0, id(t), 8)
+    );
+}
