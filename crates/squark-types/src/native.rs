@@ -44,6 +44,8 @@ pub enum WindowOp {
     SetZoom(f64),
     /// Close this window, bypassing close interception.
     Close,
+    /// Run the window’s close interception before closing.
+    RequestClose,
     /// Start the app again with the same arguments, then exit.
     Relaunch,
     Exit(i32),
@@ -200,6 +202,8 @@ pub enum DialogRequest {
 /// attributes use the app defaults. Labels identify live windows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowOptions {
+    /// A packed app URL, resolved against its entry.
+    pub url: Option<String>,
     pub label: Option<String>,
     pub title: Option<String>,
     pub width: Option<u32>,
@@ -215,6 +219,10 @@ pub trait NativeHost: Send + Sync {
     /// The live window label assigned by the host, when available.
     fn label(&self) -> Option<&str> {
         None
+    }
+    /// True on a thread that must service window creation requests.
+    fn is_event_loop_thread(&self) -> bool {
+        false
     }
     fn open_window(&self, _options: WindowOptions, reply: OpenWindowReply) {
         reply(Err("this host cannot open another window".into()));

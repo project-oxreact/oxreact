@@ -111,6 +111,16 @@ impl WindowState {
         state
     }
 
+    pub(super) fn title(&self) -> String {
+        self.window.title()
+    }
+
+    pub(super) fn emit(&self, event: &str, payload: &str) {
+        if let Some(lease) = &self.lease {
+            lease.handle.emit(event, payload);
+        }
+    }
+
     fn resize(&mut self, size: PhysicalSize<u32>, scale: f64) {
         if let Some(command) = self.viewport.update(size, scale * self.zoom) {
             self.send(command);
@@ -155,7 +165,7 @@ impl WindowState {
     }
 
     /// A page or module window operation, on the event-loop thread.
-    fn window_op(&mut self, events: &ActiveEventLoop, op: WindowOp) {
+    pub(super) fn window_op(&mut self, events: &ActiveEventLoop, op: WindowOp) {
         match op {
             WindowOp::SetTitle(title) => self.window.set_title(&title),
             WindowOp::SetZoom(zoom) => {
@@ -163,7 +173,7 @@ impl WindowState {
                 self.zoom = zoom.clamp(0.25, 5.0);
                 self.resize(self.window.inner_size(), self.window.scale_factor());
             }
-            WindowOp::Close => unreachable!("handled by the app"),
+            WindowOp::RequestClose | WindowOp::Close => unreachable!("handled by the app"),
             WindowOp::Exit(code) => {
                 crate::request_exit_code(code);
                 events.exit();

@@ -93,6 +93,7 @@ impl NativeRuntime {
         let host = Arc::new(HostBridge {
             window,
             dialogs,
+            label: opener.label.clone(),
             opener: Some(opener),
         });
         if id == AppWindowId::PRIMARY {
@@ -126,6 +127,11 @@ impl NativeRuntime {
             Arc::new(HostBridge {
                 window,
                 dialogs,
+                label: manifest
+                    .and_then(|m| m.pointer("/window/label"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("main")
+                    .into(),
                 opener: None,
             })
         });
@@ -134,11 +140,13 @@ impl NativeRuntime {
 }
 
 pub(crate) struct WindowOpener {
+    pub(crate) thread: std::thread::ThreadId,
     pub(crate) label: String,
     pub(crate) open: Box<dyn Fn(WindowOptions, OpenWindowReply) + Send + Sync>,
 }
 
 struct HostBridge {
+    label: String,
     opener: Option<WindowOpener>,
     window: WindowSink,
     dialogs: ModuleDialogs,
@@ -146,7 +154,13 @@ struct HostBridge {
 
 impl NativeHost for HostBridge {
     fn label(&self) -> Option<&str> {
-        self.opener.as_ref().map(|opener| opener.label.as_str())
+        Some(&self.label)
+    }
+
+    fn is_event_loop_thread(&self) -> bool {
+        self.opener
+            .as_ref()
+            .is_some_and(|opener| opener.thread == std::thread::current().id())
     }
 
     fn open_window(&self, options: WindowOptions, reply: OpenWindowReply) {
@@ -247,6 +261,7 @@ mod tests {
         queue.push(FileDialogKind::Open, PathBuf::from("/work/project"));
         queue.push(FileDialogKind::Save, PathBuf::from("/work/out.txt"));
         let bridge = HostBridge {
+            label: "main".into(),
             opener: None,
             window: RecordedWindow::default().sink(),
             dialogs: ModuleDialogs::Queued(queue),
