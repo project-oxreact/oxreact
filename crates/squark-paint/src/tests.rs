@@ -855,3 +855,34 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
             .is_none()
     );
 }
+
+#[test]
+fn a_fixed_box_stays_in_the_document_viewport_while_an_absolute_sibling_scrolls() {
+    let mut viewport = fragment(1, None, &[2, 3], PaintValues::default());
+    viewport.scroll = Some(ScrollFrame {
+        owner: NodeId::NONE,
+        scrollport: viewport.border_box,
+        content: Rect::new(0., 0., 100., 400.),
+        offset: point(0., 200.),
+        generation: 1,
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+        wheel_axes: [false, true],
+    });
+    let positioned = |id, position, y| {
+        let mut item = fragment(id, Some(1), &[], PaintValues { position, ..ink() });
+        item.border_box = Rect::new(0., y, 20., 20.);
+        item
+    };
+    let tree = tree([
+        viewport,
+        positioned(2, Position::Fixed, 5.),
+        positioned(3, Position::Absolute, 240.),
+    ]);
+    let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+    let hit = |y| hit_test_tree(&frame.hit_test, &frame.property_trees, point(5., y));
+    assert_eq!(hit(10.), Some(node(2)));
+    assert_eq!(hit(45.), Some(node(3)));
+}

@@ -529,7 +529,7 @@ fn prepare<'a>(
             continue;
         }
         let inherited = parent.map_or(properties.viewport, |id| properties.descendants(id));
-        let (decoration, content) = properties.add(fragment, inherited);
+        let (decoration, content) = properties.add(fragment, inherited, tree.root);
         fragments.push(PaintFragment {
             fragment,
             decoration,
