@@ -102,6 +102,10 @@ impl NativeDispatcher for Fixture {
             self.host.get().unwrap().window(WindowOp::Close);
             return;
         }
+        #[cfg(target_os = "macos")]
+        if id == "checked" && env::var_os("SQUARK_APPKIT_FIXTURE").is_some() {
+            return;
+        }
         self.host
             .get()
             .unwrap()

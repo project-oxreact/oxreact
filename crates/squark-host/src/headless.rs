@@ -196,7 +196,7 @@ struct Session {
 
 impl Session {
     fn select_menu_item(&mut self, selection: MenuSelection) -> bool {
-        let action = lock(&self.menu).resolve(selection);
+        let action = lock(&self.menu).resolve(&selection);
         action.is_none_or(|action| self.activate(action))
     }
 

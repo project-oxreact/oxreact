@@ -199,7 +199,15 @@ impl WindowState {
     }
 
     pub(super) fn select_menu_item(&mut self, selection: MenuSelection) {
-        if let Some(activation) = self.menu.resolve(selection) {
+        if let Some(activation) = self.menu.resolve(&selection) {
+            #[cfg(target_os = "macos")]
+            if let Some(checked) = self.menu.checked(&selection) {
+                let _ = self.proxy.events.send_event(Event::MenuChecked(
+                    self.proxy.address,
+                    selection,
+                    checked,
+                ));
+            }
             self.activate(activation);
         }
     }

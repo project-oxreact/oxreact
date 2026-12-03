@@ -256,6 +256,8 @@ enum Event {
     #[cfg(target_os = "macos")]
     MacMenu(muda::MenuId),
     #[cfg(target_os = "macos")]
+    MenuChecked(WindowAddress, crate::menu::MenuSelection, bool),
+    #[cfg(target_os = "macos")]
     NewWindow,
     OpenAuxiliary(context::Lease, url::Url),
     FocusWindow(AppWindowId),
@@ -791,6 +793,10 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            #[cfg(target_os = "macos")]
+            Event::MenuChecked(owner, selection, checked) => {
+                self.menu.set_checked(owner, &selection, checked)
+            }
             #[cfg(target_os = "macos")]
             Event::MacMenu(id) => {
                 if let Some(action) = self.menu.action(&id) {

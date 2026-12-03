@@ -25,7 +25,13 @@ pub(super) enum Action {
 pub(super) struct AppMenu {
     pub(super) owner: Option<WindowAddress>,
     installed: Option<Menu>,
+    bindings: Bindings,
+}
+
+#[derive(Default)]
+struct Bindings {
     actions: HashMap<MenuId, Action>,
+    checks: HashMap<MenuSelection, CheckMenuItem>,
 }
 
 impl AppMenu {
@@ -37,7 +43,20 @@ impl AppMenu {
     }
 
     pub(super) fn action(&self, id: &MenuId) -> Option<Action> {
-        self.actions.get(id).cloned()
+        self.bindings.actions.get(id).cloned()
+    }
+
+    pub(super) fn set_checked(
+        &self,
+        owner: WindowAddress,
+        selection: &MenuSelection,
+        checked: bool,
+    ) {
+        if self.owner == Some(owner)
+            && let Some(item) = self.bindings.checks.get(selection)
+        {
+            item.set_checked(checked);
+        }
     }
 
     pub(super) fn install(
@@ -49,7 +68,7 @@ impl AppMenu {
         let menu = Menu::new();
         let app_name = name.replace('&', "&&");
         let app = Submenu::new(&app_name, true);
-        let mut actions = HashMap::new();
+        let mut bindings = Bindings::default();
         let metadata = AboutMetadata {
             name: Some(name.into()),
             ..Default::default()
@@ -64,7 +83,7 @@ impl AppMenu {
         let key = |code| empty.then(|| Accelerator::new(Modifiers::META, code));
         let new = MenuItem::new("New Window", true, key(Code::KeyN));
         app.append(&new)?;
-        actions.insert(new.id().clone(), Action::New);
+        bindings.actions.insert(new.id().clone(), Action::New);
         app.append(&PredefinedMenuItem::separator())?;
         for (title, action) in [
             (format!("Hide {app_name}"), Action::Hide),
@@ -72,13 +91,13 @@ impl AppMenu {
         ] {
             let item = MenuItem::new(title, true, None);
             app.append(&item)?;
-            actions.insert(item.id().clone(), action);
+            bindings.actions.insert(item.id().clone(), action);
         }
         app.append(&PredefinedMenuItem::show_all(Some("Show All")))?;
         app.append(&PredefinedMenuItem::separator())?;
         let quit = MenuItem::new(format!("Quit {app_name}"), true, key(Code::KeyQ));
         app.append(&quit)?;
-        actions.insert(quit.id().clone(), Action::Quit);
+        bindings.actions.insert(quit.id().clone(), Action::Quit);
         menu.append(&app)?;
 
         if let Some((owner, state)) = window
@@ -93,18 +112,18 @@ impl AppMenu {
                 } = item
                 {
                     let submenu = Submenu::new(label, *enabled);
-                    append_items(&submenu, items, owner, state, &mut path, &mut actions)?;
+                    append_items(&submenu, items, owner, state, &mut path, &mut bindings)?;
                     menu.append(&submenu)?;
                 } else {
                     // AppKit's bar contains submenus. Keep standalone page
                     // commands reachable in the application submenu.
-                    append_leaf(&app, item, owner, state, &path, &mut actions)?;
+                    append_leaf(&app, item, owner, state, &path, &mut bindings)?;
                 }
             }
         }
         menu.init_for_nsapp();
         self.owner = window.map(|(owner, _)| owner);
-        self.actions = actions;
+        self.bindings = bindings;
         self.installed = Some(menu);
         Ok(())
     }
@@ -116,7 +135,7 @@ fn append_items(
     owner: WindowAddress,
     state: &MenuState,
     path: &mut Vec<usize>,
-    actions: &mut HashMap<MenuId, Action>,
+    bindings: &mut Bindings,
 ) -> muda::Result<()> {
     for (index, item) in items.iter().enumerate() {
         path.push(index);
@@ -127,10 +146,10 @@ fn append_items(
         } = item
         {
             let submenu = Submenu::new(label, *enabled);
-            append_items(&submenu, items, owner, state, path, actions)?;
+            append_items(&submenu, items, owner, state, path, bindings)?;
             parent.append(&submenu)?;
         } else {
-            append_leaf(parent, item, owner, state, path, actions)?;
+            append_leaf(parent, item, owner, state, path, bindings)?;
         }
         path.pop();
     }
@@ -143,7 +162,7 @@ fn append_leaf(
     owner: WindowAddress,
     state: &MenuState,
     path: &[usize],
-    actions: &mut HashMap<MenuId, Action>,
+    bindings: &mut Bindings,
 ) -> muda::Result<()> {
     let (label, enabled, checked, shortcut) = match item {
         ModelItem::Command {
@@ -206,6 +225,9 @@ fn append_leaf(
     let id = if let Some(checked) = checked {
         let item = CheckMenuItem::new(title, enabled, checked, None);
         parent.append(&item)?;
+        if let Some(selection) = state.item(path) {
+            bindings.checks.insert(selection, item.clone());
+        }
         item.id().clone()
     } else {
         let item = MenuItem::new(title, enabled, None);
@@ -213,7 +235,9 @@ fn append_leaf(
         item.id().clone()
     };
     if let Some(selection) = state.item(path) {
-        actions.insert(id, Action::Select(owner, selection));
+        bindings
+            .actions
+            .insert(id, Action::Select(owner, selection));
     }
     Ok(())
 }

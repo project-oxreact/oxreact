@@ -76,6 +76,17 @@ try {
   assert.equal(firstBar[1].items[0].key, "");
   assert.equal(firstBar[1].items[1].checked, true);
   assert.equal(firstBar[1].items[2].enabled, false);
+  await bar(child, {click:[1, 1]});
+  const checked = async id => (await request(id, "menu.get")).menu[0].submenu[1].checked;
+  await until(async () => !(await checked(main.windowId)), "checkbox click");
+  assert.equal(await checked(child), true);
+  await bar(child, {focus:"Second"});
+  await until(async () => (await bar(child))[1]?.title === "Second", "second window menu");
+  await bar(main.windowId, {focus:"First"});
+  await until(async () => (await bar(main.windowId))[1]?.title === "First", "first window menu");
+  assert.equal((await bar(main.windowId))[1].items[1].checked, false);
+  await request(main.windowId, "menu.activate", {id:"checked"});
+  await until(async () => (await bar(main.windowId))[1].items[1].checked, "checkbox activation");
   // AppKit performs the real item's action. The page and Rust module both
   // receive the click on First even though Second issues the test command.
   await bar(child, {click:[1, 0]});
