@@ -158,12 +158,24 @@ impl FramePainter for Painter {
             .map_or(1.0, |frame| frame.viewport.scale);
         let (hit, mut properties) = build_hit_test(fragments, mirror, dpr).ok()?;
         self.scroll.apply_presented(&mut properties);
-        if let Some(at) = self
-            .hit_snapshots
-            .latest()
-            .and_then(|snapshot| snapshot.sampled_at)
-        {
-            properties.sample_animations(at);
+        if let Some(presented) = self.hit_snapshots.latest() {
+            if let Some(at) = presented.sampled_at {
+                properties.sample_animations(at);
+            }
+            for node in properties
+                .scrolls
+                .iter_mut()
+                .filter(|n| n.overlay_scrollbars)
+            {
+                if let Some(previous) = presented
+                    .scrolls
+                    .iter()
+                    .skip(1)
+                    .find(|old| old.owner == node.owner)
+                {
+                    node.scrollbar_interaction = previous.scrollbar_interaction;
+                }
+            }
         }
         hit_test_tree(&hit, &properties, point)
     }

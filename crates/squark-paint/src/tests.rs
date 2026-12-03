@@ -606,3 +606,82 @@ fn opacity_zero_paints_nothing_but_still_takes_hits() {
     hits.sort_unstable();
     assert_eq!(hits, [node(2), node(3), node(4), node(5)]);
 }
+
+#[test]
+fn presented_overlay_hits_respect_visibility_transforms_and_occlusion() {
+    use squark_types::{
+        engine::ScrollbarTheme,
+        fragment::{ScrollbarAppearance, ScrollbarPart},
+        render::{FrameId, Viewport},
+    };
+    let mut scroller = fragment(
+        2,
+        Some(1),
+        &[],
+        PaintValues {
+            transform: Some(crate::properties::translation(20., 0., 0.)),
+            scrollbars: Some(Arc::new(ScrollbarAppearance {
+                theme: ScrollbarTheme::MacOverlay,
+                overlay: true,
+                left: false,
+                thin: false,
+                thickness: [0., 15.],
+                colors: None,
+                custom: None,
+            })),
+            ..ink()
+        },
+    );
+    scroller.scroll = Some(ScrollFrame {
+        owner: node(2),
+        scrollport: scroller.border_box,
+        content: Rect::new(0., 0., 100., 400.),
+        offset: Point::default(),
+        generation: 0,
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+        wheel_axes: [false, true],
+    });
+    let mut cover = fragment(
+        3,
+        Some(1),
+        &[],
+        PaintValues {
+            position: Position::Absolute,
+            z_index: Some(2),
+            ..ink()
+        },
+    );
+    cover.border_box = Rect::new(110., 10., 10., 12.);
+    let tree = tree([fragment(1, None, &[2, 3], ink()), scroller, cover]);
+    let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+    let mut commit = crate::CommittedFrame {
+        id: FrameId(1),
+        viewport: Viewport {
+            css: Size {
+                width: 200.,
+                height: 200.,
+            },
+            device: [200, 200],
+            scale: 1.,
+            epoch: 1,
+        },
+        frame,
+        publication: None,
+    };
+    let snapshot = crate::HitSnapshot::new(&commit);
+    assert!(snapshot.scrollbar_at(point(115., 6.)).is_none());
+    commit.frame.property_trees.scrolls[1].scrollbar_interaction[1].overlay_opacity = 1.;
+    let snapshot = crate::HitSnapshot::new(&commit);
+    assert_eq!(
+        snapshot.scrollbar_at(point(115., 6.)).unwrap().part,
+        Some(ScrollbarPart::Thumb)
+    );
+    assert!(snapshot.scrollbar_at(point(115., 14.)).is_none());
+    let outside = snapshot
+        .captured_scrollbar(node(2), 1, point(160., 250.))
+        .unwrap();
+    assert_eq!(outside.local, point(140., 250.));
+}

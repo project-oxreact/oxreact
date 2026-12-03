@@ -237,6 +237,9 @@ impl PaintValues {
 
 /// Bits on this node only. Use NodeId::NONE to read the window's flags.
 pub trait MirrorRead {
+    fn document_element(&self) -> Option<NodeId> {
+        None
+    }
     fn parent(&self, id: NodeId) -> Option<NodeId>;
     fn is_element(&self, id: NodeId) -> bool;
     fn listeners(&self, id: NodeId) -> ListenerFlags;

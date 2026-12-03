@@ -31,6 +31,23 @@ pub struct HitRegion {
     pub pointer_events: bool,
     pub listeners: ListenerFlags,
     pub scroll_chain: Box<[NodeId]>,
+    pub scrollbar: Option<ScrollbarRegion>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollbarRegion {
+    pub scroll: crate::ScrollId,
+    pub bar: crate::Scrollbar,
+    pub viewport: bool,
+}
+
+pub struct ScrollbarHit<'a> {
+    pub target: NodeId,
+    pub node: &'a crate::ScrollNode,
+    pub axis: Option<crate::ScrollAxis>,
+    pub part: Option<squark_types::fragment::ScrollbarPart>,
+    pub local: Point,
+    pub geometry: Option<crate::ScrollbarGeometry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +80,52 @@ impl HitSnapshot {
             sampled_at: None,
         }
     }
+    pub fn scrollbar_at(&self, point: Point) -> Option<ScrollbarHit<'_>> {
+        if !Rect::new(0., 0., self.viewport.css.width, self.viewport.css.height).contains(point) {
+            return None;
+        }
+        let region = hit_region(&self.regions, &self.resolved, &self.scrolls, point)?;
+        self.scrollbar_hit(region, point)
+    }
+
+    /// A captured drag retains the owner's local coordinate space outside
+    /// the viewport and across resize. The latest presentation supplies the range.
+    pub fn captured_scrollbar(
+        &self,
+        owner: NodeId,
+        slot: usize,
+        point: Point,
+    ) -> Option<ScrollbarHit<'_>> {
+        let region = self.regions.regions.iter().rev().find(|region| {
+            region.pointer_events
+                && region.scrollbar.as_ref().is_some_and(|s| {
+                    self.scrolls[s.scroll.0 as usize].owner == owner && s.bar.slot() == slot
+                })
+        })?;
+        self.scrollbar_hit(region, point)
+    }
+
+    fn scrollbar_hit(&self, region: &HitRegion, point: Point) -> Option<ScrollbarHit<'_>> {
+        let s = region.scrollbar.as_ref()?;
+        let node = &self.scrolls[s.scroll.0 as usize];
+        let local = self.resolved.inverse[region.props.transform.0 as usize]?.project(point)?;
+        let interaction = node.scrollbar_interaction[s.bar.slot()];
+        let bounds = s.bar.presented_bounds(region.shape.rect, interaction);
+        let geometry = s.bar.geometry(bounds, node, interaction);
+        let part = if s.bar.axis.is_none() {
+            Some(squark_types::fragment::ScrollbarPart::Corner)
+        } else {
+            geometry.as_ref()?.hit(local)
+        };
+        Some(ScrollbarHit {
+            target: region.target,
+            node,
+            axis: s.bar.axis,
+            part,
+            local,
+            geometry,
+        })
+    }
 }
 
 pub fn hit_test(snapshot: &HitSnapshot, css: Point) -> Option<Hit> {
@@ -70,7 +133,12 @@ pub fn hit_test(snapshot: &HitSnapshot, css: Point) -> Option<Hit> {
     if !squark_types::Rect::new(0.0, 0.0, width, height).contains(css) {
         return None;
     }
-    let region = hit_region(&snapshot.regions, &snapshot.resolved, css)?;
+    let region = hit_region(
+        &snapshot.regions,
+        &snapshot.resolved,
+        &snapshot.scrolls,
+        css,
+    )?;
     Some(Hit {
         target: region.target,
         cursor: region.cursor,
@@ -85,19 +153,32 @@ pub fn hit_test_tree(
     point: Point,
 ) -> Option<NodeId> {
     let resolved = ResolvedHitProperties::new(properties);
-    hit_region(tree, &resolved, point).map(|region| region.target)
+    hit_region(tree, &resolved, &properties.scrolls, point)
+        .filter(|r| !r.scrollbar.as_ref().is_some_and(|s| s.viewport))
+        .map(|region| region.target)
 }
 
 fn hit_region<'a>(
     tree: &'a HitTestTree,
     properties: &ResolvedHitProperties,
+    scrolls: &[crate::ScrollNode],
     point: Point,
 ) -> Option<&'a HitRegion> {
     tree.regions.iter().rev().find(|region| {
         region.pointer_events
             && properties.inverse[region.props.transform.0 as usize]
                 .and_then(|inverse| inverse.project(point))
-                .is_some_and(|local| rounded_contains(region.shape, local))
+                .is_some_and(|local| match &region.scrollbar {
+                    Some(s) => {
+                        let state =
+                            scrolls[s.scroll.0 as usize].scrollbar_interaction[s.bar.slot()];
+                        (!s.bar.appearance.overlay || state.overlay_opacity > 0.)
+                            && s.bar
+                                .presented_bounds(region.shape.rect, state)
+                                .contains(local)
+                    }
+                    None => rounded_contains(region.shape, local),
+                })
             && properties.inside_clip(region.props.clip, point)
     })
 }
