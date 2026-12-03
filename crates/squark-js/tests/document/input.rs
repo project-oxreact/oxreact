@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
 
 use squark_js::document::InputResult;
 use squark_types::{
     host::{DeltaMode, Input, InputTask, KeyKind, Modifiers, PointerKind, PointerType},
     journal::ElementState,
+    render::FrameDemand,
 };
 
 use super::*;
@@ -16,6 +21,7 @@ struct Fixture {
     runner: DocumentRunner<'static>,
     journal: Rc<RefCell<JournalLog>>,
     trace: Trace,
+    demands: Arc<AtomicUsize>,
     origin: Instant,
 }
 
@@ -26,8 +32,14 @@ impl Fixture {
         let engine = Engine::new(trace.clone());
         let journal = engine.journal.clone();
         let origin = Instant::now();
+        let demands = Arc::new(AtomicUsize::new(0));
+        let mut settings = options(origin, true);
+        let demand_counter = Arc::clone(&demands);
+        settings.frame_demand = FrameDemand::new(move || {
+            demand_counter.fetch_add(1, Ordering::Relaxed);
+        });
         let runner = DocumentRunner::new(
-            options(origin, true),
+            settings,
             &fixture(scripts),
             lookup,
             Box::new(engine),
@@ -39,6 +51,7 @@ impl Fixture {
             runner,
             journal,
             trace,
+            demands,
             origin,
         }
     }
@@ -941,7 +954,13 @@ fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
     }
     fixture.input(down);
     fixture.input(move_at(fixture.origin, zone, 30.0, 20.0, 1, 20));
+    fixture.runner.frame(tick(fixture.origin, 1, 25)).unwrap();
+    let demands_before_move = fixture.demands.load(Ordering::Relaxed);
     fixture.input(move_at(fixture.origin, zone, 45.0, 35.0, 1, 30));
+    assert!(
+        fixture.demands.load(Ordering::Relaxed) > demands_before_move,
+        "moving a drag image without DOM mutations must still request a frame"
+    );
     let mut up = pointer(fixture.origin, zone, PointerKind::Up, 40);
     if let Input::Pointer { css, .. } = &mut up.input {
         *css = Point { x: 45.0, y: 35.0 };

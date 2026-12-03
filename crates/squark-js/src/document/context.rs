@@ -200,6 +200,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             painter,
             decoder,
             dirty: false,
+            overlay_dirty: false,
             staging: Default::default(),
             scroll_dirty: false,
             scroll_delivery: Vec::new(),

@@ -1069,6 +1069,7 @@ impl Realm {
         if observer::pending(scope)
             || with_bridge(scope, |bridge| {
                 bridge.dirty
+                    || bridge.overlay_dirty
                     || !bridge.scroll_delivery.is_empty()
                     || bridge.engine.has_running_animations()
             })
@@ -1146,6 +1147,7 @@ impl Realm {
         scope: &mut PinScope<'_, '_>,
         intersections: Vec<IntersectionEntry>,
     ) -> Result<(), DocumentError> {
+        with_bridge(scope, |bridge| bridge.overlay_dirty = false);
         if !intersections.is_empty() {
             let dispatch = Local::new(scope, &self.queue_intersections);
             let entries = observer::intersection_entries(scope, intersections)
