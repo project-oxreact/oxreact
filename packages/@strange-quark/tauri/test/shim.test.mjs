@@ -173,6 +173,7 @@ test("classic.mjs strips exports and normalizes CRLF sources from Windows tsc ou
 
 test("the config helper fills in squark.config's generic preludes", async () => {
   const { tauri, SHIM_FILE } = await import("@strange-quark/tauri/config");
+  assert.equal(tauri({ label: "notebook" }).primaryWindowLabel, "notebook");
   assert.deepEqual(tauri({ module: "demo" }), {
     preludes: [{ file: SHIM_FILE, globals: { __STRANGE_QUARK_TAURI__: { module: "demo" } } }],
   });
@@ -192,4 +193,51 @@ test("the config helper fills in squark.config's generic preludes", async () => 
   ]) {
     assert.equal(tauri({ fixture: unchanged }).preludes[0].file, unchanged);
   }
+});
+
+test("the upstream WebviewWindow gets creation, lookup and addressed operations from the host", async () => {
+  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const labels = new Map([["workbench", "Primary"]]);
+  const backend = fixtureTransport();
+  fresh(backend, {
+    label: "workbench",
+    async request(command) {
+      if (command.op === "list") return [...labels.keys()];
+      if (command.op === "create") {
+        if (labels.has(command.label)) throw new Error("label in use");
+        labels.set(command.label, command.title);
+      } else if (command.op === "emit") {
+        backend.emit(command.event, command.payload);
+      } else {
+        if (!labels.has(command.label)) throw new Error("unknown window");
+        if (command.action === "title") return labels.get(command.label);
+        if (command.action === "destroy") labels.delete(command.label);
+        if (command.action.setTitle) labels.set(command.label, command.action.setTitle);
+      }
+    },
+  });
+  function opened(label, options, result) {
+    const w = new WebviewWindow(label, options);
+    return new Promise(resolve => w.once(result, e => resolve([w, e.payload])));
+  }
+  assert.equal(WebviewWindow.getCurrent().label, "workbench");
+  const [editor] = await opened("editor", {title: "Draft", url: "/edit"}, "tauri://created");
+  const [, error] = await opened("editor", {}, "tauri://error");
+  assert.match(String(error), /label in use/);
+  assert.deepEqual((await webview.getAllWebviews()).map(w => w.label), ["workbench", "editor"]);
+  const found = await WebviewWindow.getByLabel("editor");
+  await found.setTitle("Editor");
+  assert.equal(await editor.title(), "Editor");
+  const seen = [];
+  const off = await editor.listen("draft", e => seen.push(["editor", e.payload.n]));
+  await WebviewWindow.getCurrent().listen("draft", e => seen.push(["workbench", e.payload.n]));
+  await event.listen("draft", e => seen.push(["any", e.payload.n]));
+  await event.emitTo("editor", "draft", {n: 1});
+  assert.deepEqual(seen, [["editor", 1], ["any", 1]]);
+  await off();
+  await event.emit("draft", {n: 2});
+  assert.deepEqual(seen.slice(2), [["workbench", 2], ["any", 2]]);
+  await editor.destroy();
+  assert.equal(await WebviewWindow.getByLabel("editor"), null);
+  await assert.rejects(editor.title(), /unknown window/);
 });

@@ -30,6 +30,7 @@ pub struct RawAssetConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawSquarkConfig {
+    pub primary_window_label: Option<String>,
     pub name: Option<String>,
     #[serde(default)]
     pub assets: Vec<RawAssetConfig>,
@@ -195,6 +196,7 @@ impl ProjectConfig {
     pub fn pack_window(&self) -> crate::pack::PackWindow {
         let (width, height) = self.window_size();
         crate::pack::PackWindow {
+            label: self.raw.primary_window_label.clone(),
             title: self.window_title(),
             width,
             height,
@@ -638,12 +640,14 @@ mod tests {
             r#"{
               "name": "demo",
               "network": {"allow": ["https://api.example.test"]},
+              "primaryWindowLabel": "notebook",
               "window": {"width": 1024, "height": 768, "resizable": false},
               "build": {"distDir": "build", "entryHtml": "app.html"}
             }"#,
         )
         .unwrap();
         assert_eq!(raw.network.allow, ["https://api.example.test"]);
+        assert_eq!(raw.primary_window_label.as_deref(), Some("notebook"));
         assert_eq!(raw.window.width, Some(1024));
         assert_eq!(raw.window.resizable, Some(false));
         assert_eq!(raw.build.entry_html.as_deref(), Some("app.html"));

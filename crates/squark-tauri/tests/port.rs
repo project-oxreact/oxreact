@@ -334,3 +334,109 @@ fn tauri_menus_build_set_and_route_their_commands() {
         [("menu-command".to_string(), r#""file.open""#.to_string())]
     );
 }
+
+#[test]
+fn labeled_windows_share_commands_and_keep_their_native_identity() {
+    use squark_native::{AppWindowId, WindowOptions};
+    use squark_types::native::OpenWindowReply;
+    struct LabeledHost {
+        label: &'static str,
+        ops: Host,
+        opens: mpsc::Sender<(WindowOptions, OpenWindowReply)>,
+    }
+    impl NativeHost for LabeledHost {
+        fn label(&self) -> Option<&str> {
+            Some(self.label)
+        }
+        fn open_window(&self, options: WindowOptions, reply: OpenWindowReply) {
+            self.opens.send((options, reply)).unwrap();
+        }
+        fn window(&self, op: WindowOp) {
+            self.ops.window(op);
+        }
+        fn dialog(&self, _: DialogRequest) -> Option<Vec<PathBuf>> {
+            None
+        }
+        fn open_external(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let (opens, opened) = mpsc::channel();
+    let host = |label| {
+        Arc::new(LabeledHost {
+            label,
+            ops: Host::default(),
+            opens: opens.clone(),
+        })
+    };
+    let root = dispatcher([Module::new("app").commands(tauri::generate_handler![quit])]);
+    let primary = host("workbench");
+    root.start(primary.clone(), &["app".into()]);
+    let app = tauri::AppHandle::from_native(root.app().clone());
+    let editor = host("editor");
+    let id = AppWindowId(2.try_into().unwrap());
+    let child_dispatch = root.bind_window(id, editor.clone()).unwrap();
+    let builder =
+        tauri::WebviewWindowBuilder::new(&app, "editor", tauri::WebviewUrl::App("edit".into()))
+            .title("Editor")
+            .inner_size(320.0, 240.0)
+            .resizable(false);
+    let build = std::thread::spawn(move || builder.build());
+    let (options, reply) = opened.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        options,
+        WindowOptions {
+            label: Some("editor".into()),
+            url: Some("edit".into()),
+            title: Some("Editor".into()),
+            width: Some(320),
+            height: Some(240),
+            resizable: Some(false)
+        }
+    );
+    reply(Ok(id));
+    let window = build.join().unwrap().unwrap();
+    assert_eq!(app.current_window().label(), "workbench");
+    assert_eq!(window.label(), "editor");
+    let parent_events = Arc::new(Events::default());
+    root.attach(parent_events.clone());
+    let child_events = Arc::new(Events::default());
+    child_dispatch.attach(child_events.clone());
+    app.emit("both", 1).unwrap();
+    app.emit_to("editor", "draft", 2).unwrap();
+    assert_eq!(child_events.0.lock().unwrap().len(), 2);
+    assert_eq!(
+        *parent_events.0.lock().unwrap(),
+        *child_events.0.lock().unwrap()
+    );
+    assert_eq!(
+        child_events.0.lock().unwrap()[1],
+        (
+            "\0tauri:draft".into(),
+            r#"[{"kind":"AnyLabel","label":"editor"},2]"#.into()
+        )
+    );
+    app.get_webview_window("editor")
+        .unwrap()
+        .set_title("Notes")
+        .unwrap();
+    window.close().unwrap();
+    call(&*child_dispatch, "quit", "{}").unwrap();
+    assert_eq!(
+        *editor.ops.ops.lock().unwrap(),
+        [
+            WindowOp::SetTitle("Notes".into()),
+            WindowOp::RequestClose,
+            WindowOp::Close
+        ]
+    );
+    assert!(primary.ops.ops.lock().unwrap().is_empty());
+    child_dispatch.detach();
+    assert!(app.get_webview_window("editor").is_none());
+    let replacement = host("editor");
+    let _live = root
+        .bind_window(AppWindowId(3.try_into().unwrap()), replacement.clone())
+        .unwrap();
+    window.destroy().unwrap();
+    assert!(replacement.ops.ops.lock().unwrap().is_empty());
+}
