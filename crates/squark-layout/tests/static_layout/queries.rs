@@ -2676,3 +2676,77 @@ fn blank_engine_ignores_entry_stylesheet_metadata_for_a_reused_node_id() {
         QueryValue::Bool(false)
     );
 }
+
+#[test]
+fn document_selection_resolves_child_slots_utf16_and_visual_affinity() {
+    use super::{Cascade, LayoutEngine, Url, screen};
+    use squark_layout::Affinity;
+    let mut fixture = Fixture::new(
+        "body{margin:0;font:20px/28px monospace} #wrap{width:3ch;word-break:break-all}",
+    );
+    let wrap = fixture.element(BODY, "div", &[("id", "wrap")]);
+    fixture.text(wrap, "abcdef");
+    let first = id(fixture.next);
+    fixture.next += 1;
+    let comment = fixture.next;
+    fixture
+        .journal
+        .record(Opcode::CreateNode, 0, comment, 8, "ignored")
+        .unwrap();
+    fixture
+        .journal
+        .record(Opcode::Insert, 0, BODY, comment, 0)
+        .unwrap();
+    let mark = fixture.element(BODY, "b", &[]);
+    fixture.text(mark, "a😀  b");
+    let marked = id(fixture.next);
+    fixture.element(BODY, "br", &[]);
+    let rtl = fixture.element(BODY, "span", &[("dir", "rtl")]);
+    fixture.text(rtl, "אב");
+    fixture.element(BODY, "img", &[("style", "width:20px;height:15px")]);
+    let empty = fixture.element(BODY, "div", &[]);
+    let media = screen(VIEWPORT.width, VIEWPORT.height, 1.0);
+    let pack = fixture.pack();
+    let (mut doc, _, mut cascade) = Cascade::from_pack(
+        &pack,
+        Url::parse("https://app.test/").unwrap(),
+        media.clone(),
+    )
+    .unwrap();
+    cascade.update(&mut doc, media).unwrap();
+    let mut layout = LayoutEngine::default();
+    layout.layout(&doc, &cascade, VIEWPORT);
+    let spans = layout.selection_spans(&doc, (id(BODY), 6), (first, 1));
+    assert_eq!(
+        spans.iter().map(|s| s.text).collect::<Vec<_>>(),
+        ["bcdef", "a😀 b", "\n", "אב", ""]
+    );
+    assert!(spans[0].rects.len() >= 2);
+    assert!(spans.last().unwrap().rects[0].size.width > 0.);
+    let forward = layout.selection_spans(&doc, (id(BODY), 2), (marked, 3));
+    assert_eq!(forward.len(), 1);
+    assert_eq!(forward[0].text, "a😀");
+    assert!(
+        layout
+            .selection_spans(&doc, (marked, 99), (first, 0))
+            .is_empty()
+    );
+    assert!(
+        layout
+            .selection_spans(&doc, (id(empty), 0), (id(empty), 0))
+            .is_empty()
+    );
+    assert!((1..6).any(|offset| {
+        let (_, prev) = layout
+            .inline_caret(&doc, (first, offset), Affinity::Upstream)
+            .unwrap();
+        let (_, next) = layout
+            .inline_caret(&doc, (first, offset), Affinity::Downstream)
+            .unwrap();
+        prev.origin.y < next.origin.y
+    }));
+    assert_eq!(
+        layout.inline_caret(&doc, (id(mark), 0), Affinity::Downstream),
+        layout.inline_caret(&doc, (marked, 0), Affinity::Downstream)
+    );
+}

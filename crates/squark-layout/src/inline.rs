@@ -24,7 +24,7 @@ pub(crate) enum Token {
         owner: NodeId,
         css: Css,
     },
-    Box(Id),
+    Box(Id, Option<NodeId>),
     Edge {
         id: Id,
         start: bool,
@@ -337,13 +337,23 @@ impl Inline {
                         .push((result.text.len(), id, InlineBoxKind::InFlow));
                     result.text.push('\u{fffc}');
                 }
-                Token::Box(id) => {
+                Token::Box(id, replaced) => {
                     if let Some((owner, css, source)) = space.take() {
                         result.push(" ", owner, &css, source);
                     }
                     // The containing block supplies the style of the object replacement character.
-                    // Its source range is empty because this is an element rather than a text node.
+                    // Replaced DOM elements have boundary points on either side in their parent.
                     let index = result.text.len();
+                    if let Some(node) = replaced {
+                        result.sources.push(Source {
+                            byte: index as u32,
+                            range: TextRange {
+                                node,
+                                start_utf16: 0,
+                                end_utf16: 0,
+                            },
+                        });
+                    }
                     result.objects.push((index, id, InlineBoxKind::InFlow));
                     result.text.push('\u{fffc}');
                     at_word_start = true;

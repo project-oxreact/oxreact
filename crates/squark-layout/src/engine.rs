@@ -883,12 +883,16 @@ impl DocumentEngine for StaticDocument<'_> {
             ),
             Query::FocusScroll(_) => QueryValue::Void,
             Query::CaretRect(_, offset) => {
-                let field = self
-                    .layout
-                    .editing
-                    .get(&node)
-                    .ok_or(EngineError::Unsupported("caret geometry for this node"))?;
-                QueryValue::Rect(self.field_client_rect(field, field.caret(offset)))
+                let rect = if let Some(field) = self.layout.editing.get(&node) {
+                    self.field_client_rect(field, field.caret(offset))
+                } else {
+                    let (fragment, rect) = self
+                        .layout
+                        .inline_caret(&self.document, (node, offset), crate::Affinity::Downstream)
+                        .ok_or(EngineError::Unsupported("caret geometry for this node"))?;
+                    self.content_client_rect(fragment, rect)
+                };
+                QueryValue::Rect(rect)
             }
             Query::OffsetFromPoint(_, point) => {
                 let field = self
