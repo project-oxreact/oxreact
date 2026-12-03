@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: MIT
 //! Document-to-render handoff and static frame adoption.
 
+mod overlay;
 mod scroll;
 
+pub use overlay::DragOverlaySlot;
 pub use scroll::ScrollOffsets;
 
 use std::{sync::Arc, time::Instant};
 
 use arc_swap::ArcSwapOption;
 use squark_paint::{
-    AnimationSample, CommittedFrame, Damage, Frame, FramePublication, HitSnapshot, build_frame,
-    build_hit_test, frame_damage, hit_test_tree,
+    AnimationSample, CommittedFrame, Damage, DragOverlay, Frame, FramePublication, HitSnapshot,
+    build_drag_image, build_frame, build_hit_test, frame_damage, hit_test_tree,
 };
 use squark_types::{
     NodeId, Point, ScrollOffset,
     fragment::{FragmentTree, MirrorRead},
-    render::{FrameId, FramePainter, FrameTick, PaintError, ResourceSender, ResourceSeq, Viewport},
+    render::{
+        DragImageFallback, DragImageSpec, FrameId, FramePainter, FrameTick, PaintError,
+        ResourceSender, ResourceSeq, Viewport,
+    },
 };
 
 /// A single slot. Publishing never queues behind an older pending commit.
@@ -43,6 +48,7 @@ pub struct Painter {
     previous_generation: u64,
     scroll: Arc<ScrollOffsets>,
     hit_snapshots: Arc<HitSnapshots>,
+    drag_overlay: Arc<DragOverlaySlot>,
 }
 
 impl Painter {
@@ -54,6 +60,7 @@ impl Painter {
             previous_generation: 0,
             scroll: Arc::default(),
             hit_snapshots: Arc::default(),
+            drag_overlay: Arc::default(),
         }
     }
 
@@ -64,6 +71,11 @@ impl Painter {
 
     pub fn with_hit_snapshots(mut self, snapshots: Arc<HitSnapshots>) -> Self {
         self.hit_snapshots = snapshots;
+        self
+    }
+
+    pub fn with_drag_overlay(mut self, drag_overlay: Arc<DragOverlaySlot>) -> Self {
+        self.drag_overlay = drag_overlay;
         self
     }
 }
@@ -134,6 +146,7 @@ impl FramePainter for Painter {
                 paint_started,
                 committed: Instant::now(),
             }),
+            drag_overlay: None,
         });
         self.mailbox.publish(Arc::clone(&frame));
         self.previous = Some(frame);
@@ -165,6 +178,35 @@ impl FramePainter for Painter {
         }
         hit_test_tree(&hit, &properties, point)
     }
+
+    fn set_drag_image(
+        &mut self,
+        fragments: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        spec: Option<DragImageSpec>,
+        fallback: Option<DragImageFallback>,
+    ) {
+        let overlay = spec.and_then(|spec| {
+            let image = build_drag_image(
+                fragments,
+                mirror,
+                spec.target,
+                fallback,
+                self.resources.watermark(),
+                spec.dpr,
+            )?;
+            Some(DragOverlay {
+                image: Arc::new(image),
+                hotspot: spec.hotspot,
+                pointer: spec.pointer,
+            })
+        });
+        self.drag_overlay.set(overlay);
+    }
+
+    fn move_drag_image(&mut self, pointer: Point) {
+        self.drag_overlay.move_to(pointer);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -184,6 +226,8 @@ pub struct Compositor {
     mailbox: Arc<FrameMailbox>,
     hit_snapshots: Arc<HitSnapshots>,
     scroll: Arc<ScrollOffsets>,
+    drag_overlay: Arc<DragOverlaySlot>,
+    overlay_generation: u64,
     pending: Option<Arc<CommittedFrame>>,
     current: Option<CommittedFrame>,
     presentation_dirty: bool,
@@ -202,6 +246,8 @@ impl Compositor {
             mailbox,
             hit_snapshots,
             scroll: Arc::default(),
+            drag_overlay: Arc::default(),
+            overlay_generation: 0,
             pending: None,
             current: None,
             presentation_dirty: false,
@@ -211,6 +257,11 @@ impl Compositor {
 
     pub fn with_scroll_offsets(mut self, scroll: Arc<ScrollOffsets>) -> Self {
         self.scroll = scroll;
+        self
+    }
+
+    pub fn with_drag_overlay(mut self, drag_overlay: Arc<DragOverlaySlot>) -> Self {
+        self.drag_overlay = drag_overlay;
         self
     }
 
@@ -240,6 +291,27 @@ impl Compositor {
             .map_or_default(|frame| frame.frame.property_trees.sample_animations(now));
         self.presentation_dirty |= sample.changed;
         sample
+    }
+
+    /// Latch the latest drag image overlay whose resources have been applied.
+    /// Does not mark `presentation_dirty`, because the overlay never changes
+    /// hit-test geometry.
+    pub fn latch_overlay(&mut self, applied: ResourceSeq) -> bool {
+        let Some(frame) = &mut self.current else {
+            return false;
+        };
+        let (generation, overlay) = self.drag_overlay.snapshot();
+        if generation == self.overlay_generation {
+            return false;
+        }
+        if let Some(ref overlay) = overlay
+            && overlay.image.frame.resource_updates > applied
+        {
+            return false;
+        }
+        self.overlay_generation = generation;
+        frame.drag_overlay = overlay;
+        true
     }
 
     /// Call at the render latch after applying the available resource prefix.
@@ -275,6 +347,12 @@ impl Compositor {
         }
         let mut frame = (*self.pending.take().expect("candidate is pending")).clone();
         self.scroll.latch(&mut frame.frame.property_trees.scrolls);
+        // Preserve the previously latched overlay across document commits;
+        // `latch_overlay` applies any newer overlay generation right after.
+        frame.drag_overlay = self
+            .current
+            .as_ref()
+            .and_then(|previous| previous.drag_overlay.clone());
         self.presentation_dirty = true;
         let previous = self.current.replace(frame);
         let frame = self.current.as_ref().expect("candidate was adopted");

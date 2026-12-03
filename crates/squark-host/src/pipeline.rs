@@ -5,7 +5,9 @@ use std::{
     time::Instant,
 };
 
-use squark_compositor::{Compositor, FrameMailbox, HitSnapshots, Painter, ScrollOffsets};
+use squark_compositor::{
+    Compositor, DragOverlaySlot, FrameMailbox, HitSnapshots, Painter, ScrollOffsets,
+};
 use squark_gpu::StaticRenderer;
 use squark_js::document::{DocumentError, DocumentTask, InputResult};
 use squark_paint::{CommittedFrame, Damage, HitSnapshot};
@@ -23,17 +25,20 @@ pub(crate) fn connect() -> (DocumentPipeline, RenderPipeline, Arc<HitSnapshots>)
     let (sender, receiver) = resource_channel();
     let hits = Arc::new(HitSnapshots::default());
     let scroll = Arc::new(ScrollOffsets::default());
+    let drag_overlay = Arc::new(DragOverlaySlot::default());
     let document = DocumentPipeline {
         painter: Painter::new(mailbox.clone(), sender.clone())
             .with_scroll_offsets(Arc::clone(&scroll))
-            .with_hit_snapshots(Arc::clone(&hits)),
+            .with_hit_snapshots(Arc::clone(&hits))
+            .with_drag_overlay(Arc::clone(&drag_overlay)),
         resources: sender,
         canvas: None,
         pending_canvas: Arc::new(PendingCanvasRequests::default()),
     };
     let render = RenderPipeline {
         compositor: Compositor::new(mailbox, Arc::clone(&hits))
-            .with_scroll_offsets(Arc::clone(&scroll)),
+            .with_scroll_offsets(Arc::clone(&scroll))
+            .with_drag_overlay(drag_overlay),
         hits: Arc::clone(&hits),
         mouse: PresentedMouse::default(),
         receiver,
@@ -205,9 +210,10 @@ impl RenderPipeline {
         }
         let scrolled = self.compositor.latch_scroll();
         let animation = self.compositor.latch_animations(tick.vsync);
+        let overlay_changed = self.compositor.latch_overlay(applied);
         Ok(self.current().map(|frame| LatchedFrame {
             frame,
-            changed: scrolled || animation.changed,
+            changed: scrolled || animation.changed || overlay_changed,
             animating: animation.running,
             repaints,
         }))

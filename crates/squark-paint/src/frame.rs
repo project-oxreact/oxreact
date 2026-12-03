@@ -33,6 +33,8 @@ pub struct CommittedFrame {
     pub viewport: Viewport,
     pub frame: Frame,
     pub publication: Option<FramePublication>,
+    /// Active in-page drag image overlay composited over the frame.
+    pub drag_overlay: Option<crate::DragOverlay>,
 }
 
 #[derive(Clone, Copy, Debug)]

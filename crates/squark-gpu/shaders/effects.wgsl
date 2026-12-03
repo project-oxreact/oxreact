@@ -151,6 +151,12 @@ fn opacity(p: vec2i) -> f32 {
 @fragment
 fn draw(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let p = vec2i(position.xy);
+    if params.options.x == 9u {
+        let q = p - vec2i(i32(round(params.values.y)), i32(round(params.values.z)));
+        let dim = vec2i(textureDimensions(source));
+        if any(q < vec2i(0)) || any(q >= dim) { return vec4f(0.0); }
+        return textureLoad(source, q, 0) * clamp(params.values.x, 0.0, 1.0);
+    }
     let src = textureLoad(source, p, 0);
     switch params.options.x {
         case 1u: { return color_filter(src, params.options.y, params.values.x); }

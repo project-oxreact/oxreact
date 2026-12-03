@@ -5,6 +5,7 @@ pub mod display_items;
 
 mod animation;
 mod damage;
+mod drag_image;
 mod frame;
 mod gradient;
 mod hit;
@@ -19,6 +20,7 @@ mod tests;
 
 pub use animation::{AnimationSample, AnimationTarget};
 pub use damage::{frame_damage, project_bounds};
+pub use drag_image::{DRAG_IMAGE_ALPHA, DragImage, DragOverlay, build_drag_image};
 pub use frame::*;
 pub use gradient::resolve_gradient;
 pub use hit::*;

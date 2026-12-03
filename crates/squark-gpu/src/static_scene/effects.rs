@@ -66,6 +66,14 @@ impl Params {
         self.options[3] = enabled as u32;
         self
     }
+
+    pub fn overlay(alpha: f32, origin: [i32; 2]) -> Self {
+        Self {
+            options: [9, 0, 0, 0],
+            values: [alpha, origin[0] as f32, origin[1] as f32, 0.0],
+            color: [0.0; 4],
+        }
+    }
 }
 
 #[derive(Debug)]
