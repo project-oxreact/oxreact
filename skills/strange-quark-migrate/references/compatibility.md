@@ -42,12 +42,11 @@ These are undefined or ignored today, and a later release may add them:
 - Container queries (`@container`), floats, subgrid, anchor positioning,
   `mask-image`, `border-image`; in tables, collapsed borders, captions and
   `<col>` widths
-- `contenteditable`, so Lexical, Slate, ProseMirror, TipTap and other
-  rich-text editors do not work
-- Drops from other apps (files from the desktop) and painted drag images
-- A drawn menu bar on Linux: menus set by native modules or the page work
-  through their accelerators only
-- Visible scrollbars: scrolling works, but none is drawn
+- Typing, deletion, formatting and IME composition inside `contenteditable`,
+  so Lexical, Slate, ProseMirror, TipTap and other rich-text editors do not
+  work. Editing hosts take focus, show a caret and select text.
+- Dropping text or URLs from other apps, dropping directories, and dragging
+  out of the app (files dropped from other apps work)
 - The Web Animations API (`element.animate`), scroll-driven animations,
   view transitions
 - `<video>` and `<audio>`
