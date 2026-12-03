@@ -54,6 +54,11 @@ pub(crate) enum Change {
     Clear,
 }
 
+pub(crate) enum Mutation {
+    Unchanged,
+    Changed { old_value: Option<Vec<u16>> },
+}
+
 enum WriterMessage {
     Change(Change),
     Flush {
@@ -117,7 +122,7 @@ impl Storage {
         }
     }
 
-    pub(crate) fn commit(&self, change: Change) -> io::Result<()> {
+    pub(crate) fn commit(&self, change: Change) -> io::Result<Mutation> {
         let mut cache = self
             .0
             .entries
@@ -126,11 +131,13 @@ impl Storage {
         let entries = cache
             .as_mut()
             .map_err(|error| io::Error::other(error.clone()))?;
-        apply_change(entries, &change);
-        if let Err(error) = self.0.writer.send(WriterMessage::Change(change)) {
+        let mutation = apply_change(entries, &change);
+        if matches!(mutation, Mutation::Changed { .. })
+            && let Err(error) = self.0.writer.send(WriterMessage::Change(change))
+        {
             eprintln!("squark localStorage change queue failed: {error}");
         }
-        Ok(())
+        Ok(mutation)
     }
 
     pub(crate) fn flush(&self, deadline: Instant) -> io::Result<()> {
@@ -380,18 +387,34 @@ fn read_local_storage(root: &Path) -> io::Result<Entries> {
     }
 }
 
-pub(crate) fn apply_change(entries: &mut Entries, change: &Change) {
-    match change {
+pub(crate) fn apply_change(entries: &mut Entries, change: &Change) -> Mutation {
+    let old_value = match change {
         Change::Set(key, value) => {
             if let Some((_, old)) = entries.iter_mut().find(|(name, _)| name == key) {
-                *old = value.clone();
+                if old == value {
+                    return Mutation::Unchanged;
+                }
+                Some(std::mem::replace(old, value.clone()))
             } else {
                 entries.push((key.clone(), value.clone()));
+                None
             }
         }
-        Change::Remove(key) => entries.retain(|(name, _)| name != key),
-        Change::Clear => entries.clear(),
-    }
+        Change::Remove(key) => {
+            let Some(index) = entries.iter().position(|(name, _)| name == key) else {
+                return Mutation::Unchanged;
+            };
+            Some(entries.remove(index).1)
+        }
+        Change::Clear => {
+            if entries.is_empty() {
+                return Mutation::Unchanged;
+            }
+            entries.clear();
+            None
+        }
+    };
+    Mutation::Changed { old_value }
 }
 
 fn persist_local_storage(root: &Path, changes: &[Change], deadline: Instant) -> io::Result<()> {

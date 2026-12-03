@@ -954,3 +954,24 @@ fn scroll_into_view_aligns_with_the_usable_viewport() {
         "[true,true,true]"
     );
 }
+
+#[test]
+fn serializes_and_validates_inline_scrollbar_declarations() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r##"
+        const el = document.createElement('div');
+        el.setAttribute('style', 'scrollbar-gutter: both-edges stable; scrollbar-width: huge');
+        el.style.scrollbarWidth = 'thin';
+        el.style.scrollbarWidth = 'auto thin';
+        el.style.scrollbarColor = '#FF0000 #00FF00';
+        [el.style.scrollbarWidth, el.style.scrollbarGutter, el.style.scrollbarColor]
+    "##
+            )
+            .unwrap(),
+        r#"["thin","stable both-edges","rgb(255, 0, 0) rgb(0, 255, 0)"]"#
+    );
+}

@@ -691,21 +691,24 @@ impl<'a> Cascade<'a> {
         Some(canvas_rgba8(&color))
     }
 
-    fn canvas_declaration(
+    fn declaration(
         &self,
         document: &Document,
-        environment: Option<NodeId>,
         name: &str,
         value: &str,
-    ) -> Option<Arc<ComputedValues>> {
+    ) -> Option<(
+        style::properties::PropertyId,
+        style::properties::PropertyDeclarationBlock,
+    )> {
         use style::properties::{
-            Importance, PropertyDeclaration, PropertyDeclarationBlock, PropertyId,
-            SourcePropertyDeclaration, parse_one_declaration_into,
+            Importance, PropertyDeclarationBlock, PropertyId, SourcePropertyDeclaration,
+            parse_one_declaration_into,
         };
         let mut declarations = SourcePropertyDeclaration::default();
+        let id = PropertyId::parse_enabled_for_all_content(name).ok()?;
         parse_one_declaration_into(
             &mut declarations,
-            PropertyId::parse_enabled_for_all_content(name).ok()?,
+            id.clone(),
             value,
             Origin::Author,
             &self.document_url.clone().into(),
@@ -717,6 +720,25 @@ impl<'a> Cascade<'a> {
         .ok()?;
         let mut block = PropertyDeclarationBlock::default();
         block.extend(declarations.drain(), Importance::Normal);
+        Some((id, block))
+    }
+
+    pub fn specified_value(&self, document: &Document, name: &str, value: &str) -> Option<String> {
+        let (id, block) = self.declaration(document, name, value)?;
+        let mut result = String::new();
+        block.property_value_to_css(&id, &mut result).ok()?;
+        Some(result)
+    }
+
+    fn canvas_declaration(
+        &self,
+        document: &Document,
+        environment: Option<NodeId>,
+        name: &str,
+        value: &str,
+    ) -> Option<Arc<ComputedValues>> {
+        use style::properties::PropertyDeclaration;
+        let (_, block) = self.declaration(document, name, value)?;
         if block.declarations().iter().any(|declaration| {
             matches!(
                 declaration,

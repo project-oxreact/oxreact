@@ -92,12 +92,21 @@ fn local_storage_set_item_does_not_block_on_persistence() {
         )
         .unwrap();
     let elapsed = started.elapsed();
+    eprintln!("1,000 localStorage writes on the document thread: {elapsed:?}");
     assert_eq!(result, "[1000,4096]");
     assert!(
         elapsed < Duration::from_secs(1),
         "1,000 localStorage writes took {elapsed:?} on the document thread"
     );
     quit(runner);
+    let mut reopened = make_runner(&root);
+    assert_eq!(
+        reopened
+            .eval(r#"[localStorage.length, localStorage.getItem("key999").length]"#)
+            .unwrap(),
+        "[1000,4096]"
+    );
+    quit(reopened);
     std::fs::remove_dir_all(root).unwrap();
 }
 

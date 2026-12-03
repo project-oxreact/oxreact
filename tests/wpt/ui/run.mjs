@@ -15,13 +15,12 @@ import { fileURLToPath } from "node:url";
 
 import { runWptCase } from "../run.mjs";
 import {
-  REPORT_PROBE,
   WPT_REVISION,
   nativeBinaries,
-  runChromiumCases,
+  runVendorHarness,
   runNativeCases,
   splitCase,
-  startStaticServer,
+  stageVendorPages,
   summarize,
 } from "../lanes.mjs";
 
@@ -29,13 +28,22 @@ export { WPT_REVISION };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const defaultVendorRoot = path.resolve(__dirname, "../vendor");
-const testdriverVendor = path.join(__dirname, "testdriver-vendor.js");
 
 export const SUBSETS = ["uievents", "pointerevents", "resize-observer", "intersection-observer", "iframes"];
 export const ENGINES = ["chromium", "node", "native"];
 
-// Upstream directories a native page may load from, besides its subset's.
-const SHARED_DIRS = ["resources", "common", "css", "fonts", "images"];
+// These gestures originate at the viewport-clipped centre of oversized
+// content. At 800 × 600 that point falls on the classic horizontal scrollbar.
+const clippedTouchTargets = new Set([
+  "pointerevents/pointerevent_touch-action-inherit_child-auto-child-none_touch.html",
+  "pointerevents/pointerevent_touch-action-inherit_child-pan-x-child-pan-x_touch.html",
+  "pointerevents/pointerevent_touch-action-inherit_child-pan-x-child-pan-y_touch.html",
+  "pointerevents/pointerevent_touch-action-svg-none-test_touch.html",
+]);
+
+function viewportForCase(file) {
+  return { width: 800, height: clippedTouchTargets.has(file) ? 550 : 600 };
+}
 
 export function loadCases(casesPath = path.join(__dirname, "cases.json")) {
   return JSON.parse(fs.readFileSync(casesPath, "utf8"));
@@ -103,46 +111,6 @@ async function runNode(cases, expected, vendorRoot, onResult) {
   return results;
 }
 
-async function runChromium(cases, expected, vendorRoot, timeoutMs, onResult) {
-  const server = await startStaticServer({
-    routes: [{ prefix: "/", dir: vendorRoot }],
-    files: {
-      "/resources/testharnessreport.js": {
-        file: path.join(vendorRoot, "resources/testharnessreport.js"),
-        append: REPORT_PROBE,
-      },
-      "/resources/testdriver-vendor.js": { file: testdriverVendor },
-    },
-  });
-  try {
-    return await runChromiumCases({
-      cases,
-      urlFor: (id) => `${server.url}/${id}`,
-      expected,
-      timeoutMs,
-      pagePerCase: true,
-      onResult,
-    });
-  } finally {
-    await server.close();
-  }
-}
-
-function stageNative(vendorRoot, cases) {
-  const dirs = new Set(SHARED_DIRS);
-  for (const id of cases) dirs.add(splitCase(id).file.split("/")[0]);
-  return (work) => {
-    const root = path.join(work, "vendor");
-    for (const dir of dirs) {
-      const from = path.join(vendorRoot, dir);
-      if (fs.existsSync(from)) fs.cpSync(from, path.join(root, dir), { recursive: true, dereference: true });
-    }
-    const resources = path.join(root, "resources");
-    fs.copyFileSync(testdriverVendor, path.join(resources, "testdriver-vendor.js"));
-    return { root, resources, htmlFor: (file) => path.join(root, file) };
-  };
-}
-
 /** Runs the subsets on one engine and returns a summary. */
 export async function runUiWpt({
   engine = "chromium",
@@ -168,7 +136,7 @@ export async function runUiWpt({
   if (engine === "node") {
     summary = summarize(engine, selected, await runNode(selected, expectations, vendorRoot, onResult));
   } else if (engine === "chromium") {
-    summary = summarize(engine, selected, await runChromium(selected, expectations, vendorRoot, timeoutMs, onResult));
+    summary = summarize(engine, selected, await runVendorHarness({ cases: selected, expected: expectations, vendorRoot, timeoutMs, onResult, viewportForCase }));
   } else {
     const bins = nativeBinaries({ squarkBin, runtimeBin });
     if (bins.missing) {
@@ -180,7 +148,8 @@ export async function runUiWpt({
     } else {
       const results = await runNativeCases({
         cases: selected,
-        stage: stageNative(vendorRoot, selected),
+        viewportForCase,
+        stage: stageVendorPages(vendorRoot, selected),
         expected: expectations,
         squarkBin: bins.squarkBin,
         runtimeBin: bins.runtimeBin,

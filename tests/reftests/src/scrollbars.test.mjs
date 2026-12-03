@@ -12,6 +12,22 @@ import { chromiumRenderOptions, findChromiumPath, pinnedChromium } from "../../.
 const evidence = process.env.SQUARK_SCROLLBAR_EVIDENCE;
 const headless = process.env.SQUARK_WINDOW_TESTS !== "1";
 
+test("comparison drivers default to visible chrome and preserve the hidden override", () => {
+  const previous = process.env.SQUARK_VISIBLE_SCROLLBARS;
+  try {
+    for (const [flag, visible] of [[undefined, true], ["0", false], ["1", true]]) {
+      if (flag === undefined) delete process.env.SQUARK_VISIBLE_SCROLLBARS;
+      else process.env.SQUARK_VISIBLE_SCROLLBARS = flag;
+      const options = chromiumRenderOptions();
+      assert.equal(options.ignoreDefaultArgs.includes("--hide-scrollbars"), visible);
+      assert.equal(options.args.includes("--hide-scrollbars"), !visible);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.SQUARK_VISIBLE_SCROLLBARS;
+    else process.env.SQUARK_VISIBLE_SCROLLBARS = previous;
+  }
+});
+
 for (const visible of [false, true]) {
   const mode = visible ? "visible" : "hidden";
   test(`Chromium scrollbar geometry and pixels (${mode})`, { timeout: 30_000 }, async () => {

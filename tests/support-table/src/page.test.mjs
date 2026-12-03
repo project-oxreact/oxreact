@@ -25,7 +25,9 @@ test("a page the code no longer matches fails the check", async (t) => {
 test("the page shows the classes the code gives known properties", () => {
   const css = JSON.parse(readFileSync(CSS_TABLE, "utf8"));
   const support = (name) => css.properties.find((property) => property.name === name);
-  assert.equal(support("color").support, "supported");
+  for (const name of ["color", "scrollbar-width", "scrollbar-color", "scrollbar-gutter"]) {
+    assert.equal(support(name).support, "supported", name);
+  }
   assert.deepEqual([support("float").support, support("float").by], ["ignored", "layout"]);
   assert.equal(support("mask-image").support, "dropped");
   assert.ok(support("display").gaps.some((gap) => gap.list.includes("table-caption") && gap.consumer === "layout"));

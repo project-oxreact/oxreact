@@ -51,8 +51,17 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
     let pending_canvas = document.pending_canvas();
     let shutdown = DocumentShutdown::default();
     let (tasks, document_tasks) = mpsc::channel();
+    let media = desktop_media(None);
+    #[cfg(target_os = "macos")]
+    let media = {
+        let mut media = media;
+        if std::env::var("SQUARK_TEST_CLASSIC_SCROLLBARS").as_deref() == Ok("1") {
+            media.scrollbars.theme = squark_types::engine::ScrollbarTheme::MacLegacy;
+        }
+        media
+    };
     tasks
-        .send(DocumentTask::Media(desktop_media(None)))
+        .send(DocumentTask::Media(media))
         .map_err(|error| failure("ThreadError", error))?;
     let clipboard = MemoryClipboard::default();
     let service_clipboard = clipboard.clone();

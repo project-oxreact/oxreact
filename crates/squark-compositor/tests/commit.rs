@@ -632,3 +632,125 @@ fn nested_wheel_hits_latch_and_echo_to_their_own_documents() {
         ]
     );
 }
+
+#[test]
+fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
+    use squark_types::{
+        DocumentId, engine::ScrollbarTheme, fragment::ScrollbarAppearance, render::EmbeddedDocument,
+    };
+    let (resources, _updates) = resource_channel();
+    let child_resources = resources.child_document().unwrap();
+    let child_id = child_resources.document();
+    let mailbox = Arc::new(FrameMailbox::default());
+    let snapshots = Arc::new(HitSnapshots::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let mut painter = Painter::new(mailbox.clone(), resources).with_scroll_offsets(offsets.clone());
+    let mut compositor =
+        Compositor::new(mailbox, snapshots.clone()).with_scroll_offsets(offsets.clone());
+
+    // Both viewport scrollers have the same document-local node ID.
+    let viewport_tree = |size| {
+        let mut tree = tree(10.);
+        let root = tree.nodes.get_mut(&ROOT).unwrap();
+        root.border_box = Rect::new(0., 0., size, size);
+        root.scroll = Some(ScrollFrame {
+            owner: TARGET,
+            offset: Point::default(),
+            generation: 0,
+            scrollport: Rect::new(0., 0., size - 15., size),
+            content: Rect::new(0., 0., size - 15., size + 400.),
+            gutter: squark_types::fragment::Edges {
+                right: 15.,
+                ..Default::default()
+            },
+            scroll_x: false,
+            scroll_y: true,
+            clip_x: true,
+            clip_y: true,
+        });
+        Arc::make_mut(&mut root.style).box_paint.scrollbars = Some(Arc::new(ScrollbarAppearance {
+            theme: ScrollbarTheme::Fluent,
+            overlay: false,
+            left: false,
+            thin: false,
+            thickness: [0., 15.],
+            colors: None,
+            custom: None,
+        }));
+        tree
+    };
+    let mut parent = viewport_tree(200.);
+    let iframe = parent.nodes.get_mut(&BOX).unwrap();
+    iframe.kind = FragmentKind::EmbeddedDocument;
+    iframe.border_box = Rect::new(10., 60., 80., 80.);
+    let child = viewport_tree(80.);
+    let embedded = [EmbeddedDocument {
+        id: child_id,
+        owner: DocumentId::ROOT.node(TARGET),
+        fragments: &child,
+        mirror: &Mirror,
+    }];
+    let tick = tick(1, 1);
+    let frame = painter
+        .commit_documents(&tick, &parent, &Mirror, &embedded)
+        .unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    assert!(compositor.mark_presented());
+    let list = compositor.current().unwrap().frame.display_list.clone();
+    let outer = DocumentId::ROOT.node(TARGET);
+    let inner = child_id.node(TARGET);
+    for (point, owner, value, generation) in [
+        (Point { x: 192., y: 30. }, outer, 41., 1),
+        (Point { x: 84., y: 50. }, inner, 63., 1),
+        (Point { x: 192., y: 80. }, outer, 94., 2),
+    ] {
+        let snapshot = snapshots.latest().unwrap();
+        let hit = snapshot
+            .scrollbar_at(point)
+            .expect("presented vertical scrollbar");
+        assert_eq!(hit.node.owner, owner);
+        let axis = hit.axis.unwrap();
+        let captured = snapshot
+            .captured_scrollbar(owner, axis as usize, Point { x: 170., y: 180. })
+            .unwrap();
+        assert_eq!(captured.node.owner, owner);
+        assert!(offsets.scrollbar(captured.node, axis, value, false));
+        assert!(compositor.latch_scroll());
+        assert!(compositor.take_scroll_echo().is_empty());
+        assert!(compositor.mark_presented());
+        assert_eq!(snapshots.latest().unwrap().frame, frame);
+        assert!(Arc::ptr_eq(
+            &list,
+            &compositor.current().unwrap().frame.display_list
+        ));
+        assert_eq!(
+            compositor.take_scroll_echo(),
+            [ScrollOffset {
+                owner,
+                offset: Point { x: 0., y: value },
+                generation
+            }]
+        );
+    }
+    painter
+        .commit_documents(&tick, &parent, &Mirror, &embedded)
+        .unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.mark_presented();
+    let stale = snapshots.latest().unwrap();
+    for (owner, value, generation) in [(outer, 94., 2), (inner, 63., 1)] {
+        let node = stale
+            .scrolls
+            .iter()
+            .find(|node| node.owner == owner && node.axes[1])
+            .unwrap();
+        assert_eq!(
+            (node.initial_offset.y, node.generation),
+            (value, generation)
+        );
+    }
+}

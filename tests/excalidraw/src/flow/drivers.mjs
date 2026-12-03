@@ -490,6 +490,15 @@ export class NativeExcalidraw extends BaseDriver {
   }
 
   async click(selector) {
+    if (!this.headless) {
+      // A mounted dialog can be queried before the window presents its hit
+      // regions. Move the pointer onto the presented control before pressing.
+      await this.driver.nextPresented();
+      const rect = await this.driver.queryRect(selector);
+      if (!rect) throw new Error(`Missing click target ${selector}`);
+      await this.clickPoint({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+      return;
+    }
     await this.driver.click(selector);
     await sleep(100);
   }

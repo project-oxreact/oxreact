@@ -176,15 +176,15 @@
     {
       "id": "01-inline/12-line-height-unitless-and-px",
       "pass": true,
-      "diffRatio": 0.003191666666666667,
+      "diffRatio": 0.0032333333333333333,
       "maxDelta": 49,
-      "diffPixels": 383,
-      "meanChannelError": 0.08477916666666667,
+      "diffPixels": 388,
+      "meanChannelError": 0.08580416666666667,
       "diffBounds": {
         "x": 17,
-        "y": 21,
-        "width": 129,
-        "height": 265
+        "y": 19,
+        "width": 380,
+        "height": 267
       },
       "reason": null
     },
@@ -561,45 +561,45 @@
     {
       "id": "02-block/20-inline-table-baseline",
       "pass": true,
-      "diffRatio": 0.004752604166666666,
+      "diffRatio": 0.00478515625,
       "maxDelta": 63,
-      "diffPixels": 730,
-      "meanChannelError": 0.12394205729166667,
+      "diffPixels": 735,
+      "meanChannelError": 0.12474283854166666,
       "diffBounds": {
         "x": 17,
-        "y": 30,
-        "width": 397,
-        "height": 279
+        "y": 19,
+        "width": 460,
+        "height": 290
       },
       "reason": null
     },
     {
       "id": "02-block/21-table-anonymous-boxes",
       "pass": true,
-      "diffRatio": 0.0020833333333333333,
+      "diffRatio": 0.002138888888888889,
       "maxDelta": 62,
-      "diffPixels": 300,
-      "meanChannelError": 0.05381597222222222,
+      "diffPixels": 308,
+      "meanChannelError": 0.054984375,
       "diffBounds": {
         "x": 12,
-        "y": 24,
-        "width": 327,
-        "height": 269
+        "y": 19,
+        "width": 465,
+        "height": 274
       },
       "reason": null
     },
     {
       "id": "02-block/22-math-vertical-lists",
       "pass": true,
-      "diffRatio": 0.0016550925925925926,
+      "diffRatio": 0.0016840277777777778,
       "maxDelta": 60,
-      "diffPixels": 286,
-      "meanChannelError": 0.04945457175925926,
+      "diffPixels": 291,
+      "meanChannelError": 0.05016637731481482,
       "diffBounds": {
         "x": 15,
         "y": 14,
-        "width": 179,
-        "height": 320
+        "width": 462,
+        "height": 323
       },
       "reason": null
     },
@@ -1816,14 +1816,14 @@
     {
       "id": "09-content/15-font-face-descriptor-matching",
       "pass": true,
-      "diffRatio": 0.008375,
+      "diffRatio": 0.0084140625,
       "maxDelta": 55,
-      "diffPixels": 1072,
-      "meanChannelError": 0.21370703125,
+      "diffPixels": 1077,
+      "meanChannelError": 0.21466796875,
       "diffBounds": {
         "x": 17,
         "y": 18,
-        "width": 268,
+        "width": 380,
         "height": 292
       },
       "reason": null
