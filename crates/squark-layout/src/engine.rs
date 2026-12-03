@@ -84,8 +84,31 @@ impl<'pack> StaticDocument<'pack> {
         document_url: Url,
         resources: ResourceSender,
     ) -> Result<Self, EngineError> {
-        let (document, _, mut cascade) = Cascade::from_pack(pack, document_url, screen(0., 0., 1.))
+        let (document, _, cascade) = Cascade::from_pack(pack, document_url, screen(0., 0., 1.))
             .map_err(|error| EngineError::Resource(error.to_string()))?;
+        Ok(Self::from_parts(document, cascade, pack, resources))
+    }
+
+    /// Allocate an independent document engine with an empty document root.
+    /// Relative stylesheets, images and fonts resolve against its effective base.
+    pub fn blank(
+        pack: &'pack Pack,
+        root: NodeId,
+        quirks: squark_types::pack::QuirksMode,
+        base: Url,
+        resources: ResourceSender,
+    ) -> Result<Self, EngineError> {
+        let (document, cascade) = Cascade::empty(pack, base, screen(0., 0., 1.), root, quirks)
+            .map_err(|error| EngineError::Resource(error.to_string()))?;
+        Ok(Self::from_parts(document, cascade, pack, resources))
+    }
+
+    fn from_parts(
+        document: Document,
+        mut cascade: Cascade<'pack>,
+        pack: &Pack,
+        resources: ResourceSender,
+    ) -> Self {
         let image_loads = ImageLoads::new(pack, cascade.resources().document_url);
         let font_loads = FontLoads::new(pack, cascade.resources().document_url);
         let measure_timings =
@@ -95,7 +118,7 @@ impl<'pack> StaticDocument<'pack> {
             ..LayoutEngine::default()
         };
         cascade.set_font_metrics(&document, layout.fonts.metrics_source());
-        Ok(Self {
+        Self {
             document,
             cascade,
             layout,
@@ -119,7 +142,7 @@ impl<'pack> StaticDocument<'pack> {
                 nodes: BTreeMap::new(),
                 generation: 0,
             },
-        })
+        }
     }
 
     pub fn with_blob_resolver(

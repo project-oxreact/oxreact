@@ -1378,3 +1378,36 @@ fn the_tree_generation_moves_only_when_paint_input_changes() {
     let restyled = flush(&mut engine, &[record(Opcode::SetStyle, canvas, CURSOR, 2)]);
     assert_ne!(restyled, listened, "a new cursor");
 }
+
+#[test]
+fn blank_engines_load_equal_face_ids_against_their_own_base() {
+    use squark_types::pack::QuirksMode;
+    let pack = Fixture::new("").pack_with_assets(&[("/fonts/face.woff2", 5, WOFF2)]);
+    let (send, _updates) = resource_channel();
+    let [mut available, mut missing] = ["fonts", "other"].map(|dir| {
+        let mut doc = StaticDocument::blank(
+            &pack,
+            NodeId::from_raw(1),
+            QuirksMode::Standards,
+            format!("https://example.test/{dir}/child.html")
+                .parse()
+                .unwrap(),
+            send.clone(),
+        )
+        .unwrap();
+        define(
+            &mut doc,
+            1,
+            "Child",
+            json!({"source":{"css":"url(face.woff2)", "baseUrl":"./"}}),
+            None,
+        );
+        doc.font_load(FaceId(1)).unwrap();
+        doc
+    });
+    let events = missing.take_font_completions();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].face, FaceId(1));
+    assert!(events[0].result.is_err());
+    await_font(&mut available, 1);
+}

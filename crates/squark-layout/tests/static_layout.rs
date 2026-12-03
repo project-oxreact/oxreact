@@ -2,11 +2,12 @@
 use std::io::Write;
 
 use squark_assets::Pack;
-use squark_journal::BatchWriter;
-use squark_layout::LayoutEngine;
+use squark_journal::{BatchDecoder, BatchWriter};
+use squark_layout::{LayoutEngine, StaticDocument};
 use squark_style::{Cascade, screen};
 use squark_types::{
     NodeId, Rect, Size,
+    engine::{DecodedBatch, DocumentEngine},
     fragment::{
         BackgroundImage, DecorationKind, DecorationStyle, Fragment, FragmentContent, FragmentKind,
         FragmentTree, PaintColor,
@@ -302,6 +303,26 @@ fn find(tree: &FragmentTree, owner: u32) -> &Fragment {
                 && matches!(item.kind, FragmentKind::Box | FragmentKind::Replaced)
         })
         .expect("box for node")
+}
+
+fn apply(engine: &mut StaticDocument<'_>, decoder: &mut BatchDecoder, writer: BatchWriter) {
+    for bytes in writer.finish() {
+        let batch = decoder.validate(&bytes).unwrap();
+        let records: Vec<_> = batch.records().collect();
+        let strings = batch.strings();
+        let storage: Vec<Vec<_>> = (0..strings.len())
+            .map(|index| strings.get(index as u32).unwrap().units().collect())
+            .collect();
+        let strings: Vec<_> = storage.iter().map(Vec::as_slice).collect();
+        engine
+            .flush(DecodedBatch {
+                records: &records,
+                strings: &strings,
+                staged_bytes: &[],
+            })
+            .unwrap();
+        batch.commit();
+    }
 }
 
 struct Fixture {

@@ -2441,3 +2441,155 @@ fn maps_the_align_attribute_of_table_parts_to_text_align() {
     let (left, right) = horizontal_space(&mut engine, 0);
     assert!(left > 0.0 && right.abs() < 0.01);
 }
+
+#[test]
+fn blank_engines_resolve_local_resources_and_keep_identical_ids_independent() {
+    use squark_types::pack::QuirksMode;
+    let mut entry = Fixture::new("#entry { width: 999px }");
+    entry.element(BODY, "div", &[("id", "entry")]);
+    let pack = entry.pack_with_assets(&[
+        ("/one/style.css", 3, b"div { width: 11px; height: 5px }"),
+        ("/two/style.css", 3, b"div { width: 22px; height: 5px }"),
+        (
+            "/one/pic.svg",
+            11,
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="7"/>"#,
+        ),
+    ]);
+    let root = id(1);
+    let (send, _updates) = resource_channel();
+    let mut engines = ["one", "two"].map(|directory| {
+        StaticDocument::blank(
+            &pack,
+            root,
+            QuirksMode::Standards,
+            format!("https://app.test/{directory}/page.html")
+                .parse()
+                .unwrap(),
+            send.clone(),
+        )
+        .unwrap()
+    });
+    let frame = input();
+    let selector = |engine: &mut StaticDocument, selector| {
+        engine
+            .query(
+                &frame,
+                Query::Selector {
+                    scope: root,
+                    selector,
+                    mode: SelectMode::First,
+                },
+            )
+            .unwrap()
+    };
+
+    let mut owners = Vec::new();
+    for (engine, name) in engines.iter_mut().zip(["one", "two"]) {
+        assert_eq!(selector(engine, "*"), QueryValue::Node(None));
+        let mut tree = Fixture::new("");
+        let link = tree.element(
+            BODY,
+            "link",
+            &[("rel", "stylesheet"), ("href", "style.css")],
+        );
+        let target = tree.element(BODY, "div", &[("id", name)]);
+        let image = tree.element(BODY, "img", &[("src", "pic.svg")]);
+        super::apply(
+            engine,
+            &mut squark_journal::BatchDecoder::new(root).unwrap(),
+            tree.journal,
+        );
+        engine.observe_resize(1, id(target), ResizeBox::ContentBox);
+        engine.update_layout(&frame).unwrap();
+        owners.push((id(link), id(target), id(image)));
+    }
+    assert_eq!(owners[0], owners[1]);
+    let (link, target, image) = owners[0];
+    for (i, engine) in engines.iter_mut().enumerate() {
+        let (own, other, width, size) = if i == 0 {
+            ("#one", "#two", 11., Some([4, 7]))
+        } else {
+            ("#two", "#one", 22., None)
+        };
+        assert_eq!(selector(engine, own), QueryValue::Node(Some(target)));
+        assert_eq!(selector(engine, other), QueryValue::Node(None));
+        assert_eq!(selector(engine, "#entry"), QueryValue::Node(None));
+        let QueryValue::Strings(rules) = engine.query(&frame, Query::SheetRules(link)).unwrap()
+        else {
+            panic!("expected CSS rules");
+        };
+        assert!(rules[0].contains(&format!("{width}px")), "{rules:?}");
+        let entries = engine.resize_entries(0).entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            (
+                entries[0].observer,
+                entries[0].target,
+                entries[0].content_box[0].inline_size
+            ),
+            (1, target, width)
+        );
+        let events = engine.take_image_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!((events[0].target, events[0].natural_size), (image, size));
+    }
+
+    for (html, mode) in [
+        ("<!doctype html><p>hello", QuirksMode::Standards),
+        ("<p>hello", QuirksMode::Quirks),
+    ] {
+        let parsed = engines[0]
+            .parse_html_document(&html.encode_utf16().collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(parsed.quirks_mode, mode);
+        assert!(
+            parsed.nodes.iter().any(
+                |node| matches!(node, ParsedNode::Element { name, .. } if name.local == "html")
+            )
+        );
+    }
+}
+
+#[test]
+fn blank_engine_ignores_entry_stylesheet_metadata_for_a_reused_node_id() {
+    use squark_assets::{Pack, ScriptKind};
+    use squark_types::pack::QuirksMode;
+    let file = std::fs::File::open(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/pack/basic.sqpak"),
+    )
+    .unwrap();
+    let pack = Pack::open(&file).unwrap();
+    let initial = pack.document().unwrap();
+    let packed_link = initial
+        .scripts()
+        .find(|entry| entry.kind == ScriptKind::ExternalStylesheet)
+        .unwrap();
+    let (resources, _updates) = resource_channel();
+    let mut child = StaticDocument::blank(
+        &pack,
+        id(1),
+        QuirksMode::Standards,
+        "https://app.test/child/page".parse().unwrap(),
+        resources,
+    )
+    .unwrap();
+    let mut tree = Fixture::new("");
+    tree.next = packed_link.node.raw() - 1;
+    let link = tree.element(
+        BODY,
+        "link",
+        &[("rel", "stylesheet"), ("href", "missing.css")],
+    );
+    super::apply(
+        &mut child,
+        &mut squark_journal::BatchDecoder::new(id(1)).unwrap(),
+        tree.journal,
+    );
+    assert_eq!(id(link), packed_link.node);
+    assert_eq!(
+        child.query(&input(), Query::SheetLoaded(id(link))).unwrap(),
+        QueryValue::Bool(false)
+    );
+}
