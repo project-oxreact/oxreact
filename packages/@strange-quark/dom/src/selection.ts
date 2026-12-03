@@ -3,7 +3,7 @@
 // the selectionchange events for the document and for text controls.
 
 import { initialNavigation, measureMove, movementScope, revealMove } from "./editing/movement.js";
-import type { Navigation } from "./editing/movement.js";
+import type { Navigation, Point } from "./editing/movement.js";
 import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, queueDocumentTask, Text } from "./document.js";
 import type { Document, Element, HTMLTextAreaElement, Node } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
@@ -124,18 +124,32 @@ export function moveDocumentSelection(document: Document, alter: string, directi
   const moved = measureMove(document, anchor, from, host, alter, direction, granularity, state.navigation.xHint);
   if (moved === null) return false;
   const focus = moved.focus;
-  const base = alter === "extend" ? anchor : focus;
-  const backward = comparePoints(focus.node, focus.offset, base.node, base.offset) < 0;
-  const navigation = { anchorUpstream: base.upstream, upstream: focus.upstream, xHint: moved.xHint };
-  if (base.node === anchor.node && base.offset === anchor.offset && focus.node === from.node && focus.offset === from.offset) {
+  applyDocumentSelection(document, alter === "extend" ? anchor : focus, focus, moved.xHint);
+  if (reveal && host !== null) revealMove(host, focus);
+  return true;
+}
+
+/** Apply a resolved pointer or navigation result through the document's associated Range. */
+export function applyDocumentSelection(document: Document, base: Point, focus: Point, xHint: number | null): void {
+  const state = stateOf(document);
+  const selection = documentSelection(document);
+  const navigation = { anchorUpstream: base.upstream, upstream: focus.upstream, xHint };
+  if (state.control === null && base.node === selection.anchorNode && base.offset === selection.anchorOffset &&
+      focus.node === selection.focusNode && focus.offset === selection.focusOffset) {
     state.navigation = navigation;
   } else {
+    const backward = comparePoints(focus.node, focus.offset, base.node, base.offset) < 0;
     const next = backward ? newRange(document, focus.node, focus.offset, base.node, base.offset) :
       newRange(document, base.node, base.offset, focus.node, focus.offset);
     select(state, next, backward, navigation);
   }
-  if (reveal && host !== null) revealMove(host, focus);
-  return true;
+}
+
+export function documentSelectionAnchor(document: Document): Point | null {
+  const state = stateOf(document);
+  const selection = documentSelection(document);
+  const node = selection.anchorNode;
+  return node && !state.control ? { node, offset: selection.anchorOffset, upstream: state.navigation.anchorUpstream } : null;
 }
 
 function collapsedAt(state: State, node: Node, offset: number): Range {

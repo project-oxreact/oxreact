@@ -1090,3 +1090,116 @@ fn pointer_hit_binding_resolves_bidi_word_in_scrolled_content() {
         [hit[0][0]===hit[1][0], hit[0].slice(1),hit[1].slice(1),scroller.scrollTop>0]
     "#)).unwrap(), "[true,[0,false],[4,true],true]");
 }
+
+#[test]
+fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '<div id="p">one <b id="mark">two</b> three</div><div id="next">next</div>';
+        const p = document.getElementById('p'), mark = p.children[0], s = getSelection();
+        p.style.cssText = 'font:20px/26px monospace';
+        const [a, b, c] = [p.firstChild, mark.firstChild, p.lastChild];
+        const at = (node,offset) => {
+            const r = document.createRange(); r.setStart(node,offset); r.setEnd(node,offset+1);
+            const bounds = r.getBoundingClientRect(); return [bounds.left+0.1,bounds.top+bounds.height/2];
+        };
+        const log = [];
+        p.addEventListener('selectstart', e => log.push([e.target.nodeName,e.isTrusted,e.cancelable]));
+        const changes = []; document.addEventListener("selectionchange", () => changes.push(s.direction));
+        const result = () => [[a,b,c].indexOf(s.anchorNode),s.anchorOffset,[a,b,c].indexOf(s.focusNode),s.focusOffset,s.direction];
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 0)).unwrap();
+    let paragraph = get_node(&mut runner, &pack, "p");
+    let mark = get_node(&mut runner, &pack, "mark");
+    let mut position = |expression| {
+        let p: [f32; 2] = serde_json::from_str(&runner.eval(expression).unwrap()).unwrap();
+        Point { x: p[0], y: p[1] }
+    };
+    let first = position("at(a,1)");
+    let middle = position("at(b,1)");
+    let last = position("at(c,2)");
+    let mut request = 0;
+    let mut dispatch = |r: &mut DocumentRunner<'_>, target, point, kind, count, shift| {
+        request += 1;
+        let mut task = input(
+            target,
+            origin,
+            request,
+            Input::Pointer {
+                kind,
+                boundary_update: false,
+                scrollbar: false,
+                click_count: Some(count),
+                id: 1,
+                device: PointerType::Mouse,
+                primary: true,
+                css: point,
+                pressure: 0.,
+                button: if kind == PointerKind::Move { -1 } else { 0 },
+                buttons: if matches!(kind, PointerKind::Up | PointerKind::Cancel) {
+                    0
+                } else {
+                    1
+                },
+                samples: Box::new([]),
+            },
+        );
+        task.modifiers.shift = shift;
+        r.input(&task).unwrap();
+    };
+    use PointerKind::{Cancel, Down, Move, Up};
+    dispatch(&mut runner, mark, middle, Down, 2, false);
+    assert_eq!(runner.eval("result()").unwrap(), r#"[1,0,1,3,"forward"]"#);
+    dispatch(&mut runner, paragraph, last, Move, 2, false);
+    assert_eq!(runner.eval("result()").unwrap(), r#"[1,0,2,6,"forward"]"#);
+    dispatch(&mut runner, paragraph, first, Move, 2, false);
+    assert_eq!(runner.eval("result()").unwrap(), r#"[1,3,0,0,"backward"]"#);
+    dispatch(&mut runner, paragraph, first, Up, 2, false);
+    dispatch(&mut runner, paragraph, last, Down, 1, true);
+    assert_eq!(runner.eval("result()").unwrap(), r#"[1,3,2,2,"forward"]"#);
+    dispatch(&mut runner, paragraph, last, Cancel, 1, true);
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("changes.at(-1)").unwrap(), r#""forward""#);
+    runner.eval("changes.length=0").unwrap();
+    runner
+        .eval("p.onselectstart=e=>e.preventDefault()")
+        .unwrap();
+    dispatch(&mut runner, paragraph, first, Down, 1, false);
+    dispatch(&mut runner, mark, middle, Move, 1, false);
+    dispatch(&mut runner, mark, middle, Up, 1, false);
+    assert_eq!(runner.eval("result()").unwrap(), r#"[1,3,2,2,"forward"]"#);
+    runner
+        .eval("p.onselectstart=null; p.onmousedown=e=>e.preventDefault()")
+        .unwrap();
+    dispatch(&mut runner, paragraph, first, Down, 1, false);
+    dispatch(&mut runner, paragraph, first, Up, 1, false);
+    assert_eq!(
+        runner.eval("log").unwrap(),
+        r##"[["#text",true,true],["#text",true,true],["#text",true,true]]"##
+    );
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("changes.length").unwrap(), "0");
+    runner.eval("p.onmousedown=null").unwrap();
+    dispatch(&mut runner, paragraph, first, Down, 3, false);
+    assert_eq!(
+        runner
+            .eval(
+                "[s.anchorNode===a,s.anchorOffset,s.focusNode===p.nextElementSibling,s.focusOffset]"
+            )
+            .unwrap(),
+        "[true,0,true,0]"
+    );
+    dispatch(&mut runner, paragraph, first, Up, 3, false);
+    runner
+        .eval("s.collapse(a,0); mark.onselectstart=()=>mark.remove()")
+        .unwrap();
+    dispatch(&mut runner, mark, middle, Down, 1, false);
+    assert_eq!(
+        runner
+            .eval("[s.anchorNode===a,s.focusNode===a,s.focusOffset]")
+            .unwrap(),
+        "[true,true,0]"
+    );
+}

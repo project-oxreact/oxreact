@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 import { DragController, dragSource } from "./drag.js";
+import { beginDocumentPress, updateDocumentPress } from "./editing/pointer.js";
+import type { DocumentPress } from "./editing/pointer.js";
 import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
@@ -49,7 +51,7 @@ type Pointer = {
   clickPress: ClickPress | null;
   /** The press of a non-primary button, which an auxclick completes. */
   auxPress: ClickPress | null;
-  selection: PointerSelection | null;
+  selection: PointerSelection | DocumentPress | null;
   buttons: number;
   suppressMouse: boolean;
   scrollbar: boolean;
@@ -95,7 +97,7 @@ class InputController {
         }
         if (pointer.auxPress !== null && contains(pointer.auxPress.target)) pointer.auxPress = null;
         if (pointer.pendingCapture !== null && contains(pointer.pendingCapture)) pointer.pendingCapture = null;
-        if (pointer.selection !== null && contains(pointer.selection.control)) pointer.selection = null;
+        if (pointer.selection !== null && contains("control" in pointer.selection ? pointer.selection.control : pointer.selection.target)) pointer.selection = null;
       }
       changeStateChain(hover, this.chain("hover"), ElementState.Hover);
       changeStateChain(active, this.chain("active"), ElementState.Active);
@@ -312,6 +314,10 @@ class InputController {
         if (!touch && fields.isPrimary) this.drag.arm(target, fields.x, fields.y, id);
         if (!touch && dragSource(target) === null) {
           pointer.selection = beginPointerSelection(this.document, target, fields.x, fields.y, fields.shiftKey);
+          if (pointer.selection === null && !isComposing(this.document) && !elementChain(target).some(el =>
+            el.localName === "input" || el.localName === "textarea" || el.localName === "select")) {
+            pointer.selection = beginDocumentPress(this.document, target, fields.x, fields.y, detail, fields.shiftKey, time);
+          }
         }
       } else if (fields.button === 0) {
         this.drag.disarm();
@@ -327,7 +333,8 @@ class InputController {
       canceled = !dispatchTrustedEvent(target, new MouseEvent("mouseup", { ...init, ...pointerEvents, detail, button: fields.button }), time) || canceled;
     }
     if (type === "pointermove" && mouse && !canceled && (fields.buttons & 1) !== 0 && pointer.selection !== null) {
-      updatePointerSelection(pointer.selection, fields.x, fields.y);
+      if ("control" in pointer.selection) updatePointerSelection(pointer.selection, fields.x, fields.y);
+      else updateDocumentPress(pointer.selection, hit, fields.x, fields.y);
     }
     if (released) {
       if (fields.isPrimary) this.drag.disarm();

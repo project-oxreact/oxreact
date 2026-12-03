@@ -1933,7 +1933,7 @@ reflect(HTMLElement.prototype, { title: "title", lang: "lang", dir: "dir", acces
 reflect(HTMLElement.prototype, { hidden: "hidden", draggable: "draggable" }, true);
 // GlobalEventHandlers: HTML and SVG elements, documents and windows share them.
 const globalEventHandlers = ["click", "dblclick", "input", "change", "focus", "blur", "error", "load", "reset", "submit", "beforeinput",
-  "focusin", "focusout", "select", "selectionchange", "search", "cancel", "copy", "cut", "paste", "compositionstart", "compositionupdate", "compositionend", "keydown", "keyup", "keypress", "wheel", "touchmove", "mousedown", "mouseup", "mousemove",
+  "focusin", "focusout", "select", "selectstart", "selectionchange", "search", "cancel", "copy", "cut", "paste", "compositionstart", "compositionupdate", "compositionend", "keydown", "keyup", "keypress", "wheel", "touchmove", "mousedown", "mouseup", "mousemove",
   "mouseover", "mouseout", "mouseenter", "mouseleave", "pointerdown", "pointerup", "pointermove", "pointercancel",
   "pointerover", "pointerout", "pointerenter", "pointerleave", "gotpointercapture", "lostpointercapture",
   "dragstart", "drag", "dragenter", "dragleave", "dragover", "drop", "dragend",
