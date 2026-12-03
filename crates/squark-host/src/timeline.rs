@@ -245,6 +245,9 @@ fn input_kind(input: &Input) -> &'static str {
             kind: KeyKind::Up, ..
         } => "keyup",
         Input::Ime { .. } => "ime",
+        Input::Drop(squark_types::host::DropInput::Hover { .. }) => "drophover",
+        Input::Drop(squark_types::host::DropInput::Leave { .. }) => "dropleave",
+        Input::Drop(squark_types::host::DropInput::Drop { .. }) => "drop",
     }
 }
 

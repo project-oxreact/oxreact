@@ -62,6 +62,21 @@ pub enum ImeKind {
     End,
 }
 
+/// External file drag-and-drop input delivered from the window system.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DropInput {
+    /// External files entered or moved over the window. Carries inferred MIME
+    /// types only; file contents are read only on drop.
+    Hover { css: Point, mimes: Box<[String]> },
+    /// An external drag left the window or was cancelled before dropping.
+    Leave { css: Point },
+    /// External files were dropped on the window.
+    Drop {
+        css: Point,
+        files: Box<[FileHandle]>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputTask {
     pub request: u32,
@@ -108,6 +123,7 @@ pub enum Input {
         text: String,
         selection_utf16: Option<[u32; 2]>,
     },
+    Drop(DropInput),
 }
 
 #[derive(Clone, Debug, PartialEq)]

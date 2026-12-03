@@ -194,7 +194,9 @@ pub(crate) fn reply<'s>(
             Some(v8::Array::new_with_elements(scope, &[mime.into(), bytes]).into())
         })?
         .into(),
-        Ok(HostValue::Files(files)) => array(scope, files.into_vec(), file)?.into(),
+        Ok(HostValue::Files(files)) => {
+            array(scope, files.into_vec(), |scope, item| file(scope, &item))?.into()
+        }
         Ok(HostValue::Done) => v8::undefined(scope).into(),
         Ok(HostValue::Cancelled) => v8::null(scope).into(),
         Err(error) => {
@@ -206,7 +208,10 @@ pub(crate) fn reply<'s>(
     Some([request.into(), ok.into(), payload])
 }
 
-fn file<'s>(scope: &mut PinScope<'s, '_>, file: FileHandle) -> Option<Local<'s, Value>> {
+pub(crate) fn file<'s>(
+    scope: &mut PinScope<'s, '_>,
+    file: &FileHandle,
+) -> Option<Local<'s, Value>> {
     let name = v8::String::new(scope, &file.name)?;
     let mime = v8::String::new(scope, &file.mime)?;
     let modified = v8::Number::new(scope, file.last_modified_ms as f64);
