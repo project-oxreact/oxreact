@@ -52,6 +52,8 @@ pub const SCRIPT_ENTRY_SIZE: usize = 16;
 pub const DOCUMENT_PATH: &str = "/__squark/document.bin";
 /// Reserved canonical pack path for pack build metadata.
 pub const MANIFEST_PATH: &str = "/__squark/manifest.json";
+/// Reserved canonical pack path for the normalized PNG window icon.
+pub const ICON_PATH: &str = "/__squark/icon.png";
 
 /// Built-in MIME table indexed by `PackEntry::mime_id` (`0..=14`).
 pub const BUILTIN_MIMES: [&str; 15] = [
@@ -909,7 +911,9 @@ mod tests {
     #[test]
     fn canonical_pack_paths_and_mimes() {
         assert!(is_valid_pack_path("/index.html"));
-        assert!(is_valid_pack_path("/__squark/document.bin"));
+        assert!(is_valid_pack_path(DOCUMENT_PATH));
+        assert!(is_valid_pack_path(MANIFEST_PATH));
+        assert!(is_valid_pack_path(ICON_PATH));
         assert!(is_valid_pack_path("/assets/index-DivIg4U3.js"));
         assert!(!is_valid_pack_path(""));
         assert!(!is_valid_pack_path("/"));

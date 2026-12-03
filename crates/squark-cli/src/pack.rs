@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use squark_types::pack::{
-    BUILTIN_MIMES, DOCUMENT_PATH, MANIFEST_PATH, MIME_CUSTOM, PACK_DATA_ALIGN,
+    BUILTIN_MIMES, DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH, MIME_CUSTOM, PACK_DATA_ALIGN,
     PACK_ENTRY_DATA_ALIGN, PACK_ENTRY_SIZE, PACK_HEADER_SIZE, PackEntry, PackHeader, PackTrailer,
     TRAILER_ALIGN, TRAILER_MAGIC, TRAILER_SIZE, fnv1a_64, is_valid_pack_path,
     mime_id_for_extension, mime_id_from_str,
@@ -286,6 +286,8 @@ pub struct PackOptions {
     /// A classic script run before every script of the entry HTML, such as
     /// a compatibility shim (see `native::preludes`).
     pub prelude: Option<Prelude>,
+    /// Validated app and window icons resolved from `squark.config`.
+    pub icons: Option<crate::icon::ResolvedIcons>,
 }
 
 /// A classic script packed at `path` and run first (see `PackOptions::prelude`).
@@ -430,16 +432,34 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
         }),
     })?;
 
-    // Avoid accidentally packing the output file if it lives inside `web_dir`.
-    let skip_paths: Vec<PathBuf> = [options.out_sqpak.as_ref(), options.out_binary.as_ref()]
-        .into_iter()
-        .flatten()
+    // Avoid accidentally packing the output file (or Linux desktop icon sidecars)
+    // if they live inside `web_dir`.
+    let mut skip_candidates: Vec<PathBuf> =
+        [options.out_sqpak.as_ref(), options.out_binary.as_ref()]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+    if let Some(out_binary) = &options.out_binary {
+        let (png, desktop) = crate::icon::linux_desktop_paths(out_binary);
+        skip_candidates.push(png);
+        skip_candidates.push(desktop);
+    }
+    let skip_paths: Vec<PathBuf> = skip_candidates
+        .iter()
         .filter_map(|p| normalize_output_path(p).ok())
         .collect();
 
     let mut builder = PackBuilder::new();
     builder.add_entry(DOCUMENT_PATH, MimeSpec::Builtin(0), compiled.bytes.clone())?;
     builder.add_entry(MANIFEST_PATH, MimeSpec::Builtin(4), manifest_bytes)?;
+    if let Some(window_png) = options
+        .icons
+        .as_ref()
+        .and_then(|icons| icons.window_png.as_ref())
+    {
+        builder.add_entry(ICON_PATH, MimeSpec::Builtin(8), window_png.clone())?;
+    }
     if let Some(prelude) = &options.prelude {
         builder.add_entry(
             prelude.path.clone(),
@@ -512,7 +532,7 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
             .strip_prefix(&web_dir)
             .expect("walkdir yielded path outside web_dir");
         let pack_path = relative_to_pack_path(rel)?;
-        if pack_path == DOCUMENT_PATH || pack_path == MANIFEST_PATH {
+        if pack_path == DOCUMENT_PATH || pack_path == MANIFEST_PATH || pack_path == ICON_PATH {
             return Err(CliError::DuplicatePackPath { path: pack_path });
         }
         let bytes = fs::read(&file_path).map_err(|source| CliError::Io {
@@ -543,21 +563,32 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
 
     let mut output = None;
     if let (Some(out_binary), Some(runtime_path)) = (&options.out_binary, &options.runtime_binary) {
-        let runtime_bytes = fs::read(runtime_path).map_err(|source| CliError::Io {
+        let mut runtime_bytes = fs::read(runtime_path).map_err(|source| CliError::Io {
             path: runtime_path.clone(),
             source,
         })?;
+        let name = options.app_name.as_deref().unwrap_or("app");
+        let display_name = options
+            .window
+            .as_ref()
+            .map_or(name, |window| window.title.as_str());
         if crate::bundle::is_mach_o(&runtime_bytes) {
-            let name = options.app_name.as_deref().unwrap_or("app");
-            let display_name = options
-                .window
+            let icon_icns = options
+                .icons
                 .as_ref()
-                .map_or(name, |window| window.title.as_str());
+                .and_then(|icons| icons.app_source.as_ref())
+                .map(crate::icon::build_icns)
+                .transpose()?
+                .flatten();
             let bundle = crate::bundle::write_app_bundle(
                 out_binary,
                 &runtime_bytes,
                 &sqpak,
-                &crate::bundle::BundleInfo { name, display_name },
+                &crate::bundle::BundleInfo {
+                    name,
+                    display_name,
+                    icon_icns: icon_icns.as_deref(),
+                },
                 crate::bundle::Signing::AdHocIfAvailable,
             )?;
             output = Some(RuntimeOutput {
@@ -566,8 +597,29 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
                 bytes: (runtime_bytes.len() + sqpak.len()) as u64,
             });
         } else {
+            if crate::pe_icon::is_pe(&runtime_bytes)
+                && let Some(app_source) = options
+                    .icons
+                    .as_ref()
+                    .and_then(|icons| icons.app_source.as_ref())
+                && let Some(ico) = crate::icon::build_ico(app_source)?
+            {
+                runtime_bytes = crate::pe_icon::embed_pe_icon(&runtime_bytes, &ico)?;
+            }
             let out_binary = windows_executable_path(out_binary, &runtime_bytes);
-            output = Some(write_appended_binary(&out_binary, &runtime_bytes, &sqpak)?);
+            let written = write_appended_binary(&out_binary, &runtime_bytes, &sqpak)?;
+            if crate::icon::is_elf(&runtime_bytes)
+                && let Some(icons) = &options.icons
+                && let Some(linux_png) = crate::icon::build_linux_png(icons)?
+            {
+                crate::icon::write_linux_desktop_files(
+                    &written.executable,
+                    name,
+                    display_name,
+                    &linux_png,
+                )?;
+            }
+            output = Some(written);
         }
     }
 
