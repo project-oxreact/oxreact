@@ -83,6 +83,14 @@ impl StaticRenderer {
         let device_start = crate::StartupSpan::new("device");
         let (device, queue) = connect(adapter).await?;
         drop(device_start);
+        Ok(Self::with_device(adapter, device, queue))
+    }
+
+    pub(crate) fn with_device(
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    ) -> Self {
         let placeholder =
             resources::texture(&device, [1, 1], SCENE_FORMAT).create_view(&Default::default());
         let pipelines = crate::StartupSpan::new("static-pipelines");
@@ -90,7 +98,7 @@ impl StaticRenderer {
         let effects = Effects::new(&device);
         drop(pipelines);
         let _atlas = crate::StartupSpan::new("atlas-init");
-        Ok(Self {
+        Self {
             raster,
             effects,
             resources: Resources::new(&device),
@@ -103,7 +111,7 @@ impl StaticRenderer {
             tiles: None,
             tile_stats: TileStats::default(),
             in_flight: None,
-        })
+        }
     }
 
     pub fn device(&self) -> &wgpu::Device {

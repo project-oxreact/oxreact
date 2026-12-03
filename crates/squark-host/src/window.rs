@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::json;
 use squark_assets::Pack;
 use squark_compositor::HitSnapshots;
-use squark_gpu::{StaticWindowRenderer, WindowSurface};
+use squark_gpu::{SharedWindowRenderer, WindowGraphics, WindowSurface};
 use squark_js::{
     DocumentShutdown,
     document::{DocumentError, DocumentTask, InputResult},
@@ -98,6 +98,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     let mut app = App {
         native,
         windows: WindowRegistry::new(),
+        graphics: Arc::new(WindowGraphics::new(request.gpu_adapter)),
         proxy: events.create_proxy(),
         clipboard: MemoryClipboard::default(),
         file_dialogs: FileDialogQueue::default(),
@@ -286,6 +287,7 @@ struct App {
     settings: WindowSettings,
     native: Option<NativeRuntime>,
     windows: WindowRegistry<WindowState>,
+    graphics: Arc<WindowGraphics>,
     proxy: EventLoopProxy<Event>,
     clipboard: MemoryClipboard,
     file_dialogs: FileDialogQueue,
@@ -324,10 +326,10 @@ impl App {
             let threads = Threads::start(
                 Arc::clone(&window),
                 Arc::clone(&self.pack),
-                &self.request,
+                Arc::clone(&self.graphics),
                 self.native.clone(),
                 &proxy,
-                stores.clone(),
+                self.request.test_control.as_ref().map(|_| stores.clone()),
                 system,
             )?;
             Ok(WindowState::new(
@@ -550,25 +552,24 @@ impl Threads {
     fn start(
         window: Arc<Window>,
         pack: Arc<Pack>,
-        request: &WindowRequest,
+        graphics: Arc<WindowGraphics>,
         native: Option<NativeRuntime>,
         proxy: &WindowProxy,
-        stores: ControlStores,
+        stores: Option<ControlStores>,
         system: WindowSystem,
     ) -> Result<Self, HostError> {
         // macOS and winit's Windows backend hand out the window's native
         // handle only on the main thread. Elsewhere the render thread makes
         // the surface, off the startup path.
         let surface = if cfg!(any(target_os = "macos", windows)) {
-            Some(WindowSurface::new(window.clone()).map_err(|error| failure("GpuError", error))?)
+            Some(
+                graphics
+                    .surface(window.clone())
+                    .map_err(|error| failure("GpuError", error))?,
+            )
         } else {
             None
         };
-        let ControlStores {
-            clipboard,
-            file_dialogs,
-            fullscreen: recorded_fullscreen,
-        } = stores;
         let (document, render, hits) = pipeline::connect();
         let pending_canvas = document.pending_canvas();
         let shutdown = DocumentShutdown::default();
@@ -583,29 +584,26 @@ impl Threads {
             let _ = signal.send(Command::Demand);
         });
 
-        let test_control = request.test_control.is_some();
-        let clipboard = if test_control {
-            ClipboardMode::Memory(clipboard)
-        } else {
-            ClipboardMode::System
-        };
         let canvas = commands.clone();
         let document =
             document.with_canvas(move |request| canvas.send(Command::ReadCanvas(request)).is_ok());
-        let file_dialogs = if test_control {
-            FileDialogMode::Queued(file_dialogs)
-        } else {
-            FileDialogMode::System
-        };
-        // Test-control runs record fullscreen instead of taking over the
-        // desktop.
-        let fullscreen = if test_control {
-            FullscreenMode::Recorded(recorded_fullscreen)
-        } else {
-            let proxy = proxy.clone();
-            FullscreenMode::Window(Box::new(move |id, enter| {
-                proxy.send(WindowUpdate::Fullscreen { id, enter })
-            }))
+        let test_control = stores.is_some();
+        let (clipboard, file_dialogs, fullscreen) = match stores {
+            Some(stores) => (
+                ClipboardMode::Memory(stores.clipboard),
+                FileDialogMode::Queued(stores.file_dialogs),
+                FullscreenMode::Recorded(stores.fullscreen),
+            ),
+            None => {
+                let proxy = proxy.clone();
+                (
+                    ClipboardMode::System,
+                    FileDialogMode::System,
+                    FullscreenMode::Window(Box::new(move |id, enter| {
+                        proxy.send(WindowUpdate::Fullscreen { id, enter })
+                    })),
+                )
+            }
         };
         let window_proxy = proxy.clone();
         let window_sink: WindowSink =
@@ -637,7 +635,6 @@ impl Threads {
             )
         })?;
         *document_thread.lock().unwrap() = Some(document);
-        let preference = request.gpu_adapter;
         let channel = TickChannel::new(tasks.clone(), wake);
         let render_services = RenderServices {
             document: Arc::clone(&document_thread),
@@ -652,7 +649,7 @@ impl Threads {
         let render = spawn("strange-quark", proxy, move |proxy| {
             run_render(
                 window,
-                preference,
+                graphics,
                 requests,
                 channel,
                 render_services,
@@ -696,7 +693,7 @@ struct RenderServices {
     tasks: mpsc::Sender<DocumentTask>,
     pending_canvas: Arc<PendingCanvasRequests>,
     pipeline: RenderPipeline,
-    gpu: Option<StaticWindowRenderer>,
+    gpu: Option<SharedWindowRenderer>,
     /// A surface made on the main thread, for window systems that need it
     /// made there. The render thread makes one otherwise.
     surface: Option<WindowSurface>,
@@ -744,7 +741,7 @@ fn refresh_interval(window: &Window) -> Duration {
 
 fn run_render(
     window: Arc<Window>,
-    preference: GpuAdapter,
+    graphics: Arc<WindowGraphics>,
     requests: mpsc::Receiver<Command>,
     mut channel: TickChannel,
     mut services: RenderServices,
@@ -767,19 +764,18 @@ fn run_render(
     };
     let surface = match services.surface.take() {
         Some(surface) => surface,
-        None => WindowSurface::new(window.clone()).map_err(|error| failure("GpuError", error))?,
+        None => graphics
+            .surface(window.clone())
+            .map_err(|error| failure("GpuError", error))?,
     };
     services.gpu = Some(
-        pollster::block_on(StaticWindowRenderer::new(
-            surface,
-            first.viewport.device,
-            preference,
-        ))
-        .map_err(|error| failure("GpuError", error))?,
+        graphics
+            .renderer(surface, first.viewport.device)
+            .map_err(|error| failure("GpuError", error))?,
     );
     let RenderServices { pipeline, gpu, .. } = &mut services;
     let gpu = gpu.as_mut().unwrap();
-    timeline.set_adapter(gpu.renderer_mut().adapter_name());
+    gpu.with_scene(|scene| timeline.set_adapter(scene.adapter_name()));
     let mut pending = Some(first);
     let mut last_tick = pending;
     let mut viewport = Some(first.viewport);
@@ -907,7 +903,9 @@ fn run_render(
                 request_frame = current_viewport_frame(pipeline, viewport).is_none();
                 capture = Some(next);
             }
-            Ok(Command::ReadCanvas(request)) => pipeline.read_canvas(gpu.renderer_mut(), request),
+            Ok(Command::ReadCanvas(request)) => {
+                gpu.with_scene(|scene| pipeline.read_canvas(scene, request))
+            }
             Ok(Command::Committed) => {
                 if !channel.committed() {
                     break;
@@ -963,7 +961,7 @@ fn run_render(
                 .then(|| squark_gpu::StartupSpan::new("first-resource-drain-and-latch"));
             #[cfg(debug_assertions)]
             puffin::profile_scope!("latch and resolve properties");
-            pipeline.adopt(gpu.renderer_mut(), tick, presented)?
+            gpu.with_scene(|scene| pipeline.adopt(scene, tick, presented))?
         };
         let Some(latched) = latched else {
             timeline.finish_frame(trace, false);
@@ -1159,10 +1157,10 @@ impl Capture {
     fn complete(
         &mut self,
         frame: Option<&squark_paint::CommittedFrame>,
-        gpu: &mut StaticWindowRenderer,
+        gpu: &mut SharedWindowRenderer,
     ) -> bool {
         let reply = if let Some(frame) = frame {
-            match gpu.renderer_mut().render_rgba(frame) {
+            match gpu.with_scene(|scene| scene.render_rgba(frame)) {
                 Ok(rgba) => Reply::Screenshot {
                     size: frame.viewport.device,
                     rgba,
