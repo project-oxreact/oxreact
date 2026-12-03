@@ -20,10 +20,13 @@ through `MessageEvent.source`. The expectations record the source observed
 in each failing subtest, including the backup incumbent stack cases in the
 pinned Chromium.
 
-The `editing-host` subset runs contenteditable reflection in Node and focus-selection in the
-packed runtime. The upstream focus test uses element IDs as Window globals. Its two native
-subtests currently fail at that lookup. The document runner also tests focus and Tab navigation
-with explicit element references.
+The `editing-host` subset runs contenteditable reflection in Node and focus-selection and
+selection/anchor-removal in the packed runtime. Both page tests use element IDs as Window
+globals. All four native subtests currently fail at that lookup. In anchor-removal this
+happens before testdriver starts its drag. Pinned Chromium passes the case that reads the
+anchor before removal. Without that read it returns the remaining child text node
+([Chromium issue 379275917](https://crbug.com/379275917)). Document-runner tests cover host focus, Tab
+navigation and removal of a selected anchor using explicit element references.
 
 ## Lanes
 
@@ -80,8 +83,7 @@ before the request leaves it.
 ## Expected failures
 
 [expected-failures.json](expected-failures.json) has one map per engine,
-`file` or `file::subtest` → the missing feature. `chromium` is empty: a file
-that fails in the pinned Chromium is not imported. A case passes when every
+`file` or `file::subtest` → the observed reason. The Chromium map records reference failures per subtest. A case passes when every
 subtest passes or fails with an expected reason; an expected failure that
 passes makes the run fail as **stale**, so the list stays true.
 

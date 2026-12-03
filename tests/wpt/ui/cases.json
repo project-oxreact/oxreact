@@ -4,7 +4,8 @@
       "html/editing/editing-0/contenteditable/contenteditable-enumerated-ascii-case-insensitive.html"
     ],
     "native": [
-      "html/interaction/focus/focus-selection.html"
+      "html/interaction/focus/focus-selection.html",
+      "selection/anchor-removal.html"
     ]
   },
   "iframes": {
