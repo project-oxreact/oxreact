@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::fragment::{FragmentTree, MirrorRead};
 use crate::journal::Record;
 use crate::render::{FrameTick, Viewport};
-use crate::{NodeId, Point, Rect};
+use crate::{DocumentNode, NodeId, Point, Rect};
 
 /// The decoder owns the journal transaction. This borrowed view lets the
 /// engine consume a validated batch before the caller acknowledges it.
@@ -178,7 +178,10 @@ pub trait DocumentEngine {
 
     /// Resolve a detached `<img>` or `<canvas>` for `DataTransfer.setDragImage`,
     /// uploading its decoded image resource if needed.
-    fn drag_image_fallback(&mut self, _node: NodeId) -> Option<crate::render::DragImageFallback> {
+    fn drag_image_fallback(
+        &mut self,
+        _target: DocumentNode,
+    ) -> Option<crate::render::DragImageFallback> {
         None
     }
 }

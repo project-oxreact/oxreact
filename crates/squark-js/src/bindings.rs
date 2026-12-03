@@ -120,8 +120,8 @@ impl Bridge<'_> {
     }
 
     pub fn set_drag_image(&mut self, raw_id: u32, hotspot: Point, pointer: Point) {
-        let target = NodeId::from_raw(raw_id);
-        if target.is_none() {
+        let node = NodeId::from_raw(raw_id);
+        if node.is_none() {
             let (fragments, mirror) = self.engine.snapshot();
             self.painter.set_drag_image(fragments, mirror, None, None);
             self.overlay_dirty = true;
@@ -130,6 +130,7 @@ impl Bridge<'_> {
         if self.layout().is_err() {
             return;
         }
+        let target = self.painter.document_id().node(node);
         let fallback = self.engine.drag_image_fallback(target);
         let dpr = self.input.tick.viewport.scale;
         let (fragments, mirror) = self.engine.snapshot();

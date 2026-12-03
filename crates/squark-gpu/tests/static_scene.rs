@@ -2244,7 +2244,7 @@ fn drag_image_overlay_composites_translucently_without_invalidating_tiles() {
         squark_paint::build_drag_image(
             &scene.tree,
             &scene.mirror,
-            blue_owner,
+            squark_types::DocumentId::ROOT.node(blue_owner),
             None,
             ResourceSeq(0),
             1.0,

@@ -58,7 +58,7 @@ mod tests {
 
     use squark_paint::{DragOverlay, build_drag_image};
     use squark_types::{
-        NodeId, Point, Rect, Size,
+        DocumentId, NodeId, Point, Rect, Size,
         fragment::{
             AtomId, DisplayKind, Edges, Fragment, FragmentContent, FragmentId, FragmentKind,
             FragmentTree, Links, MirrorRead, NodeKind, NodeRead, PaintColor, PaintValues,
@@ -171,7 +171,7 @@ mod tests {
         assert!(!compositor.latch_overlay(ResourceSeq(0)));
 
         // Set a detached fallback drag image via Painter.
-        let detached = NodeId::new(5, 0).unwrap();
+        let detached = DocumentId::ROOT.node(NodeId::new(5, 0).unwrap());
         painter.set_drag_image(
             &tree,
             &mirror,
@@ -182,6 +182,7 @@ mod tests {
                 dpr: 1.0,
             }),
             Some(DragImageFallback::Image {
+                document: DocumentId::ROOT,
                 key: ImageKey(1),
                 size: Size {
                     width: 16.0,
@@ -241,6 +242,7 @@ mod tests {
                 &mirror,
                 detached,
                 Some(DragImageFallback::Image {
+                    document: DocumentId::ROOT,
                     key: ImageKey(9),
                     size: Size {
                         width: 10.0,

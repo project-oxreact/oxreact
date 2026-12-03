@@ -9,7 +9,7 @@ use std::{
 };
 
 use squark_types::{
-    NodeId, Point, Rect, Size,
+    DocumentNode, NodeId, Point, Rect, Size,
     fragment::{
         self as css, FragmentId, FragmentKind, FragmentTree, MirrorRead,
         PaintColor as CssPaintColor, PaintValues,
@@ -70,7 +70,7 @@ fn next_id() -> u64 {
 pub fn build_drag_image(
     fragments: &FragmentTree,
     mirror: &dyn MirrorRead,
-    target: NodeId,
+    target: DocumentNode,
     fallback: Option<DragImageFallback>,
     resource_updates: ResourceSeq,
     dpr: f64,
@@ -115,7 +115,7 @@ fn union_rect(a: Option<Rect>, b: Rect) -> Option<Rect> {
 fn build_from_fragments(
     fragments: &FragmentTree,
     mirror: &dyn MirrorRead,
-    target: NodeId,
+    target: DocumentNode,
     resource_updates: ResourceSeq,
     dpr: f64,
 ) -> Option<DragImage> {
@@ -132,7 +132,7 @@ fn build_from_fragments(
             continue;
         };
         if fragment.kind != FragmentKind::Viewport
-            && is_descendant_or_self(mirror, fragment.owner, target)
+            && is_descendant_or_self(mirror, fragment.owner, target.node)
         {
             roots.push(id);
             continue;
@@ -218,7 +218,9 @@ fn build_from_fragments(
         ime_area: None,
         generation: 0,
     };
-    let mut frame = crate::build_frame(&sub_tree, mirror, resource_updates, dpr).ok()?;
+    let mut frame =
+        crate::build_frame_for_document(target.document, &sub_tree, mirror, resource_updates, dpr)
+            .ok()?;
     if frame.display_list.is_empty() {
         return None;
     }
@@ -239,11 +241,16 @@ fn build_from_fallback(
     fallback: DragImageFallback,
     resource_updates: ResourceSeq,
 ) -> Option<DragImage> {
-    let (source, size) = match fallback {
-        DragImageFallback::Image { key, size } => (ImageSource::Decoded(key), size),
+    let (document, source, size) = match fallback {
+        DragImageFallback::Image {
+            document,
+            key,
+            size,
+        } => (document, ImageSource::Decoded(key), size),
         DragImageFallback::Canvas { id, size } => (
+            id.document,
             ImageSource::Canvas {
-                id,
+                id: id.node,
                 version: resource_updates,
             },
             size,
@@ -260,7 +267,7 @@ fn build_from_fallback(
     );
     let src = Rect::new(0.0, 0.0, size.width, size.height);
     let item = DisplayItem {
-        document: squark_types::DocumentId::ROOT,
+        document,
         id: ItemId(FragmentId(1), 0),
         bounds: dst,
         properties: PropertyRefs::default(),
@@ -434,8 +441,15 @@ mod tests {
             generation: 1,
         };
 
-        let image = build_drag_image(&tree, &mirror, target, None, ResourceSeq(3), 1.0)
-            .expect("target subtree should produce a drag image");
+        let image = build_drag_image(
+            &tree,
+            &mirror,
+            squark_types::DocumentId::ROOT.node(target),
+            None,
+            ResourceSeq(3),
+            1.0,
+        )
+        .expect("target subtree should produce a drag image");
         assert_eq!(
             image.size,
             Size {
@@ -485,13 +499,24 @@ mod tests {
             generation: 1,
         };
 
-        assert!(build_drag_image(&tree, &mirror, detached, None, ResourceSeq(1), 1.0).is_none());
+        assert!(
+            build_drag_image(
+                &tree,
+                &mirror,
+                squark_types::DocumentId::ROOT.node(detached),
+                None,
+                ResourceSeq(1),
+                1.0
+            )
+            .is_none()
+        );
 
         let img = build_drag_image(
             &tree,
             &mirror,
-            detached,
+            squark_types::DocumentId::ROOT.node(detached),
             Some(DragImageFallback::Image {
+                document: squark_types::DocumentId::ROOT,
                 key: ImageKey(42),
                 size: Size {
                     width: 24.0,
@@ -520,9 +545,9 @@ mod tests {
         let canvas = build_drag_image(
             &tree,
             &mirror,
-            detached,
+            squark_types::DocumentId::ROOT.node(detached),
             Some(DragImageFallback::Canvas {
-                id: detached,
+                id: squark_types::DocumentId::ROOT.node(detached),
                 size: Size {
                     width: 64.0,
                     height: 32.0,

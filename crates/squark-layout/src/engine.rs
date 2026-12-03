@@ -1084,14 +1084,18 @@ impl DocumentEngine for StaticDocument<'_> {
 
     fn drag_image_fallback(
         &mut self,
-        node: NodeId,
+        target: squark_types::DocumentNode,
     ) -> Option<squark_types::render::DragImageFallback> {
         use squark_assets::ElementImage;
         use squark_types::{Size, render::DragImageFallback};
 
+        if target.document != self.uploads.document() {
+            return None;
+        }
+        let node = target.node;
         if let Some([width, height]) = self.document.canvas_bitmap_size(node) {
             return (width > 0 && height > 0).then_some(DragImageFallback::Canvas {
-                id: node,
+                id: target,
                 size: Size {
                     width: width as f32,
                     height: height as f32,
@@ -1116,6 +1120,7 @@ impl DocumentEngine for StaticDocument<'_> {
             .canvas_images(self.layout.images_mut(), vec![key])
             .ok()?;
         Some(DragImageFallback::Image {
+            document: target.document,
             key,
             size: Size {
                 width: width as f32,
