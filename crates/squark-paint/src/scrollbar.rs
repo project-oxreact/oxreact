@@ -21,6 +21,7 @@ const BUTTONS: [Part; 4] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scrollbar {
     pub appearance: Arc<ScrollbarAppearance>,
+    pub dark_surface: bool,
     /// The corner has no scrolling axis.
     pub axis: Option<ScrollAxis>,
 }
@@ -96,6 +97,15 @@ impl ScrollbarGeometry {
             None
         }
     }
+}
+
+pub(crate) fn dark_background(color: PaintColor) -> bool {
+    let [r, g, b, a] = color
+        .dynamic()
+        .convert(color::ColorSpaceTag::Srgb)
+        .components;
+    let lightness = (r.max(g).max(b) + r.min(g).min(b)) * 0.5;
+    1. - a + a * lightness < 0.5
 }
 
 impl Scrollbar {
@@ -207,9 +217,16 @@ impl Scrollbar {
         let limits = node.offset_limits()[axis as usize];
         let range = limits[1] - limits[0];
         let viewport = axis.length(node.scrollport);
-        let min = self
-            .style(Part::Thumb, interaction)
-            .map_or(if fluent { 17.0 } else { 20.0 }, |s| s.length);
+        let min = self.style(Part::Thumb, interaction).map_or(
+            if skin.overlay {
+                26.0
+            } else if fluent {
+                17.0
+            } else {
+                20.0
+            },
+            |s| s.length,
+        );
         let size = if range > 0.0 {
             (track_length * viewport / (viewport + range))
                 .round()
@@ -226,7 +243,12 @@ impl Scrollbar {
         } else {
             0.0
         };
-        let thumb = axis.slice(track, (track_length - size) * fraction, size);
+        let start = (track_length - size) * fraction;
+        let thumb = axis.slice(
+            track,
+            if skin.overlay { start.floor() } else { start },
+            size,
+        );
         Some(ScrollbarGeometry {
             buttons,
             track,
@@ -296,13 +318,19 @@ impl Scrollbar {
             gray(if fluent { 252 } else { 250 }),
         ]);
         if skin.overlay {
+            if skin.colors.is_none() {
+                thumb = gray(if self.dark_surface { 255 } else { 0 });
+                thumb.rgba[3] = 128. / 255.;
+                track = gray(if self.dark_surface { 48 } else { 248 });
+                track.rgba[3] = 2. / 3.;
+            }
             track.rgba[3] *= interaction.overlay_opacity * interaction.expansion;
         }
         if track.rgba[3] > 0.0 {
             draw(plain(bounds), track, blank);
         }
         let Some(g) = geometry else { return };
-        if !fluent && !skin.overlay && skin.colors.is_none() {
+        if !fluent && track.rgba[3] > 0. && skin.colors.is_none() {
             let edge = match g.axis {
                 ScrollAxis::Horizontal => {
                     Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width, 1.)
@@ -319,8 +347,18 @@ impl Scrollbar {
                     Rect::new(bounds.max_x() - 1., bounds.origin.y, 1., bounds.size.height)
                 }
             };
-            draw(plain(edge), gray(232), blank);
-            draw(plain(far), gray(237), blank);
+            let (near_color, far_color) = if skin.overlay {
+                let mut edge = gray(if self.dark_surface { 255 } else { 0 });
+                let mut far = edge;
+                let opacity = interaction.overlay_opacity * interaction.expansion;
+                edge.rgba[3] = opacity * if self.dark_surface { 0.17 } else { 0.10 };
+                far.rgba[3] = opacity * if self.dark_surface { 0.13 } else { 0.055 };
+                (edge, far)
+            } else {
+                (gray(232), gray(237))
+            };
+            draw(plain(edge), near_color, blank);
+            draw(plain(far), far_color, blank);
         }
         if fluent {
             for (index, rect) in g
@@ -360,7 +398,14 @@ impl Scrollbar {
         if g.axis.length(g.thumb) <= 0.0 {
             return;
         }
-        let (near, far) = if fluent {
+        let (near, far) = if skin.overlay {
+            let inset = if skin.thin { 1. } else { 3. };
+            if g.axis == ScrollAxis::Vertical && skin.left {
+                (2., inset)
+            } else {
+                (inset, 2.)
+            }
+        } else if fluent {
             if skin.thin { (2., 2.) } else { (3., 3.) }
         } else if skin.thin {
             (3., 2.)
@@ -376,13 +421,16 @@ impl Scrollbar {
             // AppKit insets the drawn knob inside the draggable thumb, up
             // to three pixels at each end, keeping an 18px minimum knob.
             let length = g.axis.length(thumb_rect);
-            let inset = (length - 18.).clamp(0., 6.);
+            let inset = (length - 18.).clamp(0., if skin.overlay { 4. } else { 6. });
             thumb_rect = g
                 .axis
                 .slice(thumb_rect, (inset / 2.).round(), length - inset);
         }
         let radius = 0.5 * thumb_rect.size.width.min(thumb_rect.size.height);
-        if interaction.part == Some(Part::Thumb) && interaction.state != State::Rest {
+        if !skin.overlay
+            && interaction.part == Some(Part::Thumb)
+            && interaction.state != State::Rest
+        {
             thumb = if fluent {
                 highlighted(thumb, track, skin.colors.is_some())
             } else {
@@ -570,6 +618,7 @@ mod tests {
         });
         for axis in [ScrollAxis::Horizontal, ScrollAxis::Vertical] {
             let bar = Scrollbar {
+                dark_surface: false,
                 appearance: appearance.clone(),
                 axis: Some(axis),
             };
@@ -597,6 +646,7 @@ mod tests {
         }
         node.overflow = port;
         let bar = Scrollbar {
+            dark_surface: false,
             appearance,
             axis: Some(ScrollAxis::Vertical),
         };

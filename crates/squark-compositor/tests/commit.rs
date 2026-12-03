@@ -454,6 +454,10 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     assert!(compositor.mark_presented());
     let state = |hits: &HitSnapshots| hits.latest().unwrap().scrolls[1].scrollbar_interaction[1];
     assert_eq!(state(&snapshots).overlay_opacity, 1.);
+    assert_eq!(
+        snapshots.latest().unwrap().scrolls[1].scrollbar_interaction[0].overlay_opacity,
+        0.
+    );
     let thumb = squark_compositor::ScrollbarTarget {
         owner: NodeId::NONE,
         slot: 1,
@@ -461,6 +465,7 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     };
     compositor.set_scrollbar_targets(Some(thumb), Some(thumb));
     let later = |ms| now + std::time::Duration::from_millis(ms);
+    assert!(compositor.latch_animations(later(50)).running);
     compositor.latch_animations(later(200));
     assert!(compositor.mark_presented());
     assert_eq!(state(&snapshots).expansion, 1.);

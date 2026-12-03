@@ -2081,3 +2081,55 @@ fn mac_legacy_scrollbars_inset_the_knob_and_respect_authored_track_colors() {
         pixels.near(112, 20, track, 1);
     }
 }
+
+#[test]
+fn mac_overlay_knob_contrasts_with_its_owner_and_expands_over_content() {
+    use squark_types::{engine::ScrollbarTheme, fragment::ScrollbarAppearance};
+    let Some(mut gpu) = gpu() else { return };
+    for (background, knob) in [(0., 128), (1., 127)] {
+        let mut style = solid(color(background, background, background));
+        style.box_paint.scrollbars = Some(Arc::new(ScrollbarAppearance {
+            theme: ScrollbarTheme::MacOverlay,
+            overlay: true,
+            thin: false,
+            left: false,
+            thickness: [15., 15.],
+            colors: None,
+            custom: None,
+        }));
+        let mut scene = Scene::new([120, 120], 1., style);
+        let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+        root.scroll = Some(ScrollFrame {
+            owner: root.owner,
+            offset: Point { x: 0., y: 30. },
+            generation: 1,
+            scrollport: Rect::new(0., 0., 120., 120.),
+            content: Rect::new(0., 0., 250., 520.),
+            gutter: Default::default(),
+            scroll_x: true,
+            scroll_y: true,
+            clip_x: true,
+            clip_y: true,
+        });
+        let mut frame = scene.commit(ResourceSeq(0));
+        frame.frame.property_trees.scrolls[1].scrollbar_interaction[1].overlay_opacity = 1.;
+        assert_tiles_equal(&mut gpu, &frame);
+        let pixels = Pixels {
+            width: 120,
+            data: gpu.render_rgba(&frame).unwrap(),
+        };
+        let bg = (background * 255.) as u8;
+        assert_eq!(pixels.at(110, 14), [bg, bg, bg, 255]);
+        assert_eq!(pixels.at(115, 14), [knob, knob, knob, 255]);
+        assert_eq!(pixels.at(115, 30), [bg, bg, bg, 255]);
+        frame.frame.property_trees.scrolls[1].scrollbar_interaction[1].expansion = 1.;
+        assert_tiles_equal(&mut gpu, &frame);
+        let pixels = Pixels {
+            width: 120,
+            data: gpu.render_rgba(&frame).unwrap(),
+        };
+        assert_ne!(pixels.at(104, 14), [bg, bg, bg, 255]);
+        assert_eq!(pixels.at(109, 14), pixels.at(115, 14));
+        assert_ne!(pixels.at(115, 14), pixels.at(118, 14));
+    }
+}

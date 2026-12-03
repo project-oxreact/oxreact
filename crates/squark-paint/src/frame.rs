@@ -485,6 +485,8 @@ fn scrollbar_items(fragment: &Fragment) -> impl Iterator<Item = (Rect, crate::Sc
             return None;
         }
         let bar = crate::Scrollbar {
+            dark_surface: appearance.overlay
+                && crate::scrollbar::dark_background(fragment.style.background),
             appearance: appearance.clone(),
             axis,
         };

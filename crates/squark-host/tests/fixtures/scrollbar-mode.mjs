@@ -36,7 +36,7 @@ try {
     const sheet = document.head.appendChild(document.createElement("style"));
     sheet.textContent = "#port{position:absolute;left:0;top:0;width:120px;height:120px;overflow:auto}" +
       "#content{width:250px;height:520px}#port::-webkit-scrollbar{width:23px;height:11px}" +
-      "#port::-webkit-scrollbar-track{background:blue}#port::-webkit-scrollbar-thumb{background:red}" +
+      "#port::-webkit-scrollbar-track{background:blue}#port::-webkit-scrollbar-thumb{background:red;height:23px}" +
       "#port::-webkit-scrollbar-thumb:hover{background:lime}#port::-webkit-scrollbar-thumb:active{background:yellow}";
     document.getElementById("field").focus();
     globalThis.events = [];
