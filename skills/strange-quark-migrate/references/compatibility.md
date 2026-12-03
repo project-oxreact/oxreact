@@ -27,6 +27,7 @@ fallback. Code that calls an API without checking first throws.
 | Graphics | `<img>` (PNG, JPEG, WebP, GIF; AVIF is not decoded yet), inline SVG, Canvas 2D on Vello (the method set Excalidraw uses: paths, `Path2D`, text, `drawImage`, transforms, clip, dashes, alpha, filter, `getImageData`, `toBlob`), FontFace and `document.fonts` with WOFF2 |
 | Forms | Text, number, password, checkbox, radio and range inputs; textarea; select; button; label; form submit |
 | Files | `<input type=file>` opens a native open dialog. `<a download>` opens a native save dialog. `navigator.clipboard` |
+| Windows | App routes open in independent native windows. The opener and returned proxy exchange structured-cloned messages |
 | Navigation | History API (in memory), `location`, `<a href>` routed to the app or to the system browser |
 | WebAssembly | Yes, through V8 |
 | CSS | Everything Stylo parses for selectors and values, including `:has()`, `@layer`, `@property`, custom properties, `color-mix()` and `oklch()`. Layout: block, inline, flex, grid, tables, all positions, overflow, sticky, `aspect-ratio`. Text: `@font-face` matching by weight, style and `unicode-range`, synthetic bold and italic, `ex`/`ch`/`cap` from the font. Paint: gradients, borders, radius, shadows, transforms, opacity, filter, `backdrop-filter`, blend modes, `clip-path`. Transitions and `@keyframes`. Tailwind v4 |
@@ -52,7 +53,6 @@ These are undefined or ignored today, and a later release may add them:
   view transitions
 - `<video>` and `<audio>`
 - `navigator.gpu` (WebGPU)
-- Multiple windows
 
 ## Not planned
 

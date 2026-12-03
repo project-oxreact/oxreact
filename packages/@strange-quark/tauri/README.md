@@ -20,8 +20,9 @@ export default defineConfig({
 });
 ```
 
-`tauri()` only fills in squark.config's generic `preludes` option; with a
-JSON config, write it out:
+`tauri()` fills in the `preludes` option. Pass `label: "workbench"` to
+also set `primaryWindowLabel`. For a JSON config with the default label,
+use this prelude.
 
 ```json
 "preludes": [{ "file": "@strange-quark/tauri/dist/tauri.classic.js",
@@ -31,7 +32,8 @@ JSON config, write it out:
 | Tauri | Strange Quark |
 | --- | --- |
 | app commands (`invoke`) | the native module's commands |
-| `listen` / `once` / `emit` | native module events; frontend emits stay in the page |
+| `WebviewWindow` | Open an app route with a unique label. Creation settles on first presentation. Lookup, list, metadata, title, zoom, focus, close and destroy address live windows |
+| `listen` / `once` / `emit` / `emitTo` | App-wide and target-filtered events across native windows |
 | `plugin:clipboard-manager` text | `navigator.clipboard` |
 | `plugin:opener\|open_url` | the system browser |
 | `plugin:webview\|set_webview_zoom` | page zoom |

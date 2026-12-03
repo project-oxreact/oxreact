@@ -32,7 +32,7 @@ removes the shell, and replaces what the shell gave the renderer.
 | Reading or writing arbitrary paths, watching folders, spawning processes, native addons, SQLite through `better-sqlite3` | No web equivalent. **Stub** | stub |
 | `Menu`, `Tray`, `globalShortcut`, `autoUpdater`, `powerMonitor`, `Notification`, deep links, protocol handlers | No equivalent in Strange Quark's first release. **Stub**. In-app keyboard shortcuts on `window` keydown still work | stub |
 | `BrowserWindow` size, title, minimum size | `squark.config.ts` `window` | mechanical |
-| Several windows | Not supported. One window; see `compatibility.md` | stub, or blocked if central |
+| Several windows | Open same-origin app routes with `window.open` or native `app.create_window`. Port cross-window DOM access to messages | behavioural |
 
 4. **Write the stubs** in `src/strange-quark-stubs/electron-api.ts`. Implement
    the same TypeScript interface the preload exposed, and install them

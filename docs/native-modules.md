@@ -105,6 +105,9 @@ The app handle also gives you:
 | --- | --- |
 | `app.state::<T>()`, `app.manage(value)` | Read or add managed state at run time |
 | `app.window().set_title(..)`, `.set_zoom(..)`, `.close()`, `.relaunch()`, `.exit(code)` | Control the window and the process |
+| `app.create_window(options).await` | Open the app entry or an app route and return its window handle after first presentation |
+| `app.window_by_label("editor")` | Look up the live window with this label |
+| `app.window().emit(event, payload)` | Deliver a module event to the calling window. `app.emit` reaches all attached windows |
 | `app.window().set_menu(Some(menu))` | Set the window's menu (see [Menus](#menus)) |
 | `app.dialog(DialogRequest::PickFiles { .. })` | Open a native file, folder or save dialog. It blocks the calling thread until the user answers, so call it from a sync command or `spawn_blocking`, never from an async command. Returns absolute paths, or `None` if cancelled |
 | `app.open_url(url)` | Open an `http`, `https` or `mailto` URL in the system's handler |
@@ -219,6 +222,24 @@ BroadcastChannel. Dedicated workers can join these channels too. Object
 URLs work across same-origin windows until revoked or their creating realm
 is destroyed.
 
+Rust commands receive an `App` bound to the caller. A menu or close hook
+receives the window that triggered it. A captured `Window` keeps its
+original ID when focus changes or another window reuses its label.
+
+```rust
+let editor = app.create_window(squark_native::WindowOptions {
+    label: Some("editor".into()),
+    url: Some("/editor".into()),
+    title: Some("Draft".into()),
+    ..Default::default()
+}).await?;
+editor.emit("draft-ready", 42).map_err(|e| e.to_string())?;
+```
+
+`editor.request_close()` runs the window’s close handlers.
+`editor.close()` closes it directly. On Linux and Windows the process
+exits after the last window closes.
+
 ## Menus
 
 A module (`app.window().set_menu(...)`) or the page (`window.setMenu(...)`)
@@ -286,6 +307,29 @@ export default defineConfig({
   },
 });
 ```
+
+Use `tauri({ module: "app", label: "workbench" })` to set the primary
+label. Each window’s Tauri metadata reports its own label.
+
+```ts
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+
+const editor = new WebviewWindow("editor", { url: "/editor", title: "Draft" });
+await editor.once("tauri://created", () => console.log("Editor is visible"));
+await editor.once("tauri://error", event => console.error(event.payload));
+```
+
+`WebviewWindow.getByLabel` and `getAll` look up live windows. Title, zoom,
+focus, close and destroy address the handle’s label. A duplicate label or
+unsupported URL rejects creation. Labels become available again after
+close. `emit` reaches all listeners for an event. `emitTo("editor", …)`
+selects listeners registered for that label and global event listeners,
+even when a listener was registered from a different window.
+
+On the Rust side, use `WebviewWindowBuilder::new(&app, label,
+WebviewUrl::App(path))` and `.build()` in a blocking command. In async
+work use `.build_async().await`. Menu and close hooks run on the event
+loop, so spawn the async operation from those hooks.
 
 The step-by-step port, with the table of Tauri features and their
 equivalents, is in the migration skill's
