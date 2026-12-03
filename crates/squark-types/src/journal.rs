@@ -7,6 +7,8 @@
 //! squark-dom's encoder (JavaScript) and squark-journal's decoder (Rust) must agree
 //! with this file byte for byte.
 
+use crate::NodeId;
+
 /// The size of one record in bytes.
 pub const RECORD_SIZE: usize = 16;
 pub const BATCH_HEADER_SIZE: usize = 16;
@@ -181,7 +183,7 @@ impl ListenerFlags {
 }
 
 /// Opcodes. 0x01–0x0F are listed in docs/architecture.md §4; the comments on
-/// 0x10–0x1B give their operands.
+/// 0x10–0x1C give their operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Opcode {
@@ -235,6 +237,8 @@ pub enum Opcode {
     /// Document or shadow root NodeId, then a constructed stylesheet id to
     /// append to its adopted stylesheets, or zero to clear them, and zero.
     AdoptSheet = 0x1B,
+    /// Anchor, focus, side-table index. Zero endpoints and NO_STRING clear it.
+    DocumentSelection = 0x1C,
 }
 
 impl Opcode {
@@ -268,6 +272,7 @@ impl Opcode {
             0x19 => AssignSlot,
             0x1A => CreateSheet,
             0x1B => AdoptSheet,
+            0x1C => DocumentSelection,
             _ => return None,
         })
     }
@@ -281,6 +286,65 @@ pub struct Record {
     pub a: u32,
     pub b: u32,
     pub c: u32,
+}
+
+/// Light-DOM boundary offsets count children or UTF-16 units. Anchor and focus
+/// preserve selection direction. Upstream affinity applies to the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentSelection {
+    pub anchor: (NodeId, u32),
+    pub focus: (NodeId, u32),
+    pub host: Option<NodeId>,
+    pub caret: bool,
+    pub upstream: bool,
+}
+
+impl DocumentSelection {
+    pub const CARET: u8 = 1;
+    pub const UPSTREAM: u8 = 2;
+
+    /// Unpack the three raw little-endian words carried as six UTF-16 units.
+    /// Callers validate node generations and the mirror validates boundaries.
+    pub fn decode(
+        record: Record,
+        units: Option<impl ExactSizeIterator<Item = u16>>,
+    ) -> Result<Option<Self>, &'static str> {
+        if record.op != Opcode::DocumentSelection
+            || record.flags & !(Self::CARET | Self::UPSTREAM) != 0
+        {
+            return Err("document selection flags or opcode");
+        }
+        if record.c == NO_STRING {
+            return if (record.a, record.b, record.flags) == (0, 0, 0) {
+                Ok(None)
+            } else {
+                Err("invalid selection clear")
+            };
+        }
+        let mut units = units
+            .filter(|u| u.len() == 6)
+            .ok_or("selection payload length")?;
+        let mut word =
+            || u32::from(units.next().unwrap()) | (u32::from(units.next().unwrap()) << 16);
+        let anchor = (NodeId::from_raw(record.a), word());
+        let focus = (NodeId::from_raw(record.b), word());
+        let host = NodeId::from_raw(word());
+        let caret = record.flags & Self::CARET != 0;
+        if anchor.0.slot() == 0
+            || focus.0.slot() == 0
+            || (!host.is_none() && host.slot() == 0)
+            || (caret && (anchor != focus || host.is_none()))
+        {
+            return Err("invalid selection endpoints or caret");
+        }
+        Ok(Some(Self {
+            anchor,
+            focus,
+            host: (!host.is_none()).then_some(host),
+            caret,
+            upstream: record.flags & Self::UPSTREAM != 0,
+        }))
+    }
 }
 
 /// Why a record could not be decoded.
@@ -343,7 +407,7 @@ mod tests {
 
     #[test]
     fn every_opcode_round_trips() {
-        for b in 0x01..=0x1Bu8 {
+        for b in 0x01..=0x1Cu8 {
             let op = Opcode::from_u8(b).unwrap();
             let r = Record {
                 op,

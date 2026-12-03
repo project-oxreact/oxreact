@@ -128,3 +128,18 @@ test("the encoder validates operands and clears flags when it reuses the record 
   assert.equal(journal.flush(), 1);
   assert.deepEqual(headers, [0x0100 | Opcode.SetStyle, Opcode.ScrollTo]);
 });
+
+test("document selection and its raw UTF-16 payload survive record rollover together", () => {
+  const batches = [];
+  const journal = new Journal((buffer, length) => {
+    batches.push(Buffer.from(new Uint8Array(buffer, 0, length)));
+    return new DataView(buffer).getUint32(0, true) / 16;
+  });
+  for (let i = 0; i < 4096; ++i) journal.record(Opcode.Listeners, 0, 0, 0);
+  journal.documentSelection({ anchor: 1, focus: 2, anchorOffset: 0x10002, focusOffset: 0xd800,
+    host: 0, upstream: true, caret: false });
+  journal.documentSelection(null);
+  journal.flush();
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[1], fixture("document-selection"));
+});
