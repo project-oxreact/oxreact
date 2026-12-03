@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use markup5ever::{LocalName, Namespace, ns};
 use squark_journal::{BatchDecoder, DecodedBatch, JournalError};
 use squark_types::journal::{
-    FOCUS_BLUR, FOCUS_PREVENT_SCROLL, NO_STRING, Opcode, Record, SELECTION_BACKWARD,
-    STYLE_IMPORTANT,
+    DocumentSelection, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, NO_STRING, Opcode, Record,
+    SELECTION_BACKWARD, STYLE_IMPORTANT,
 };
 use squark_types::{NodeId, Point};
 
@@ -55,6 +55,7 @@ struct Changes<'a> {
     sheets: BTreeMap<u32, Vec<Box<[u16]>>>,
     listeners: u8,
     focused: Option<NodeId>,
+    selection: Option<DocumentSelection>,
     scroll_commands: Vec<ScrollCommand>,
     image_sources: Vec<ImageSource>,
     released: Vec<NodeId>,
@@ -102,6 +103,7 @@ impl Document {
             sheets: BTreeMap::new(),
             listeners: self.window_listeners,
             focused: self.focused,
+            selection: self.document_selection,
             scroll_commands: Vec::new(),
             image_sources: Vec::new(),
             released: Vec::new(),
@@ -109,8 +111,25 @@ impl Document {
             relocated: BTreeSet::new(),
         };
         let applied = records.len() as u32;
+        let mut recheck_selection = false;
         for record in records {
             changes.apply(record, &string)?;
+            match record.op {
+                Opcode::DocumentSelection => recheck_selection = false,
+                Opcode::Remove | Opcode::Insert | Opcode::SetText | Opcode::Release => {
+                    recheck_selection = changes.selection.is_some();
+                }
+                _ => {}
+            }
+        }
+        // A compound DOM edit can cross a batch boundary before its repaired
+        // projection arrives. Drop offsets and generations that ceased to exist.
+        if recheck_selection
+            && changes
+                .selection
+                .is_some_and(|s| changes.validate_selection(s).is_err())
+        {
+            changes.selection = None;
         }
 
         let Changes {
@@ -119,6 +138,7 @@ impl Document {
             sheets,
             listeners,
             focused,
+            selection,
             scroll_commands,
             image_sources,
             released,
@@ -127,6 +147,7 @@ impl Document {
             ..
         } = changes;
         self.batch_rendered = !sheets.is_empty()
+            || selection != self.document_selection
             || focused != self.focused
             || !image_sources.is_empty()
             || self.renders(&slots);
@@ -134,6 +155,7 @@ impl Document {
         self.sheets.extend(sheets);
         self.window_listeners = listeners;
         self.focused = focused;
+        self.document_selection = selection;
         self.scroll_commands.extend(scroll_commands);
         self.image_sources.extend(image_sources);
         for (parent, change) in child_lists {
@@ -319,6 +341,9 @@ impl Changes<'_> {
         let invalid = ReplayError::InvalidRecord(op);
         let string = |i| lookup_string(i).ok_or(ReplayError::MissingString(i));
         let valid_flags = match op {
+            Opcode::DocumentSelection => {
+                flags & !(DocumentSelection::CARET | DocumentSelection::UPSTREAM) == 0
+            }
             Opcode::SetStyle => flags & !STYLE_IMPORTANT == 0,
             Opcode::SetSelection => flags & !SELECTION_BACKWARD == 0,
             Opcode::FontFace => flags <= 2,
@@ -463,6 +488,19 @@ impl Changes<'_> {
                 }
                 element.value = Some(value);
                 self.mark_dirty(id)
+            }
+            Opcode::DocumentSelection => {
+                let payload = (c != NO_STRING).then(|| string(c)).transpose()?;
+                let selection = DocumentSelection::decode(
+                    record,
+                    payload.as_deref().map(|s| s.iter().copied()),
+                )
+                .map_err(|_| invalid)?;
+                if let Some(value) = selection {
+                    self.validate_selection(value)?;
+                }
+                self.selection = selection;
+                Ok(())
             }
             Opcode::SetSelection if b <= c => {
                 let element = self.element_mut(id)?;
@@ -718,6 +756,39 @@ impl Changes<'_> {
             self.image_sources.push(change);
         }
         self.mark_dirty(id)
+    }
+
+    fn validate_selection(&self, selection: DocumentSelection) -> Result<(), ReplayError> {
+        let invalid = ReplayError::InvalidRecord(Opcode::DocumentSelection);
+        if let Some(host) = selection.host
+            && self.node(host)?.element().is_none()
+        {
+            return Err(invalid);
+        }
+        for ((id, offset), host) in [(selection.anchor, None), (selection.focus, selection.host)] {
+            let node = self.node(id)?;
+            let length = match &node.kind {
+                NodeKind::Text(text) | NodeKind::Comment(text) => text.len(),
+                NodeKind::Document | NodeKind::Element(_) => node.children.len(),
+                _ => return Err(invalid),
+            };
+            if offset as usize > length {
+                return Err(invalid);
+            }
+            let mut ancestor = node;
+            let mut inside_host = host.is_none();
+            loop {
+                inside_host |= Some(ancestor.id) == host;
+                if ancestor.id == self.document.root {
+                    break;
+                }
+                ancestor = self.node(ancestor.parent.ok_or(invalid)?)?;
+            }
+            if !inside_host {
+                return Err(invalid);
+            }
+        }
+        Ok(())
     }
 
     fn node(&self, id: NodeId) -> Result<&DomNode, ReplayError> {
@@ -1063,6 +1134,135 @@ mod tests {
             Err(ReplayError::Journal(_))
         ));
         assert_eq!(doc.text(next), Some(SURROGATE));
+    }
+
+    #[test]
+    fn document_selection_replays_in_order_and_rolls_back_on_invalid_boundaries() {
+        let (mut doc, mut decoder) = setup();
+        let mut writer = BatchWriter::new();
+        let tag = writer
+            .intern(squark_types::journal::AtomKind::Tag, &[100])
+            .unwrap();
+        writer
+            .record(Opcode::CreateElement, 0, CHILD, tag, 0)
+            .unwrap();
+        writer.record(Opcode::Insert, 0, ROOT, CHILD, 0).unwrap();
+        writer.record(Opcode::CreateText, 0, TEXT, "💡", 0).unwrap();
+        writer.record(Opcode::Insert, 0, CHILD, TEXT, 0).unwrap();
+        let payload: &[u16] = &[2, 0, 0, 0, CHILD as u16, 0];
+        writer
+            .record(Opcode::DocumentSelection, 2, TEXT, CHILD, payload)
+            .unwrap();
+        doc.apply_journal(&mut decoder, &writer.finish()[0])
+            .unwrap();
+        let saved = doc.document_selection().unwrap();
+        assert_eq!(saved.anchor, (NodeId::from_raw(TEXT), 2));
+        assert_eq!(saved.focus, (NodeId::from_raw(CHILD), 0));
+        assert_eq!(saved.host, Some(NodeId::from_raw(CHILD)));
+        assert!(saved.upstream && !saved.caret);
+
+        let direct = |doc: &mut Document, records: &[Record], units: &[u16]| {
+            doc.apply_decoded(squark_types::engine::DecodedBatch {
+                records,
+                strings: &[units],
+                staged_bytes: &[],
+            })
+        };
+        let clear = Record {
+            op: Opcode::DocumentSelection,
+            flags: 0,
+            a: 0,
+            b: 0,
+            c: NO_STRING,
+        };
+        let set = Record {
+            flags: 0,
+            a: TEXT,
+            b: CHILD,
+            c: 0,
+            ..clear
+        };
+        for (bad, units) in [
+            (set, &[3, 0, 0, 0, 0, 0][..]),       // UTF-16 offset
+            (set, &[0, 0, 2, 0, 0, 0]),           // child index
+            (set, &[0, 0, 0, 0, TEXT as u16, 0]), // host kind
+            (Record { b: ROOT, ..set }, payload), // focus outside host
+            (Record { flags: 1, ..set }, payload),
+            (Record { flags: 4, ..set }, payload),
+            (Record { c: 1, ..set }, payload),
+            (set, &[]),
+        ] {
+            assert!(direct(&mut doc, &[clear, bad], units).is_err());
+            assert_eq!(doc.document_selection(), Some(saved));
+        }
+        let (mut other, _) = setup();
+        assert!(direct(&mut other, &[set], payload).is_err());
+        direct(
+            &mut other,
+            &[Record {
+                a: ROOT,
+                b: ROOT,
+                ..set
+            }],
+            &[0; 6],
+        )
+        .unwrap();
+        assert_eq!(doc.document_selection(), Some(saved));
+
+        direct(&mut doc, &[set], payload).unwrap();
+        assert!(doc.batch_rendered(), "focus affinity changed");
+        direct(&mut doc, &[set], payload).unwrap();
+        assert!(!doc.batch_rendered(), "identical projection");
+        direct(&mut doc, &[clear], &[]).unwrap();
+        assert!(doc.batch_rendered());
+        assert_eq!(doc.document_selection(), None);
+        let caret = Record {
+            a: CHILD,
+            b: CHILD,
+            flags: 3,
+            ..set
+        };
+        direct(&mut doc, &[caret], &[0, 0, 0, 0, CHILD as u16, 0]).unwrap();
+        assert!(doc.document_selection().unwrap().caret);
+
+        direct(&mut doc, &[set], payload).unwrap();
+        flush(
+            &mut doc,
+            &mut decoder,
+            &[(Opcode::SetText, TEXT, "".into(), 0)],
+        )
+        .unwrap();
+        assert_eq!(doc.document_selection(), None);
+        let collapsed = &[0, 0, 0, 0, 0, 0];
+        direct(&mut doc, &[set], collapsed).unwrap();
+        flush(
+            &mut doc,
+            &mut decoder,
+            &[(Opcode::Remove, ROOT, CHILD.into(), 0)],
+        )
+        .unwrap();
+        assert_eq!(doc.document_selection(), None);
+        assert!(direct(&mut doc, &[set], collapsed).is_err());
+        flush(
+            &mut doc,
+            &mut decoder,
+            &[
+                (Opcode::Remove, CHILD, TEXT.into(), 0),
+                (Opcode::Release, TEXT, 0.into(), 0),
+            ],
+        )
+        .unwrap();
+        let next = NodeId::new(TEXT, 1).unwrap().raw();
+        flush(
+            &mut doc,
+            &mut decoder,
+            &[
+                (Opcode::CreateText, next, "".into(), 0),
+                (Opcode::Insert, ROOT, next.into(), 0),
+            ],
+        )
+        .unwrap();
+        assert!(direct(&mut doc, &[Record { b: ROOT, ..set }], collapsed).is_err());
     }
 
     #[test]
