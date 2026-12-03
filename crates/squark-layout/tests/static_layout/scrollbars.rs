@@ -243,3 +243,242 @@ fn hidden_scrollbars_keep_the_full_port_and_scrollable_contents() {
         assert!(scroll.scroll_x && scroll.scroll_y);
     }
 }
+
+#[test]
+fn viewport_geometry_distinguishes_reserved_space_from_visible_bars() {
+    use squark_types::{
+        NodeId,
+        engine::{Query, QueryValue},
+    };
+    for (html, body, tall, left, right, bottom, client, vw) in [
+        ("", "", true, 0., 15., 0., 305, 320.),
+        (
+            "direction:rtl;scrollbar-width:thin",
+            "",
+            true,
+            0.,
+            10.,
+            0.,
+            310,
+            320.,
+        ),
+        (
+            "scrollbar-gutter:stable both-edges",
+            "",
+            false,
+            15.,
+            15.,
+            0.,
+            320,
+            290.,
+        ),
+        (
+            "scrollbar-gutter:stable both-edges",
+            "",
+            true,
+            15.,
+            15.,
+            0.,
+            305,
+            290.,
+        ),
+        ("", "overflow:hidden", true, 0., 0., 0., 320, 320.),
+        ("overflow:scroll", "", false, 0., 15., 15., 305, 305.),
+        ("", "overflow:scroll", false, 0., 15., 15., 305, 320.),
+        (
+            "overflow:auto",
+            "height:100px;overflow:auto",
+            true,
+            0.,
+            0.,
+            0.,
+            320,
+            320.,
+        ),
+    ] {
+        for quirks in [false, true] {
+            let height = if tall { 500 } else { 10 };
+            let mut fixture = Fixture::new(&format!(
+                "html {{{html}}} body {{margin:0;{body}}} #child {{height:{height}px}}
+                #fixed {{position:fixed;inset:0}} #units {{position:fixed;width:100vw}}"
+            ));
+            fixture.quirks = quirks;
+            fixture.element(BODY, "div", &[("id", "child")]);
+            let fixed = fixture.element(BODY, "div", &[("id", "fixed")]);
+            let units = fixture.element(BODY, "div", &[("id", "units")]);
+            let pack = fixture.pack();
+            let (send, _updates) = resource_channel();
+            let mut engine =
+                StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send)
+                    .unwrap();
+            let mut frame = input(ScrollbarTheme::Fluent);
+            frame.tick.viewport.css = squark_types::Size {
+                width: 320.,
+                height: 220.,
+            };
+            engine.update_layout(&frame).unwrap();
+            let tree = engine.snapshot().0;
+            let root = tree.nodes[&tree.root].scroll.unwrap();
+            assert_eq!(
+                (root.gutter.left, root.gutter.right, root.gutter.bottom),
+                (left, right, bottom),
+                "{html} / {body} quirks {quirks}"
+            );
+            assert_eq!(find(tree, fixed).border_box, root.scrollport);
+            assert_eq!(find(tree, units).border_box.size.width, vw);
+            assert_eq!(
+                engine
+                    .query(&frame, Query::Scrollport(NodeId::from_raw(1)))
+                    .unwrap(),
+                QueryValue::Rect(root.scrollport)
+            );
+            let owner = if quirks { BODY } else { super::HTML };
+            let QueryValue::BoxMetrics(metrics) = engine
+                .query(&frame, Query::BoxMetrics(NodeId::from_raw(owner)))
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                (metrics.client_width, metrics.client_height),
+                (client, 220 - bottom as i32)
+            );
+        }
+    }
+}
+
+#[test]
+fn documents_reconcile_their_own_root_scroll_offsets_after_resize() {
+    use squark_types::{NodeId, Point, ScrollOffset};
+    let pack = Fixture::new("html{direction:rtl}body{margin:0;width:400px;height:500px}").pack();
+    let open = || {
+        let (send, _updates) = resource_channel();
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap()
+    };
+    let (mut parent, mut child) = (open(), open());
+    let mut frame = input(ScrollbarTheme::Fluent);
+    let mut other = input(ScrollbarTheme::MacOverlay);
+    frame.tick.viewport.css.width = 300.;
+    frame.tick.viewport.css.height = 200.;
+    let offsets = [ScrollOffset {
+        owner: NodeId::from_raw(1),
+        offset: Point { x: -250., y: 400. },
+        generation: 7,
+    }];
+    frame.scroll.offsets = &offsets;
+    parent.update_layout(&frame).unwrap();
+    other.tick.viewport.css = frame.tick.viewport.css;
+    child.update_layout(&other).unwrap();
+    let root = |engine: &StaticDocument<'_>| {
+        let tree = engine.snapshot().0;
+        tree.nodes[&tree.root].scroll.unwrap()
+    };
+    assert_eq!(root(&parent).offset, Point { x: -115., y: 315. });
+    assert_eq!(root(&child).offset, Point::default());
+    assert_eq!(root(&child).gutter.right, 0.);
+    frame.tick.viewport.css = super::VIEWPORT;
+    frame.scroll.offsets = &[];
+    parent.update_layout(&frame).unwrap();
+    assert_eq!(root(&parent).offset, Point { x: 0., y: 20. });
+    assert!(root(&parent).generation > 7);
+}
+
+#[test]
+fn publishes_used_scrollbar_parts_and_their_interaction_styles() {
+    use squark_types::fragment::{PaintColor, ScrollbarPart as Part};
+    let mut f = Fixture::new(
+        "body{margin:0} .port{overflow:scroll;width:100px;height:100px}
+        .port::-webkit-scrollbar{width:16px;height:13px}
+        .port::-webkit-scrollbar-thumb{background:red;border:2px solid black;border-radius:3px}
+        .port::-webkit-scrollbar-thumb:hover{background:lime}
+        .port::-webkit-scrollbar-thumb:active{background:yellow}
+        .port::-webkit-scrollbar-button:vertical:start:increment{display:block;height:8px}
+        .port::-webkit-scrollbar-button:horizontal{display:none}
+        #standard{scrollbar-color:blue lime} #none{scrollbar-width:none}",
+    );
+    let custom = f.element(BODY, "div", &[("class", "port")]);
+    f.element(custom, "div", &[("style", "width:200px;height:200px")]);
+    let standard = f.element(BODY, "div", &[("class", "port"), ("id", "standard")]);
+    let none = f.element(BODY, "div", &[("class", "port"), ("id", "none")]);
+    let tree = super::layout(&f.pack());
+    let bars = find(&tree, custom)
+        .style
+        .box_paint
+        .scrollbars
+        .as_ref()
+        .unwrap();
+    assert_eq!(bars.thickness, [13., 16.]);
+    let parts = bars.custom.as_ref().unwrap();
+    assert_eq!(
+        parts[1][Part::Corner as usize][0]
+            .as_ref()
+            .unwrap()
+            .background,
+        PaintColor::srgb(1., 1., 1., 1.)
+    );
+    let states = &parts[1][Part::Thumb as usize];
+    let rgb = |r, g, b| PaintColor::srgb(r, g, b, 1.);
+    for (style, color) in states
+        .iter()
+        .zip([rgb(1., 0., 0.), rgb(0., 1., 0.), rgb(1., 1., 0.)])
+    {
+        let style = style.as_ref().unwrap();
+        assert_eq!(style.background, color);
+        assert_eq!(style.widths, [2.; 4]);
+        assert_eq!(style.radii[0].x.px, 3.);
+    }
+    assert_eq!(
+        parts[1][Part::StartIncrement as usize][0]
+            .as_ref()
+            .unwrap()
+            .length,
+        8.
+    );
+    assert!(parts[0][Part::StartDecrement as usize][0].is_none());
+    let standard = find(&tree, standard)
+        .style
+        .box_paint
+        .scrollbars
+        .as_ref()
+        .unwrap();
+    assert_eq!(standard.colors, Some([rgb(0., 0., 1.), rgb(0., 1., 0.)]));
+    assert!(standard.custom.is_none());
+    assert!(find(&tree, none).style.box_paint.scrollbars.is_none());
+}
+
+#[test]
+fn custom_buttons_and_thumb_minima_follow_the_platform() {
+    use squark_types::fragment::ScrollbarPart as Part;
+    let mut f=Fixture::new("#p{width:100px;height:120px;overflow:scroll}#p::-webkit-scrollbar{width:14px}
+        #p::-webkit-scrollbar-thumb{background:red}#p::-webkit-scrollbar-button{height:12px;background:lime}
+        #p::-webkit-scrollbar-button:end:increment{display:block}");
+    let port = f.element(BODY, "div", &[("id", "p")]);
+    f.element(port, "div", &[("style", "height:10000px")]);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    for (theme, minimum, default_button) in [
+        (ScrollbarTheme::Fluent, 17., true),
+        (ScrollbarTheme::MacLegacy, 20., false),
+        (ScrollbarTheme::MacOverlay, 26., false),
+    ] {
+        engine.update_layout(&input(theme)).unwrap();
+        let skin = find(engine.snapshot().0, port)
+            .style
+            .box_paint
+            .scrollbars
+            .as_ref()
+            .unwrap();
+        let vertical = &skin.custom.as_ref().unwrap()[1];
+        assert_eq!(
+            vertical[Part::Thumb as usize][0].as_ref().unwrap().length,
+            minimum
+        );
+        assert_eq!(
+            vertical[Part::StartDecrement as usize][0].is_some(),
+            default_button
+        );
+        assert!(vertical[Part::EndIncrement as usize][0].is_some());
+    }
+}

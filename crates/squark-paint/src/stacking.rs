@@ -10,6 +10,7 @@ pub(crate) enum Phase {
     Decoration,
     Content,
     Outline,
+    Chrome,
 }
 
 #[derive(Debug)]
@@ -53,6 +54,7 @@ impl Context {
             Self::emit(contexts, index, emit);
         }
         Self::emit_entries(contexts, &context.outlines, emit);
+        emit(context.root, Phase::Chrome);
         emit(context.root, Phase::Outline);
     }
 
@@ -79,9 +81,14 @@ pub(crate) fn paint_order(
 
     let mut contexts = Vec::new();
     let mut top_layer = Vec::new();
-    let mut pending = vec![(tree.root, 0, 0)];
+    let mut pending = vec![(tree.root, 0, 0, None)];
     let mut index = 0;
-    while let Some((id, stack, group)) = pending.pop() {
+    while let Some((id, stack, group, finish)) = pending.pop() {
+        if let Some(index) = finish {
+            let context: &mut Context = &mut contexts[group];
+            context.inline.push(Entry::Fragment(index, Phase::Chrome));
+            continue;
+        }
         let fragment = &tree.nodes[&id];
         let style = &fragment.style;
         if style.display == Display::None {
@@ -141,6 +148,9 @@ pub(crate) fn paint_order(
                 context.inline.push(decoration);
             }
             context.inline.push(Entry::Fragment(index, Phase::Content));
+            if style.scrollbars.is_some() {
+                pending.push((id, stack, group, Some(index)));
+            }
             context
                 .outlines
                 .push(Entry::Fragment(index, Phase::Outline));
@@ -152,7 +162,7 @@ pub(crate) fn paint_order(
                 .children
                 .iter()
                 .rev()
-                .map(|child| (*child, stack, group)),
+                .map(|child| (*child, stack, group, None)),
         );
     }
 

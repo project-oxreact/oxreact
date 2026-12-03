@@ -278,10 +278,8 @@ fn property_trees_preserve_ancestor_clips_and_transform_spaces() {
         clip_x: true,
         clip_y: true,
         wheel_axes: [true; 2],
-        force_scrollbars: [false; 2],
         offset: point(2.0, 3.0),
         generation: 7,
-        gutter: [0.0; 4],
     });
     let tree = tree([
         fragment(1, None, &[2], PaintValues::default()),
@@ -357,10 +355,8 @@ fn path_clips_respect_even_odd_and_absolute_children_can_escape_overflow() {
         clip_x: true,
         clip_y: true,
         wheel_axes: [true; 2],
-        force_scrollbars: [false; 2],
         offset: Point::default(),
         generation: 0,
-        gutter: [0.0; 4],
     });
     let mut abs = fragment(
         3,

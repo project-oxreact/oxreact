@@ -176,33 +176,6 @@ impl ScrollNode {
             ],
         ]
     }
-
-    /// Map the compositor offset to a thumb within a classic scrollbar track.
-    pub fn scrollbar_thumb(&self, axis: ScrollAxis, mut track: Rect) -> Rect {
-        let [min, max] = self.offset_limits()[axis as usize];
-        let (length, origin, viewport, offset) = if axis == ScrollAxis::Horizontal {
-            (
-                &mut track.size.width,
-                &mut track.origin.x,
-                self.scrollport.size.width,
-                self.initial_offset.x,
-            )
-        } else {
-            (
-                &mut track.size.height,
-                &mut track.origin.y,
-                self.scrollport.size.height,
-                self.initial_offset.y,
-            )
-        };
-        let range = max - min;
-        let size = (*length * viewport / (viewport + range)).clamp((*length).min(12.0), *length);
-        if range > 0.0 {
-            *origin += (*length - size) * ((offset - min) / range).clamp(0.0, 1.0);
-        }
-        *length = size;
-        track
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

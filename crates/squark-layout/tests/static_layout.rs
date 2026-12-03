@@ -329,6 +329,7 @@ fn apply(engine: &mut StaticDocument<'_>, decoder: &mut BatchDecoder, writer: Ba
 }
 
 struct Fixture {
+    quirks: bool,
     journal: BatchWriter,
     ns: u32,
     next: u32,
@@ -348,6 +349,7 @@ impl Fixture {
             )
             .unwrap();
         let mut fixture = Self {
+            quirks: false,
             journal,
             ns,
             next: 1,
@@ -422,7 +424,11 @@ impl Fixture {
         let batches = self.journal.finish();
         assert_eq!(batches.len(), 1);
         let doc_header = DocumentHeader {
-            quirks_mode: QuirksMode::Standards,
+            quirks_mode: if self.quirks {
+                QuirksMode::Quirks
+            } else {
+                QuirksMode::Standards
+            },
             document_node_id: NodeId::from_raw(1),
             batch_count: 1,
             batch_dir_offset: 64,

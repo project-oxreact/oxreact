@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: MIT
+//! Physical scrollbar geometry shared by painting and pointer input.
+use std::sync::Arc;
+
+use crate::{BorderSide, PaintColor, RoundedRect, ScrollAxis, ScrollNode, shared};
+use squark_types::{
+    Point, Rect, Size,
+    engine::ScrollbarTheme,
+    fragment::{
+        ScrollbarAppearance, ScrollbarPart as Part, ScrollbarPartState as State, ScrollbarPartStyle,
+    },
+};
+
+const BUTTONS: [Part; 4] = [
+    Part::StartDecrement,
+    Part::StartIncrement,
+    Part::EndDecrement,
+    Part::EndIncrement,
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scrollbar {
+    pub appearance: Arc<ScrollbarAppearance>,
+    /// The corner has no scrolling axis.
+    pub axis: Option<ScrollAxis>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollbarInteraction {
+    pub part: Option<Part>,
+    pub state: State,
+    pub overlay_opacity: f32,
+}
+
+#[derive(Debug)]
+pub struct ScrollbarGeometry {
+    pub buttons: [Rect; 4],
+    pub track: Rect,
+    pub thumb: Rect,
+    axis: ScrollAxis,
+    limits: [f32; 2],
+}
+
+impl ScrollAxis {
+    fn start(self, r: Rect) -> f32 {
+        match self {
+            Self::Horizontal => r.origin.x,
+            Self::Vertical => r.origin.y,
+        }
+    }
+    fn length(self, r: Rect) -> f32 {
+        match self {
+            Self::Horizontal => r.size.width,
+            Self::Vertical => r.size.height,
+        }
+    }
+    fn slice(self, mut r: Rect, offset: f32, length: f32) -> Rect {
+        match self {
+            Self::Horizontal => {
+                r.origin.x += offset;
+                r.size.width = length;
+            }
+            Self::Vertical => {
+                r.origin.y += offset;
+                r.size.height = length;
+            }
+        }
+        r
+    }
+}
+
+impl ScrollbarGeometry {
+    /// Invert the thumb mapping with a grab distance measured from its leading edge.
+    pub fn drag_offset(&self, position: f32, grab: f32) -> f32 {
+        let travel = self.axis.length(self.track) - self.axis.length(self.thumb);
+        let [min, max] = self.limits;
+        if travel <= 0.0 {
+            return min;
+        }
+        min + ((position - grab - self.axis.start(self.track)) / travel).clamp(0.0, 1.0)
+            * (max - min)
+    }
+
+    pub fn hit(&self, point: Point) -> Option<Part> {
+        for (rect, part) in self.buttons.iter().zip(BUTTONS) {
+            if rect.contains(point) {
+                return Some(part);
+            }
+        }
+        if self.thumb.contains(point) {
+            Some(Part::Thumb)
+        } else if self.track.contains(point) {
+            Some(Part::Track)
+        } else {
+            None
+        }
+    }
+}
+
+impl Scrollbar {
+    pub fn bounds(&self, port: Rect) -> Rect {
+        let skin = &self.appearance;
+        let [h, v] = skin.thickness;
+        let x = match (skin.left, skin.overlay) {
+            (true, true) => port.origin.x,
+            (true, false) => port.origin.x - v,
+            (false, true) => port.max_x() - v,
+            (false, false) => port.max_x(),
+        };
+        let y = if skin.overlay {
+            port.max_y() - h
+        } else {
+            port.max_y()
+        };
+        match self.axis {
+            Some(ScrollAxis::Vertical) => Rect::new(
+                x,
+                port.origin.y,
+                v,
+                (port.size.height - if skin.overlay { h } else { 0.0 }).max(0.0),
+            ),
+            Some(ScrollAxis::Horizontal) => Rect::new(
+                port.origin.x + if skin.overlay && skin.left { v } else { 0.0 },
+                y,
+                (port.size.width - if skin.overlay { v } else { 0.0 }).max(0.0),
+                h,
+            ),
+            None => Rect::new(x, y, v, h),
+        }
+    }
+
+    fn style(&self, part: Part, interaction: ScrollbarInteraction) -> Option<&ScrollbarPartStyle> {
+        let axis = self.axis.unwrap_or(ScrollAxis::Vertical) as usize;
+        let state = if interaction.part == Some(part) {
+            interaction.state
+        } else {
+            State::Rest
+        };
+        self.appearance.custom.as_ref()?[axis][part as usize][state as usize].as_ref()
+    }
+
+    pub fn geometry(
+        &self,
+        bounds: Rect,
+        node: &ScrollNode,
+        interaction: ScrollbarInteraction,
+    ) -> Option<ScrollbarGeometry> {
+        let axis = self.axis?;
+        let skin = &self.appearance;
+        let length = axis.length(bounds);
+        let thickness = skin.thickness[axis as usize];
+        let fluent = skin.theme == ScrollbarTheme::Fluent;
+        let mut buttons = BUTTONS.map(|part| {
+            if skin.custom.is_some() {
+                self.style(part, interaction).map_or(0.0, |s| s.length)
+            } else if fluent && matches!(part, Part::StartDecrement | Part::EndIncrement) {
+                (thickness * 1.2).round()
+            } else {
+                0.0
+            }
+        });
+        let total = buttons.iter().sum::<f32>();
+        if total > length {
+            if skin.custom.is_some() {
+                buttons = [0.0; 4];
+            } else {
+                buttons = buttons.map(|n| n * length / total);
+            }
+        }
+        let [a, b, c, d] = buttons;
+        let positions = [0., a, length - d - c, length - d];
+        let buttons = std::array::from_fn(|i| axis.slice(bounds, positions[i], buttons[i]));
+        let track = axis.slice(bounds, a + b, (length - a - b - c - d).max(0.0));
+        let track_length = axis.length(track);
+        let limits = node.offset_limits()[axis as usize];
+        let range = limits[1] - limits[0];
+        let viewport = axis.length(node.scrollport);
+        let min = self
+            .style(Part::Thumb, interaction)
+            .map_or(if fluent { 17.0 } else { 20.0 }, |s| s.length);
+        let size = if range > 0.0 {
+            (track_length * viewport / (viewport + range))
+                .round()
+                .clamp(min.min(track_length), track_length)
+        } else {
+            0.0
+        };
+        let offset = match axis {
+            ScrollAxis::Horizontal => node.initial_offset.x,
+            ScrollAxis::Vertical => node.initial_offset.y,
+        };
+        let fraction = if range > 0.0 {
+            ((offset - limits[0]) / range).clamp(0., 1.)
+        } else {
+            0.0
+        };
+        let thumb = axis.slice(track, (track_length - size) * fraction, size);
+        Some(ScrollbarGeometry {
+            buttons,
+            track,
+            thumb,
+            axis,
+            limits,
+        })
+    }
+
+    /// Expand one retained item at the presented scroll offset.
+    pub fn paint(
+        &self,
+        bounds: Rect,
+        node: &ScrollNode,
+        interaction: ScrollbarInteraction,
+        scale: f32,
+        mut draw: impl FnMut(RoundedRect, PaintColor, [BorderSide; 4]),
+    ) {
+        let skin = &self.appearance;
+        if skin.overlay && interaction.overlay_opacity <= 0.0 {
+            return;
+        }
+        let blank = [BorderSide::default(); 4];
+        let gray = |shade: u8| {
+            let v = f32::from(shade) / 255.;
+            PaintColor::srgb([v, v, v, 1.])
+        };
+        let plain = |rect| RoundedRect::new(rect, Default::default());
+        let mut part = |kind: Part, rect: Rect| {
+            if let Some(style) = self.style(kind, interaction) {
+                let radii = style.radii.map(|r| {
+                    let p = shared::resolve_position(r, rect.size);
+                    Size {
+                        width: p.x,
+                        height: p.y,
+                    }
+                });
+                let border =
+                    std::array::from_fn(|i| shared::border_side(style.border[i], style.widths[i]));
+                draw(
+                    RoundedRect::new(rect, radii),
+                    shared::color(style.background),
+                    border,
+                );
+            }
+        };
+        let geometry = self.geometry(bounds, node, interaction);
+        if skin.custom.is_some() {
+            if let Some(g) = geometry {
+                part(Part::Base, bounds);
+                part(Part::Track, g.track);
+                for (button, rect) in BUTTONS.into_iter().zip(g.buttons) {
+                    part(button, rect);
+                }
+                if g.axis.length(g.thumb) > 0.0 {
+                    part(Part::Thumb, g.thumb);
+                }
+            } else {
+                part(Part::Corner, bounds);
+            }
+            return;
+        }
+        let fluent = skin.theme == ScrollbarTheme::Fluent;
+        let [mut thumb, track] = skin.colors.map(|c| c.map(shared::color)).unwrap_or([
+            gray(if fluent { 139 } else { 193 }),
+            gray(if fluent { 252 } else { 250 }),
+        ]);
+        if !skin.overlay {
+            draw(plain(bounds), track, blank);
+        }
+        let Some(g) = geometry else { return };
+        if !fluent && !skin.overlay && skin.colors.is_none() {
+            let edge = match g.axis {
+                ScrollAxis::Horizontal => {
+                    Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width, 1.)
+                }
+                ScrollAxis::Vertical => {
+                    Rect::new(bounds.origin.x, bounds.origin.y, 1., bounds.size.height)
+                }
+            };
+            let far = match g.axis {
+                ScrollAxis::Horizontal => {
+                    Rect::new(bounds.origin.x, bounds.max_y() - 1., bounds.size.width, 1.)
+                }
+                ScrollAxis::Vertical => {
+                    Rect::new(bounds.max_x() - 1., bounds.origin.y, 1., bounds.size.height)
+                }
+            };
+            draw(plain(edge), gray(232), blank);
+            draw(plain(far), gray(237), blank);
+        }
+        if fluent {
+            for (index, rect) in g
+                .buttons
+                .into_iter()
+                .enumerate()
+                .filter(|(_, r)| g.axis.length(*r) > 0.)
+            {
+                let offset = if g.axis == ScrollAxis::Horizontal {
+                    node.initial_offset.x
+                } else {
+                    node.initial_offset.y
+                };
+                let enabled = if index == 3 {
+                    offset < g.limits[1]
+                } else {
+                    offset > g.limits[0]
+                };
+                let active = enabled
+                    && interaction.part == Some(BUTTONS[index])
+                    && interaction.state != State::Rest;
+                let color = if active {
+                    highlighted(thumb, track, skin.colors.is_some())
+                } else {
+                    thumb
+                };
+                arrow(
+                    g.axis,
+                    rect,
+                    index == 3,
+                    active && interaction.state == State::Pressed,
+                    scale,
+                    |r| draw(plain(r), color, blank),
+                );
+            }
+        }
+        if g.axis.length(g.thumb) <= 0.0 {
+            return;
+        }
+        let (near, far) = if fluent {
+            if skin.thin { (2., 2.) } else { (3., 3.) }
+        } else if skin.thin {
+            (3., 2.)
+        } else {
+            (4., 3.)
+        };
+        let insets = match g.axis {
+            ScrollAxis::Vertical => [0., far, 0., near],
+            ScrollAxis::Horizontal => [near, 0., far, 0.],
+        };
+        let mut thumb_rect = plain(g.thumb).inset(insets).rect;
+        if !fluent {
+            // AppKit insets the drawn knob inside the draggable thumb, up
+            // to three pixels at each end, keeping an 18px minimum knob.
+            let length = g.axis.length(thumb_rect);
+            let inset = (length - 18.).clamp(0., 6.);
+            thumb_rect = g
+                .axis
+                .slice(thumb_rect, (inset / 2.).round(), length - inset);
+        }
+        let radius = 0.5 * thumb_rect.size.width.min(thumb_rect.size.height);
+        if interaction.part == Some(Part::Thumb) && interaction.state != State::Rest {
+            thumb = if fluent {
+                highlighted(thumb, track, skin.colors.is_some())
+            } else {
+                gray(128)
+            };
+        }
+        if skin.overlay {
+            thumb.rgba[3] *= interaction.overlay_opacity;
+        }
+        draw(
+            RoundedRect::new(
+                thumb_rect,
+                [Size {
+                    width: radius,
+                    height: radius,
+                }; 4],
+            ),
+            thumb,
+            blank,
+        );
+    }
+}
+
+fn highlighted(thumb: PaintColor, track: PaintColor, authored: bool) -> PaintColor {
+    if !authored {
+        return PaintColor::srgb([99. / 255., 99. / 255., 99. / 255., 1.]);
+    }
+    let rgb = |p: PaintColor| {
+        p.dynamic()
+            .convert(crate::ColorSpace::Srgb.tag())
+            .components
+            .map(|v| (v.clamp(0., 1.) * 255.).round() as u8)
+    };
+    let thumb = rgb(thumb);
+    if thumb[3] == 0 {
+        return PaintColor::srgb([0.; 4]);
+    }
+    let track = rgb(track);
+    let luminance = |c: [u8; 4]| {
+        let linear = |v: u8| {
+            let n = f32::from(v) / 255.;
+            if n <= 0.04045 {
+                n / 12.92
+            } else {
+                ((n + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2])
+    };
+    let contrast = |fg: f32, bg: f32| (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+    // Fluent highlights must contrast with both the resting part and the track.
+    let ensure = |fg: [u8; 4], bg: [u8; 4], ratio: f32| {
+        let bg = luminance(bg);
+        if contrast(luminance(fg), bg) >= ratio {
+            return fg;
+        }
+        let dark = [32, 33, 36, 255];
+        let end = if contrast(bg, 1.) > contrast(bg, luminance(dark)) {
+            [255; 4]
+        } else {
+            dark
+        };
+        let blend = |amount: u16| {
+            std::array::from_fn(|i| {
+                ((u16::from(fg[i]) * (255 - amount) + u16::from(end[i]) * amount + 127) / 255) as u8
+            })
+        };
+        let (mut low, mut high) = (0, 255);
+        while low < high {
+            let mid = (low + high) / 2;
+            if contrast(luminance(blend(mid)), bg) >= ratio {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        blend(low)
+    };
+    let color = ensure(ensure(thumb, thumb, 1.8), track, 3.);
+    PaintColor::srgb(color.map(|v| f32::from(v) / 255.))
+}
+
+fn arrow(
+    axis: ScrollAxis,
+    rect: Rect,
+    increment: bool,
+    pressed: bool,
+    scale: f32,
+    mut draw: impl FnMut(Rect),
+) {
+    let cross = match axis {
+        ScrollAxis::Horizontal => rect.size.height,
+        ScrollAxis::Vertical => rect.size.width,
+    };
+    let size = axis.length(rect).max(cross) * scale / 18.;
+    let mut width = ((if pressed { 7. } else { 9. }) * size).ceil().max(1.) as i32;
+    let pixels = (cross * scale).round() as i32;
+    width = (width + (pixels - width).rem_euclid(2)).min(pixels);
+    let rows = (width + 1) / 2;
+    let step = 1. / scale;
+    let center = axis.length(rect) * scale / 2.;
+    let shift = if increment {
+        size.round()
+    } else {
+        -size.round()
+    };
+    // Quantize once in device coordinates. Rounding adjacent edges on
+    // opposite sides of a half pixel would leave a gap between arrow rows.
+    let origin = (axis.start(rect) * scale + center - 0.5 * width as f32).floor() + shift;
+    // The measured glyph sits on integer pixel boundaries in its square.
+    let middle = match (axis, increment) {
+        (ScrollAxis::Vertical, false) => (rows + 1) / 2,
+        (ScrollAxis::Vertical, true) => (rows + 1) / 4,
+        (ScrollAxis::Horizontal, false) => rows / 2,
+        (ScrollAxis::Horizontal, true) => (width + 2) / 4,
+    } as f32;
+    for row in 0..rows {
+        let n = if increment { rows - 1 - row } else { row };
+        let span = ((width + 1) % 2 + 1 + 2 * n) as f32 * step;
+        let along = (origin + middle + row as f32) * step - axis.start(rect);
+        let r = axis.slice(rect, along, step);
+        let start = ((cross - span) * 0.5 * scale).round() * step;
+        let stripe = match axis {
+            ScrollAxis::Horizontal => Rect::new(r.origin.x, r.origin.y + start, r.size.width, span),
+            ScrollAxis::Vertical => Rect::new(r.origin.x + start, r.origin.y, span, r.size.height),
+        };
+        if let Some(clipped) = stripe.intersection(&rect) {
+            draw(clipped);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ScrollId, TransformId};
+    use squark_types::fragment::OverscrollBehavior;
+
+    #[test]
+    fn arrow_rows_cover_consecutive_device_pixels_at_fractional_scale() {
+        let mut rows = Vec::new();
+        arrow(
+            ScrollAxis::Vertical,
+            Rect::new(105., 87., 15., 18.),
+            true,
+            false,
+            1.5,
+            |r| rows.push(r),
+        );
+        for row in &rows {
+            let y = row.origin.y * 1.5;
+            assert!((y - y.round()).abs() < 0.0001);
+        }
+        assert!(
+            rows.windows(2)
+                .all(|r| (r[0].max_y() - r[1].origin.y).abs() < 0.0001)
+        );
+    }
+
+    #[test]
+    fn thumb_drag_round_trips_fractional_negative_offsets_on_both_axes() {
+        let port = Rect::new(15.5, 8.25, 103.5, 83.75);
+        let mut node = ScrollNode {
+            parent: ScrollId(0),
+            owner: squark_types::NodeId::NONE,
+            space: TransformId(0),
+            scrollport: port,
+            overflow: Rect::new(-85., 8.25, 204., 278.75),
+            initial_offset: Point { x: -40.25, y: 79.5 },
+            generation: 0,
+            axes: [true; 2],
+            wheel_axes: [true; 2],
+            overscroll: [OverscrollBehavior::Auto; 2],
+        };
+        let appearance = Arc::new(ScrollbarAppearance {
+            theme: ScrollbarTheme::Fluent,
+            overlay: false,
+            left: true,
+            thin: false,
+            thickness: [11., 15.],
+            colors: None,
+            custom: None,
+        });
+        for axis in [ScrollAxis::Horizontal, ScrollAxis::Vertical] {
+            let bar = Scrollbar {
+                appearance: appearance.clone(),
+                axis: Some(axis),
+            };
+            let bounds = bar.bounds(port);
+            if axis == ScrollAxis::Vertical {
+                assert_eq!(bounds.max_x(), port.origin.x);
+            } else {
+                assert_eq!(bounds.origin.y, port.max_y());
+            }
+            let geom = bar.geometry(bounds, &node, Default::default()).unwrap();
+            let grab = 3.25;
+            let desired = if axis == ScrollAxis::Horizontal {
+                node.initial_offset.x
+            } else {
+                node.initial_offset.y
+            };
+            assert!(
+                (geom.drag_offset(axis.start(geom.thumb) + grab, grab) - desired).abs() < 0.001
+            );
+            assert_eq!(geom.drag_offset(-999., grab), geom.limits[0]);
+            let tiny = bar
+                .geometry(Rect::new(2., 2., 2., 2.), &node, Default::default())
+                .unwrap();
+            assert_eq!(tiny.drag_offset(200., 0.), tiny.limits[0]);
+        }
+        node.overflow = port;
+        let bar = Scrollbar {
+            appearance,
+            axis: Some(ScrollAxis::Vertical),
+        };
+        let geom = bar
+            .geometry(bar.bounds(port), &node, Default::default())
+            .unwrap();
+        assert_eq!(geom.thumb.size.height, 0.);
+        assert_eq!(geom.drag_offset(40., 1.), 0.);
+    }
+}

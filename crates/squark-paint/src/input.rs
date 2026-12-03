@@ -46,13 +46,11 @@ pub struct ScrollFrame {
     pub content: Rect,
     pub offset: Point,
     pub generation: u64,
-    pub gutter: [f32; 4],
     pub scroll_x: bool,
     pub scroll_y: bool,
     pub clip_x: bool,
     pub clip_y: bool,
     pub wheel_axes: [bool; 2],
-    pub force_scrollbars: [bool; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +122,7 @@ pub struct Outline {
 
 #[derive(Debug)]
 pub struct PaintValues {
+    pub scrollbars: Option<Arc<squark_types::fragment::ScrollbarAppearance>>,
     pub display: Display,
     pub position: Position,
     pub z_index: Option<i32>,
@@ -168,6 +167,7 @@ pub struct PaintValues {
 impl Default for PaintValues {
     fn default() -> Self {
         Self {
+            scrollbars: None,
             display: Display::Block,
             position: Position::Static,
             z_index: None,

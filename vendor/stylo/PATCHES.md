@@ -36,3 +36,9 @@ supply those states while resolving the part. Only the pseudo-element's
 compound uses the supplied state. The originating element and its
 ancestors match through the ordinary selector engine, with normal
 stylesheet scope, declaration ordering and inheritance.
+
+## Resolve viewport units against unconditional root gutters
+
+In `device/servo.rs`, the embedder can set the space reserved by the root
+element's scrollbar policy. Viewport unit resolution deducts this space.
+Media queries continue to use the device's full CSS viewport.

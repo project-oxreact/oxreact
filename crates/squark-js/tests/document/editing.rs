@@ -922,3 +922,32 @@ fn container_gutters_reflow_after_dom_and_stylesheet_edits() {
         "[[100,80,100],[77,69,100],[95,80,100],[100,80,100],[100,80,100]]"
     );
 }
+
+#[test]
+fn scroll_into_view_aligns_with_the_usable_viewport() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner.eval(r#"
+        document.body.replaceChildren();
+        document.documentElement.style.cssText = 'overflow:scroll;scrollbar-gutter:stable both-edges';
+        document.body.style.cssText = 'margin:0;width:2000px;height:2000px';
+        globalThis.edge = document.body.appendChild(document.createElement('div'));
+        edge.style.cssText = 'position:absolute;left:1200px;top:1200px;width:40px;height:20px';
+        globalThis.port = document.body.appendChild(document.createElement('div'));
+        port.style.cssText = 'position:fixed;inset:0';
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 0)).unwrap();
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        edge.scrollIntoView({block:'end',inline:'end'});
+        const target = edge.getBoundingClientRect(), bounds = port.getBoundingClientRect();
+        [target.right === bounds.right, target.bottom === bounds.bottom, scrollY > 0];
+    "#
+            )
+            .unwrap(),
+        "[true,true,true]"
+    );
+}
