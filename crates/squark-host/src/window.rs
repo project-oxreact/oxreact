@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+mod registry;
+mod state;
+
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -20,18 +23,22 @@ use squark_js::{
 use squark_paint::HitSnapshot;
 use squark_types::{
     Size,
-    host::{HostValue, Input, InputTask},
-    native::{CloseRequest, NativeDispatcher, WindowOp},
+    host::{Input, InputTask},
+    native::{NativeDispatcher, WindowOp},
     render::{FrameId, FrameTick, Viewport},
 };
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
-    event::{Ime, WindowEvent},
+    event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    window::{Fullscreen, Window, WindowAttributes, WindowId},
+    window::{Window, WindowAttributes, WindowId},
 };
 
+use self::{
+    registry::{WindowAddress, WindowRegistry},
+    state::WindowState,
+};
 use crate::{
     GpuAdapter, HostError,
     canvas::PendingCanvasRequests,
@@ -42,10 +49,8 @@ use crate::{
         join_document_thread, manifest, open_pack, request_document_stop, run_packed,
     },
     failure,
-    fullscreen::FullscreenTracker,
-    ime::{CursorArea, Edit, ImeState},
-    input::InputRouter,
-    menu::{Activation, KeyDecisions, MenuState},
+    ime::CursorArea,
+    menu::Activation,
     native::{NativeRuntime, WindowSink},
     pipeline::{self, RenderPipeline},
     services::{
@@ -92,37 +97,23 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         .map(|dispatcher| NativeRuntime { dispatcher });
     let mut app = App {
         native,
-        zoom: 1.0,
-        focused: true,
-        reported_window_state: Some((true, true)),
+        windows: WindowRegistry::new(),
         proxy: events.create_proxy(),
-        menu: MenuState::default(),
-        key_decisions: None,
         clipboard: MemoryClipboard::default(),
         file_dialogs: FileDialogQueue::default(),
-        recorded_fullscreen: RecordedFullscreen::default(),
-        fullscreen: FullscreenTracker::default(),
         request,
         pack,
         settings,
-        window: None,
         server: None,
-        threads: None,
-        viewport: ViewportState::default(),
-        input: InputRouter::default(),
-        ime: ImeState::default(),
-        control_ime_pending: false,
-        redraw_at: None,
-        #[cfg(windows)]
-        commit_deadline: None,
-        occluded: false,
-        shown: false,
         error: None,
     };
     let result = events
         .run_app(&mut app)
         .map_err(|error| failure("WindowError", error));
-    let shutdown = app.threads.take().map_or(Ok(()), Threads::stop);
+    let mut shutdown = Ok(());
+    for window in app.windows.drain() {
+        shutdown = shutdown.and(window.threads.stop());
+    }
     if let Some(native) = &app.native {
         native.dispatcher.exit();
     }
@@ -191,7 +182,27 @@ impl WindowSettings {
 }
 
 enum Event {
-    FirstPresent,
+    FirstPresent(WindowAddress),
+    Update(WindowAddress, WindowUpdate),
+    Failed(WindowAddress, HostError),
+    Control(Call),
+}
+
+#[derive(Clone)]
+struct WindowProxy {
+    events: EventLoopProxy<Event>,
+    address: WindowAddress,
+}
+
+impl WindowProxy {
+    fn send(&self, update: WindowUpdate) -> bool {
+        self.events
+            .send_event(Event::Update(self.address, update))
+            .is_ok()
+    }
+}
+
+enum WindowUpdate {
     RequestRedraw(Instant),
     #[cfg(windows)]
     WakeRenderAt(Instant),
@@ -201,11 +212,9 @@ enum Event {
         id: u32,
         enter: bool,
     },
-    Window(WindowOp),
+    WindowOp(WindowOp),
     /// A shortcut the page let through.
     Shortcut(WindowAction),
-    Control(Call),
-    Failed(HostError),
 }
 
 #[derive(Debug)]
@@ -272,38 +281,15 @@ impl ViewportState {
 }
 
 struct App {
-    native: Option<NativeRuntime>,
-    /// Page zoom, applied on top of the window's scale factor.
-    zoom: f64,
-    /// Whether the window has keyboard focus, as winit last reported.
-    focused: bool,
-    /// The (focused, visible) state the page last heard about; pages start
-    /// out focused and visible.
-    reported_window_state: Option<(bool, bool)>,
-    proxy: EventLoopProxy<Event>,
-    /// The window's menu and its accelerators.
-    menu: MenuState,
-    /// Waits for the page's verdict on menu and window shortcuts.
-    key_decisions: Option<KeyDecisions<WindowAction>>,
     request: WindowRequest,
     pack: Arc<Pack>,
     settings: WindowSettings,
-    window: Option<Arc<Window>>,
-    server: Option<Server>,
-    threads: Option<Threads>,
+    native: Option<NativeRuntime>,
+    windows: WindowRegistry<WindowState>,
+    proxy: EventLoopProxy<Event>,
     clipboard: MemoryClipboard,
     file_dialogs: FileDialogQueue,
-    recorded_fullscreen: RecordedFullscreen,
-    fullscreen: FullscreenTracker,
-    viewport: ViewportState,
-    input: InputRouter,
-    ime: ImeState,
-    control_ime_pending: bool,
-    redraw_at: Option<Instant>,
-    #[cfg(windows)]
-    commit_deadline: Option<Instant>,
-    occluded: bool,
-    shown: bool,
+    server: Option<Server>,
     error: Option<HostError>,
 }
 
@@ -325,425 +311,54 @@ impl App {
                 .map_err(|error| failure("WindowError", error))?,
         );
         drop(window_start);
-        if cfg!(target_os = "macos") {
-            self.start_key_decisions();
-        }
-        self.threads = Some(Threads::start(
-            window.clone(),
-            Arc::clone(&self.pack),
-            &self.request,
-            self.native.clone(),
-            &self.proxy,
-            ControlStores {
+        self.windows.insert(window.id(), |address| {
+            let proxy = WindowProxy {
+                events: self.proxy.clone(),
+                address,
+            };
+            let stores = ControlStores {
                 clipboard: self.clipboard.clone(),
                 file_dialogs: self.file_dialogs.clone(),
-                fullscreen: self.recorded_fullscreen.clone(),
-            },
-            system,
-        )?);
-        self.window = Some(window.clone());
-        self.resize(window.inner_size(), window.scale_factor());
-        Ok(())
+                fullscreen: RecordedFullscreen::default(),
+            };
+            let threads = Threads::start(
+                Arc::clone(&window),
+                Arc::clone(&self.pack),
+                &self.request,
+                self.native.clone(),
+                &proxy,
+                stores.clone(),
+                system,
+            )?;
+            Ok(WindowState::new(
+                window,
+                threads,
+                proxy,
+                self.native.clone(),
+                stores,
+            ))
+        })
     }
+}
 
-    fn resize(&mut self, size: PhysicalSize<u32>, scale: f64) {
-        if let Some(command) = self.viewport.update(size, scale * self.zoom) {
-            self.send(command);
+fn start_control(
+    path: &Path,
+    proxy: EventLoopProxy<Event>,
+    commands: mpsc::Sender<Command>,
+) -> Result<Server, HostError> {
+    Server::start(path, move |call| {
+        if matches!(call.request, Request::NextPresented(_)) {
+            commands
+                .send(Command::NextPresented(PresentationProbe {
+                    after: call.received_at,
+                    reply: call.reply,
+                }))
+                .is_ok()
+        } else {
+            proxy.send_event(Event::Control(call)).is_ok()
         }
-        let fullscreen = self
-            .window
-            .as_ref()
-            .is_some_and(|window| window.fullscreen().is_some());
-        if let (Some(fullscreen), Some(threads)) =
-            (self.fullscreen.observe(fullscreen), &self.threads)
-        {
-            let _ = threads
-                .tasks
-                .send(DocumentTask::FullscreenChanged { fullscreen });
-        }
-    }
-
-    /// Applies a document fullscreen request on the event-loop thread, then
-    /// replies; the resize arrives as the usual viewport task.
-    fn set_fullscreen(&mut self, id: u32, enter: bool) {
-        let result = match &self.window {
-            Some(window) => {
-                window.set_fullscreen(enter.then_some(Fullscreen::Borderless(None)));
-                self.fullscreen.request(enter);
-                Ok(HostValue::Done)
-            }
-            None => Err(failure("WindowError", "the window has closed")),
-        };
-        if let Some(threads) = &self.threads {
-            let _ = threads.tasks.send(DocumentTask::HostReply {
-                request: id,
-                result,
-            });
-        }
-    }
-
-    /// Tell the page about window focus and visibility once either changes.
-    fn report_window_state(&mut self) {
-        // The document accepts only media preferences before its first tick.
-        // AppKit can send focus changes as soon as the window is created.
-        if !self.shown {
-            return;
-        }
-        let minimized = cfg!(windows)
-            && self
-                .window
-                .as_ref()
-                .is_some_and(|window| window.is_minimized() == Some(true));
-        let state = (self.focused, !self.occluded && !minimized);
-        if self.reported_window_state == Some(state) {
-            return;
-        }
-        self.reported_window_state = Some(state);
-        if let Some(threads) = &self.threads {
-            let _ = threads.tasks.send(DocumentTask::WindowState {
-                focused: state.0,
-                visible: state.1,
-            });
-        }
-    }
-
-    /// A page or module window operation, on the event-loop thread.
-    fn window_op(&mut self, events: &ActiveEventLoop, op: WindowOp) {
-        match op {
-            WindowOp::SetTitle(title) => {
-                if let Some(window) = &self.window {
-                    window.set_title(&title);
-                }
-            }
-            WindowOp::SetZoom(zoom) => {
-                // Browsers clamp zoom to 25%..500%.
-                self.zoom = zoom.clamp(0.25, 5.0);
-                if let Some(window) = self.window.clone() {
-                    self.resize(window.inner_size(), window.scale_factor());
-                }
-            }
-            WindowOp::Close => events.exit(),
-            WindowOp::Exit(code) => {
-                crate::request_exit_code(code);
-                events.exit();
-            }
-            WindowOp::Relaunch => {
-                if let Err(error) = crate::relaunch() {
-                    eprintln!("squark-runtime: could not relaunch: {error}");
-                    return;
-                }
-                events.exit();
-            }
-            WindowOp::SetMenu(menu) => {
-                if menu.is_some() {
-                    self.start_key_decisions();
-                }
-                self.menu.set(menu);
-            }
-        }
-    }
-
-    fn start_key_decisions(&mut self) {
-        self.key_decisions.get_or_insert_with(|| {
-            let proxy = self.proxy.clone();
-            KeyDecisions::start(move |action| proxy.send_event(Event::Shortcut(action)).is_ok())
-        });
-    }
-
-    /// The decision channel for a key that matches a menu or window shortcut.
-    fn key_decision(
-        &self,
-        task: &InputTask,
-    ) -> Option<mpsc::Sender<Result<InputResult, DocumentError>>> {
-        let action = self.menu.accelerator(task).map(WindowAction::Menu);
-        #[cfg(target_os = "macos")]
-        let action = action.or_else(|| macos_window_action(task));
-        Some(self.key_decisions.as_ref()?.watch(action?))
-    }
-
-    /// Run a menu item: commands go to the modules and the page.
-    fn activate(&mut self, events: &ActiveEventLoop, activation: Activation) {
-        match activation {
-            Activation::Command(id) => {
-                if let Some(native) = &self.native {
-                    native.dispatcher.menu(&id);
-                }
-                if let Some(threads) = &self.threads {
-                    let _ = threads.tasks.send(DocumentTask::Menu(id));
-                }
-            }
-            Activation::Close => self.close_requested(events),
-        }
-    }
-
-    /// The user asked to close the window; native modules may keep it open.
-    fn close_requested(&mut self, events: &ActiveEventLoop) {
-        let prevent = self
-            .native
-            .as_ref()
-            .is_some_and(|native| native.dispatcher.close_requested() == CloseRequest::Prevent);
-        if !prevent {
-            events.exit();
-        }
-    }
-
-    fn native_input(&mut self, event: &WindowEvent) {
-        let Some(threads) = &self.threads else { return };
-        let snapshot = threads
-            .hits
-            .latest()
-            .filter(|hit| Some(hit.viewport) == self.viewport.active);
-        if self.shown
-            && let Some(mut task) = self.input.event(
-                event,
-                Instant::now(),
-                self.viewport.active,
-                snapshot.as_deref(),
-            )
-        {
-            if let Input::Key { composing, .. } = &mut task.input {
-                *composing = self.ime.composing();
-            }
-            let decision = self.key_decision(&task);
-            let _ = threads.commands.send(Command::Input {
-                task,
-                mouse: self.input.mouse_position(),
-                snapshot: snapshot.clone(),
-                reply: None,
-                decision,
-            });
-        }
-        if matches!(
-            event,
-            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }
-        ) && let Some(window) = &self.window
-        {
-            self.input
-                .refresh_cursor(window, self.viewport.active, snapshot.as_deref());
-        }
-    }
-
-    fn ime_area(&mut self, area: Option<CursorArea>) {
-        let control_pending = self.control_ime_pending;
-        let was_allowed = self.ime.area.is_some();
-        if let Some(edit) = self.ime.set_area(area, Instant::now()) {
-            self.send_ime(edit);
-        }
-        if control_pending {
-            self.control_ime_pending = self.ime.pending_empty();
-        }
-        if let Some(window) = &self.window {
-            if was_allowed != area.is_some() {
-                window.set_ime_allowed(area.is_some());
-            }
-            if let Some(area) = area {
-                area.apply(window);
-            }
-        }
-    }
-
-    fn native_ime(&mut self, ime: Ime) {
-        self.control_ime_pending = false;
-        if matches!(ime, Ime::Enabled)
-            && let (Some(area), Some(window)) = (self.ime.area, &self.window)
-        {
-            // A fresh text-input binding must receive the area even when it
-            // did not change while the window was unfocused.
-            area.apply(window);
-        }
-        for edit in self.ime.event(ime, Instant::now()).into_iter().flatten() {
-            self.send_ime(edit);
-        }
-    }
-
-    fn flush_ime(&mut self) {
-        self.control_ime_pending = false;
-        if let Some(edit) = self.ime.flush() {
-            self.send_ime(edit);
-        }
-    }
-
-    fn send_ime(&mut self, edit: Edit) {
-        let _ = self.queue_ime(edit);
-    }
-
-    fn queue_ime(&mut self, edit: Edit) -> Result<(), HostError> {
-        let Some(threads) = &self.threads else {
-            return Err(failure("ControlError", "runtime closed"));
-        };
-        let task = self.input.ime(edit);
-        threads
-            .commands
-            .send(Command::Input {
-                task,
-                mouse: None,
-                snapshot: None,
-                reply: None,
-                decision: None,
-            })
-            .map_err(|_| failure("ThreadError", "render thread closed"))
-    }
-
-    fn control_ime(&mut self, input: control::ImeInput) -> Result<serde_json::Value, HostError> {
-        let edits = self.ime.control_event(input.into_event(), Instant::now());
-        for edit in edits.into_iter().flatten() {
-            self.queue_ime(edit)?;
-        }
-        self.control_ime_pending = self.ime.pending_empty();
-        Ok(json!({ "ok": true }))
-    }
-
-    fn start_control(&mut self) -> Result<(), HostError> {
-        if let Some(path) = &self.request.test_control {
-            let proxy = self.proxy.clone();
-            let commands = self
-                .threads
-                .as_ref()
-                .expect("window threads started")
-                .commands
-                .clone();
-            self.server = Some(
-                Server::start(path, move |call| {
-                    if matches!(call.request, Request::NextPresented(_)) {
-                        commands
-                            .send(Command::NextPresented(PresentationProbe {
-                                after: call.received_at,
-                                reply: call.reply,
-                            }))
-                            .is_ok()
-                    } else {
-                        proxy.send_event(Event::Control(call)).is_ok()
-                    }
-                })
-                .map_err(|error| failure("ControlError", error))?,
-            );
-        }
-        Ok(())
-    }
-
-    fn control(
-        &mut self,
-        events: &ActiveEventLoop,
-        Call {
-            request,
-            reply,
-            received_at,
-        }: Call,
-    ) {
-        if !matches!(&request, Request::Ime(_)) {
-            self.flush_ime();
-        }
-        let Some((tasks, hits)) = self
-            .threads
-            .as_ref()
-            .map(|threads| (threads.tasks.clone(), Arc::clone(&threads.hits)))
-        else {
-            control::send(reply, Err(failure("ControlError", "runtime closed")));
-            return;
-        };
-        match request {
-            Request::ClipboardRead {} => {
-                control::send(reply, Ok(control::clipboard_read(&self.clipboard)));
-            }
-            Request::ClipboardWrite { items } => {
-                let result = control::clipboard_write(items, &self.clipboard);
-                control::send(reply, Ok(result));
-            }
-            Request::FileDialogQueue { kind, path } => {
-                let result = control::file_dialog_queue(kind, path, &self.file_dialogs);
-                control::send(reply, Ok(result));
-            }
-            Request::Fullscreen {} => {
-                control::send(reply, Ok(control::fullscreen(&self.recorded_fullscreen)));
-            }
-            Request::LeaveFullscreen {} => {
-                let result = control::leave_fullscreen(&self.recorded_fullscreen, &tasks);
-                control::send(reply, result);
-            }
-            Request::SetMinimized { minimized } => {
-                let result = self.window.as_ref().map_or_else(
-                    || Err(failure("ControlError", "no window to minimize")),
-                    |window| {
-                        window.set_minimized(minimized);
-                        Ok(json!({ "ok": true }))
-                    },
-                );
-                control::send(reply, result);
-            }
-            Request::MenuGet {} => {
-                control::send(reply, Ok(json!({ "menu": self.menu.to_json() })));
-            }
-            Request::MenuActivate { id } => match self.menu.command(&id) {
-                Some(activation) => {
-                    self.activate(events, activation);
-                    control::send(reply, Ok(json!({ "ok": true })));
-                }
-                None => control::send(
-                    reply,
-                    Err(failure(
-                        "ControlError",
-                        format!("the menu has no enabled command {id:?}"),
-                    )),
-                ),
-            },
-            Request::Ime(input) => {
-                control::send(reply, self.control_ime(input));
-            }
-            Request::Quit {} => {
-                control::send(reply, Ok(json!({ "ok": true })));
-                events.exit();
-            }
-            Request::Eval { .. } | Request::QueryRect { .. } => {
-                control::dom_task(request, &tasks, reply);
-            }
-            Request::WaitIdle { frames } => self.send(Command::WaitIdle { frames, reply }),
-            Request::NextPresented(_) => self.send(Command::NextPresented(PresentationProbe {
-                after: received_at,
-                reply,
-            })),
-            Request::Screenshot { path } => self.send(Command::Screenshot(Capture {
-                path,
-                reply,
-                deadline: received_at + control::REQUEST_TIMEOUT,
-            })),
-            Request::Pointer(_) | Request::Wheel(_) | Request::Key(_) => {
-                let Some(viewport) = self.viewport.active else {
-                    control::send(
-                        reply,
-                        Err(failure("ViewportError", "window has no active viewport")),
-                    );
-                    return;
-                };
-                let snapshot = hits.latest().filter(|hit| hit.viewport == viewport);
-                let task =
-                    self.input
-                        .synthetic(request, Instant::now(), viewport, snapshot.as_deref());
-                let decision = self.key_decision(&task);
-                self.send(Command::Input {
-                    task,
-                    mouse: self.input.mouse_position(),
-                    snapshot,
-                    reply: Some(reply),
-                    decision,
-                });
-                self.refresh_cursor();
-            }
-        }
-    }
-
-    fn refresh_cursor(&mut self) {
-        if let (Some(window), Some(threads)) = (&self.window, &self.threads) {
-            let snapshot = threads.hits.latest();
-            self.input
-                .refresh_cursor(window, self.viewport.active, snapshot.as_deref());
-        }
-    }
-
-    fn send(&self, command: Command) {
-        if let Some(threads) = &self.threads {
-            let _ = threads.commands.send(command);
-        }
-    }
+    })
+    .map_err(|error| failure("ControlError", error))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -787,7 +402,7 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
 
 impl ApplicationHandler<Event> for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.window.is_none()
+        if self.windows.primary().is_none()
             && let Err(error) = self.start(events)
         {
             self.error = Some(error);
@@ -796,143 +411,68 @@ impl ApplicationHandler<Event> for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if self.window.as_ref().is_none_or(|window| window.id() != id) {
-            return;
-        }
-        if let WindowEvent::Ime(ime) = event {
-            self.native_ime(ime);
-            return;
-        }
-        if !self.control_ime_pending {
-            self.flush_ime();
-        }
-        let window = self.window.as_ref().unwrap();
-        match event {
-            WindowEvent::CloseRequested => self.close_requested(events),
-            WindowEvent::Resized(size) => {
-                self.resize(size, window.scale_factor());
-                // Win32 sends a resize on minimize and restore.
-                #[cfg(windows)]
-                self.report_window_state();
-            }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.resize(window.inner_size(), scale_factor)
-            }
-            WindowEvent::ThemeChanged(theme) => {
-                if let Some(threads) = &self.threads {
-                    let _ = threads
-                        .tasks
-                        .send(DocumentTask::Media(desktop_media(Some(theme))));
-                }
-            }
-            WindowEvent::RedrawRequested if !self.occluded => self.send(Command::Redraw {
-                at: Instant::now(),
-                refresh: refresh_interval(window),
-            }),
-            WindowEvent::Occluded(occluded) if self.shown => {
-                self.occluded = occluded;
-                if occluded {
-                    self.redraw_at = None;
-                    self.send(Command::Occluded);
-                } else {
-                    window.request_redraw();
-                }
-                self.report_window_state();
-            }
-            WindowEvent::Focused(false) => {
-                if let Some(edit) = self.ime.disable(Instant::now()) {
-                    self.send_ime(edit);
-                }
-                self.focused = false;
-                self.report_window_state();
-                self.native_input(&event);
-            }
-            WindowEvent::Focused(true) => {
-                self.focused = true;
-                self.report_window_state();
-                self.native_input(&event);
-            }
-            event => self.native_input(&event),
+        if let Some(window) = self.windows.by_native_id(id) {
+            window.window_event(events, event);
         }
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
-            Event::FirstPresent => {
+            Event::FirstPresent(address) => {
                 let _window_map = squark_gpu::StartupSpan::new("show-window");
-                if let Err(error) = self.start_control() {
-                    self.error = Some(error);
-                    events.exit();
+                let primary = self.windows.primary() == Some(address);
+                let Some(window) = self.windows.get_mut(address) else {
                     return;
+                };
+                if primary && let Some(path) = &self.request.test_control {
+                    match start_control(path, self.proxy.clone(), window.threads.commands.clone()) {
+                        Ok(server) => self.server = Some(server),
+                        Err(error) => {
+                            self.error = Some(error);
+                            events.exit();
+                            return;
+                        }
+                    }
                 }
-                self.shown = true;
-                self.redraw_at = None;
-                if let Some(window) = &self.window {
-                    window.set_visible(true);
-                }
-                self.report_window_state();
-                self.refresh_cursor();
-                eprintln!("squark-runtime presented its first frame");
+                window.show();
                 if self.request.exit_after_first_frame {
                     events.exit();
                 }
             }
-            Event::RequestRedraw(at) if !self.occluded => {
-                self.redraw_at = Some(self.redraw_at.map_or(at, |pending| at.min(pending)));
+            Event::Update(address, update) => {
+                if let Some(window) = self.windows.get_mut(address) {
+                    window.update(events, update);
+                }
             }
-            #[cfg(windows)]
-            Event::WakeRenderAt(at) => self.commit_deadline = Some(at),
-            Event::Presented => self.refresh_cursor(),
-            Event::ImeArea(area) => self.ime_area(area),
-            Event::Fullscreen { id, enter } => self.set_fullscreen(id, enter),
-            Event::Window(op) => self.window_op(events, op),
-            Event::Shortcut(action) => match action {
-                WindowAction::Menu(activation) => self.activate(events, activation),
-                #[cfg(target_os = "macos")]
-                WindowAction::Hide => {
-                    use winit::platform::macos::ActiveEventLoopExtMacOS;
-                    events.hide_application();
+            Event::Control(call) => {
+                if let Some(window) = self
+                    .windows
+                    .primary()
+                    .and_then(|primary| self.windows.get_mut(primary))
+                {
+                    window.control(events, call);
+                } else {
+                    control::send(call.reply, Err(failure("ControlError", "runtime closed")));
                 }
-                #[cfg(target_os = "macos")]
-                WindowAction::Minimize => {
-                    if let Some(window) = &self.window {
-                        window.set_minimized(true);
-                    }
+            }
+            Event::Failed(address, error) => {
+                if self.windows.get_mut(address).is_some() {
+                    self.error = Some(error);
+                    events.exit();
                 }
-            },
-            Event::Control(call) => self.control(events, call),
-            Event::RequestRedraw(_) => {}
-            Event::Failed(error) => {
-                self.error = Some(error);
-                events.exit();
             }
         }
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        if !self.control_ime_pending {
-            self.flush_ime();
-        }
         let now = Instant::now();
-        #[cfg(windows)]
-        if self.commit_deadline.is_some_and(|at| at <= now) {
-            self.commit_deadline = None;
-            self.send(Command::WakeRender);
-        }
-        if self.redraw_at.is_some_and(|at| at <= now) {
-            self.redraw_at = None;
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-        }
-        let next = self.redraw_at;
-        #[cfg(windows)]
-        let next = next.into_iter().chain(self.commit_deadline).min();
+        let next = self.windows.before_wait(|window| window.before_wait(now));
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
 /// What test control reads and changes in place of the desktop.
+#[derive(Clone)]
 struct ControlStores {
     clipboard: MemoryClipboard,
     file_dialogs: FileDialogQueue,
@@ -1012,7 +552,7 @@ impl Threads {
         pack: Arc<Pack>,
         request: &WindowRequest,
         native: Option<NativeRuntime>,
-        proxy: &EventLoopProxy<Event>,
+        proxy: &WindowProxy,
         stores: ControlStores,
         system: WindowSystem,
     ) -> Result<Self, HostError> {
@@ -1064,12 +604,12 @@ impl Threads {
         } else {
             let proxy = proxy.clone();
             FullscreenMode::Window(Box::new(move |id, enter| {
-                proxy.send_event(Event::Fullscreen { id, enter }).is_ok()
+                proxy.send(WindowUpdate::Fullscreen { id, enter })
             }))
         };
         let window_proxy = proxy.clone();
         let window_sink: WindowSink =
-            Arc::new(move |op| window_proxy.send_event(Event::Window(op)).is_ok());
+            Arc::new(move |op| window_proxy.send(WindowUpdate::WindowOp(op)));
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
         let document_shutdown = shutdown.clone();
@@ -1174,8 +714,8 @@ impl Drop for RenderServices {
 
 fn spawn(
     name: &'static str,
-    proxy: &EventLoopProxy<Event>,
-    work: impl FnOnce(&EventLoopProxy<Event>) -> Result<(), HostError> + Send + 'static,
+    proxy: &WindowProxy,
+    work: impl FnOnce(&WindowProxy) -> Result<(), HostError> + Send + 'static,
 ) -> Result<JoinHandle<()>, HostError> {
     let proxy = proxy.clone();
     thread::Builder::new()
@@ -1187,7 +727,7 @@ fn spawn(
                     Ok(Err(error)) => error,
                     Err(_) => failure("ThreadError", format_args!("{name} panicked")),
                 };
-            let _ = proxy.send_event(Event::Failed(error));
+            let _ = proxy.events.send_event(Event::Failed(proxy.address, error));
         })
         .map_err(|error| failure("ThreadError", error))
 }
@@ -1208,7 +748,7 @@ fn run_render(
     requests: mpsc::Receiver<Command>,
     mut channel: TickChannel,
     mut services: RenderServices,
-    proxy: &EventLoopProxy<Event>,
+    proxy: &WindowProxy,
     system: WindowSystem,
 ) -> Result<(), HostError> {
     let mut clock = FrameClock::new(system.self_paced);
@@ -1405,10 +945,7 @@ fn run_render(
             // at the deadline while its channel remains responsive to input.
             #[cfg(windows)]
             if presented && scheduled_deadline != Some(tick.commit_deadline) {
-                if proxy
-                    .send_event(Event::WakeRenderAt(tick.commit_deadline))
-                    .is_err()
-                {
+                if !proxy.send(WindowUpdate::WakeRenderAt(tick.commit_deadline)) {
                     break;
                 }
                 scheduled_deadline = Some(tick.commit_deadline);
@@ -1499,7 +1036,7 @@ fn run_render(
                 retry_start = Some(retry);
                 continue;
             }
-            if proxy.send_event(Event::RequestRedraw(retry)).is_err() {
+            if !proxy.send(WindowUpdate::RequestRedraw(retry)) {
                 break;
             }
             continue;
@@ -1533,7 +1070,7 @@ fn run_render(
             pipeline.mark_presented(tick.sequence, presented_at, channel.sender())?;
         if last_ime_area != ime_area {
             last_ime_area = ime_area;
-            if proxy.send_event(Event::ImeArea(ime_area)).is_err() {
+            if !proxy.send(WindowUpdate::ImeArea(ime_area)) {
                 break;
             }
         }
@@ -1561,10 +1098,14 @@ fn run_render(
         }
         if !presented {
             presented = true;
-            if proxy.send_event(Event::FirstPresent).is_err() {
+            if proxy
+                .events
+                .send_event(Event::FirstPresent(proxy.address))
+                .is_err()
+            {
                 break;
             }
-        } else if presentation.published_hits && proxy.send_event(Event::Presented).is_err() {
+        } else if presentation.published_hits && !proxy.send(WindowUpdate::Presented) {
             break;
         }
         if request_frame {
@@ -1703,12 +1244,10 @@ impl IdleFrames {
     }
 }
 
-fn wake_window(proxy: &EventLoopProxy<Event>, clock: &FrameClock, tick: FrameTick) -> bool {
-    proxy
-        .send_event(Event::RequestRedraw(
-            clock.next_redraw(tick, Instant::now()),
-        ))
-        .is_ok()
+fn wake_window(proxy: &WindowProxy, clock: &FrameClock, tick: FrameTick) -> bool {
+    proxy.send(WindowUpdate::RequestRedraw(
+        clock.next_redraw(tick, Instant::now()),
+    ))
 }
 
 #[cfg(test)]
@@ -1719,7 +1258,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn window_shortcut_queue_keeps_menu_hide_and_minimize_in_key_order() {
         let (send, received) = mpsc::channel();
-        let decisions = KeyDecisions::start(move |action| send.send(action).is_ok());
+        let decisions = crate::menu::KeyDecisions::start(move |action| send.send(action).is_ok());
         let command = decisions.watch(WindowAction::Menu(Activation::Command("save".into())));
         let hide = decisions.watch(WindowAction::Hide);
         let minimize = decisions.watch(WindowAction::Minimize);

@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: MIT
+
+use std::{
+    sync::{Arc, mpsc},
+    time::Instant,
+};
+
+use serde_json::json;
+use squark_js::document::{DocumentError, DocumentTask, InputResult};
+use squark_types::{
+    host::{HostValue, Input, InputTask},
+    native::{CloseRequest, WindowOp},
+};
+use winit::{
+    dpi::PhysicalSize,
+    event::{Ime, WindowEvent},
+    event_loop::ActiveEventLoop,
+    window::{Fullscreen, Window},
+};
+
+#[cfg(target_os = "macos")]
+use super::macos_window_action;
+use super::{
+    Capture, Command, ControlStores, PresentationProbe, Threads, ViewportState, WindowAction,
+    WindowProxy, WindowUpdate, refresh_interval,
+};
+use crate::{
+    HostError,
+    control::{self, Call, Request},
+    document::desktop_media,
+    failure,
+    fullscreen::FullscreenTracker,
+    ime::{CursorArea, Edit, ImeState},
+    input::InputRouter,
+    menu::{Activation, KeyDecisions, MenuState},
+    native::NativeRuntime,
+};
+
+pub(super) struct WindowState {
+    window: Arc<Window>,
+    pub(super) threads: Threads,
+    proxy: WindowProxy,
+    native: Option<NativeRuntime>,
+    stores: ControlStores,
+    menu: MenuState,
+    /// Waits for the page's verdict on menu and window shortcuts.
+    key_decisions: Option<KeyDecisions<WindowAction>>,
+    input: InputRouter,
+    ime: ImeState,
+    control_ime_pending: bool,
+    fullscreen: FullscreenTracker,
+    viewport: ViewportState,
+    /// Page zoom, applied on top of the window's scale factor.
+    zoom: f64,
+    focused: bool,
+    /// The (focused, visible) state the page last heard about.
+    reported_window_state: Option<(bool, bool)>,
+    redraw_at: Option<Instant>,
+    #[cfg(windows)]
+    commit_deadline: Option<Instant>,
+    occluded: bool,
+    shown: bool,
+}
+
+impl WindowState {
+    pub(super) fn new(
+        window: Arc<Window>,
+        threads: Threads,
+        proxy: WindowProxy,
+        native: Option<NativeRuntime>,
+        stores: ControlStores,
+    ) -> Self {
+        let size = window.inner_size();
+        let scale = window.scale_factor();
+        let mut state = Self {
+            window,
+            threads,
+            proxy,
+            native,
+            stores,
+            menu: MenuState::default(),
+            key_decisions: None,
+            input: InputRouter::default(),
+            ime: ImeState::default(),
+            control_ime_pending: false,
+            fullscreen: FullscreenTracker::default(),
+            viewport: ViewportState::default(),
+            zoom: 1.0,
+            focused: true,
+            reported_window_state: Some((true, true)),
+            redraw_at: None,
+            #[cfg(windows)]
+            commit_deadline: None,
+            occluded: false,
+            shown: false,
+        };
+        if cfg!(target_os = "macos") {
+            state.start_key_decisions();
+        }
+        state.resize(size, scale);
+        state
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>, scale: f64) {
+        if let Some(command) = self.viewport.update(size, scale * self.zoom) {
+            self.send(command);
+        }
+        if let Some(fullscreen) = self.fullscreen.observe(self.window.fullscreen().is_some()) {
+            let _ = self
+                .threads
+                .tasks
+                .send(DocumentTask::FullscreenChanged { fullscreen });
+        }
+    }
+
+    /// Applies a document fullscreen request on the event-loop thread, then
+    /// replies; the resize arrives as the usual viewport task.
+    fn set_fullscreen(&mut self, id: u32, enter: bool) {
+        self.window
+            .set_fullscreen(enter.then_some(Fullscreen::Borderless(None)));
+        self.fullscreen.request(enter);
+        let _ = self.threads.tasks.send(DocumentTask::HostReply {
+            request: id,
+            result: Ok(HostValue::Done),
+        });
+    }
+
+    /// Tell the page about window focus and visibility once either changes.
+    fn report_window_state(&mut self) {
+        // The document accepts only media preferences before its first tick.
+        // AppKit can send focus changes as soon as the window is created.
+        if !self.shown {
+            return;
+        }
+        let minimized = cfg!(windows) && self.window.is_minimized() == Some(true);
+        let state = (self.focused, !self.occluded && !minimized);
+        if self.reported_window_state == Some(state) {
+            return;
+        }
+        self.reported_window_state = Some(state);
+        let _ = self.threads.tasks.send(DocumentTask::WindowState {
+            focused: state.0,
+            visible: state.1,
+        });
+    }
+
+    /// A page or module window operation, on the event-loop thread.
+    fn window_op(&mut self, events: &ActiveEventLoop, op: WindowOp) {
+        match op {
+            WindowOp::SetTitle(title) => self.window.set_title(&title),
+            WindowOp::SetZoom(zoom) => {
+                // Browsers clamp zoom to 25%..500%.
+                self.zoom = zoom.clamp(0.25, 5.0);
+                self.resize(self.window.inner_size(), self.window.scale_factor());
+            }
+            WindowOp::Close => events.exit(),
+            WindowOp::Exit(code) => {
+                crate::request_exit_code(code);
+                events.exit();
+            }
+            WindowOp::Relaunch => {
+                if let Err(error) = crate::relaunch() {
+                    eprintln!("squark-runtime: could not relaunch: {error}");
+                    return;
+                }
+                events.exit();
+            }
+            WindowOp::SetMenu(menu) => {
+                if menu.is_some() {
+                    self.start_key_decisions();
+                }
+                self.menu.set(menu);
+            }
+        }
+    }
+
+    fn start_key_decisions(&mut self) {
+        self.key_decisions.get_or_insert_with(|| {
+            let proxy = self.proxy.clone();
+            KeyDecisions::start(move |action| proxy.send(WindowUpdate::Shortcut(action)))
+        });
+    }
+
+    /// The decision channel for a key that matches a menu or window shortcut.
+    fn key_decision(
+        &self,
+        task: &InputTask,
+    ) -> Option<mpsc::Sender<Result<InputResult, DocumentError>>> {
+        let action = self.menu.accelerator(task).map(WindowAction::Menu);
+        #[cfg(target_os = "macos")]
+        let action = action.or_else(|| macos_window_action(task));
+        Some(self.key_decisions.as_ref()?.watch(action?))
+    }
+
+    /// Run a menu item: commands go to the modules and the page.
+    fn activate(&mut self, events: &ActiveEventLoop, activation: Activation) {
+        match activation {
+            Activation::Command(id) => {
+                if let Some(native) = &self.native {
+                    native.dispatcher.menu(&id);
+                }
+                let _ = self.threads.tasks.send(DocumentTask::Menu(id));
+            }
+            Activation::Close => self.close_requested(events),
+        }
+    }
+
+    /// The user asked to close the window; native modules may keep it open.
+    fn close_requested(&mut self, events: &ActiveEventLoop) {
+        let prevent = self
+            .native
+            .as_ref()
+            .is_some_and(|native| native.dispatcher.close_requested() == CloseRequest::Prevent);
+        if !prevent {
+            events.exit();
+        }
+    }
+
+    fn native_input(&mut self, event: &WindowEvent) {
+        let threads = &self.threads;
+        let snapshot = threads
+            .hits
+            .latest()
+            .filter(|hit| Some(hit.viewport) == self.viewport.active);
+        if self.shown
+            && let Some(mut task) = self.input.event(
+                event,
+                Instant::now(),
+                self.viewport.active,
+                snapshot.as_deref(),
+            )
+        {
+            if let Input::Key { composing, .. } = &mut task.input {
+                *composing = self.ime.composing();
+            }
+            let decision = self.key_decision(&task);
+            let _ = threads.commands.send(Command::Input {
+                task,
+                mouse: self.input.mouse_position(),
+                snapshot: snapshot.clone(),
+                reply: None,
+                decision,
+            });
+        }
+        if matches!(
+            event,
+            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }
+        ) {
+            self.input
+                .refresh_cursor(&self.window, self.viewport.active, snapshot.as_deref());
+        }
+    }
+
+    fn ime_area(&mut self, area: Option<CursorArea>) {
+        let control_pending = self.control_ime_pending;
+        let was_allowed = self.ime.area.is_some();
+        if let Some(edit) = self.ime.set_area(area, Instant::now()) {
+            self.send_ime(edit);
+        }
+        if control_pending {
+            self.control_ime_pending = self.ime.pending_empty();
+        }
+        if was_allowed != area.is_some() {
+            self.window.set_ime_allowed(area.is_some());
+        }
+        if let Some(area) = area {
+            area.apply(&self.window);
+        }
+    }
+
+    fn native_ime(&mut self, ime: Ime) {
+        self.control_ime_pending = false;
+        if matches!(ime, Ime::Enabled)
+            && let Some(area) = self.ime.area
+        {
+            // A fresh text-input binding must receive the area even when it
+            // did not change while the window was unfocused.
+            area.apply(&self.window);
+        }
+        for edit in self.ime.event(ime, Instant::now()).into_iter().flatten() {
+            self.send_ime(edit);
+        }
+    }
+
+    fn flush_ime(&mut self) {
+        self.control_ime_pending = false;
+        if let Some(edit) = self.ime.flush() {
+            self.send_ime(edit);
+        }
+    }
+
+    fn send_ime(&mut self, edit: Edit) {
+        let _ = self.queue_ime(edit);
+    }
+
+    fn queue_ime(&mut self, edit: Edit) -> Result<(), HostError> {
+        let task = self.input.ime(edit);
+        self.threads
+            .commands
+            .send(Command::Input {
+                task,
+                mouse: None,
+                snapshot: None,
+                reply: None,
+                decision: None,
+            })
+            .map_err(|_| failure("ThreadError", "render thread closed"))
+    }
+
+    fn control_ime(&mut self, input: control::ImeInput) -> Result<serde_json::Value, HostError> {
+        let edits = self.ime.control_event(input.into_event(), Instant::now());
+        for edit in edits.into_iter().flatten() {
+            self.queue_ime(edit)?;
+        }
+        self.control_ime_pending = self.ime.pending_empty();
+        Ok(json!({ "ok": true }))
+    }
+
+    pub(super) fn control(
+        &mut self,
+        events: &ActiveEventLoop,
+        Call {
+            request,
+            reply,
+            received_at,
+        }: Call,
+    ) {
+        if !matches!(&request, Request::Ime(_)) {
+            self.flush_ime();
+        }
+        let tasks = &self.threads.tasks;
+        match request {
+            Request::ClipboardRead {} => {
+                control::send(reply, Ok(control::clipboard_read(&self.stores.clipboard)));
+            }
+            Request::ClipboardWrite { items } => {
+                let result = control::clipboard_write(items, &self.stores.clipboard);
+                control::send(reply, Ok(result));
+            }
+            Request::FileDialogQueue { kind, path } => {
+                let result = control::file_dialog_queue(kind, path, &self.stores.file_dialogs);
+                control::send(reply, Ok(result));
+            }
+            Request::Fullscreen {} => {
+                control::send(reply, Ok(control::fullscreen(&self.stores.fullscreen)));
+            }
+            Request::LeaveFullscreen {} => {
+                let result = control::leave_fullscreen(&self.stores.fullscreen, tasks);
+                control::send(reply, result);
+            }
+            Request::SetMinimized { minimized } => {
+                self.window.set_minimized(minimized);
+                control::send(reply, Ok(json!({ "ok": true })));
+            }
+            Request::MenuGet {} => {
+                control::send(reply, Ok(json!({ "menu": self.menu.to_json() })));
+            }
+            Request::MenuActivate { id } => match self.menu.command(&id) {
+                Some(activation) => {
+                    self.activate(events, activation);
+                    control::send(reply, Ok(json!({ "ok": true })));
+                }
+                None => control::send(
+                    reply,
+                    Err(failure(
+                        "ControlError",
+                        format!("the menu has no enabled command {id:?}"),
+                    )),
+                ),
+            },
+            Request::Ime(input) => {
+                control::send(reply, self.control_ime(input));
+            }
+            Request::Quit {} => {
+                control::send(reply, Ok(json!({ "ok": true })));
+                events.exit();
+            }
+            Request::Eval { .. } | Request::QueryRect { .. } => {
+                control::dom_task(request, tasks, reply);
+            }
+            Request::WaitIdle { frames } => self.send(Command::WaitIdle { frames, reply }),
+            Request::NextPresented(_) => self.send(Command::NextPresented(PresentationProbe {
+                after: received_at,
+                reply,
+            })),
+            Request::Screenshot { path } => self.send(Command::Screenshot(Capture {
+                path,
+                reply,
+                deadline: received_at + control::REQUEST_TIMEOUT,
+            })),
+            Request::Pointer(_) | Request::Wheel(_) | Request::Key(_) => {
+                let Some(viewport) = self.viewport.active else {
+                    control::send(
+                        reply,
+                        Err(failure("ViewportError", "window has no active viewport")),
+                    );
+                    return;
+                };
+                let snapshot = self
+                    .threads
+                    .hits
+                    .latest()
+                    .filter(|hit| hit.viewport == viewport);
+                let task =
+                    self.input
+                        .synthetic(request, Instant::now(), viewport, snapshot.as_deref());
+                let decision = self.key_decision(&task);
+                self.send(Command::Input {
+                    task,
+                    mouse: self.input.mouse_position(),
+                    snapshot,
+                    reply: Some(reply),
+                    decision,
+                });
+                self.refresh_cursor();
+            }
+        }
+    }
+
+    fn refresh_cursor(&mut self) {
+        let snapshot = self.threads.hits.latest();
+        self.input
+            .refresh_cursor(&self.window, self.viewport.active, snapshot.as_deref());
+    }
+
+    fn send(&self, command: Command) {
+        let _ = self.threads.commands.send(command);
+    }
+
+    pub(super) fn window_event(&mut self, events: &ActiveEventLoop, event: WindowEvent) {
+        if let WindowEvent::Ime(ime) = event {
+            self.native_ime(ime);
+            return;
+        }
+        if !self.control_ime_pending {
+            self.flush_ime();
+        }
+        let window = &self.window;
+        match event {
+            WindowEvent::CloseRequested => self.close_requested(events),
+            WindowEvent::Resized(size) => {
+                self.resize(size, window.scale_factor());
+                // Win32 sends a resize on minimize and restore.
+                #[cfg(windows)]
+                self.report_window_state();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.resize(window.inner_size(), scale_factor)
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                let _ = self
+                    .threads
+                    .tasks
+                    .send(DocumentTask::Media(desktop_media(Some(theme))));
+            }
+            WindowEvent::RedrawRequested if !self.occluded => self.send(Command::Redraw {
+                at: Instant::now(),
+                refresh: refresh_interval(window),
+            }),
+            WindowEvent::Occluded(occluded) if self.shown => {
+                self.occluded = occluded;
+                if occluded {
+                    self.redraw_at = None;
+                    self.send(Command::Occluded);
+                } else {
+                    window.request_redraw();
+                }
+                self.report_window_state();
+            }
+            WindowEvent::Focused(false) => {
+                if let Some(edit) = self.ime.disable(Instant::now()) {
+                    self.send_ime(edit);
+                }
+                self.focused = false;
+                self.report_window_state();
+                self.native_input(&event);
+            }
+            WindowEvent::Focused(true) => {
+                self.focused = true;
+                self.report_window_state();
+                self.native_input(&event);
+            }
+            event => self.native_input(&event),
+        }
+    }
+
+    pub(super) fn show(&mut self) {
+        self.shown = true;
+        self.redraw_at = None;
+        self.window.set_visible(true);
+        self.report_window_state();
+        self.refresh_cursor();
+        eprintln!("squark-runtime presented its first frame");
+    }
+
+    pub(super) fn update(&mut self, events: &ActiveEventLoop, update: WindowUpdate) {
+        match update {
+            WindowUpdate::RequestRedraw(at) if !self.occluded => {
+                self.redraw_at = Some(self.redraw_at.map_or(at, |pending| at.min(pending)));
+            }
+            #[cfg(windows)]
+            WindowUpdate::WakeRenderAt(at) => self.commit_deadline = Some(at),
+            WindowUpdate::Presented => self.refresh_cursor(),
+            WindowUpdate::ImeArea(area) => self.ime_area(area),
+            WindowUpdate::Fullscreen { id, enter } => self.set_fullscreen(id, enter),
+            WindowUpdate::WindowOp(op) => self.window_op(events, op),
+            WindowUpdate::Shortcut(action) => match action {
+                WindowAction::Menu(activation) => self.activate(events, activation),
+                #[cfg(target_os = "macos")]
+                WindowAction::Hide => {
+                    use winit::platform::macos::ActiveEventLoopExtMacOS;
+                    events.hide_application();
+                }
+                #[cfg(target_os = "macos")]
+                WindowAction::Minimize => {
+                    self.window.set_minimized(true);
+                }
+            },
+            WindowUpdate::RequestRedraw(_) => {}
+        }
+    }
+
+    pub(super) fn before_wait(&mut self, now: Instant) -> Option<Instant> {
+        if !self.control_ime_pending {
+            self.flush_ime();
+        }
+        #[cfg(windows)]
+        if self.commit_deadline.is_some_and(|at| at <= now) {
+            self.commit_deadline = None;
+            self.send(Command::WakeRender);
+        }
+        if self.redraw_at.is_some_and(|at| at <= now) {
+            self.redraw_at = None;
+            self.window.request_redraw();
+        }
+        let next = self.redraw_at;
+        #[cfg(windows)]
+        let next = next.into_iter().chain(self.commit_deadline).min();
+        next
+    }
+}
