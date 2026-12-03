@@ -9,6 +9,7 @@ mod bitmap;
 pub mod bootstrap;
 mod canvas;
 mod clone_value;
+mod context_slots;
 mod crypto;
 mod css;
 mod data;
