@@ -11,6 +11,8 @@
     "uievents/ui_event_pseudo_target.html": "UIEvent.pseudoTarget is not implemented"
   },
   "native": {
+    "html/interaction/focus/focus-selection.html::div has contenteditable=false": "named access on Window (elements by id as globals) is not implemented",
+    "html/interaction/focus/focus-selection.html::div has contenteditable=true": "named access on Window (elements by id as globals) is not implemented",
     "intersection-observer/bounding-box.html::target.style.zoom = 2": "the CSS zoom property is not implemented",
     "intersection-observer/callback-cross-realm-report-exception.html": "iframes (nested browsing contexts) are not implemented",
     "intersection-observer/client-rect.html": "iframes (nested browsing contexts) are not implemented",

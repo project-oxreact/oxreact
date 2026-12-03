@@ -20,6 +20,11 @@ through `MessageEvent.source`. The expectations record the source observed
 in each failing subtest, including the backup incumbent stack cases in the
 pinned Chromium.
 
+The `editing-host` subset runs contenteditable reflection in Node and focus-selection in the
+packed runtime. The upstream focus test uses element IDs as Window globals. Its two native
+subtests currently fail at that lookup. The document runner also tests focus and Tab navigation
+with explicit element references.
+
 ## Lanes
 
 [cases.json](cases.json) lists each subset's cases by lane. A case is an

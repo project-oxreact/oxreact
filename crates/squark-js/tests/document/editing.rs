@@ -1005,3 +1005,42 @@ fn read_write_selectors_follow_editable_hosts_and_control_mutability() {
         [result, states, island.firstChild.matches(":read-only")]
     "#).unwrap(), r#"[[[false,"37px"],[true,"51px"],[false,"37px"],[true,"51px"]],[true,false,false,false,true],true]"#);
 }
+
+#[test]
+fn tab_through_nested_editing_hosts_and_controls() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '<button id="before">Before</button><div id="host" contenteditable><b contenteditable>word</b><div contenteditable="false"><div id="inner" contenteditable="plaintext-only"></div></div><input id="control"></div><button id="after">After</button>';
+        document.getElementById("before").focus();
+        const sel = getSelection();
+        function sample() {
+          const node = sel.anchorNode;
+          return [document.activeElement.id, node?.id || node?.nodeName, sel.anchorOffset];
+        }
+    "#).unwrap();
+    for expected in [
+        r##"["host","#text",0]"##,
+        r#"["inner","inner",0]"#,
+        r#"["control","host",2]"#,
+        r#"["after","host",2]"#,
+    ] {
+        key_press(&mut runner, origin, "Tab", false);
+        assert_eq!(runner.eval("sample()").unwrap(), expected);
+    }
+    runner
+        .eval(
+            r#"
+        const field = document.getElementById("host");
+        const text = field.firstChild.firstChild;
+        sel.setBaseAndExtent(text, 3, text, 1);
+        field.focus();
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        runner.eval("[sel.direction, sel.toString()]").unwrap(),
+        r#"["backward","or"]"#
+    );
+}

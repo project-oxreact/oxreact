@@ -29,7 +29,7 @@ export { WPT_REVISION };
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const defaultVendorRoot = path.resolve(__dirname, "../vendor");
 
-export const SUBSETS = ["uievents", "pointerevents", "resize-observer", "intersection-observer", "iframes"];
+export const SUBSETS = ["uievents", "pointerevents", "resize-observer", "intersection-observer", "iframes", "editing-host"];
 export const ENGINES = ["chromium", "node", "native"];
 
 // These gestures originate at the viewport-clipped centre of oversized
