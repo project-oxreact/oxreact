@@ -1106,3 +1106,47 @@ fn an_adopted_editing_host_updates_only_the_live_child_selection() {
         [child.getSelection(), owner.contentDocument.getSelection().rangeCount, getSelection().rangeCount]
     "#).unwrap(), "[null,0,0]");
 }
+
+#[test]
+fn invalid_src_loads_a_readable_blank_document() {
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, Instant::now());
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const f = document.createElement('iframe'), invalid = 'http://:80/invalid-url';
+        let loads = 0;
+        f.onload = () => loads++;
+        f.src = invalid;
+        document.body.append(f);
+        const win = f.contentWindow;
+        win.marker = 42;
+        [win.location.href, win.document.baseURI, loads]
+    "#
+            )
+            .unwrap(),
+        r#"["about:blank","http://squark.invalid/index.html",0]"#
+    );
+    assert_eq!(
+        network_tests::await_result(
+            &mut runner,
+            r#"
+        loads === 1 ? [win === f.contentWindow, win.marker, win.location.href, win.origin,
+        win.document.baseURI, win.document.body.localName, win.document.readyState] : null
+    "#
+        ),
+        r#"[true,42,"about:blank#blocked","http://squark.invalid","about:blank#blocked","body","complete"]"#
+    );
+    assert_eq!(runner.eval("win.document.body.appendChild(win.document.createElement('iframe')).contentDocument.baseURI").unwrap(), r#""about:blank#blocked""#);
+    runner.eval("f.srcdoc = '<p>replacement</p>'").unwrap();
+    network_tests::await_result(&mut runner, "loads === 2 ? true : null");
+    runner.eval("f.removeAttribute('srcdoc')").unwrap();
+    assert_eq!(
+        network_tests::await_result(
+            &mut runner,
+            "loads === 3 ? [win.location.href,win.document.body.textContent] : null"
+        ),
+        r#"["about:blank#blocked",""]"#
+    );
+}

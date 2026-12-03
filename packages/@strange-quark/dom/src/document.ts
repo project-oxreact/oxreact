@@ -155,6 +155,7 @@ type DocumentState = {
   loaded?: () => void;
   parsed?: boolean;
   fallbackBase?: string;
+  frameServiceBase?: string;
   baseElements?: boolean;
   loadScript?: (script: HTMLScriptElement) => void;
   platform?: PlatformActions;
@@ -3471,15 +3472,17 @@ function navigateFrame(frame: HTMLIFrameElement, connected: boolean): void {
   const inline = frame.getAttribute("srcdoc");
   const src = frame.getAttribute("src")?.trim() || "about:blank";
   const target = inline !== null ? "about:srcdoc" : src === "about:blank" ? src : frameURL(src, base)?.href;
-  const origin = frameURL(state.fallbackBase ?? document.URL, base)?.origin;
+  const serviceBase = documentServiceBase(document);
+  const origin = frameURL(serviceBase, base)?.origin;
   const allowed = (url: string) => {
     const parsed = frameURL(url, base);
     return parsed && parsed.origin === origin && /^https?:/.test(parsed.href) && !parsed.username && !parsed.password;
   };
-  const opaque = frame.hasAttribute("sandbox") || !target ||
-    (inline === null && target !== "about:blank" && !allowed(target));
+  const opaque = frame.hasAttribute("sandbox") ||
+    (target !== undefined && inline === null && target !== "about:blank" && !allowed(target));
   const install = (url: string, quirks: QuirksMode, denied: boolean, reuse = false) => {
-    const content = list.attach(nodeId(frame), frame, /^https?:/.test(url) ? url : base, url, quirks, denied, reuse);
+    const engineBase = /^https?:/.test(url) ? url : /^https?:/.test(base) ? base : serviceBase;
+    const content = list.attach(nodeId(frame), frame, engineBase, url, quirks, denied, reuse);
     list.windows.set(frame, content.window);
     list.children.delete(frame);
     if (!denied) {
@@ -3525,7 +3528,12 @@ function navigateFrame(frame: HTMLIFrameElement, connected: boolean): void {
         if (opaque) return;
         const reuse = list.initial.has(frame);
         if (target === "about:blank") { install(target, 2, false); return; }
-        let url = target!;
+        if (target === undefined) {
+          list.initial.delete(frame);
+          install("about:blank#blocked", 2, false, reuse);
+          return;
+        }
+        let url = target;
         let html = inline;
         if (html === null) {
           const response = await state.frameNetwork!.fetch(url, { signal: controller.signal });
@@ -5320,7 +5328,10 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   }
   observeListenerFlags(state.view, flags => state.journal?.record(Opcode.Listeners, 0, flags, 0));
   if (options?.url !== undefined) state.url = options.url;
-  state.fallbackBase = options?.fallbackBase;
+  state.frameServiceBase = options?.fallbackBase;
+  state.fallbackBase = options?.url === "about:blank#blocked" ? options.url
+    : options?.frameElement && (options.url === "about:blank" || options.url === "about:srcdoc")
+      ? options.frameElement.ownerDocument.baseURI : options?.fallbackBase;
   installCustomElements(global, document);
   const interfaces = {
     Window: windowType, Node, Element, CharacterData, Text, Comment, DocumentFragment,
@@ -5388,7 +5399,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       report(error);
     };
   }
-  if (options?.frameElement && options.url === "about:blank" && !document.documentElement) {
+  if (options?.frameElement && (options.url === "about:blank" || options.url === "about:blank#blocked") && !document.documentElement) {
     const html = document.appendChild(document.createElement("html"));
     html.append(document.createElement("head"), document.createElement("body"));
   }
@@ -5401,6 +5412,9 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   }
   return document;
 }
+
+/** The HTTP(S) base used by native services, including for an inherited origin. */
+export function documentServiceBase(document: Document): string { return documents.get(document)!.frameServiceBase ?? document.URL; }
 
 export function fallbackBaseURL(document: Document): string { return documents.get(document)!.fallbackBase ?? document.URL; }
 

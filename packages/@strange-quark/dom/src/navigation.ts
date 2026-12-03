@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { Document, installLinkNavigation, openExternal, reflectedEvent, setDocumentURL } from "./document.js";
+import { Document, documentServiceBase, installLinkNavigation, openExternal, reflectedEvent, setDocumentURL } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
 import { cloneError, transferList } from "./worker.js";
 import { MessageEvent } from "./timing.js";
@@ -84,7 +84,7 @@ export function installFrameMessaging(global: Record<PropertyKey, unknown>, docu
 export function installNavigation(global: Record<PropertyKey, unknown>, document: Document, host: Host) {
   const start = host.parseURL(document.URL);
   if (start === undefined) throw new TypeError("Invalid document URL");
-  const effectiveOrigin = host.parseURL(document.baseURI)?.origin ?? start.origin;
+  const effectiveOrigin = host.parseURL(documentServiceBase(document))?.origin ?? start.origin;
   Object.defineProperty(global, "origin", { configurable: true, enumerable: true, get: () => effectiveOrigin });
   const view = document.defaultView as EventTarget;
   const entries: Entry[] = [{ url: start, state: null }];
