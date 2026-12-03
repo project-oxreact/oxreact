@@ -228,7 +228,6 @@
     "uievents/mouse/mouseevent_move_button.html": "event handler content attributes (onload=\"...\") are not compiled",
     "uievents/mouse/mousemove-action-interpolation.html": "hit testing outside every box finds nothing instead of the root element",
     "uievents/mouse/mousemove_after_mouseover_target_removed.html": "boundary events after the element under the pointer is removed, moved or re-appended differ from Chromium",
-    "uievents/order-of-events/focus-events/focus-automated-blink-webkit.html": "iframes (nested browsing contexts) are not implemented",
     "uievents/order-of-events/focus-events/focus-contained.html": "the recorded event sequence differs from Chromium (not investigated yet)",
     "uievents/order-of-events/focus-events/focus-management-expectations.html": "document.elementsFromPoint is not implemented; testdriver.js click and send_keys need it",
     "uievents/order-of-events/focus-events/focus.html": "the recorded event sequence differs from Chromium (not investigated yet)",
