@@ -263,7 +263,7 @@ pub(crate) fn runner<'pack>(
             .with_blob_resolver(resolver.clone())
     };
     let engine = configure(
-        StaticDocument::from_pack(pack, url.clone(), resources)
+        StaticDocument::from_pack(pack, url.clone(), resources.clone())
             .map_err(|error| failure("DocumentError", error))?,
     );
     let sources_pack = Arc::clone(pack);
@@ -280,7 +280,7 @@ pub(crate) fn runner<'pack>(
     .with_shutdown(shutdown);
     sources.window_context = context;
     sources.origins = origins;
-    let sources = if let Some(canvas) = canvas {
+    let sources = if let Some(canvas) = canvas.clone() {
         sources.with_canvas_backend(canvas)
     } else {
         sources
@@ -310,10 +310,17 @@ pub(crate) fn runner<'pack>(
         clock,
         media,
         Some(Box::new(move |root, quirks, base| {
-            let resources = ResourceSender::unpublished();
+            let resources = resources
+                .child_document()
+                .map_err(|error| DocumentError::Setup(error.to_string()))?;
+            let canvas = canvas.as_ref().map(|backend| {
+                Box::new(backend.for_document(resources.clone()))
+                    as Box<dyn squark_js::CanvasBackend>
+            });
             let child = StaticDocument::blank(pack, root, quirks, base.clone(), resources.clone())
                 .map_err(DocumentError::Engine)?;
             Ok(ChildDocumentServices {
+                canvas,
                 engine: Box::new(configure(child)),
                 painter: Box::new(Painter::new(Arc::default(), resources)),
             })

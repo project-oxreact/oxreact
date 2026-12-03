@@ -255,7 +255,7 @@ struct DocumentResources {
 
 #[derive(Debug)]
 struct ResourceStream {
-    sender: Option<mpsc::Sender<ResourceMessage>>,
+    sender: mpsc::Sender<ResourceMessage>,
     state: Mutex<StreamState>,
 }
 
@@ -294,7 +294,7 @@ impl std::error::Error for ResourceSendError {}
 
 pub fn resource_channel() -> (ResourceSender, mpsc::Receiver<ResourceMessage>) {
     let (sender, receiver) = mpsc::channel();
-    (ResourceSender::root(Some(sender)), receiver)
+    (ResourceSender::root(sender), receiver)
 }
 
 impl ResourceStream {
@@ -303,9 +303,6 @@ impl ResourceStream {
         document: DocumentId,
         update: ResourceUpdate,
     ) -> Result<ResourceSeq, ResourceSendError> {
-        let Some(sender) = &self.sender else {
-            return Ok(ResourceSeq(0));
-        };
         let mut state = self.state.lock().expect("resource sequence lock poisoned");
         let seq = ResourceSeq(
             state
@@ -314,7 +311,7 @@ impl ResourceStream {
                 .checked_add(1)
                 .ok_or(ResourceSendError::SequenceExhausted)?,
         );
-        sender
+        self.sender
             .send(ResourceMessage {
                 document,
                 seq,
@@ -327,7 +324,7 @@ impl ResourceStream {
 }
 
 impl ResourceSender {
-    fn root(sender: Option<mpsc::Sender<ResourceMessage>>) -> Self {
+    fn root(sender: mpsc::Sender<ResourceMessage>) -> Self {
         Self(Arc::new(DocumentResources {
             document: DocumentId::ROOT,
             stream: Arc::new(ResourceStream {
@@ -335,10 +332,6 @@ impl ResourceSender {
                 state: Default::default(),
             }),
         }))
-    }
-
-    pub fn unpublished() -> Self {
-        Self::root(None)
     }
 
     /// Allocate a fresh resource owner on the same ordered window queue.
@@ -406,22 +399,6 @@ mod tests {
         assert_eq!(messages[2].update, ResourceUpdate::RetireDocument);
         assert_ne!(id, sibling.document());
         assert_eq!(root.watermark(), ResourceSeq(3));
-    }
-
-    #[test]
-    fn unpublished_uploads_release_their_payload_without_advancing_a_prefix() {
-        let resources = ResourceSender::unpublished();
-        let stream: Arc<[u8]> = vec![1, 2, 3].into();
-        let observer = Arc::downgrade(&stream);
-        let seq = resources
-            .send(ResourceUpdate::SubmitCanvas {
-                id: NodeId::from_raw(1),
-                stream,
-            })
-            .unwrap();
-        assert_eq!(seq, ResourceSeq(0));
-        assert_eq!(resources.watermark(), seq);
-        assert!(observer.upgrade().is_none());
     }
 
     #[test]

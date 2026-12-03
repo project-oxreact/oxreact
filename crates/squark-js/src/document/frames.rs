@@ -29,6 +29,7 @@ use crate::{
 };
 
 pub struct ChildDocumentServices<'engine> {
+    pub canvas: Option<Box<dyn crate::CanvasBackend>>,
     pub engine: Box<dyn DocumentEngine + 'engine>,
     pub painter: Box<dyn FramePainter + 'engine>,
 }
@@ -217,6 +218,7 @@ impl<'engine> FrameTree<'engine> {
         let mut sources =
             ScriptSources::from(self.sources.clone()).with_shutdown(self.shutdown.clone());
         if !opaque {
+            sources.canvas = services.canvas;
             sources.session.clone_from(&self.session);
             sources.storage_root.clone_from(&self.storage);
         } else {

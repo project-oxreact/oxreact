@@ -33,6 +33,7 @@ fn packed_and_nested_blank_frames_have_live_related_windows() {
             );
             builds.set(builds.get() + 1);
             Ok(ChildDocumentServices {
+                canvas: None,
                 engine: Box::new(Engine::new(trace.clone())),
                 painter: Box::new(Paint(trace.clone())),
             })
@@ -108,6 +109,7 @@ fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
         }; Some((mime.into(), data.as_bytes().to_vec()))
     }), Box::new(StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap()),
         painter(), Instant::now, Default::default(), Some(Box::new(|root, quirks, base| Ok(ChildDocumentServices {
+                canvas: None,
             engine: Box::new(StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone()).unwrap()), painter: painter(),
         })))).unwrap();
     assert_eq!(
@@ -164,6 +166,7 @@ fn dev_frame_redirects_stay_on_the_app_origin_and_removal_cancels_load() {
         Default::default(),
         Some(Box::new(|root, quirks, base| {
             Ok(ChildDocumentServices {
+                canvas: None,
                 engine: Box::new(
                     StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone())
                         .unwrap(),
@@ -221,6 +224,7 @@ fn real_frame_runner(
         Default::default(),
         Some(Box::new(move |root, quirks, base| {
             Ok(ChildDocumentServices {
+                canvas: None,
                 engine: Box::new(
                     StaticDocument::blank(pack, root, quirks, base.clone(), resources.clone())
                         .unwrap(),
