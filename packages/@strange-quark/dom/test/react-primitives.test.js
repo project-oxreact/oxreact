@@ -30,6 +30,16 @@ test("CSSStyleDeclaration emits a shared important flag and reflects style attri
   assert.equal(style.item(2), "display");
 });
 
+test("CSSStyleDeclaration reflects scrollbar properties", () => {
+  const element = createDocument(new Journal()).createElement("div");
+  element.style.scrollbarWidth = "thin";
+  element.style.setProperty("scrollbar-gutter", "stable both-edges");
+  element.style.scrollbarColor = "red blue";
+  assert.equal(element.getAttribute("style"), "scrollbar-width: thin; scrollbar-gutter: stable both-edges; scrollbar-color: red blue;");
+  assert.equal(element.style.scrollbarGutter, "stable both-edges");
+  assert.equal(element.style.removeProperty("scrollbar-width"), "thin");
+});
+
 test("CSSStyleDeclaration reads and writes every border longhand", () => {
   const element = createDocument(new Journal()).createElement("span");
   const style = element.style;
