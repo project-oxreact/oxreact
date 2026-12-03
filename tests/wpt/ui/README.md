@@ -14,6 +14,12 @@ files**; the [BSD 3-Clause licence](../vendor/LICENSE.md) applies to them,
 except `fonts/Ahem.ttf`, which its name table puts in the public domain (CC0
 where that is not recognised).
 
+The `iframes` subset includes the HTML promise-job incumbent settings test
+and its four frame documents. It checks which window receives replies
+through `MessageEvent.source`. The expectations record the source observed
+in each failing subtest, including the backup incumbent stack cases in the
+pinned Chromium.
+
 ## Lanes
 
 [cases.json](cases.json) lists each subset's cases by lane. A case is an

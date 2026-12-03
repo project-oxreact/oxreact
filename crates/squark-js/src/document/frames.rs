@@ -139,6 +139,18 @@ impl<'engine> FrameTree<'engine> {
         frame_viewport::register(scope, realm);
         scope.set_context_slot(TreePointer(NonNull::from(self).cast()));
         let api = runtime_module(scope, RUNTIME_ENTRY)?;
+        if !self
+            .children
+            .borrow()
+            .get(&realm.key)
+            .is_some_and(|child| child.opaque)
+        {
+            let origin = Url::parse(&self.options.url)
+                .map_err(setup)?
+                .origin()
+                .ascii_serialization();
+            super::frame_messages::install(scope, api, realm, origin)?;
+        }
         let install = function(scope, api, "installFrames")?;
         let attach = Function::new(scope, attach).ok_or_else(|| setup("frame constructor"))?;
         let detach = Function::new(scope, detach).ok_or_else(|| setup("frame disposal"))?;
@@ -473,7 +485,10 @@ impl DocumentRunner<'_> {
         }
         for key in retired {
             if let Some(index) = self.children.iter().position(|child| child.key == key) {
-                self.isolate.retire(self.children.remove(index));
+                let realm = self.children.remove(index);
+                self.pointer_documents
+                    .retain(|_, doc| *doc != realm.document_id);
+                self.isolate.retire(realm);
             }
             self.isolate
                 .frames

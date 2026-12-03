@@ -27,8 +27,21 @@ pub struct Frame {
     pub hit_test: HitTestTree,
     pub resource_updates: ResourceSeq,
     pub damage: Damage,
-    /// Native IME candidate area in viewport CSS coordinates.
-    pub ime_area: Option<Rect>,
+    /// Editing geometry in the focused document's viewport CSS coordinates.
+    pub ime_area: Option<(squark_types::DocumentId, Rect)>,
+}
+
+impl Frame {
+    /// Project the caret after the compositor has sampled scrolling and transforms.
+    pub fn window_ime_area(&self) -> Option<Rect> {
+        let (document, area) = self.ime_area?;
+        if document == squark_types::DocumentId::ROOT {
+            return Some(area);
+        }
+        let space = self.hit_test.document_spaces.get(&document)?;
+        let world = crate::world_transforms(&self.property_trees);
+        crate::project_bounds(area, world[space.0 as usize])
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -54,6 +54,7 @@ impl Harness {
         self.now += Duration::from_millis(1);
         self.runner
             .input(&InputTask {
+                document: squark_types::DocumentId::ROOT,
                 request: 1,
                 target: BODY,
                 related: NodeId::NONE,

@@ -174,6 +174,7 @@ fn shadow_trees_style_lay_out_and_hit_test_through_the_engine() {
 fn pointer(origin: Instant, target: NodeId, kind: PointerKind, request: u32) -> InputTask {
     let down = kind == PointerKind::Down;
     InputTask {
+        document: squark_types::DocumentId::ROOT,
         request,
         target,
         related: NodeId::from_raw(0),
@@ -246,6 +247,7 @@ fn trusted_input_in_a_shadow_tree_retargets_at_its_host() {
         .unwrap();
     runner
         .input(&InputTask {
+            document: squark_types::DocumentId::ROOT,
             request: 7,
             target: BODY,
             related: NodeId::from_raw(0),

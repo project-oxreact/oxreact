@@ -17,16 +17,17 @@ import type { DOMFile } from "./file-list.js";
 import { ElementState } from "./journal.js";
 
 type Modifiers = { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean };
-type Sample = { x: number; y: number; pressure: number; time: number };
+type ScreenPoint = { screenX?: number; screenY?: number };
+type Sample = ScreenPoint & { x: number; y: number; pressure: number; time: number };
 type PointerFields = Modifiers & Omit<Sample, "time"> & {
   pointerId: number; pointerType: "mouse" | "pen" | "touch"; isPrimary: boolean;
   button: number; buttons: number; samples: Sample[]; boundaryUpdate: boolean; scrollbar?: boolean;
   clickCount?: number | null;
 };
 type KeyFields = Modifiers & { key: string; code: string; location: number; repeat: boolean; isComposing: boolean };
-type WheelFields = Modifiers & { x: number; y: number; deltaX: number; deltaY: number; deltaZ: number; deltaMode: number };
+type WheelFields = Modifiers & ScreenPoint & { x: number; y: number; deltaX: number; deltaY: number; deltaZ: number; deltaMode: number };
 type DropFileData = [name: string, mime: string, modified: number, bytes: Uint8Array<ArrayBuffer>];
-type DropFields = Modifiers & {
+type DropFields = Modifiers & ScreenPoint & {
   kind: "hover" | "leave" | "drop";
   x: number;
   y: number;
@@ -213,6 +214,7 @@ class InputController {
     if (stale && type !== "pointerup" && type !== "pointercancel") return false;
 
     if (fields.boundaryUpdate) {
+      this.capture(pointer, fields, time);
       const target = pointer.capture?.isConnected ? pointer.capture : hit;
       this.hover(pointer, target, fields, time, related);
       if (pointer.hover.length === 0 && pointer.buttons === 0 && pointer.pendingCapture === null) this.pointers.delete(id);
@@ -285,7 +287,7 @@ class InputController {
         let previous = origin;
         setPointerSamples(event, fields.samples.map(sample => {
           const coalesced = new PointerEvent(type, {
-            ...init, clientX: sample.x, clientY: sample.y, screenX: sample.x, screenY: sample.y, pressure: sample.pressure,
+            ...init, clientX: sample.x, clientY: sample.y, screenX: sample.screenX ?? sample.x, screenY: sample.screenY ?? sample.y, pressure: sample.pressure,
             movementX: sample.x - previous.x, movementY: sample.y - previous.y, button: fields.button,
           });
           previous = sample;
@@ -395,7 +397,7 @@ class InputController {
         if (target === null) return false;
         const { x, y, ...init } = message.fields;
         return !dispatchTrustedEvent(target, new WheelEvent("wheel", {
-          ...init, clientX: x, clientY: y, screenX: x, screenY: y, bubbles: true, composed: true, cancelable: message.cancelable,
+          ...init, clientX: x, clientY: y, screenX: message.fields.screenX ?? x, screenY: message.fields.screenY ?? y, bubbles: true, composed: true, cancelable: message.cancelable,
           view: this.document.defaultView,
         }), time);
       }
@@ -408,7 +410,7 @@ class InputController {
         const target = hit instanceof Element ? hit : hit?.parentElement ?? null;
         const { kind, x, y, altKey, ctrlKey, metaKey, shiftKey, mimes, files } = message.fields;
         const init: MouseInit = {
-          clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0,
+          clientX: x, clientY: y, screenX: message.fields.screenX ?? x, screenY: message.fields.screenY ?? y, buttons: 0,
           altKey, ctrlKey, metaKey, shiftKey, view: this.document.defaultView,
         };
         if (kind === "hover") {
@@ -477,7 +479,7 @@ class InputController {
 function mouseInit(fields: PointerFields, document: Document) {
   return {
     pointerId: fields.pointerId, pointerType: fields.pointerType, isPrimary: fields.isPrimary,
-    clientX: fields.x, clientY: fields.y, screenX: fields.x, screenY: fields.y, pressure: fields.pressure, buttons: fields.buttons,
+    clientX: fields.x, clientY: fields.y, screenX: fields.screenX ?? fields.x, screenY: fields.screenY ?? fields.y, pressure: fields.pressure, buttons: fields.buttons,
     altKey: fields.altKey, ctrlKey: fields.ctrlKey, metaKey: fields.metaKey, shiftKey: fields.shiftKey,
     view: document.defaultView,
   } satisfies MouseInit & { pointerId: number; pointerType: string; isPrimary: boolean; pressure: number };
@@ -577,10 +579,13 @@ export function installInput(document: Document, host: {
     Object.defineProperty(Element.prototype, name, { value, configurable: true, writable: true });
   }
   const checkpoint = host.microtaskCheckpoint?.bind(host);
-  return (message: InputMessage): void => {
+  const dispatch = (message: InputMessage): void => {
     const prevented = checkpoint === undefined
       ? controller.dispatch(message)
       : runNativeTask(checkpoint, () => controller.dispatch(message));
     host.inputResult(message.id, prevented);
   };
+  return Object.assign(dispatch, {
+    capturesPointer: (id: number) => controller.pointers.get(id)?.pendingCapture?.isConnected === true,
+  });
 }

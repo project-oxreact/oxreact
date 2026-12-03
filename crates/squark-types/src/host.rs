@@ -4,7 +4,7 @@
 use std::{fmt, sync::Arc, time::Instant};
 
 use crate::{
-    NodeId, Point,
+    DocumentId, NodeId, Point,
     render::{FrameId, Viewport},
 };
 
@@ -160,6 +160,8 @@ pub enum DropInput {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputTask {
+    /// The presented document that owns both local node IDs.
+    pub document: DocumentId,
     pub request: u32,
     pub target: NodeId,
     pub related: NodeId,

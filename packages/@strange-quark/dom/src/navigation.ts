@@ -50,6 +50,37 @@ function withHash(href: string, value: string): string {
 
 type Entry = { url: ParsedURL; state: unknown };
 
+type Send = (receiver: unknown, target: string, data: unknown, buffers: ArrayBuffer[]) => void;
+
+function windowPostMessage(host: URLHost, global: Record<PropertyKey, unknown>, send: Send) {
+  return function postMessage(this: unknown, data: unknown, options: unknown = "/", transfer?: unknown) {
+    if (arguments.length === 0) throw new TypeError("postMessage requires data");
+    let target: string;
+    if (typeof options === "object" && options !== null) {
+      const init = options as {targetOrigin?: string; transfer?: unknown};
+      target = String(init.targetOrigin ?? "/");
+      transfer = init.transfer;
+    } else target = String(options);
+    if (target !== "/" && target !== "*") {
+      const url = host.parseURL(target);
+      if (!url) throw new DOMException("Invalid target origin", "SyntaxError");
+      target = url.origin;
+    }
+    const buffers = transferList(transfer, "Window", global.MessagePort);
+    try { send(this ?? global, target, data, buffers); }
+    catch (error) { throw cloneError(error, "Window"); }
+  };
+}
+
+export function installFrameMessaging(global: Record<PropertyKey, unknown>, document: Document, host: URLHost, send: Send) {
+  global.postMessage = windowPostMessage(host, global, send);
+  reflectedEvent(global, "message");
+  reflectedEvent(global, "messageerror");
+  const view = document.defaultView as EventTarget;
+  return (type: string, data: unknown, origin: string, source: object) =>
+    dispatchTrustedEvent(view, new MessageEvent(type, {data, origin, source}));
+}
+
 export function installNavigation(global: Record<PropertyKey, unknown>, document: Document, host: Host) {
   const start = host.parseURL(document.URL);
   if (start === undefined) throw new TypeError("Invalid document URL");
@@ -162,24 +193,8 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
     if (!proxies.get(id)?.deref()) proxies.delete(id);
   });
   function post(id: string) {
-    return function postMessage(data: unknown, options: unknown = "/", transfer?: unknown) {
-      if (arguments.length === 0) throw new TypeError("postMessage requires data");
-      let target: string;
-      if (typeof options === "object" && options !== null) {
-        const init = options as {targetOrigin?: string; transfer?: unknown};
-        target = String(init.targetOrigin ?? "/");
-        transfer = init.transfer;
-      } else target = String(options);
-      if (target === "/") target = start!.origin;
-      else if (target !== "*") {
-        const url = host.parseURL(target);
-        if (!url) throw new DOMException("Invalid target origin", "SyntaxError");
-        target = url.origin;
-      }
-      const buffers = transferList(transfer, "Window", global.MessagePort);
-      try { host.windowPost!(id, target, data, buffers); }
-      catch (error) { throw cloneError(error, "Window"); }
-    };
+    return windowPostMessage(host, global, (_receiver, target, data, buffers) =>
+      host.windowPost!(id, target === "/" ? effectiveOrigin : target, data, buffers));
   }
   function proxy(id: string | undefined): object | null {
     if (id === undefined) return null;

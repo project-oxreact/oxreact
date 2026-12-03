@@ -569,3 +569,246 @@ fn child_intersection_observers_use_outer_clips_only_for_an_implicit_root() {
     runner.frame(tick(origin, 3, 48)).unwrap();
     assert_eq!(runner.eval("implicit.takeRecords().map(e => [e.intersectionRect.x,e.intersectionRect.y,e.intersectionRect.width,e.intersectionRect.height,e.intersectionRatio].map(Math.round))").unwrap(),"[[-30,-30,120,120,1]]");
 }
+
+#[test]
+fn posted_messages_use_the_entered_window_and_the_receivers_realm() {
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _, _) = real_frame_runner(&pack, Instant::now());
+    assert_eq!(runner.eval(r#"
+        const make = () => document.body.appendChild(document.createElement('iframe'));
+        const a = make().contentWindow, b = make().contentWindow;
+        const events = [];
+        a.Function("onmessage = e => parent.eventsFromA.push([e.data,e.source===parent.frames[1]])")();
+        globalThis.eventsFromA = events;
+        b.Function(`onmessage = e => {
+          parent.eventsFromA.push([e.data.tag,e.source===parent.frames[0],e.source===parent,
+              e.origin===origin,e.isTrusted,e.data instanceof Object,e.data.bytes[0]]);
+          if(e.data.tag==='own') e.source.postMessage('reply');
+        }`)();
+        a.Function(`globalThis.send = tag => {
+          const bytes = new Uint8Array([17]);
+          parent.frames[1].postMessage({tag, bytes}, {transfer:[bytes.buffer]});
+          if (bytes.byteLength) throw Error('transfer did not detach');
+        }; setTimeout(()=>send('own'),0)`)();
+        a.send('nested');
+        const bytes = new ArrayBuffer(4);
+        b.postMessage('skip','https://elsewhere.test',[bytes]);
+        function error(fn) { try { fn(); } catch(e) { return e.name; } }
+        [events.length, bytes.byteLength, error(()=>b.postMessage(0,'bad url')),
+         error(()=>b.postMessage(()=>0)), error(()=>b.postMessage.call({},0))]
+    "#).unwrap(), r#"[0,0,"SyntaxError","DataCloneError","TypeError"]"#);
+    let result = network_tests::await_result(
+        &mut runner,
+        "events.length >= 3 ? events.slice().sort((a,b)=>a[0].localeCompare(b[0])) : null",
+    );
+    assert_eq!(
+        result,
+        r#"[["nested",false,true,true,true,true,17],["own",true,false,true,true,true,17],["reply",true]]"#
+    );
+}
+
+#[test]
+fn retired_receivers_drop_messages_already_queued_or_being_cloned() {
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _, _) = real_frame_runner(&pack, Instant::now());
+    runner
+        .eval(
+            r#"
+        globalThis.seen = [];
+        const make = () => {
+          const f = document.body.appendChild(document.createElement('iframe'));
+          f.contentWindow.onmessage = e => seen.push(e.data);
+          return f;
+        };
+        const first = make(), second = make();
+        first.contentWindow.postMessage('queued'); first.remove();
+        second.contentWindow.postMessage({get x(){ second.remove(); return 1; }});
+        const live = make();
+        queueMicrotask(() => seen.push('microtask'));
+        live.contentWindow.postMessage('live');
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        network_tests::await_result(&mut runner, "seen.includes('live') ? seen : null"),
+        r#"["microtask","live"]"#
+    );
+}
+
+#[test]
+fn addressed_wheels_use_the_presented_document_generation() {
+    use squark_types::{
+        DocumentId,
+        host::{DeltaMode, Input, InputTask},
+    };
+    let pack = domparser_tests::open_basic_pack();
+    let now = Instant::now();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner.eval(r#"
+        const make = left => {
+          const f = document.body.appendChild(document.createElement('iframe'));
+          f.style.cssText = 'position:absolute;top:0;border:0;width:50px;height:60px;left:'+left+'px';
+          f.contentDocument.body.style.cssText = 'margin:0;height:60px;background:red';
+          return f;
+        };
+        const a = make(0), b = make(100);
+        const log = [];
+        for (const [name,w] of [['root',window],['a',a.contentWindow],['b',b.contentWindow]])
+          w.addEventListener('wheel', e=>{ log.push(name); if(name==='a') e.preventDefault(); }, {passive:false});
+    "#).unwrap();
+    runner.frame(tick(now, 1, 16)).unwrap();
+    let snapshot = squark_paint::HitSnapshot::new(&mailbox.take_latest().unwrap());
+    let task = |x| {
+        let css = Point { x, y: 20. };
+        let hit = squark_paint::hit_test(&snapshot, css).unwrap();
+        InputTask {
+            document: hit.document,
+            target: hit.target,
+            request: 2,
+            related: NodeId::NONE,
+            time: now,
+            modifiers: Default::default(),
+            input: Input::Wheel {
+                css: hit.local,
+                delta: [0., 1., 0.],
+                mode: DeltaMode::Pixel,
+            },
+        }
+    };
+    let a = task(20.);
+    let b = task(120.);
+    assert_ne!(a.document, DocumentId::ROOT);
+    assert_ne!(a.document, b.document);
+    assert_eq!(a.target, b.target);
+    assert!(runner.input(&a).unwrap().default_prevented);
+    assert!(!runner.input(&b).unwrap().default_prevented);
+    runner.eval("b.contentWindow.addEventListener('wheel', () => b.remove(), {once:true}); a.remove(); make(0)").unwrap();
+    assert!(runner.input(&a).unwrap().default_prevented);
+    assert!(runner.input(&b).unwrap().default_prevented);
+    assert_eq!(runner.eval("log").unwrap(), r#"["a","b","b"]"#);
+}
+
+#[test]
+fn presented_pointer_capture_and_samples_follow_a_scaled_scrolled_nested_frame() {
+    use squark_types::host::{Input, InputTask, PointerKind, PointerType};
+    let now = Instant::now();
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner.eval(r#"
+        const frame = (doc,style) => {
+          const f = doc.body.appendChild(doc.createElement('iframe'));
+          f.style.cssText = 'border:0;position:absolute;'+style;
+          return f;
+        };
+        const outer = frame(document,'left:20px;top:10px;width:60px;height:50px;transform:scale(2);transform-origin:0 0');
+        const d = outer.contentDocument;
+        d.body.style.cssText = 'margin:0;height:200px';
+        const inner = frame(d,'left:5px;top:50px;width:40px;height:40px');
+        outer.contentWindow.scrollTo(0,40);
+        const target = inner.contentDocument.body;
+        target.style.cssText = 'margin:0;height:40px;background:red';
+        globalThis.trace = [];
+        target.onpointerdown = e => { target.setPointerCapture(e.pointerId); trace.push(['down',e.clientX,e.screenX]); };
+        target.onpointermove = e => trace.push(['move',e.clientX,e.screenX,e.getCoalescedEvents().map(s=>[s.clientX,s.screenX])]);
+        target.onpointerup = e => trace.push(['up',e.clientX,e.screenX]);
+        target.addEventListener('lostpointercapture',()=>trace.push(['lost']));
+    "#).unwrap();
+    runner.frame(tick(now, 1, 16)).unwrap();
+    let snapshot = Arc::new(squark_paint::HitSnapshot::new(
+        &mailbox.take_latest().unwrap(),
+    ));
+    let (send, receive) = mpsc::channel();
+    for (i, (kind, x)) in [
+        (PointerKind::Down, 40.),
+        (PointerKind::Move, 190.),
+        (PointerKind::Move, 198.),
+        (PointerKind::Up, 200.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let css = Point { x, y: 40. };
+        let hit = squark_paint::hit_test(&snapshot, css);
+        let address = hit.map_or(squark_types::DocumentId::ROOT.node(NodeId::NONE), |h| {
+            h.document.node(h.target)
+        });
+        if i == 0 {
+            assert_eq!(address.document, squark_types::DocumentId(2));
+        }
+        send.send(DocumentTask::Input {
+            coordinates: Some(snapshot.clone()),
+            reply: None,
+            task: InputTask {
+                document: address.document,
+                target: address.node,
+                related: NodeId::NONE,
+                request: i as u32 + 1,
+                time: now + Duration::from_millis(i as u64),
+                modifiers: Default::default(),
+                input: Input::Pointer {
+                    kind,
+                    boundary_update: false,
+                    scrollbar: false,
+                    click_count: None,
+                    id: 1,
+                    device: PointerType::Mouse,
+                    primary: true,
+                    css,
+                    pressure: 0.5,
+                    button: if kind == PointerKind::Move { -1 } else { 0 },
+                    buttons: u16::from(kind != PointerKind::Up),
+                    samples: Box::default(),
+                },
+            },
+        })
+        .unwrap();
+    }
+    let (reply, result) = mpsc::channel();
+    send.send(DocumentTask::Eval {
+        script: "trace".into(),
+        reply,
+    })
+    .unwrap();
+    drop(send);
+    runner.run(receive, |_| {}).unwrap();
+    assert_eq!(
+        result.try_recv().unwrap().unwrap(),
+        r#"[["down",5,40],["move",84,198,[[80,190]]],["up",85,200],["lost"]]"#
+    );
+}
+
+#[test]
+fn frame_ime_area_projects_to_window_css_before_device_scaling() {
+    let now = Instant::now();
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner.eval(r#"
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.style.cssText = 'border:0;position:absolute;left:25px;top:20px;width:100px;height:50px;transform-origin:0 0;transform:scale(1.5)';
+        const field = f.contentDocument.body.appendChild(f.contentDocument.createElement('input'));
+        field.style.cssText = 'width:60px';
+        field.value = 'abc'; field.focus(); field.setSelectionRange(2,2);
+    "#).unwrap();
+    let mut t = tick(now, 1, 16);
+    t.viewport.scale = 2.;
+    t.viewport.device = [640, 480];
+    runner.frame(t).unwrap();
+    let first = mailbox.take_latest().unwrap();
+    let (document, local) = first.frame.ime_area.unwrap();
+    assert_ne!(document, squark_types::DocumentId::ROOT);
+    let rect = first.frame.window_ime_area().unwrap();
+    assert_eq!(rect.origin.x, 25. + 1.5 * local.origin.x);
+    assert_eq!(rect.origin.y, 20. + 1.5 * local.origin.y);
+    assert!((rect.size.height - local.size.height * 1.5).abs() < 0.01);
+    runner.eval("f.style.display='none'").unwrap();
+    t.sequence += 1;
+    runner.frame(t).unwrap();
+    assert!(
+        mailbox
+            .take_latest()
+            .unwrap()
+            .frame
+            .window_ime_area()
+            .is_none()
+    );
+}

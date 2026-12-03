@@ -283,6 +283,7 @@ mod tests {
 
     fn task(request: u32, time: Instant, input: Input) -> InputTask {
         InputTask {
+            document: squark_types::DocumentId::ROOT,
             request,
             target: NodeId::NONE,
             related: NodeId::NONE,

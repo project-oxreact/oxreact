@@ -43,7 +43,7 @@ pub fn build_window_frame(
     dpr: f64,
     children: &[squark_types::render::EmbeddedDocument<'_>],
 ) -> Result<Frame, PaintError> {
-    let children = children
+    let projected = children
         .iter()
         .map(|child| {
             (
@@ -59,9 +59,18 @@ pub fn build_window_frame(
         &project(document, fragments, mirror, dpr),
         &Mirror(mirror),
         resource_updates,
-        children,
+        projected,
     )?;
-    frame.ime_area = fragments.ime_area;
+    frame.ime_area = fragments.ime_area.map(|area| (document, area)).or_else(|| {
+        children.iter().find_map(|child| {
+            let area = child.fragments.ime_area?;
+            frame
+                .hit_test
+                .document_spaces
+                .contains_key(&child.id)
+                .then_some((child.id, area))
+        })
+    });
     Ok(frame)
 }
 

@@ -73,6 +73,12 @@ pub struct HitSnapshot {
     pub sampled_at: Option<Instant>,
 }
 
+impl squark_types::render::InputCoordinates for HitSnapshot {
+    fn document_point(&self, document: DocumentId, window: Point) -> Option<Point> {
+        HitSnapshot::document_point(self, document, window)
+    }
+}
+
 impl HitSnapshot {
     /// Resolve the same transforms and scroll offsets used to render the frame.
     pub fn new(committed: &CommittedFrame) -> Self {

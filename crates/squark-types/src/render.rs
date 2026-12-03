@@ -16,6 +16,11 @@ use crate::{
     fragment::{FragmentTree, MirrorRead},
 };
 
+/// Inverse viewport transforms from the presentation that supplied an input hit.
+pub trait InputCoordinates: fmt::Debug + Send + Sync {
+    fn document_point(&self, document: DocumentId, window: Point) -> Option<Point>;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
     pub css: Size,

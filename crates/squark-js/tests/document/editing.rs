@@ -6,6 +6,7 @@ use super::*;
 
 fn input(target: NodeId, time: Instant, request: u32, input: Input) -> InputTask {
     InputTask {
+        document: squark_types::DocumentId::ROOT,
         request,
         target,
         related: NodeId::from_raw(0),
