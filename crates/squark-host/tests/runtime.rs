@@ -188,6 +188,27 @@ fn wayland_presents_through_fifty_native_resizes() {
 }
 
 #[test]
+fn labeled_commands_address_live_native_windows() {
+    if std::env::var("SQUARK_WINDOW_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let pack = pack();
+    let run = timeout::output(
+        Command::new("node")
+            .arg(pack.with_file_name("labeled-windows-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_squark-runtime"))
+            .arg(pack),
+        Duration::from_secs(35),
+    )
+    .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn windows_present_on_one_device_and_outlive_the_primary() {
     if std::env::var("SQUARK_WINDOW_TESTS").as_deref() != Ok("1") {
         return;

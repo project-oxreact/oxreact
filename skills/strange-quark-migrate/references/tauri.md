@@ -63,7 +63,8 @@ its optional Tauri compatibility module:
 | Tauri | Strange Quark | Category |
 | --- | --- | --- |
 | `#[tauri::command]`s, `AppHandle`, `State<'_, T>`, `Emitter`, `Manager`, `async_runtime`, `tauri::http` | `squark-tauri`, unchanged code | mechanical |
-| `listen()` events from Rust | `app.emit(...)` reaches the frontend's `listen()` | mechanical |
+| Labeled app windows | `WebviewWindow` and the Rust `WebviewWindowBuilder` open app routes. Set the primary label with `tauri({label})` | mechanical |
+| Window events from the frontend or Rust | `emit` delivers to all listeners. `emitTo` and Rust `emit_to` select listeners by target and include global listeners | mechanical |
 | `tauri_plugin_dialog` from Rust | `squark-tauri`'s `DialogExt` (`"*"` filters mean "any file") | mechanical |
 | `tauri_plugin_opener` `open_url` from Rust | `squark-tauri`'s `OpenerExt` (http, https and mailto only; `open_path` errors) | mechanical |
 | `plugin-clipboard-manager` text, `plugin-opener` `open_url`, `webview.setZoom`, `plugin-process` `restart`/`exit` | Handled by `@strange-quark/tauri` | mechanical |
