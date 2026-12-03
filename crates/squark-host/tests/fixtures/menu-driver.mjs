@@ -70,6 +70,26 @@ try {
   assert.deepEqual(await driver.eval("log.splice(0)"), ["menu:file.save"]);
   await assert.rejects(driver.request("menu.activate", { id: "file.disabled" }), /no enabled command/);
 
+  // A menu click targets the focused control and respects disabled ancestors.
+  await driver.eval(`(() => {
+    const editor = document.getElementById("editor");
+    editor.value = "drawing";
+    editor.setSelectionRange(1, 1);
+    globalThis[Symbol.for("strange-quark.native")].window.setMenu([
+      {label:"Edit", submenu:[{role:"selectAll"}, {role:"cut"}, {role:"undo"}]},
+      {label:"Disabled", enabled:false, submenu:[{role:"cut"}]},
+    ]).then(() => log.push("edit-menu"));
+    return true;
+  })()`);
+  await waitFor("log.includes('edit-menu')");
+  await assert.rejects(driver.request("menu.select", {path:[1, 0]}), /no enabled menu item/);
+  await driver.request("menu.select", {path:[0, 0]});
+  await waitFor("document.getElementById('editor').selectionEnd === 7");
+  await driver.request("menu.select", {path:[0, 1]});
+  await waitFor("document.getElementById('editor').value === ''");
+  await driver.request("menu.select", {path:[0, 2]});
+  await waitFor("document.getElementById('editor').value === 'drawing'");
+
   // Removing the menu removes its accelerators.
   await driver.eval("globalThis[Symbol.for('strange-quark.native')].window.setMenu(null).then(() => log.push('cleared')), true");
   await waitFor("log.includes('cleared')");

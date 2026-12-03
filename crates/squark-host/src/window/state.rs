@@ -213,6 +213,23 @@ impl WindowState {
                 }
                 let _ = self.threads.tasks.send(DocumentTask::Menu(id));
             }
+            Activation::Edit(command) => {
+                let _ = self.threads.tasks.send(DocumentTask::MenuEdit(command));
+            }
+            Activation::About(info) => {
+                let title = info.name.unwrap_or_else(|| self.window.title());
+                let details = [info.version, info.comments, info.copyright, info.website]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                std::thread::spawn(move || {
+                    rfd::MessageDialog::new()
+                        .set_title(title)
+                        .set_description(details)
+                        .show();
+                });
+            }
             Activation::Close => self.request_close(),
             Activation::Quit => {
                 let _ = self
@@ -381,6 +398,17 @@ impl WindowState {
             }
             Request::MenuGet {} => {
                 control::send(reply, Ok(json!({ "menu": self.menu.to_json() })));
+            }
+            Request::MenuSelect { path } => {
+                let result = self
+                    .menu
+                    .item(&path)
+                    .ok_or_else(|| failure("ControlError", "no enabled menu item at that path"))
+                    .map(|item| {
+                        self.select_menu_item(item);
+                        json!({"ok":true})
+                    });
+                control::send(reply, result);
             }
             Request::MenuActivate { id } => match self.menu.command(&id) {
                 Some(activation) => {

@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use squark_js::document::{DocumentError, InputResult};
 use squark_types::{
     host::{Input, InputTask, KeyKind, Modifiers},
-    native::{Menu, MenuItem, MenuRole},
+    native::{AboutInfo, EditCommand, Menu, MenuItem, MenuRole},
 };
 
 /// What activating a menu item does.
@@ -31,6 +31,8 @@ use squark_types::{
 pub(crate) enum Activation {
     /// A `MenuItem::Command`: tell the modules and the page.
     Command(String),
+    Edit(EditCommand),
+    About(AboutInfo),
     Close,
     Quit,
 }
@@ -313,6 +315,42 @@ impl MenuState {
         }
         let menu = self.menu.as_ref()?;
         find(&menu.items, id).then(|| self.select(Activation::Command(id.to_owned())))
+    }
+
+    /// Capture an enabled leaf by position while constructing or clicking a
+    /// menu. Resolution checks the menu generation again before dispatch.
+    pub(crate) fn item(&self, path: &[usize]) -> Option<MenuSelection> {
+        let mut items = self.menu.as_ref()?.items.as_slice();
+        let (last, parents) = path.split_last()?;
+        for index in parents {
+            let MenuItem::Submenu {
+                enabled: true,
+                items: children,
+                ..
+            } = items.get(*index)?
+            else {
+                return None;
+            };
+            items = children;
+        }
+        let action = match items.get(*last)? {
+            MenuItem::Command {
+                id, enabled: true, ..
+            } => Activation::Command(id.clone()),
+            MenuItem::Role { role, .. } => match role {
+                MenuRole::Undo => Activation::Edit(EditCommand::Undo),
+                MenuRole::Redo => Activation::Edit(EditCommand::Redo),
+                MenuRole::Cut => Activation::Edit(EditCommand::Cut),
+                MenuRole::Copy => Activation::Edit(EditCommand::Copy),
+                MenuRole::Paste => Activation::Edit(EditCommand::Paste),
+                MenuRole::SelectAll => Activation::Edit(EditCommand::SelectAll),
+                MenuRole::About(info) => Activation::About(info.clone()),
+                MenuRole::CloseWindow => Activation::Close,
+                MenuRole::Quit => Activation::Quit,
+            },
+            _ => return None,
+        };
+        Some(self.select(action))
     }
 
     /// The menu in the page API's template shape, for test control.

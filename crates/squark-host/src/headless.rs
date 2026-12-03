@@ -210,6 +210,11 @@ impl Session {
                 let _ = self.tasks.send(DocumentTask::Menu(id));
                 true
             }
+            Activation::Edit(command) => {
+                let _ = self.tasks.send(DocumentTask::MenuEdit(command));
+                true
+            }
+            Activation::About(_) => true,
             Activation::Close | Activation::Quit => self.native.as_ref().is_some_and(|native| {
                 native.close_requested() == squark_types::native::CloseRequest::Prevent
             }),
@@ -294,6 +299,21 @@ impl Session {
                 Request::MenuGet {} => {
                     let menu = lock(&self.menu).to_json();
                     control::send(reply, Ok(json!({ "menu": menu })));
+                }
+                Request::MenuSelect { path } => {
+                    let item = lock(&self.menu).item(&path);
+                    let Some(item) = item else {
+                        control::send(
+                            reply,
+                            Err(failure("ControlError", "no enabled menu item at that path")),
+                        );
+                        continue;
+                    };
+                    let keep_open = self.select_menu_item(item);
+                    control::send(reply, Ok(json!({"ok":true})));
+                    if !keep_open {
+                        break;
+                    }
                 }
                 Request::MenuActivate { id } => {
                     let activation = lock(&self.menu).command(&id);
