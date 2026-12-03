@@ -535,7 +535,7 @@ impl<'pack> StaticDocument<'pack> {
                 }
             }
         }
-        let ime_area = self.ime_area();
+        let ime_area = self.ime_area().map(squark_types::fragment::ImeArea::Field);
         changed |= ime_area != self.snapshot.ime_area;
         self.snapshot.ime_area = ime_area;
         changed

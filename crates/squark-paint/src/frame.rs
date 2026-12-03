@@ -28,13 +28,25 @@ pub struct Frame {
     pub resource_updates: ResourceSeq,
     pub damage: Damage,
     /// Editing geometry in the focused document's viewport CSS coordinates.
-    pub ime_area: Option<(squark_types::DocumentId, Rect)>,
+    pub ime_area: Option<(squark_types::DocumentId, squark_types::fragment::ImeArea)>,
 }
 
 impl Frame {
-    /// Project the caret after the compositor has sampled scrolling and transforms.
+    /// Native IME session eligibility for the current target.
     pub fn window_ime_area(&self) -> Option<Rect> {
-        let (document, area) = self.ime_area?;
+        if matches!(
+            self.ime_area?,
+            (_, squark_types::fragment::ImeArea::EditingHost(_))
+        ) {
+            return None;
+        }
+        self.window_candidate_area()
+    }
+
+    /// Project the candidate anchor after sampling scrolling and transforms.
+    pub fn window_candidate_area(&self) -> Option<Rect> {
+        let (document, target) = self.ime_area?;
+        let area = target.rect();
         if document == squark_types::DocumentId::ROOT {
             return Some(area);
         }
