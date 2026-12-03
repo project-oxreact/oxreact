@@ -2,7 +2,9 @@
 
 Run `node tests/wpt/scrollbars/run.mjs --engine chromium` or use
 `--engine native` with the built CLI and runtime. Both lanes enable visible
-scrollbars at 800 × 600 CSS pixels. Use `--filter` for a substring of the
+classic scrollbars at 800 × 600 CSS pixels. The upstream sizing and mismatch
+assertions require a nonzero gutter. On macOS these two test processes select
+classic bars independently of the user’s system preference. Use `--filter` for a substring of the
 upstream path and `--out` for the screenshot and JSON directory.
 
 The manifest covers testharness and rendering cases from `css/css-scrollbars`

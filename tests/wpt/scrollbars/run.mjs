@@ -17,6 +17,7 @@ const vendorRoot = path.resolve(here, "../vendor");
 export const cases = JSON.parse(fs.readFileSync(path.join(here, "cases.json")));
 const prerequisites = JSON.parse(fs.readFileSync(path.join(here, "prerequisites.json")));
 const exec = promisify(execFile);
+const nativeEnv = { SQUARK_VISIBLE_SCROLLBARS: "1", SQUARK_TEST_CLASSIC_SCROLLBARS: "1" };
 const viewport = { width: 800, height: 600 };
 const timeoutMs = 12_000;
 const ready = `(() => ({
@@ -53,7 +54,7 @@ async function chromiumScreenshot(browser, url) {
 async function nativeScreenshot(file, root, pack, bins) {
   await exec(bins.squarkBin, ["pack", root, "--html", path.join(root, file), "--out", pack], { timeout: timeoutMs });
   const driver = await SquarkDriver.launch({ binaryPath: bins.runtimeBin, args: [pack], ...viewport,
-    gpuAdapter: process.env.SQUARK_GPU_ADAPTER, env: { SQUARK_VISIBLE_SCROLLBARS: "1" }, timeoutMs });
+    gpuAdapter: process.env.SQUARK_GPU_ADAPTER, env: nativeEnv, timeoutMs });
   try {
     await driver.waitForIdle(2);
     await driver.eval('document.dispatchEvent(new Event("TestRendered"))');
@@ -82,7 +83,7 @@ async function referencePairs(engine, entries, out, bins) {
     if (engine === "chromium") {
       server = await startStaticServer({ routes: [{ prefix: "/", dir: root }] });
       browser = await chromium.launch({ executablePath: findChromiumPath(),
-        ...chromiumRenderOptions({ visibleScrollbars: true }), timeout: timeoutMs });
+        ...chromiumRenderOptions({ visibleScrollbars: true, classicScrollbars: true }), timeout: timeoutMs });
     }
     const images = new Map();
     async function capture(file) {
@@ -127,9 +128,9 @@ export async function runScrollbars({ engine, out, filter = "" }) {
   const bins = nativeBinaries();
   const options = { cases: selected, expected: {}, timeoutMs };
   const results = engine === "chromium"
-    ? await runVendorHarness({ ...options, vendorRoot, visibleScrollbars: true })
+    ? await runVendorHarness({ ...options, vendorRoot, visibleScrollbars: true, classicScrollbars: true })
     : await runNativeCases({ ...options, ...bins, stage: stageVendorPages(vendorRoot, selected),
-      gpuAdapter: process.env.SQUARK_GPU_ADAPTER, env: { SQUARK_VISIBLE_SCROLLBARS: "1" } });
+      gpuAdapter: process.env.SQUARK_GPU_ADAPTER, env: nativeEnv });
   const report = { engine, revision: WPT_REVISION, harness: summarize(engine, selected, results),
     pairs: await referencePairs(engine, entries, out, bins), deferred: engine === "native" ? cases.deferred : {} };
   // Keep raw pass counts. An allowance for a missing API or a pixel mismatch

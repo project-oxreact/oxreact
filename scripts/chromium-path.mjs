@@ -20,12 +20,14 @@ const require = createRequire(import.meta.url);
 /** Shared rendering flags for pixel and geometry comparisons. */
 export function chromiumRenderOptions({
   headless = true,
-  visibleScrollbars = process.env.SQUARK_VISIBLE_SCROLLBARS === "1",
+  classicScrollbars = false,
+  visibleScrollbars = process.env.SQUARK_VISIBLE_SCROLLBARS !== "0",
 } = {}) {
   return {
     headless,
     ignoreDefaultArgs: visibleScrollbars ? ["--hide-scrollbars"] : [],
     args: [
+      ...(classicScrollbars && process.platform === "darwin" ? ["--disable-features=OverlayScrollbar,FluentOverlayScrollbar"] : []),
       ...(headless ? ["--headless=new"] : []),
       "--no-sandbox",
       "--disable-gpu",

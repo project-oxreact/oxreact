@@ -266,12 +266,14 @@ export async function runChromiumCases({
   expected,
   timeoutMs = 30_000,
   pagePerCase = false,
+  classicScrollbars,
+  viewportForCase,
   visibleScrollbars,
   onResult = null,
 }) {
   const browser = await chromium.launch({
     executablePath: findChromiumPath(),
-    ...chromiumRenderOptions({ visibleScrollbars }),
+    ...chromiumRenderOptions({ visibleScrollbars, classicScrollbars }),
     timeout: timeoutMs,
   });
   const results = [];
@@ -296,6 +298,7 @@ export async function runChromiumCases({
         const dispatcher = new InputDispatcher(chromiumBackend(page, cdp));
         let result;
         try {
+          if (viewportForCase) await page.setViewportSize(viewportForCase(id));
           await page.goto(urlFor(id), { waitUntil: "load", timeout: timeoutMs });
           const report = await awaitHarness((expr) => page.evaluate(expr), dispatcher, timeoutMs);
           result = collectResult(id, report, expected);
@@ -320,7 +323,7 @@ const exec = promisify(execFile);
 
 const testdriverVendor = path.join(__dirname, "ui/testdriver-vendor.js");
 
-export async function runVendorHarness({ cases, expected, vendorRoot, timeoutMs, onResult, visibleScrollbars }) {
+export async function runVendorHarness({ cases, expected, vendorRoot, timeoutMs, onResult, visibleScrollbars, classicScrollbars, viewportForCase }) {
   const server = await startStaticServer({
     routes: [{ prefix: "/", dir: vendorRoot }],
     files: {
@@ -338,6 +341,8 @@ export async function runVendorHarness({ cases, expected, vendorRoot, timeoutMs,
       expected,
       timeoutMs,
       pagePerCase: true,
+      classicScrollbars,
+      viewportForCase,
       visibleScrollbars,
       onResult,
     });
@@ -382,6 +387,7 @@ export async function runNativeCases({
   gpuAdapter = null,
   env = null,
   timeoutMs = 30_000,
+  viewportForCase,
   workPrefix = "wpt-",
   onResult = null,
 }) {
@@ -404,8 +410,7 @@ export async function runNativeCases({
         driver = await SquarkDriver.launch({
           binaryPath: runtimeBin,
           args: [pack],
-          width: 800,
-          height: 600,
+          ...(viewportForCase?.(id) ?? { width: 800, height: 600 }),
           gpuAdapter,
           env: env ?? {},
           timeoutMs,

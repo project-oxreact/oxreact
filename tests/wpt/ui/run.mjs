@@ -32,6 +32,19 @@ export const defaultVendorRoot = path.resolve(__dirname, "../vendor");
 export const SUBSETS = ["uievents", "pointerevents", "resize-observer", "intersection-observer"];
 export const ENGINES = ["chromium", "node", "native"];
 
+// These gestures originate at the viewport-clipped centre of oversized
+// content. At 800 × 600 that point falls on the classic horizontal scrollbar.
+const clippedTouchTargets = new Set([
+  "pointerevents/pointerevent_touch-action-inherit_child-auto-child-none_touch.html",
+  "pointerevents/pointerevent_touch-action-inherit_child-pan-x-child-pan-x_touch.html",
+  "pointerevents/pointerevent_touch-action-inherit_child-pan-x-child-pan-y_touch.html",
+  "pointerevents/pointerevent_touch-action-svg-none-test_touch.html",
+]);
+
+function viewportForCase(file) {
+  return { width: 800, height: clippedTouchTargets.has(file) ? 550 : 600 };
+}
+
 export function loadCases(casesPath = path.join(__dirname, "cases.json")) {
   return JSON.parse(fs.readFileSync(casesPath, "utf8"));
 }
@@ -122,7 +135,7 @@ export async function runUiWpt({
   if (engine === "node") {
     summary = summarize(engine, selected, await runNode(selected, expectations, vendorRoot, onResult));
   } else if (engine === "chromium") {
-    summary = summarize(engine, selected, await runVendorHarness({ cases: selected, expected: expectations, vendorRoot, timeoutMs, onResult }));
+    summary = summarize(engine, selected, await runVendorHarness({ cases: selected, expected: expectations, vendorRoot, timeoutMs, onResult, viewportForCase }));
   } else {
     const bins = nativeBinaries({ squarkBin, runtimeBin });
     if (bins.missing) {
@@ -134,6 +147,7 @@ export async function runUiWpt({
     } else {
       const results = await runNativeCases({
         cases: selected,
+        viewportForCase,
         stage: stageVendorPages(vendorRoot, selected),
         expected: expectations,
         squarkBin: bins.squarkBin,
