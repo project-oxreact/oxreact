@@ -307,12 +307,13 @@ impl Session {
                 Request::SetMinimized { .. } => {
                     control::send(reply, Err(failure("ControlError", "no window to minimize")));
                 }
-                Request::MenuGet {} => {
-                    let menu = lock(&self.menu).to_json();
-                    control::send(reply, Ok(json!({ "menu": menu })));
+                Request::MenuGet { presentation } => {
+                    let view = control::menu_view(&lock(&self.menu), presentation);
+                    control::send(reply, Ok(view));
                 }
-                Request::MenuSelect { path } => {
-                    let item = lock(&self.menu).item(&path);
+                Request::MenuSelect { path, generation } => {
+                    let item =
+                        control::menu_selection(&lock(&self.menu), &path, generation.as_deref());
                     let Some(item) = item else {
                         control::send(
                             reply,
