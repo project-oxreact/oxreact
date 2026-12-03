@@ -131,6 +131,9 @@ try {
   await driver.waitForIdle();
   assert.equal(await driver.eval("presses.length"), beforeClear, "an up after retirement cannot reach the app");
   assert.equal(await driver.eval("log.filter(e => e === 'menu:flag').length"), 2);
+} catch (error) {
+  console.error(driver.stderrText());
+  throw error;
 } finally {
   await driver.close();
 }
