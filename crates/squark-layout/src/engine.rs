@@ -1017,6 +1017,48 @@ impl DocumentEngine for StaticDocument<'_> {
             .ok_or_else(|| EngineError::Resource("invalid CSS font shorthand".into()))?;
         Ok(self.font_loads.matches(&font, text))
     }
+
+    fn drag_image_fallback(
+        &mut self,
+        node: NodeId,
+    ) -> Option<squark_types::render::DragImageFallback> {
+        use squark_assets::ElementImage;
+        use squark_types::{Size, render::DragImageFallback};
+
+        if let Some([width, height]) = self.document.canvas_bitmap_size(node) {
+            return (width > 0 && height > 0).then_some(DragImageFallback::Canvas {
+                id: node,
+                size: Size {
+                    width: width as f32,
+                    height: height as f32,
+                },
+            });
+        }
+        let src = self.document.image_src(node)?;
+        if src.trim().is_empty() {
+            return None;
+        }
+        let url = self.cascade.resources().resolve(src)?;
+        let ElementImage::Finished(Some([width, height])) =
+            self.layout.images().element_state(&url)?
+        else {
+            return None;
+        };
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let key = self.layout.images().decoded_element_key(&url)?;
+        self.uploads
+            .canvas_images(self.layout.images_mut(), vec![key])
+            .ok()?;
+        Some(DragImageFallback::Image {
+            key,
+            size: Size {
+                width: width as f32,
+                height: height as f32,
+            },
+        })
+    }
 }
 
 fn viewport_media(viewport: &Viewport, state: &MediaState) -> MediaData {

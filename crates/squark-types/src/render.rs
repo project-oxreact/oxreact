@@ -104,6 +104,22 @@ impl fmt::Display for PaintError {
 
 impl std::error::Error for PaintError {}
 
+/// Description of an active in-page drag image, in document-local CSS coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragImageSpec {
+    pub target: NodeId,
+    pub hotspot: Point,
+    pub pointer: Point,
+    pub dpr: f64,
+}
+
+/// Resource fallback for a detached `<img>` or `<canvas>` passed to `DataTransfer.setDragImage`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DragImageFallback {
+    Image { key: ImageKey, size: Size },
+    Canvas { id: NodeId, size: Size },
+}
+
 /// Document-thread paint hooks. Only the render-side crates see the resulting frame.
 pub trait FramePainter {
     fn commit(
@@ -119,6 +135,19 @@ pub trait FramePainter {
         mirror: &dyn MirrorRead,
         point: Point,
     ) -> Option<NodeId>;
+
+    /// Snapshot or clear the active in-page drag image overlay.
+    fn set_drag_image(
+        &mut self,
+        _fragments: &FragmentTree,
+        _mirror: &dyn MirrorRead,
+        _spec: Option<DragImageSpec>,
+        _fallback: Option<DragImageFallback>,
+    ) {
+    }
+
+    /// Update the pointer position of the active drag image overlay, in viewport CSS pixels.
+    fn move_drag_image(&mut self, _pointer: Point) {}
 }
 
 /// A position in the ordered resource stream. Zero denotes an empty prefix.
