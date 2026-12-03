@@ -1465,6 +1465,27 @@ impl Document {
         )
     }
 
+    /// Author or UA rules matching a virtual scrollbar part of this element.
+    /// No matching rules leaves the platform free to draw its default control.
+    pub fn scrollbar_style(
+        &self,
+        id: NodeId,
+        pseudo: &PseudoElement,
+        states: &[style::selector_parser::ScrollbarState],
+        stylist: &Stylist,
+    ) -> Option<Arc<ComputedValues>> {
+        let parent = self.computed_style(id)?;
+        let _layout = LayoutThread::enter();
+        let _tree = TraversalTree::new(self);
+        let element = NodeRef(self.node(id)?).as_element()?;
+        let guard = self.style_lock.read();
+        let guards = StylesheetGuards {
+            author: &guard,
+            ua_or_user: &guard,
+        };
+        stylist.scrollbar_pseudo_style(&guards, element, pseudo, &parent, states)
+    }
+
     pub fn query_pseudo_style(
         &self,
         id: NodeId,

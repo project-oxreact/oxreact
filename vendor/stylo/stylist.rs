@@ -50,6 +50,8 @@ use crate::rule_tree::{
 use crate::selector_map::{
     BucketMatches, PrecomputedHashMap, PrecomputedHashSet, SelectorMap, SelectorMapEntry,
 };
+#[cfg(feature = "servo")]
+use crate::selector_parser::ScrollbarState;
 use crate::selector_parser::{NonTSPseudoClass, PerPseudoElementMap, PseudoElement, SelectorImpl};
 use crate::shared_lock::{Locked, SharedRwLockReadGuard, StylesheetGuards};
 use crate::sharing::{RevalidationResult, ScopeRevalidationResult};
@@ -1360,6 +1362,8 @@ impl Stylist {
             is_probe,
             rule_inclusion,
             matching_fn,
+            #[cfg(feature = "servo")]
+            pseudo.is_scrollbar().then_some(&[]),
         )?;
 
         Some(self.compute_pseudo_element_style_with_inputs(
@@ -1367,6 +1371,38 @@ impl Stylist {
             pseudo,
             guards,
             Some(originating_element_style),
+            Some(element),
+        ))
+    }
+
+    /// Resolve matching scrollbar declarations with the current state of the part.
+    #[cfg(feature = "servo")]
+    pub fn scrollbar_pseudo_style<E: TElement>(
+        &self,
+        guards: &StylesheetGuards,
+        element: E,
+        pseudo: &PseudoElement,
+        parent: &ComputedValues,
+        states: &[ScrollbarState],
+    ) -> Option<Arc<ComputedValues>> {
+        if !pseudo.is_scrollbar() {
+            return None;
+        }
+        let inputs = self.lazy_pseudo_rules(
+            guards,
+            element,
+            parent,
+            pseudo,
+            true,
+            RuleInclusion::All,
+            None,
+            Some(states),
+        )?;
+        Some(self.compute_pseudo_element_style_with_inputs(
+            inputs,
+            pseudo,
+            guards,
+            Some(parent),
             Some(element),
         ))
     }
@@ -1583,6 +1619,7 @@ impl Stylist {
         is_probe: bool,
         rule_inclusion: RuleInclusion,
         matching_fn: Option<&dyn Fn(&PseudoElement) -> bool>,
+        #[cfg(feature = "servo")] scrollbar_states: Option<&[ScrollbarState]>,
     ) -> Option<CascadeInputs>
     where
         E: TElement,
@@ -1610,6 +1647,10 @@ impl Stylist {
         );
 
         matching_context.pseudo_element_matching_fn = matching_fn;
+        #[cfg(feature = "servo")]
+        {
+            matching_context.extra_data.scrollbar_states = scrollbar_states;
+        }
         matching_context.extra_data.originating_element_style = Some(originating_element_style);
 
         self.push_applicable_declarations(
@@ -1644,6 +1685,10 @@ impl Stylist {
                 MatchingForInvalidation::No,
             );
             matching_context.pseudo_element_matching_fn = matching_fn;
+            #[cfg(feature = "servo")]
+            {
+                matching_context.extra_data.scrollbar_states = scrollbar_states;
+            }
             matching_context.extra_data.originating_element_style = Some(originating_element_style);
 
             self.push_applicable_declarations(
@@ -5120,6 +5165,55 @@ impl Rule {
         (element, selector.iter_from(offset))
     }
 
+    /// The rightmost compound describes a virtual scrollbar part. Match its
+    /// states here, then let selectors match the remaining selector on the owner.
+    #[cfg(feature = "servo")]
+    fn matches_scrollbar<E: TElement>(
+        &self,
+        element: E,
+        context: &mut MatchingContext<E::Impl>,
+        states: &[ScrollbarState],
+    ) -> bool {
+        fn matches_state(component: &Component<SelectorImpl>, states: &[ScrollbarState]) -> bool {
+            let any = |list: &SelectorList<SelectorImpl>| {
+                list.slice().iter().any(|selector| {
+                    selector
+                        .iter_raw_match_order()
+                        .all(|c| matches_state(c, states))
+                })
+            };
+            match component {
+                Component::NonTSPseudoClass(class) => {
+                    class.scrollbar_state().is_some_and(|s| states.contains(&s))
+                },
+                Component::Is(list) | Component::Where(list) => any(list),
+                Component::Negation(list) => !any(list),
+                _ => false,
+            }
+        }
+        let mut iter = self.selector.iter();
+        // Rule collection has already selected this pseudo-element's map.
+        let Some(Component::PseudoElement(part)) = iter.next() else {
+            return false;
+        };
+        if context
+            .pseudo_element_matching_fn
+            .is_some_and(|matches| !matches(part))
+        {
+            return false;
+        }
+        if !iter
+            .by_ref()
+            .all(|component| matches_state(component, states))
+        {
+            return false;
+        }
+        if iter.next_sequence() != Some(Combinator::PseudoElement) {
+            return false;
+        }
+        matches_complex_selector(iter, element, context, SubjectOrPseudoElement::No).to_bool(true)
+    }
+
     /// Tests a given element against our selector.
     #[inline(always)]
     pub fn matches_selector<E: TElement>(
@@ -5132,6 +5226,10 @@ impl Rule {
             .is_some_and(|f| !selector_may_match(&self.hashes, f))
         {
             return false;
+        }
+        #[cfg(feature = "servo")]
+        if let Some(states) = context.extra_data.scrollbar_states {
+            return self.matches_scrollbar(element, context, states);
         }
         if self.bucket_matches == BucketMatches::Full {
             return true;

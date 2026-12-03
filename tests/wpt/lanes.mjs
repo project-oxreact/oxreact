@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 
 import { SquarkDriver } from "../compat/src/squark-driver.mjs";
-import { findChromiumPath } from "../../scripts/chromium-path.mjs";
+import { chromiumRenderOptions, findChromiumPath } from "../../scripts/chromium-path.mjs";
 import { InputDispatcher, chromiumBackend, nativeBackend } from "./ui/actions.mjs";
 
 export { findChromiumPath };
@@ -251,17 +251,6 @@ export async function awaitHarness(evaluate, dispatcher, timeoutMs) {
   throw new Error(`testharness did not report completion within ${timeoutMs}ms`);
 }
 
-export const CHROMIUM_ARGS = [
-  "--headless=new",
-  "--no-sandbox",
-  "--disable-gpu",
-  "--disable-dev-shm-usage",
-  "--force-color-profile=srgb",
-  "--font-render-hinting=none",
-  "--disable-lcd-text",
-  "--hide-scrollbars",
-];
-
 /**
  * Runs `cases` in headless Chromium. `urlFor(id)` gives each page's URL;
  * `pagePerCase` opens a fresh page for each file, so no pointer or focus
@@ -277,9 +266,8 @@ export async function runChromiumCases({
 }) {
   const browser = await chromium.launch({
     executablePath: findChromiumPath(),
-    headless: true,
+    ...chromiumRenderOptions(),
     timeout: timeoutMs,
-    args: CHROMIUM_ARGS,
   });
   const results = [];
   try {

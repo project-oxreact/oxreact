@@ -500,6 +500,20 @@ impl<'a> Cascade<'a> {
         &self.warnings
     }
 
+    /// The cascade for a scrollbar part with the given interaction and axis states.
+    pub fn scrollbar_style(
+        &self,
+        document: &Document,
+        node: NodeId,
+        part: &style::selector_parser::PseudoElement,
+        states: &[style::selector_parser::ScrollbarState],
+    ) -> Option<Arc<ComputedValues>> {
+        if !document.is_connected(node) {
+            return None;
+        }
+        document.scrollbar_style(node, part, states, &self.stylist)
+    }
+
     pub fn computed_style(
         &self,
         document: &Document,
@@ -899,6 +913,7 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.appearance.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.text-overflow.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
     // Layout sizes, lays out and clips contained boxes.
     stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
     // Paint and the GPU renderer filter what lies behind the box.

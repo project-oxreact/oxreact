@@ -5,7 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { chromium } from "playwright-core";
-import { findChromiumPath } from "../../../scripts/chromium-path.mjs";
+import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
 
 export { findChromiumPath };
 
@@ -67,18 +67,8 @@ export async function renderCasesInChromium(cases, casesRoot, outDir, options = 
   try {
     browser = await chromium.launch({
       executablePath,
-      headless: true,
+      ...chromiumRenderOptions(),
       timeout: timeoutMs,
-      args: [
-        "--headless=new",
-        "--no-sandbox",
-        "--disable-gpu",
-        "--disable-dev-shm-usage",
-        "--force-color-profile=srgb",
-        "--font-render-hinting=none",
-        "--disable-lcd-text",
-        "--hide-scrollbars",
-      ],
     });
 
     const concurrency = Math.max(1, Math.min(options.concurrency ?? 4, cases.length || 1));

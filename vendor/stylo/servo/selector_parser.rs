@@ -51,6 +51,12 @@ pub enum PseudoElement {
     DetailsContent,
     Marker,
 
+    WebkitScrollbar,
+    WebkitScrollbarThumb,
+    WebkitScrollbarTrack,
+    WebkitScrollbarCorner,
+    WebkitScrollbarButton,
+
     // Implemented pseudos. These pseudo elements are representing the
     // elements within an UA shadow DOM, and matching the elements with
     // their appropriate styles.
@@ -93,6 +99,11 @@ impl ToCss for PseudoElement {
             Backdrop => "::backdrop",
             DetailsContent => "::details-content",
             Marker => "::marker",
+            WebkitScrollbar => "::-webkit-scrollbar",
+            WebkitScrollbarThumb => "::-webkit-scrollbar-thumb",
+            WebkitScrollbarTrack => "::-webkit-scrollbar-track",
+            WebkitScrollbarCorner => "::-webkit-scrollbar-corner",
+            WebkitScrollbarButton => "::-webkit-scrollbar-button",
             ColorSwatch => "::color-swatch",
             FileSelectorButton => "::file-selector-button",
             Placeholder => "::placeholder",
@@ -113,6 +124,10 @@ impl ToCss for PseudoElement {
 }
 
 impl ::selectors::parser::PseudoElement for PseudoElement {
+    fn accepts_state_pseudo_classes(&self) -> bool {
+        self.is_scrollbar()
+    }
+
     fn parses_as_element_backed(&self) -> bool {
         matches!(self, Self::DetailsContent)
     }
@@ -122,6 +137,18 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
 pub const EAGER_PSEUDO_COUNT: usize = 5;
 
 impl PseudoElement {
+    /// Whether the embedding supplies part states for this scrollbar pseudo.
+    pub fn is_scrollbar(self) -> bool {
+        matches!(
+            self,
+            Self::WebkitScrollbar
+                | Self::WebkitScrollbarThumb
+                | Self::WebkitScrollbarTrack
+                | Self::WebkitScrollbarCorner
+                | Self::WebkitScrollbarButton
+        )
+    }
+
     /// Gets the canonical index of this eagerly-cascaded pseudo-element.
     #[inline]
     pub fn eager_index(&self) -> usize {
@@ -251,6 +278,11 @@ impl PseudoElement {
             | PseudoElement::FirstLine
             | PseudoElement::Selection => PseudoElementCascadeType::Eager,
             PseudoElement::Backdrop
+            | PseudoElement::WebkitScrollbar
+            | PseudoElement::WebkitScrollbarThumb
+            | PseudoElement::WebkitScrollbarTrack
+            | PseudoElement::WebkitScrollbarCorner
+            | PseudoElement::WebkitScrollbarButton
             | PseudoElement::ColorSwatch
             | PseudoElement::FileSelectorButton
             | PseudoElement::Marker
@@ -364,6 +396,27 @@ pub type Lang = Box<str>;
 #[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq, ToCss, ToShmem)]
 pub struct CustomState(pub AtomIdent);
 
+/// States of a scrollbar part, independent of the originating element.
+#[derive(Clone, Copy, Debug, Eq, MallocSizeOf, Parse, PartialEq, ToCss, ToShmem, Hash)]
+#[allow(missing_docs)]
+pub enum ScrollbarState {
+    Hover,
+    Active,
+    Enabled,
+    Disabled,
+    Horizontal,
+    Vertical,
+    Start,
+    End,
+    Increment,
+    Decrement,
+    SingleButton,
+    DoubleButton,
+    NoButton,
+    CornerPresent,
+    WindowInactive,
+}
+
 /// A non tree-structural pseudo-class.
 /// See https://drafts.csswg.org/selectors-4/#structural-pseudos
 #[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq, ToShmem)]
@@ -403,6 +456,7 @@ pub enum NonTSPseudoClass {
     ReadOnly,
     ReadWrite,
     Required,
+    Scrollbar(ScrollbarState),
     ServoNonZeroBorder,
     Target,
     UserInvalid,
@@ -419,10 +473,8 @@ impl ::selectors::parser::NonTSPseudoClass for NonTSPseudoClass {
 
     #[inline]
     fn is_user_action_state(&self) -> bool {
-        matches!(
-            *self,
-            NonTSPseudoClass::Active | NonTSPseudoClass::Hover | NonTSPseudoClass::Focus
-        )
+        // Scrollbar parts are Servo's stateful non-element-backed pseudos.
+        self.scrollbar_state().is_some()
     }
 
     fn visit<V>(&self, _: &mut V) -> bool {
@@ -479,6 +531,13 @@ impl ToCss for NonTSPseudoClass {
             Self::ReadOnly => ":read-only",
             Self::ReadWrite => ":read-write",
             Self::Required => ":required",
+            Self::Scrollbar(state) => {
+                dest.write_char(':')?;
+                return style_traits::ToCss::to_css(
+                    &state,
+                    &mut style_traits::CssWriter::new(dest),
+                );
+            },
             Self::ServoNonZeroBorder => ":-servo-nonzero-border",
             Self::Target => ":target",
             Self::UserInvalid => ":user-invalid",
@@ -491,6 +550,18 @@ impl ToCss for NonTSPseudoClass {
 }
 
 impl NonTSPseudoClass {
+    /// The corresponding part state when this selector follows a scrollbar pseudo.
+    pub fn scrollbar_state(&self) -> Option<ScrollbarState> {
+        Some(match self {
+            Self::Active => ScrollbarState::Active,
+            Self::Hover => ScrollbarState::Hover,
+            Self::Enabled => ScrollbarState::Enabled,
+            Self::Disabled => ScrollbarState::Disabled,
+            Self::Scrollbar(state) => *state,
+            _ => return None,
+        })
+    }
+
     /// Gets a given state flag for this pseudo-class. This is used to do
     /// selector matching, and it's set from the DOM.
     pub fn state_flag(&self) -> ElementState {
@@ -531,9 +602,10 @@ impl NonTSPseudoClass {
             Self::UserValid => ElementState::USER_VALID,
             Self::Valid => ElementState::VALID,
             Self::Visited => ElementState::VISITED,
-            Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
-                ElementState::empty()
-            },
+            Self::CustomState(_)
+            | Self::Lang(_)
+            | Self::Scrollbar(_)
+            | Self::ServoNonZeroBorder => ElementState::empty(),
         }
     }
 
@@ -563,6 +635,9 @@ pub struct ExtraMatchingData<'a> {
     /// The invalidation bits from matching container queries. These are here
     /// just for convenience mostly.
     pub cascade_input_flags: ComputedValueFlags,
+
+    /// Part states for the scrollbar currently being resolved.
+    pub scrollbar_states: Option<&'a [ScrollbarState]>,
 
     /// The style of the originating element in order to evaluate @container
     /// size queries affecting pseudo-elements.
@@ -677,7 +752,8 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                 }
                 NonTSPseudoClass::ServoNonZeroBorder
             },
-            _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent)),
+            _ => NonTSPseudoClass::Scrollbar(ScrollbarState::from_ident(name)
+                .map_err(|_| ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))?),
         };
 
         Ok(pseudo_class)
@@ -715,6 +791,11 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "first-line" if crate::pref!("layout.css.first-line.enabled") => FirstLine,
             "marker" => Marker,
             "details-content" => DetailsContent,
+            "-webkit-scrollbar" => WebkitScrollbar,
+            "-webkit-scrollbar-thumb" => WebkitScrollbarThumb,
+            "-webkit-scrollbar-track" => WebkitScrollbarTrack,
+            "-webkit-scrollbar-corner" => WebkitScrollbarCorner,
+            "-webkit-scrollbar-button" => WebkitScrollbarButton,
             "color-swatch" => ColorSwatch,
             "placeholder" => Placeholder,
             "-servo-text-control-inner-container" => {

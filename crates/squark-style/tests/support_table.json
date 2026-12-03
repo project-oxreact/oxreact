@@ -420,8 +420,9 @@
     {"name":"ry","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"scale","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"scroll-behavior","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
-    {"name":"scrollbar-color","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
-    {"name":"scrollbar-width","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
+    {"name":"scrollbar-color","kind":"longhand","support":"ignored","by":"paint","noOps":["auto"],"cssSupports":false},
+    {"name":"scrollbar-gutter","kind":"longhand","support":"ignored","by":"layout","noOps":["auto"],"cssSupports":false},
+    {"name":"scrollbar-width","kind":"longhand","support":"ignored","by":"layout","noOps":["auto"],"cssSupports":false},
     {"name":"stroke","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"stroke-dasharray","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"stroke-dashoffset","kind":"longhand","support":"supported","cssSupports":true},
@@ -513,6 +514,6 @@
     {"name":"@view-transition","kept":false,"example":"@view-transition { navigation: auto }"},
     {"name":"@custom-media","kept":false,"example":"@custom-media --narrow (max-width: 30em);"}
   ],
-  "droppedSelectors": ["::-webkit-scrollbar"],
+  "droppedSelectors": ["::-webkit-scrollbar-track-piece"],
   "unknownGapProperties": ["-moz-tab-size","-webkit-line-clamp","column-fill","container","shape-image-threshold","shape-margin","shape-outside","transform-box"]
 }

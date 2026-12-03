@@ -17,6 +17,27 @@ import path from "node:path";
 
 const require = createRequire(import.meta.url);
 
+/** Shared rendering flags for pixel and geometry comparisons. */
+export function chromiumRenderOptions({
+  headless = true,
+  visibleScrollbars = process.env.SQUARK_VISIBLE_SCROLLBARS === "1",
+} = {}) {
+  return {
+    headless,
+    ignoreDefaultArgs: visibleScrollbars ? ["--hide-scrollbars"] : [],
+    args: [
+      ...(headless ? ["--headless=new"] : []),
+      "--no-sandbox",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--force-color-profile=srgb",
+      "--font-render-hinting=none",
+      "--disable-lcd-text",
+      ...(visibleScrollbars ? [] : ["--hide-scrollbars"]),
+    ],
+  };
+}
+
 /** The Playwright-pinned Chromium path, or null when it is not installed. */
 export function playwrightChromiumPath() {
   try {
