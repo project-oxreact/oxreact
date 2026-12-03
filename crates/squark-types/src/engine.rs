@@ -414,6 +414,12 @@ pub enum Query<'a> {
     SvgBBox(NodeId),
     SvgComputedTextLength(NodeId),
     FocusScroll(NodeId),
+    /// One-shot reveal after a committed user edit or movement. A stale
+    /// request whose host/focus no longer match the projection is ignored.
+    RevealCaret {
+        host: NodeId,
+        focus: (NodeId, u32),
+    },
     SheetRules(NodeId),
     /// Whether the engine holds a stylesheet for a `<style>` or `<link>` owner:
     /// `QueryValue::Bool(false)` for a link whose resource did not load.

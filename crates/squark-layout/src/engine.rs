@@ -471,6 +471,73 @@ impl<'pack> StaticDocument<'pack> {
         }))
     }
 
+    fn reveal_document_caret(&mut self, host: NodeId, focus: (NodeId, u32)) -> bool {
+        let Some((id, caret)) = self.layout.document_caret else {
+            return false;
+        };
+        if self.document.focused() != Some(host)
+            || !self
+                .document
+                .document_selection()
+                .is_some_and(|s| s.host == Some(host) && s.focus == focus)
+        {
+            return false;
+        }
+        let mut current = Some(id);
+        let mut changed = false;
+        while let Some(ancestor_id) = current {
+            let ancestor = &self.snapshot.nodes[&ancestor_id];
+            current = ancestor.parent;
+            if ancestor.style.stacking.position == squark_types::fragment::PositionKind::Fixed
+                && ancestor.containing_block == Some(self.snapshot.root)
+            {
+                current = None;
+            }
+            let Some(scroll) = ancestor.scroll else {
+                continue;
+            };
+            let source = &self.snapshot.nodes[&id];
+            let own_scroll = source.scroll.map_or(Point::default(), |s| s.offset);
+            let geometry = self.geometry();
+            let Some(inverse) = geometry.client_plane(ancestor).inverse() else {
+                continue;
+            };
+            let relative = geometry.client_plane(source).then(&inverse);
+            let local = euclid::rect(
+                caret.origin.x - own_scroll.x,
+                caret.origin.y - own_scroll.y,
+                caret.size.width,
+                caret.size.height,
+            );
+            let Some(bounds) = relative.outer_transformed_rect(&local) else {
+                continue;
+            };
+            let port = scroll.scrollport;
+            let delta = |start: f32, end: f32, min: f32, max: f32| {
+                if start < min {
+                    start - min
+                } else {
+                    (end - max).max(0.)
+                }
+            };
+            let offset = crate::scroll::clamp(
+                scroll,
+                Point {
+                    x: scroll.offset.x
+                        + delta(bounds.min_x(), bounds.max_x(), port.origin.x, port.max_x()),
+                    y: scroll.offset.y
+                        + delta(bounds.min_y(), bounds.max_y(), port.origin.y, port.max_y()),
+                },
+            );
+            if offset != scroll.offset {
+                self.scroll
+                    .scroll_to(&mut self.snapshot, scroll.owner, offset);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Applies scroll offsets, caret reveals and scroll commands to the
     /// tree, and tells whether any of them changed it.
     fn apply_scroll_commands(&mut self, input: &FrameInput<'_>, new_layout: bool) -> bool {
@@ -801,6 +868,7 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::ComputedStyle { node, .. } | Query::TextRects { node, .. } => node,
             Query::Selector { scope, .. } => scope,
             Query::SelectionText { anchor, .. } => anchor.0,
+            Query::RevealCaret { host, .. } => host,
             Query::CaretAtHit { hit, .. } => hit,
             // The document-thread bridge owns FramePainter, and handles these
             // queries against the fresh snapshot without reversing the
@@ -897,6 +965,14 @@ impl DocumentEngine for StaticDocument<'_> {
                 crate::svg_text::measure(&mut self.layout.fonts, &self.document, node).length,
             ),
             Query::FocusScroll(_) => QueryValue::Void,
+            Query::RevealCaret { host, focus } => {
+                let changed = self.reveal_document_caret(host, focus);
+                if changed {
+                    self.snapshot.ime_area = self.ime_area();
+                    self.snapshot.generation = next_generation();
+                }
+                QueryValue::Bool(changed)
+            }
             Query::SelectionText { anchor, focus } => {
                 QueryValue::String(self.layout.selection_text(&self.document, anchor, focus))
             }

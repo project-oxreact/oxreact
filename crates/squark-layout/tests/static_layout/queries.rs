@@ -2951,3 +2951,61 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
     engine.update_layout(&frame).unwrap();
     assert_eq!(engine.snapshot().0.ime_area, None);
 }
+
+#[test]
+fn reveal_committed_host_caret_walks_scrollports_once() {
+    use squark_types::fragment::ImeArea;
+    let mut f = Fixture::new(
+        "body{margin:0} #outer{width:160px;height:100px;overflow:auto} #pad{height:160px} #inner{width:100px;height:48px;overflow:auto;transform:translateX(4px)} #host{width:320px;white-space:pre;font:16px/20px monospace}",
+    );
+    let outer = f.element(BODY, "div", &[("id", "outer")]);
+    f.element(outer, "div", &[("id", "pad")]);
+    let inner = f.element(outer, "div", &[("id", "inner")]);
+    let host = f.element(inner, "div", &[("id", "host"), ("contenteditable", "")]);
+    let value = "a\nb\nc\nlong line with the caret at the far end";
+    f.text(host, value);
+    let node = f.next;
+    let end = value.len() as u16;
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut doc =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    let mut set = record(Opcode::DocumentSelection, node, node, 0);
+    set.flags = squark_types::journal::DocumentSelection::CARET;
+    doc.flush(DecodedBatch {
+        records: &[record(Opcode::Focus, host, FOCUS_PREVENT_SCROLL, 0), set],
+        strings: &[&[end, 0, end, 0, host as u16, 0]],
+        staged_bytes: &[],
+    })
+    .unwrap();
+    let frame = super::scrollbar_tests::input(squark_types::engine::ScrollbarTheme::Fluent);
+    doc.update_layout(&frame).unwrap();
+    let offset = |doc: &StaticDocument<'_>, owner| {
+        super::find(doc.snapshot().0, owner).scroll.unwrap().offset
+    };
+    assert_eq!(offset(&doc, outer), Point::default());
+    let reveal = |offset| Query::RevealCaret {
+        host: id(host),
+        focus: (id(node), offset),
+    };
+    assert_eq!(
+        doc.query(&frame, reveal(0)).unwrap(),
+        QueryValue::Bool(false)
+    );
+    assert_eq!(
+        doc.query(&frame, reveal(end.into())).unwrap(),
+        QueryValue::Bool(true)
+    );
+    assert!(offset(&doc, inner).x > 0. && offset(&doc, inner).y > 0. && offset(&doc, outer).y > 0.);
+    let Some(ImeArea::EditingHost(caret)) = doc.snapshot().0.ime_area else {
+        panic!("missing candidate")
+    };
+    assert!(caret.max_y() <= 100.01 && caret.origin.y >= 0.);
+    assert_eq!(
+        doc.query(&frame, reveal(end.into())).unwrap(),
+        QueryValue::Bool(false)
+    );
+    flush(&mut doc, &[record(Opcode::ScrollTo, outer, 0, 0)]);
+    doc.update_layout(&frame).unwrap();
+    assert_eq!(offset(&doc, outer), Point::default());
+}
