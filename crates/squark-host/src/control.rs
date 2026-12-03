@@ -87,10 +87,12 @@ pub(crate) enum Request {
     /// Activate the enabled menu command `id`, as clicking it does.
     #[serde(rename = "menu.activate")]
     MenuActivate { id: String },
+    #[serde(rename = "menu.select")]
+    MenuSelect { path: Vec<usize> },
     #[serde(rename = "window.list")]
     WindowList {},
     #[serde(rename = "window.open")]
-    OpenWindow {},
+    OpenWindow { url: Option<String> },
     #[serde(rename = "window.requestClose")]
     CloseWindow {},
     #[serde(rename = "app.quit")]
@@ -105,7 +107,7 @@ impl Request {
                 | Self::ClipboardWrite { .. }
                 | Self::FileDialogQueue { .. }
                 | Self::WindowList {}
-                | Self::OpenWindow {}
+                | Self::OpenWindow { .. }
                 | Self::Quit {}
         )
     }
@@ -526,6 +528,7 @@ fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
             | "window.setMinimized"
             | "menu.get"
             | "menu.activate"
+            | "menu.select"
             | "window.list"
             | "window.open"
             | "window.requestClose"

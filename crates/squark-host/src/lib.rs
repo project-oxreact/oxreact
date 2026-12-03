@@ -117,6 +117,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
                         &pack,
                         document.painter,
                         document::DocumentChannels {
+                            document: None,
                             resources: document.resources,
                             host_requests: host_service.sender(),
                             canvas: document.canvas,

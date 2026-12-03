@@ -21,6 +21,9 @@ impl<'engine> DocumentRunner<'engine> {
         initial: InitialViewport,
     ) -> Result<ChildDocumentId, DocumentError> {
         self.shutdown.check()?;
+        sources.origins = self.origins.clone();
+        sources.blobs = self.blobs.clone();
+        sources.session = self.session.clone();
         sources.native = None;
         sources.host_requests = None;
         sources.shutdown = self.shutdown.clone();
@@ -171,6 +174,11 @@ impl Realm {
         child: Option<ChildDocumentId>,
     ) {
         let queued = Arc::clone(&self.network_queued);
+        let broadcasts = sender.clone();
+        crate::broadcast::set_waker(scope, move || {
+            let _ =
+                broadcasts.send(child.map_or(DocumentTask::NetworkReady, DocumentTask::ChildReady));
+        });
         let network_sender = sender.clone();
         network::set_waker(scope, move || {
             if !queued.swap(true, Ordering::AcqRel) {
@@ -197,7 +205,7 @@ impl Realm {
     }
 
     fn wakeup(&self, scope: &mut PinScope<'_, '_>, include_idle: bool) -> Option<Duration> {
-        if self.tasks.has_posted_tasks(scope) {
+        if crate::broadcast::pending(scope) || self.tasks.has_posted_tasks(scope) {
             return Some(Duration::ZERO);
         }
         let now = millis((self.clock)(), self.origin);

@@ -9,6 +9,7 @@ mod frame;
 mod gradient;
 mod hit;
 mod properties;
+mod scrollbar;
 mod shared;
 mod stacking;
 
@@ -23,4 +24,5 @@ pub use frame::*;
 pub use gradient::resolve_gradient;
 pub use hit::*;
 pub use properties::*;
+pub use scrollbar::{Scrollbar, ScrollbarGeometry, ScrollbarInteraction};
 pub use shared::{build_frame, build_hit_test, resolve_length, resolve_position};

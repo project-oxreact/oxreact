@@ -311,7 +311,8 @@ pub enum Primitive {
     },
     Scrollbar {
         scroll: ScrollId,
-        axis: ScrollAxis,
+        bar: crate::Scrollbar,
+        interaction: crate::ScrollbarInteraction,
     },
     Shadow {
         shape: RoundedRect,
@@ -354,7 +355,7 @@ pub(crate) fn build_resolved_frame(
         }
         let refs = match phase {
             Phase::Content => fragment.content,
-            Phase::Decoration | Phase::Outline => fragment.decoration,
+            Phase::Chrome | Phase::Decoration | Phase::Outline => fragment.decoration,
         };
         if paints(refs) {
             let mut painter = ItemBuilder::new(fragment, phase, &mut properties, &mut display_list);
@@ -362,6 +363,7 @@ pub(crate) fn build_resolved_frame(
                 Phase::Decoration => painter.decoration(),
                 Phase::Content => painter.content(resource_updates),
                 Phase::Outline => painter.outline(),
+                Phase::Chrome => painter.scrollbars(),
             }
         }
         if matches!(phase, Phase::Decoration)
@@ -482,6 +484,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             Phase::Decoration => (0, paint.decoration),
             Phase::Content => (1, paint.content),
             Phase::Outline => (2, paint.decoration),
+            Phase::Chrome => (1 << 31, paint.decoration),
         };
         Self {
             fragment,
@@ -506,7 +509,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                 primitive,
             });
         }
-        self.slot += 3; // Disjoint stable paint slots for decoration, content and outline.
+        self.slot += 3; // Chrome uses the upper half of the slot space.
     }
 
     fn area(&self, area: BoxArea) -> RoundedRect {
@@ -724,7 +727,6 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     }
 
     fn outline(&mut self) {
-        self.scrollbars();
         if !matches!(self.fragment.kind, FragmentKind::Line | FragmentKind::Text)
             && let Some(outline) = self.fragment.style.outline
             && outline.side.visible()
@@ -742,64 +744,30 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     }
 
     fn scrollbars(&mut self) {
-        let Some(frame) = self.fragment.scroll else {
+        let (Some(frame), Some(appearance)) =
+            (self.fragment.scroll, &self.fragment.style.scrollbars)
+        else {
             return;
         };
-        let [top, right, bottom, left] = frame.gutter;
-        let horizontal_gutter = if bottom > 0.0 { bottom } else { top };
-        let vertical_gutter = if right > 0.0 { right } else { left };
         let scroll = self.properties.descendants(self.fragment.id).scroll;
-        let port = frame.scrollport;
-        let content = frame.content;
-        let horizontal = frame.wheel_axes[0]
-            && horizontal_gutter > 0.0
-            && (frame.force_scrollbars[0]
-                || content.origin.x < port.origin.x
-                || content.max_x() > port.max_x());
-        let vertical = frame.wheel_axes[1]
-            && vertical_gutter > 0.0
-            && (frame.force_scrollbars[1]
-                || content.origin.y < port.origin.y
-                || content.max_y() > port.max_y());
-        if horizontal {
-            let y = if bottom > 0.0 {
-                port.max_y() - horizontal_gutter
-            } else {
-                port.origin.y
+        for axis in [
+            Some(ScrollAxis::Horizontal),
+            Some(ScrollAxis::Vertical),
+            None,
+        ] {
+            if axis.is_none() && appearance.overlay {
+                continue;
+            }
+            let bar = crate::Scrollbar {
+                appearance: appearance.clone(),
+                axis,
             };
-            let occupied = if vertical { vertical_gutter } else { 0.0 };
-            let x = if right > 0.0 { 0.0 } else { occupied };
             self.push(
-                Rect::new(
-                    port.origin.x + x,
-                    y,
-                    port.size.width - occupied,
-                    horizontal_gutter,
-                ),
+                bar.bounds(frame.scrollport),
                 Primitive::Scrollbar {
                     scroll,
-                    axis: ScrollAxis::Horizontal,
-                },
-            );
-        }
-        if vertical {
-            let x = if right > 0.0 {
-                port.max_x() - vertical_gutter
-            } else {
-                port.origin.x
-            };
-            let occupied = if horizontal { horizontal_gutter } else { 0.0 };
-            let y = if bottom > 0.0 { 0.0 } else { occupied };
-            self.push(
-                Rect::new(
-                    x,
-                    port.origin.y + y,
-                    vertical_gutter,
-                    port.size.height - occupied,
-                ),
-                Primitive::Scrollbar {
-                    scroll,
-                    axis: ScrollAxis::Vertical,
+                    bar,
+                    interaction: Default::default(),
                 },
             );
         }

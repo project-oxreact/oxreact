@@ -11,6 +11,7 @@
 //! no accelerators: their keys are the page's own default actions.
 
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
@@ -23,7 +24,7 @@ use serde_json::{Value, json};
 use squark_js::document::{DocumentError, InputResult};
 use squark_types::{
     host::{Input, InputTask, KeyKind, Modifiers},
-    native::{Menu, MenuItem, MenuRole},
+    native::{AboutInfo, EditCommand, Menu, MenuItem, MenuRole},
 };
 
 /// What activating a menu item does.
@@ -31,6 +32,8 @@ use squark_types::{
 pub(crate) enum Activation {
     /// A `MenuItem::Command`: tell the modules and the page.
     Command(String),
+    Edit(EditCommand),
+    About(AboutInfo),
     Close,
     Quit,
 }
@@ -247,43 +250,134 @@ fn w3c_code(lower: &str) -> Option<(String, bool)> {
 }
 
 /// A queued click or shortcut belongs to the installed menu that produced it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct MenuSelection {
     generation: u64,
-    action: Activation,
+    path: Vec<usize>,
 }
 
-/// The window's menu and its accelerator table.
+/// Index enabled leaves at installation so clicks and accelerators select
+/// the same item even when commands in two submenus share an id.
 #[derive(Default)]
 pub(crate) struct MenuState {
     generation: u64,
     menu: Option<Menu>,
-    accelerators: Vec<(Accelerator, Activation)>,
+    commands: HashMap<String, Vec<usize>>,
+    accelerators: Vec<(Accelerator, Vec<usize>)>,
 }
 
 impl MenuState {
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn model(&self) -> Option<&Menu> {
+        self.menu.as_ref()
+    }
+
     pub(crate) fn set(&mut self, menu: Option<Menu>) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
         self.accelerators.clear();
+        self.commands.clear();
         if let Some(menu) = &menu {
-            collect(&menu.items, &mut self.accelerators);
+            self.index(&menu.items, &mut Vec::new());
         }
         self.menu = menu;
     }
 
-    pub(crate) fn resolve(&self, selection: MenuSelection) -> Option<Activation> {
-        (self.generation == selection.generation).then_some(selection.action)
-    }
-
-    fn select(&self, action: Activation) -> MenuSelection {
-        MenuSelection {
-            generation: self.generation,
-            action,
+    fn index(&mut self, items: &[MenuItem], path: &mut Vec<usize>) {
+        for (i, item) in items.iter().enumerate() {
+            path.push(i);
+            let shortcut = match item {
+                MenuItem::Submenu {
+                    enabled: true,
+                    items,
+                    ..
+                } => {
+                    self.index(items, path);
+                    None
+                }
+                MenuItem::Command {
+                    enabled: true,
+                    id,
+                    accelerator,
+                    ..
+                } => {
+                    self.commands
+                        .entry(id.clone())
+                        .or_insert_with(|| path.clone());
+                    accelerator.as_deref()
+                }
+                MenuItem::Role {
+                    role, accelerator, ..
+                } => match role {
+                    MenuRole::CloseWindow => accelerator.as_deref().or(Some("CmdOrCtrl+W")),
+                    MenuRole::Quit => accelerator
+                        .as_deref()
+                        .or((!cfg!(windows)).then_some("CmdOrCtrl+Q")),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(text) = shortcut {
+                match Accelerator::parse(text) {
+                    Ok(accelerator) => self.accelerators.push((accelerator, path.clone())),
+                    Err(error) => eprintln!("squark-runtime: menu accelerator ignored: {error}"),
+                }
+            }
+            path.pop();
         }
     }
 
-    /// The menu action a key starts, if the page leaves the key alone.
+    pub(crate) fn resolve(&mut self, selection: &MenuSelection) -> Option<Activation> {
+        if self.generation != selection.generation {
+            return None;
+        }
+        let (last, parents) = selection.path.split_last()?;
+        let mut items = &mut self.menu.as_mut()?.items;
+        for index in parents {
+            let MenuItem::Submenu {
+                enabled: true,
+                items: children,
+                ..
+            } = items.get_mut(*index)?
+            else {
+                return None;
+            };
+            items = children;
+        }
+        match items.get_mut(*last)? {
+            MenuItem::Command {
+                enabled: true,
+                id,
+                checked,
+                ..
+            } => {
+                if let Some(value) = checked {
+                    *value = !*value;
+                }
+                Some(Activation::Command(id.clone()))
+            }
+            MenuItem::Role { role, .. } => Some(match role {
+                MenuRole::Undo => Activation::Edit(EditCommand::Undo),
+                MenuRole::Redo => Activation::Edit(EditCommand::Redo),
+                MenuRole::Cut => Activation::Edit(EditCommand::Cut),
+                MenuRole::Copy => Activation::Edit(EditCommand::Copy),
+                MenuRole::Paste => Activation::Edit(EditCommand::Paste),
+                MenuRole::SelectAll => Activation::Edit(EditCommand::SelectAll),
+                MenuRole::About(info) => Activation::About(info.clone()),
+                MenuRole::CloseWindow => Activation::Close,
+                MenuRole::Quit => Activation::Quit,
+            }),
+            _ => None,
+        }
+    }
+
+    fn select(&self, path: &[usize]) -> MenuSelection {
+        MenuSelection {
+            generation: self.generation,
+            path: path.to_vec(),
+        }
+    }
+
     pub(crate) fn accelerator(&self, task: &InputTask) -> Option<MenuSelection> {
         let Input::Key {
             kind: KeyKind::Down,
@@ -296,23 +390,47 @@ impl MenuState {
         };
         self.accelerators
             .iter()
-            .find(|(accelerator, _)| accelerator.matches(task.modifiers, code))
-            .map(|(_, activation)| self.select(activation.clone()))
+            .find(|(key, _)| key.matches(task.modifiers, code))
+            .map(|(_, path)| self.select(path))
     }
 
-    /// The enabled command `id`, as an activation, if the menu has it.
     pub(crate) fn command(&self, id: &str) -> Option<MenuSelection> {
-        fn find(items: &[MenuItem], id: &str) -> bool {
-            items.iter().any(|item| match item {
-                MenuItem::Command {
-                    id: item, enabled, ..
-                } => *enabled && item == id,
-                MenuItem::Submenu { enabled, items, .. } => *enabled && find(items, id),
-                _ => false,
-            })
+        self.commands.get(id).map(|path| self.select(path))
+    }
+
+    fn leaf(&self, path: &[usize]) -> Option<&MenuItem> {
+        let mut items = &self.menu.as_ref()?.items;
+        let (last, parents) = path.split_last()?;
+        for index in parents {
+            let MenuItem::Submenu {
+                enabled: true,
+                items: children,
+                ..
+            } = items.get(*index)?
+            else {
+                return None;
+            };
+            items = children;
         }
-        let menu = self.menu.as_ref()?;
-        find(&menu.items, id).then(|| self.select(Activation::Command(id.to_owned())))
+        items.get(*last)
+    }
+
+    pub(crate) fn item(&self, path: &[usize]) -> Option<MenuSelection> {
+        matches!(
+            self.leaf(path)?,
+            MenuItem::Command { enabled: true, .. } | MenuItem::Role { .. }
+        )
+        .then(|| self.select(path))
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn checked(&self, selection: &MenuSelection) -> Option<bool> {
+        if selection.generation == self.generation
+            && let MenuItem::Command { checked, .. } = self.leaf(&selection.path)?
+        {
+            return *checked;
+        }
+        None
     }
 
     /// The menu in the page API's template shape, for test control.
@@ -320,52 +438,6 @@ impl MenuState {
         self.menu
             .as_ref()
             .map_or(Value::Null, |menu| Value::Array(template(&menu.items)))
-    }
-}
-
-fn collect(items: &[MenuItem], into: &mut Vec<(Accelerator, Activation)>) {
-    for item in items {
-        let (text, activation) = match item {
-            MenuItem::Submenu { enabled, items, .. } => {
-                if *enabled {
-                    collect(items, into);
-                }
-                continue;
-            }
-            MenuItem::Command {
-                id,
-                accelerator: Some(text),
-                enabled: true,
-                ..
-            } => (text.as_str(), Activation::Command(id.clone())),
-            MenuItem::Role {
-                role: role @ (MenuRole::Quit | MenuRole::CloseWindow),
-                accelerator,
-                ..
-            } => {
-                let default = match role {
-                    MenuRole::Quit if cfg!(windows) => None,
-                    MenuRole::Quit => Some("CmdOrCtrl+Q"),
-                    _ => Some("CmdOrCtrl+W"),
-                };
-                let Some(text) = accelerator.as_deref().or(default) else {
-                    continue;
-                };
-                (
-                    text,
-                    if *role == MenuRole::Quit {
-                        Activation::Quit
-                    } else {
-                        Activation::Close
-                    },
-                )
-            }
-            _ => continue,
-        };
-        match Accelerator::parse(text) {
-            Ok(accelerator) => into.push((accelerator, activation)),
-            Err(error) => eprintln!("squark-runtime: menu accelerator ignored: {error}"),
-        }
     }
 }
 
@@ -629,7 +701,7 @@ mod tests {
         assert_eq!(
             state
                 .accelerator(&key("KeyO", ctrl()))
-                .and_then(|item| state.resolve(item)),
+                .and_then(|item| state.resolve(&item)),
             Some(Activation::Command("file.open".into()))
         );
         assert_eq!(state.accelerator(&key("KeyS", ctrl())), None, "disabled");
@@ -645,7 +717,7 @@ mod tests {
         );
         let quit = state
             .accelerator(&key("KeyQ", ctrl()))
-            .and_then(|item| state.resolve(item));
+            .and_then(|item| state.resolve(&item));
         assert_eq!(quit, (!cfg!(windows)).then_some(Activation::Quit));
         let mut up = key("KeyO", ctrl());
         if let Input::Key { kind, .. } = &mut up.input {
@@ -656,7 +728,7 @@ mod tests {
         assert_eq!(
             state
                 .command("file.open")
-                .and_then(|item| state.resolve(item)),
+                .and_then(|item| state.resolve(&item)),
             Some(Activation::Command("file.open".into()))
         );
         assert_eq!(state.command("file.save"), None);
@@ -684,18 +756,53 @@ mod tests {
         let key = editor.accelerator(&key("KeyS", ctrl())).unwrap();
         let other = preview.command("save").unwrap();
         assert_eq!(
-            editor.resolve(click.clone()),
+            editor.resolve(&click),
             Some(Activation::Command("save".into()))
         );
-        assert_eq!(preview.resolve(click.clone()), None);
+        assert_eq!(preview.resolve(&click), None);
         editor.set(Some(menu));
-        assert_eq!(editor.resolve(key), None);
+        assert_eq!(editor.resolve(&key), None);
         editor.set(None);
-        assert_eq!(editor.resolve(click), None);
+        assert_eq!(editor.resolve(&click), None);
         assert_eq!(
-            preview.resolve(other),
+            preview.resolve(&other),
             Some(Activation::Command("save".into()))
         );
+    }
+
+    #[test]
+    fn checkbox_click_and_accelerator_toggle_only_the_selected_leaf() {
+        let checkbox = |shortcut: &str| MenuItem::Command {
+            id: "wrap".into(),
+            label: "Wrap lines".into(),
+            accelerator: Some(shortcut.into()),
+            enabled: true,
+            checked: Some(false),
+        };
+        let model = Menu {
+            items: vec![MenuItem::submenu(
+                "View",
+                vec![checkbox("F5"), checkbox("F6")],
+            )],
+        };
+        let mut state = MenuState::default();
+        state.set(Some(model.clone()));
+        let click = state.item(&[0, 1]).unwrap();
+        let shortcut = state.accelerator(&key("F6", Modifiers::default())).unwrap();
+        assert_eq!(click, shortcut);
+        assert_ne!(state.command("wrap").unwrap(), click);
+        assert_eq!(
+            state.resolve(&click),
+            Some(Activation::Command("wrap".into()))
+        );
+        let items = &state.to_json()[0]["submenu"];
+        assert_eq!(items[0]["checked"], false);
+        assert_eq!(items[1]["checked"], true);
+        state.resolve(&shortcut);
+        assert_eq!(state.to_json()[0]["submenu"][1]["checked"], false);
+        state.set(Some(model));
+        assert_eq!(state.resolve(&click), None);
+        assert_eq!(state.to_json()[0]["submenu"][1]["checked"], false);
     }
 
     #[test]

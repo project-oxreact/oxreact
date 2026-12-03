@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT
 
+mod context;
+#[cfg(target_os = "macos")]
+mod macos_menu;
+#[cfg(any(target_os = "macos", windows))]
+mod native_menu;
 mod registry;
 mod state;
+#[cfg(windows)]
+mod win32_menu;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -78,6 +85,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     let setup_start = squark_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(open_pack(&request.input)?);
     let settings = WindowSettings::load(manifest(&pack)?)?;
+    let entry = crate::document::document_location(&pack)?.0;
     initialize_v8();
     let mut builder = EventLoop::<Event>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -90,9 +98,19 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     let events = builder
         .build()
         .map_err(|error| failure("WindowError", error))?;
+    #[cfg(windows)]
+    {
+        let proxy = events.create_proxy();
+        muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
+            let _ = proxy.send_event(Event::WinMenu(event.id));
+        }));
+    }
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let mut app = App {
+        origins: Default::default(),
+        #[cfg(target_os = "macos")]
+        menu: macos_menu::AppMenu::new(events.create_proxy()),
         native,
         windows: WindowRegistry::new(),
         retiring: HashMap::new(),
@@ -105,6 +123,7 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
         request,
         pack,
         settings,
+        entry,
         server: None,
         error: None,
     };
@@ -187,6 +206,48 @@ impl WindowSettings {
     }
 }
 
+/// The pack contains one compiled document. Serve it for its entry and
+/// same-origin extensionless routes, keeping physical assets out of navigation.
+fn app_location(
+    entry: &url::Url,
+    requested: Option<&str>,
+    pack: &Pack,
+) -> Result<url::Url, HostError> {
+    let Some(requested) = requested else {
+        return Ok(entry.clone());
+    };
+    let url = entry
+        .join(requested)
+        .map_err(|error| failure("WindowError", error))?;
+    if url.origin() != entry.origin()
+        || !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(failure(
+            "WindowError",
+            "window URL must have the app origin",
+        ));
+    }
+    if url.path() != entry.path() && !(entry.path() == "/" && url.path() == "/index.html") {
+        let path = percent_encoding::percent_decode_str(url.path())
+            .decode_utf8()
+            .map_err(|error| failure("WindowError", error))?;
+        if path.starts_with("/__squark/")
+            || path.contains('\\')
+            || path.contains('\0')
+            || path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.contains('.'))
+            || pack.entry(&path).is_some()
+        {
+            return Err(failure("WindowError", "the pack cannot open this document"));
+        }
+    }
+    Ok(url)
+}
+
 enum OpenReply {
     Control(mpsc::Sender<Reply>),
     Native(OpenWindowReply),
@@ -204,6 +265,17 @@ impl OpenReply {
 }
 
 enum Event {
+    #[cfg(windows)]
+    WinMenu(muda::MenuId),
+    #[cfg(target_os = "macos")]
+    MacMenu(muda::MenuId),
+    #[cfg(target_os = "macos")]
+    MenuChecked(WindowAddress, crate::menu::MenuSelection, bool),
+    #[cfg(target_os = "macos")]
+    NewWindow,
+    OpenAuxiliary(context::Lease, url::Url),
+    FocusWindow(AppWindowId),
+    CloseAuxiliary(AppWindowId),
     OpenWindow(WindowOptions, OpenWindowReply),
     FirstPresent(WindowAddress),
     Update(WindowAddress, WindowUpdate),
@@ -217,6 +289,7 @@ enum Event {
 
 #[derive(Clone)]
 struct WindowProxy {
+    document: crate::document::WindowDocument,
     events: EventLoopProxy<Event>,
     address: WindowAddress,
 }
@@ -329,9 +402,13 @@ impl ViewportState {
 type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 
 struct App {
+    origins: squark_js::AppOrigins,
+    #[cfg(target_os = "macos")]
+    menu: macos_menu::AppMenu,
     request: WindowRequest,
     pack: Arc<Pack>,
     settings: WindowSettings,
+    entry: url::Url,
     native: Option<NativeRuntime>,
     windows: WindowRegistry<WindowState>,
     retiring: HashMap<WindowAddress, WindowState>,
@@ -346,10 +423,52 @@ struct App {
 }
 
 impl App {
+    #[cfg(target_os = "macos")]
+    fn install_menu(&mut self, owner: Option<WindowAddress>) {
+        let empty = self.windows.is_empty();
+        let window = owner.and_then(|owner| {
+            self.windows
+                .get_mut(owner)
+                .map(|window| (owner, &window.menu))
+        });
+        if let Err(error) = self.menu.install(&self.settings.app_id, window, empty) {
+            eprintln!("squark-runtime: could not install the app menu: {error}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn menu_action(&mut self, events: &ActiveEventLoop, action: macos_menu::Action) {
+        use macos_menu::Action;
+        use winit::platform::macos::ActiveEventLoopExtMacOS;
+        match action {
+            Action::Select(owner, selection) => {
+                if let Some(window) = self.windows.get_mut(owner) {
+                    window.select_menu_item(selection);
+                }
+            }
+            Action::Hide => events.hide_application(),
+            Action::HideOthers => events.hide_other_applications(),
+            Action::New => {
+                if let Err(error) =
+                    self.start(events, WindowOptions::default(), self.entry.clone(), None)
+                {
+                    eprintln!("squark-runtime: New Window: {error}");
+                }
+            }
+            Action::Quit => {
+                if self.windows.allows_quit(WindowState::allows_close) {
+                    events.exit();
+                }
+            }
+        }
+    }
+
     fn start(
         &mut self,
         events: &ActiveEventLoop,
         options: WindowOptions,
+        location: url::Url,
+        reserved: Option<context::Lease>,
     ) -> Result<WindowAddress, HostError> {
         let in_use = |label: &str| self.windows.any(|window| window.label == label);
         let label = match options.label.as_deref() {
@@ -362,7 +481,10 @@ impl App {
             }
             Some(label) => label.to_owned(),
             None if self.windows.primary().is_none() => "main".into(),
-            None => (self.windows.next_id().0.get()..)
+            None => (reserved.as_ref().map_or_else(
+                || self.windows.ids.last() + 1,
+                |lease| lease.handle.id.0.get(),
+            )..)
                 .map(|id| format!("window-{id}"))
                 .find(|label| !in_use(label))
                 .expect("window labels exhausted"),
@@ -383,55 +505,91 @@ impl App {
                 .map_err(|error| failure("WindowError", error))?,
         );
         drop(window_start);
-        self.windows.insert(window.id(), |address| {
-            let proxy = WindowProxy {
-                events: self.proxy.clone(),
-                address,
-            };
-            let stores = ControlStores {
-                clipboard: self.clipboard.clone(),
-                file_dialogs: self.file_dialogs.clone(),
-                fullscreen: RecordedFullscreen::default(),
-            };
-            let native = self
-                .native
-                .as_ref()
-                .map(|root| {
-                    let dialogs = if self.request.test_control.is_some() {
-                        ModuleDialogs::Queued(stores.file_dialogs.clone())
-                    } else {
-                        ModuleDialogs::System
-                    };
-                    root.bind_window(
-                        address.id(),
-                        proxy.window_sink(),
-                        dialogs,
-                        proxy.opener(label.clone()),
-                    )
-                })
-                .transpose()?;
-            let threads = Threads::start(
-                Arc::clone(&window),
-                Arc::clone(&self.pack),
-                Arc::clone(&self.graphics),
-                native.clone(),
-                &proxy,
-                self.request.test_control.as_ref().map(|_| stores.clone()),
-                system,
+        let lease = reserved.unwrap_or_else(|| {
+            let events = self.proxy.clone();
+            context::Lease::new(
+                self.windows.ids.reserve(),
+                Arc::new(move |event| events.send_event(event).is_ok()),
+                None,
+                false,
             )
-            .inspect_err(|_| {
-                if let Some(native) = &native {
-                    native.dispatcher.detach();
-                }
+        });
+        let context = Arc::new(context::Context::new(
+            self.windows.ids.clone(),
+            &lease,
+            self.entry.clone(),
+            self.pack.clone(),
+        ));
+        let address = self
+            .windows
+            .insert_reserved(window.id(), lease.handle.id, |address| {
+                let proxy = WindowProxy {
+                    document: crate::document::WindowDocument {
+                        context,
+                        location,
+                        origins: self.origins.clone(),
+                    },
+                    events: self.proxy.clone(),
+                    address,
+                };
+                let stores = ControlStores {
+                    clipboard: self.clipboard.clone(),
+                    file_dialogs: self.file_dialogs.clone(),
+                    fullscreen: RecordedFullscreen::default(),
+                };
+                let native = self
+                    .native
+                    .as_ref()
+                    .map(|root| {
+                        let dialogs = if self.request.test_control.is_some() {
+                            ModuleDialogs::Queued(stores.file_dialogs.clone())
+                        } else {
+                            ModuleDialogs::System
+                        };
+                        root.bind_window(
+                            address.id(),
+                            proxy.window_sink(),
+                            dialogs,
+                            proxy.opener(label.clone()),
+                        )
+                    })
+                    .transpose()?;
+                let threads = Threads::start(
+                    Arc::clone(&window),
+                    Arc::clone(&self.pack),
+                    Arc::clone(&self.graphics),
+                    native.clone(),
+                    &proxy,
+                    self.request.test_control.as_ref().map(|_| stores.clone()),
+                    system,
+                )
+                .inspect_err(|_| {
+                    if let Some(native) = &native {
+                        native.dispatcher.detach();
+                    }
+                })?;
+                Ok(WindowState::new(
+                    window, label, threads, proxy, native, stores, lease,
+                ))
             })?;
-            Ok(WindowState::new(
-                window, label, threads, proxy, native, stores,
-            ))
-        })
+        // App actions must work while the first Metal drawable is occluded.
+        #[cfg(target_os = "macos")]
+        if self.menu.owner.is_none() {
+            self.install_menu(Some(address));
+        }
+        Ok(address)
     }
 
-    fn open(&mut self, events: &ActiveEventLoop, options: WindowOptions, reply: OpenReply) {
-        match self.start(events, options) {
+    fn open(
+        &mut self,
+        events: &ActiveEventLoop,
+        options: WindowOptions,
+        url: Option<&str>,
+        reply: OpenReply,
+    ) {
+        let result = app_location(&self.entry, url, &self.pack)
+            .and_then(|location| self.start(events, options, location, None));
+        match result {
             Ok(address) => {
                 self.opening.insert(address, reply);
             }
@@ -450,6 +608,11 @@ impl App {
             }
             window.retire();
             self.retiring.insert(address, window);
+            #[cfg(target_os = "macos")]
+            if self.menu.owner == Some(address) || self.windows.is_empty() {
+                let owner = self.windows.ordered().last().map(|(address, _)| *address);
+                self.install_menu(owner);
+            }
         }
     }
 
@@ -496,10 +659,11 @@ impl App {
                 events.exit();
                 return;
             }
-            Request::OpenWindow {} => {
+            Request::OpenWindow { url } => {
                 self.open(
                     events,
                     WindowOptions::default(),
+                    url.as_deref(),
                     OpenReply::Control(call.reply),
                 );
                 return;
@@ -560,6 +724,10 @@ enum WindowAction {
     #[cfg(target_os = "macos")]
     Quit,
     #[cfg(target_os = "macos")]
+    New,
+    #[cfg(target_os = "macos")]
+    HideOthers,
+    #[cfg(target_os = "macos")]
     Hide,
     #[cfg(target_os = "macos")]
     Minimize,
@@ -582,6 +750,16 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
         meta: true,
         ..Modifiers::default()
     };
+    if task.modifiers
+        == (Modifiers {
+            alt: true,
+            ..command
+        })
+        && (key.eq_ignore_ascii_case("h")
+            || matches!(&task.input, Input::Key {code, ..} if code == "KeyH"))
+    {
+        return Some(WindowAction::HideOthers);
+    }
     if task.modifiers != command {
         return None;
     }
@@ -589,6 +767,7 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
     // keyboard layout, independent of the physical key code.
     match key.as_str() {
         "q" | "Q" => Some(WindowAction::Quit),
+        "n" | "N" => Some(WindowAction::New),
         "h" | "H" => Some(WindowAction::Hide),
         "m" | "M" => Some(WindowAction::Minimize),
         _ => None,
@@ -606,6 +785,8 @@ impl ApplicationHandler<Event> for App {
                     height: self.request.height,
                     ..Default::default()
                 },
+                self.entry.clone(),
+                None,
             )
         {
             self.error = Some(error);
@@ -615,14 +796,68 @@ impl ApplicationHandler<Event> for App {
 
     fn window_event(&mut self, _events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some(window) = self.windows.by_native_id(id) {
+            #[cfg(target_os = "macos")]
+            let focused = matches!(event, WindowEvent::Focused(true)).then(|| window.address());
             window.window_event(event);
+            #[cfg(target_os = "macos")]
+            if let Some(owner) = focused
+                && self.menu.owner != Some(owner)
+            {
+                self.install_menu(Some(owner));
+            }
         }
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            #[cfg(windows)]
+            Event::WinMenu(id) => {
+                let selected = self
+                    .windows
+                    .ordered()
+                    .into_iter()
+                    .find_map(|(owner, window)| {
+                        Some((*owner, window.native_menu.as_ref()?.action(&id)?))
+                    });
+                if let Some((owner, item)) = selected
+                    && let Some(window) = self.windows.get_mut(owner)
+                {
+                    window.select_menu_item(item);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::MenuChecked(owner, selection, checked) => {
+                self.menu.set_checked(owner, &selection, checked)
+            }
+            #[cfg(target_os = "macos")]
+            Event::MacMenu(id) => {
+                if let Some(action) = self.menu.action(&id) {
+                    self.menu_action(events, action);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::NewWindow => self.menu_action(events, macos_menu::Action::New),
+            Event::OpenAuxiliary(lease, location) => {
+                if let Err(error) =
+                    self.start(events, WindowOptions::default(), location, Some(lease))
+                {
+                    eprintln!("squark-runtime: opening auxiliary window: {error}");
+                }
+            }
+            Event::FocusWindow(id) => {
+                if let Ok(address) = self.windows.lookup(Some(id))
+                    && let Some(window) = self.windows.get_mut(address)
+                {
+                    window.focus();
+                }
+            }
+            Event::CloseAuxiliary(id) => {
+                if let Ok(address) = self.windows.lookup(Some(id)) {
+                    self.request_close(address);
+                }
+            }
             Event::OpenWindow(options, reply) => {
-                self.open(events, options, OpenReply::Native(reply))
+                self.open(events, options, None, OpenReply::Native(reply))
             }
             Event::FirstPresent(address) => {
                 let _window_map = squark_gpu::StartupSpan::new("show-window");
@@ -662,7 +897,13 @@ impl ApplicationHandler<Event> for App {
             Event::Update(address, WindowUpdate::WindowOp(WindowOp::Close)) => self.close(address),
             Event::Update(address, update) => {
                 if let Some(window) = self.windows.get_mut(address) {
+                    #[cfg(target_os = "macos")]
+                    let changed = matches!(update, WindowUpdate::WindowOp(WindowOp::SetMenu(_)));
                     window.update(events, update);
+                    #[cfg(target_os = "macos")]
+                    if changed && self.menu.owner == Some(address) {
+                        self.install_menu(Some(address));
+                    }
                 }
             }
             Event::Control(call) => self.control(events, call),
@@ -705,11 +946,7 @@ impl ApplicationHandler<Event> for App {
                     self.error = Some(error);
                     events.exit();
                 }
-                // An app can stay open on macOS while it has a way to create
-                // another window or quit from outside the closed document.
-                if self.windows.is_empty()
-                    && self.retiring.is_empty()
-                    && !(cfg!(target_os = "macos") && self.server.is_some())
+                if self.windows.is_empty() && self.retiring.is_empty() && !cfg!(target_os = "macos")
                 {
                     events.exit();
                 }
@@ -859,6 +1096,7 @@ impl Threads {
             }
         };
         let window_sink = proxy.window_sink();
+        let root_document = proxy.document.clone();
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
         let document_shutdown = shutdown.clone();
@@ -868,6 +1106,7 @@ impl Threads {
                 (document_tasks, wake_tasks),
                 document,
                 HostRuntime {
+                    document: Some(root_document),
                     test_control,
                     clipboard,
                     file_dialogs,

@@ -62,7 +62,23 @@ pub(crate) fn overflow(
         // the scrollable area. Parley leaves pre and break-spaces advances
         // in the line's non-hanging content.
         let (line_start, line_end) = if layout.is_rtl() {
-            (x + metrics.hanging_advance, x + metrics.advance)
+            // A bidi run may carry its trailing space to the opposite
+            // visual edge. Parley then omits it from hanging_advance.
+            let hanging = if x < start
+                && metrics.hanging_advance == 0.0
+                && line.break_reason() == parley::layout::BreakReason::Regular
+            {
+                line.runs()
+                    .flat_map(|run| run.clusters())
+                    .find(|cluster| {
+                        cluster.text_range().end == line.text_range().end
+                            && cluster.is_space_or_nbsp()
+                    })
+                    .map_or(0.0, |cluster| cluster.advance())
+            } else {
+                metrics.hanging_advance
+            };
+            (x + hanging, x + metrics.advance)
         } else {
             (x, x + metrics.advance - metrics.hanging_advance)
         };

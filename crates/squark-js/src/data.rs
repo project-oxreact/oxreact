@@ -2,7 +2,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use base64::{Engine as _, alphabet, engine::general_purpose};
@@ -23,23 +26,48 @@ pub struct BlobAsset {
 
 /// A document can share its object URLs with its image resolver.
 #[derive(Clone, Debug, Default)]
-pub struct BlobRegistry(Arc<Mutex<HashMap<String, BlobAsset>>>);
+pub struct BlobRegistry {
+    assets: Arc<Mutex<HashMap<String, (u64, BlobAsset)>>>,
+    origin: Option<String>,
+}
 
 impl BlobRegistry {
+    pub fn for_document(&self, url: &Url) -> Self {
+        Self {
+            assets: self.assets.clone(),
+            origin: Some(url.origin().ascii_serialization()),
+        }
+    }
+    fn permits(&self, url: &str) -> bool {
+        self.origin.as_ref().is_none_or(|origin| {
+            url.strip_prefix("blob:")
+                .and_then(|s| s.strip_prefix(origin))
+                .is_some_and(|s| s.starts_with('/'))
+        })
+    }
     pub fn resolve(&self, url: &str) -> Option<BlobAsset> {
         let key = url.split('#').next()?;
-        self.0.lock().ok()?.get(key).cloned()
+        if !self.permits(key) {
+            return None;
+        }
+        self.assets
+            .lock()
+            .ok()?
+            .get(key)
+            .map(|(_, asset)| asset.clone())
     }
 
-    fn register(&self, origin: &str, asset: BlobAsset) -> Option<String> {
-        let uuid = uuid()?;
-        let url = format!("blob:{origin}/{uuid}");
-        self.0.lock().ok()?.insert(url.clone(), asset);
+    fn register(&self, owner: u64, asset: BlobAsset) -> Option<String> {
+        let origin = self.origin.as_ref()?;
+        let url = format!("blob:{origin}/{}", uuid()?);
+        self.assets.lock().ok()?.insert(url.clone(), (owner, asset));
         Some(url)
     }
 
     fn revoke(&self, url: &str) {
-        if let Ok(mut blobs) = self.0.lock() {
+        if self.permits(url)
+            && let Ok(mut blobs) = self.assets.lock()
+        {
             blobs.remove(url.split('#').next().unwrap_or_default());
         }
     }
@@ -53,9 +81,19 @@ pub(crate) fn registry<'a>(scope: &'a PinScope<'_, '_>) -> &'a BlobRegistry {
 }
 
 struct Data {
-    origin: String,
+    owner: u64,
     registry: BlobRegistry,
     decoders: TextDecoders,
+}
+
+impl Drop for Data {
+    fn drop(&mut self) {
+        self.registry
+            .assets
+            .lock()
+            .unwrap()
+            .retain(|_, (owner, _)| *owner != self.owner);
+    }
 }
 
 /// The state of each `TextDecoder` (Encoding §7.2): a stream may stop in the
@@ -115,9 +153,10 @@ pub(crate) fn install(
     document: &Url,
     registry: BlobRegistry,
 ) -> Option<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     scope.set_context_slot(Data {
-        origin: document.origin().ascii_serialization(),
-        registry,
+        owner: NEXT.fetch_add(1, Ordering::Relaxed),
+        registry: registry.for_document(document),
         decoders: TextDecoders::default(),
     });
     for (name, callback) in [
@@ -157,7 +196,7 @@ fn blob_register(
         .context_slot::<Data>()
         .expect("data bindings installed");
     let url = data.registry.register(
-        &data.origin,
+        data.owner,
         BlobAsset {
             mime,
             bytes: bytes.into(),

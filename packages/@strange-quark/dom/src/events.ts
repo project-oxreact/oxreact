@@ -199,6 +199,7 @@ type Listener = {
 const emptyListeners = shared("events.emptyListeners", () => new Map<string, Listener[]>());
 const listeners = shared("events.listeners", () => new WeakMap<EventTarget, Map<string, Listener[]>>());
 
+export const messageListenersChanged: unique symbol = sharedSymbol("events.messageListenersChanged") as typeof messageListenersChanged;
 export const listenerFlagsChanged: unique symbol = sharedSymbol("events.listenerFlagsChanged") as typeof listenerFlagsChanged;
 const listenerReports = shared("events.listenerReports", () => new WeakMap<EventTarget, (flags: number) => void>());
 const listenerFlags = shared("events.listenerFlags", () => new WeakMap<EventTarget, number>());
@@ -210,6 +211,10 @@ export function observeListenerFlags(target: EventTarget, report: (flags: number
 }
 
 function updateListenerFlags(target: EventTarget, type: string): void {
+  if ((type === "message" || type === "messageerror") && target[messageListenersChanged]) {
+    const groups = listeners.get(target)!;
+    target[messageListenersChanged](Boolean(groups.get("message")?.length || groups.get("messageerror")?.length));
+  }
   if (type !== "wheel" && type !== "touchmove") return;
   const groups = listeners.get(target)!;
   const blocking = (type: string) => groups.get(type)?.some(listener => !listener.passive) ?? false;
@@ -363,6 +368,7 @@ export class EventTarget {
     listeners.set(this, emptyListeners);
   }
 
+  declare [messageListenersChanged]?: (active: boolean) => void;
   [listenerFlagsChanged](flags: number): void { listenerReports.get(this)?.(flags); }
 
   /** DOM's "get the parent", given the first invocation target of the event's path. */

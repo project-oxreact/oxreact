@@ -228,7 +228,23 @@ impl<'a> Geometry<'a> {
         let quirks_body = self.document.html_element(owner) == Some("body")
             && self.document.quirks() == style::context::QuirksMode::Quirks;
         let client = if html_root || quirks_body {
-            self.viewport().border_box
+            let viewport = self.viewport();
+            let mut rect = viewport.border_box;
+            if let Some(scroll) = viewport.scroll {
+                use squark_types::fragment::Overflow;
+                let shows = |overflow, extent: f32, port: f32| {
+                    overflow == Overflow::Scroll
+                        || overflow == Overflow::Auto && extent > port + 0.001
+                };
+                let [x, y] = viewport.style.box_paint.overflow;
+                if shows(y, scroll.content.size.height, scroll.scrollport.size.height) {
+                    rect.size.width -= scroll.gutter.right;
+                }
+                if shows(x, scroll.content.size.width, scroll.scrollport.size.width) {
+                    rect.size.height -= scroll.gutter.bottom;
+                }
+            }
+            rect
         } else {
             usable_padding_box(first)
         };
@@ -258,7 +274,13 @@ impl<'a> Geometry<'a> {
             scroll_width: if inline {
                 0
             } else {
-                round((scroll.max_x() - client.origin.x).max(client.size.width))
+                if self.document.computed_style(owner).is_some_and(|css| {
+                    *css.get_direction() == style::computed_values::direction::T::Rtl
+                }) {
+                    round((client.max_x() - scroll.origin.x).max(client.size.width))
+                } else {
+                    round((scroll.max_x() - client.origin.x).max(client.size.width))
+                }
             },
             scroll_height: if inline {
                 0

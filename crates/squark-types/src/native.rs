@@ -124,6 +124,30 @@ impl MenuItem {
     }
 }
 
+/// Editing defaults available to a focused document through the host menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditCommand {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl EditCommand {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::Paste => "paste",
+            Self::SelectAll => "selectAll",
+        }
+    }
+}
+
 /// Standard menu items.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuRole {

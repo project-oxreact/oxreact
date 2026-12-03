@@ -44,7 +44,7 @@ use squark_types::{
     fragment::{FragmentKind, FragmentTree},
 };
 use style::{properties::ComputedValues, servo_arc::Arc};
-use taffy::{AvailableSpace, Baselines, Cache, ContainingBlockClaims, DetailedLayoutInfo, Layout};
+use taffy::{Baselines, Cache, ContainingBlockClaims, DetailedLayoutInfo, Layout};
 
 use css::Calcs;
 use inline::Inline;
@@ -137,7 +137,7 @@ impl LayoutEngine {
         snapshot: &FragmentTree,
         id: squark_types::fragment::FragmentId,
     ) -> (FragmentTree, Option<editing::Field>) {
-        use taffy::{Dimension, LayoutInput, LayoutPartialTree, LengthPercentage, RunMode};
+        use taffy::{Dimension, LengthPercentage};
 
         let old = &snapshot.nodes[&id];
         let owner = old.owner;
@@ -167,29 +167,17 @@ impl LayoutEngine {
             lines: &mut self.lines,
         };
         let root = plan.attach(&mut tree, owner, css, style);
-        tree.compute_child_layout(
+        scrollbars::layout(
+            &mut tree,
             root,
-            LayoutInput {
-                run_mode: RunMode::PerformLayout,
-                known_dimensions: size.map(Some),
-                available_space: size.map(AvailableSpace::Definite),
-                ..LayoutInput::HIDDEN
-            },
+            document,
+            cascade,
+            old.border_box.size,
+            (!self.hide_scrollbars).then_some(self.scrollbar_theme),
         );
-        let scroll = old.scroll.expect("textarea scroll frame");
-        tree[root].layout = Layout {
-            size,
-            location: taffy::Point {
-                x: old.border_box.origin.x,
-                y: old.border_box.origin.y,
-            },
-            padding: style_edges(old.padding),
-            border: style_edges(old.border),
-            scrollbar_size: taffy::Size {
-                width: scroll.gutter.right,
-                height: scroll.gutter.bottom,
-            },
-            ..Layout::new()
+        tree[root].layout.location = taffy::Point {
+            x: old.border_box.origin.x,
+            y: old.border_box.origin.y,
         };
         fragments::Emitter::new(
             tree,
@@ -246,6 +234,8 @@ struct BoxNode {
     children: Vec<Id>,
     hoisted: Vec<Id>,
     layout: Layout,
+    scrollbars: Option<std::sync::Arc<squark_types::fragment::ScrollbarAppearance>>,
+    used_overflow: Option<[css::stylo::Overflow; 2]>,
     gutter: squark_types::fragment::Edges<f32>,
     cache: Cache,
     baselines: Baselines,
@@ -350,6 +340,8 @@ impl BoxTree<'_> {
             children: Vec::new(),
             hoisted: Vec::new(),
             layout: Layout::new(),
+            used_overflow: None,
+            scrollbars: None,
             gutter: Default::default(),
             cache: Cache::new(),
             baselines: Baselines::NONE,
@@ -429,14 +421,5 @@ fn relative_offset(
         y: resolve(inset.top, basis.height)
             .or_else(|| resolve(inset.bottom, basis.height).map(|bottom| -bottom))
             .unwrap_or(0.0),
-    }
-}
-
-fn style_edges(edges: squark_types::fragment::Edges<f32>) -> taffy::Rect<f32> {
-    taffy::Rect {
-        left: edges.left,
-        right: edges.right,
-        top: edges.top,
-        bottom: edges.bottom,
     }
 }

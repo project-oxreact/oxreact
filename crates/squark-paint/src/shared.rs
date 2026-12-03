@@ -88,7 +88,6 @@ fn project(
                         content: frame.content,
                         offset: frame.offset,
                         generation: frame.generation,
-                        gutter: edges(frame.gutter),
                         scroll_x: frame.scroll_x,
                         scroll_y: frame.scroll_y,
                         clip_x: frame.clip_x,
@@ -100,11 +99,6 @@ fn project(
                                 matches!(overflow, css::Overflow::Auto | css::Overflow::Scroll)
                             }
                         }),
-                        force_scrollbars: fragment
-                            .style
-                            .box_paint
-                            .overflow
-                            .map(|overflow| overflow == css::Overflow::Scroll),
                     }),
                     sticky: fragment.sticky.map(|constraints| input::StickyConstraints {
                         scroll_owner: constraints.scroll_owner,
@@ -176,6 +170,7 @@ fn style(fragment: &css::Fragment) -> input::PaintValues {
         )
     });
     input::PaintValues {
+        scrollbars: box_paint.scrollbars.clone(),
         display,
         position: stacking.position,
         z_index: stacking.z_index,
@@ -536,7 +531,7 @@ fn fill_rule(rule: css::FillRule) -> FillRule {
     }
 }
 
-fn border_side(side: css::BorderSide, width: f32) -> BorderSide {
+pub(crate) fn border_side(side: css::BorderSide, width: f32) -> BorderSide {
     use css::BorderStyle as Style;
     let style = match side.style {
         Style::None => BorderStyle::None,

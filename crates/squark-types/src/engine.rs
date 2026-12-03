@@ -356,6 +356,8 @@ pub enum Query<'a> {
     BoundingRect(NodeId),
     ClientRects(NodeId),
     BoxMetrics(NodeId),
+    /// The usable scrollport in client coordinates, when the owner can scroll.
+    Scrollport(NodeId),
     ComputedStyle {
         node: NodeId,
         pseudo: Option<Pseudo>,

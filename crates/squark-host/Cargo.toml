@@ -24,6 +24,7 @@ url = "2.5"
 squark-gpu = { version = "=0.3.0", path = "../squark-gpu" }
 squark-paint = { version = "=0.3.0", path = "../squark-paint" }
 png = "0.18.1"
+percent-encoding = "2"
 pollster = "0.4.0"
 puffin = { version = "=0.20.0", features = ["serialization"] }
 serde = { version = "1", features = ["derive"] }
@@ -35,6 +36,10 @@ winit.workspace = true
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSControl", "NSResponder", "NSScroller", "NSView"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
+
+# Native menu bars on AppKit and Win32. Linux draws the document menu.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+muda = { version = "=0.20.0", default-features = false }
 
 # The control socket checks its peer's uid with SO_PEERCRED.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -65,3 +70,9 @@ workspace = true
 [[test]]
 name = "native_windows"
 harness = false
+
+# Inspect and actuate the installed NSMenu in the Mac window test process.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSWindow", "NSMenu", "NSMenuItem", "NSCell", "NSEvent", "NSGraphicsContext"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSString"] }

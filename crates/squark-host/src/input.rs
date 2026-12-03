@@ -960,6 +960,7 @@ mod tests {
             &pack,
             painter,
             crate::document::DocumentChannels {
+                document: None,
                 resources,
                 host_requests: host_service.sender(),
                 canvas: None,

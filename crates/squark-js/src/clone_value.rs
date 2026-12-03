@@ -233,22 +233,13 @@ fn decode<'s>(
     reader.read_value(context)
 }
 
-/// A value serialized in one isolate for another, with the contents of the
-/// ArrayBuffers it transferred. The sender's buffers are detached.
-#[derive(Debug)]
-pub(crate) struct Message {
-    data: Vec<u8>,
-    buffers: Vec<Vec<u8>>,
-}
+pub(crate) use squark_types::host::ClonedMessage as Message;
 
 #[cfg(test)]
-impl Message {
-    /// Bytes no serializer wrote, as a damaged message would carry.
-    pub(crate) fn unreadable() -> Self {
-        Self {
-            data: vec![0xff, 0x0f, 0x01],
-            buffers: Vec::new(),
-        }
+pub(crate) fn unreadable_message() -> Message {
+    Message {
+        data: vec![0xff, 0x0f, 0x01],
+        buffers: Vec::new(),
     }
 }
 
