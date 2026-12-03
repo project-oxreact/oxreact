@@ -210,3 +210,16 @@ Lists and validates what is in a `.sqpak`, a packed app or a `document.bin`.
   per-user data directory, one folder per app name: under
   `~/.local/share` (or `$XDG_DATA_HOME`) on Linux,
   `~/Library/Application Support` on macOS and `%APPDATA%` on Windows.
+
+## Scrollbars
+
+Native documents and Chromium comparisons show scrollbars by default. Classic
+bars on Linux and Windows reserve space in the scrollport. macOS follows the
+system scrollbar setting, including overlay bars that appear during scrolling
+and fade afterward. CSS can set `scrollbar-width`, `scrollbar-color`, and
+`scrollbar-gutter: stable` or `stable both-edges`. Overlay bars consume no
+gutter. Authored WebKit scrollbar, track, thumb, button and corner rules can
+set part dimensions and colors. The track-piece pseudo-element is unsupported.
+
+Set `SQUARK_VISIBLE_SCROLLBARS=0` to reproduce hidden-bar reference captures.
+Use the same setting for the runtime and the Chromium comparison process.
