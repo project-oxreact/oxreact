@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<meta charset="utf-8">
+<style>
+  * { margin: 0 }
+  body { height: 700px }
+  #scroller { width: 120px; height: 120px; overflow: auto; background: #eeffbb }
+  #content { width: 250px; height: 520px }
+  .custom::-webkit-scrollbar { width: 23px; height: 11px }
+  .custom::-webkit-scrollbar-track { background: blue }
+  .custom::-webkit-scrollbar-thumb { background: red }
+  .custom::-webkit-scrollbar-thumb:hover { background: lime }
+  .custom::-webkit-scrollbar-thumb:active { background: yellow }
+</style>
+<div id="scroller"><div id="content"></div></div>

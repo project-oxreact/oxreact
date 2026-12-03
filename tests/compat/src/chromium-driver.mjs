@@ -25,7 +25,7 @@ const MIME_MAP = {
   ".ico": "image/x-icon",
 };
 
-import { findChromiumPath } from "../../../scripts/chromium-path.mjs";
+import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
 
 export { findChromiumPath };
 
@@ -109,18 +109,8 @@ export class ChromiumDriver extends AppDriver {
     try {
       browser = await chromium.launch({
         executablePath,
-        headless: true,
+        ...chromiumRenderOptions(),
         timeout: timeoutMs,
-        args: [
-          "--headless=new",
-          "--no-sandbox",
-          "--disable-gpu",
-          "--disable-dev-shm-usage",
-          "--force-color-profile=srgb",
-          "--font-render-hinting=none",
-          "--disable-lcd-text",
-          "--hide-scrollbars",
-        ],
       });
       context = await browser.newContext({
         viewport: { width, height },

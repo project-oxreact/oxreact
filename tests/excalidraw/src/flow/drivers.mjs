@@ -10,22 +10,12 @@ import path from "node:path";
 
 import { chromium } from "playwright-core";
 
-import { findChromiumPath } from "../../../../scripts/chromium-path.mjs";
+import { chromiumRenderOptions, findChromiumPath } from "../../../../scripts/chromium-path.mjs";
 import { SquarkDriver, encodeModifiers, keyToCode } from "../../../compat/src/squark-driver.mjs";
 import { startStaticServer } from "../../../reftests/src/chromium.mjs";
 import { STATE_PROBE } from "./state.mjs";
 
 const VIEWPORT = { width: 1280, height: 800 };
-
-const CHROMIUM_ARGS = [
-  "--no-sandbox",
-  "--disable-gpu",
-  "--disable-dev-shm-usage",
-  "--force-color-profile=srgb",
-  "--font-render-hinting=none",
-  "--disable-lcd-text",
-  "--hide-scrollbars",
-];
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,11 +101,10 @@ export class ChromiumExcalidraw extends BaseDriver {
   async _open() {
     this.context = await chromium.launchPersistentContext(this.userDataDir, {
       executablePath: findChromiumPath(),
-      headless: this.headless,
+      ...chromiumRenderOptions({ headless: this.headless }),
       viewport: { width: this.width, height: this.height },
       acceptDownloads: true,
       permissions: ["clipboard-read", "clipboard-write"],
-      args: CHROMIUM_ARGS,
     });
     await this.context.grantPermissions(["clipboard-read", "clipboard-write"], {
       origin: this.server.url,
