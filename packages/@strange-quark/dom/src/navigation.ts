@@ -2,12 +2,15 @@
 
 import { Document, installLinkNavigation, openExternal, reflectedEvent, setDocumentURL } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
+import { cloneError, transferList } from "./worker.js";
+import { MessageEvent } from "./timing.js";
 import { makeURL, URLSearchParams } from "./url.js";
 import type { ParsedURL, URLHost } from "./url.js";
 
 export type { ParsedURL };
 
 type Host = URLHost & {
+  windowPost?(id: string, targetOrigin: string, data: unknown, transfer: ArrayBuffer[]): void;
   windowOpen?(url: string, target: string, noopener: boolean): string | undefined;
   windowAction?(id: string, action: string): boolean | undefined;
   windowInfo?(key: string, name?: string): string | undefined;
@@ -153,12 +156,33 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
 
   const currentId = host.windowInfo?.("current");
   const proxies = new Map<string, object>();
+  function post(id: string) {
+    return function postMessage(data: unknown, options: unknown = "/", transfer?: unknown) {
+      if (arguments.length === 0) throw new TypeError("postMessage requires data");
+      let target: string;
+      if (typeof options === "object" && options !== null) {
+        const init = options as {targetOrigin?: string; transfer?: unknown};
+        target = String(init.targetOrigin ?? "/");
+        transfer = init.transfer;
+      } else target = String(options);
+      if (target === "/") target = start!.origin;
+      else if (target !== "*") {
+        const url = host.parseURL(target);
+        if (!url) throw new DOMException("Invalid target origin", "SyntaxError");
+        target = url.origin;
+      }
+      const buffers = transferList(transfer, "Window", global.MessagePort);
+      try { host.windowPost!(id, target, data, buffers); }
+      catch (error) { throw cloneError(error, "Window"); }
+    };
+  }
   function proxy(id: string | undefined): object | null {
     if (id === undefined) return null;
     if (id === currentId) return global;
     let value = proxies.get(id);
     if (!value) {
       value = Object.assign(Object.create(null), {
+        postMessage: post(id),
         focus: () => host.windowAction!(id, "focus"),
         close: () => host.windowAction!(id, "close"),
       }) as object;
@@ -197,6 +221,9 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
     return follow(String(value), String(target), enabled("noopener") || enabled("noreferrer"));
   };
   if (currentId) {
+    global.postMessage = post(currentId);
+    reflectedEvent(global, "message");
+    reflectedEvent(global, "messageerror");
     global.opener = proxy(host.windowInfo!("opener"));
     global.close = () => host.windowAction!(currentId, "close");
     global.focus = () => host.windowAction!(currentId, "focus");
@@ -213,5 +240,8 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
     configurable: true, get: () => location, set: value => location.assign(value),
   });
   for (const type of ["hashchange", "popstate"]) reflectedEvent(global, type);
-  return (url: string) => navigate(url, false);
+  return (type: string, data: unknown, origin?: string, source?: string) => {
+    if (type === "navigate") navigate(String(data), false);
+    else dispatchTrustedEvent(view, new MessageEvent(type, {data, origin, source: proxy(source)}));
+  };
 }

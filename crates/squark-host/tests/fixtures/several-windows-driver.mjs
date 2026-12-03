@@ -53,6 +53,23 @@ try {
     ["/draw/notes", "editor", false, "undefined"]);
   assert.equal(await evaluate(child, "open('other', 'editor') === editor"), true);
   await until(() => evaluate(editor, "location.pathname === '/draw/other'"), "named target navigation");
+  await evaluate(child, `globalThis.replies = [], onmessage = event => {
+    replies.push([event.origin, event.source === editor, event.data.self === event.data,
+      Array.from(event.data.bytes), event.isTrusted]);
+  }, true`);
+  await evaluate(editor, `onmessage = event => {
+    if (event.source === opener) event.source.postMessage(event.data, {targetOrigin: location.origin});
+  }, true`);
+  assert.deepEqual(await evaluate(child, `(() => {
+    const bytes = new Uint8Array([8, 13]);
+    const data = {bytes}; data.self = data;
+    editor.postMessage("discard", "https://example.org");
+    let error; try { editor.postMessage(1, "://"); } catch (e) { error = e.name; }
+    editor.postMessage(data, location.origin, [bytes.buffer]);
+    return [bytes.byteLength, error];
+  })()`), [0, "SyntaxError"]);
+  await until(() => evaluate(child, "replies.length === 1"), "cloned reply");
+  assert.deepEqual(await evaluate(child, "replies"), [["http://squark.invalid", true, true, [8,13], true]]);
   await evaluate(child, "editor.close(), true");
   await until(() => evaluate(child, "editor.closed"), "closed proxy");
   assert.equal(await evaluate(child, "open('/private', 'editor', 'noreferrer') === null"), true);

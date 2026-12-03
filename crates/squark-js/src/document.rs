@@ -555,13 +555,7 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::Window(delivery) => self.enter(|scope, realm| {
                         if let Some(dispatch) = &realm.navigation {
                             let dispatch = Local::new(scope, dispatch);
-                            match delivery {
-                                squark_types::host::WindowDelivery::Navigate(url) => {
-                                    let url = v8::String::new(scope, &url)
-                                        .ok_or_else(|| setup("window URL"))?;
-                                    call(scope, dispatch, &[url.into()]).map_err(js_error)?;
-                                }
-                            }
+                            crate::windows::deliver(scope, dispatch, delivery)?;
                             realm.tasks.checkpoint_after_startup(scope);
                             realm.request_frame_if_needed(scope);
                         }

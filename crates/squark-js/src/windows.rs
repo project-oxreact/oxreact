@@ -9,6 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue};
 
 struct Windows {
+    origin: String,
     context: Arc<dyn WindowContext>,
     handles: HashMap<AppWindowId, Arc<dyn AuxiliaryWindow>>,
 }
@@ -17,6 +18,7 @@ pub(crate) fn install(
     scope: &mut PinScope<'_, '_>,
     host: Local<'_, Object>,
     context: Arc<dyn WindowContext>,
+    origin: String,
 ) -> Option<()> {
     let mut handles = HashMap::new();
     for window in [Some(context.current()), context.opener()]
@@ -25,11 +27,16 @@ pub(crate) fn install(
     {
         handles.insert(window.id(), window);
     }
-    scope.set_context_slot(Windows { context, handles });
+    scope.set_context_slot(Windows {
+        context,
+        handles,
+        origin,
+    });
     for (name, callback) in [
         ("windowOpen", Function::new(scope, open)),
         ("windowAction", Function::new(scope, action)),
         ("windowInfo", Function::new(scope, info)),
+        ("windowPost", Function::new(scope, post)),
     ] {
         set(scope, host, name, callback?.into())?;
     }
@@ -123,4 +130,67 @@ fn action(
         Some("closed") => rv.set_bool(window.closed()),
         _ => (),
     }
+}
+
+fn post(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, _: ReturnValue<'_>) {
+    let Some(target) = handle(scope, args.get(0)) else {
+        return;
+    };
+    let Some(target_origin) = string(scope, args.get(1)) else {
+        return;
+    };
+    let Some(data) = crate::clone_value::serialize_message(scope, args.get(2), args.get(3)) else {
+        return;
+    };
+    let windows = scope.context_slot::<Windows>().unwrap();
+    target.post(squark_types::host::PostedMessage {
+        source: windows.context.current(),
+        origin: windows.origin.clone(),
+        target_origin,
+        data,
+    });
+}
+
+pub(crate) fn deliver<'s>(
+    scope: &mut PinScope<'s, '_>,
+    dispatch: Local<'s, Function>,
+    delivery: squark_types::host::WindowDelivery,
+) -> Result<(), crate::document::DocumentError> {
+    use crate::document::DocumentError;
+    use squark_types::host::WindowDelivery;
+    fn text<'s>(scope: &mut PinScope<'s, '_>, value: &str) -> Option<Local<'s, v8::Value>> {
+        v8::String::new(scope, value).map(Into::into)
+    }
+    let args = match delivery {
+        WindowDelivery::Navigate(url) => vec![text(scope, "navigate"), text(scope, &url)],
+        WindowDelivery::Message(packet) => {
+            let Some(w) = scope.context_slot_mut::<Windows>() else {
+                return Ok(());
+            };
+            if packet.target_origin != "*" && packet.target_origin != w.origin {
+                return Ok(());
+            }
+            let source = packet.source.id();
+            w.handles.insert(source, packet.source);
+            let data = crate::clone_value::deserialize_message(scope, packet.data);
+            let kind = if data.is_some() {
+                "message"
+            } else {
+                "messageerror"
+            };
+            vec![
+                text(scope, kind),
+                data.or_else(|| Some(v8::null(scope).into())),
+                text(scope, &packet.origin),
+                text(scope, &source.to_string()),
+            ]
+        }
+    };
+    let args = args
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| DocumentError::JavaScript("window message too large".into()))?;
+    crate::task_loop::call(scope, dispatch, &args)
+        .map_err(|e| DocumentError::JavaScript(e.to_string()))?;
+    Ok(())
 }

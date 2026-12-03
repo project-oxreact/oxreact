@@ -98,6 +98,9 @@ impl Handle {
 }
 
 impl AuxiliaryWindow for Handle {
+    fn post(&self, message: squark_types::host::PostedMessage) {
+        self.deliver(WindowDelivery::Message(message));
+    }
     fn id(&self) -> AppWindowId {
         self.id
     }

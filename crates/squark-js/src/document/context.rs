@@ -168,7 +168,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         worker::install(scope, host, &sources, console)
             .ok_or_else(|| setup("failed to install worker bindings"))?;
         if !child && let Some(context) = sources.window_context.take() {
-            crate::windows::install(scope, host, context)
+            crate::windows::install(scope, host, context, url.origin().ascii_serialization())
                 .ok_or_else(|| setup("failed to install window bindings"))?;
         }
         loader::install(scope, url, sources);

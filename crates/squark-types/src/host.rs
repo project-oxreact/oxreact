@@ -21,10 +21,33 @@ pub trait AuxiliaryWindow: Send + Sync {
     fn closed(&self) -> bool;
     fn focus(&self);
     fn request_close(&self);
+    fn post(&self, message: PostedMessage);
+}
+
+impl fmt::Debug for dyn AuxiliaryWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.id().fmt(f)
+    }
+}
+
+/// V8's structured-clone wire data and detached ArrayBuffer contents.
+#[derive(Debug, Clone)]
+pub struct ClonedMessage {
+    pub data: Vec<u8>,
+    pub buffers: Vec<Vec<u8>>,
+}
+
+#[derive(Debug)]
+pub struct PostedMessage {
+    pub source: Arc<dyn AuxiliaryWindow>,
+    pub origin: String,
+    pub target_origin: String,
+    pub data: ClonedMessage,
 }
 
 #[derive(Debug)]
 pub enum WindowDelivery {
+    Message(PostedMessage),
     Navigate(String),
 }
 

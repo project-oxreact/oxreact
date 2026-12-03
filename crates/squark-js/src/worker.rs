@@ -1016,7 +1016,7 @@ mod tests {
 
         let message = readable(scope, "hi");
         workers(scope).local.extend([
-            (7, Report::Message(Message::unreadable())),
+            (7, Report::Message(clone_value::unreadable_message())),
             (7, Report::Message(message)),
         ]);
         let packet = next(scope).unwrap();
@@ -1038,7 +1038,7 @@ mod tests {
         let message = readable(scope, "again");
         let commands = workers(scope).handles[&8].commands.clone();
         commands
-            .send(Command::Message(Message::unreadable()))
+            .send(Command::Message(clone_value::unreadable_message()))
             .unwrap();
         commands.send(Command::Message(message)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
