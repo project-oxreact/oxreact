@@ -611,3 +611,208 @@ fn squark_build_packs_declared_assets_at_their_exact_paths() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+fn minimal_pe32_plus_runtime() -> Vec<u8> {
+    let mut pe = vec![0u8; 0x400];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[60..64].copy_from_slice(&0x80u32.to_le_bytes());
+    let off = 0x80usize;
+    pe[off..off + 4].copy_from_slice(b"PE\0\0");
+    let coff = off + 4;
+    pe[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
+    pe[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes());
+    pe[coff + 16..coff + 18].copy_from_slice(&240u16.to_le_bytes());
+    pe[coff + 18..coff + 20].copy_from_slice(&0x0022u16.to_le_bytes());
+    let opt = coff + 20;
+    pe[opt..opt + 2].copy_from_slice(&0x020bu16.to_le_bytes());
+    pe[opt + 4..opt + 8].copy_from_slice(&0x200u32.to_le_bytes());
+    pe[opt + 16..opt + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+    pe[opt + 20..opt + 24].copy_from_slice(&0x1000u32.to_le_bytes());
+    pe[opt + 24..opt + 32].copy_from_slice(&0x1_4000_0000u64.to_le_bytes());
+    pe[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    pe[opt + 36..opt + 40].copy_from_slice(&0x200u32.to_le_bytes());
+    pe[opt + 40..opt + 42].copy_from_slice(&6u16.to_le_bytes());
+    pe[opt + 48..opt + 50].copy_from_slice(&6u16.to_le_bytes());
+    pe[opt + 56..opt + 60].copy_from_slice(&0x2000u32.to_le_bytes());
+    pe[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes());
+    pe[opt + 68..opt + 70].copy_from_slice(&2u16.to_le_bytes());
+    pe[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    let sec = opt + 240;
+    pe[sec..sec + 5].copy_from_slice(b".text");
+    pe[sec + 8..sec + 12].copy_from_slice(&0x100u32.to_le_bytes());
+    pe[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+    pe[sec + 16..sec + 20].copy_from_slice(&0x200u32.to_le_bytes());
+    pe[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+    pe[sec + 36..sec + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
+    pe[0x200] = 0xc3;
+    pe
+}
+
+fn make_test_png(size: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let img = image::RgbaImage::from_pixel(size, size, image::Rgba(rgba));
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+#[test]
+fn squark_build_embeds_icons_for_macos_windows_and_linux() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    fs::create_dir_all(app.join("dist")).unwrap();
+    fs::write(
+        app.join("dist/index.html"),
+        "<!DOCTYPE html><html><body>icon test</body></html>",
+    )
+    .unwrap();
+    fs::write(
+        app.join("app-icon.png"),
+        make_test_png(128, [0x22, 0x66, 0xcc, 0xff]),
+    )
+    .unwrap();
+    fs::write(
+        app.join("win-icon.png"),
+        make_test_png(64, [0xee, 0x44, 0x22, 0xff]),
+    )
+    .unwrap();
+    fs::write(
+        app.join("squark.config.json"),
+        r#"{
+  "name": "icon-app",
+  "icon": "./app-icon.png",
+  "window": {
+    "title": "Icon App",
+    "icon": "./win-icon.png"
+  }
+}"#,
+    )
+    .unwrap();
+
+    // 1. Linux ELF runtime: writes <out>.png and <out>.desktop, packs /__squark/icon.png,
+    //    and rebuilding inside dist/ never packs the generated sidecars.
+    let elf_rt = tmp.path().join("elf-runtime");
+    fs::write(
+        &elf_rt,
+        [b"\x7fELF\x02\x01\x01\x00".as_slice(), &[0u8; 120]].concat(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let out = Command::new(squark_bin())
+            .args([
+                "build",
+                app.to_str().unwrap(),
+                "--skip-app-build",
+                "--runtime",
+                elf_rt.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "Linux ELF squark build failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let elf_out = app.join("dist/icon-app");
+    let linux_png = app.join("dist/icon-app.png");
+    let linux_desktop = app.join("dist/icon-app.desktop");
+    assert!(elf_out.is_file());
+    assert!(linux_png.is_file());
+    assert!(linux_desktop.is_file());
+    let desktop_text = fs::read_to_string(&linux_desktop).unwrap();
+    assert!(desktop_text.contains("Name=Icon App\n"));
+    assert!(desktop_text.contains("StartupWMClass=icon-app\n"));
+    assert!(desktop_text.contains("icon-app.png\n"));
+    let elf_info = inspect_path(&elf_out).unwrap();
+    let elf_pack = elf_info.pack.unwrap();
+    let elf_paths: Vec<&str> = elf_pack.entries.iter().map(|e| e.path.as_str()).collect();
+    assert!(elf_paths.contains(&squark_types::pack::ICON_PATH));
+    assert!(!elf_paths.contains(&"/icon-app.png"));
+    assert!(!elf_paths.contains(&"/icon-app.desktop"));
+
+    // 2. macOS Mach-O runtime: writes AppIcon.icns and CFBundleIconFile into .app bundle.
+    let macho_rt = tmp.path().join("macho-runtime");
+    fs::write(
+        &macho_rt,
+        [&[0xcf, 0xfa, 0xed, 0xfe][..], b"fake-macho-runtime"].concat(),
+    )
+    .unwrap();
+    let mac_out = tmp.path().join("out/icon-app");
+    let out = Command::new(squark_bin())
+        .args([
+            "build",
+            app.to_str().unwrap(),
+            "--skip-app-build",
+            "--runtime",
+            macho_rt.to_str().unwrap(),
+            "--out",
+            mac_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "macOS squark build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bundle = tmp.path().join("out/icon-app.app");
+    let icns = fs::read(bundle.join("Contents/Resources/AppIcon.icns")).unwrap();
+    assert!(icns.starts_with(b"icns"));
+    let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
+    assert!(plist.contains("<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>"));
+    let mac_pack_info = inspect_path(&bundle.join("Contents/Resources/app.sqpak")).unwrap();
+    assert!(
+        mac_pack_info
+            .pack
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.path == squark_types::pack::ICON_PATH)
+    );
+
+    // 3. Windows PE32+ runtime: embeds RT_ICON/RT_GROUP_ICON before appending .sqpak.
+    let pe_rt = tmp.path().join("win-runtime.exe");
+    fs::write(&pe_rt, minimal_pe32_plus_runtime()).unwrap();
+    let win_out_base = tmp.path().join("out/icon-win");
+    let out = Command::new(squark_bin())
+        .args([
+            "build",
+            app.to_str().unwrap(),
+            "--skip-app-build",
+            "--runtime",
+            pe_rt.to_str().unwrap(),
+            "--out",
+            win_out_base.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "Windows PE squark build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let win_exe = tmp.path().join("out/icon-win.exe");
+    let win_info = inspect_path(&win_exe).unwrap();
+    assert_eq!(win_info.container, ContainerKind::AppendedBinary);
+    let win_trailer = win_info.trailer.unwrap();
+    assert!(win_trailer.crc_valid);
+    assert!(
+        win_info
+            .pack
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.path == squark_types::pack::ICON_PATH)
+    );
+    let win_bytes = fs::read(&win_exe).unwrap();
+    let parsed_pe = editpe::Image::parse(&win_bytes[..win_trailer.pack_offset as usize]).unwrap();
+    let rsrc = parsed_pe
+        .resource_directory()
+        .expect("embedded PE .rsrc section");
+    assert!(
+        rsrc.get_main_icon().unwrap().is_some(),
+        "PE binary must contain embedded RT_GROUP_ICON/RT_ICON"
+    );
+}

@@ -1,4 +1,13 @@
 {
+  "editing-host": {
+    "node": [
+      "html/editing/editing-0/contenteditable/contenteditable-enumerated-ascii-case-insensitive.html"
+    ],
+    "native": [
+      "html/interaction/focus/focus-selection.html",
+      "selection/anchor-removal.html"
+    ]
+  },
   "iframes": {
     "native": [
       "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html"

@@ -10,7 +10,8 @@ first build, start with [Using it](../README.md#using-it) in the README.
 `.json` in the app's directory, in that order, or take the file given with
 `--config`. Every option is optional; an app with no config builds with the
 defaults below. Paths in the config are relative to the app's directory,
-except `assets[].file`, which is relative to the config file.
+except `icon`, `window.icon` and `assets[].file`, which are relative to the
+config file.
 
 ```ts
 // squark.config.ts
@@ -35,6 +36,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `name` | string | `package.json` `name` without its scope, else the directory name | The app's name: the binary's file name (`dist/<name>`, `dist/<name>.app`, `dist\<name>.exe`) and the default window title. Characters other than letters, digits, `.`, `_` and `-` become `-` |
+| `icon` | string | | App icon relative to the config file. Use a PNG (at least 512×512 recommended) for all three platforms, or a pre-authored `.icns` (macOS) or `.ico` (Windows) that passes through verbatim. SVG is not supported |
 | `primaryWindowLabel` | string | `"main"` | Label of the initial native window. The Tauri config helper sets this from its `label` option |
 | `window` | object | | [The window](#window) |
 | `build` | object | | [How the app is built and packed](#build) |
@@ -51,6 +53,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `width` | number | `1280` | Initial width in CSS pixels |
 | `height` | number | `800` | Initial height in CSS pixels |
 | `resizable` | boolean | `true` | Whether the user can resize the window |
+| `icon` | string | top-level `icon` | Optional PNG override for the runtime window and taskbar icon (packed at `/__squark/icon.png`), relative to the config file |
 
 ### `build`
 
@@ -67,11 +70,20 @@ so the file may use type annotations but not TypeScript-only syntax such as
 The output on each platform:
 
 - **Linux:** one executable, `dist/<name>`, with the pack appended to the
-  runtime.
+  runtime. When `icon` is set, `squark build` also writes `dist/<name>.png`
+  and `dist/<name>.desktop` (with `StartupWMClass` matching the app's name)
+  beside the binary so Wayland and X11 launchers show the icon; the runtime
+  also sets the X11 `_NET_WM_ICON` window icon from `/__squark/icon.png`.
 - **macOS:** an app bundle, `dist/<name>.app`, with the runtime in
-  `Contents/MacOS`, the pack in `Contents/Resources/app.sqpak`, and an ad-hoc
-  signature over the whole bundle.
-- **Windows:** one executable, `dist\<name>.exe`.
+  `Contents/MacOS`, the pack in `Contents/Resources/app.sqpak`,
+  `Contents/Resources/AppIcon.icns` and `CFBundleIconFile` when `icon` is
+  set, and an ad-hoc signature over the whole bundle.
+- **Windows:** one executable, `dist\<name>.exe`, with `RT_ICON` and
+  `RT_GROUP_ICON` embedded in its PE resource section when `icon` is set,
+  plus the runtime window and taskbar icon from `/__squark/icon.png`.
+
+Window icons are configured at build time (`icon` and `window.icon`); changing
+the icon dynamically at run time is not supported.
 
 ### `network`
 

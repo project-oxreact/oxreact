@@ -342,8 +342,8 @@ fn rejects_invalid_operands_atom_kinds_and_reserved_bits() {
         (11, 4, 0x01000001), // invalid root generation
         (15, 8, 1),          // tag used as an attribute name
         (19, 8, 3),          // attribute name used as a CSS property
-        (20, 8, 0x1000),     // reserved state bit
-        (20, 12, 0x1000),    // reserved mask bit
+        (20, 8, 0x2000),     // reserved state bit
+        (20, 12, 0x2000),    // reserved mask bit
         (22, 4, 0x01000002), // stale stylesheet owner
         (25, 8, 4),          // reserved focus bit
         (31, 8, 4),          // reserved listener bit
@@ -575,4 +575,18 @@ fn document_selection_matches_node_vector_and_rejects_invalid_projections() {
         writer.record(DocumentSelection, flags, a, b, c).unwrap();
         assert!(decoder.validate(&writer.finish()[0]).is_err());
     }
+}
+
+#[test]
+fn validates_the_editable_state_bit_for_both_set_and_clear() {
+    let mut writer = BatchWriter::new();
+    let bit = ElementState::EDITABLE.bits();
+    assert_eq!(bit, 1 << 12);
+    writer.record(SetState, 0, ROOT.raw(), bit, bit).unwrap();
+    writer.record(SetState, 0, ROOT.raw(), 0, bit).unwrap();
+    BatchDecoder::new(ROOT)
+        .unwrap()
+        .validate(&writer.finish()[0])
+        .unwrap()
+        .commit();
 }

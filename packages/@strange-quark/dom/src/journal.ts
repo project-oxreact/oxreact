@@ -73,6 +73,7 @@ export const ElementState = {
   ReadOnly: 1 << 9,
   PlaceholderShown: 1 << 10,
   Invalid: 1 << 11,
+  Editable: 1 << 12,
 } as const;
 
 export const ListenerFlags = {

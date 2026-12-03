@@ -1203,3 +1203,173 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
         "[true,true,0]"
     );
 }
+
+#[test]
+fn read_write_selectors_follow_editable_hosts_and_control_mutability() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(runner.eval(r#"
+        const style = document.head.appendChild(document.createElement("style"));
+        style.textContent = ".probe:read-write {width:51px} .probe:read-only {width:37px}";
+        const host = document.body.appendChild(document.createElement("div"));
+        host.innerHTML = '<span class="probe">text</span><div contenteditable="false"><b>locked</b></div>';
+        const [leaf, island] = host.children;
+        const result = [];
+        const sample = () => result.push([leaf.matches(":read-write"), getComputedStyle(leaf).width]);
+        sample();
+        host.contentEditable = "true";
+        sample();
+        island.appendChild(leaf);
+        sample();
+        host.appendChild(leaf);
+        sample();
+        const input = host.appendChild(document.createElement("input"));
+        const writable = () => input.matches(":read-write") && !input.matches(":read-only");
+        const states = [writable()];
+        input.readOnly = true; states.push(writable());
+        input.readOnly = false; input.disabled = true; states.push(writable());
+        input.disabled = false; input.type = "checkbox"; states.push(writable());
+        input.type = "date"; states.push(writable());
+        [result, states, island.firstChild.matches(":read-only")]
+    "#).unwrap(), r#"[[[false,"37px"],[true,"51px"],[false,"37px"],[true,"51px"]],[true,false,false,false,true],true]"#);
+}
+
+#[test]
+fn tab_through_nested_editing_hosts_and_controls() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '<button id="before">Before</button><div id="host" contenteditable><b contenteditable>word</b><div contenteditable="false"><div id="inner" contenteditable="plaintext-only"></div></div><input id="control"></div><button id="after">After</button>';
+        document.getElementById("before").focus();
+        const sel = getSelection();
+        function sample() {
+          const node = sel.anchorNode;
+          return [document.activeElement.id, node?.id || node?.nodeName, sel.anchorOffset];
+        }
+    "#).unwrap();
+    for expected in [
+        r##"["host","#text",0]"##,
+        r#"["inner","inner",0]"#,
+        r#"["control","host",2]"#,
+        r#"["after","host",2]"#,
+    ] {
+        key_press(&mut runner, origin, "Tab", false);
+        assert_eq!(runner.eval("sample()").unwrap(), expected);
+    }
+    runner
+        .eval(
+            r#"
+        const field = document.getElementById("host");
+        const text = field.firstChild.firstChild;
+        sel.setBaseAndExtent(text, 3, text, 1);
+        field.focus();
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        runner.eval("[sel.direction, sel.toString()]").unwrap(),
+        r#"["backward","or"]"#
+    );
+}
+
+#[test]
+fn synchronous_reads_observe_the_directed_document_selection_in_the_mirror() {
+    support::initialize_v8();
+    let pack = fixture_pack();
+    let (mirror, _, _) = squark_style::Cascade::from_pack(
+        &pack,
+        URL.parse().unwrap(),
+        squark_style::screen(320., 240., 1.),
+    )
+    .unwrap();
+    let mirror = Rc::new(RefCell::new(mirror));
+    let trace = Trace::default();
+    let mut engine = Engine::new(trace.clone());
+    let journal = engine.journal.clone();
+    let destination = mirror.clone();
+    engine.on_flush = Some(Box::new(move |batch| {
+        destination.borrow_mut().apply_decoded(batch).unwrap();
+    }));
+    let origin = Instant::now();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        sources(|_| None),
+        Box::new(engine),
+        Box::new(Paint(trace)),
+        move || origin,
+    )
+    .unwrap();
+    let mut read = |script: &str| {
+        runner
+            .eval(&format!(
+                "{script}; document.body.getBoundingClientRect(); 0"
+            ))
+            .unwrap();
+        mirror.borrow().document_selection()
+    };
+    let start = read(
+        r#"
+        const sel = getSelection();
+        const host = document.body.appendChild(document.createElement('div'));
+        host.contentEditable = 'true'; host.append('abc');
+        const text = host.firstChild;
+        host.focus(); sel.collapse(text, 1)
+    "#,
+    )
+    .unwrap();
+    let host = mirror.borrow().focused().unwrap();
+    assert_eq!(start.host, Some(host));
+    assert!(start.caret);
+    assert_eq!(start.anchor, start.focus);
+    assert_eq!(start.focus.1, 1);
+
+    let backward = read("sel.setBaseAndExtent(text, 3, text, 1)").unwrap();
+    assert_eq!(backward.anchor, (start.focus.0, 3));
+    assert_eq!(backward.focus, start.focus);
+    assert!(!backward.caret);
+    let count = || {
+        journal
+            .borrow()
+            .records
+            .iter()
+            .filter(|r| r.op == Opcode::DocumentSelection)
+            .count()
+    };
+    let previous = count();
+    assert_eq!(
+        read("sel.setBaseAndExtent(text, 3, text, 1)"),
+        Some(backward)
+    );
+    assert_eq!(count(), previous);
+    let blurred = read("host.blur()").unwrap();
+    assert_eq!(blurred.anchor, backward.anchor);
+    assert_eq!(blurred.focus, backward.focus);
+    assert_eq!(blurred.host, None);
+    assert_eq!(read("host.focus()"), Some(backward));
+
+    let split = read("const tail = text.splitText(2)").unwrap();
+    assert_ne!(split.anchor.0, start.focus.0);
+    assert_eq!(split.anchor.1, 1);
+    assert_eq!(split.focus, start.focus);
+    assert_eq!(read("host.normalize()"), Some(backward));
+    assert_eq!(read("text.deleteData(0, 1)").unwrap().focus.1, 0);
+    let removed = read("text.remove()").unwrap();
+    assert_eq!(removed.anchor, (host, 0));
+    assert_eq!(removed.anchor, removed.focus);
+    assert!(removed.caret);
+    let inserted = read("host.append('one'); sel.collapse(host, 1); host.prepend('two')").unwrap();
+    assert_eq!(inserted.focus, (host, 2));
+    assert_eq!(read("host.blur()").unwrap().host, None);
+    assert!(read("host.focus()").unwrap().caret);
+    assert_eq!(read("host.contentEditable = 'false'").unwrap().host, None);
+    assert_eq!(
+        read(
+            "const field = document.body.appendChild(document.createElement('input')); field.focus()"
+        ),
+        None
+    );
+    assert_eq!(read("sel.collapse(host, 0)").unwrap().focus, (host, 0));
+    assert_eq!(read("sel.removeAllRanges()"), None);
+}

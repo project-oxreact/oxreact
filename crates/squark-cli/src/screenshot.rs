@@ -156,6 +156,7 @@ fn prepare_pack_input(input: &Path) -> Result<(PathBuf, Option<TempFileGuard>), 
             extra_assets: Vec::new(),
             native_modules: Vec::new(),
             prelude: None,
+            icons: None,
         })?;
         return Ok((temp_sqpak.clone(), Some(TempFileGuard(temp_sqpak))));
     }
@@ -187,6 +188,7 @@ fn prepare_pack_input(input: &Path) -> Result<(PathBuf, Option<TempFileGuard>), 
         extra_assets: Vec::new(),
         native_modules: Vec::new(),
         prelude: None,
+        icons: None,
     })?;
 
     Ok((temp_sqpak.clone(), Some(TempFileGuard(temp_sqpak))))

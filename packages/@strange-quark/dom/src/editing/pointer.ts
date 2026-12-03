@@ -4,7 +4,8 @@ import type { Document } from "../document.js";
 import { dispatchTrustedEvent, Event } from "../events.js";
 import { comparePoints, nodeLength, nodeRoot } from "../range.js";
 import { applyDocumentSelection, documentSelectionAnchor } from "../selection.js";
-import { movementScope, revealMove } from "./movement.js";
+import { editingHostFor } from "./host.js";
+import { revealMove } from "./movement.js";
 import type { Point } from "./movement.js";
 
 type Unit = { start: Point; end: Point };
@@ -53,7 +54,7 @@ export function beginDocumentPress(document: Document, target: Element, x: numbe
   if (!unit) return null;
   const liveAnchor = anchor && nodeRoot(anchor.node) === document && anchor.offset <= nodeLength(anchor.node) ? anchor : null;
   const base = liveAnchor ? { start: liveAnchor, end: liveAnchor } : unit;
-  const press = { target, host: movementScope(base.start.node), clickCount, base };
+  const press = { target, host: editingHostFor(base.start.node), clickCount, base };
   extendPress(press, unit);
   return press;
 }

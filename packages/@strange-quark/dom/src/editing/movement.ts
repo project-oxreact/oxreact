@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: MIT
-import { connectedInputTarget, Element, nativeRead, nodeId } from "../document.js";
-import type { Document, Node } from "../document.js";
-import { isEditable } from "./host.js";
+import { connectedInputTarget, nativeRead, nodeId } from "../document.js";
+import type { Document, Element, Node } from "../document.js";
 import { nodeRoot } from "../range.js";
 
 export type Point = { node: Node; offset: number; upstream: boolean };
 export type Navigation = { anchorUpstream: boolean; upstream: boolean; xHint: number | null };
 export const initialNavigation: Navigation = { anchorUpstream: false, upstream: false, xHint: null };
 type Moved = { node: number; offset: number; upstream: boolean; xHint: number | null };
-
-export function movementScope(node: Node): Element | null {
-  let element = node instanceof Element ? node : node.parentElement;
-  if (!isEditable(element)) return null;
-  while (element?.parentElement && isEditable(element.parentElement)) element = element.parentElement;
-  return element;
-}
 
 /** Measure one move. The caller decides whether to publish a new selection. */
 export function measureMove(document: Document, anchor: Point, from: Point, scope: Element | null,

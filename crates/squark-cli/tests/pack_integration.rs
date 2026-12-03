@@ -77,6 +77,7 @@ fn golden_basic_pack_and_appended_binary_match_byte_for_byte() {
         extra_assets: Vec::new(),
         native_modules: Vec::new(),
         prelude: None,
+        icons: None,
     })
     .unwrap();
 
@@ -621,6 +622,7 @@ fn a_windows_runtime_packs_to_an_exe_and_other_runtimes_keep_the_name() {
             extra_assets: Vec::new(),
             native_modules: Vec::new(),
             prelude: None,
+            icons: None,
         })
         .unwrap()
         .output
@@ -666,6 +668,7 @@ fn a_previous_macos_bundle_in_the_web_dir_is_never_packed_again() {
             extra_assets: Vec::new(),
             native_modules: Vec::new(),
             prelude: None,
+            icons: None,
         })
         .unwrap()
     };

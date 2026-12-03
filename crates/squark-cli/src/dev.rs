@@ -19,7 +19,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use squark_types::pack::{DOCUMENT_PATH, MANIFEST_PATH};
+use squark_types::pack::{DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH};
 use url::Url;
 
 use crate::config::{ProjectConfig, RuntimePreference, resolve_runtime_binary};
@@ -200,6 +200,13 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
             native_modules: project.raw.native.modules.clone(),
             prelude: match crate::native::preludes(&project.dir, &project.raw.preludes) {
                 Ok(prelude) => prelude,
+                Err(error) => {
+                    stop(&mut vite);
+                    return Err(error);
+                }
+            },
+            window_icon_png: match project.load_icons() {
+                Ok(icons) => icons.window_png,
                 Err(error) => {
                     stop(&mut vite);
                     return Err(error);
@@ -502,6 +509,8 @@ struct DevPackInput<'a> {
     native_modules: Vec<String>,
     /// A classic script to run first, inlined into the dev document.
     prelude: Option<crate::pack::Prelude>,
+    /// Normalized PNG window icon packed at `/__squark/icon.png`.
+    window_icon_png: Option<Vec<u8>>,
 }
 
 /// Writes the dev pack and returns its path.
@@ -548,6 +557,9 @@ fn write_dev_pack(
     let mut builder = PackBuilder::new();
     builder.add_entry(DOCUMENT_PATH, MimeSpec::Builtin(0), compiled.bytes)?;
     builder.add_entry(MANIFEST_PATH, MimeSpec::Builtin(4), manifest_bytes)?;
+    if let Some(icon_png) = input.window_icon_png {
+        builder.add_entry(ICON_PATH, MimeSpec::Builtin(8), icon_png)?;
+    }
     builder.add_entry(
         PACK_ENTRY_HTML,
         MimeSpec::Builtin(1),
@@ -628,6 +640,7 @@ mod tests {
             network_allow: allow,
             native_modules: Vec::new(),
             prelude: None,
+            window_icon_png: None,
         }
     }
 
