@@ -333,8 +333,10 @@ struct CssDouble {
     intersections: Vec<IntersectionEntry>,
 }
 
+type FlushObserver = Box<dyn FnMut(DecodedBatch<'_>)>;
+
 struct Engine {
-    on_flush: Option<Box<dyn FnMut(DecodedBatch<'_>)>>,
+    on_flush: Option<FlushObserver>,
     trace: Trace,
     snapshot: FragmentTree,
     journal: Rc<RefCell<JournalLog>>,

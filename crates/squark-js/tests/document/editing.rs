@@ -1115,6 +1115,11 @@ fn synchronous_reads_observe_the_directed_document_selection_in_the_mirror() {
         Some(backward)
     );
     assert_eq!(count(), previous);
+    let blurred = read("host.blur()").unwrap();
+    assert_eq!(blurred.anchor, backward.anchor);
+    assert_eq!(blurred.focus, backward.focus);
+    assert_eq!(blurred.host, None);
+    assert_eq!(read("host.focus()"), Some(backward));
 
     let split = read("const tail = text.splitText(2)").unwrap();
     assert_ne!(split.anchor.0, start.focus.0);
