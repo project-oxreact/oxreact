@@ -121,6 +121,7 @@ pub(crate) fn install(
     binding!("utf8Encode", utf8_encode);
     binding!("utf8Decode", utf8_decode);
     binding!("runClassicScript", run_classic);
+    binding!("runFrameModule", run_frame_module);
     if has_storage {
         binding!("idbRead", idb_read);
         binding!("idbCommit", idb_commit);
@@ -314,6 +315,7 @@ fn request(scope: &mut PinScope<'_, '_>, args: &FunctionCallbackArguments<'_>) -
     let headers = headers(scope, args.get(3))?;
     let redirect = match string(scope, args.get(5))?.as_str() {
         "follow" => Redirect::Follow,
+        "same-origin" if url.origin() == network(scope).document.origin() => Redirect::SameOrigin,
         "error" => Redirect::Error,
         "manual" => Redirect::Manual,
         _ => return None,
@@ -557,6 +559,36 @@ fn utf8_decode(
         && let Some(value) = v8::String::new(scope, &String::from_utf8_lossy(&bytes))
     {
         result.set(value.into());
+    }
+}
+
+fn run_frame_module(
+    scope: &mut PinScope,
+    args: FunctionCallbackArguments,
+    mut result: ReturnValue,
+) {
+    use squark_types::pack::ScriptKind;
+    let external = !args.get(1).is_null();
+    let Some(node) = unsigned(args.get(0)) else {
+        return;
+    };
+    let Some(payload) = utf16(scope, args.get(if external { 1 } else { 2 })) else {
+        return;
+    };
+    let Some(base) = string(scope, args.get(3)) else {
+        return;
+    };
+    if !Url::parse(&base).is_ok_and(|base| base.origin() == network(scope).document.origin()) {
+        crate::bindings::throw(scope, "module base outside the app origin", false);
+        return;
+    }
+    let kind = if external {
+        ScriptKind::ExternalModule
+    } else {
+        ScriptKind::InlineModule
+    };
+    if let Some(Some(promise)) = loader::execute(scope, kind, node, &payload, &base) {
+        result.set(promise.into());
     }
 }
 

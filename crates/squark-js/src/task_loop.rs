@@ -267,7 +267,9 @@ impl TaskLoop {
         call(scope, begin, &[deadline.into()])?;
         let next = Local::new(scope, &self.next_idle);
         let mut error = None;
-        while let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?) {
+        while scope.get_current_context().get_microtask_queue().is_some()
+            && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)
+        {
             let result = call(scope, callback, &[]);
             scope.perform_microtask_checkpoint();
             if let Err(failed) = result {
@@ -306,7 +308,7 @@ impl TaskLoop {
         invoke: &mut Invoke<'_>,
     ) -> usize {
         let mut count = 0;
-        while count < max_tasks {
+        while count < max_tasks && scope.get_current_context().get_microtask_queue().is_some() {
             let queue = scope.context_slot_mut::<Queue>().unwrap();
             let now = (queue.clock)();
             if now >= deadline_ms {
@@ -322,7 +324,10 @@ impl TaskLoop {
             };
             let completed = invoke(scope, callback, &[]);
             scope.perform_microtask_checkpoint();
-            if completed && let Some(after) = after_microtasks {
+            if completed
+                && scope.get_current_context().get_microtask_queue().is_some()
+                && let Some(after) = after_microtasks
+            {
                 let after = Local::new(scope, after);
                 invoke(scope, after, &[]);
             }
@@ -365,7 +370,9 @@ impl TaskLoop {
         call(scope, begin, &[])?;
         let timestamp = v8::Number::new(scope, vsync_ms);
         let next = Local::new(scope, &self.next_animation);
-        while let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?) {
+        while scope.get_current_context().get_microtask_queue().is_some()
+            && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)
+        {
             invoke(scope, callback, &[timestamp.into()]);
             scope.perform_microtask_checkpoint();
         }

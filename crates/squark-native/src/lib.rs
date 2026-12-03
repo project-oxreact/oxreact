@@ -203,6 +203,7 @@ struct WindowSlot {
 }
 
 struct Shared {
+    primary_host: Arc<OnceLock<Arc<dyn NativeHost>>>,
     states: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     windows: RwLock<BTreeMap<AppWindowId, WindowSlot>>,
     runtime: OnceLock<tokio::runtime::Handle>,
@@ -233,6 +234,7 @@ impl App {
         };
         Self {
             shared: Arc::new(Shared {
+                primary_host: host.clone(),
                 states: RwLock::default(),
                 windows: RwLock::new(BTreeMap::from([(AppWindowId::PRIMARY, primary)])),
                 runtime: OnceLock::new(),
@@ -295,6 +297,15 @@ impl App {
         Window(self.clone())
     }
 
+    /// A handle to the original window, even after it closes.
+    pub fn primary_window(&self) -> Window {
+        Window(Self {
+            shared: self.shared.clone(),
+            id: AppWindowId::PRIMARY,
+            host: self.shared.primary_host.clone(),
+        })
+    }
+
     /// Look up a live window by its host label.
     pub fn window_by_label(&self, label: &str) -> Option<Window> {
         let windows = self
@@ -314,22 +325,58 @@ impl App {
         })
     }
 
-    /// Open the app entry and wait for its first presentation.
+    /// Open the app entry or route and wait for its first presentation.
     pub async fn create_window(&self, options: WindowOptions) -> Result<Window, String> {
-        let host = self
-            .host
-            .get()
-            .ok_or("the window system is not available")?;
         let (send, receive) = tokio::sync::oneshot::channel();
-        host.open_window(
+        self.open_window(
             options,
             Box::new(move |result| {
                 let _ = send.send(result);
             }),
-        );
-        let id = receive
-            .await
-            .map_err(|_| "the app stopped before the window opened")??;
+        )?;
+        self.created_window(
+            receive
+                .await
+                .map_err(|_| "the app stopped before the window opened")??,
+        )
+    }
+
+    /// Synchronous counterpart for blocking module commands.
+    pub fn create_window_blocking(&self, options: WindowOptions) -> Result<Window, String> {
+        if self
+            .host
+            .get()
+            .is_some_and(|host| host.is_event_loop_thread())
+        {
+            return Err("open a window asynchronously from an event-loop callback".into());
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        self.open_window(
+            options,
+            Box::new(move |result| {
+                let _ = send.send(result);
+            }),
+        )?;
+        self.created_window(
+            receive
+                .recv()
+                .map_err(|_| "the app stopped before the window opened")??,
+        )
+    }
+
+    fn open_window(
+        &self,
+        options: WindowOptions,
+        reply: squark_types::native::OpenWindowReply,
+    ) -> Result<(), String> {
+        self.host
+            .get()
+            .ok_or("the window system is not available")?
+            .open_window(options, reply);
+        Ok(())
+    }
+
+    fn created_window(&self, id: AppWindowId) -> Result<Window, String> {
         let windows = self
             .shared
             .windows
@@ -388,6 +435,26 @@ impl Window {
     /// This window's stable process-local identity.
     pub fn id(&self) -> AppWindowId {
         self.0.id
+    }
+
+    /// Host-assigned label, including after this handle's window closes.
+    pub fn label(&self) -> String {
+        self.0
+            .host
+            .get()
+            .and_then(|host| host.label())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if self.id() == AppWindowId::PRIMARY {
+                    "main".into()
+                } else {
+                    format!("window-{}", self.id())
+                }
+            })
+    }
+
+    pub fn request_close(&self) {
+        self.op(WindowOp::RequestClose);
     }
 
     /// Deliver an event only to the document attached to this window.

@@ -15,6 +15,10 @@ use v8::PinScope;
 pub(crate) struct ContextKey(u64);
 
 impl ContextKey {
+    pub(crate) fn generation(self) -> u64 {
+        self.0
+    }
+
     pub(crate) fn current(scope: &PinScope<'_, '_>) -> Option<Self> {
         scope
             .get_current_context()

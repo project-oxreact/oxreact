@@ -30,7 +30,7 @@ pub fn frame_damage(previous: &CommittedFrame, viewport: Viewport, next: &Frame)
         .display_list
         .iter()
         .enumerate()
-        .map(|(index, item)| (item.id, (index, item)))
+        .map(|(index, item)| ((item.document, item.id), (index, item)))
         .collect();
     let mut last = None;
     let mut rects = Vec::new();
@@ -63,7 +63,7 @@ pub fn frame_damage(previous: &CommittedFrame, viewport: Viewport, next: &Frame)
         true
     };
     for next in next.display_list.iter() {
-        if let Some((index, old)) = before.remove(&next.id) {
+        if let Some((index, old)) = before.remove(&(next.document, next.id)) {
             if last.is_some_and(|last| index < last) {
                 return Damage::Full;
             }
@@ -77,7 +77,7 @@ pub fn frame_damage(previous: &CommittedFrame, viewport: Viewport, next: &Frame)
     }
     // Visit removals in their original paint order for deterministic damage.
     for old in old.display_list.iter() {
-        if before.contains_key(&old.id) && !add(old) {
+        if before.contains_key(&(old.document, old.id)) && !add(old) {
             return Damage::Full;
         }
     }

@@ -303,7 +303,10 @@ fn find(tree: &FragmentTree, owner: u32) -> &Fragment {
         .values()
         .find(|item| {
             item.owner.raw() == owner
-                && matches!(item.kind, FragmentKind::Box | FragmentKind::Replaced)
+                && matches!(
+                    item.kind,
+                    FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument
+                )
         })
         .expect("box for node")
 }
@@ -1632,4 +1635,66 @@ fn sizes_lays_out_and_clips_contained_boxes() {
             .filter(|fragment| fragment.owner.raw() == inline)
             .all(|fragment| fragment.scroll.is_none())
     );
+}
+
+#[test]
+fn iframe_viewports_match_chromium_replaced_box_sizes() {
+    let mut f = Fixture::new(
+        "*{margin:0}.explicit{width:80px}.frame{border:3px solid;padding:5px;width:50%;height:40px}.flex{display:flex;width:200px}.grid{display:grid;grid-template-columns:200px;width:200px}.grid iframe,.flex iframe{width:100%;height:20px;border:0}",
+    );
+    let default = f.element(BODY, "iframe", &[]);
+    let baseline = f.element(
+        BODY,
+        "span",
+        &[("style", "display:inline-block;width:1px;height:1px")],
+    );
+    let width_only = f.element(BODY, "iframe", &[("class", "explicit")]);
+    let block = f.element(BODY, "div", &[("style", "width:200px")]);
+    let padded = f.element(block, "iframe", &[("class", "frame")]);
+    let flex = f.element(BODY, "div", &[("class", "flex")]);
+    let flex_child = f.element(flex, "iframe", &[]);
+    let grid = f.element(BODY, "div", &[("class", "grid")]);
+    let grid_child = f.element(grid, "iframe", &[]);
+    let container = f.element(BODY, "div", &[("style", "width:640px")]);
+    let attrs = f.element(container, "iframe", &[("width", "25%"), ("height", "30")]);
+    let legacy_border = ["0", "no", " 00px", "+1px", "-1"]
+        .map(|value| f.element(BODY, "iframe", &[("frameborder", value)]));
+    let hidden = f.element(BODY, "iframe", &[("style", "display:none")]);
+    let tree = layout(&f.pack());
+    for (owner, width, height, w, h) in [
+        (default, 304., 154., 300., 150.),
+        (width_only, 84., 154., 80., 150.),
+        (padded, 116., 56., 100., 40.),
+        (flex_child, 200., 20., 200., 20.),
+        (grid_child, 200., 20., 200., 20.),
+        (attrs, 164., 34., 160., 30.),
+    ] {
+        let fragment = find(&tree, owner);
+        let viewport = fragment.embedded_viewport().expect("connected iframe");
+        assert_eq!(
+            fragment.border_box.size,
+            Size { width, height },
+            "owner {owner}"
+        );
+        assert_eq!(
+            viewport.size,
+            Size {
+                width: w,
+                height: h
+            }
+        );
+        if owner == padded {
+            assert_eq!(viewport.origin.x - fragment.border_box.origin.x, 8.);
+            assert_eq!(viewport.origin.y - fragment.border_box.origin.y, 8.);
+        }
+    }
+    let bottom = |id| {
+        let rect = find(&tree, id).border_box;
+        rect.origin.y + rect.size.height
+    };
+    assert_eq!(bottom(default), bottom(baseline));
+    for (owner, border) in legacy_border.into_iter().zip([0., 0., 0., 2., 2.]) {
+        assert_eq!(find(&tree, owner).border.left, border);
+    }
+    assert!(!tree.nodes.values().any(|f| f.owner.raw() == hidden));
 }

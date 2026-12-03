@@ -35,6 +35,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `name` | string | `package.json` `name` without its scope, else the directory name | The app's name: the binary's file name (`dist/<name>`, `dist/<name>.app`, `dist\<name>.exe`) and the default window title. Characters other than letters, digits, `.`, `_` and `-` become `-` |
+| `primaryWindowLabel` | string | `"main"` | Label of the initial native window. The Tauri config helper sets this from its `label` option |
 | `window` | object | | [The window](#window) |
 | `build` | object | | [How the app is built and packed](#build) |
 | `network` | object | | [What `fetch` and `WebSocket` may reach](#network) |
@@ -163,6 +164,31 @@ goes to the terminal.
 | `--work-dir <dir>` | Where to write the dev pack and its files |
 | `--prepare-only` | Write the dev pack and stop without opening the window |
 | `--test-control <socket>`, `--headless` | Drive the app from a test (see `tests/compat/src/squark-driver.mjs`) |
+
+#### Addressing windows in test control
+
+A windowed runtime exposes one test-control endpoint for the app.
+`window.list` returns each live window’s `windowId`, label, focus state
+and first-presentation flag (`ready`). IDs are decimal strings scoped to
+the running process. Pass the ID on the request envelope to address DOM,
+input, frames, fullscreen, menus, or close handling. Omitting the ID
+addresses the original window, including when another window has focus.
+After the original closes, select a surviving ID from `window.list`.
+
+```js
+const { windowId } = await driver.request("window.open", { url: "/editor" });
+const target = { windowId };
+const { value } = await driver.request("dom.eval", { script: "location.pathname" }, target);
+await driver.request("frame.screenshot", { path: "editor.png" }, target);
+const { closed } = await driver.request("window.requestClose", {}, target);
+```
+
+`window.open` returns after first presentation. `window.requestClose`
+returns `closed: false` if a close handler vetoes it. To activate a menu
+item, use `menu.activate` with its command ID or `menu.select` with a
+zero-based index path such as `[0, 1]`. Clipboard calls, the file-dialog
+queue, `window.open`, `window.list` and `app.quit` are app-wide. Send
+these without a window ID. Headless runs expose only the primary window.
 
 ### `squark pack <web-dir>`
 

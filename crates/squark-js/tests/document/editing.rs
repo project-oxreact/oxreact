@@ -574,7 +574,7 @@ fn tab_uses_positive_order_then_document_order_and_escape_clears_search() {
 
 fn sample(owner: NodeId, left: f32, top: f32, generation: u64) -> ScrollOffset {
     ScrollOffset {
-        owner,
+        owner: squark_types::DocumentId::ROOT.node(owner),
         offset: Point { x: left, y: top },
         generation,
     }

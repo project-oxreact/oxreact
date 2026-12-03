@@ -100,7 +100,7 @@ impl Bridge<'_> {
                 .values()
                 .filter_map(|fragment| fragment.scroll)
                 .map(|frame| ScrollOffset {
-                    owner: frame.owner,
+                    owner: self.painter.document_id().node(frame.owner),
                     offset: frame.offset,
                     generation: frame.generation,
                 })

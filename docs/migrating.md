@@ -288,6 +288,8 @@ optional compatibility module:
 - **Kept:**
   - the frontend runs unchanged, through `@strange-quark/tauri`, which
     provides the surface `@tauri-apps/api` and the official plugins call;
+  - labeled `WebviewWindow` instances open app routes and support lookup,
+    targeted events, title changes, zoom and close handling;
   - the Rust core's commands, `State`, events, menus, and the dialog and
     opener plugins compile unchanged as a
     [native module](native-modules.md#tauri-apps) against the
@@ -315,8 +317,9 @@ It goes the same way as Electron:
 - **Replaced:** each typed RPC call to the Bun side gets a web equivalent
   from the Electron list above.
 - **Stubbed:** Bun-side file access, `Bun.spawn`, `bun:sqlite`, tray,
-  menus and the updater. More than one `BrowserView` or window counts
-  against the verdict, since Strange Quark has one window.
+  menus and the updater. Separate windows can load routes in the packed
+  app and exchange messages through `postMessage`. Check embedded
+  `BrowserView` layout and separate HTML entries individually.
 
 Full playbook: [`references/electrobun.md`](../skills/strange-quark-migrate/references/electrobun.md).
 

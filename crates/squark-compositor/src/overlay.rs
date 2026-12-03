@@ -137,10 +137,10 @@ mod tests {
         let slot = Arc::new(DragOverlaySlot::default());
         let (sender, _receiver) = resource_channel();
 
-        let mut painter = Painter::new(Arc::clone(&mailbox), sender)
-            .with_drag_overlay(Arc::clone(&slot));
-        let mut compositor = Compositor::new(mailbox, Arc::clone(&hits))
-            .with_drag_overlay(Arc::clone(&slot));
+        let mut painter =
+            Painter::new(Arc::clone(&mailbox), sender).with_drag_overlay(Arc::clone(&slot));
+        let mut compositor =
+            Compositor::new(mailbox, Arc::clone(&hits)).with_drag_overlay(Arc::clone(&slot));
 
         let doc = NodeId::new(1, 0).unwrap();
         let mirror = DummyMirror(doc);
@@ -191,7 +191,13 @@ mod tests {
         );
         assert!(compositor.latch_overlay(ResourceSeq(0)));
         assert_eq!(
-            compositor.current().unwrap().drag_overlay.as_ref().unwrap().origin(),
+            compositor
+                .current()
+                .unwrap()
+                .drag_overlay
+                .as_ref()
+                .unwrap()
+                .origin(),
             Point { x: 16.0, y: 24.0 }
         );
         // Latching the overlay must not mark hit-test snapshots dirty.
@@ -204,7 +210,13 @@ mod tests {
         painter.move_drag_image(Point { x: 50.0, y: 60.0 });
         assert!(compositor.latch_overlay(ResourceSeq(0)));
         assert_eq!(
-            compositor.current().unwrap().drag_overlay.as_ref().unwrap().origin(),
+            compositor
+                .current()
+                .unwrap()
+                .drag_overlay
+                .as_ref()
+                .unwrap()
+                .origin(),
             Point { x: 46.0, y: 54.0 }
         );
 
@@ -212,7 +224,13 @@ mod tests {
         painter.commit(&tick, &tree, &mirror).unwrap();
         compositor.adopt_latest(viewport, ResourceSeq(0)).unwrap();
         assert_eq!(
-            compositor.current().unwrap().drag_overlay.as_ref().unwrap().origin(),
+            compositor
+                .current()
+                .unwrap()
+                .drag_overlay
+                .as_ref()
+                .unwrap()
+                .origin(),
             Point { x: 46.0, y: 54.0 }
         );
 
@@ -243,7 +261,14 @@ mod tests {
         assert!(!compositor.latch_overlay(ResourceSeq(4)));
         assert!(compositor.latch_overlay(ResourceSeq(5)));
         assert_eq!(
-            compositor.current().unwrap().drag_overlay.as_ref().unwrap().image.id,
+            compositor
+                .current()
+                .unwrap()
+                .drag_overlay
+                .as_ref()
+                .unwrap()
+                .image
+                .id,
             future_id
         );
 

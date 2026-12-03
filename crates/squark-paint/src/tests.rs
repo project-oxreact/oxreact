@@ -49,6 +49,7 @@ fn ink() -> PaintValues {
 
 fn tree(fragments: impl IntoIterator<Item = Fragment>) -> FragmentTree {
     FragmentTree {
+        document: squark_types::DocumentId::ROOT,
         root: FragmentId(1),
         nodes: fragments
             .into_iter()
@@ -323,7 +324,10 @@ fn property_trees_preserve_ancestor_clips_and_transform_spaces() {
         scroller.properties.transform
     );
     assert_eq!(child.properties.effect, scroller.properties.effect);
-    assert_eq!(&*frame.hit_test.regions[1].scroll_chain, &[node(2)]);
+    assert_eq!(
+        &*frame.hit_test.regions[1].scroll_chain,
+        &[squark_types::DocumentId::ROOT.node(node(2))]
+    );
     assert_eq!(props.scrolls[1].initial_offset, point(2.0, 3.0));
     assert_eq!(props.scrolls[1].generation, 7);
     let hit = |x, y| hit_test_tree(&frame.hit_test, props, point(x, y));
@@ -608,6 +612,57 @@ fn opacity_zero_paints_nothing_but_still_takes_hits() {
 }
 
 #[test]
+fn removing_a_document_invalidates_only_its_own_display_item() {
+    use crate::{CommittedFrame, Damage, frame_damage};
+    use squark_types::{
+        DocumentId,
+        render::{FrameId, Viewport},
+    };
+
+    let make_frame = |documents: &[(DocumentId, f32)]| {
+        let scene = tree([fragment(1, None, &[], PaintValues::default())]);
+        let mut frame = build_resolved_frame(&scene, &Mirror::default(), ResourceSeq(0)).unwrap();
+        let items = Arc::get_mut(&mut frame.display_list).unwrap();
+        for &(document, x) in documents {
+            let mut local = fragment(1, None, &[], ink());
+            local.border_box = Rect::new(x, 10.0, 20.0, 20.0);
+            let mut child =
+                build_resolved_frame(&tree([local]), &Mirror::default(), ResourceSeq(0)).unwrap();
+            let child_items = Arc::get_mut(&mut child.display_list).unwrap();
+            assert_eq!(child_items.len(), 1);
+            child_items[0].document = document;
+            items.append(child_items);
+        }
+        frame
+    };
+    let viewport = Viewport {
+        css: Size {
+            width: 200.0,
+            height: 100.0,
+        },
+        device: [200, 100],
+        scale: 1.0,
+        epoch: 1,
+    };
+    let left = (DocumentId(1), 10.0);
+    let right = (DocumentId(2), 150.0);
+    let previous = CommittedFrame {
+        id: FrameId(1),
+        viewport,
+        frame: make_frame(&[left, right]),
+        drag_overlay: None,
+        publication: None,
+    };
+    assert_eq!(
+        frame_damage(&previous, viewport, &make_frame(&[right])),
+        Damage::Rects {
+            base: previous.id,
+            rects: Box::new([Rect::new(9.0, 9.0, 22.0, 22.0)]),
+        }
+    );
+}
+
+#[test]
 fn presented_overlay_hits_respect_visibility_transforms_and_occlusion() {
     use squark_types::{
         engine::ScrollbarTheme,
@@ -682,7 +737,121 @@ fn presented_overlay_hits_respect_visibility_transforms_and_occlusion() {
     );
     assert!(snapshot.scrollbar_at(point(115., 14.)).is_none());
     let outside = snapshot
-        .captured_scrollbar(node(2), 1, point(160., 250.))
+        .captured_scrollbar(
+            squark_types::DocumentId::ROOT.node(node(2)),
+            1,
+            point(160., 250.),
+        )
         .unwrap();
     assert_eq!(outside.local, point(140., 250.));
+}
+
+#[test]
+fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay() {
+    use squark_types::{
+        DocumentId,
+        render::{FrameId, Viewport},
+    };
+    let root = DocumentId::ROOT;
+    let child = DocumentId(1);
+    let mut iframe = fragment(
+        2,
+        Some(1),
+        &[],
+        PaintValues {
+            position: Position::Relative,
+            transform: Some(crate::properties::translation(20., 0., 0.)),
+            radii: [Size {
+                width: 20.,
+                height: 20.,
+            }; 4],
+            ..ink()
+        },
+    );
+    iframe.kind = FragmentKind::EmbeddedDocument;
+    iframe.border_box = Rect::new(10., 10., 80., 80.);
+    iframe.border = [2.; 4];
+    iframe.padding = [3.; 4];
+    let mut overlay = fragment(
+        3,
+        Some(1),
+        &[],
+        PaintValues {
+            position: Position::Relative,
+            z_index: Some(2),
+            ..ink()
+        },
+    );
+    overlay.border_box = Rect::new(50., 40., 10., 10.);
+    let parent = tree([
+        fragment(1, None, &[2, 3], PaintValues::default()),
+        iframe,
+        overlay,
+    ]);
+    let mut fixed = fragment(
+        2,
+        Some(1),
+        &[],
+        PaintValues {
+            position: Position::Fixed,
+            top_layer: Some(1),
+            ..ink()
+        },
+    );
+    fixed.containing_block = None;
+    let mut contents = tree([fragment(1, None, &[2], PaintValues::default()), fixed]);
+    contents.document = child;
+    let frame = crate::build_resolved_documents(
+        &parent,
+        &Mirror::default(),
+        ResourceSeq(0),
+        BTreeMap::from([(root.node(node(2)), (contents, Mirror::default()))]),
+    )
+    .unwrap();
+    assert_eq!(
+        frame
+            .display_list
+            .iter()
+            .map(|i| (i.document, i.id.0.0))
+            .collect::<Vec<_>>(),
+        [(root, 2), (child, 2), (root, 3)]
+    );
+    let snapshot = crate::HitSnapshot::new(&crate::CommittedFrame {
+        id: FrameId(1),
+        frame,
+        viewport: Viewport {
+            css: Size {
+                width: 160.,
+                height: 120.,
+            },
+            device: [160, 120],
+            scale: 1.,
+            epoch: 0,
+        },
+        drag_overlay: None,
+        publication: None,
+    });
+    let hit = |x, y| crate::hit_test(&snapshot, point(x, y));
+    let inside = hit(65., 45.).unwrap();
+    assert_eq!(
+        (inside.document, inside.target, inside.local),
+        (child, node(2), point(30., 30.))
+    );
+    assert_eq!(hit(55., 45.).unwrap().target, node(3));
+    assert_eq!(hit(31., 50.).unwrap().document, root);
+    assert!(hit(35., 16.).is_none());
+    assert!(hit(120., 50.).is_none());
+    assert_eq!(
+        snapshot.document_point(child, point(120., 50.)),
+        Some(point(85., 35.))
+    );
+    assert_eq!(
+        snapshot.document_point(root, point(120., 50.)),
+        Some(point(120., 50.))
+    );
+    assert!(
+        snapshot
+            .document_point(DocumentId(33), point(0., 0.))
+            .is_none()
+    );
 }

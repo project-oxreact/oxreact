@@ -25,8 +25,10 @@ impl BoxIndex {
         let mut pending = vec![tree.root];
         while let Some(id) = pending.pop() {
             let fragment = &tree.nodes[&id];
-            if matches!(fragment.kind, FragmentKind::Box | FragmentKind::Replaced)
-                && !anonymous.contains(&id)
+            if matches!(
+                fragment.kind,
+                FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument
+            ) && !anonymous.contains(&id)
             {
                 boxes.entry(fragment.owner).or_default().push(id);
             }
@@ -81,14 +83,7 @@ impl<'a> Geometry<'a> {
     }
 
     pub fn document_point(&self, fragment: &Fragment, point: Point) -> Option<Point> {
-        use euclid::default::Transform3D;
-        let m = self.client_transform(fragment);
-        // Invert the projection on the plane of the text itself, which
-        // can be tilted in 3D while the input point only has viewport x/y.
-        let plane = Transform3D::<f32>::new(
-            m.m11, m.m12, 0.0, m.m14, m.m21, m.m22, 0.0, m.m24, 0.0, 0.0, 1.0, 0.0, m.m41, m.m42,
-            0.0, m.m44,
-        );
+        let plane = self.client_plane(fragment);
         let point = plane
             .inverse()?
             .transform_point2d(euclid::point2(point.x, point.y))?;
@@ -96,6 +91,15 @@ impl<'a> Geometry<'a> {
             x: point.x,
             y: point.y,
         })
+    }
+
+    /// The projection on the fragment's own plane, including a 3D tilt.
+    pub(crate) fn client_plane(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
+        let m = self.client_transform(fragment);
+        euclid::default::Transform3D::new(
+            m.m11, m.m12, 0.0, m.m14, m.m21, m.m22, 0.0, m.m24, 0.0, 0.0, 1.0, 0.0, m.m41, m.m42,
+            0.0, m.m44,
+        )
     }
 
     fn client_transform(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
@@ -128,9 +132,7 @@ impl<'a> Geometry<'a> {
                         .then_translate(euclid::vec3(origin.x, origin.y, 0.0));
                 }
             }
-            if item.style.stacking.display != DisplayKind::Inline
-                || item.kind == FragmentKind::Replaced
-            {
+            if item.style.stacking.display != DisplayKind::Inline || item.kind.is_replaced() {
                 let props = &item.style.properties;
                 let reference = transform_reference_box(item);
                 let origin = reference_point(reference, props.transform_origin);
@@ -221,8 +223,8 @@ impl<'a> Geometry<'a> {
         let origin = offset_parent
             .and_then(|id| self.boxes(id).next())
             .map_or(Point::default(), |f| inset(f.border_box, f.border).origin);
-        let inline = first.style.stacking.display == DisplayKind::Inline
-            && first.kind != FragmentKind::Replaced;
+        let inline =
+            first.style.stacking.display == DisplayKind::Inline && !first.kind.is_replaced();
         let html_root = self.document.html_element(owner) == Some("html")
             && self.document.quirks() != style::context::QuirksMode::Quirks;
         let quirks_body = self.document.html_element(owner) == Some("body")
@@ -708,7 +710,7 @@ fn used_value(
         }
         Width | Height
             if fragment.style.stacking.display != DisplayKind::Inline
-                || fragment.kind == FragmentKind::Replaced =>
+                || fragment.kind.is_replaced() =>
         {
             let size = if *css.get_box_sizing() == CssBoxSizing::BorderBox {
                 box_rect.size

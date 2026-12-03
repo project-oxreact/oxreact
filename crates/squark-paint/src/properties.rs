@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use squark_types::{NodeId, Point, Rect};
+use squark_types::{DocumentId, DocumentNode, NodeId, Point, Rect};
 
 use crate::{AnimationTarget, RoundedRect, animation::affects_transform, input::*};
 
@@ -146,7 +146,7 @@ pub struct EffectNode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrollNode {
     pub parent: ScrollId,
-    pub owner: NodeId,
+    pub owner: DocumentNode,
     pub space: TransformId,
     pub scrollport: Rect,
     pub overflow: Rect,
@@ -191,6 +191,8 @@ pub struct PropertyTrees {
 
 #[derive(Debug)]
 pub(crate) struct PropertyBuilder {
+    pub document: DocumentId,
+    pub viewport: PropertyRefs,
     transforms: Vec<TransformNode>,
     clips: Vec<ClipNode>,
     /// The fragment that introduced an overflow clip, if any.
@@ -198,12 +200,14 @@ pub(crate) struct PropertyBuilder {
     effects: Vec<EffectNode>,
     scrolls: Vec<ScrollNode>,
     animations: Vec<AnimationTarget>,
-    descendants: BTreeMap<FragmentId, PropertyRefs>,
+    descendants: BTreeMap<(DocumentId, FragmentId), PropertyRefs>,
 }
 
 impl PropertyBuilder {
     pub fn new() -> Self {
         Self {
+            document: DocumentId::ROOT,
+            viewport: PropertyRefs::default(),
             transforms: vec![TransformNode {
                 fragment: None,
                 parent: TransformId(0),
@@ -232,7 +236,7 @@ impl PropertyBuilder {
             }],
             scrolls: vec![ScrollNode {
                 parent: ScrollId(0),
-                owner: NodeId::NONE,
+                owner: DocumentId::ROOT.node(NodeId::NONE),
                 space: TransformId(0),
                 scrollport: Rect::default(),
                 overflow: Rect::default(),
@@ -290,15 +294,15 @@ impl PropertyBuilder {
         if matches!(style.position, Position::Absolute | Position::Fixed) {
             let containing = fragment
                 .containing_block
-                .and_then(|id| self.descendants.get(&id))
+                .and_then(|id| self.descendants.get(&(self.document, id)))
                 .copied()
-                .unwrap_or_default();
+                .unwrap_or(self.viewport);
             decoration.transform = containing.transform;
             decoration.scroll = containing.scroll;
             decoration.clip = self.out_of_flow_clip(inherited.clip, containing.clip);
         }
         if style.top_layer.is_some() {
-            decoration = PropertyRefs::default();
+            decoration = self.viewport;
         }
         let mut origin = style.transform_origin;
         origin[0] += fragment.border_box.origin.x;
@@ -384,7 +388,8 @@ impl PropertyBuilder {
                 preserve_3d: style.preserve_3d,
             });
         }
-        self.descendants.insert(fragment.id, descendants);
+        self.descendants
+            .insert((self.document, fragment.id), descendants);
         (decoration, content)
     }
 
@@ -458,7 +463,7 @@ impl PropertyBuilder {
         refs
     }
 
-    pub fn scroll_chain(&self, mut scroll: ScrollId) -> Box<[NodeId]> {
+    pub fn scroll_chain(&self, mut scroll: ScrollId) -> Box<[DocumentNode]> {
         let mut chain = Vec::new();
         while scroll != ScrollId(0) {
             let node = &self.scrolls[scroll.0 as usize];
@@ -471,7 +476,7 @@ impl PropertyBuilder {
     fn find_scroll_owner(&self, mut scroll: ScrollId, owner: NodeId) -> Option<ScrollId> {
         while scroll != ScrollId(0) {
             let node = &self.scrolls[scroll.0 as usize];
-            if node.owner == owner {
+            if node.owner == self.document.node(owner) {
                 return Some(scroll);
             }
             scroll = node.parent;
@@ -480,7 +485,7 @@ impl PropertyBuilder {
     }
 
     pub fn descendants(&self, id: FragmentId) -> PropertyRefs {
-        self.descendants[&id]
+        self.descendants[&(self.document, id)]
     }
 
     fn scroll_content(
@@ -515,7 +520,7 @@ impl PropertyBuilder {
             let id = ScrollId::next(self.scrolls.len());
             self.scrolls.push(ScrollNode {
                 parent: refs.scroll,
-                owner: scroll.owner,
+                owner: self.document.node(scroll.owner),
                 space: refs.transform,
                 scrollport: scroll.scrollport,
                 overflow: scroll.content,

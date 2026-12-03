@@ -60,7 +60,10 @@ impl DocumentPipeline {
         Arc::clone(&self.pending_canvas)
     }
 
-    pub fn with_canvas(mut self, send: impl Fn(ReadCanvas) -> bool + Send + 'static) -> Self {
+    pub fn with_canvas(
+        mut self,
+        send: impl Fn(ReadCanvas) -> bool + Send + Sync + 'static,
+    ) -> Self {
         self.canvas = Some(Backend::new(
             self.resources.clone(),
             Arc::clone(&self.pending_canvas),
@@ -121,7 +124,14 @@ impl RenderPipeline {
         // blocked inside its readback call and has no committed frame.
         let pixels = renderer
             .apply_resources(self.receiver.try_iter().take(pending as usize))
-            .and_then(|_| renderer.read_canvas(request.id, request.through, request.region))
+            .and_then(|_| {
+                renderer.read_document_canvas(
+                    request.document,
+                    request.id,
+                    request.through,
+                    request.region,
+                )
+            })
             .map_err(|error| error.to_string());
         let _ = request.reply.send(pixels);
     }

@@ -3,13 +3,13 @@ use std::{collections::BTreeMap, time::Instant};
 
 use squark_paint::{AnimationSample, ScrollNode};
 use squark_types::{
-    NodeId,
+    DocumentNode,
     fragment::{ScrollbarPart, ScrollbarPartState},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScrollbarTarget {
-    pub owner: NodeId,
+    pub owner: DocumentNode,
     /// Horizontal, vertical, or corner, in paint slot order.
     pub slot: usize,
     pub part: ScrollbarPart,
@@ -26,7 +26,7 @@ struct Overlay {
 
 #[derive(Debug, Default)]
 pub(crate) struct Scrollbars {
-    overlays: BTreeMap<(NodeId, usize), Overlay>,
+    overlays: BTreeMap<(DocumentNode, usize), Overlay>,
     pub(crate) hover: Option<ScrollbarTarget>,
     pub(crate) pressed: Option<ScrollbarTarget>,
 }

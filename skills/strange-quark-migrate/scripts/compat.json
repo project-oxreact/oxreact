@@ -295,7 +295,7 @@
       "label": "window.open",
       "pattern": "window\\.open\\s*\\(",
       "where": "code",
-      "note": "Opens the system browser; Strange Quark has one window."
+      "note": "App routes open in native windows with message-only proxies. External HTTP and HTTPS URLs open in the system browser."
     },
     {
       "id": "css-container-queries",

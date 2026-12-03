@@ -18,6 +18,7 @@ pub use squark_types::fragment::{
 
 #[derive(Debug)]
 pub struct FragmentTree {
+    pub document: squark_types::DocumentId,
     pub root: FragmentId,
     pub nodes: BTreeMap<FragmentId, Fragment>,
 }

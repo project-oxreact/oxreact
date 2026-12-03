@@ -9,6 +9,8 @@ import { Document, menuEdit } from "./document.js";
 import { DOMException } from "./events.js";
 
 type NativeHost = {
+  windowLabel?: string;
+  labeledWindow?: (id: number, json: string) => void;
   nativeModules?: readonly string[];
   nativeInvoke?: (id: number, module: string, command: string, json: string) => void;
 };
@@ -78,6 +80,26 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
       ? Promise.reject(new DOMException("Window operations are unavailable", "NotSupportedError"))
       : windowRequest(op, value);
 
+  const call = (args: unknown, send: (id: number, json: string) => void): Promise<unknown> => {
+    let json: string;
+    try {
+      json = JSON.stringify(args ?? {}) ?? "{}";
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return new Promise((resolve, reject) => {
+      const id = ++next;
+      if (id > 0xffffffff) throw new RangeError("Native call ID space exhausted");
+      pending.set(id, { resolve, reject });
+      try {
+        send(id, json);
+      } catch (error) {
+        pending.delete(id);
+        reject(error);
+      }
+    });
+  };
+
   const api = Object.freeze({
     modules,
     invoke(module: string, command: string, args: unknown = {}): Promise<unknown> {
@@ -85,23 +107,7 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
       if (invokeBinding === undefined || !modules.includes(module)) {
         return Promise.reject(`native module "${module}" is not available`);
       }
-      let json: string;
-      try {
-        json = JSON.stringify(args ?? {}) ?? "{}";
-      } catch (error) {
-        return Promise.reject(error);
-      }
-      return new Promise((resolve, reject) => {
-        const id = ++next;
-        if (id > 0xffffffff) throw new RangeError("Native call ID space exhausted");
-        pending.set(id, { resolve, reject });
-        try {
-          invokeBinding(id, module, String(command), json);
-        } catch (error) {
-          pending.delete(id);
-          reject(error);
-        }
-      });
+      return call(args, (id, json) => invokeBinding(id, module, String(command), json));
     },
     listen(event: string, callback: Listener): () => void {
       event = String(event);
@@ -116,6 +122,10 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
       };
     },
     window: Object.freeze({
+      ...(host.labeledWindow && {
+        label: host.windowLabel,
+        request: (args: unknown) => call(args, host.labeledWindow!),
+      }),
       setTitle: (title: string) => windowOp("title", String(title)),
       setZoom: (factor: number) => windowOp("zoom", Number(factor)),
       close: () => windowOp("close"),

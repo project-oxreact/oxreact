@@ -361,7 +361,7 @@ fn documents_reconcile_their_own_root_scroll_offsets_after_resize() {
     frame.tick.viewport.css.width = 300.;
     frame.tick.viewport.css.height = 200.;
     let offsets = [ScrollOffset {
-        owner: NodeId::from_raw(1),
+        owner: squark_types::DocumentId::ROOT.node(NodeId::from_raw(1)),
         offset: Point { x: -250., y: 400. },
         generation: 7,
     }];

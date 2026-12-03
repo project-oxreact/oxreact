@@ -10,7 +10,7 @@ import vm from "node:vm";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 export const DOM_DIST = resolve(repoRoot, "packages/@strange-quark/dom/dist");
-export const RUNTIME_SOURCE = resolve(repoRoot, "crates/squark-js/src/document/context.rs");
+const runtimeSources = ["context.rs", "frames.rs"].map(name => resolve(repoRoot, "crates/squark-js/src/document", name));
 
 /**
  * Every name a window defines, own or inherited below Object.prototype,
@@ -93,7 +93,7 @@ export function stubHost() {
 
 /**
  * The install calls squark-js makes on a new document realm, in its order
- * (crates/squark-js/src/document/context.rs). A test keeps the two lists equal.
+ * including the frame installer in the desktop host. A test keeps the two lists equal.
  */
 export const INSTALLERS = [
   ["installDOM", (api, global, document, host) => api.installDOM(global, document, { url: "https://app.invalid/" })],
@@ -114,10 +114,11 @@ export const INSTALLERS = [
   ["installNative", (api, global, document, host) => api.installNative(global, host)],
   ["installFonts", (api, global, document, host) => api.installFonts(global, document, host)],
   ["installCanvas", (api, global, document, host) => api.installCanvas(global, document, host)],
+  ["installFrames", (api, global, document, host) => api.installFrames(global, document, host.attach, host.detach)],
 ];
 
 /** The install functions squark-js calls, read from its source. */
-export function runtimeInstallers(source = readFileSync(RUNTIME_SOURCE, "utf8")) {
+export function runtimeInstallers(source = runtimeSources.map(path => readFileSync(path, "utf8")).join("\n")) {
   const names = new Set();
   for (const [, name] of source.matchAll(/function\(scope, api, "(install\w+)"\)/g)) names.add(name);
   // The ones called in a loop over a list of names.

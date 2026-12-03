@@ -5,8 +5,11 @@
 mod context;
 #[cfg(test)]
 mod context_tests;
+mod frame_viewport;
+mod frames;
 mod scheduling;
 use context::{DocumentIsolate, RealmInit};
+pub use frames::{ChildDocumentFactory, ChildDocumentServices};
 
 use std::{
     collections::VecDeque,
@@ -83,7 +86,7 @@ impl From<FrameTick> for InitialViewport {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DocumentOptions {
     pub url: String,
     pub initial_tick: FrameTick,
@@ -222,6 +225,7 @@ struct StartupScript {
 }
 
 struct Realm {
+    document_id: squark_types::DocumentId,
     key: ContextKey,
     context: Global<v8::Context>,
     navigation: Option<Global<Function>>,
@@ -260,7 +264,7 @@ struct Realm {
     scripts: VecDeque<StartupScript>,
     pending: Option<Global<v8::Promise>>,
     started: bool,
-    document_id: NodeId,
+    document_node: NodeId,
     origin: Instant,
     clock: Rc<dyn Fn() -> Instant>,
     test_control: bool,
@@ -330,6 +334,30 @@ impl<'engine> DocumentRunner<'engine> {
         clock: impl Fn() -> Instant + 'static,
         initial_media: MediaState,
     ) -> Result<Self, DocumentError> {
+        Self::new_with_frame_factory(
+            options,
+            packed,
+            sources,
+            engine,
+            painter,
+            clock,
+            initial_media,
+            None,
+        )
+    }
+
+    /// Start a window with an optional factory for connected iframe owners.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_frame_factory(
+        options: DocumentOptions,
+        packed: &[u8],
+        sources: ScriptSources,
+        engine: Box<dyn DocumentEngine + 'engine>,
+        painter: Box<dyn FramePainter + 'engine>,
+        clock: impl Fn() -> Instant + 'static,
+        initial_media: MediaState,
+        factory: Option<Box<ChildDocumentFactory<'engine>>>,
+    ) -> Result<Self, DocumentError> {
         let shutdown = sources.shutdown.clone();
         shutdown.check()?;
         let mut sources = sources;
@@ -340,13 +368,22 @@ impl<'engine> DocumentRunner<'engine> {
         let origins = sources.origins.clone();
         let blobs = sources.blobs.clone();
         let mut isolate = DocumentIsolate::new();
+        let clock: Rc<dyn Fn() -> Instant> = Rc::new(clock);
+        isolate.frames = factory.map(|factory| {
+            Box::new(frames::FrameTree::new(
+                factory,
+                &sources,
+                &options,
+                clock.clone(),
+            ))
+        });
         let mut realm = isolate.bootstrap(RealmInit {
             options,
             packed,
             sources,
             engine,
             painter,
-            clock: Rc::new(clock),
+            clock,
             initial_media,
         })?;
         shutdown.attach(isolate.handle())?;
@@ -636,20 +673,39 @@ impl<'engine> DocumentRunner<'engine> {
         tick: u64,
         offsets: &[ScrollOffset],
     ) -> Result<(), DocumentError> {
-        self.enter(|scope, realm| {
-            realm.flush(scope)?;
-            with_bridge(scope, |bridge| {
-                bridge.update_scroll()?;
-                bridge
-                    .scroll_delivery
-                    .extend(bridge.input.scroll.update(frame, tick, offsets));
+        self.shutdown.check()?;
+        self.sync_frame_tree();
+        let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for &sample in offsets {
+            groups
+                .entry(sample.owner.document)
+                .or_default()
+                .push(sample);
+        }
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            let Some(samples) = groups.remove(&realm.document_id) else {
+                continue;
+            };
+            self.isolate.enter(realm, |scope, realm| {
+                if !realm.is_active(scope) {
+                    return Ok(());
+                }
+                realm.flush(scope)?;
+                with_bridge(scope, |bridge| {
+                    bridge.update_scroll()?;
+                    bridge
+                        .scroll_delivery
+                        .extend(bridge.input.scroll.update(frame, tick, &samples));
+                    Ok(())
+                })?;
+                if realm.deliver_scroll_offsets(scope)? && !realm.in_frame {
+                    realm.demand.request_frame();
+                }
                 Ok(())
             })?;
-            if realm.deliver_scroll_offsets(scope)? && !realm.in_frame {
-                realm.demand.request_frame();
-            }
-            Ok(())
-        })
+        }
+        self.sync_frame_tree();
+        self.shutdown.check()
     }
 
     pub fn image_result(
@@ -815,23 +871,37 @@ impl<'engine> DocumentRunner<'engine> {
     fn commit_frame(&mut self, tick: FrameTick) -> Result<FrameResult, DocumentError> {
         self.run_tasks(tick.commit_deadline.min((self.realm.clock)() + TASK_BUDGET))?;
         self.animation_callbacks(tick)?;
-        let (resize, intersections) =
-            self.enter(|scope, realm| realm.prepare_render(scope, tick.vsync))?;
+        let resize = self.enter(|scope, realm| realm.prepare_render(scope))?;
+        let had_children = !self.children.is_empty();
         for child in &mut self.children {
-            self.isolate.enter(child, |scope, realm| {
-                let (_, intersections) = realm.prepare_render(scope, tick.vsync)?;
-                realm.finish_render(scope, intersections)
-            })?;
+            self.isolate
+                .enter(child, |scope, realm| realm.prepare_render(scope))?;
             self.shutdown.check()?;
         }
-        self.enter(|scope, realm| {
-            let frame = with_bridge(scope, |bridge| {
-                let (fragments, mirror) = bridge.engine.snapshot();
-                bridge
-                    .painter
-                    .commit(&tick, fragments, mirror)
-                    .map_err(DocumentError::Paint)
+        self.sync_frame_tree();
+        // An observer in a child can change its owner or a sibling that has
+        // already laid out. Flush those writes before sampling intersections.
+        let intersections = self.enter(|scope, realm| {
+            if had_children {
+                realm.layout(scope)?;
+            }
+            Ok(realm.intersections(scope, tick.vsync))
+        })?;
+        let mut child_entries = Vec::with_capacity(self.children.len());
+        for child in &mut self.children {
+            let entries = self.isolate.enter(child, |scope, realm| {
+                realm.layout(scope)?;
+                Ok(realm.intersections(scope, tick.vsync))
             })?;
+            child_entries.push(entries);
+        }
+        self.shutdown.check()?;
+        let frame = self.isolate.commit_window(self.realm.key, &tick)?;
+        for (child, entries) in self.children.iter_mut().zip(child_entries) {
+            self.isolate
+                .enter(child, |scope, realm| realm.finish_render(scope, entries))?;
+        }
+        self.enter(|scope, realm| {
             realm.finish_render(scope, intersections.clone())?;
             Ok(FrameResult {
                 frame,
@@ -869,7 +939,7 @@ impl<'engine> DocumentRunner<'engine> {
             realm.flush(scope)?;
             let result = with_bridge(scope, |bridge| {
                 let node = bridge.query(Query::Selector {
-                    scope: realm.document_id,
+                    scope: realm.document_node,
                     selector,
                     mode: SelectMode::First,
                 })?;
@@ -908,7 +978,9 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn with_realm<T>(&mut self, run: impl FnOnce(&mut PinScope<'_, '_>, &mut Realm) -> T) -> T {
-        self.isolate.enter(&mut self.realm, run)
+        let value = self.isolate.enter(&mut self.realm, run);
+        self.sync_frame_tree();
+        value
     }
 }
 
@@ -1005,6 +1077,9 @@ impl Realm {
         limit: usize,
     ) -> Result<(), DocumentError> {
         for _ in 0..limit {
+            if !self.is_active(scope) {
+                return Ok(());
+            }
             if !crate::broadcast::dispatch(scope) {
                 break;
             }
@@ -1014,6 +1089,9 @@ impl Realm {
             }
         }
         for _ in 0..limit {
+            if !self.is_active(scope) {
+                return Ok(());
+            }
             let Some(event) = network::next(scope) else {
                 break;
             };
@@ -1044,6 +1122,9 @@ impl Realm {
         if let Some(dispatch) = &self.workers {
             let dispatch = Local::new(scope, dispatch);
             for _ in 0..limit {
+                if !self.is_active(scope) {
+                    return Ok(());
+                }
                 let Some(packet) = worker::next(scope) else {
                     break;
                 };
@@ -1131,6 +1212,8 @@ impl Realm {
         if tick.is_some() {
             self.in_frame = true;
         }
+        frame_viewport::sync(scope)?;
+        let embedded_resize = frame_viewport::take_resize(scope);
         let (viewport, resized, preference_changed) = with_bridge(scope, |bridge| {
             let previous = bridge.input.tick.viewport;
             let old_media = bridge.input.media;
@@ -1149,7 +1232,8 @@ impl Realm {
             }
             let viewport = bridge.input.tick.viewport;
             let preference_changed = old_media != bridge.input.media;
-            let resized = previous.css != viewport.css || previous.scale != viewport.scale;
+            let resized =
+                embedded_resize || previous.css != viewport.css || previous.scale != viewport.scale;
             if previous != viewport || preference_changed {
                 bridge
                     .engine
@@ -1164,16 +1248,42 @@ impl Realm {
         set_viewport(scope, global, viewport)
     }
 
+    fn is_active(&self, scope: &PinScope<'_, '_>) -> bool {
+        ContextKey::current(scope) == Some(self.key) && !frames::retired(scope)
+    }
+
     fn prepare_render(
         &self,
         scope: &mut PinScope<'_, '_>,
-        vsync: Instant,
-    ) -> Result<(ResizeDelivery, Vec<IntersectionEntry>), DocumentError> {
+    ) -> Result<ResizeDelivery, DocumentError> {
+        if !self.is_active(scope) {
+            return Ok(ResizeDelivery::default());
+        }
         self.layout(scope)?;
         let resize = self.deliver_resize_observers(scope)?;
-        self.run_focus_fixup(scope)?;
-        let intersections = with_bridge(scope, |bridge| bridge.engine.intersection_entries(vsync));
-        Ok((resize, intersections))
+        if self.is_active(scope) {
+            self.run_focus_fixup(scope)?;
+        }
+        Ok(resize)
+    }
+
+    fn intersections(
+        &self,
+        scope: &mut PinScope<'_, '_>,
+        vsync: Instant,
+    ) -> Vec<IntersectionEntry> {
+        if !self.is_active(scope) {
+            return Vec::new();
+        }
+        let mut ancestors = Vec::new();
+        if frame_viewport::is_embedded(scope)
+            && with_bridge(scope, |bridge| bridge.engine.observes_outer_viewport())
+        {
+            frame_viewport::intersection_ancestors(scope, &mut ancestors);
+        }
+        with_bridge(scope, |bridge| {
+            bridge.engine.embedded_intersections(vsync, &ancestors)
+        })
     }
 
     fn finish_render(
@@ -1181,6 +1291,9 @@ impl Realm {
         scope: &mut PinScope<'_, '_>,
         intersections: Vec<IntersectionEntry>,
     ) -> Result<(), DocumentError> {
+        if !self.is_active(scope) {
+            return Ok(());
+        }
         with_bridge(scope, |bridge| bridge.overlay_dirty = false);
         if !intersections.is_empty() {
             let dispatch = Local::new(scope, &self.queue_intersections);
@@ -1224,6 +1337,10 @@ impl Realm {
     }
 
     fn layout(&self, scope: &mut PinScope<'_, '_>) -> Result<(), DocumentError> {
+        if !self.is_active(scope) {
+            return Ok(());
+        }
+        frame_viewport::sync(scope)?;
         self.flush(scope)?;
         observer::apply_registrations(scope);
         with_bridge(scope, |bridge| {
@@ -1282,7 +1399,7 @@ impl Realm {
         scope: &mut PinScope<'_, '_>,
     ) -> Result<ResizeDelivery, DocumentError> {
         let mut delivered = ResizeDelivery::default();
-        loop {
+        while self.is_active(scope) {
             let depth = delivered.next_depth;
             let ResizeDelivery {
                 entries,
@@ -1432,6 +1549,9 @@ fn set_viewport(
         ("innerHeight", viewport.css.height.into()),
         ("devicePixelRatio", viewport.scale),
     ] {
+        if frame_viewport::is_embedded(scope) && name != "devicePixelRatio" {
+            continue;
+        }
         let value = v8::Number::new(scope, value);
         set(scope, global, name, value.into())
             .ok_or_else(|| setup("could not install viewport"))?;

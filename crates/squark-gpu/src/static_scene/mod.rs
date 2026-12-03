@@ -166,8 +166,18 @@ impl StaticRenderer {
         prefix: ResourceSeq,
         region: Option<([i32; 2], [u32; 2])>,
     ) -> Result<CanvasPixels, Error> {
+        self.read_document_canvas(squark_types::DocumentId::ROOT, id, prefix, region)
+    }
+
+    pub fn read_document_canvas(
+        &self,
+        document: squark_types::DocumentId,
+        id: NodeId,
+        prefix: ResourceSeq,
+        region: Option<([i32; 2], [u32; 2])>,
+    ) -> Result<CanvasPixels, Error> {
         self.resources.verify_prefix(prefix)?;
-        let bitmap = self.resources.canvas_bitmap(id, prefix);
+        let bitmap = self.resources.canvas_bitmap(document, id, prefix);
         let bounds = bitmap.map_or([0, 0], |bitmap| [bitmap.width(), bitmap.height()]);
         let (origin, size) = region.unwrap_or(([0, 0], bounds));
         let clipped = [0, 1].map(|axis| {
@@ -264,8 +274,12 @@ impl StaticRenderer {
         let [vw, vh] = frame.viewport.device;
         let x0 = origin[0].clamp(0, vw as i32);
         let y0 = origin[1].clamp(0, vh as i32);
-        let x1 = origin[0].saturating_add(drag_size[0] as i32).clamp(0, vw as i32);
-        let y1 = origin[1].saturating_add(drag_size[1] as i32).clamp(0, vh as i32);
+        let x1 = origin[0]
+            .saturating_add(drag_size[0] as i32)
+            .clamp(0, vw as i32);
+        let y1 = origin[1]
+            .saturating_add(drag_size[1] as i32)
+            .clamp(0, vh as i32);
         if x1 <= x0 || y1 <= y0 {
             return Ok(None);
         }

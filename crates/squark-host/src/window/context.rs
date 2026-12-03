@@ -55,6 +55,7 @@ impl Lease {
                 session: Arc::new(Mutex::new(session)),
                 name: Default::default(),
                 inbox: Default::default(),
+                events_sink: Default::default(),
                 id,
                 events,
                 closed: AtomicBool::new(false),
@@ -83,6 +84,7 @@ pub(super) struct Handle {
     group: Arc<Mutex<Vec<Weak<Handle>>>>,
     name: Mutex<String>,
     inbox: Mutex<Inbox>,
+    events_sink: Mutex<Option<Weak<dyn squark_types::native::NativeEvents>>>,
     pub(super) id: AppWindowId,
     events: SendEvent,
     closed: AtomicBool,
@@ -90,6 +92,17 @@ pub(super) struct Handle {
 }
 
 impl Handle {
+    pub(super) fn emit(&self, event: &str, payload: &str) {
+        let sink = self
+            .events_sink
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(Weak::upgrade);
+        if let Some(sink) = sink {
+            sink.emit(event, payload.to_owned());
+        }
+    }
     fn deliver(&self, delivery: WindowDelivery) {
         let mut inbox = self.inbox.lock().unwrap();
         if self.closed() {
@@ -126,6 +139,7 @@ impl AuxiliaryWindow for Handle {
 }
 
 pub(super) struct Context {
+    label: String,
     ids: Ids,
     current: Arc<Handle>,
     opener: Option<Arc<Handle>>,
@@ -134,9 +148,10 @@ pub(super) struct Context {
 }
 
 impl Context {
-    pub(super) fn new(ids: Ids, lease: &Lease, entry: Url, pack: Arc<Pack>) -> Self {
+    pub(super) fn new(ids: Ids, lease: &Lease, entry: Url, pack: Arc<Pack>, label: String) -> Self {
         Self {
             ids,
+            label,
             current: lease.handle.clone(),
             opener: lease.opener.clone(),
             entry,
@@ -146,6 +161,21 @@ impl Context {
 }
 
 impl WindowContext for Context {
+    fn label(&self) -> &str {
+        &self.label
+    }
+    fn attach_events(&self, sink: Arc<dyn squark_types::native::NativeEvents>) {
+        *self.current.events_sink.lock().unwrap() = Some(Arc::downgrade(&sink));
+    }
+    fn window_command(&self, json: &str, reply: squark_types::native::NativeReply) {
+        match serde_json::from_str(json) {
+            Ok(command) if !self.current.closed() => {
+                (self.current.events)(Event::LabeledWindow(self.current.id, command, reply));
+            }
+            Ok(_) => reply(Err(serde_json::json!("window closed").to_string())),
+            Err(error) => reply(Err(serde_json::json!(error.to_string()).to_string())),
+        }
+    }
     fn session(&self) -> Arc<squark_types::host::WindowSession> {
         self.current.session.clone()
     }
@@ -238,6 +268,106 @@ mod tests {
     use std::{path::Path, sync::mpsc};
 
     #[test]
+    fn packed_window_runner_shares_storage_with_its_frames_only() {
+        use crate::document::{DocumentChannels, DocumentControl, WindowDocument};
+        use squark_compositor::{FrameMailbox, Painter};
+        use squark_types::{
+            Size,
+            render::{Viewport, resource_channel},
+        };
+        use std::time::Instant;
+
+        crate::document::initialize_v8();
+        let pack = Arc::new(
+            crate::document::open_pack(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime.sqpak"),
+            )
+            .unwrap(),
+        );
+        let url = crate::document::document_location(&pack).unwrap().0;
+        let ids = Ids::default();
+        let primary = Lease::new(ids.reserve(), Arc::new(|_| true), None, false);
+        let origins = squark_js::AppOrigins::default();
+        let tick = crate::static_tick(Viewport {
+            css: Size {
+                width: 320.,
+                height: 240.,
+            },
+            device: [320, 240],
+            scale: 1.,
+            epoch: 1,
+        });
+        let (host_requests, _requests) = mpsc::channel();
+        let start = |lease: &Lease| {
+            let context = Arc::new(Context::new(
+                ids.clone(),
+                lease,
+                url.clone(),
+                pack.clone(),
+                "main".into(),
+            ));
+            let mailbox = Arc::<FrameMailbox>::default();
+            let (resources, updates) = resource_channel();
+            let runner = crate::document::runner(
+                &pack,
+                Painter::new(mailbox.clone(), resources.clone()),
+                DocumentChannels {
+                    document: Some(WindowDocument {
+                        origins: origins.clone(),
+                        location: url.clone(),
+                        context,
+                    }),
+                    resources,
+                    host_requests: host_requests.clone(),
+                    canvas: None,
+                    native: None,
+                },
+                tick,
+                true,
+                DocumentControl {
+                    shutdown: Default::default(),
+                    frame_demand: Default::default(),
+                },
+                Instant::now,
+            )
+            .unwrap();
+            (runner, mailbox, updates)
+        };
+        let (mut first, mailbox, _updates) = start(&primary);
+        assert_eq!(first.eval(r#"
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            frame.contentWindow.sessionStorage.setItem('preview', 'first');
+            [sessionStorage.preview, frame.contentDocument.URL, frame.contentDocument.body.childElementCount]
+        "#).unwrap(), r#"["first","about:blank",0]"#);
+        first.frame(tick).unwrap();
+        assert_eq!(mailbox.take_latest().unwrap().id.0, 1);
+        // An opened window starts with a copy of its opener's session.
+        let secondary = Lease::new(
+            ids.reserve(),
+            Arc::new(|_| true),
+            Some(primary.handle.clone()),
+            true,
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (mut other, _, _updates) = start(&secondary);
+                assert_eq!(other.eval(r#"
+                    const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+                    const inherited = w.sessionStorage.preview;
+                    w.sessionStorage.preview = 'second';
+                    [inherited,sessionStorage.preview]
+                "#).unwrap(), r#"["first","second"]"#);
+            }).join().unwrap();
+        });
+        assert_eq!(
+            first
+                .eval("frame.contentWindow.sessionStorage.preview")
+                .unwrap(),
+            r#""first""#
+        );
+    }
+
+    #[test]
     fn reserve_before_creation_and_invalidate_all_handles_on_close_or_failure() {
         let (send, receive) = mpsc::channel();
         let ids = Ids::default();
@@ -254,7 +384,13 @@ mod tests {
             .unwrap(),
         );
         let entry = crate::document::document_location(&pack).unwrap().0;
-        let context = Context::new(ids.clone(), &primary, entry.clone(), pack.clone());
+        let context = Context::new(
+            ids.clone(),
+            &primary,
+            entry.clone(),
+            pack.clone(),
+            "main".into(),
+        );
         context.current().request_close();
         assert!(receive.try_recv().is_err());
         assert!(
@@ -272,7 +408,13 @@ mod tests {
                 panic!("expected open")
             };
             assert_eq!(location, url);
-            let other = Context::new(ids.clone(), &lease, entry.clone(), pack.clone());
+            let other = Context::new(
+                ids.clone(),
+                &lease,
+                entry.clone(),
+                pack.clone(),
+                "other".into(),
+            );
             assert_eq!(other.current().id(), child.id());
             assert_eq!(
                 other.opener().map(|w| w.id()),

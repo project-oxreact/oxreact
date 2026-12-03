@@ -448,7 +448,7 @@ fn resolves_geometry_and_styles_after_scroll() {
         StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
             .unwrap();
     let offsets = [squark_types::ScrollOffset {
-        owner: id(scroller),
+        owner: squark_types::DocumentId::ROOT.node(id(scroller)),
         offset: Point { x: 0.0, y: 45.0 },
         generation: 1,
     }];
@@ -585,7 +585,7 @@ fn focuses_once_and_keeps_prevent_scroll_and_fixed_geometry() {
         QueryValue::Rect(Rect::new(0.0, 40.0, 50.0, 20.0))
     );
     let offsets = [squark_types::ScrollOffset {
-        owner: id(scroller),
+        owner: squark_types::DocumentId::ROOT.node(id(scroller)),
         offset: Point { x: 0.0, y: 80.0 },
         generation: 2,
     }];
@@ -1128,7 +1128,7 @@ fn orders_scrolling_per_owner_and_clamps_to_current_layout() {
         StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
             .unwrap();
     let offset_at = |y, generation| ScrollOffset {
-        owner: id(scroller),
+        owner: squark_types::DocumentId::ROOT.node(id(scroller)),
         offset: Point { x: 0.0, y },
         generation,
     };
@@ -2064,7 +2064,7 @@ fn text_rects_and_carets_follow_transforms_and_scroll_offsets() {
     let pack = f.pack();
     let (mut engine, _updates) = text_engine(&pack);
     let offsets = [squark_types::ScrollOffset {
-        owner: id(scroller),
+        owner: squark_types::DocumentId::ROOT.node(id(scroller)),
         offset: Point { x: 0.0, y: 50.0 },
         generation: 1,
     }];

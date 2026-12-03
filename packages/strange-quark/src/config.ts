@@ -69,6 +69,7 @@ export interface SquarkPrelude {
 }
 
 export interface SquarkConfig {
+  primaryWindowLabel?: string;
   name?: string;
   /** Extra files packed at exact paths the app build did not emit. */
   assets?: SquarkAssetConfig[];
@@ -84,6 +85,7 @@ export interface ResolvedSquarkConfig {
   name: string;
   configPath: string | null;
   window: {
+    label?: string;
     title: string;
     width: number;
     height: number;
@@ -278,6 +280,7 @@ export async function resolveConfig(
     name,
     configPath,
     window: {
+      ...(raw.primaryWindowLabel !== undefined && {label: raw.primaryWindowLabel}),
       title,
       width: raw.window?.width ?? 1280,
       height: raw.window?.height ?? 800,

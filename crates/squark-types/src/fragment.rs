@@ -116,6 +116,13 @@ pub enum FragmentKind {
     After,
     Marker,
     Replaced,
+    EmbeddedDocument,
+}
+
+impl FragmentKind {
+    pub fn is_replaced(self) -> bool {
+        matches!(self, Self::Replaced | Self::EmbeddedDocument)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +156,24 @@ pub struct Fragment {
     pub sticky: Option<StickyConstraints>,
     pub content: FragmentContent,
     pub style: Arc<PaintValues>,
+}
+
+impl Fragment {
+    /// The iframe viewport before ancestor transforms and scrolling. Consumers
+    /// position child content at this origin and clip it to this content box.
+    pub fn embedded_viewport(&self) -> Option<Rect> {
+        if self.kind != FragmentKind::EmbeddedDocument {
+            return None;
+        }
+        let left = self.border.left + self.padding.left;
+        let top = self.border.top + self.padding.top;
+        Some(Rect::new(
+            self.border_box.origin.x + left,
+            self.border_box.origin.y + top,
+            (self.border_box.size.width - left - self.border.right - self.padding.right).max(0.0),
+            (self.border_box.size.height - top - self.border.bottom - self.padding.bottom).max(0.0),
+        ))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
