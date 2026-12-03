@@ -673,6 +673,8 @@ pub enum ObjectFit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArtValues {
     pub color: PaintColor,
+    /// Alternative ink or rectangle fill for an unfocused system highlight.
+    pub inactive_selection_color: Option<PaintColor>,
     pub accent_color: Option<PaintColor>,
     pub background_color: PaintColor,
     pub box_shadows: Box<[Shadow]>,
@@ -685,6 +687,7 @@ impl Default for ArtValues {
     fn default() -> Self {
         Self {
             color: PaintColor::BLACK,
+            inactive_selection_color: None,
             accent_color: None,
             background_color: PaintColor::TRANSPARENT,
             box_shadows: Box::default(),

@@ -657,33 +657,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
             .as_ref()
             .filter(|_| focused)
             .map_or_else(Vec::new, |positions| positions.preedit(&layout));
-        let selection_style = (!selection.is_empty())
-            .then(|| {
-                self.document
-                    .pseudo_style(owner, style::selector_parser::PseudoElement::Selection)
-            })
-            .flatten();
-        let selection_color = selection_style.as_ref().map_or(
-            PaintColor::srgb(51.0 / 255.0, 103.0 / 255.0, 209.0 / 255.0, 1.0),
-            |css| {
-                paint::color(
-                    &css.get_background()
-                        .background_color
-                        .resolve_to_absolute(css.get_color()),
-                )
-            },
-        );
-        let selection_ink = (!selection.is_empty()).then(|| {
-            selection_style
-                .as_ref()
-                .map_or(PaintColor::srgb(1.0, 1.0, 1.0, 1.0), |css| {
-                    paint::color(css.get_color())
-                })
-        });
-        if let Some(css) = &edit_style {
+        let highlight = (!selection.is_empty()).then(|| highlight::colors(self.document, owner));
+        if let (Some(css), Some(colors)) = (&edit_style, highlight) {
             for &(rect, _) in &selection {
                 let rect = editing::place(origin, rect);
-                fragments.push(self.edit_rectangle(owner, parent, rect, selection_color, css));
+                fragments.push(self.edit_rectangle(
+                    owner,
+                    parent,
+                    rect,
+                    colors.background,
+                    colors.inactive_background,
+                    css,
+                ));
             }
         }
         let mut last_paint: Option<(&crate::Css, Arc<PaintValues>)> = None;
@@ -789,7 +774,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             if (cluster as usize) >= ranges.len() {
                                 continue;
                             }
-                            let selected = selection_ink.is_some()
+                            let selected = highlight.is_some()
                                 && glyph_sources.get(*cursor + offset).is_some_and(|bytes| {
                                     text_positions
                                         .as_ref()
@@ -899,19 +884,22 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             source_ranges: ranges.into_boxed_slice(),
                             decoration_spans,
                         };
-                        let selection_run = selection_ink
-                            .filter(|_| !selected_glyphs.is_empty())
-                            .map(|color| {
-                                let mut selection_paint = (*paint).clone();
-                                selection_paint.art.color = color;
-                                let run = PositionedRun {
-                                    glyphs: selected_glyphs.into_boxed_slice(),
-                                    source_ranges: positioned.source_ranges.clone(),
-                                    decoration_spans: Box::default(),
-                                    ..positioned
-                                };
-                                (Arc::new(selection_paint), run)
-                            });
+                        let selection_run =
+                            highlight
+                                .filter(|_| !selected_glyphs.is_empty())
+                                .map(|colors| {
+                                    let mut selection_paint = (*paint).clone();
+                                    selection_paint.art.color = colors.ink;
+                                    selection_paint.art.inactive_selection_color =
+                                        colors.inactive_ink;
+                                    let run = PositionedRun {
+                                        glyphs: selected_glyphs.into_boxed_slice(),
+                                        source_ranges: positioned.source_ranges.clone(),
+                                        decoration_spans: Box::default(),
+                                        ..positioned
+                                    };
+                                    (Arc::new(selection_paint), run)
+                                });
                         let text_id = self.identify(text_owner, FragmentKind::Text);
                         let mut text = simple_fragment(
                             text_id,
@@ -1100,6 +1088,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     parent,
                     field.active_caret(),
                     caret::color(css),
+                    None,
                     css,
                 );
                 fragments.push(id);
@@ -1121,10 +1110,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         parent: FragmentId,
         rect: Rect,
         color: PaintColor,
+        inactive_color: Option<PaintColor>,
         css: &crate::Css,
     ) -> FragmentId {
         let id = self.identify(owner, FragmentKind::Line);
         let mut values = paint::text(css);
+        values.art.inactive_selection_color = inactive_color;
         values.interaction.pointer_events = PointerEvents::None;
         let mut fragment = simple_fragment(
             id,

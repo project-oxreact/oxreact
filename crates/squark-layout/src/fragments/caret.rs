@@ -45,7 +45,7 @@ impl Emitter<'_, '_> {
         if !selection.caret {
             return Some((fragment, rect));
         }
-        let caret = self.edit_rectangle(owner, fragment, rect, color(&css), &css);
+        let caret = self.edit_rectangle(owner, fragment, rect, color(&css), None, &css);
         self.caret = Some(squark_types::fragment::InsertionCaret {
             fragment: caret,
             host,

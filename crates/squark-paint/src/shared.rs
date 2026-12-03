@@ -218,9 +218,9 @@ fn project(
                     {
                         input::FragmentContent::None
                     } else {
-                        content(fragment, mirror, dpr)
+                        content(fragment, mirror, dpr, active)
                     },
-                    style: Arc::new(style(fragment)),
+                    style: Arc::new(style(fragment, active)),
                 },
             )
         })
@@ -257,7 +257,7 @@ fn radii(corners: [css::Position2D; 4], size: Size) -> [Size; 4] {
     })
 }
 
-fn style(fragment: &css::Fragment) -> input::PaintValues {
+fn style(fragment: &css::Fragment, active: bool) -> input::PaintValues {
     use css::DisplayKind as D;
     let style = &fragment.style;
     let stacking = &style.stacking;
@@ -316,7 +316,7 @@ fn style(fragment: &css::Fragment) -> input::PaintValues {
             offset: box_paint.outline.offset,
         }),
         shadows: art.box_shadows.iter().copied().map(shadow).collect(),
-        text_color: color(art.color),
+        text_color: color(selection_color(art, art.color, active)),
         text_shadows: art.text_shadows.iter().copied().map(shadow).collect(),
         image_sampling: match style.image_rendering {
             css::ImageRendering::Pixelated | css::ImageRendering::CrispEdges => {
@@ -360,15 +360,24 @@ fn style(fragment: &css::Fragment) -> input::PaintValues {
     }
 }
 
+fn selection_color(art: &css::ArtValues, normal: css::PaintColor, active: bool) -> css::PaintColor {
+    if active {
+        normal
+    } else {
+        art.inactive_selection_color.unwrap_or(normal)
+    }
+}
+
 fn content(
     fragment: &css::Fragment,
     mirror: &dyn css::MirrorRead,
     dpr: f64,
+    active: bool,
 ) -> input::FragmentContent {
     match &fragment.content {
-        css::FragmentContent::EditingRect(fill) => {
-            input::FragmentContent::EditingRect(color(*fill))
-        }
+        css::FragmentContent::EditingRect(fill) => input::FragmentContent::EditingRect(color(
+            selection_color(&fragment.style.art, *fill, active),
+        )),
         css::FragmentContent::None => input::FragmentContent::None,
         css::FragmentContent::Canvas { id, bitmap_size } => input::FragmentContent::Canvas {
             id: *id,
