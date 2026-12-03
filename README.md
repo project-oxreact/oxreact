@@ -54,7 +54,7 @@ only needed to [build Strange Quark from source](#building-from-source)).
 | Client-rendered **React 18.3 / 19** SPAs (Vite, webpack, Parcel, Rsbuild) | **Meta-frameworks** with a server: Next.js (including static export), Remix, React Router framework mode, TanStack Start |
 | Unmodified `react-dom` and common state, routing, styling, UI, form, and Canvas 2D npm libraries | **React Native** (Strange Quark targets `react-dom`) |
 | Live reload + React Fast Refresh (`squark dev` with Vite 6, 7, and 8) | **WebGL / three.js** (a native GPU view is planned instead) |
-| Optional Rust **native modules** (file system, PTY, SQLite, or a Tauri 2 backend), several app windows, and native menu bars on macOS and Windows | **`contenteditable` rich-text editors** (Lexical, Slate, ProseMirror, TipTap), service workers and visible scrollbars |
+| Optional Rust **native modules** (file system, PTY, SQLite, or a Tauri 2 backend), several app windows, and menu bars on Linux, macOS and Windows | **`contenteditable` rich-text editors** (Lexical, Slate, ProseMirror, TipTap) and service workers |
 | Same-origin iframes for React portals, inline previews and packaged HTML pages | External pages and sandboxed iframe content |
 
 Strange Quark reports features honestly: APIs it does not implement stay
@@ -212,7 +212,12 @@ each `@strange-quark/cli-<os>-<cpu>` package.
 - **Modern styling and interaction:** CSS layout, Flexbox, Grid, tables, CSS
   animations/transitions, CSS-in-JS, custom elements and Shadow DOM,
   constructable stylesheets, `@font-face`, text editing and IME, wheel/keyboard
-  scrolling, HTML drag and drop, and `squark dev` HMR.
+  scrolling, visible scrollbars styled with `scrollbar-color` or
+  `::-webkit-scrollbar`, mouse and keyboard text selection, HTML drag and drop
+  with painted drag images, and `squark dev` HMR.
+- **Desktop integration:** several windows that message each other and share
+  storage, same-origin iframes, menu bars on every platform, files dropped from
+  other apps, and app and window icons from `squark.config`.
 - **Web platform APIs:** `fetch`, `WebSocket`, `EventSource`, dedicated Web
   Workers, Canvas 2D, `localStorage`, `indexedDB`, `crypto` / `SubtleCrypto`,
   clipboard, file dialogs, `Range`/`Selection`, `ResizeObserver`,
