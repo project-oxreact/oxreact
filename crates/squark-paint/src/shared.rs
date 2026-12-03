@@ -366,6 +366,9 @@ fn content(
     dpr: f64,
 ) -> input::FragmentContent {
     match &fragment.content {
+        css::FragmentContent::EditingRect(fill) => {
+            input::FragmentContent::EditingRect(color(*fill))
+        }
         css::FragmentContent::None => input::FragmentContent::None,
         css::FragmentContent::Canvas { id, bitmap_size } => input::FragmentContent::Canvas {
             id: *id,

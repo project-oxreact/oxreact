@@ -21,7 +21,7 @@ use taffy::{
 use crate::{BoxTree, Content, Css, Id, inline::Inline};
 
 mod theme;
-pub(crate) use theme::{box_chrome, broken_image, control_art, edit_fill};
+pub(crate) use theme::{box_chrome, broken_image, control_art};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {

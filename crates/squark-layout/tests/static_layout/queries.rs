@@ -2825,7 +2825,6 @@ fn document_selection_copies_selectable_spans_and_resolves_pointer_units() {
 #[test]
 fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
     use super::{FragmentContent, PaintColor};
-    use squark_types::fragment::SvgPaint;
     let mut f = Fixture::new(
         "body{margin:0;font:20px/30px monospace;color:purple} div::selection{background:lime;color:red} b::selection{color:blue}",
     );
@@ -2858,7 +2857,9 @@ fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
         (b, PaintColor::srgb(0., 0., 1., 1.)),
     ] {
         let owned = || tree.nodes.values().filter(|f| f.owner == id(node));
-        assert!(owned().any(|f| matches!(&f.content, FragmentContent::Svg(g) if g.paths.iter().any(|p| matches!(p.fill, Some(SvgPaint::Color(c)) if c == lime)))));
+        assert!(
+            owned().any(|f| matches!(&f.content, FragmentContent::EditingRect(c) if *c == lime))
+        );
         assert!(
             owned().any(|f| matches!(f.content, FragmentContent::Text(_))
                 && f.style.art.color == ink
@@ -2885,7 +2886,7 @@ fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
 
 #[test]
 fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
-    use squark_types::fragment::{FragmentContent, ImeArea, PaintColor, SvgPaint};
+    use squark_types::fragment::{FragmentContent, ImeArea, PaintColor};
     use squark_types::journal::DocumentSelection;
     let mut f = Fixture::new(
         "body{margin:0} div{font:20px/32px monospace;color:blue;caret-color:currentColor} #empty{width:100px;min-height:32px;border:2px solid;padding:4px;text-align:right;transform:translateX(20px)} #wrap{width:2.5ch;word-break:break-all}",
@@ -2931,7 +2932,13 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
     assert_eq!(rect.size.width, 1.);
     assert!(rect.origin.y >= 6. && rect.size.height > 0.);
     let blue = PaintColor::srgb(0., 0., 1., 1.);
-    let painted = engine.snapshot().0.nodes.values().find(|f| matches!(&f.content,FragmentContent::Svg(g) if g.paths.iter().any(|p| matches!(p.fill,Some(SvgPaint::Color(c)) if c==blue)))).unwrap();
+    let painted = engine
+        .snapshot()
+        .0
+        .nodes
+        .values()
+        .find(|f| matches!(&f.content,FragmentContent::EditingRect(c) if *c == blue))
+        .unwrap();
     let insertion = engine.snapshot().0.caret.unwrap();
     assert_eq!(insertion.fragment, painted.id);
     assert_eq!(insertion.focus, (id(empty), 0));

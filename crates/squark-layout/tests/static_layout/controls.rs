@@ -10,7 +10,7 @@ use squark_types::{
     engine::{DocumentEngine, FrameInput, Query, QueryValue, SelectMode},
     fragment::{
         DecorationKind, Fragment, FragmentContent, FragmentKind, FragmentTree, PaintColor,
-        PathCommand, SvgPaint,
+        PathCommand,
     },
     journal::{ElementState as State, FOCUS_PREVENT_SCROLL, Opcode, SELECTION_BACKWARD},
     render::{FrameTick, Viewport, resource_channel},
@@ -128,8 +128,7 @@ fn paints_preedit_and_selection_and_round_trips_utf16_positions() {
     let has_fill = |tree: &FragmentTree, color| {
         tree.nodes.values().any(|fragment| {
             fragment.owner.raw() == field
-                && matches!(&fragment.content, FragmentContent::Svg(geometry)
-                if geometry.paths[0].fill == Some(SvgPaint::Color(color)))
+                && matches!(&fragment.content, FragmentContent::EditingRect(fill) if *fill == color)
         })
     };
     assert!(has_fill(

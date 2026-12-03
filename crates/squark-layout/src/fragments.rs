@@ -1135,7 +1135,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             0.0,
             Arc::new(values),
         );
-        fragment.content = crate::controls::edit_fill(rect, color);
+        fragment.content = FragmentContent::EditingRect(color);
         self.nodes.insert(id, fragment);
         id
     }

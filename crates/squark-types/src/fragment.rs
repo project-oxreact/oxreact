@@ -230,6 +230,7 @@ pub struct StickyConstraints {
 #[derive(Clone, Debug)]
 pub enum FragmentContent {
     None,
+    EditingRect(PaintColor),
     Text(Box<[PositionedRun]>),
     Image { key: ImageKey, intrinsic_size: Size },
     Canvas { id: NodeId, bitmap_size: [u32; 2] },

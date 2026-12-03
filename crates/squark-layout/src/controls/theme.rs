@@ -375,16 +375,6 @@ fn filled(commands: Arc<[PathCommand]>, color: PaintColor) -> SvgPath {
     }
 }
 
-pub(crate) fn edit_fill(rect: Rect, color: PaintColor) -> FragmentContent {
-    let path = filled(
-        rounded_rect(Rect::new(0.0, 0.0, rect.size.width, rect.size.height), 0.0),
-        color,
-    );
-    FragmentContent::Svg(Arc::new(SvgGeometry {
-        paths: Box::new([path]),
-    }))
-}
-
 fn stroked(commands: Arc<[PathCommand]>, color: PaintColor, width: f32) -> SvgPath {
     SvgPath {
         commands,
