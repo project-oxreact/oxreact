@@ -497,3 +497,217 @@ fn inline_set_style_priority_can_override_and_be_lowered() {
         assert_eq!(width(&doc, CHILD), expected);
     }
 }
+
+#[test]
+fn scrollbar_parts_cascade_against_the_owner_and_the_part_state() {
+    use style::properties::{LonghandId, PropertyDeclarationId};
+    use style::selector_parser::{PseudoElement as P, ScrollbarState as S};
+
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    let sheet = r#"
+        body { --scrollbar-thumb: red; --scrollbar-thumb-hover: lime }
+        .card { scrollbar-width: thin; scrollbar-color: red blue }
+        body ::-webkit-scrollbar { width: 4px; height: 3px }
+        body select::-webkit-scrollbar { width: 10px }
+        body ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 10px }
+        body ::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover) }
+        body ::-webkit-scrollbar-thumb:active { background: var(--scrollbar-thumb) }
+        .card:hover::-webkit-scrollbar-thumb { height: 9px }
+        @layer controls { .card::-webkit-scrollbar-track { width: 2px !important } }
+        @media (min-width: 700px) { ::-webkit-scrollbar-track { width: 7px !important; height: 6px } }
+        .card > span, .card::-webkit-scrollbar-corner { height: 17px }
+        .card::-webkit-scrollbar-button:vertical:start:decrement:active { width: 12px }
+        .card::-webkit-scrollbar-button:horizontal:end:increment:not(:hover) { width: 8px }
+    "#;
+    doc.apply_journal(
+        &mut decoder,
+        &batch_bytes(&[record(Opcode::SetText, CSS, 0, 0)], &[sheet]),
+    )
+    .unwrap();
+    cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+    let property = |style: Arc<style::properties::ComputedValues>, id| {
+        style.computed_value_to_string(PropertyDeclarationId::Longhand(id))
+    };
+    let part = |pseudo, states: &[S], prop| {
+        property(
+            cascade
+                .scrollbar_style(&doc, id(CARD), &pseudo, states)
+                .unwrap(),
+            prop,
+        )
+    };
+    assert_eq!(part(P::WebkitScrollbar, &[], LonghandId::Width), "4px");
+    assert_eq!(part(P::WebkitScrollbar, &[], LonghandId::Height), "3px");
+    assert_eq!(
+        part(
+            P::WebkitScrollbarThumb,
+            &[],
+            LonghandId::BorderTopLeftRadius
+        ),
+        "10px"
+    );
+    assert_eq!(
+        part(P::WebkitScrollbarThumb, &[], LonghandId::BackgroundColor),
+        "rgb(255, 0, 0)"
+    );
+    assert_eq!(
+        part(
+            P::WebkitScrollbarThumb,
+            &[S::Hover],
+            LonghandId::BackgroundColor
+        ),
+        "rgb(0, 255, 0)"
+    );
+    assert_eq!(
+        part(
+            P::WebkitScrollbarThumb,
+            &[S::Hover, S::Active],
+            LonghandId::BackgroundColor
+        ),
+        "rgb(255, 0, 0)"
+    );
+    assert_eq!(
+        part(P::WebkitScrollbarThumb, &[S::Hover], LonghandId::Height),
+        "auto"
+    );
+    assert_eq!(part(P::WebkitScrollbarTrack, &[], LonghandId::Width), "2px");
+    assert_eq!(
+        part(P::WebkitScrollbarTrack, &[], LonghandId::Height),
+        "6px"
+    );
+    assert_eq!(
+        part(P::WebkitScrollbarCorner, &[], LonghandId::Height),
+        "17px"
+    );
+    assert_eq!(
+        part(
+            P::WebkitScrollbarButton,
+            &[S::Vertical, S::Start, S::Decrement, S::Active],
+            LonghandId::Width
+        ),
+        "12px"
+    );
+    assert_eq!(
+        part(
+            P::WebkitScrollbarButton,
+            &[S::Horizontal, S::End, S::Increment],
+            LonghandId::Width
+        ),
+        "8px"
+    );
+    assert!(
+        cascade
+            .scrollbar_style(
+                &doc,
+                id(CARD),
+                &P::WebkitScrollbarButton,
+                &[S::Vertical, S::Active]
+            )
+            .is_none()
+    );
+    assert_eq!(
+        property(doc.computed_style(id(CHILD)).unwrap(), LonghandId::Height),
+        "17px"
+    );
+    assert_eq!(
+        property(
+            doc.computed_style(id(CARD)).unwrap(),
+            LonghandId::ScrollbarWidth
+        ),
+        "thin"
+    );
+    assert_eq!(
+        property(
+            doc.computed_style(id(CHILD)).unwrap(),
+            LonghandId::ScrollbarColor
+        ),
+        "rgb(255, 0, 0) rgb(0, 0, 255)"
+    );
+    assert!(cascade.sheet_rules(&doc, id(STYLE)).iter().any(|rule| rule.contains("::-webkit-scrollbar-button:vertical:start:decrement:active")));
+    for (selector, expected) in [
+        ("::-webkit-scrollbar-thumb:hover", true),
+        ("::-webkit-scrollbar-thumb:focus", false),
+        ("::-webkit-scrollbar-bogus", false),
+    ] {
+        assert_eq!(
+            cascade.css_supports(
+                &format!("selector({selector})")
+                    .encode_utf16()
+                    .collect::<Vec<_>>()
+            ),
+            expected
+        );
+    }
+
+    let edits = [
+        record(Opcode::SetState, CARD, 1, 1),
+        record(Opcode::DefineAtom, 31, 0, 3),
+        record(Opcode::SetStyle, CARD, 31, 1),
+    ];
+    doc.apply_journal(
+        &mut decoder,
+        &batch_bytes(&edits, &["--scrollbar-thumb", "blue"]),
+    )
+    .unwrap();
+    cascade.update(&mut doc, screen(600.0, 600.0, 1.0)).unwrap();
+    let track = cascade
+        .scrollbar_style(&doc, id(CARD), &P::WebkitScrollbarTrack, &[])
+        .unwrap();
+    assert_eq!(property(track, LonghandId::Height), "auto");
+    let thumb = cascade
+        .scrollbar_style(&doc, id(CARD), &P::WebkitScrollbarThumb, &[])
+        .unwrap();
+    assert_eq!(property(thumb.clone(), LonghandId::Height), "9px");
+    assert_eq!(
+        property(thumb, LonghandId::BackgroundColor),
+        "rgb(0, 0, 255)"
+    );
+}
+
+#[test]
+fn scrollbar_parts_follow_shadow_scopes_and_adopted_sheet_edits() {
+    use style::properties::{LonghandId, PropertyDeclarationId};
+    use style::selector_parser::PseudoElement::WebkitScrollbarThumb;
+
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    let (shadow, inner, adopted) = (21, 22, 23);
+    let edits = [
+        record(Opcode::SetText, CSS, 0, 0),
+        record(Opcode::AttachShadow, shadow, CARD, 0),
+        record(Opcode::CreateElement, inner, 6, 1),
+        record(Opcode::Insert, shadow, inner, 0),
+        record(Opcode::CreateSheet, adopted, u32::MAX, 0),
+        record(Opcode::SheetInsert, adopted, 0, 1),
+        record(Opcode::AdoptSheet, shadow, adopted, 0),
+    ];
+    let sheets = [
+        "div::-webkit-scrollbar-thumb { width: 34px }",
+        "div::-webkit-scrollbar-thumb { width: 7px }",
+    ];
+    doc.apply_journal(&mut decoder, &batch_bytes(&edits, &sheets))
+        .unwrap();
+    let width = |cascade: &Cascade, doc: &Document, owner| {
+        cascade
+            .scrollbar_style(doc, id(owner), &WebkitScrollbarThumb, &[])
+            .map(|css| {
+                css.computed_value_to_string(PropertyDeclarationId::Longhand(LonghandId::Width))
+            })
+    };
+    cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+    assert_eq!(width(&cascade, &doc, CARD).as_deref(), Some("34px"));
+    assert_eq!(width(&cascade, &doc, inner).as_deref(), Some("7px"));
+    let replace = [
+        record(Opcode::SheetDelete, adopted, 0, 0),
+        record(Opcode::SheetInsert, adopted, 0, 0),
+    ];
+    doc.apply_journal(
+        &mut decoder,
+        &batch_bytes(&replace, &["div::-webkit-scrollbar-thumb { width: 11px }"]),
+    )
+    .unwrap();
+    cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+    assert_eq!(width(&cascade, &doc, inner).as_deref(), Some("11px"));
+    assert_eq!(width(&cascade, &doc, CARD).as_deref(), Some("34px"));
+}

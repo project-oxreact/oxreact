@@ -224,9 +224,8 @@ impl RuleBodyItemParser<'_, (), ()> for Scan<'_> {
 }
 
 /// Selectors Stylo cannot parse. One drops the whole rule, the other
-/// selectors in its list included. Stylo has no `::-webkit-scrollbar`
-/// pseudo-elements.
-pub const DROPPED_SELECTORS: &[&str] = &["::-webkit-scrollbar"];
+/// selectors in its list included.
+pub const DROPPED_SELECTORS: &[&str] = &["::-webkit-scrollbar-track-piece"];
 
 /// The values of a property that a [`Gap`] covers, compared lowercased and
 /// without `!important`.
@@ -291,6 +290,7 @@ pub const GAPS: &[Gap] = &[
             "column-count",
             "columns",
             "scrollbar-gutter",
+            "scrollbar-width",
             "column-fill",
             "column-span",
             "hyphens",
@@ -305,6 +305,7 @@ pub const GAPS: &[Gap] = &[
         Values::All,
         Consumer::Layout,
     ),
+    gap(&["scrollbar-color"], Values::All, Consumer::Paint),
     gap(&["writing-mode"], Values::All, Consumer::Layout),
     // Layout builds tables, but not their captions or column widths.
     gap(
@@ -382,7 +383,15 @@ pub const GAPS: &[Gap] = &[
 const NO_OPS: &[(&[&str], &[&str])] = &[
     (&["hyphens"], &["none", "manual"]),
     (&["column-width", "column-count", "columns"], &["auto"]),
-    (&["clip", "scrollbar-gutter"], &["auto"]),
+    (
+        &[
+            "clip",
+            "scrollbar-gutter",
+            "scrollbar-width",
+            "scrollbar-color",
+        ],
+        &["auto"],
+    ),
     (&["transform-box"], &["border-box"]),
     (&["backface-visibility"], &["visible"]),
     (&["writing-mode"], &["horizontal-tb"]),
@@ -790,7 +799,7 @@ p { clear: none; writing-mode: horizontal-tb; }
 .code { tab-size: 4; text-shadow: 0 1px red; contain: strict; scroll-behavior: auto; }
 .list { scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: red blue;
   mask-image: url(fade.svg); overscroll-behavior: contain; }
-.list, .list::-webkit-scrollbar-thumb { background: gray; }";
+.list, .list::-webkit-scrollbar-track-piece { background: gray; }";
         let warnings = stylesheet(css, &url, None);
         let actual: Vec<_> = warnings
             .iter()
@@ -816,11 +825,11 @@ p { clear: none; writing-mode: horizontal-tb; }
                 ("writing-mode", "vertical-rl", 8, 13, Consumer::Style),
                 ("tab-size", "4", 12, 9, Consumer::Layout),
                 ("scroll-behavior", "smooth", 13, 9, Consumer::Style),
-                ("scrollbar-width", "thin", 13, 34, Consumer::Style),
-                ("scrollbar-color", "red blue", 13, 57, Consumer::Style),
+                ("scrollbar-width", "thin", 13, 34, Consumer::Layout),
+                ("scrollbar-color", "red blue", 13, 57, Consumer::Paint),
                 ("mask-image", "url(fade.svg)", 14, 3, Consumer::Style),
                 (
-                    ".list, .list::-webkit-scrollbar-thumb",
+                    ".list, .list::-webkit-scrollbar-track-piece",
                     "",
                     15,
                     1,
@@ -831,7 +840,7 @@ p { clear: none; writing-mode: horizontal-tb; }
         assert_eq!(
             warnings.last().unwrap().to_string(),
             "https://example.test/css/limited.css:15:1: style drops the rule \
-             `.list, .list::-webkit-scrollbar-thumb { … }`"
+             `.list, .list::-webkit-scrollbar-track-piece { … }`"
         );
     }
 
