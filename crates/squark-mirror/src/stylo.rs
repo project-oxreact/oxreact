@@ -12,6 +12,7 @@ use selectors::matching::{ElementSelectorFlags, MatchingContext, VisitedHandling
 use selectors::sink::Push;
 use selectors::{Element as SelectorElement, OpaqueElement};
 use squark_types::NodeId;
+use squark_types::journal::ElementState as JournalState;
 use style::CaseSensitivityExt as _;
 use style::attr::{AttrIdentifier, AttrValue as SnapshotAttr};
 use style::context::{
@@ -217,14 +218,22 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
                 !state.contains(ElementState::DISABLED),
             );
         }
-        if name == "textarea" || name == "input" {
-            state.set(
-                ElementState::READWRITE,
-                !state.contains(ElementState::READONLY),
-            );
+        let writable = if matches!(name, "textarea" | "input") {
+            let date_input = name == "input"
+                && element
+                    .attr(&ns!(), &markup5ever::local_name!("type"))
+                    .is_some_and(|attr| {
+                        ["date", "datetime-local", "month", "week", "time"]
+                            .iter()
+                            .any(|kind| attr.scalar.eq_ignore_ascii_case(kind))
+                    });
+            (element.is_text_control() || date_input)
+                && !state.intersects(ElementState::READONLY | ElementState::DISABLED)
         } else {
-            state.insert(ElementState::READONLY);
-        }
+            bits & JournalState::EDITABLE.bits() != 0
+        };
+        state.set(ElementState::READWRITE, writable);
+        state.set(ElementState::READONLY, !writable);
     }
     state
 }

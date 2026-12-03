@@ -975,3 +975,33 @@ fn serializes_and_validates_inline_scrollbar_declarations() {
         r#"["thin","stable both-edges","rgb(255, 0, 0) rgb(0, 255, 0)"]"#
     );
 }
+
+#[test]
+fn read_write_selectors_follow_editable_hosts_and_control_mutability() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    assert_eq!(runner.eval(r#"
+        const style = document.head.appendChild(document.createElement("style"));
+        style.textContent = ".probe:read-write {width:51px} .probe:read-only {width:37px}";
+        const host = document.body.appendChild(document.createElement("div"));
+        host.innerHTML = '<span class="probe">text</span><div contenteditable="false"><b>locked</b></div>';
+        const [leaf, island] = host.children;
+        const result = [];
+        const sample = () => result.push([leaf.matches(":read-write"), getComputedStyle(leaf).width]);
+        sample();
+        host.contentEditable = "true";
+        sample();
+        island.appendChild(leaf);
+        sample();
+        host.appendChild(leaf);
+        sample();
+        const input = host.appendChild(document.createElement("input"));
+        const writable = () => input.matches(":read-write") && !input.matches(":read-only");
+        const states = [writable()];
+        input.readOnly = true; states.push(writable());
+        input.readOnly = false; input.disabled = true; states.push(writable());
+        input.disabled = false; input.type = "checkbox"; states.push(writable());
+        input.type = "date"; states.push(writable());
+        [result, states, island.firstChild.matches(":read-only")]
+    "#).unwrap(), r#"[[[false,"37px"],[true,"51px"],[false,"37px"],[true,"51px"]],[true,false,false,false,true],true]"#);
+}

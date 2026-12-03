@@ -447,7 +447,7 @@ impl Changes<'_> {
                 });
                 self.mark_dirty(id)
             }
-            Opcode::SetState if (b | c) & !0xfff == 0 => {
+            Opcode::SetState if squark_types::journal::ElementState::from_bits(b | c).is_some() => {
                 let element = self.element_mut(id)?;
                 element.state = (element.state & !c) | (b & c);
                 element.state_mask |= c;
