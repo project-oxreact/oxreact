@@ -7,6 +7,8 @@ use std::fmt;
 
 use v8::{Function, Global, Local, Object, PinScope, Value};
 
+use crate::context_slots::ContextSlots;
+
 #[derive(Debug)]
 pub enum TaskError {
     Setup(&'static str),
@@ -74,7 +76,7 @@ pub fn install_task_host<'s>(
     scope: &mut PinScope<'s, '_>,
     clock: impl Fn() -> f64 + 'static,
 ) -> Result<Local<'s, Object>, TaskError> {
-    if scope.get_slot::<Queue>().is_some() {
+    if scope.context_slot::<Queue>().is_some() {
         return Err(TaskError::Setup("timing host already installed"));
     }
     scope.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
@@ -96,7 +98,7 @@ pub fn install_task_host<'s>(
             return Err(TaskError::Setup("could not install timing binding"));
         }
     }
-    scope.set_slot(Queue {
+    scope.set_context_slot(Queue {
         clock: Box::new(clock),
         next_order: 0,
         timer: None,
@@ -110,7 +112,7 @@ fn now(
     _: v8::FunctionCallbackArguments,
     mut result: v8::ReturnValue,
 ) {
-    let value = (scope.get_slot::<Queue>().unwrap().clock)();
+    let value = (scope.context_slot::<Queue>().unwrap().clock)();
     result.set_double(value);
 }
 
@@ -134,7 +136,7 @@ fn arm_timer(
         );
         return;
     };
-    let queue = scope.get_slot_mut::<Queue>().unwrap();
+    let queue = scope.context_slot_mut::<Queue>().unwrap();
     if queue.timer.map(|timer| timer.0) != deadline {
         queue.timer = deadline.map(|deadline| (deadline, queue.order()));
     }
@@ -165,7 +167,7 @@ fn post_task(
     let after_microtasks = Local::<Function>::try_from(args.get(1))
         .ok()
         .map(|function| Global::new(scope, function));
-    let queue = scope.get_slot_mut::<Queue>().unwrap();
+    let queue = scope.context_slot_mut::<Queue>().unwrap();
     let ready_at = (queue.clock)();
     let order = queue.order();
     queue.posted.push_back(Posted {
@@ -202,7 +204,7 @@ pub struct TaskLoop {
 impl TaskLoop {
     /// Uses the callbacks returned by squark-dom's installTiming in the document realm.
     pub fn new(scope: &mut PinScope<'_, '_>, timing: Local<'_, Object>) -> Result<Self, TaskError> {
-        if scope.get_slot::<Queue>().is_none() {
+        if scope.context_slot::<Queue>().is_none() {
             return Err(TaskError::Setup("install the timing host first"));
         }
         Ok(Self {
@@ -223,14 +225,14 @@ impl TaskLoop {
     /// The next wakeup for hosts with no immediate posted work.
     pub fn next_timer_deadline(&self, scope: &mut PinScope<'_, '_>) -> Option<f64> {
         scope
-            .get_slot::<Queue>()
+            .context_slot::<Queue>()
             .unwrap()
             .timer
             .map(|timer| timer.0)
     }
 
     pub fn has_posted_tasks(&self, scope: &mut PinScope<'_, '_>) -> bool {
-        !scope.get_slot::<Queue>().unwrap().posted.is_empty()
+        !scope.context_slot::<Queue>().unwrap().posted.is_empty()
     }
 
     /// When the next idle period may start, while idle callbacks wait for one.
@@ -251,7 +253,7 @@ impl TaskLoop {
         let Some(start) = self.idle_wakeup(scope) else {
             return Ok(());
         };
-        let queue = scope.get_slot::<Queue>().unwrap();
+        let queue = scope.context_slot::<Queue>().unwrap();
         let now = (queue.clock)();
         let timer = queue.timer.map(|timer| timer.0);
         if start > now || !queue.posted.is_empty() || timer.is_some_and(|deadline| deadline <= now)
@@ -305,7 +307,7 @@ impl TaskLoop {
     ) -> usize {
         let mut count = 0;
         while count < max_tasks {
-            let queue = scope.get_slot_mut::<Queue>().unwrap();
+            let queue = scope.context_slot_mut::<Queue>().unwrap();
             let now = (queue.clock)();
             if now >= deadline_ms {
                 break;

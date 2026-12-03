@@ -14,6 +14,7 @@ use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnVal
 use crate::{
     DocumentShutdown,
     bindings::{array, set, string, two_byte, unsigned, utf16},
+    context_slots::ContextSlots,
     loader::{self, ScriptSources},
     shutdown::STORAGE_CLOSE_BUDGET,
     storage::{Change, Storage},
@@ -70,7 +71,7 @@ pub(crate) fn install(
         .as_deref()
         .filter(|_| storage)
         .and_then(|app| Storage::new(app, sources.storage_root.as_deref()));
-    scope.set_slot(Network {
+    scope.set_context_slot(Network {
         document,
         dev: sources.dev,
         entry_html: manifest.entry_html,
@@ -108,7 +109,9 @@ pub(crate) fn install(
 }
 
 fn network<'a>(scope: &'a mut PinScope<'_, '_>) -> &'a mut Network {
-    scope.get_slot_mut().expect("network bindings installed")
+    scope
+        .context_slot_mut()
+        .expect("network bindings installed")
 }
 
 /// Whether a script at `url` comes from the pack rather than the network.

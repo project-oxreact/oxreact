@@ -10,6 +10,7 @@ use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnVal
 
 use crate::{
     bindings::{array, set, string, throw, unsigned},
+    context_slots::ContextSlots,
     data,
     network::{bytes, bytes_value},
 };
@@ -20,7 +21,7 @@ pub(crate) fn install(
     sender: Option<Sender<HostRequest>>,
 ) -> Option<()> {
     if let Some(sender) = sender {
-        scope.set_slot(sender);
+        scope.set_context_slot(sender);
         for (name, callback) in [
             ("clipboardRead", Function::new(scope, clipboard_read)),
             ("clipboardWrite", Function::new(scope, clipboard_write)),
@@ -42,7 +43,7 @@ fn send(scope: &mut PinScope<'_, '_>, request: Option<HostRequest>) {
         return;
     };
     if scope
-        .get_slot::<Sender<HostRequest>>()
+        .context_slot::<Sender<HostRequest>>()
         .is_none_or(|sender| sender.send(request).is_err())
     {
         throw(scope, "host services disconnected", false);

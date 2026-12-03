@@ -164,3 +164,24 @@ fn idle_periods_wait_for_ready_tasks_and_end_at_timers_budgets_and_timeouts() {
     );
     assert_eq!(runtime.idle_wakeup(scope), None);
 }
+
+#[test]
+fn borrowed_timing_bindings_read_their_own_context_clock() {
+    initialize_v8();
+    let isolate = &mut v8::Isolate::new(Default::default());
+    v8::scope!(let scope, isolate);
+    let first = v8::Context::new(scope, Default::default());
+    let second = v8::Context::new(scope, Default::default());
+    let foreign_now = {
+        let scope = &mut v8::ContextScope::new(scope, first);
+        let host = install_task_host(scope, || 10.0).unwrap();
+        export(scope, host, "now")
+    };
+    let scope = &mut v8::ContextScope::new(scope, second);
+    let host = install_task_host(scope, || 20.0).unwrap();
+    let own_now = export(scope, host, "now");
+    for (now, expected) in [(own_now, 20.0), (foreign_now, 10.0)] {
+        let value = now.call(scope, host.into(), &[]).unwrap();
+        assert_eq!(value.number_value(scope), Some(expected));
+    }
+}

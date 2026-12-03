@@ -7,6 +7,7 @@ use v8::{
 
 use crate::{
     bindings::{get, set, string},
+    context_slots::ContextSlots,
     network::{bytes, bytes_value},
 };
 
@@ -42,7 +43,7 @@ pub(crate) fn prepare(scope: &mut PinScope<'_, '_>) -> Option<()> {
         .into_iter()
         .map(prototype)
         .collect::<Option<Vec<_>>>()?;
-    scope.set_slot(Prototypes {
+    scope.set_context_slot(Prototypes {
         blob,
         file,
         uncloneable,
@@ -89,7 +90,7 @@ impl v8::ValueSerializerImpl for Serializer {
         if object.is_proxy() {
             return Some(false);
         }
-        if let Some(prototypes) = scope.get_slot::<Prototypes>() {
+        if let Some(prototypes) = scope.context_slot::<Prototypes>() {
             let mut parent = object.get_prototype(scope);
             while let Some(object) = parent.and_then(|value| Local::<Object>::try_from(value).ok())
             {
@@ -178,7 +179,7 @@ impl v8::ValueDeserializerImpl for Deserializer {
         let modified = v8::Number::new(scope, modified);
         let metadata =
             v8::Array::new_with_elements(scope, &[data, mime.into(), name, modified.into()]);
-        let prototypes = scope.get_slot::<Prototypes>()?;
+        let prototypes = scope.context_slot::<Prototypes>()?;
         let prototype = Local::new(
             scope,
             if tag == 0 {

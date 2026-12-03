@@ -8,7 +8,10 @@ use squark_types::{
 };
 use v8::{Function, Local, Object, PinScope, Value};
 
-use crate::bindings::{array, get, rect, set, string, unsigned, with_bridge};
+use crate::{
+    bindings::{array, get, rect, set, string, unsigned, with_bridge},
+    context_slots::ContextSlots,
+};
 
 enum Registration {
     Resize(u32, NodeId, ResizeBox),
@@ -20,7 +23,7 @@ enum Registration {
 }
 
 pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> Option<()> {
-    scope.set_slot(Vec::<Registration>::new());
+    scope.set_context_slot(Vec::<Registration>::new());
     for (name, callback) in [
         ("observeResize", Function::new(scope, observe_resize)),
         ("unobserveResize", Function::new(scope, unobserve_resize)),
@@ -44,7 +47,7 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> 
 }
 
 pub(crate) fn apply_registrations(scope: &mut PinScope<'_, '_>) {
-    let pending = std::mem::take(scope.get_slot_mut::<Vec<Registration>>().unwrap());
+    let pending = std::mem::take(scope.context_slot_mut::<Vec<Registration>>().unwrap());
     with_bridge(scope, |bridge| {
         for change in pending {
             match change {
@@ -70,12 +73,15 @@ pub(crate) fn apply_registrations(scope: &mut PinScope<'_, '_>) {
 }
 
 pub(crate) fn pending(scope: &PinScope<'_, '_>) -> bool {
-    !scope.get_slot::<Vec<Registration>>().unwrap().is_empty()
+    !scope
+        .context_slot::<Vec<Registration>>()
+        .unwrap()
+        .is_empty()
 }
 
 fn queue(scope: &mut PinScope<'_, '_>, registration: Registration) {
     scope
-        .get_slot_mut::<Vec<Registration>>()
+        .context_slot_mut::<Vec<Registration>>()
         .unwrap()
         .push(registration);
 }

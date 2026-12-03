@@ -7,6 +7,7 @@ use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnVal
 
 use crate::{
     bindings::{set, string, throw, unsigned},
+    context_slots::ContextSlots,
     data::random,
     network::{bytes, bytes_value},
 };
@@ -24,7 +25,7 @@ struct Key {
 }
 
 pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> Option<()> {
-    scope.set_slot(Keys::default());
+    scope.set_context_slot(Keys::default());
     for (name, callback) in [
         ("cryptoDigest", Function::new(scope, digest_bytes)),
         ("cryptoGenerateKey", Function::new(scope, generate_key)),
@@ -64,7 +65,7 @@ fn save_key(
     if !matches!(bytes.len(), 16 | 32) || usages == 0 || usages & !3 != 0 {
         return None;
     }
-    let keys = scope.get_slot_mut::<Keys>()?;
+    let keys = scope.context_slot_mut::<Keys>()?;
     keys.last_id = keys.last_id.checked_add(1)?;
     keys.keys.insert(
         keys.last_id,
@@ -111,7 +112,7 @@ fn export_key(
     mut result: ReturnValue<'_>,
 ) {
     let key = unsigned(args.get(0))
-        .and_then(|id| scope.get_slot::<Keys>()?.keys.get(&id))
+        .and_then(|id| scope.context_slot::<Keys>()?.keys.get(&id))
         .filter(|key| key.extractable)
         .map(|key| key.bytes.clone());
     if let Some(value) = key.and_then(|key| bytes_value(scope, key)) {
@@ -128,7 +129,7 @@ fn forget_key(
 ) {
     if let Some(id) = unsigned(args.get(0)) {
         scope
-            .get_slot_mut::<Keys>()
+            .context_slot_mut::<Keys>()
             .expect("keys installed")
             .keys
             .remove(&id);
@@ -140,7 +141,7 @@ fn encrypt_or_decrypt(
     args: &FunctionCallbackArguments<'_>,
 ) -> Option<Vec<u8>> {
     let key = scope
-        .get_slot::<Keys>()?
+        .context_slot::<Keys>()?
         .keys
         .get(&unsigned(args.get(0))?)?;
     let encrypt = args.get(4).is_true();

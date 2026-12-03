@@ -27,6 +27,7 @@ use v8::{
 use crate::{
     bindings::{self, get, set, string, unsigned},
     clone_value::{self, Message},
+    context_slots::ContextSlots,
     crypto, data,
     document::{millis, runtime_module},
     loader::{self, RUNTIME_WORKER, ScriptSources, SharedSources},
@@ -190,7 +191,7 @@ pub(crate) fn install(
     console: bool,
 ) -> Option<()> {
     let (sender, receiver) = mpsc::channel();
-    scope.set_slot(Workers {
+    scope.set_context_slot(Workers {
         sources: sources.share(),
         console,
         handles: HashMap::new(),
@@ -211,7 +212,7 @@ pub(crate) fn install(
 }
 
 fn workers<'a>(scope: &'a mut PinScope<'_, '_>) -> &'a mut Workers {
-    scope.get_slot_mut().expect("worker bindings installed")
+    scope.context_slot_mut().expect("worker bindings installed")
 }
 
 /// Wake the document queue when a worker sends a packet.

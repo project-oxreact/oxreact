@@ -11,6 +11,7 @@ use v8::{Function, Local, Object, PinScope, Value};
 
 use crate::{
     bindings::set,
+    context_slots::ContextSlots,
     document::{DocumentError, millis},
     task_loop::call,
 };
@@ -151,7 +152,7 @@ fn input_result(
     ) else {
         return;
     };
-    if let Some(reply) = scope.get_slot_mut::<Reply>()
+    if let Some(reply) = scope.context_slot_mut::<Reply>()
         && reply.request == request.value()
         && reply.prevented.is_none()
     {
@@ -169,12 +170,12 @@ pub(crate) fn dispatch<'s>(
     let request = task.request;
     let message = encode(scope, task, cancelable, origin)
         .ok_or_else(|| DocumentError::Setup("could not encode host input".into()))?;
-    scope.set_slot(Reply {
+    scope.set_context_slot(Reply {
         request,
         prevented: None,
     });
     let result = call(scope, dispatcher, &[message.into()]);
-    let reply = scope.remove_slot::<Reply>().unwrap();
+    let reply = scope.remove_context_slot::<Reply>().unwrap();
     result.map_err(|error| DocumentError::JavaScript(error.to_string()))?;
     let default_prevented = reply
         .prevented

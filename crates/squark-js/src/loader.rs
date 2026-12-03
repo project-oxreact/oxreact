@@ -13,7 +13,7 @@ use squark_types::pack::{ScriptKind, is_valid_pack_path};
 use url::Url;
 use v8::{Local, PinScope};
 
-use crate::module_cache;
+use crate::{context_slots::ContextSlots, module_cache};
 
 pub(crate) const RUNTIME_ENTRY: &str = "squark-runtime:///index.js";
 pub(crate) const RUNTIME_JOURNAL: &str = "squark-runtime:///journal.js";
@@ -190,7 +190,7 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: Scri
     } else {
         module_cache::root(sources.storage_root.as_deref())
     };
-    scope.set_slot(Loader {
+    scope.set_context_slot(Loader {
         document,
         sources,
         modules: HashMap::new(),
@@ -207,7 +207,7 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: Scri
 pub(crate) fn install_dev_fetch(scope: &mut PinScope<'_, '_>, fetch: Local<'_, v8::Function>) {
     if registry(scope).sources.dev {
         let fetch = v8::Global::new(scope, fetch);
-        scope.get_slot_mut::<Loader>().unwrap().dev = Some(DevModules {
+        scope.context_slot_mut::<Loader>().unwrap().dev = Some(DevModules {
             fetch,
             sources: HashMap::new(),
             pending: Vec::new(),
@@ -220,7 +220,9 @@ pub(crate) fn pack_entry(scope: &mut PinScope<'_, '_>, path: &str) -> Option<(St
 }
 
 fn registry<'a>(scope: &'a PinScope<'_, '_>) -> &'a Loader {
-    scope.get_slot::<Loader>().expect("module loader installed")
+    scope
+        .context_slot::<Loader>()
+        .expect("module loader installed")
 }
 
 pub(crate) fn pack_path(url: &Url) -> Result<String, String> {
@@ -373,7 +375,7 @@ fn compile<'s>(
         (script_compiler::compile_module(scope, &mut source)?, false)
     };
     let global = v8::Global::new(scope, module);
-    let loader = scope.get_slot_mut::<Loader>().unwrap();
+    let loader = scope.context_slot_mut::<Loader>().unwrap();
     if !cache_hit
         && let Some(path) = cache_path
         && let Some(misses) = &mut loader.cache_misses
@@ -394,7 +396,7 @@ fn compile<'s>(
 
 pub(crate) fn persist_startup_cache(scope: &mut PinScope<'_, '_>) {
     let misses = scope
-        .get_slot_mut::<Loader>()
+        .context_slot_mut::<Loader>()
         .unwrap()
         .cache_misses
         .take()
@@ -458,7 +460,7 @@ pub(crate) fn evaluate<'s>(
     let promise = Local::<v8::Promise>::try_from(module.evaluate(scope)?).ok()?;
     let global = v8::Global::new(scope, promise);
     scope
-        .get_slot_mut::<Loader>()
+        .context_slot_mut::<Loader>()
         .unwrap()
         .modules
         .get_mut(&key)?
@@ -536,7 +538,7 @@ fn dynamic_import<'s>(
             let callback = v8::Function::new(scope, run_import)?;
             let resolver = v8::Global::new(scope, resolver);
             scope
-                .get_slot_mut::<Loader>()?
+                .context_slot_mut::<Loader>()?
                 .imports
                 .push_back((url, resolver));
             scope.enqueue_microtask(callback);
@@ -552,7 +554,7 @@ fn dynamic_import<'s>(
 
 fn run_import(scope: &mut PinScope<'_, '_>, _: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
     let (url, resolver) = scope
-        .get_slot_mut::<Loader>()
+        .context_slot_mut::<Loader>()
         .unwrap()
         .imports
         .pop_front()
@@ -601,7 +603,7 @@ fn evaluate_namespace<'s>(
 fn queue_dev_import(scope: &mut PinScope<'_, '_>, root: Url, resolver: Local<v8::PromiseResolver>) {
     let resolver = v8::Global::new(scope, resolver);
     scope
-        .get_slot_mut::<Loader>()
+        .context_slot_mut::<Loader>()
         .unwrap()
         .dev
         .as_mut()
@@ -620,7 +622,7 @@ fn queue_dev_import(scope: &mut PinScope<'_, '_>, root: Url, resolver: Local<v8:
 /// V8's synchronous linker only sees the graph after it has been compiled.
 pub(crate) fn advance_dev(scope: &mut PinScope<'_, '_>) -> bool {
     let Some(dev) = scope
-        .get_slot_mut::<Loader>()
+        .context_slot_mut::<Loader>()
         .and_then(|loader| loader.dev.as_mut())
     else {
         return false;
@@ -631,7 +633,7 @@ pub(crate) fn advance_dev(scope: &mut PinScope<'_, '_>) -> bool {
         let result = match prefetch(scope, &mut job) {
             Some(false) => {
                 scope
-                    .get_slot_mut::<Loader>()
+                    .context_slot_mut::<Loader>()
                     .unwrap()
                     .dev
                     .as_mut()
@@ -720,7 +722,7 @@ fn dev_module<'s>(
     };
     let module = compile(scope, key, url.clone(), code, None)?;
     scope
-        .get_slot_mut::<Loader>()
+        .context_slot_mut::<Loader>()
         .unwrap()
         .dev
         .as_mut()
@@ -746,7 +748,7 @@ fn fetched_code<'s>(
         promise.mark_as_handled();
         let stored = v8::Global::new(scope, promise);
         scope
-            .get_slot_mut::<Loader>()
+            .context_slot_mut::<Loader>()
             .unwrap()
             .dev
             .as_mut()
@@ -882,4 +884,61 @@ fn throw<T>(scope: &mut PinScope<'_, '_>, error: &str) -> Option<T> {
         scope.throw_exception(exception);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imports_use_the_registry_of_the_executing_context() {
+        crate::initialize_test_v8();
+        let isolate = &mut v8::Isolate::new(Default::default());
+        isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+        v8::scope!(let scope, isolate);
+        let contexts = [
+            v8::Context::new(scope, Default::default()),
+            v8::Context::new(scope, Default::default()),
+        ];
+        let url = Url::parse("http://squark.invalid/entry.js").unwrap();
+        for (index, context) in contexts.iter().enumerate() {
+            let scope = &mut v8::ContextScope::new(scope, *context);
+            let sources = ScriptSources::new(
+                |path| {
+                    let code = match path {
+                        "/entry.js" => {
+                            "import { tag } from './dep.js'; globalThis.tags = [tag]; import('./dep.js').then(m => tags.push(m.tag));"
+                        }
+                        "/dep.js" => "export const tag = globalThis.tag; globalThis.runs++;",
+                        _ => return None,
+                    };
+                    Some(("text/javascript".into(), code.as_bytes().into()))
+                },
+                |_| None,
+            );
+            install(scope, url.clone(), sources);
+            let init = v8::String::new(
+                scope,
+                &format!("globalThis.tag = {index}; globalThis.runs = 0"),
+            )
+            .unwrap();
+            classic(scope, init, url.as_str()).unwrap();
+            evaluate_entry(scope, url.clone()).unwrap();
+        }
+        // Both dynamic imports are pending when the common microtask queue drains.
+        scope.perform_microtask_checkpoint();
+        for (index, context) in contexts.into_iter().enumerate() {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            evaluate_entry(scope, url.clone()).unwrap();
+            let check = v8::String::new(
+                scope,
+                "runs === 1 && tags.length === 2 && tags.every(t => t === tag)",
+            )
+            .unwrap();
+            assert!(
+                classic(scope, check, url.as_str()).unwrap().is_true(),
+                "context {index}"
+            );
+        }
+    }
 }

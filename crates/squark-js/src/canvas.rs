@@ -10,7 +10,10 @@ use squark_types::{
 };
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 
-use crate::bindings::{array, set, string, throw, two_byte, unsigned, utf16, with_bridge};
+use crate::{
+    bindings::{array, set, string, throw, two_byte, unsigned, utf16, with_bridge},
+    context_slots::ContextSlots,
+};
 
 type StagedBytes<'a> = Vec<(u32, &'a [u8])>;
 
@@ -111,7 +114,7 @@ pub(crate) fn install(
     host: Local<'_, Object>,
     backend: Option<Box<dyn CanvasBackend>>,
 ) -> Option<()> {
-    scope.set_slot(Backend(backend.unwrap_or_else(|| Box::new(Unavailable))));
+    scope.set_context_slot(Backend(backend.unwrap_or_else(|| Box::new(Unavailable))));
     for (name, callback) in [
         ("stageBytes", Function::new(scope, stage_bytes)),
         ("cssParseColor", Function::new(scope, parse_color)),
@@ -129,7 +132,7 @@ pub(crate) fn install(
 
 fn backend<'a>(scope: &'a mut PinScope<'_, '_>) -> &'a mut dyn CanvasBackend {
     &mut *scope
-        .get_slot_mut::<Backend>()
+        .context_slot_mut::<Backend>()
         .expect("canvas bindings installed")
         .0
 }
