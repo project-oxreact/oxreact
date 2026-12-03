@@ -238,6 +238,100 @@ mod tests {
     use std::{path::Path, sync::mpsc};
 
     #[test]
+    fn packed_window_runner_shares_storage_with_its_frames_only() {
+        use crate::document::{DocumentChannels, DocumentControl, WindowDocument};
+        use squark_compositor::{FrameMailbox, Painter};
+        use squark_types::{
+            Size,
+            render::{Viewport, resource_channel},
+        };
+        use std::time::Instant;
+
+        crate::document::initialize_v8();
+        let pack = Arc::new(
+            crate::document::open_pack(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime.sqpak"),
+            )
+            .unwrap(),
+        );
+        let url = crate::document::document_location(&pack).unwrap().0;
+        let ids = Ids::default();
+        let primary = Lease::new(ids.reserve(), Arc::new(|_| true), None, false);
+        let origins = squark_js::AppOrigins::default();
+        let tick = crate::static_tick(Viewport {
+            css: Size {
+                width: 320.,
+                height: 240.,
+            },
+            device: [320, 240],
+            scale: 1.,
+            epoch: 1,
+        });
+        let (host_requests, _requests) = mpsc::channel();
+        let start = |lease: &Lease| {
+            let context = Arc::new(Context::new(ids.clone(), lease, url.clone(), pack.clone()));
+            let mailbox = Arc::<FrameMailbox>::default();
+            let (resources, updates) = resource_channel();
+            let runner = crate::document::runner(
+                &pack,
+                Painter::new(mailbox.clone(), resources.clone()),
+                DocumentChannels {
+                    document: Some(WindowDocument {
+                        origins: origins.clone(),
+                        location: url.clone(),
+                        context,
+                    }),
+                    resources,
+                    host_requests: host_requests.clone(),
+                    canvas: None,
+                    native: None,
+                },
+                tick,
+                true,
+                DocumentControl {
+                    shutdown: Default::default(),
+                    frame_demand: Default::default(),
+                },
+                Instant::now,
+            )
+            .unwrap();
+            (runner, mailbox, updates)
+        };
+        let (mut first, mailbox, _updates) = start(&primary);
+        assert_eq!(first.eval(r#"
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            frame.contentWindow.sessionStorage.setItem('preview', 'first');
+            [sessionStorage.preview, frame.contentDocument.URL, frame.contentDocument.body.childElementCount]
+        "#).unwrap(), r#"["first","about:blank",0]"#);
+        first.frame(tick).unwrap();
+        assert_eq!(mailbox.take_latest().unwrap().id.0, 1);
+        // An opened window starts with a copy of its opener's session.
+        let secondary = Lease::new(
+            ids.reserve(),
+            Arc::new(|_| true),
+            Some(primary.handle.clone()),
+            true,
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (mut other, _, _updates) = start(&secondary);
+                assert_eq!(other.eval(r#"
+                    const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+                    const inherited = w.sessionStorage.preview;
+                    w.sessionStorage.preview = 'second';
+                    [inherited,sessionStorage.preview]
+                "#).unwrap(), r#"["first","second"]"#);
+            }).join().unwrap();
+        });
+        assert_eq!(
+            first
+                .eval("frame.contentWindow.sessionStorage.preview")
+                .unwrap(),
+            r#""first""#
+        );
+    }
+
+    #[test]
     fn reserve_before_creation_and_invalidate_all_handles_on_close_or_failure() {
         let (send, receive) = mpsc::channel();
         let ids = Ids::default();
