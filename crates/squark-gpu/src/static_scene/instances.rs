@@ -8,8 +8,7 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use squark_paint::{
     BorderStyle, ClipId, ClipShape, CommittedFrame, EffectId, GradientGeometry, ImageSource,
-    InversePlane, Matrix, PaintColor, Primitive, PropertyRefs, RoundedRect, SamplingMode,
-    resolve_gradient,
+    InversePlane, Matrix, Primitive, PropertyRefs, RoundedRect, SamplingMode, resolve_gradient,
 };
 use squark_types::{
     Point, Rect, Size,
@@ -149,6 +148,41 @@ pub(super) struct Prepared {
     pub masks: Vec<Masks>,
 }
 
+fn border_instance(
+    mut draw: Instance,
+    shape: RoundedRect,
+    sides: [squark_paint::BorderSide; 4],
+    world: Matrix,
+    scale: f32,
+) -> Option<Instance> {
+    draw.flags[2] = 1;
+    let mut outer = shape;
+    draw.params = sides.map(|side| side.width.max(0.0));
+    let mut inner = shape.inset(draw.params);
+    if pixel_aligned(world, scale) {
+        let snapped = snap_rect(outer.rect, scale);
+        if snapped.size.width <= 0.0 || snapped.size.height <= 0.0 {
+            return None;
+        }
+        // The curved corners keep analytic coverage. Snap the
+        // straight outer and inner edges in the same paint space.
+        outer = RoundedRect::new(snapped, outer.radii);
+        inner = RoundedRect::new(snap_rect(inner.rect, scale), inner.radii);
+        draw.params = [
+            inner.rect.origin.y - outer.rect.origin.y,
+            outer.rect.max_x() - inner.rect.max_x(),
+            outer.rect.max_y() - inner.rect.max_y(),
+            inner.rect.origin.x - outer.rect.origin.x,
+        ];
+        draw.bounds = rect(inflate(outer.rect, 1.0 / scale));
+    }
+    draw.shape(outer);
+    draw.inner(inner);
+    draw.extra = sides.map(|side| border_style(side.style) as f32);
+    draw.colors = sides.map(|side| srgb(side.color));
+    Some(draw)
+}
+
 impl Prepared {
     pub fn new(
         device: &wgpu::Device,
@@ -263,44 +297,43 @@ impl Prepared {
                     draw.colors[0] = srgb(*color);
                     scene.push(draw, props.effect, 0, scissor);
                 }
-                Primitive::Scrollbar { scroll, axis } => {
-                    let node = &scrolls[scroll.0 as usize];
-                    let thumb = node.scrollbar_thumb(*axis, item.bounds);
-                    for (rect, gray) in [(item.bounds, 241.0 / 255.0), (thumb, 193.0 / 255.0)] {
-                        let mut bar = draw;
-                        bar.bounds = self::rect(inflate(rect, 1.0 / scale));
-                        bar.shape(RoundedRect::new(rect, Default::default()));
-                        bar.colors[0] = srgb(PaintColor::srgb([gray, gray, gray, 1.0]));
-                        scene.push(bar, props.effect, 0, scissor);
-                    }
+                Primitive::Scrollbar {
+                    scroll,
+                    bar,
+                    interaction,
+                } => {
+                    let world = scene.matrices[props.transform.0 as usize];
+                    bar.paint(
+                        item.bounds,
+                        &scrolls[scroll.0 as usize],
+                        *interaction,
+                        scale,
+                        |shape, color, sides| {
+                            if shape.rect.size.width <= 0.0 || shape.rect.size.height <= 0.0 {
+                                return;
+                            }
+                            let shape = snap_shape(shape, world, scale);
+                            let mut part = draw;
+                            part.bounds = rect(inflate(shape.rect, 1.0 / scale));
+                            if color.rgba[3] > 0.0 {
+                                part.shape(shape);
+                                part.colors[0] = srgb(color);
+                                scene.push(part, props.effect, 0, scissor);
+                            }
+                            if sides.iter().any(|side| side.width > 0.0)
+                                && let Some(border) =
+                                    border_instance(part, shape, sides, world, scale)
+                            {
+                                scene.push(border, props.effect, 0, scissor);
+                            }
+                        },
+                    );
                 }
                 Primitive::Border { shape, sides } => {
-                    draw.flags[2] = 1;
-                    let mut outer = *shape;
-                    draw.params = sides.map(|side| side.width.max(0.0));
-                    let mut inner = shape.inset(draw.params);
-                    if pixel_aligned(scene.matrices[props.transform.0 as usize], scale) {
-                        let snapped = snap_rect(outer.rect, scale);
-                        if snapped.size.width <= 0.0 || snapped.size.height <= 0.0 {
-                            continue;
-                        }
-                        // The curved corners keep analytic coverage. Snap the
-                        // straight outer and inner edges in the same paint space.
-                        outer = RoundedRect::new(snapped, outer.radii);
-                        inner = RoundedRect::new(snap_rect(inner.rect, scale), inner.radii);
-                        draw.params = [
-                            inner.rect.origin.y - outer.rect.origin.y,
-                            outer.rect.max_x() - inner.rect.max_x(),
-                            outer.rect.max_y() - inner.rect.max_y(),
-                            inner.rect.origin.x - outer.rect.origin.x,
-                        ];
-                        draw.bounds = rect(inflate(outer.rect, 1.0 / scale));
+                    let world = scene.matrices[props.transform.0 as usize];
+                    if let Some(border) = border_instance(draw, *shape, *sides, world, scale) {
+                        scene.push(border, props.effect, 0, scissor);
                     }
-                    draw.shape(outer);
-                    draw.inner(inner);
-                    draw.extra = sides.map(|side| border_style(side.style) as f32);
-                    draw.colors = sides.map(|side| srgb(side.color));
-                    scene.push(draw, props.effect, 0, scissor);
                 }
                 Primitive::Shadow { shape, shadow } => {
                     draw.flags[2] = 2;
