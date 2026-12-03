@@ -209,17 +209,18 @@ fn real_frame_runner(
     origin: Instant,
 ) -> (
     DocumentRunner<'_>,
+    Arc<FrameMailbox>,
     mpsc::Receiver<squark_types::render::ResourceMessage>,
 ) {
     support::initialize_v8();
     let (resources, updates) = resource_channel();
-    let painter = |resources| Box::new(Painter::new(Arc::default(), resources));
+    let mailbox = Arc::<FrameMailbox>::default();
     let runner = DocumentRunner::new_with_frame_factory(
         options(origin, true),
         pack.entry(DOCUMENT_PATH).unwrap().bytes,
         sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
         Box::new(StaticDocument::from_pack(pack, URL.parse().unwrap(), resources.clone()).unwrap()),
-        painter(resources.clone()),
+        Box::new(Painter::new(mailbox.clone(), resources.clone())),
         Instant::now,
         Default::default(),
         Some(Box::new(move |root, quirks, base| {
@@ -230,19 +231,19 @@ fn real_frame_runner(
                     StaticDocument::blank(pack, root, quirks, base.clone(), resources.clone())
                         .unwrap(),
                 ),
-                painter: painter(resources),
+                painter: Box::new(Painter::new(Arc::default(), resources)),
             })
         })),
     )
     .unwrap();
-    (runner, updates)
+    (runner, mailbox, updates)
 }
 
 #[test]
 fn same_origin_adoption_preserves_wrappers_reactions_and_engine_ownership() {
     let pack = domparser_tests::open_basic_pack();
     let origin = Instant::now();
-    let (mut runner, _updates) = real_frame_runner(&pack, origin);
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
     assert_eq!(runner.eval(r#"
         const childWindow = document.body.appendChild(document.createElement('iframe')).contentWindow;
         const child = childWindow.document, reactions = [];
@@ -278,7 +279,7 @@ fn same_origin_adoption_preserves_wrappers_reactions_and_engine_ownership() {
 fn child_layout_reads_flush_resized_ancestors_in_the_same_task() {
     let pack = domparser_tests::open_basic_pack();
     let origin = Instant::now();
-    let (mut runner, _updates) = real_frame_runner(&pack, origin);
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
     assert_eq!(
         runner
             .eval(
@@ -324,7 +325,7 @@ fn child_layout_reads_flush_resized_ancestors_in_the_same_task() {
 #[test]
 fn related_realms_clone_into_the_receiver_and_reject_foreign_dom_objects() {
     let pack = domparser_tests::open_basic_pack();
-    let (mut runner, _updates) = real_frame_runner(&pack, Instant::now());
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, Instant::now());
     assert_eq!(runner.eval(r#"
         const owner = document.body.appendChild(document.createElement('iframe'));
         const child = owner.contentWindow, foreign = child.document.body;
@@ -341,7 +342,7 @@ fn related_realms_clone_into_the_receiver_and_reject_foreign_dom_objects() {
 #[test]
 fn attached_and_navigated_frames_share_the_window_session() {
     let pack = domparser_tests::open_basic_pack();
-    let (mut runner, _updates) = real_frame_runner(&pack, Instant::now());
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, Instant::now());
     assert_eq!(
         runner
             .eval(
@@ -373,7 +374,7 @@ fn attached_and_navigated_frames_share_the_window_session() {
 fn scroll_echo_reaches_only_the_addressed_frame_generation() {
     use squark_types::DocumentId;
     let pack = domparser_tests::open_basic_pack();
-    let (mut runner, _updates) = real_frame_runner(&pack, Instant::now());
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, Instant::now());
     runner
         .eval(
             r#"
@@ -412,5 +413,63 @@ fn scroll_echo_reaches_only_the_addressed_frame_generation() {
             .eval("[scrollY, replacement.contentWindow.scrollY, right.contentWindow.scrollY]")
             .unwrap(),
         "[0,0,45]"
+    );
+}
+
+#[test]
+fn a_child_only_change_and_removal_reach_one_window_mailbox() {
+    use squark_paint::{Damage, HitSnapshot, hit_test};
+    use squark_types::DocumentId;
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.style.cssText = 'position:absolute;left:20px;top:30px;width:100px;height:80px;border:0';
+        const d = f.contentDocument;
+        const block = d.body.appendChild(d.createElement('div'));
+        block.style.cssText = 'position:fixed;left:5px;top:5px;width:40px;height:30px;background:red';
+    "#).unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    let first = mailbox.take_latest().unwrap();
+    assert_eq!(first.id, FrameId(1));
+    let point = Point { x: 40., y: 50. };
+    let hit = hit_test(&HitSnapshot::new(&first), point).unwrap();
+    assert_ne!(hit.document, DocumentId::ROOT);
+    assert_eq!(hit.local, Point { x: 20., y: 20. });
+    assert_eq!(
+        runner
+            .eval("[document.elementFromPoint(40,50)===f, d.elementFromPoint(20,20)===block]")
+            .unwrap(),
+        "[true,true]"
+    );
+    runner.eval("block.style.backgroundColor='blue'").unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    let changed = mailbox.take_latest().unwrap();
+    assert_eq!(changed.id, FrameId(2));
+    assert!(
+        matches!(&changed.frame.damage, Damage::Rects {base,rects} if *base == first.id && !rects.is_empty() && rects.iter().all(|rect| rect.contains(point)))
+    );
+    runner.frame(tick(origin, 3, 48)).unwrap();
+    let same = mailbox.take_latest().unwrap();
+    assert!(Arc::ptr_eq(
+        &same.frame.display_list,
+        &changed.frame.display_list
+    ));
+    runner.eval("f.remove()").unwrap();
+    runner.frame(tick(origin, 4, 64)).unwrap();
+    let removed = mailbox.take_latest().unwrap();
+    assert_eq!(removed.id, FrameId(4));
+    assert!(
+        removed
+            .frame
+            .display_list
+            .iter()
+            .all(|i| i.document == DocumentId::ROOT)
+    );
+    assert!(
+        hit_test(&HitSnapshot::new(&removed), point)
+            .is_none_or(|item| item.document == DocumentId::ROOT)
     );
 }

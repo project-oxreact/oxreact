@@ -883,14 +883,9 @@ impl<'engine> DocumentRunner<'engine> {
             })?;
             self.shutdown.check()?;
         }
+        self.sync_frame_tree();
+        let frame = self.isolate.commit_window(self.realm.key, &tick)?;
         self.enter(|scope, realm| {
-            let frame = with_bridge(scope, |bridge| {
-                let (fragments, mirror) = bridge.engine.snapshot();
-                bridge
-                    .painter
-                    .commit(&tick, fragments, mirror)
-                    .map_err(DocumentError::Paint)
-            })?;
             realm.finish_render(scope, intersections.clone())?;
             Ok(FrameResult {
                 frame,

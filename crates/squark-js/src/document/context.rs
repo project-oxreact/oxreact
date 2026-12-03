@@ -129,6 +129,26 @@ impl<'engine> DocumentIsolate<'engine> {
         realm
     }
 
+    pub(super) fn commit_window(
+        &self,
+        root: ContextKey,
+        tick: &squark_types::render::FrameTick,
+    ) -> Result<squark_types::render::FrameId, DocumentError> {
+        let mut bridge = self.bridges[&root].borrow_mut();
+        let Bridge {
+            engine, painter, ..
+        } = &mut *bridge;
+        let (fragments, mirror) = engine.snapshot();
+        let mut commit = |children: &[squark_types::render::EmbeddedDocument<'_>]| {
+            painter.commit_documents(tick, fragments, mirror, children)
+        };
+        match &self.frames {
+            Some(tree) => tree.with_snapshots(commit),
+            None => commit(&[]),
+        }
+        .map_err(DocumentError::Paint)
+    }
+
     pub(super) fn retire(&mut self, mut realm: Realm) {
         let key = realm.key;
         self.enter(&mut realm, |scope, _| {
