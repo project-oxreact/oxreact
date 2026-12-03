@@ -137,6 +137,9 @@ packages) and the Rust crates share one version number.
   until `drop`.
 - An iframe with an invalid `src` has a readable `about:blank` document,
   whose URL becomes `about:blank#blocked` after `load`, as in Chromium.
+- Garbage collection could release the first child inserted into a
+  document created by script (with `DOMParser`, `createHTMLDocument` or
+  `new Document()`) while it was still attached, terminating the runtime.
 
 ## [0.3.0] - 2026-12-01
 
