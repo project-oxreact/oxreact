@@ -606,3 +606,53 @@ fn opacity_zero_paints_nothing_but_still_takes_hits() {
     hits.sort_unstable();
     assert_eq!(hits, [node(2), node(3), node(4), node(5)]);
 }
+
+#[test]
+fn removing_a_document_invalidates_only_its_own_display_item() {
+    use crate::{CommittedFrame, Damage, frame_damage};
+    use squark_types::{
+        DocumentId,
+        render::{FrameId, Viewport},
+    };
+
+    let make_frame = |documents: &[(DocumentId, f32)]| {
+        let scene = tree([fragment(1, None, &[], PaintValues::default())]);
+        let mut frame = build_resolved_frame(&scene, &Mirror::default(), ResourceSeq(0)).unwrap();
+        let items = Arc::get_mut(&mut frame.display_list).unwrap();
+        for &(document, x) in documents {
+            let mut local = fragment(1, None, &[], ink());
+            local.border_box = Rect::new(x, 10.0, 20.0, 20.0);
+            let mut child =
+                build_resolved_frame(&tree([local]), &Mirror::default(), ResourceSeq(0)).unwrap();
+            let child_items = Arc::get_mut(&mut child.display_list).unwrap();
+            assert_eq!(child_items.len(), 1);
+            child_items[0].document = document;
+            items.append(child_items);
+        }
+        frame
+    };
+    let viewport = Viewport {
+        css: Size {
+            width: 200.0,
+            height: 100.0,
+        },
+        device: [200, 100],
+        scale: 1.0,
+        epoch: 1,
+    };
+    let left = (DocumentId(1), 10.0);
+    let right = (DocumentId(2), 150.0);
+    let previous = CommittedFrame {
+        id: FrameId(1),
+        viewport,
+        frame: make_frame(&[left, right]),
+        publication: None,
+    };
+    assert_eq!(
+        frame_damage(&previous, viewport, &make_frame(&[right])),
+        Damage::Rects {
+            base: previous.id,
+            rects: Box::new([Rect::new(9.0, 9.0, 22.0, 22.0)]),
+        }
+    );
+}
