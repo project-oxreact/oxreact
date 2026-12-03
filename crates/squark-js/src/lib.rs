@@ -10,6 +10,7 @@ mod broadcast;
 /// Resources shared by related windows and inherited by their frames and workers.
 #[derive(Clone, Default, Debug)]
 pub struct AppOrigins {
+    pub blobs: BlobRegistry,
     broadcast: broadcast::BroadcastHub,
     storage: storage::StorageAreas,
 }

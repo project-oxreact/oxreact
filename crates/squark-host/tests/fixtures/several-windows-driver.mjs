@@ -129,8 +129,16 @@ try {
     for (const k of ["a","b"]) {const r = tx.objectStore("items").get(k); r.onsuccess = () => keys.push(r.result);} true`);
   await until(() => evaluate(child, "keys.length === 2"), "both writes survived upgrade");
   assert.deepEqual(await evaluate(child, "keys"), ["a","b"]);
+  const blobUrl = await evaluate(editor, "URL.createObjectURL(new Blob(['from editor']))");
+  await evaluate(child, `globalThis.blobUrl = ${JSON.stringify(blobUrl)}, globalThis.blobText = null,
+    fetch(blobUrl).then(r => r.text()).then(s => blobText = s), true`);
+  await until(() => evaluate(child, "blobText === 'from editor'"), "shared object URL");
   await evaluate(child, "editor.close(), true");
   await until(() => evaluate(child, "editor.closed"), "closed proxy");
+  // Removing the native window precedes joining its document thread. A fetch
+  // that already captured the bytes may finish while that thread shuts down.
+  await until(() => evaluate(child, `if (!globalThis.revoked)
+    fetch(blobUrl).catch(() => globalThis.revoked = true); Boolean(globalThis.revoked)`), "creator teardown revoked object URL");
   assert.equal(await evaluate(child, "open('/private', 'editor', 'noreferrer') === null"), true);
   const {windowId: privateId} = await readyOther();
   assert.deepEqual(await evaluate(privateId, "[window.opener === null, sessionStorage.getItem('draft')]"), [true, null]);

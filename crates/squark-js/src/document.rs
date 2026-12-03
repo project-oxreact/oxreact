@@ -268,6 +268,7 @@ struct Realm {
 
 pub struct DocumentRunner<'engine> {
     origins: crate::AppOrigins,
+    blobs: crate::BlobRegistry,
     session: Arc<squark_types::host::WindowSession>,
     realm: Realm,
     children: Vec<Realm>,
@@ -337,6 +338,7 @@ impl<'engine> DocumentRunner<'engine> {
         }
         let session = sources.session.clone();
         let origins = sources.origins.clone();
+        let blobs = sources.blobs.clone();
         let mut isolate = DocumentIsolate::new();
         let mut realm = isolate.bootstrap(RealmInit {
             options,
@@ -358,6 +360,7 @@ impl<'engine> DocumentRunner<'engine> {
         })?;
         Ok(Self {
             origins,
+            blobs,
             session,
             children: Vec::new(),
             next_turn: 0,

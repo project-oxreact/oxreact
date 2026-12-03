@@ -22,6 +22,7 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<ChildDocumentId, DocumentError> {
         self.shutdown.check()?;
         sources.origins = self.origins.clone();
+        sources.blobs = self.blobs.clone();
         sources.session = self.session.clone();
         sources.native = None;
         sources.host_requests = None;

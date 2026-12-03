@@ -11,7 +11,7 @@ use std::{
 use squark_assets::Pack;
 use squark_compositor::Painter;
 use squark_js::{
-    BlobRegistry, DocumentShutdown, ScriptSources,
+    DocumentShutdown, ScriptSources,
     document::{DocumentOptions, DocumentRunner, DocumentTask, InitialViewport},
 };
 use squark_layout::StaticDocument;
@@ -243,7 +243,7 @@ pub(crate) fn runner(
         Some(window) => (window.location, Some(window.context), window.origins),
         None => (entry, None, Default::default()),
     };
-    let registry = BlobRegistry::default();
+    let registry = origins.blobs.for_document(&url);
     let engine_registry = registry.clone();
     let engine = StaticDocument::from_pack(pack, url.clone(), resources)
         .map_err(|error| failure("DocumentError", error))?
