@@ -84,7 +84,10 @@ function associate(state: State, range: Range | null, backward: boolean, control
   state.range = range;
   state.backward = backward;
   state.control = control;
-  if (range !== null) watchRange(range, () => rangeChanged(state, range));
+  if (range !== null) watchRange(range, cause => {
+    if (cause === "script") rangeChanged(state, range);
+    else if (cause === "characterData") scheduleDocument(state);
+  });
 }
 
 /** A script moved the selection's range with a Range method. */

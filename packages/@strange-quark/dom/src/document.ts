@@ -2009,8 +2009,10 @@ export function queueDocumentTask(document: Document, task: () => void): void {
   const host = documents.get(document)!.bindings;
   if (host !== undefined) host.postTask(task);
   else {
-    const view = document.defaultView as { setTimeout?: (callback: () => void, delay: number) => void } | null;
-    if (view?.setTimeout !== undefined) view.setTimeout(task, 0);
+    type Timers = { setTimeout?: (callback: () => void, delay: number) => void };
+    const view = document.defaultView as Timers | null;
+    const timers = view?.setTimeout ? view : globalThis as Timers;
+    if (timers.setTimeout) timers.setTimeout(task, 0);
     else Promise.resolve().then(task);
   }
 }
