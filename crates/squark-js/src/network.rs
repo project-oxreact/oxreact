@@ -18,7 +18,7 @@ use crate::{
     context_slots::ContextSlots,
     loader::{self, ScriptSources},
     shutdown::STORAGE_CLOSE_BUDGET,
-    storage::{Change, Storage},
+    storage::{Change, Mutation, Storage, apply_change},
 };
 
 #[derive(Default, Deserialize)]
@@ -620,54 +620,32 @@ fn storage_commit(
     args: FunctionCallbackArguments<'_>,
     mut result: ReturnValue<'_>,
 ) {
-    let key = utf16(scope, args.get(0));
-    let value = utf16(scope, args.get(1));
-    let change = match (&key, &value) {
+    let change = match (utf16(scope, args.get(0)), utf16(scope, args.get(1))) {
         (None, _) => Change::Clear,
-        (Some(k), None) => Change::Remove(k.clone()),
-        (Some(k), Some(v)) => Change::Set(k.clone(), v.clone()),
+        (Some(key), None) => Change::Remove(key),
+        (Some(key), Some(value)) => Change::Set(key, value),
     };
     let net = network(scope);
     let is_session = args.get(3).is_true();
     let listener = net.storage_listeners[usize::from(is_session)];
     let area = net.area.clone();
-    // Serialize read, mutation and notification across the app's documents.
+    // Enqueue peer notifications in mutation order across the origin's documents.
     let mut area = area.lock().unwrap();
-    let mut session = net.session.lock().unwrap();
-    let mut disk;
-    let entries = if is_session {
-        session.entry(net.origin.clone()).or_default()
+    let mutation = if is_session {
+        let mut session = net.session.lock().unwrap();
+        apply_change(session.entry(net.origin.clone()).or_default(), &change)
     } else if let Some(storage) = &net.storage {
-        let Ok(entries) = storage.read() else { return };
-        disk = entries;
-        &mut disk
-    } else {
-        &mut area.entries
-    };
-    let old = key.as_ref().and_then(|k| {
-        entries
-            .iter()
-            .find(|(name, _)| name == k)
-            .map(|(_, v)| v.clone())
-    });
-    if if key.is_none() {
-        entries.is_empty()
-    } else {
-        old == value
-    } {
-        result.set_bool(true);
-        return;
-    }
-    if !is_session && let Some(storage) = &net.storage {
-        if storage.commit(change).is_err() {
+        let Ok(mutation) = storage.commit(change) else {
             return;
-        }
+        };
+        mutation
     } else {
-        crate::storage::apply_change(entries, &change);
-    }
-    drop(session);
-    if let Some(listener) = listener {
-        let old = old
+        apply_change(&mut area.entries, &change)
+    };
+    if let Mutation::Changed { old_value } = mutation
+        && let Some(listener) = listener
+    {
+        let old = old_value
             .and_then(|v| two_byte(scope, &v))
             .map(Into::into)
             .unwrap_or_else(|| v8::null(scope).into());
