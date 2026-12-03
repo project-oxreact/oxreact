@@ -84,8 +84,13 @@ impl Bridge<'_> {
             );
         }
         self.update_scroll()?;
-        self.shutdown
-            .engine(self.engine.query(&self.input.as_input(), query))
+        let value = self
+            .shutdown
+            .engine(self.engine.query(&self.input.as_input(), query))?;
+        if matches!(query, Query::RevealCaret { .. }) && matches!(value, QueryValue::Bool(true)) {
+            self.scroll_dirty = true;
+        }
+        Ok(value)
     }
 
     pub fn layout(&mut self) -> Result<(), DocumentError> {

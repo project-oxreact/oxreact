@@ -52,6 +52,17 @@ function cache(state: ScrollState, owner: Owner, next: Offset): void {
   state.events.add(owner);
 }
 
+/** A caret reveal can scroll more than one ancestor before the next frame delivery. */
+export function syncCaretScroll(document: Document, leaf: Element | null): void {
+  const state = states.get(document);
+  if (!state) return;
+  for (let element = leaf; element; element = element.parentElement) {
+    const owner = scrollOwner(element);
+    if (owner !== document) cache(state, owner, readScrollOffset(owner));
+  }
+  cache(state, document, readScrollOffset(document));
+}
+
 function coordinate(value: unknown): number {
   const number = Number(value);
   if (!Number.isFinite(number) || number === 0) return 0;

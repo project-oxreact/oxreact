@@ -3,6 +3,9 @@
 import { DragController, dragSource } from "./drag.js";
 import { beginDocumentPress, updateDocumentPress } from "./editing/pointer.js";
 import type { DocumentPress } from "./editing/pointer.js";
+import { editingHostFor } from "./editing/host.js";
+import { movementKeybinding } from "./editing/keybindings.js";
+import { moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
@@ -470,6 +473,11 @@ class InputController {
         this.setSpaceTarget(target);
       }
       if (type === "keyup" && target !== previousSpaceTarget) return false;
+    }
+    if (target?.isConnected && this.document.defaultView && target === focusedElement(this.document, false) && editingHostFor(target) === target) {
+      const os = this.os === "macos" || this.os === "windows" ? this.os : "linux";
+      const move = movementKeybinding(os, "host", event);
+      if (move && moveDocumentSelection(this.document, move.alter, move.direction, move.granularity, true)) return true;
     }
     return target !== null && keyboardDefault(this.document, target, event, time, text);
   }

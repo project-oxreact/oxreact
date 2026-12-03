@@ -1373,3 +1373,88 @@ fn synchronous_reads_observe_the_directed_document_selection_in_the_mirror() {
     assert_eq!(read("sel.collapse(host, 0)").unwrap().focus, (host, 0));
     assert_eq!(read("sel.removeAllRanges()"), None);
 }
+
+#[test]
+fn host_navigation_keys_apply_after_dispatch_without_editing() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner.eval(r#"
+        const h=document.body.appendChild(document.createElement('div'));
+        h.contentEditable='true'; h.style.cssText='font:16px/20px monospace;width:200px;height:24px;overflow:auto';
+        h.innerHTML='<div>one two three</div><div>x</div><div>one two three</div>';
+        const a=h.firstChild.firstChild,b=h.children[1].firstChild,c=h.lastChild.firstChild;
+        const s=getSelection(), events=[];
+        h.addEventListener('beforeinput',e=>events.push(e.type)); h.addEventListener('input',e=>events.push(e.type));
+        h.focus(); s.collapse(a,0);
+    "#).unwrap();
+    let press = |r: &mut DocumentRunner<'_>, key: &str, modifiers: Modifiers, repeat, composing| {
+        let mut task = input(
+            BODY,
+            origin,
+            1,
+            Input::Key {
+                kind: KeyKind::Down,
+                key: key.into(),
+                code: key.into(),
+                location: 0,
+                repeat,
+                composing,
+            },
+        );
+        task.modifiers = modifiers;
+        r.input(&task).unwrap();
+    };
+    let word = Modifiers {
+        shift: true,
+        ctrl: !cfg!(target_os = "macos"),
+        alt: cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    press(&mut runner, "ArrowRight", word, false, false);
+    assert_eq!(
+        runner
+            .eval("[s.anchorNode===a,s.anchorOffset,s.focusOffset]")
+            .unwrap(),
+        if cfg!(target_os = "windows") {
+            "[true,0,4]"
+        } else {
+            "[true,0,3]"
+        }
+    );
+    runner.eval("s.collapse(a,7)").unwrap();
+    press(&mut runner, "ArrowDown", Default::default(), false, false);
+    assert_eq!(
+        runner.eval("[s.focusNode===b,s.focusOffset]").unwrap(),
+        "[true,1]"
+    );
+    press(&mut runner, "ArrowDown", Default::default(), true, false);
+    assert_eq!(
+        runner
+            .eval("[s.focusNode===c,s.focusOffset,h.scrollTop>0]")
+            .unwrap(),
+        "[true,7,true]"
+    );
+    let edge = if cfg!(target_os = "macos") {
+        "ArrowRight"
+    } else {
+        "End"
+    };
+    press(
+        &mut runner,
+        edge,
+        Modifiers {
+            meta: cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+        false,
+        false,
+    );
+    assert_eq!(runner.eval("s.focusOffset").unwrap(), "13");
+    runner
+        .eval("h.addEventListener('keydown',e=>e.preventDefault(),{once:true})")
+        .unwrap();
+    press(&mut runner, "ArrowLeft", Default::default(), false, false);
+    press(&mut runner, "ArrowLeft", Default::default(), false, true);
+    assert_eq!(runner.eval("[s.focusOffset,events]").unwrap(), "[13,[]]");
+}

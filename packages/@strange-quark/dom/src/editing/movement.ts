@@ -2,6 +2,7 @@
 import { connectedInputTarget, nativeRead, nodeId } from "../document.js";
 import type { Document, Element, Node } from "../document.js";
 import { nodeRoot } from "../range.js";
+import { syncCaretScroll } from "../scroll.js";
 
 export type Point = { node: Node; offset: number; upstream: boolean };
 export type Navigation = { anchorUpstream: boolean; upstream: boolean; xHint: number | null };
@@ -23,5 +24,7 @@ export function measureMove(document: Document, anchor: Point, from: Point, scop
 }
 
 export function revealMove(host: Element, point: Point): void {
-  nativeRead(host, 17, [nodeId(point.node), point.offset]);
+  if (nativeRead(host, 17, [nodeId(point.node), point.offset])) {
+    syncCaretScroll(host.ownerDocument, point.node.nodeType === 1 ? point.node as Element : point.node.parentElement);
+  }
 }

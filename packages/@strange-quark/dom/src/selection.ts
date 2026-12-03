@@ -177,6 +177,7 @@ export function moveDocumentSelection(document: Document, alter: string, directi
   const anchor = { node: selection.anchorNode!, offset: selection.anchorOffset, upstream: state.navigation.anchorUpstream };
   const from = { node: selection.focusNode!, offset: selection.focusOffset, upstream: state.navigation.upstream };
   const host = editingHostFor(from.node);
+  if (reveal && (host === null || host !== focusedElement(document, false))) return false;
   const moved = measureMove(document, anchor, from, host, alter, direction, granularity, state.navigation.xHint);
   if (moved === null) return false;
   const focus = moved.focus;
