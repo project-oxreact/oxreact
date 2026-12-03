@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod context;
 mod registry;
 mod state;
 
@@ -248,6 +249,9 @@ impl OpenReply {
 }
 
 enum Event {
+    OpenAuxiliary(context::Lease, url::Url),
+    FocusWindow(AppWindowId),
+    CloseAuxiliary(AppWindowId),
     OpenWindow(WindowOptions, OpenWindowReply),
     FirstPresent(WindowAddress),
     Update(WindowAddress, WindowUpdate),
@@ -261,6 +265,7 @@ enum Event {
 
 #[derive(Clone)]
 struct WindowProxy {
+    context: Arc<context::Context>,
     location: url::Url,
     events: EventLoopProxy<Event>,
     address: WindowAddress,
@@ -397,6 +402,7 @@ impl App {
         events: &ActiveEventLoop,
         options: WindowOptions,
         location: url::Url,
+        reserved: Option<context::Lease>,
     ) -> Result<WindowAddress, HostError> {
         let in_use = |label: &str| self.windows.any(|window| window.label == label);
         let label = match options.label.as_deref() {
@@ -409,7 +415,10 @@ impl App {
             }
             Some(label) => label.to_owned(),
             None if self.windows.primary().is_none() => "main".into(),
-            None => (self.windows.next_id().0.get()..)
+            None => (reserved.as_ref().map_or_else(
+                || self.windows.ids.last() + 1,
+                |lease| lease.handle.id.0.get(),
+            )..)
                 .map(|id| format!("window-{id}"))
                 .find(|label| !in_use(label))
                 .expect("window labels exhausted"),
@@ -430,52 +439,69 @@ impl App {
                 .map_err(|error| failure("WindowError", error))?,
         );
         drop(window_start);
-        self.windows.insert(window.id(), |address| {
-            let proxy = WindowProxy {
-                location,
-                events: self.proxy.clone(),
-                address,
-            };
-            let stores = ControlStores {
-                clipboard: self.clipboard.clone(),
-                file_dialogs: self.file_dialogs.clone(),
-                fullscreen: RecordedFullscreen::default(),
-            };
-            let native = self
-                .native
-                .as_ref()
-                .map(|root| {
-                    let dialogs = if self.request.test_control.is_some() {
-                        ModuleDialogs::Queued(stores.file_dialogs.clone())
-                    } else {
-                        ModuleDialogs::System
-                    };
-                    root.bind_window(
-                        address.id(),
-                        proxy.window_sink(),
-                        dialogs,
-                        proxy.opener(label.clone()),
-                    )
-                })
-                .transpose()?;
-            let threads = Threads::start(
-                Arc::clone(&window),
-                Arc::clone(&self.pack),
-                Arc::clone(&self.graphics),
-                native.clone(),
-                &proxy,
-                self.request.test_control.as_ref().map(|_| stores.clone()),
-                system,
+        let lease = reserved.unwrap_or_else(|| {
+            let events = self.proxy.clone();
+            context::Lease::new(
+                self.windows.ids.reserve(),
+                Arc::new(move |event| events.send_event(event).is_ok()),
+                None,
+                false,
             )
-            .inspect_err(|_| {
-                if let Some(native) = &native {
-                    native.dispatcher.detach();
-                }
-            })?;
-            Ok(WindowState::new(
-                window, label, threads, proxy, native, stores,
-            ))
-        })
+        });
+        let context = Arc::new(context::Context::new(
+            self.windows.ids.clone(),
+            &lease,
+            self.entry.clone(),
+            self.pack.clone(),
+        ));
+        self.windows
+            .insert_reserved(window.id(), lease.handle.id, |address| {
+                let proxy = WindowProxy {
+                    context,
+                    location,
+                    events: self.proxy.clone(),
+                    address,
+                };
+                let stores = ControlStores {
+                    clipboard: self.clipboard.clone(),
+                    file_dialogs: self.file_dialogs.clone(),
+                    fullscreen: RecordedFullscreen::default(),
+                };
+                let native = self
+                    .native
+                    .as_ref()
+                    .map(|root| {
+                        let dialogs = if self.request.test_control.is_some() {
+                            ModuleDialogs::Queued(stores.file_dialogs.clone())
+                        } else {
+                            ModuleDialogs::System
+                        };
+                        root.bind_window(
+                            address.id(),
+                            proxy.window_sink(),
+                            dialogs,
+                            proxy.opener(label.clone()),
+                        )
+                    })
+                    .transpose()?;
+                let threads = Threads::start(
+                    Arc::clone(&window),
+                    Arc::clone(&self.pack),
+                    Arc::clone(&self.graphics),
+                    native.clone(),
+                    &proxy,
+                    self.request.test_control.as_ref().map(|_| stores.clone()),
+                    system,
+                )
+                .inspect_err(|_| {
+                    if let Some(native) = &native {
+                        native.dispatcher.detach();
+                    }
+                })?;
+                Ok(WindowState::new(
+                    window, label, threads, proxy, native, stores, lease,
+                ))
+            })
     }
 
     fn open(
@@ -486,7 +512,7 @@ impl App {
         reply: OpenReply,
     ) {
         let result = app_location(&self.entry, url, &self.pack)
-            .and_then(|location| self.start(events, options, location));
+            .and_then(|location| self.start(events, options, location, None));
         match result {
             Ok(address) => {
                 self.opening.insert(address, reply);
@@ -664,6 +690,7 @@ impl ApplicationHandler<Event> for App {
                     ..Default::default()
                 },
                 self.entry.clone(),
+                None,
             )
         {
             self.error = Some(error);
@@ -679,6 +706,25 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            Event::OpenAuxiliary(lease, location) => {
+                if let Err(error) =
+                    self.start(events, WindowOptions::default(), location, Some(lease))
+                {
+                    eprintln!("squark-runtime: opening auxiliary window: {error}");
+                }
+            }
+            Event::FocusWindow(id) => {
+                if let Ok(address) = self.windows.lookup(Some(id))
+                    && let Some(window) = self.windows.get_mut(address)
+                {
+                    window.focus();
+                }
+            }
+            Event::CloseAuxiliary(id) => {
+                if let Ok(address) = self.windows.lookup(Some(id)) {
+                    self.request_close(address);
+                }
+            }
             Event::OpenWindow(options, reply) => {
                 self.open(events, options, None, OpenReply::Native(reply))
             }
@@ -916,6 +962,7 @@ impl Threads {
         };
         let window_sink = proxy.window_sink();
         let location = proxy.location.clone();
+        let window_context = proxy.context.clone();
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
         let document_shutdown = shutdown.clone();
@@ -926,6 +973,7 @@ impl Threads {
                 document,
                 HostRuntime {
                     location: Some(location),
+                    window_context: Some(window_context),
                     test_control,
                     clipboard,
                     file_dialogs,

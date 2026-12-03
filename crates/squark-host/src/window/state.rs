@@ -37,6 +37,7 @@ use crate::{
 };
 
 pub(super) struct WindowState {
+    lease: Option<super::context::Lease>,
     pub(super) label: String,
     window: Arc<Window>,
     pub(super) threads: Threads,
@@ -71,10 +72,12 @@ impl WindowState {
         proxy: WindowProxy,
         native: Option<NativeRuntime>,
         stores: ControlStores,
+        lease: super::context::Lease,
     ) -> Self {
         let size = window.inner_size();
         let scale = window.scale_factor();
         let mut state = Self {
+            lease: Some(lease),
             label,
             window,
             threads,
@@ -240,7 +243,12 @@ impl WindowState {
         }
     }
 
+    pub(super) fn focus(&self) {
+        self.window.focus_window();
+    }
+
     pub(super) fn retire(&mut self) {
+        self.lease.take();
         self.detach_native();
         self.window.set_visible(false);
         self.threads.begin_stop();

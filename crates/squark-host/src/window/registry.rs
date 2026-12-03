@@ -23,7 +23,7 @@ impl WindowAddress {
 
 pub(super) struct WindowRegistry<T> {
     windows: HashMap<WindowId, (WindowAddress, T)>,
-    generation: u64,
+    pub(super) ids: super::context::Ids,
     primary: Option<WindowAddress>,
 }
 
@@ -31,7 +31,7 @@ impl<T> WindowRegistry<T> {
     pub(super) fn new() -> Self {
         Self {
             windows: HashMap::new(),
-            generation: 0,
+            ids: Default::default(),
             primary: None,
         }
     }
@@ -40,30 +40,28 @@ impl<T> WindowRegistry<T> {
         self.primary
     }
 
-    pub(super) fn next_id(&self) -> AppWindowId {
-        AppWindowId(
-            self.generation
-                .checked_add(1)
-                .expect("window ID exhausted")
-                .try_into()
-                .unwrap(),
-        )
-    }
-
     pub(super) fn any(&self, predicate: impl Fn(&T) -> bool) -> bool {
         self.windows.values().any(|(_, window)| predicate(window))
     }
 
-    pub(super) fn insert<E>(
+    #[cfg(test)]
+    fn insert<E>(
         &mut self,
         id: WindowId,
         start: impl FnOnce(WindowAddress) -> Result<T, E>,
     ) -> Result<WindowAddress, E> {
-        let next = self.next_id();
+        self.insert_reserved(id, self.ids.reserve(), start)
+    }
+
+    pub(super) fn insert_reserved<E>(
+        &mut self,
+        id: WindowId,
+        next: AppWindowId,
+        start: impl FnOnce(WindowAddress) -> Result<T, E>,
+    ) -> Result<WindowAddress, E> {
         let Entry::Vacant(entry) = self.windows.entry(id) else {
             panic!("duplicate live window ID");
         };
-        self.generation = next.0.get();
         let address = WindowAddress { id, app_id: next };
         entry.insert((address, start(address)?));
         self.primary.get_or_insert(address);
@@ -92,7 +90,7 @@ impl<T> WindowRegistry<T> {
             .map(|(address, _)| *address)
             .ok_or(if requested.is_none() {
                 "primary window closed; supply windowId"
-            } else if id.0.get() <= self.generation {
+            } else if id.0.get() <= self.ids.last() {
                 "window closed"
             } else {
                 "unknown windowId"

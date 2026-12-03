@@ -102,6 +102,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
                     document,
                     HostRuntime {
                         location: None,
+                        window_context: None,
                         test_control: true,
                         clipboard: ClipboardMode::Memory(service_clipboard),
                         file_dialogs: FileDialogMode::Queued(service_file_dialogs),

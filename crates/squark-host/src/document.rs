@@ -102,6 +102,7 @@ impl<T> DocumentJoin<T> for ScopedJoinHandle<'_, T> {
 
 pub(crate) struct DocumentChannels {
     pub(crate) location: Option<Url>,
+    pub(crate) window_context: Option<Arc<dyn squark_types::host::WindowContext>>,
     pub(crate) resources: ResourceSender,
     pub(crate) host_requests: mpsc::Sender<HostRequest>,
     pub(crate) canvas: Option<crate::canvas::Backend>,
@@ -115,6 +116,7 @@ pub(crate) struct DocumentControl {
 
 pub(crate) struct HostRuntime {
     pub(crate) location: Option<Url>,
+    pub(crate) window_context: Option<Arc<dyn squark_types::host::WindowContext>>,
     pub(crate) test_control: bool,
     pub(crate) clipboard: ClipboardMode,
     pub(crate) file_dialogs: FileDialogMode,
@@ -217,6 +219,7 @@ pub(crate) fn runner(
     } = control;
     let DocumentChannels {
         location,
+        window_context,
         resources,
         host_requests,
         canvas,
@@ -241,7 +244,7 @@ pub(crate) fn runner(
                 .map(|asset| (asset.bytes, asset.mime))
         }));
     let sources_pack = Arc::clone(pack);
-    let sources = ScriptSources::new(
+    let mut sources = ScriptSources::new(
         move |path| {
             sources_pack
                 .entry(path)
@@ -252,6 +255,7 @@ pub(crate) fn runner(
     .with_blob_registry(registry.clone())
     .with_host_requests(host_requests)
     .with_shutdown(shutdown);
+    sources.window_context = window_context;
     let sources = if let Some(canvas) = canvas {
         sources.with_canvas_backend(canvas)
     } else {
@@ -336,6 +340,7 @@ pub(crate) fn run_packed(
         pipeline.painter,
         DocumentChannels {
             location: runtime.location,
+            window_context: runtime.window_context,
             resources: pipeline.resources,
             host_requests: host_service.sender(),
             canvas: pipeline.canvas,
@@ -462,6 +467,7 @@ mod tests {
             painter,
             DocumentChannels {
                 location: None,
+                window_context: None,
                 resources,
                 host_requests: host_service.sender(),
                 canvas: None,

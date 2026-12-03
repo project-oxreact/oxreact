@@ -26,6 +26,8 @@ type RuntimeLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 /// modules to these lookups. Keys are absolute canonical paths. Workers read
 /// the same lookups from their own threads.
 pub struct ScriptSources {
+    /// Top-level window capabilities. Workers have no browsing context.
+    pub window_context: Option<Arc<dyn squark_types::host::WindowContext>>,
     pack: Arc<PackLookup>,
     runtime: Arc<RuntimeLookup>,
     pub(crate) dev: bool,
@@ -44,6 +46,7 @@ impl ScriptSources {
         runtime: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         Self {
+            window_context: None,
             pack: Arc::new(pack),
             runtime: Arc::new(runtime),
             dev: false,
@@ -134,6 +137,7 @@ impl From<SharedSources> for ScriptSources {
     /// A worker compiles its modules without the document's code cache.
     fn from(shared: SharedSources) -> Self {
         Self {
+            window_context: None,
             pack: shared.pack,
             runtime: shared.runtime,
             dev: shared.dev,
