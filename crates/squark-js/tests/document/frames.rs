@@ -225,8 +225,17 @@ fn real_frame_runner(
     Arc<FrameMailbox>,
     mpsc::Receiver<squark_types::render::ResourceMessage>,
 ) {
-    support::initialize_v8();
     let (resources, updates) = resource_channel();
+    let (runner, mailbox) = frame_runner_on_stream(pack, origin, resources);
+    (runner, mailbox, updates)
+}
+
+fn frame_runner_on_stream(
+    pack: &Pack,
+    origin: Instant,
+    resources: squark_types::render::ResourceSender,
+) -> (DocumentRunner<'_>, Arc<FrameMailbox>) {
+    support::initialize_v8();
     let mailbox = Arc::<FrameMailbox>::default();
     let runner = DocumentRunner::new_with_frame_factory(
         options(origin, true),
@@ -249,7 +258,7 @@ fn real_frame_runner(
         })),
     )
     .unwrap();
-    (runner, mailbox, updates)
+    (runner, mailbox)
 }
 
 #[test]
@@ -934,4 +943,116 @@ fn tab_key_and_composition_follow_the_deepest_focused_document() {
         runner.eval("document.activeElement.value").unwrap(),
         r#""x""#
     );
+}
+
+#[test]
+fn private_child_keys_preserve_app_focus_and_retired_input_is_consumed() {
+    use super::input_tests::{key_task, pointer};
+    use squark_types::host::PointerKind;
+
+    let pack = domparser_tests::open_basic_pack();
+    let now = Instant::now();
+    let (resources, _updates) = resource_channel();
+    let (mut runner, mailbox) = frame_runner_on_stream(&pack, now, resources.clone());
+    runner
+        .eval(
+            r#"
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        frame.style.cssText = 'position:absolute;left:0;top:0;width:90px;height:90px;border:0';
+        const doc = frame.contentDocument;
+        doc.body.style.cssText = 'margin:0;height:90px;background:red';
+        const field = doc.body.appendChild(doc.createElement('input'));
+        field.focus();
+        let keys = [], blurs = 0, ups = 0;
+        field.onblur = () => ++blurs;
+        field.onkeydown = e => keys.push(e.key);
+        doc.body.onpointerdown = e => doc.body.setPointerCapture(e.pointerId);
+        doc.body.onpointerup = () => ++ups;
+        const focusState = () => [frames.length, document.activeElement === frame,
+            doc.activeElement === field, blurs, keys];
+    "#,
+        )
+        .unwrap();
+    runner.frame(tick(now, 1, 16)).unwrap();
+    let app_focus = mailbox.take_latest().unwrap().frame.focus;
+    assert_ne!(app_focus.active_document, squark_types::DocumentId::ROOT);
+    let menu_page = fixture(&[(
+        ScriptKind::InlineClassic,
+        r#"
+        document.body.appendChild(document.createElement('button')).focus();
+        document.addEventListener('keydown', event => {
+            sessionStorage.setItem('menu-key', event.key);
+            event.preventDefault();
+        });
+    "#,
+        URL,
+    )]);
+    let add_menu = |runner: &mut DocumentRunner<'_>| {
+        let menu_resources = resources.child_document().unwrap();
+        runner
+            .add_child_document(
+                URL.into(),
+                &menu_page,
+                sources(|_| None),
+                Box::new(Engine::new(Trace::default())),
+                Box::new(Painter::new(Arc::default(), menu_resources)),
+                tick(now, 1, 16).into(),
+            )
+            .unwrap()
+    };
+    let menu = add_menu(&mut runner);
+    let address = runner.child_document_id(menu).unwrap();
+    let mut key = key_task(now, "j", "KeyJ", 1);
+    key.document = address;
+    key.target = NodeId::NONE;
+    assert!(runner.input(&key).unwrap().default_prevented);
+    assert_eq!(
+        runner.eval("sessionStorage.getItem('menu-key')").unwrap(),
+        r#""j""#
+    );
+    runner.frame(tick(now, 2, 32)).unwrap();
+    assert_eq!(mailbox.take_latest().unwrap().frame.focus, app_focus);
+    assert_eq!(
+        runner.eval("focusState()").unwrap(),
+        r#"[1,true,true,0,[]]"#
+    );
+
+    assert!(runner.remove_child_document(menu));
+    let replacement = add_menu(&mut runner);
+    assert_ne!(menu, replacement);
+    assert_eq!(runner.child_document_id(menu), None);
+    assert_ne!(runner.child_document_id(replacement).unwrap(), address);
+    assert!(!runner.remove_child_document(menu));
+    let mut stale_key = key_task(now, "z", "KeyZ", 2);
+    stale_key.document = address;
+    assert!(runner.input(&stale_key).unwrap().default_prevented);
+    runner.input(&key_task(now, "k", "KeyK", 3)).unwrap();
+    assert_eq!(
+        runner
+            .eval("[focusState(),sessionStorage.getItem('menu-key')]")
+            .unwrap(),
+        r#"[[1,true,true,0,["k"]],"j"]"#
+    );
+
+    runner.frame(tick(now, 3, 48)).unwrap();
+    let snapshot = squark_paint::HitSnapshot::new(&mailbox.take_latest().unwrap());
+    let hit = squark_paint::hit_test(&snapshot, Point { x: 10., y: 42. }).unwrap();
+    assert_eq!(hit.document, app_focus.active_document);
+    let mut down = pointer(now, hit.target, PointerKind::Down, 4);
+    down.document = hit.document;
+    runner.input(&down).unwrap();
+    assert_eq!(
+        runner.eval("doc.body.hasPointerCapture(1)").unwrap(),
+        "true"
+    );
+    let mut up = pointer(now, hit.target, PointerKind::Up, 5);
+    up.document = address;
+    assert!(runner.input(&up).unwrap().default_prevented);
+    assert_eq!(
+        runner.eval("[ups,doc.body.hasPointerCapture(1)]").unwrap(),
+        "[0,true]"
+    );
+    up.document = hit.document;
+    runner.input(&up).unwrap();
+    assert_eq!(runner.eval("ups").unwrap(), "1");
 }

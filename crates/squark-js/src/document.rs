@@ -880,6 +880,16 @@ impl<'engine> DocumentRunner<'engine> {
         else {
             return self.input_in_document(task, cancelable, coordinates);
         };
+        // A queued hit can outlive its document. Discard it before changing hover
+        // or delivering the event to a live pointer capture in another document.
+        if task.document != self.realm.document_id
+            && !self
+                .children
+                .iter()
+                .any(|realm| realm.document_id == task.document)
+        {
+            return Ok(InputResult::discarded(task.request));
+        }
         let previous = self.pointer_documents.get(&id).copied();
         if kind == PointerKind::Cancel || (device == PointerType::Touch && kind == PointerKind::Up)
         {
@@ -949,10 +959,7 @@ impl<'engine> DocumentRunner<'engine> {
         cancelable: bool,
         coordinates: Option<&dyn squark_types::render::InputCoordinates>,
     ) -> Result<InputResult, DocumentError> {
-        let stale = InputResult {
-            request: task.request,
-            default_prevented: true,
-        };
+        let stale = InputResult::discarded(task.request);
         if let Some(view) = coordinates
             && let Some(window) = input::position(&task.input)
             && view.document_point(task.document, window).is_none()

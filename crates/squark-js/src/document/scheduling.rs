@@ -59,12 +59,24 @@ impl<'engine> DocumentRunner<'engine> {
         Ok(id)
     }
 
+    /// Resolve a live scheduling generation to the document used for input and paint.
+    /// Resolve on the owning window's document thread when delivering queued host work.
+    pub fn child_document_id(&self, child: ChildDocumentId) -> Option<squark_types::DocumentId> {
+        self.children
+            .iter()
+            .find(|realm| realm.key == child.0)
+            .map(|realm| realm.document_id)
+    }
+
     /// Cancel the child's tasks and discard its engine and backend inboxes.
     pub fn remove_child_document(&mut self, id: ChildDocumentId) -> bool {
         let Some(index) = self.children.iter().position(|realm| realm.key == id.0) else {
             return false;
         };
-        self.isolate.retire(self.children.remove(index));
+        let child = self.children.remove(index);
+        self.pointer_documents
+            .retain(|_, doc| *doc != child.document_id);
+        self.isolate.retire(child);
         true
     }
 
