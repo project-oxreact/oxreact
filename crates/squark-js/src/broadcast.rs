@@ -28,7 +28,7 @@ enum Topic {
     Database,
 }
 
-type Subscription = (String, Topic, Weak<Mutex<Inbox>>);
+type Subscription = (url::Origin, Topic, Weak<Mutex<Inbox>>);
 
 #[derive(Default)]
 struct Inbox {
@@ -80,7 +80,7 @@ pub(crate) fn signal(scope: &mut PinScope<'_, '_>, callback: Local<'_, Function>
 }
 
 struct State {
-    origin: String,
+    origin: url::Origin,
     hub: BroadcastHub,
     inbox: Arc<Mutex<Inbox>>,
     callbacks: BTreeMap<u32, Global<Function>>,
@@ -98,7 +98,7 @@ impl Drop for State {
 pub(crate) fn install(
     scope: &mut PinScope<'_, '_>,
     host: Local<'_, Object>,
-    origin: String,
+    origin: url::Origin,
     hub: BroadcastHub,
 ) -> Option<()> {
     scope.set_context_slot(State {
@@ -234,7 +234,7 @@ pub(crate) fn dispatch(scope: &mut PinScope<'_, '_>) -> bool {
     let Some(callback) = state.callbacks.get(&id).cloned() else {
         return true;
     };
-    let origin = state.origin.clone();
+    let origin = state.origin.ascii_serialization();
     let message = match message {
         Packet::Message(message) => message,
         Packet::Database(n) => {

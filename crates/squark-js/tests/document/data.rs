@@ -54,11 +54,18 @@ fn indexed_db_cursor_reuses_its_request_until_the_store_is_exhausted() {
 }
 
 fn runner(sources: ScriptSources) -> DocumentRunner<'static> {
+    runner_at(sources, URL)
+}
+
+fn runner_at(sources: ScriptSources, url: &str) -> DocumentRunner<'static> {
     support::initialize_v8();
     let origin = Instant::now();
     let trace = Trace::default();
     DocumentRunner::new(
-        options(origin, true),
+        DocumentOptions {
+            url: url.into(),
+            ..options(origin, true)
+        },
         &fixture(&[]),
         sources,
         Box::new(Engine::new(trace.clone())),
@@ -66,6 +73,42 @@ fn runner(sources: ScriptSources) -> DocumentRunner<'static> {
         Instant::now,
     )
     .unwrap()
+}
+
+#[test]
+fn sibling_runners_share_storage_only_at_the_same_origin() {
+    let root = std::env::temp_dir().join(format!("squark-storage-origins-{}", std::process::id()));
+    for persistent in [false, true] {
+        let origins = squark_js::AppOrigins::default();
+        let document = |url: &str| {
+            let mut sources = sources(move |path| {
+                (persistent && path == squark_types::pack::MANIFEST_PATH).then(|| {
+                    (
+                        "application/json".into(),
+                        br#"{"app_name":"origin-test"}"#.to_vec(),
+                    )
+                })
+            })
+            .with_storage_root(root.clone());
+            sources.origins = origins.clone();
+            runner_at(sources, url)
+        };
+        {
+            let mut primary = document(URL);
+            primary.eval("localStorage.setItem('zone','one'); const r=indexedDB.open('notes',3); r.onsuccess=()=>globalThis.result=r.result.version;").unwrap();
+            assert_eq!(finish(&mut primary), "3");
+        }
+        for (url, expected, version) in [
+            (URL, r#""one""#, "3"),
+            ("http://other.invalid/", "null", "1"),
+        ] {
+            let mut doc = document(url);
+            assert_eq!(doc.eval("localStorage.getItem('zone')").unwrap(), expected);
+            doc.eval("const r=indexedDB.open('notes'); r.onsuccess=()=>globalThis.result=r.result.version;").unwrap();
+            assert_eq!(finish(&mut doc), version);
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn finish(runner: &mut DocumentRunner<'_>) -> String {

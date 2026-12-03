@@ -60,7 +60,7 @@ pub(crate) fn install(
     host: Local<'_, Object>,
     document: Url,
     sources: &ScriptSources,
-    storage: bool,
+    has_storage: bool,
 ) -> Option<()> {
     let manifest = sources
         .entry(squark_types::pack::MANIFEST_PATH)
@@ -74,13 +74,21 @@ pub(crate) fn install(
     let storage = manifest
         .app_name
         .as_deref()
-        .filter(|_| storage)
-        .and_then(|app| Storage::new(app, sources.storage_root.as_deref()));
+        .filter(|_| has_storage)
+        .and_then(|app| {
+            Storage::new(
+                app,
+                sources.storage_root.as_deref(),
+                &document.origin().ascii_serialization(),
+            )
+        });
     let area = sources
         .origins
         .storage
         .area(document.origin().ascii_serialization());
-    crate::idb_coordinator::install(scope, host, area.lock().unwrap().idb.clone())?;
+    if has_storage {
+        crate::idb_coordinator::install(scope, host, area.lock().unwrap().idb.clone())?;
+    }
     scope.set_context_slot(Network {
         area,
         session: sources.session.clone(),
@@ -113,13 +121,15 @@ pub(crate) fn install(
     binding!("utf8Encode", utf8_encode);
     binding!("utf8Decode", utf8_decode);
     binding!("runClassicScript", run_classic);
-    binding!("idbRead", idb_read);
-    binding!("idbCommit", idb_commit);
-    binding!("idbShutdownTimeRemaining", idb_shutdown_time_remaining);
-    binding!("storageWatch", storage_watch);
-    binding!("storageEntries", storage_entries);
-    binding!("storageCommit", storage_commit);
-    binding!("storageFlush", storage_flush);
+    if has_storage {
+        binding!("idbRead", idb_read);
+        binding!("idbCommit", idb_commit);
+        binding!("idbShutdownTimeRemaining", idb_shutdown_time_remaining);
+        binding!("storageWatch", storage_watch);
+        binding!("storageEntries", storage_entries);
+        binding!("storageCommit", storage_commit);
+        binding!("storageFlush", storage_flush);
+    }
     Some(())
 }
 

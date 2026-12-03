@@ -63,10 +63,17 @@ enum WriterMessage {
 }
 
 impl Storage {
-    pub(crate) fn new(app: &str, root: Option<&Path>) -> Option<Self> {
+    pub(crate) fn new(app: &str, root: Option<&Path>, origin: &str) -> Option<Self> {
         let root = root.map(Path::to_owned).or_else(data_directory)?;
         let app = hex(app.as_bytes());
-        let root = match canonical_root(&root.join(format!("app-{app}"))) {
+        // Preserve the deployed pack's existing directory and on-disk format.
+        // A dev server or a different frame origin has its own storage key.
+        let mut root = root.join(format!("app-{app}"));
+        if origin != "http://squark.invalid" {
+            let hash = ring::digest::digest(&ring::digest::SHA256, origin.as_bytes());
+            root = root.join(format!("origin-{}", hex(hash.as_ref())));
+        }
+        let root = match canonical_root(&root) {
             Ok(root) => root,
             Err(error) => {
                 eprintln!("squark localStorage root could not be canonicalized: {error}");

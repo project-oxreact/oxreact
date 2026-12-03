@@ -472,13 +472,8 @@ impl Realm {
         let host = install_task_host(scope, move || millis(Instant::now(), origin))
             .map_err(|error| error.to_string())?;
         let sources = ScriptSources::from(sources);
-        crate::broadcast::install(
-            scope,
-            host,
-            url.origin().ascii_serialization(),
-            sources.origins.broadcast.clone(),
-        )
-        .ok_or("broadcast bindings")?;
+        crate::broadcast::install(scope, host, url.origin(), sources.origins.broadcast.clone())
+            .ok_or("broadcast bindings")?;
         let broadcasts = commands.clone();
         crate::broadcast::set_waker(scope, move || {
             let _ = broadcasts.send(Command::Wake);
