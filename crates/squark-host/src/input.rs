@@ -4,7 +4,7 @@ use std::{collections::HashMap, time::Instant};
 
 use squark_paint::{HitSnapshot, hit_test};
 use squark_types::{
-    NodeId, Point,
+    DocumentId, DocumentNode, NodeId, Point,
     fragment::Cursor,
     host::{DeltaMode, Input, InputTask, KeyKind, Modifiers, PointerKind, PointerType},
     render::Viewport,
@@ -19,12 +19,14 @@ use winit::{
     window::{CursorIcon, Window},
 };
 
+const NO_TARGET: DocumentNode = DocumentId::ROOT.node(NodeId::NONE);
+
 pub(crate) struct InputRouter {
     modifiers: Modifiers,
     mouse: Option<PhysicalPosition<f64>>,
     inside: bool,
     buttons: u16,
-    mouse_target: NodeId,
+    mouse_target: DocumentNode,
     touches: HashMap<(DeviceId, u64), Contact>,
     touch_id: i32,
     request: u32,
@@ -38,7 +40,7 @@ impl Default for InputRouter {
             mouse: None,
             inside: false,
             buttons: 0,
-            mouse_target: NodeId::NONE,
+            mouse_target: NO_TARGET,
             touches: HashMap::new(),
             touch_id: 1,
             request: 0,
@@ -51,7 +53,7 @@ impl Default for InputRouter {
 struct Contact {
     id: i32,
     primary: bool,
-    target: NodeId,
+    target: DocumentNode,
 }
 
 struct InputViewport<'a> {
@@ -68,10 +70,10 @@ impl InputViewport<'_> {
         }
     }
 
-    fn target(&self, css: Point) -> NodeId {
+    fn target(&self, css: Point) -> DocumentNode {
         self.snapshot
             .and_then(|snapshot| hit_test(snapshot, css))
-            .map_or(NodeId::NONE, |hit| hit.target)
+            .map_or(NO_TARGET, |hit| hit.document.node(hit.target))
     }
 }
 
@@ -111,10 +113,10 @@ impl InputRouter {
             WindowEvent::CursorLeft { .. } => {
                 self.inside = false;
                 let css = view.css(self.mouse?);
-                let old = std::mem::replace(&mut self.mouse_target, NodeId::NONE);
+                let old = std::mem::replace(&mut self.mouse_target, NO_TARGET);
                 (
-                    NodeId::NONE,
-                    old,
+                    old.document.node(NodeId::NONE),
+                    old.node,
                     self.mouse_event(PointerKind::Move, css, -1),
                 )
             }
@@ -123,7 +125,7 @@ impl InputRouter {
                 let target = if self.inside {
                     view.target(css)
                 } else {
-                    NodeId::NONE
+                    NO_TARGET
                 };
                 let button = mouse_button(*button)?;
                 let mask = button_mask(button)?;
@@ -158,9 +160,7 @@ impl InputRouter {
                     Input::Wheel { css, delta, mode },
                 )
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                (NodeId::NONE, NodeId::NONE, key_event(event))
-            }
+            WindowEvent::KeyboardInput { event, .. } => (NO_TARGET, NodeId::NONE, key_event(event)),
             WindowEvent::Touch(touch) => self.touch_event(touch, &view)?,
             WindowEvent::Focused(false) => {
                 self.modifiers = Modifiers::default();
@@ -256,7 +256,7 @@ impl InputRouter {
                     0
                 };
                 (
-                    NodeId::NONE,
+                    NO_TARGET,
                     NodeId::NONE,
                     args.modifiers,
                     Input::Key {
@@ -290,7 +290,7 @@ impl InputRouter {
 
     fn make_task(
         &mut self,
-        target: NodeId,
+        target: DocumentNode,
         related: NodeId,
         time: Instant,
         modifiers: Modifiers,
@@ -298,9 +298,9 @@ impl InputRouter {
     ) -> InputTask {
         self.request = self.request.wrapping_add(1).max(1);
         InputTask {
-            document: squark_types::DocumentId::ROOT,
+            document: target.document,
             request: self.request,
-            target,
+            target: target.node,
             related,
             time,
             modifiers,
@@ -310,7 +310,7 @@ impl InputRouter {
 
     pub fn ime(&mut self, edit: crate::ime::Edit) -> InputTask {
         self.make_task(
-            NodeId::NONE,
+            NO_TARGET,
             NodeId::NONE,
             edit.time,
             self.modifiers,
@@ -344,7 +344,7 @@ impl InputRouter {
         &mut self,
         touch: &Touch,
         view: &InputViewport<'_>,
-    ) -> Option<(NodeId, NodeId, Input)> {
+    ) -> Option<(DocumentNode, NodeId, Input)> {
         let key = (touch.device_id, touch.id);
         let css = view.css(touch.location);
         let target = view.target(css);
@@ -448,7 +448,7 @@ pub(crate) struct PresentedMouse {
 struct MouseState {
     position: PhysicalPosition<f64>,
     id: i32,
-    target: NodeId,
+    target: DocumentNode,
     buttons: u16,
     pressure: f32,
 }
@@ -470,12 +470,12 @@ impl PresentedMouse {
         if kind == PointerKind::Move
             && let Some(previous) = self.pointer.as_ref().filter(|mouse| mouse.id == id)
         {
-            task.related = changed_target(previous.target, task.target);
+            task.related = changed_target(previous.target, task.document.node(task.target));
         }
         self.pointer = position.map(|position| MouseState {
             position,
             id,
-            target: task.target,
+            target: task.document.node(task.target),
             buttons,
             pressure,
         });
@@ -494,11 +494,11 @@ impl PresentedMouse {
         }
         let related = std::mem::replace(&mut mouse.target, target);
         Some(InputTask {
-            document: squark_types::DocumentId::ROOT,
+            document: target.document,
             // This internal input has no waiting reply.
             request: 0,
-            target,
-            related,
+            target: target.node,
+            related: changed_target(related, target),
             time,
             modifiers: self.modifiers,
             input: Input::Pointer {
@@ -519,8 +519,12 @@ impl PresentedMouse {
     }
 }
 
-fn changed_target(old: NodeId, new: NodeId) -> NodeId {
-    if old == new { NodeId::NONE } else { old }
+fn changed_target(old: DocumentNode, new: DocumentNode) -> NodeId {
+    if old.document == new.document && old.node != new.node {
+        old.node
+    } else {
+        NodeId::NONE
+    }
 }
 
 fn mouse_button(button: MouseButton) -> Option<i16> {
@@ -1015,7 +1019,11 @@ mod tests {
                 .unwrap();
             assert!(!task.target.is_none());
             tasks
-                .send(DocumentTask::Input { task, reply: None })
+                .send(DocumentTask::Input {
+                    task,
+                    reply: None,
+                    coordinates: None,
+                })
                 .unwrap();
         }
         let tick = squark_types::render::FrameTick {

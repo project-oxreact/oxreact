@@ -2,13 +2,17 @@
 
 //! Host input messages crossing into the document realm and their replies.
 
-use std::{sync::mpsc::Sender, time::Instant};
+use std::{
+    sync::{Arc, mpsc::Sender},
+    time::Instant,
+};
 
 use squark_types::{
     Point,
     host::{
         DropInput, ImeKind, Input, InputTask, KeyKind, PointerKind, PointerSample, PointerType,
     },
+    render::InputCoordinates,
 };
 use v8::{Function, Local, Object, PinScope, Value};
 
@@ -28,15 +32,21 @@ pub struct InputResult {
 #[derive(Debug)]
 pub(crate) struct QueuedInput {
     pub task: InputTask,
+    pub coordinates: Option<Arc<dyn InputCoordinates>>,
     pub reply: Option<Sender<Result<InputResult, DocumentError>>>,
     previous_samples: Vec<PointerSample>,
 }
 
 impl QueuedInput {
-    pub fn new(task: InputTask, reply: Option<Sender<Result<InputResult, DocumentError>>>) -> Self {
+    pub fn new(
+        task: InputTask,
+        reply: Option<Sender<Result<InputResult, DocumentError>>>,
+        coordinates: Option<Arc<dyn InputCoordinates>>,
+    ) -> Self {
         Self {
             task,
             reply,
+            coordinates,
             previous_samples: Vec::new(),
         }
     }
@@ -67,7 +77,13 @@ impl QueuedInput {
     /// Keep only the newest move across consecutive, compatible messages.
     /// The older samples stay available to getCoalescedEvents().
     pub fn coalesce(&mut self, next: &mut Self) -> bool {
-        if self.reply.is_some()
+        let same_coordinates = match (&self.coordinates, &next.coordinates) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_coordinates
+            || self.reply.is_some()
             || next.reply.is_some()
             || self.task.document != next.task.document
             || self.task.target != next.task.target
@@ -216,9 +232,10 @@ pub(crate) fn dispatch<'s>(
     task: &InputTask,
     cancelable: bool,
     origin: Instant,
+    coordinates: Option<&dyn InputCoordinates>,
 ) -> Result<InputResult, DocumentError> {
     let request = task.request;
-    let message = encode(scope, task, cancelable, origin)
+    let message = encode(scope, task, cancelable, origin, coordinates)
         .ok_or_else(|| DocumentError::Setup("could not encode host input".into()))?;
     scope.set_context_slot(Reply {
         request,
@@ -236,11 +253,23 @@ pub(crate) fn dispatch<'s>(
     })
 }
 
+pub(crate) fn position(input: &Input) -> Option<Point> {
+    match input {
+        Input::Pointer { css, .. }
+        | Input::Wheel { css, .. }
+        | Input::Drop(
+            DropInput::Hover { css, .. } | DropInput::Leave { css } | DropInput::Drop { css, .. },
+        ) => Some(*css),
+        Input::Key { .. } | Input::Ime { .. } => None,
+    }
+}
+
 fn encode<'s>(
     scope: &mut PinScope<'s, '_>,
     task: &InputTask,
     cancelable: bool,
     origin: Instant,
+    coordinates: Option<&dyn InputCoordinates>,
 ) -> Option<Local<'s, Object>> {
     let msg = Object::new(scope);
     numbers(
@@ -264,6 +293,22 @@ fn encode<'s>(
     ] {
         boolean(scope, fields, name, value)?;
     }
+    let position = |scope: &mut PinScope, object: Local<Object>, window: Point| {
+        let local = match coordinates {
+            Some(view) => view.document_point(task.document, window)?,
+            None => window,
+        };
+        numbers(
+            scope,
+            object,
+            [
+                ("x", local.x.into()),
+                ("y", local.y.into()),
+                ("screenX", window.x.into()),
+                ("screenY", window.y.into()),
+            ],
+        )
+    };
     let kind = match &task.input {
         Input::Pointer {
             kind,
@@ -280,13 +325,12 @@ fn encode<'s>(
             samples,
             ..
         } => {
+            position(scope, fields, *css)?;
             numbers(
                 scope,
                 fields,
                 [
                     ("pointerId", (*id).into()),
-                    ("x", css.x.into()),
-                    ("y", css.y.into()),
                     ("pressure", (*pressure).into()),
                     ("button", (*button).into()),
                     ("buttons", (*buttons).into()),
@@ -312,12 +356,11 @@ fn encode<'s>(
                 .iter()
                 .map(|sample| {
                     let object = Object::new(scope);
+                    position(scope, object, sample.css)?;
                     numbers(
                         scope,
                         object,
                         [
-                            ("x", sample.css.x.into()),
-                            ("y", sample.css.y.into()),
                             ("pressure", sample.pressure.into()),
                             ("time", millis(sample.time, origin)),
                         ],
@@ -335,12 +378,11 @@ fn encode<'s>(
             }
         }
         Input::Wheel { css, delta, mode } => {
+            position(scope, fields, *css)?;
             numbers(
                 scope,
                 fields,
                 [
-                    ("x", css.x.into()),
-                    ("y", css.y.into()),
                     ("deltaX", delta[0]),
                     ("deltaY", delta[1]),
                     ("deltaZ", delta[2]),
@@ -399,7 +441,7 @@ fn encode<'s>(
             match drop {
                 DropInput::Hover { css, mimes } => {
                     string(scope, fields, "kind", "hover")?;
-                    numbers(scope, fields, [("x", css.x.into()), ("y", css.y.into())])?;
+                    position(scope, fields, *css)?;
                     let items = mimes
                         .iter()
                         .map(|mime| v8::String::new(scope, mime).map(Local::<Value>::from))
@@ -409,11 +451,11 @@ fn encode<'s>(
                 }
                 DropInput::Leave { css } => {
                     string(scope, fields, "kind", "leave")?;
-                    numbers(scope, fields, [("x", css.x.into()), ("y", css.y.into())])?;
+                    position(scope, fields, *css)?;
                 }
                 DropInput::Drop { css, files } => {
                     string(scope, fields, "kind", "drop")?;
-                    numbers(scope, fields, [("x", css.x.into()), ("y", css.y.into())])?;
+                    position(scope, fields, *css)?;
                     let items = files
                         .iter()
                         .map(|handle| crate::platform::file(scope, handle))
@@ -503,7 +545,7 @@ mod tests {
         let click_count_name = v8::String::new(scope, "clickCount").unwrap();
 
         for (click_count, expected) in [(Some(2), Some(2.0)), (None, None)] {
-            let encoded = encode(scope, &task(click_count), true, origin).unwrap();
+            let encoded = encode(scope, &task(click_count), true, origin, None).unwrap();
             let fields =
                 v8::Local::<Object>::try_from(encoded.get(scope, fields_name.into()).unwrap())
                     .unwrap();
@@ -562,6 +604,7 @@ mod tests {
             })),
             true,
             origin,
+            None,
         )
         .unwrap();
         assert_eq!(get_str(scope, hover, "type"), "drop");
@@ -586,6 +629,7 @@ mod tests {
             })),
             true,
             origin,
+            None,
         )
         .unwrap();
         let leave_fields = get_obj(scope, leave, "fields");
@@ -604,6 +648,7 @@ mod tests {
             })),
             true,
             origin,
+            None,
         )
         .unwrap();
         let fields = get_obj(scope, drop_msg, "fields");

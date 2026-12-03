@@ -181,6 +181,10 @@ impl ScrollbarInput {
             }
             let captured = snapshot.captured_scrollbar(cap.target.owner, cap.target.slot, *css);
             if let Some(hit) = captured {
+                if task.document != hit.node.owner.document {
+                    task.related = squark_types::NodeId::NONE;
+                }
+                task.document = hit.node.owner.document;
                 task.target = hit.target;
                 *scrollbar = true;
                 if *kind == PointerKind::Move {
@@ -221,6 +225,10 @@ impl ScrollbarInput {
                 repeat_at: task.time + Duration::from_millis(250),
                 remainder: 0.,
             });
+            if task.document != hit.node.owner.document {
+                task.related = squark_types::NodeId::NONE;
+            }
+            task.document = hit.node.owner.document;
             task.target = hit.target;
             *scrollbar = true;
         }

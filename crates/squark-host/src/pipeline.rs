@@ -174,7 +174,7 @@ impl RenderPipeline {
         };
         let boundary_updated = boundary.is_some() || bar_changed;
         if let Some(task) = boundary {
-            self.input.dispatch(tasks, task, None, None)?;
+            self.input.dispatch(tasks, task, Some(snapshot), None)?;
         }
         Ok(Presentation {
             published_hits: true,
@@ -622,7 +622,10 @@ mod tests {
             received.try_recv().unwrap(),
             DocumentTask::ScrollSync { .. }
         ));
-        let DocumentTask::Input { task, reply: None } = received.try_recv().unwrap() else {
+        let DocumentTask::Input {
+            task, reply: None, ..
+        } = received.try_recv().unwrap()
+        else {
             panic!("expected a one-way boundary update");
         };
         let point = Point { x: 8.0, y: 10.0 };

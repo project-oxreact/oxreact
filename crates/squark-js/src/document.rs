@@ -173,6 +173,7 @@ pub enum DocumentTask {
     },
     Input {
         task: InputTask,
+        coordinates: Option<Arc<dyn squark_types::render::InputCoordinates>>,
         reply: Option<Sender<Result<InputResult, DocumentError>>>,
     },
     Eval {
@@ -277,6 +278,7 @@ pub struct DocumentRunner<'engine> {
     session: Arc<squark_types::host::WindowSession>,
     realm: Realm,
     children: Vec<Realm>,
+    pointer_documents: std::collections::HashMap<i32, squark_types::DocumentId>,
     next_turn: usize,
     wake_sender: Option<Sender<DocumentTask>>,
     shutdown: DocumentShutdown,
@@ -401,6 +403,7 @@ impl<'engine> DocumentRunner<'engine> {
             blobs,
             session,
             children: Vec::new(),
+            pointer_documents: Default::default(),
             next_turn: 0,
             wake_sender: None,
             realm,
@@ -543,8 +546,13 @@ impl<'engine> DocumentRunner<'engine> {
             while !messages.is_empty() {
                 self.shutdown.check()?;
                 let message = messages.pop_front().unwrap();
-                if let DocumentTask::Input { task, reply } = message {
-                    let mut next = QueuedInput::new(task, reply);
+                if let DocumentTask::Input {
+                    task,
+                    reply,
+                    coordinates,
+                } = message
+                {
+                    let mut next = QueuedInput::new(task, reply, coordinates);
                     if pending
                         .as_mut()
                         .is_some_and(|previous| previous.coalesce(&mut next))
@@ -834,20 +842,86 @@ impl<'engine> DocumentRunner<'engine> {
 
     /// Dispatch one host task and resolve its default-action decision.
     pub fn input(&mut self, task: &InputTask) -> Result<InputResult, DocumentError> {
-        self.dispatch_input(task, true)
+        self.dispatch_input(task, true, None)
     }
 
     fn dispatch_input(
         &mut self,
         task: &InputTask,
         cancelable: bool,
+        coordinates: Option<&dyn squark_types::render::InputCoordinates>,
     ) -> Result<InputResult, DocumentError> {
         self.shutdown.check()?;
         self.sync_frame_tree();
+        use squark_types::host::{Input, PointerKind, PointerType};
+        let Input::Pointer {
+            id, kind, device, ..
+        } = task.input
+        else {
+            return self.input_in_document(task, cancelable, coordinates);
+        };
+        let previous = self.pointer_documents.get(&id).copied();
+        if kind == PointerKind::Cancel || (device == PointerType::Touch && kind == PointerKind::Up)
+        {
+            self.pointer_documents.remove(&id);
+        } else {
+            self.pointer_documents.insert(id, task.document);
+        }
+        if let Some(previous) = previous.filter(|&doc| doc != task.document)
+            && let Some(realm) = std::iter::once(&mut self.realm)
+                .chain(&mut self.children)
+                .find(|realm| realm.document_id == previous)
+        {
+            let captured = self.isolate.enter(realm, |scope, realm| {
+                let dispatcher = Local::new(scope, &realm.input);
+                let query = function(scope, dispatcher.into(), "capturesPointer")?;
+                let id = v8::Integer::new(scope, id);
+                call(scope, query, &[id.into()])
+                    .map(|v| v.is_true())
+                    .map_err(js_error)
+            })?;
+            let mut old = task.clone();
+            old.document = previous;
+            old.target = NodeId::NONE;
+            old.related = NodeId::NONE;
+            if captured {
+                if !matches!(kind, PointerKind::Cancel | PointerKind::Up) {
+                    self.pointer_documents.insert(id, previous);
+                }
+                return self.input_in_document(&old, cancelable, coordinates);
+            }
+            if let Input::Pointer {
+                kind,
+                boundary_update,
+                samples,
+                ..
+            } = &mut old.input
+            {
+                *kind = PointerKind::Move;
+                *boundary_update = true;
+                *samples = Box::default();
+            }
+            self.input_in_document(&old, false, coordinates)?;
+        }
+        self.input_in_document(task, cancelable, coordinates)
+    }
+
+    fn input_in_document(
+        &mut self,
+        task: &InputTask,
+        cancelable: bool,
+        coordinates: Option<&dyn squark_types::render::InputCoordinates>,
+    ) -> Result<InputResult, DocumentError> {
         let stale = InputResult {
             request: task.request,
             default_prevented: true,
         };
+        if let Some(view) = coordinates
+            && let Some(window) = input::position(&task.input)
+            && view.document_point(task.document, window).is_none()
+        {
+            return Ok(stale);
+        }
         let Some(realm) = std::iter::once(&mut self.realm)
             .chain(&mut self.children)
             .find(|realm| realm.document_id == task.document)
@@ -859,7 +933,14 @@ impl<'engine> DocumentRunner<'engine> {
                 return Ok(stale);
             }
             let dispatcher = Local::new(scope, &realm.input);
-            let decision = input::dispatch(scope, dispatcher, task, cancelable, realm.origin);
+            let decision = input::dispatch(
+                scope,
+                dispatcher,
+                task,
+                cancelable,
+                realm.origin,
+                coordinates,
+            );
             if realm.is_active(scope) {
                 realm.tasks.checkpoint_after_startup(scope);
                 realm.advance_startup(scope)?;
@@ -874,7 +955,11 @@ impl<'engine> DocumentRunner<'engine> {
 
     fn deliver_input(&mut self, mut queued: QueuedInput) {
         queued.finish();
-        let outcome = self.dispatch_input(&queued.task, queued.reply.is_some());
+        let outcome = self.dispatch_input(
+            &queued.task,
+            queued.reply.is_some(),
+            queued.coordinates.as_deref(),
+        );
         if let Some(reply) = queued.reply {
             let _ = reply.send(outcome);
         } else if let Err(error) = outcome

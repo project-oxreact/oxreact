@@ -560,6 +560,7 @@ fn channel_coalesces_moves_and_returns_wheel_decisions() {
     next_tick.viewport.css.width = 480.;
     for i in [2, 3] {
         send.send(DocumentTask::Input {
+            coordinates: None,
             task: pointer(fixture.origin, target, PointerKind::Move, i),
             reply: None,
         })
@@ -567,6 +568,7 @@ fn channel_coalesces_moves_and_returns_wheel_decisions() {
     }
     for kind in [PointerKind::Down, PointerKind::Up] {
         send.send(DocumentTask::Input {
+            coordinates: None,
             task: pointer(
                 fixture.origin,
                 target,
@@ -578,16 +580,19 @@ fn channel_coalesces_moves_and_returns_wheel_decisions() {
         .unwrap();
     }
     send.send(DocumentTask::Input {
+        coordinates: None,
         task: pointer(fixture.origin, stale, PointerKind::Move, 6),
         reply: Some(reply.clone()),
     })
     .unwrap();
     send.send(DocumentTask::Input {
+        coordinates: None,
         task: wheel(fixture.origin, target, 7),
         reply: Some(reply.clone()),
     })
     .unwrap();
     send.send(DocumentTask::Input {
+        coordinates: None,
         task: wheel(fixture.origin, target, 8),
         reply: None,
     })
@@ -731,8 +736,12 @@ fn boundary_updates_do_not_coalesce_with_physical_moves() {
         {
             *boundary_update = request == 2;
         }
-        send.send(DocumentTask::Input { task, reply: None })
-            .unwrap();
+        send.send(DocumentTask::Input {
+            task,
+            reply: None,
+            coordinates: None,
+        })
+        .unwrap();
     }
     send.send(tick(fixture.origin, 2, 16).into()).unwrap();
     let mut send = Some(send);
@@ -764,6 +773,7 @@ fn frame_coalescing_carries_moves_across_channel_drains() {
     let (reply, response) = mpsc::channel();
     for i in 1..=70 {
         send.send(DocumentTask::Input {
+            coordinates: None,
             task: pointer(fixture.origin, BODY, PointerKind::Move, i),
             reply: None,
         })

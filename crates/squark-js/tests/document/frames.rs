@@ -686,3 +686,92 @@ fn addressed_wheels_use_the_presented_document_generation() {
     assert!(runner.input(&a).unwrap().default_prevented);
     assert_eq!(runner.eval("log").unwrap(), r#"["a","b"]"#);
 }
+
+#[test]
+fn presented_pointer_capture_and_samples_follow_a_scaled_scrolled_nested_frame() {
+    use squark_types::host::{Input, InputTask, PointerKind, PointerType};
+    let now = Instant::now();
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner.eval(r#"
+        const frame = (doc,style) => {
+          const f = doc.body.appendChild(doc.createElement('iframe'));
+          f.style.cssText = 'border:0;position:absolute;'+style;
+          return f;
+        };
+        const outer = frame(document,'left:20px;top:10px;width:60px;height:50px;transform:scale(2);transform-origin:0 0');
+        const d = outer.contentDocument;
+        d.body.style.cssText = 'margin:0;height:200px';
+        const inner = frame(d,'left:5px;top:50px;width:40px;height:40px');
+        outer.contentWindow.scrollTo(0,40);
+        const target = inner.contentDocument.body;
+        target.style.cssText = 'margin:0;height:40px;background:red';
+        globalThis.trace = [];
+        target.onpointerdown = e => { target.setPointerCapture(e.pointerId); trace.push(['down',e.clientX,e.screenX]); };
+        target.onpointermove = e => trace.push(['move',e.clientX,e.screenX,e.getCoalescedEvents().map(s=>[s.clientX,s.screenX])]);
+        target.onpointerup = e => trace.push(['up',e.clientX,e.screenX]);
+        target.addEventListener('lostpointercapture',()=>trace.push(['lost']));
+    "#).unwrap();
+    runner.frame(tick(now, 1, 16)).unwrap();
+    let snapshot = Arc::new(squark_paint::HitSnapshot::new(
+        &mailbox.take_latest().unwrap(),
+    ));
+    let (send, receive) = mpsc::channel();
+    for (i, (kind, x)) in [
+        (PointerKind::Down, 40.),
+        (PointerKind::Move, 190.),
+        (PointerKind::Move, 198.),
+        (PointerKind::Up, 200.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let css = Point { x, y: 40. };
+        let hit = squark_paint::hit_test(&snapshot, css);
+        let address = hit.map_or(squark_types::DocumentId::ROOT.node(NodeId::NONE), |h| {
+            h.document.node(h.target)
+        });
+        if i == 0 {
+            assert_eq!(address.document, squark_types::DocumentId(2));
+        }
+        send.send(DocumentTask::Input {
+            coordinates: Some(snapshot.clone()),
+            reply: None,
+            task: InputTask {
+                document: address.document,
+                target: address.node,
+                related: NodeId::NONE,
+                request: i as u32 + 1,
+                time: now + Duration::from_millis(i as u64),
+                modifiers: Default::default(),
+                input: Input::Pointer {
+                    kind,
+                    boundary_update: false,
+                    scrollbar: false,
+                    click_count: None,
+                    id: 1,
+                    device: PointerType::Mouse,
+                    primary: true,
+                    css,
+                    pressure: 0.5,
+                    button: if kind == PointerKind::Move { -1 } else { 0 },
+                    buttons: u16::from(kind != PointerKind::Up),
+                    samples: Box::default(),
+                },
+            },
+        })
+        .unwrap();
+    }
+    let (reply, result) = mpsc::channel();
+    send.send(DocumentTask::Eval {
+        script: "trace".into(),
+        reply,
+    })
+    .unwrap();
+    drop(send);
+    runner.run(receive, |_| {}).unwrap();
+    assert_eq!(
+        result.try_recv().unwrap().unwrap(),
+        r#"[["down",5,40],["move",84,198,[[80,190]]],["up",85,200],["lost"]]"#
+    );
+}
