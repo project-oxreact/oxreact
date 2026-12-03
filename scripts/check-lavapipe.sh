@@ -114,4 +114,7 @@ timeout 2400 node tests/compat/src/compare-apps.mjs \
   --runtime target/debug/squark-runtime
 echo "==> UI Events, Pointer Events and observer WPT in the runtime"
 SQUARK_GPU_ADAPTER=software timeout 1800 node tests/wpt/ui/run.mjs --engine native
+echo "==> Scrollbar painting, input and reference pairs on lavapipe"
+timeout 180 node --test tests/reftests/src/scrollbar-{paint,input}.test.mjs
+timeout 600 node tests/wpt/scrollbars/run.mjs --engine native
 echo "==> lavapipe check passed; log: ${LOG}"

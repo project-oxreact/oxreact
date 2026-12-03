@@ -11,6 +11,8 @@ use crate::{
 
 pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> Option<()> {
     let parse = Function::new(scope, parse_rule)?;
+    let specified = Function::new(scope, specified_value)?;
+    set(scope, host, "cssSpecifiedValue", specified.into())?;
     let media = Function::new(scope, evaluate_media)?;
     set(scope, host, "cssParseRule", parse.into())?;
     let css_supports = Function::new(scope, supports)?;
@@ -28,6 +30,27 @@ fn supports(
     };
     let supported = with_bridge(scope, |bridge| bridge.engine.css_supports(&condition));
     result.set(v8::Boolean::new(scope, supported).into());
+}
+
+fn specified_value(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut result: v8::ReturnValue,
+) {
+    let (Some(name), Some(value)) = (utf16(scope, args.get(0)), utf16(scope, args.get(1))) else {
+        return;
+    };
+    let parsed = with_bridge(scope, |bridge| {
+        bridge.engine.specified_value(
+            &String::from_utf16_lossy(&name),
+            &String::from_utf16_lossy(&value),
+        )
+    });
+    if let Some(value) = parsed.and_then(|s| v8::String::new(scope, &s)) {
+        result.set(value.into());
+    } else {
+        result.set_null();
+    }
 }
 
 fn parse_rule(

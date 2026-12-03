@@ -348,33 +348,43 @@ impl<'a> Geometry<'a> {
             };
             let old = frame.offset;
             let port = frame.scrollport;
-            let nearest = |min: f32, max: f32, low: f32, high: f32| {
-                if min < low && max > high {
-                    0.0
-                } else if min < low {
-                    min - low
+            // Keyboard focus keeps a partially visible inline target in place.
+            // In the block direction Chromium reveals the clipped edge. A
+            // completely offscreen target is centered along the affected axis.
+            let align = |start: f32, end: f32, origin: f32, size: f32, old: f32, block: bool| {
+                let low = origin + old;
+                let high = low + size;
+                if end <= low || start >= high {
+                    ((start + end - size) * 0.5 - origin).round()
+                } else if block && start < low && end < high {
+                    start - origin
+                } else if block && end > high && start > low {
+                    end - origin - size
                 } else {
-                    (max - high).max(0.0)
+                    old
                 }
             };
-            // Focusing uses center alignment in the block direction and nearest inline.
             let x = if frame.scroll_x {
-                old.x
-                    + nearest(
-                        target.origin.x,
-                        target.max_x(),
-                        port.origin.x + old.x,
-                        port.max_x() + old.x,
-                    )
+                align(
+                    target.origin.x,
+                    target.max_x(),
+                    port.origin.x,
+                    port.size.width,
+                    old.x,
+                    false,
+                )
             } else {
                 old.x
             };
-            let outside =
-                target.origin.y < port.origin.y + old.y || target.max_y() > port.max_y() + old.y;
-            let y = if !frame.scroll_y {
-                old.y
-            } else if outside {
-                (target.origin.y + target.max_y() - port.origin.y - port.max_y()) / 2.0
+            let y = if frame.scroll_y {
+                align(
+                    target.origin.y,
+                    target.max_y(),
+                    port.origin.y,
+                    port.size.height,
+                    old.y,
+                    true,
+                )
             } else {
                 old.y
             };

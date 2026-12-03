@@ -232,9 +232,13 @@ const POLL_MS = 25;
  * testdriver.js requests it queues on the way.
  */
 export async function awaitHarness(evaluate, dispatcher, timeoutMs) {
+  return awaitPageResult(evaluate, dispatcher, timeoutMs, HARNESS_STATE, "testharness");
+}
+
+export async function awaitPageResult(evaluate, dispatcher, timeoutMs, probe, label) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const state = await evaluate(HARNESS_STATE);
+    const state = await evaluate(probe);
     if (state?.report) return state.report;
     const requests = state?.requests ?? [];
     for (const request of requests) {
@@ -248,7 +252,7 @@ export async function awaitHarness(evaluate, dispatcher, timeoutMs) {
     }
     if (requests.length === 0) await sleep(POLL_MS);
   }
-  throw new Error(`testharness did not report completion within ${timeoutMs}ms`);
+  throw new Error(`${label} did not report completion within ${timeoutMs}ms`);
 }
 
 /**
@@ -262,11 +266,14 @@ export async function runChromiumCases({
   expected,
   timeoutMs = 30_000,
   pagePerCase = false,
+  classicScrollbars,
+  viewportForCase,
+  visibleScrollbars,
   onResult = null,
 }) {
   const browser = await chromium.launch({
     executablePath: findChromiumPath(),
-    ...chromiumRenderOptions(),
+    ...chromiumRenderOptions({ visibleScrollbars, classicScrollbars }),
     timeout: timeoutMs,
   });
   const results = [];
@@ -291,6 +298,7 @@ export async function runChromiumCases({
         const dispatcher = new InputDispatcher(chromiumBackend(page, cdp));
         let result;
         try {
+          if (viewportForCase) await page.setViewportSize(viewportForCase(id));
           await page.goto(urlFor(id), { waitUntil: "load", timeout: timeoutMs });
           const report = await awaitHarness((expr) => page.evaluate(expr), dispatcher, timeoutMs);
           result = collectResult(id, report, expected);
@@ -313,9 +321,54 @@ export async function runChromiumCases({
 
 const exec = promisify(execFile);
 
+const testdriverVendor = path.join(__dirname, "ui/testdriver-vendor.js");
+
+export async function runVendorHarness({ cases, expected, vendorRoot, timeoutMs, onResult, visibleScrollbars, classicScrollbars, viewportForCase }) {
+  const server = await startStaticServer({
+    routes: [{ prefix: "/", dir: vendorRoot }],
+    files: {
+      "/resources/testharnessreport.js": {
+        file: path.join(vendorRoot, "resources/testharnessreport.js"),
+        append: REPORT_PROBE,
+      },
+      "/resources/testdriver-vendor.js": { file: testdriverVendor },
+    },
+  });
+  try {
+    return await runChromiumCases({
+      cases,
+      urlFor: (id) => `${server.url}/${id}`,
+      expected,
+      timeoutMs,
+      pagePerCase: true,
+      classicScrollbars,
+      viewportForCase,
+      visibleScrollbars,
+      onResult,
+    });
+  } finally {
+    await server.close();
+  }
+}
+
+export function stageVendorPages(vendorRoot, cases) {
+  const dirs = new Set(["resources", "common", "css", "fonts", "images"]);
+  for (const id of cases) dirs.add(splitCase(id).file.split("/")[0]);
+  return (work) => {
+    const root = path.join(work, "vendor");
+    for (const dir of dirs) {
+      const from = path.join(vendorRoot, dir);
+      if (fs.existsSync(from)) fs.cpSync(from, path.join(root, dir), { recursive: true, dereference: true });
+    }
+    const resources = path.join(root, "resources");
+    fs.copyFileSync(testdriverVendor, path.join(resources, "testdriver-vendor.js"));
+    return { root, resources, htmlFor: (file) => path.join(root, file) };
+  };
+}
+
 export function nativeBinaries({
-  squarkBin = process.env.SQUARK_BIN ?? path.join(repoRoot, "target/debug/squark"),
-  runtimeBin = process.env.SQUARK_RUNTIME_BIN ?? path.join(repoRoot, "target/debug/squark-runtime"),
+  squarkBin = process.env.SQUARK_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/squark.exe" : "target/debug/squark"),
+  runtimeBin = process.env.SQUARK_RUNTIME_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/squark-runtime.exe" : "target/debug/squark-runtime"),
 } = {}) {
   return { squarkBin, runtimeBin, missing: !fs.existsSync(squarkBin) || !fs.existsSync(runtimeBin) };
 }
@@ -334,6 +387,7 @@ export async function runNativeCases({
   gpuAdapter = null,
   env = null,
   timeoutMs = 30_000,
+  viewportForCase,
   workPrefix = "wpt-",
   onResult = null,
 }) {
@@ -356,8 +410,7 @@ export async function runNativeCases({
         driver = await SquarkDriver.launch({
           binaryPath: runtimeBin,
           args: [pack],
-          width: 800,
-          height: 600,
+          ...(viewportForCase?.(id) ?? { width: 800, height: 600 }),
           gpuAdapter,
           env: env ?? {},
           timeoutMs,

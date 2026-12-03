@@ -255,7 +255,7 @@ pub(crate) fn runner<'pack>(
     });
     let image_demand = frame_demand.clone();
     // Use the same scrollbar profile for every document in the window.
-    let scrollbars = std::env::var("SQUARK_VISIBLE_SCROLLBARS").as_deref() == Ok("1");
+    let scrollbars = std::env::var("SQUARK_VISIBLE_SCROLLBARS").as_deref() != Ok("0");
     let configure = move |engine: StaticDocument<'pack>| {
         engine
             .with_visible_scrollbars(scrollbars)

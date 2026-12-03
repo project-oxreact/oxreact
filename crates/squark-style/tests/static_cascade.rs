@@ -63,7 +63,7 @@ fn cascades_packed_styles_in_tree_order_and_reacts_to_viewport_media() {
 }
 
 #[test]
-fn cascades_scrollbar_gutter_and_reports_the_layout_gap() {
+fn cascades_scrollbar_gutter_and_supports_valid_values() {
     use style::values::computed::ScrollbarGutter as Gutter;
     let pack = fixture();
     let (mut doc, mut decoder, mut cascade) = load(&pack);
@@ -90,7 +90,8 @@ fn cascades_scrollbar_gutter_and_reports_the_layout_gap() {
         )
     };
     assert!(supports("auto"));
-    assert!(!supports("stable"));
+    assert!(supports("stable"));
+    assert!(supports("stable both-edges"));
     assert!(!supports("both-edges"));
 }
 

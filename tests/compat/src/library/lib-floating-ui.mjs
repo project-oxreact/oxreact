@@ -46,6 +46,7 @@ function snapshot(driver) {
       };
     };
     return {
+      clientWidth: q('[data-testid="scroller"]').clientWidth,
       scrollTop: Math.round(q('[data-testid="scroller"]').scrollTop),
       anchor: rect(q('[data-testid="anchor"]')),
       popover: floating("popover"),
@@ -82,9 +83,12 @@ async function runFloatingUiScript(driver, { screenshotDir = null } = {}) {
   // Below the anchor would cross the container's bottom edge, so flip puts it
   // above; centred it would cross the right edge, so shift pulls it left and
   // the arrow stays on the anchor's centre.
+  // The fixed 360px border box has two 1px borders. A classic gutter
+  // moves the clipping edge left and the anchored arrow right by its width.
+  const gutter = 358 - initial.clientWidth;
   assert.deepEqual(initial.anchor, [251, 235, 120, 32]);
-  assert.deepEqual(initial.popover.rect, [205, 169, 170, 56]);
-  assert.deepEqual(initial.popover.arrow, [100, null, null, -6]);
+  assert.deepEqual(initial.popover.rect, [205 - gutter, 169, 170, 56]);
+  assert.deepEqual(initial.popover.arrow, [100 + gutter, null, null, -6]);
   assert.deepEqual(initial.side.rect, [570, 90, 150, 40]);
   await snap("floating-ui-initial");
 
@@ -92,7 +96,7 @@ async function runFloatingUiScript(driver, { screenshotDir = null } = {}) {
   await driver.eval(`document.querySelector('[data-testid="scroller"]').scrollTop = 100`);
   await settle(driver, placementIs("popover", "bottom"));
   const scrolled = await record("scrolled");
-  assert.deepEqual(scrolled.popover.rect, [205, 177, 170, 56]);
+  assert.deepEqual(scrolled.popover.rect, [205 - gutter, 177, 170, 56]);
 
   await driver.eval(`document.querySelector('[data-testid="scroller"]').scrollTop = 240`);
   await settle(driver, `document.querySelector('[data-testid="popover"]').style.visibility === "hidden"`);
@@ -106,7 +110,7 @@ async function runFloatingUiScript(driver, { screenshotDir = null } = {}) {
     `document.querySelector('[data-testid="scroller"]').scrollTop === 100 && document.querySelector('[data-testid="popover"]').style.visibility === "visible"`,
   );
   const wheeled = await record("wheel-back");
-  assert.deepEqual(wheeled.popover.rect, [205, 177, 170, 56]);
+  assert.deepEqual(wheeled.popover.rect, [205 - gutter, 177, 170, 56]);
 
   // autoUpdate's ResizeObserver sees the reference grow; the tip no longer
   // fits on the right and flips to the left.
