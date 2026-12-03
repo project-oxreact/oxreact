@@ -230,7 +230,7 @@ impl<'a> Geometry<'a> {
         let client = if html_root || quirks_body {
             self.viewport().border_box
         } else {
-            inset(first.border_box, first.border)
+            usable_padding_box(first)
         };
         let source = if html_root || quirks_body {
             self.viewport()
@@ -248,7 +248,11 @@ impl<'a> Geometry<'a> {
             offset_width: round(bounds.size.width),
             offset_height: round(bounds.size.height),
             client_top: if inline { 0 } else { round(first.border.top) },
-            client_left: if inline { 0 } else { round(first.border.left) },
+            client_left: if inline {
+                0
+            } else {
+                round(first.border.left + first.scroll.map_or(0.0, |scroll| scroll.gutter.left))
+            },
             client_width: if inline { 0 } else { round(client.size.width) },
             client_height: if inline { 0 } else { round(client.size.height) },
             scroll_width: if inline {
@@ -594,6 +598,13 @@ fn chromium_font_family(family: &style::values::computed::font::FontFamily) -> S
         .join(", ")
 }
 
+fn usable_padding_box(fragment: &Fragment) -> Rect {
+    let inside_border = inset(fragment.border_box, fragment.border);
+    fragment
+        .scroll
+        .map_or(inside_border, |scroll| inset(inside_border, scroll.gutter))
+}
+
 fn used_value(
     geometry: &Geometry<'_>,
     css: &style::properties::ComputedValues,
@@ -612,7 +623,7 @@ fn used_value(
                 .ancestors(fragment)
                 .find(|f| matches!(f.kind, FragmentKind::Box | FragmentKind::Viewport))
         })?;
-    let padding_box = inset(containing.border_box, containing.border);
+    let padding_box = usable_padding_box(containing);
     let content_box = inset(padding_box, containing.padding);
     let content_width = CSSPixelLength::new(content_box.size.width);
     let value = match property {
@@ -670,7 +681,7 @@ fn used_value(
             let size = if *css.get_box_sizing() == CssBoxSizing::BorderBox {
                 box_rect.size
             } else {
-                inset(inset(box_rect, fragment.border), fragment.padding).size
+                inset(usable_padding_box(fragment), fragment.padding).size
             };
             if property == Width {
                 size.width

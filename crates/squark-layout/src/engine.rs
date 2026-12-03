@@ -602,6 +602,7 @@ impl DocumentEngine for StaticDocument<'_> {
         self.font_loads
             .start_used(&self.document, self.cascade.resources())?;
         let layout_start = self.measure_timings.then(Instant::now);
+        self.layout.scrollbar_theme = input.media.scrollbars.theme;
         let mut snapshot = self
             .layout
             .layout(&self.document, &self.cascade, viewport.css);

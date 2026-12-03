@@ -428,6 +428,7 @@ fn resolves_geometry_and_styles_after_scroll() {
         body { margin: 0 }
         #scroll { position: relative; overflow: auto; width: 200px; height: 100px;
                   padding: 10px; border: 5px solid }
+        #scroll::-webkit-scrollbar { width:25px }
         #fixed { position: fixed; left: 12px; top: 20px; width: 20px; height: 10px }
         #target { position: relative; left: 5%; width: 50%; height: 30px;
                   padding: 2% 10px; margin: 0 5%; transform: translateX(7px);
@@ -461,7 +462,7 @@ fn resolves_geometry_and_styles_after_scroll() {
         engine
             .query(&frame, Query::BoundingRect(id(target)))
             .unwrap(),
-        QueryValue::Rect(Rect::new(42.0, 100.0, 120.0, 38.0))
+        QueryValue::Rect(Rect::new(39.5, 100.0, 107.5, 37.0))
     );
     assert_eq!(
         engine
@@ -473,7 +474,7 @@ fn resolves_geometry_and_styles_after_scroll() {
         engine
             .query(&input(), Query::BoundingRect(id(target)))
             .unwrap(),
-        QueryValue::Rect(Rect::new(42.0, 100.0, 120.0, 38.0))
+        QueryValue::Rect(Rect::new(39.5, 100.0, 107.5, 37.0))
     );
     assert_eq!(
         engine
@@ -494,10 +495,10 @@ fn resolves_geometry_and_styles_after_scroll() {
             metrics.offset_width,
             metrics.offset_height
         ),
-        (30, 140, 120, 38)
+        (28, 140, 108, 37)
     );
-    assert_eq!((metrics.client_width, metrics.client_height), (120, 38));
-    assert_eq!((metrics.scroll_width, metrics.scroll_height), (120, 38));
+    assert_eq!((metrics.client_width, metrics.client_height), (108, 37));
+    assert_eq!((metrics.scroll_width, metrics.scroll_height), (108, 37));
     let mut style = |node, pseudo, property| {
         engine
             .query(
@@ -511,14 +512,14 @@ fn resolves_geometry_and_styles_after_scroll() {
             .unwrap()
     };
     for (property, value) in [
-        ("width", "100px"),
-        ("inline-size", "100px"),
-        ("left", "10px"),
-        ("margin", "0px 10px"),
-        ("padding", "4px 10px"),
+        ("width", "87.5px"),
+        ("inline-size", "87.5px"),
+        ("left", "8.75px"),
+        ("margin", "0px 8.75px"),
+        ("padding", "3.5px 10px"),
         ("--accent", "orange"),
         ("transform", "matrix(1, 0, 0, 1, 7, 0)"),
-        ("transform-origin", "60px 19px"),
+        ("transform-origin", "53.75px 18.5px"),
         ("unknown-property", ""),
     ] {
         assert_eq!(

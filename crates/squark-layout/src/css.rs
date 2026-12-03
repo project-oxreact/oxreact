@@ -400,11 +400,15 @@ fn saturating_i16(value: i32) -> i16 {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Calcs(Vec<stylo::LengthPercentage>);
+pub(crate) struct Calcs(Vec<(stylo::LengthPercentage, f32)>);
 
 impl Calcs {
     fn insert(&mut self, value: &stylo::LengthPercentage) -> CalcHandle {
-        self.0.push(value.clone());
+        self.insert_adjusted(value, 0.0)
+    }
+
+    fn insert_adjusted(&mut self, value: &stylo::LengthPercentage, gutter: f32) -> CalcHandle {
+        self.0.push((value.clone(), gutter));
         // CompactLength reserves the low three bits. This handle is a table
         // index, and neither the tree nor the resolver dereferences it.
         CalcHandle::from_bits((self.0.len() as u64) << 3)
@@ -412,9 +416,26 @@ impl Calcs {
 
     pub(crate) fn resolve(&self, handle: CalcHandle, basis: f32) -> f32 {
         let index = (handle.to_bits() >> 3) as usize - 1;
-        self.0[index]
-            .resolve(stylo::CSSPixelLength::new(basis))
-            .px()
+        let (length, gutter) = &self.0[index];
+        length.resolve(stylo::CSSPixelLength::new(basis)).px() - gutter
+    }
+
+    /// A synthetic layout edge consumes part of a specified content-box size.
+    /// Resolve percentages against the original containing block before subtracting it.
+    pub(crate) fn inset_length(
+        &mut self,
+        value: &stylo::LengthPercentage,
+        gutter: f32,
+    ) -> LengthPercentage {
+        if gutter == 0.0 {
+            return self.length(value);
+        }
+        match value.unpack() {
+            stylo::UnpackedLengthPercentage::Length(px) => {
+                LengthPercentage::length(px.px() - gutter)
+            }
+            _ => LengthPercentage::calc(self.insert_adjusted(value, gutter)),
+        }
     }
 
     fn length(&mut self, value: &stylo::LengthPercentage) -> LengthPercentage {

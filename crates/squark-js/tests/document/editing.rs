@@ -704,8 +704,8 @@ fn document_scroll_reads_reconcile_commands_before_compositor_acknowledgement() 
         "0"
     );
     assert_eq!(
-        runner.eval("pane.scrollTop = 9000; [pane.scrollTop === pane.scrollHeight - pane.clientHeight, pane.scrollLeft]").unwrap(),
-        "[true,60]"
+        runner.eval("pane.scrollTop = 9000; [pane.scrollTop === pane.scrollHeight - pane.clientHeight, pane.scrollLeft === 180 - pane.clientWidth]").unwrap(),
+        "[true,true]"
     );
     runner.frame(tick(origin, 2, 10)).unwrap();
     assert_eq!(
