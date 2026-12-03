@@ -5,7 +5,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
         mpsc,
     },
     time::Instant,
@@ -38,31 +38,48 @@ pub struct FrameTick {
     pub viewport: Viewport,
 }
 
+/// A caret phase needs presentation but does not interrupt an idle document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FrameRequest {
+    CaretBlink = 1,
+    Work = 2,
+}
+
 /// Coalesces document redraw requests until the next tick begins.
 #[derive(Clone)]
 pub struct FrameDemand(Arc<Demand>);
 
 struct Demand {
-    requested: AtomicBool,
-    redraw: Box<dyn Fn() + Send + Sync>,
+    requested: AtomicU8,
+    redraw: Box<dyn Fn(FrameRequest) + Send + Sync>,
 }
 
 impl FrameDemand {
     pub fn new(redraw: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::with_reason(move |_| redraw())
+    }
+
+    pub fn with_reason(redraw: impl Fn(FrameRequest) + Send + Sync + 'static) -> Self {
         Self(Arc::new(Demand {
-            requested: AtomicBool::new(false),
+            requested: AtomicU8::new(0),
             redraw: Box::new(redraw),
         }))
     }
 
     pub fn request_frame(&self) {
-        if !self.0.requested.swap(true, Ordering::AcqRel) {
-            (self.0.redraw)();
+        self.request(FrameRequest::Work);
+    }
+
+    pub fn request(&self, reason: FrameRequest) {
+        // A work request upgrades a pending blink and must reach the host.
+        if self.0.requested.fetch_max(reason as u8, Ordering::AcqRel) < reason as u8 {
+            (self.0.redraw)(reason);
         }
     }
 
     pub fn begin_tick(&self) {
-        self.0.requested.store(false, Ordering::Release);
+        self.0.requested.store(0, Ordering::Release);
     }
 }
 

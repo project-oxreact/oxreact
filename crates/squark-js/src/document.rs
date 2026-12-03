@@ -681,7 +681,9 @@ impl<'engine> DocumentRunner<'engine> {
             .is_some_and(|deadline| now >= deadline)
         {
             self.next_caret_blink = None;
-            self.realm.demand.request_frame();
+            self.realm
+                .demand
+                .request(squark_types::render::FrameRequest::CaretBlink);
         }
         self.run_tasks(now + TASK_BUDGET)?;
         self.run_idle()

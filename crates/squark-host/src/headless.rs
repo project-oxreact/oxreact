@@ -551,7 +551,7 @@ impl Session {
         }
         Ok((
             id,
-            !changed && !self.render.input.pending() && !self.wake.requested(),
+            !changed && !self.render.input.pending() && !self.wake.work_requested(),
         ))
     }
 
