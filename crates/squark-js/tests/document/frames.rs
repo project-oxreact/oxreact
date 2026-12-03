@@ -208,3 +208,62 @@ fn dev_frame_redirects_stay_on_the_app_origin_and_removal_cancels_load() {
         r#""0""#
     );
 }
+
+#[test]
+fn same_origin_adoption_preserves_wrappers_reactions_and_engine_ownership() {
+    support::initialize_v8();
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (resources, _updates) = resource_channel();
+    let painter = || Box::new(Paint(Trace::default()));
+    let mut runner = DocumentRunner::new_with_frame_factory(
+        options(origin, true),
+        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
+        Box::new(
+            StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap(),
+        ),
+        painter(),
+        Instant::now,
+        Default::default(),
+        Some(Box::new(|root, quirks, base| {
+            Ok(ChildDocumentServices {
+                engine: Box::new(
+                    StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone())
+                        .unwrap(),
+                ),
+                painter: painter(),
+            })
+        })),
+    )
+    .unwrap();
+    assert_eq!(runner.eval(r#"
+        const childWindow = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const child = childWindow.document, reactions = [];
+        class Preview extends HTMLElement {
+          connectedCallback() { reactions.push('connected'); }
+          disconnectedCallback() { reactions.push('disconnected'); }
+          adoptedCallback(from, to) { reactions.push(from === document && to === child ? 'out' : 'back'); }
+        }
+        customElements.define('x-preview', Preview);
+        const preview = document.createElement('x-preview');
+        preview.id = 'preview-node';
+        const input = preview.appendChild(document.createElement('input'));
+        input.value = 'updated';
+        document.body.append(preview);
+        const original = document.querySelector('#preview-node');
+        const copy = child.importNode(preview, true);
+        let eventCheck = false;
+        preview.addEventListener('ping', e => { eventCheck = e instanceof childWindow.Event && e.target === preview; });
+        const adopted = child.adoptNode(preview);
+        child.body.append(adopted);
+        adopted.dispatchEvent(new childWindow.Event('ping', {bubbles:true}));
+        [original === adopted, adopted instanceof Preview, !(adopted instanceof childWindow.HTMLElement),
+         child.querySelector('#preview-node') === preview, document.querySelector('#preview-node') === null,
+         input.ownerDocument === child, input.isConnected, copy instanceof childWindow.HTMLElement,
+         copy.firstChild.value, eventCheck, reactions]
+    "#).unwrap(), r#"[true,true,true,true,true,true,true,true,"updated",true,["connected","disconnected","out","connected"]]"#);
+    assert_eq!(runner.eval("document.body.appendChild(preview); [child.querySelector('#preview-node') === null,document.querySelector('#preview-node') === preview,input.value,reactions.slice(4)]").unwrap(),
+        r#"[true,true,"updated",["disconnected","back","connected"]]"#);
+    runner.frame(tick(origin, 1, 16)).unwrap();
+}

@@ -29,6 +29,9 @@ use crate::{
     wasm, worker,
 };
 
+#[derive(Clone)]
+pub(super) struct RelatedRealms(pub(super) Global<Object>);
+
 pub(super) struct RealmInit<'pack, 'engine> {
     pub(super) options: DocumentOptions,
     pub(super) packed: &'pack [u8],
@@ -92,6 +95,12 @@ impl<'engine> DocumentIsolate<'engine> {
         v8::scope!(let scope, &mut self.v8);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
+        if self.frames.is_some() {
+            let null = v8::null(scope);
+            let object = v8::Object::with_prototype_and_properties(scope, null.into(), &[], &[]);
+            let tables = RelatedRealms(Global::new(scope, object));
+            scope.set_context_slot(tables);
+        }
         let realm = init.install(scope, child, None, |scope, bridge| {
             let key = ContextKey::current(scope).expect("installed context slots");
             let bridge = self
@@ -203,6 +212,12 @@ impl<'engine> RealmInit<'_, 'engine> {
         set(scope, global, "__squark", host.into())
             .ok_or_else(|| setup("failed to install __squark"))?;
         set_viewport(scope, global, options.initial_tick.viewport)?;
+        if let Some(tables) = scope.context_slot::<RelatedRealms>().cloned() {
+            let module = runtime_module(scope, "squark-runtime:///related-realms.js")?;
+            let install = function(scope, module, "installRelatedRealms")?;
+            let tables = Local::new(scope, tables.0);
+            call(scope, install, &[tables.into()]).map_err(setup)?;
+        }
         let api = runtime_module(scope, RUNTIME_ENTRY)?;
         let journal_module = runtime_module(scope, RUNTIME_JOURNAL)?;
         let constructor = function(scope, journal_module, "Journal")?;

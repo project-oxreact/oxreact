@@ -245,8 +245,14 @@ impl<'engine> FrameTree<'engine> {
             v8::Context::new(scope, Default::default())
         };
         context.set_security_token(token);
+        let tables = scope
+            .context_slot::<super::context::RelatedRealms>()
+            .cloned();
         let content = Object::new(scope);
         let scope = &mut v8::ContextScope::new(scope, context);
+        if !opaque && let Some(tables) = tables {
+            scope.set_context_slot(tables);
+        }
         let live = Live(Rc::new(Cell::new(true)));
         scope.set_context_slot(live.clone());
         let key = ContextKey::current(scope).unwrap();
