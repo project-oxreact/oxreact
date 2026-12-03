@@ -104,6 +104,7 @@ mod tests {
         let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
         FragmentTree {
             root: FragmentId(1),
+            caret: None,
             ime_area: None,
             nodes: BTreeMap::from([(
                 FragmentId(1),

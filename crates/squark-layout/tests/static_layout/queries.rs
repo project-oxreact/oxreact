@@ -2932,6 +2932,9 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
     assert!(rect.origin.y >= 6. && rect.size.height > 0.);
     let blue = PaintColor::srgb(0., 0., 1., 1.);
     let painted = engine.snapshot().0.nodes.values().find(|f| matches!(&f.content,FragmentContent::Svg(g) if g.paths.iter().any(|p| matches!(p.fill,Some(SvgPaint::Color(c)) if c==blue)))).unwrap();
+    let insertion = engine.snapshot().0.caret.unwrap();
+    assert_eq!(insertion.fragment, painted.id);
+    assert_eq!(insertion.focus, (id(empty), 0));
     assert_eq!(painted.border_box.origin.x + 20., rect.origin.x);
     assert_eq!(painted.border_box.size, rect.size);
     assert!((1..6).any(|offset| {
@@ -2939,6 +2942,19 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
         let down = position(&mut engine, wrap, text, offset, false);
         up.origin.y < down.origin.y
     }));
+    let before = engine.snapshot().0.caret.unwrap();
+    let replacement = "ghijkl".encode_utf16().collect::<Vec<_>>();
+    engine
+        .flush(DecodedBatch {
+            records: &[record(Opcode::SetText, text, 0, 0)],
+            strings: &[&replacement],
+            staged_bytes: &[],
+        })
+        .unwrap();
+    engine.update_layout(&frame).unwrap();
+    let edited = engine.snapshot().0.caret.unwrap();
+    assert_eq!(edited.focus, before.focus);
+    assert_ne!(edited.edit_revision, before.edit_revision);
     flush(
         &mut engine,
         &[record(
@@ -2950,6 +2966,7 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
     );
     engine.update_layout(&frame).unwrap();
     assert_eq!(engine.snapshot().0.ime_area, None);
+    assert!(engine.snapshot().0.caret.is_none());
 }
 
 #[test]

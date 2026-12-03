@@ -54,6 +54,7 @@ pub struct StaticDocument<'pack> {
     /// Paint input changed outside the tree, such as window listeners.
     repaint: bool,
     edited_textareas: BTreeSet<NodeId>,
+    caret_edit_revision: u64,
     cascade_dirty: bool,
     reveal_caret: BTreeSet<NodeId>,
     editing_platform: crate::EditingPlatform,
@@ -132,6 +133,7 @@ impl<'pack> StaticDocument<'pack> {
             changed: true,
             repaint: false,
             edited_textareas: BTreeSet::new(),
+            caret_edit_revision: 0,
             cascade_dirty: true,
             reveal_caret: BTreeSet::new(),
             editing_platform: Default::default(),
@@ -140,6 +142,7 @@ impl<'pack> StaticDocument<'pack> {
             measure_timings,
             snapshot: FragmentTree {
                 root: FragmentId(0),
+                caret: None,
                 ime_area: None,
                 nodes: BTreeMap::new(),
                 generation: 0,
@@ -442,6 +445,12 @@ impl<'pack> StaticDocument<'pack> {
                     pending.extend(old.children);
                 }
             }
+            if self.document.focused() == Some(owner) {
+                self.snapshot.caret = patch.caret;
+                if let Some(caret) = &mut self.snapshot.caret {
+                    caret.edit_revision = self.caret_edit_revision;
+                }
+            }
             self.snapshot.nodes.extend(patch.nodes);
             if let Some(field) = field {
                 self.layout.editing.insert(owner, field);
@@ -726,6 +735,22 @@ impl DocumentEngine for StaticDocument<'_> {
                 record.op,
                 Opcode::SetValue | Opcode::SetSelection | Opcode::SetPreedit
             );
+            if rendered && let Some(focused) = self.document.focused() {
+                let resets_caret = match record.op {
+                    Opcode::SetValue | Opcode::SetPreedit | Opcode::Focus => owner == focused,
+                    Opcode::SetText | Opcode::Insert | Opcode::Remove => {
+                        self.document
+                            .document_selection()
+                            .is_some_and(|s| s.host == Some(focused))
+                            && std::iter::successors(Some(owner), |&n| self.document.flat_parent(n))
+                                .any(|n| n == focused)
+                    }
+                    _ => false,
+                };
+                if resets_caret {
+                    self.caret_edit_revision = self.caret_edit_revision.wrapping_add(1);
+                }
+            }
             let textarea = edit && self.document.html_element(owner) == Some("textarea");
             if textarea {
                 self.edited_textareas.insert(owner);
@@ -825,6 +850,9 @@ impl DocumentEngine for StaticDocument<'_> {
             viewport.scale,
         )?;
         self.boxes = query::BoxIndex::build(&snapshot, &self.layout.anonymous);
+        if let Some(caret) = &mut snapshot.caret {
+            caret.edit_revision = self.caret_edit_revision;
+        }
         self.snapshot = snapshot;
         self.layout_input = Some(layout_input);
         self.changed = false;

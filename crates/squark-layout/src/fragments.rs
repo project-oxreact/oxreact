@@ -137,6 +137,7 @@ pub(crate) fn emit(
     Emitted {
         tree: FragmentTree {
             root: root_id,
+            caret: emit.caret,
             ime_area: None,
             nodes: emit.nodes,
             generation: 0,
@@ -199,6 +200,7 @@ pub(crate) struct Emitter<'a, 'b> {
     nodes: BTreeMap<FragmentId, Fragment>,
     margins: Margins,
     editing: editing::Fields,
+    caret: Option<squark_types::fragment::InsertionCaret>,
     table_parts: crate::table::Parts,
     anonymous: BTreeSet<FragmentId>,
     flows: Flows,
@@ -240,6 +242,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             nodes: BTreeMap::new(),
             margins: BTreeMap::new(),
             editing: BTreeMap::new(),
+            caret: None,
             table_parts: BTreeMap::new(),
             anonymous: BTreeSet::new(),
             flows: Flows::default(),
@@ -309,6 +312,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             FragmentTree {
                 root: id,
                 nodes: self.nodes,
+                caret: self.caret,
                 ime_area: None,
                 generation: 0,
             },
@@ -1091,13 +1095,21 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 && selection.is_empty()
                 && let Some(css) = &edit_style
             {
-                fragments.push(self.edit_rectangle(
+                let id = self.edit_rectangle(
                     owner,
                     parent,
                     field.active_caret(),
                     caret::color(css),
                     css,
-                ));
+                );
+                fragments.push(id);
+                self.caret = Some(squark_types::fragment::InsertionCaret {
+                    fragment: id,
+                    host: owner,
+                    focus: (owner, field.positions.focus()),
+                    upstream: false,
+                    edit_revision: 0,
+                });
             }
             self.editing.insert(owner, field);
         }

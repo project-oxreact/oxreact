@@ -140,6 +140,7 @@ impl Scene {
         Self {
             tree: FragmentTree {
                 root: ROOT,
+                caret: None,
                 ime_area: None,
                 nodes: [(ROOT, root)].into(),
                 generation: 0,

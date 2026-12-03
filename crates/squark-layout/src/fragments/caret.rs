@@ -46,6 +46,13 @@ impl Emitter<'_, '_> {
             return Some((fragment, rect));
         }
         let caret = self.edit_rectangle(owner, fragment, rect, color(&css), &css);
+        self.caret = Some(squark_types::fragment::InsertionCaret {
+            fragment: caret,
+            host,
+            focus: selection.focus,
+            upstream: selection.upstream,
+            edit_revision: 0,
+        });
         let parent = self.nodes.get_mut(&fragment)?;
         let mut children = std::mem::take(&mut parent.children).into_vec();
         children.push(caret);

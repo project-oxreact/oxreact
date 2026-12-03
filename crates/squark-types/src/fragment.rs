@@ -141,11 +141,23 @@ impl ImeArea {
     }
 }
 
+/// Insertion caret emitted by layout. The edit revision restarts blinking even
+/// when an edit leaves the focus at the same UTF-16 offset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InsertionCaret {
+    pub fragment: FragmentId,
+    pub host: NodeId,
+    pub focus: (NodeId, u32),
+    pub upstream: bool,
+    pub edit_revision: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct FragmentTree {
     pub root: FragmentId,
     /// Candidate window anchor for the focused editing target.
     pub ime_area: Option<ImeArea>,
+    pub caret: Option<InsertionCaret>,
     pub nodes: BTreeMap<FragmentId, Fragment>,
     /// A process-wide value that changes whenever the engine changes the
     /// tree, so a painter can reuse what it built from a tree of the same
