@@ -423,6 +423,13 @@ export function chromiumBackend(page, cdp) {
         if (event.twist !== undefined) params.twist = event.twist;
       }
       await cdp.send("Input.dispatchMouseEvent", params);
+      // On macOS headless Chromium, sending mouseMoved immediately after
+      // mousePressed in the same frame can drop pending pointer capture set
+      // during pointerdown. Yield one animation frame after a press so the
+      // capture state settles before subsequent moves arrive.
+      if (event.kind === "down") {
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+      }
     },
     async key(event) {
       // Playwright's US layout knows codes, so the code picks the physical key

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { InputDispatcher, describeKey } from "./actions.mjs";
+import { InputDispatcher, chromiumBackend, describeKey } from "./actions.mjs";
 
 function recorder() {
   const log = [];
@@ -114,4 +114,42 @@ test("a move with a duration is interpolated", async () => {
     ],
   });
   assert.deepEqual(log.map((entry) => entry[3]), [16, 32, 48, 64]);
+});
+
+test("chromiumBackend yields a frame after mouse press before subsequent moves", async () => {
+  const events = [];
+  const cdp = {
+    async send(method, params) {
+      events.push([method, params.type]);
+    },
+  };
+  const page = {
+    async evaluate() {
+      events.push(["raf"]);
+    },
+  };
+  const dispatcher = new InputDispatcher(chromiumBackend(page, cdp));
+  await dispatcher.perform({
+    command: "actions",
+    actions: [
+      {
+        type: "pointer",
+        id: "mouse",
+        parameters: { pointerType: "mouse" },
+        actions: [
+          { type: "pointerMove", x: 10, y: 10, origin: "viewport" },
+          { type: "pointerDown", button: 0 },
+          { type: "pointerMove", x: 20, y: 10, origin: "viewport" },
+          { type: "pointerUp", button: 0 },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(events, [
+    ["Input.dispatchMouseEvent", "mouseMoved"],
+    ["Input.dispatchMouseEvent", "mousePressed"],
+    ["raf"],
+    ["Input.dispatchMouseEvent", "mouseMoved"],
+    ["Input.dispatchMouseEvent", "mouseReleased"],
+  ]);
 });
