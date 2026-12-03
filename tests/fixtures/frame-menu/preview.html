@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<meta charset="utf-8">
+<style>body { font: 16px sans-serif; background: #edf4fa; min-height: 450px } input { display: block }</style>
+<label>Preview text <input id="editor"></label>
+<p>Scroll inside the preview.</p>
+<script>
+  document.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") {
+      e.preventDefault();
+      parent.postMessage("preview-save", location.origin);
+    }
+  });
+</script>

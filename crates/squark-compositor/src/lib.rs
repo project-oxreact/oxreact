@@ -106,7 +106,16 @@ impl FramePainter for Painter {
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
     ) -> Result<FrameId, PaintError> {
-        self.commit_documents(tick, fragments, mirror, &[])
+        self.commit_documents(
+            tick,
+            fragments,
+            mirror,
+            &[],
+            squark_types::render::FrameFocus {
+                active_document: self.document_id(),
+                window_active: true,
+            },
+        )
     }
 
     fn commit_documents(
@@ -115,6 +124,7 @@ impl FramePainter for Painter {
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
         children: &[squark_types::render::EmbeddedDocument<'_>],
+        focus: squark_types::render::FrameFocus,
     ) -> Result<FrameId, PaintError> {
         #[cfg(debug_assertions)]
         puffin::profile_scope!("paint and commit");
@@ -144,10 +154,12 @@ impl FramePainter for Painter {
                     && fragments.generation == self.previous_generation
                     && child_generations == self.previous_children
                     && children.iter().all(|c| c.fragments.generation != 0)
+                    && previous.frame.focus == focus
                     && previous.viewport == viewport =>
             {
                 let built = &previous.frame;
                 Frame {
+                    focus,
                     display_list: Arc::clone(&built.display_list),
                     property_trees: built.property_trees.clone(),
                     hit_test: built.hit_test.clone(),
@@ -171,6 +183,7 @@ impl FramePainter for Painter {
                     watermark,
                     tick.viewport.scale,
                     children,
+                    focus,
                 )?;
                 if let Some(previous) = previous {
                     frame.damage = frame_damage(previous, viewport, &frame);

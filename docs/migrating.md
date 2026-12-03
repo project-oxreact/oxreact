@@ -145,8 +145,8 @@ the verdict and the three facts that decided it.
   lists exactly what stands between it and viable.
 - **Blocked:** the app can't be built or started, a core flow crashes, or
   the app's main purpose needs something Strange Quark doesn't support and
-  no change to the app fixes (a WebGL scene, a `contenteditable` editor, an
-  iframe-based core).
+  no change to the app fixes (a WebGL scene, a `contenteditable` editor, or
+  an iframe that must load an external site).
 
 The skill's [verdict rules](../skills/strange-quark-migrate/SKILL.md#step-6-verdict-and-report)
 give the exact thresholds. Screenshots count as matching when no more than
@@ -273,7 +273,8 @@ Full playbook: [`references/remix-react-router.md`](../skills/strange-quark-migr
   expect *partially viable* or *blocked*.
 - **Watch for:** an app whose main job is file-system or process work in
   the main process (an IDE's language servers, a git client), or a UI built
-  on `<webview>`, `BrowserView` or iframes, is a sign of *blocked*.
+  on `<webview>`, `BrowserView` or external sites in iframes, is a sign of *blocked*.
+  Same-origin app pages and inline previews can use [iframe documents](architecture.md#iframe-documents).
 
 The report compares startup, memory and package size against the original
 Electron app, which is usually the comparison Electron users care about.

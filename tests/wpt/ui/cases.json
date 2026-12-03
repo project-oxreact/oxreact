@@ -5,12 +5,25 @@
     ],
     "native": [
       "html/interaction/focus/focus-selection.html",
-      "selection/anchor-removal.html"
+      "selection/anchor-removal.html",
+      "selection/modify.tentative.html"
     ]
   },
   "iframes": {
     "native": [
-      "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html"
+      "custom-elements/adopted-callback.html",
+      "custom-elements/connected-callbacks.html",
+      "custom-elements/disconnected-callbacks.html",
+      "custom-elements/registries/per-document.html",
+      "html/browsers/the-window-object/Document-defaultView.html",
+      "html/browsers/the-window-object/Window-document.html",
+      "html/browsers/the-window-object/window-indexed-access-vs-named-access.html",
+      "html/semantics/embedded-content/the-iframe-element/bad-src-means-about-blank.html",
+      "html/semantics/embedded-content/the-iframe-element/iframe-load-event.html",
+      "html/semantics/embedded-content/the-iframe-element/srcdoc-attribute-reset.html",
+      "html/semantics/embedded-content/the-iframe-element/srcdoc_process_attributes.html",
+      "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html",
+      "webmessaging/global-postMessage.html"
     ]
   },
   "uievents": {

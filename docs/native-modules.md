@@ -188,8 +188,8 @@ if (native) {
 new native window. The child runs the entry scripts in its own V8 isolate
 and sees `/editor` in `location.pathname` from startup. A live named window
 in the same opener group can be reused. Pass `"_blank"` to create a fresh
-window each time. The pack supports its entry URL and same-origin SPA
-routes. A second HTML file in the pack cannot be opened as a document.
+window each time. Top-level windows support the pack’s entry URL and same-origin SPA
+routes. Use an iframe to embed a second HTML file from the pack.
 
 Strange Quark deliberately gives same-origin callers a **message-only window
 proxy**. Its API is `postMessage`, `focus`, `close` and `closed`. Synchronous
@@ -211,10 +211,11 @@ window.opener?.postMessage({ ready: true }, location.origin);
 
 `postMessage` uses structured clone and supports ArrayBuffer transfers.
 `noopener` and `noreferrer` open a separate window with a null opener and
-return `null` to the caller. A new `about:blank` document is unsupported.
+return `null` to the caller. Opening a top-level `about:blank` window is unsupported.
 External HTTP and HTTPS links use the system browser.
 
-Within one app window, a same-origin iframe can post to its parent or a
+Native window and module APIs are installed on the top-level window. A
+same-origin iframe can explicitly call its parent’s API, or post to its parent or a
 sibling. A message from a child's own timer or message handler carries the
 child's Window as `event.source`, so the receiver can reply with
 `event.source.postMessage(reply, event.origin)`. Strange Quark uses V8's
@@ -226,8 +227,9 @@ nested case.
 
 Same-origin windows share localStorage and IndexedDB. A new auxiliary window
 receives a snapshot of its opener’s sessionStorage. Each window can then
-edit its own session independently. A localStorage change fires a storage
-event in peer documents. For transient communication, use a named
+edit its own session independently. Same-origin iframes within a window
+share that window’s sessionStorage and see each other’s writes. A localStorage
+change fires a storage event in peer documents. For transient communication, use a named
 BroadcastChannel. Dedicated workers can join these channels too. Object
 URLs work across same-origin windows until revoked or their creating realm
 is destroyed.

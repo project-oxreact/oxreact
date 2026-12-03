@@ -176,7 +176,7 @@ impl Builder<'_, '_> {
             if css.get_display().is_list_item()
                 && let Some(marker) = self.marker(owner, &css)
             {
-                tokens.push(Token::Box(marker));
+                tokens.push(Token::Box(marker, None));
             }
             self.append_pseudo(id, owner, PseudoElement::Before, &mut tokens, flex_or_grid);
             self.collect_children(owner, &css, flex_or_grid, &mut tokens, id, false);
@@ -311,7 +311,7 @@ impl Builder<'_, '_> {
             )
         {
             let child = self.make_box(owner, style);
-            tokens.push(Token::Box(child));
+            tokens.push(Token::Box(child, self.is_replaced(owner).then_some(owner)));
         } else {
             let controls = bidi_controls(&style);
             if let Some((enter, _)) = controls {
@@ -405,7 +405,7 @@ impl Builder<'_, '_> {
             self.flush_parent_inline(parent, tokens);
             self.tree[parent].children.push(child);
         } else {
-            tokens.push(Token::Box(child));
+            tokens.push(Token::Box(child, None));
         }
     }
 
@@ -546,7 +546,7 @@ impl Builder<'_, '_> {
         self.tree[table].anonymous = true;
         self.make_table(table, owner, run);
         if inline {
-            tokens.push(Token::Box(table));
+            tokens.push(Token::Box(table, None));
         } else {
             self.flush_parent_inline(parent, tokens);
             self.tree[parent].children.push(table);

@@ -22,19 +22,32 @@ use crate::{
 
 #[derive(Clone, Debug)]
 pub struct Frame {
+    pub focus: squark_types::render::FrameFocus,
     pub display_list: Arc<Vec<DisplayItem>>,
     pub property_trees: PropertyTrees,
     pub hit_test: HitTestTree,
     pub resource_updates: ResourceSeq,
     pub damage: Damage,
     /// Editing geometry in the focused document's viewport CSS coordinates.
-    pub ime_area: Option<(squark_types::DocumentId, Rect)>,
+    pub ime_area: Option<(squark_types::DocumentId, squark_types::fragment::ImeArea)>,
 }
 
 impl Frame {
-    /// Project the caret after the compositor has sampled scrolling and transforms.
+    /// Native IME session eligibility for the current target.
     pub fn window_ime_area(&self) -> Option<Rect> {
-        let (document, area) = self.ime_area?;
+        if matches!(
+            self.ime_area?,
+            (_, squark_types::fragment::ImeArea::EditingHost(_))
+        ) {
+            return None;
+        }
+        self.window_candidate_area()
+    }
+
+    /// Project the candidate anchor after sampling scrolling and transforms.
+    pub fn window_candidate_area(&self) -> Option<Rect> {
+        let (document, target) = self.ime_area?;
+        let area = target.rect();
         if document == squark_types::DocumentId::ROOT {
             return Some(area);
         }
@@ -366,6 +379,7 @@ pub(crate) fn build_resolved_frame(
         mirror,
         resource_updates,
         BTreeMap::new(),
+        Default::default(),
     )
 }
 
@@ -374,6 +388,7 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     mirror: &dyn MirrorRead,
     resource_updates: ResourceSeq,
     children: BTreeMap<squark_types::DocumentNode, (FragmentTree, M)>,
+    focus: squark_types::render::FrameFocus,
 ) -> Result<Frame, PaintError> {
     let mut paint = WindowPaint {
         properties: PropertyBuilder::new(),
@@ -385,6 +400,7 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     };
     paint.document(tree, mirror, PropertyRefs::default(), true)?;
     Ok(Frame {
+        focus,
         display_list: Arc::new(paint.display_list),
         property_trees: paint.properties.finish(),
         hit_test: HitTestTree {
@@ -529,7 +545,7 @@ fn prepare<'a>(
             continue;
         }
         let inherited = parent.map_or(properties.viewport, |id| properties.descendants(id));
-        let (decoration, content) = properties.add(fragment, inherited);
+        let (decoration, content) = properties.add(fragment, inherited, tree.root);
         fragments.push(PaintFragment {
             fragment,
             decoration,

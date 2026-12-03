@@ -3943,6 +3943,7 @@ dependencies = [
  "serde",
  "serde_json",
  "squark-assets",
+ "squark-cli",
  "squark-compositor",
  "squark-gpu",
  "squark-js",
@@ -4012,6 +4013,7 @@ dependencies = [
  "stylo_traits",
  "taffy",
  "tempfile",
+ "unicode-segmentation",
  "url",
 ]
 

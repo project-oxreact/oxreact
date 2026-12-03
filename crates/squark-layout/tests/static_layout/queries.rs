@@ -607,7 +607,13 @@ fn focuses_once_and_keeps_prevent_scroll_and_fixed_geometry() {
 
 #[test]
 fn focus_respects_the_visible_port_on_each_axis() {
-    for (x, y, expected_x, expected_y) in [(230, 200, 0.0, 9.0), (343, 223, 232.0, 128.0)] {
+    use squark_types::engine::ScrollbarTheme::{Fluent, MacOverlay};
+    for (theme, x, y, expected_x, expected_y) in [
+        (Fluent, 230, 200, 0.0, 9.0),
+        (MacOverlay, 230, 200, 0.0, 0.0),
+        (Fluent, 343, 223, 232.0, 128.0),
+        (MacOverlay, 343, 223, 0.0, 17.0),
+    ] {
         let mut f = Fixture::new(&format!(
             "body {{ margin: 0 }} #scroller {{ width: 358px; height: 238px; overflow: scroll }}
              #track {{ position: relative; width: 1000px; height: 1000px }}
@@ -622,7 +628,7 @@ fn focus_respects_the_visible_port_on_each_axis() {
             StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
                 .unwrap()
                 .with_visible_scrollbars(true);
-        let frame = input();
+        let frame = super::scrollbar_tests::input(theme);
         flush(&mut engine, &[record(Opcode::Focus, button, 0, 0)]);
         engine
             .query(&frame, Query::FocusScroll(id(button)))
@@ -2675,4 +2681,650 @@ fn blank_engine_ignores_entry_stylesheet_metadata_for_a_reused_node_id() {
         child.query(&input(), Query::SheetLoaded(id(link))).unwrap(),
         QueryValue::Bool(false)
     );
+}
+
+#[test]
+fn document_selection_resolves_child_slots_utf16_and_visual_affinity() {
+    use super::{Cascade, LayoutEngine, Url, screen};
+    use squark_layout::Affinity;
+    let mut fixture = Fixture::new(
+        "body{margin:0;font:20px/28px monospace} #wrap{width:3ch;word-break:break-all}",
+    );
+    let wrap = fixture.element(BODY, "div", &[("id", "wrap")]);
+    fixture.text(wrap, "abcdef");
+    let first = id(fixture.next);
+    fixture.next += 1;
+    let comment = fixture.next;
+    fixture
+        .journal
+        .record(Opcode::CreateNode, 0, comment, 8, "ignored")
+        .unwrap();
+    fixture
+        .journal
+        .record(Opcode::Insert, 0, BODY, comment, 0)
+        .unwrap();
+    let mark = fixture.element(BODY, "b", &[]);
+    fixture.text(mark, "a😀  b");
+    let marked = id(fixture.next);
+    fixture.element(BODY, "br", &[]);
+    let rtl = fixture.element(BODY, "span", &[("dir", "rtl")]);
+    fixture.text(rtl, "אב");
+    fixture.element(BODY, "img", &[("style", "width:20px;height:15px")]);
+    let empty = fixture.element(BODY, "div", &[]);
+    let media = screen(VIEWPORT.width, VIEWPORT.height, 1.0);
+    let pack = fixture.pack();
+    let (mut doc, _, mut cascade) = Cascade::from_pack(
+        &pack,
+        Url::parse("https://app.test/").unwrap(),
+        media.clone(),
+    )
+    .unwrap();
+    cascade.update(&mut doc, media).unwrap();
+    let mut layout = LayoutEngine::default();
+    layout.layout(&doc, &cascade, VIEWPORT);
+    let spans = layout.selection_spans(&doc, (id(BODY), 6), (first, 1));
+    assert_eq!(
+        spans.iter().map(|s| s.text).collect::<Vec<_>>(),
+        ["bcdef", "a😀 b", "\n", "אב", ""]
+    );
+    assert!(spans[0].rects().len() >= 2);
+    assert!(spans.last().unwrap().rects()[0].size.width > 0.);
+    let forward = layout.selection_spans(&doc, (id(BODY), 2), (marked, 3));
+    assert_eq!(forward.len(), 1);
+    assert_eq!(forward[0].text, "a😀");
+    assert!(
+        layout
+            .selection_spans(&doc, (marked, 99), (first, 0))
+            .is_empty()
+    );
+    assert!(
+        layout
+            .selection_spans(&doc, (id(empty), 0), (id(empty), 0))
+            .is_empty()
+    );
+    assert!((1..6).any(|offset| {
+        let (_, prev) = layout
+            .inline_caret(&doc, (first, offset), Affinity::Upstream)
+            .unwrap();
+        let (_, next) = layout
+            .inline_caret(&doc, (first, offset), Affinity::Downstream)
+            .unwrap();
+        prev.origin.y < next.origin.y
+    }));
+    assert_eq!(
+        layout.inline_caret(&doc, (id(mark), 0), Affinity::Downstream),
+        layout.inline_caret(&doc, (marked, 0), Affinity::Downstream)
+    );
+}
+
+#[test]
+fn document_selection_copies_selectable_spans_and_resolves_pointer_units() {
+    use super::{Cascade, LayoutEngine, Url, screen};
+    use squark_layout::SelectionUnit;
+    let mut f = Fixture::new(".none{user-select:none}.text{user-select:text}.all{user-select:all}");
+    let parent = f.element(BODY, "div", &[("class", "none")]);
+    f.text(parent, "A");
+    let a = id(f.next);
+    let yes = f.element(parent, "span", &[("class", "text")]);
+    f.text(yes, "B");
+    let b = id(f.next);
+    let no = f.element(parent, "span", &[]);
+    f.text(no, "C");
+    let c = id(f.next);
+    let all = f.element(BODY, "p", &[("class", "all")]);
+    f.text(all, "D");
+    let d = id(f.next);
+    let child = f.element(all, "i", &[]);
+    f.text(child, "E");
+    let e = id(f.next);
+    let editable = f.element(BODY, "div", &[("class", "none"), ("contenteditable", "")]);
+    f.text(editable, "editable");
+    let edit_text = id(f.next);
+    let pack = f.pack();
+    let media = screen(VIEWPORT.width, VIEWPORT.height, 1.0);
+    let (mut doc, _, mut cascade) = Cascade::from_pack(
+        &pack,
+        Url::parse("https://app.test/").unwrap(),
+        media.clone(),
+    )
+    .unwrap();
+    cascade.update(&mut doc, media).unwrap();
+    let mut layout = LayoutEngine::default();
+    layout.layout(&doc, &cascade, VIEWPORT);
+    assert_eq!(layout.selection_text(&doc, (a, 0), (c, 1)), "B");
+    assert_eq!(layout.selection_text(&doc, (e, 1), (a, 0)), "B\n\nDE");
+    assert_eq!(
+        layout.selection_text(&doc, (edit_text, 0), (edit_text, 8)),
+        "editable"
+    );
+    let spans = layout.selection_spans(&doc, (a, 0), (c, 1));
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].node, b);
+    assert_eq!(layout.selection_unit(&doc, id(no), (c, 0), None), None);
+    assert_eq!(
+        layout.selection_unit(&doc, id(yes), (b, 0), None),
+        Some(SelectionUnit {
+            start: (b, 0),
+            end: (b, 0)
+        })
+    );
+    assert_eq!(
+        layout.selection_unit(&doc, id(child), (e, 1), None),
+        Some(SelectionUnit {
+            start: (d, 0),
+            end: (e, 1)
+        })
+    );
+    let drag = layout
+        .selection_unit(&doc, id(no), (c, 1), Some((b, 0)))
+        .unwrap();
+    assert_eq!(layout.selection_text(&doc, (b, 0), drag.end), "B");
+    assert_eq!(layout.selection_text(&doc, (b, 1), (b, 0)), "B");
+}
+
+#[test]
+fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
+    use super::{FragmentContent, PaintColor};
+    use squark_types::fragment::SvgPaint;
+    let mut f = Fixture::new(
+        "body{margin:0;font:20px/30px monospace;color:purple} div::selection{background:lime;color:red} b::selection{color:blue}",
+    );
+    let outer = f.element(BODY, "div", &[]);
+    f.text(outer, "first");
+    let a = f.next;
+    let inner = f.element(outer, "b", &[]);
+    f.text(inner, "second");
+    let b = f.next;
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut doc =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    let frame = input();
+    doc.update_layout(&frame).unwrap();
+    let original = doc.snapshot().0.generation;
+    let project = record(Opcode::DocumentSelection, b, a, 0);
+    doc.flush(DecodedBatch {
+        records: &[project],
+        strings: &[&[3, 0, 2, 0, 0, 0]],
+        staged_bytes: &[],
+    })
+    .unwrap();
+    doc.update_layout(&frame).unwrap();
+    let tree = doc.snapshot().0;
+    assert_ne!(tree.generation, original);
+    let lime = PaintColor::srgb(0., 1., 0., 1.);
+    for (node, ink) in [
+        (a, PaintColor::srgb(1., 0., 0., 1.)),
+        (b, PaintColor::srgb(0., 0., 1., 1.)),
+    ] {
+        let owned = || tree.nodes.values().filter(|f| f.owner == id(node));
+        assert!(owned().any(|f| matches!(&f.content, FragmentContent::Svg(g) if g.paths.iter().any(|p| matches!(p.fill, Some(SvgPaint::Color(c)) if c == lime)))));
+        assert!(
+            owned().any(|f| matches!(f.content, FragmentContent::Text(_))
+                && f.style.art.color == ink
+                && f.style.properties.clip.is_some())
+        );
+        assert!(
+            owned()
+                .any(|f| matches!(f.content, FragmentContent::Text(_)) && f.style.art.color != ink)
+        );
+    }
+    flush(
+        &mut doc,
+        &[record(Opcode::DocumentSelection, 0, 0, u32::MAX)],
+    );
+    doc.update_layout(&frame).unwrap();
+    assert!(
+        !doc.snapshot()
+            .0
+            .nodes
+            .values()
+            .any(|f| f.style.properties.clip.is_some())
+    );
+}
+
+#[test]
+fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
+    use squark_types::fragment::{FragmentContent, ImeArea, PaintColor, SvgPaint};
+    use squark_types::journal::DocumentSelection;
+    let mut f = Fixture::new(
+        "body{margin:0} div{font:20px/32px monospace;color:blue;caret-color:currentColor} #empty{width:100px;min-height:32px;border:2px solid;padding:4px;text-align:right;transform:translateX(20px)} #wrap{width:2.5ch;word-break:break-all}",
+    );
+    let empty = f.element(BODY, "div", &[("contenteditable", ""), ("id", "empty")]);
+    let wrap = f.element(BODY, "div", &[("contenteditable", ""), ("id", "wrap")]);
+    f.text(wrap, "abcdef");
+    let text = f.next;
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    let frame = input();
+    let position = |engine: &mut StaticDocument<'_>, host, node, offset: u16, upstream| {
+        let mut set = record(Opcode::DocumentSelection, node, node, 0);
+        set.flags = DocumentSelection::CARET
+            | if upstream {
+                DocumentSelection::UPSTREAM
+            } else {
+                0
+            };
+        engine
+            .flush(DecodedBatch {
+                records: &[record(Opcode::Focus, host, FOCUS_PREVENT_SCROLL, 0), set],
+                strings: &[&[offset, 0, offset, 0, host as u16, 0]],
+                staged_bytes: &[],
+            })
+            .unwrap();
+        engine.update_layout(&frame).unwrap();
+        let Some(ImeArea::EditingHost(area)) = engine.snapshot().0.ime_area else {
+            panic!("missing editing host candidate")
+        };
+        assert_eq!(
+            engine
+                .query(&frame, Query::CaretRect(id(node), offset.into()))
+                .unwrap(),
+            QueryValue::Rect(area)
+        );
+        area
+    };
+    let rect = position(&mut engine, empty, empty, 0, false);
+    assert_eq!(rect.origin.x, 125.);
+    assert_eq!(rect.size.width, 1.);
+    assert!(rect.origin.y >= 6. && rect.size.height > 0.);
+    let blue = PaintColor::srgb(0., 0., 1., 1.);
+    let painted = engine.snapshot().0.nodes.values().find(|f| matches!(&f.content,FragmentContent::Svg(g) if g.paths.iter().any(|p| matches!(p.fill,Some(SvgPaint::Color(c)) if c==blue)))).unwrap();
+    assert_eq!(painted.border_box.origin.x + 20., rect.origin.x);
+    assert_eq!(painted.border_box.size, rect.size);
+    assert!((1..6).any(|offset| {
+        let up = position(&mut engine, wrap, text, offset, true);
+        let down = position(&mut engine, wrap, text, offset, false);
+        up.origin.y < down.origin.y
+    }));
+    flush(
+        &mut engine,
+        &[record(
+            Opcode::Focus,
+            wrap,
+            squark_types::journal::FOCUS_BLUR,
+            0,
+        )],
+    );
+    engine.update_layout(&frame).unwrap();
+    assert_eq!(engine.snapshot().0.ime_area, None);
+}
+
+#[test]
+fn reveal_committed_host_caret_walks_scrollports_once() {
+    use squark_types::fragment::ImeArea;
+    let mut f = Fixture::new(
+        "body{margin:0} #outer{width:160px;height:100px;overflow:auto} #pad{height:160px} #inner{width:100px;height:48px;overflow:auto;transform:translateX(4px)} #host{width:320px;white-space:pre;font:16px/20px monospace}",
+    );
+    let outer = f.element(BODY, "div", &[("id", "outer")]);
+    f.element(outer, "div", &[("id", "pad")]);
+    let inner = f.element(outer, "div", &[("id", "inner")]);
+    let host = f.element(inner, "div", &[("id", "host"), ("contenteditable", "")]);
+    let value = "a\nb\nc\nlong line with the caret at the far end";
+    f.text(host, value);
+    let node = f.next;
+    let end = value.len() as u16;
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut doc =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    let mut set = record(Opcode::DocumentSelection, node, node, 0);
+    set.flags = squark_types::journal::DocumentSelection::CARET;
+    doc.flush(DecodedBatch {
+        records: &[record(Opcode::Focus, host, FOCUS_PREVENT_SCROLL, 0), set],
+        strings: &[&[end, 0, end, 0, host as u16, 0]],
+        staged_bytes: &[],
+    })
+    .unwrap();
+    let frame = super::scrollbar_tests::input(squark_types::engine::ScrollbarTheme::Fluent);
+    doc.update_layout(&frame).unwrap();
+    let offset = |doc: &StaticDocument<'_>, owner| {
+        super::find(doc.snapshot().0, owner).scroll.unwrap().offset
+    };
+    assert_eq!(offset(&doc, outer), Point::default());
+    let reveal = |offset| Query::RevealCaret {
+        host: id(host),
+        focus: (id(node), offset),
+    };
+    assert_eq!(
+        doc.query(&frame, reveal(0)).unwrap(),
+        QueryValue::Bool(false)
+    );
+    assert_eq!(
+        doc.query(&frame, reveal(end.into())).unwrap(),
+        QueryValue::Bool(true)
+    );
+    assert!(offset(&doc, inner).x > 0. && offset(&doc, inner).y > 0. && offset(&doc, outer).y > 0.);
+    let Some(ImeArea::EditingHost(caret)) = doc.snapshot().0.ime_area else {
+        panic!("missing candidate")
+    };
+    assert!(caret.max_y() <= 100.01 && caret.origin.y >= 0.);
+    assert_eq!(
+        doc.query(&frame, reveal(end.into())).unwrap(),
+        QueryValue::Bool(false)
+    );
+    flush(&mut doc, &[record(Opcode::ScrollTo, outer, 0, 0)]);
+    doc.update_layout(&frame).unwrap();
+    assert_eq!(offset(&doc, outer), Point::default());
+}
+
+#[test]
+fn caret_move_uses_platform_word_breaks_and_graphemes_across_marks() {
+    use squark_layout::EditingPlatform;
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new("body{white-space:pre-wrap}");
+    let host = f.element(BODY, "div", &[("contenteditable", "true")]);
+    f.text(host, "one  two, three");
+    let words = f.next;
+    let wrap = f.element(host, "div", &[]);
+    f.text(wrap, "a");
+    let a = f.next;
+    let mark = f.element(wrap, "b", &[]);
+    f.text(mark, "\u{301}👩‍🚀🇬🇷");
+    let b = f.next;
+    let island = f.element(wrap, "span", &[("contenteditable", "false")]);
+    f.text(island, "x");
+    f.text(wrap, "z");
+    let z = f.next;
+    let pack = f.pack();
+    let position = |n, offset| CaretPosition {
+        node: id(n),
+        offset,
+        affinity: Affinity::Downstream,
+    };
+    for (platform, expected) in [
+        (EditingPlatform::Mac, vec![3, 8, 9, 15]),
+        (EditingPlatform::Unix, vec![3, 8, 9, 15]),
+        (EditingPlatform::Windows, vec![5, 8, 10, 15]),
+    ] {
+        let (tx, _rx) = resource_channel();
+        let mut engine = StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx)
+            .unwrap()
+            .with_editing_platform(platform);
+        let frame = input();
+        let mut step = |anchor, from, dir, gran| {
+            let q = CaretMove {
+                anchor,
+                from,
+                scope: Some(id(host)),
+                alter: CaretAlter::Move,
+                direction: dir,
+                granularity: gran,
+                x_hint: None,
+            };
+            let QueryValue::CaretMove(Some(v)) = engine.query(&frame, Query::CaretMove(q)).unwrap()
+            else {
+                panic!("missing {q:?}")
+            };
+            v.focus
+        };
+        let mut p = position(words, 0);
+        for offset in expected {
+            p = step(p, p, D::Forward, G::Word);
+            assert_eq!((p.node, p.offset), (id(words), offset));
+        }
+        for offset in [10, 8, 5, 0] {
+            p = step(p, p, D::Backward, G::Word);
+            assert_eq!((p.node, p.offset), (id(words), offset));
+        }
+        let mut p = position(a, 0);
+        for (n, off) in [(b, 1), (b, 6), (b, 10), (z, 0), (z, 1)] {
+            p = step(p, p, D::Forward, G::Character);
+            assert_eq!((p.node, p.offset), (id(n), off));
+        }
+        let p = step(position(b, 6), position(b, 1), D::Forward, G::Character);
+        assert_eq!((p.node, p.offset), (id(b), 6));
+    }
+}
+
+#[test]
+fn caret_move_keeps_preferred_x_across_short_and_empty_lines() {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new(
+        "body{margin:0;font:20px/26px monospace} .short{margin-left:1ch} .empty{height:26px}",
+    );
+    let host = f.element(BODY, "section", &[("contenteditable", "")]);
+    let para = f.element(host, "div", &[]);
+    f.text(para, "abcdefghij");
+    let a = f.next;
+    let para = f.element(host, "div", &[("class", "short")]);
+    f.text(para, "xy");
+    let b = f.next;
+    let e = f.element(host, "div", &[("class", "empty")]);
+    let para = f.element(host, "div", &[]);
+    f.text(para, "First.  Next one! End.");
+    let c = f.next;
+    let pack = f.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut step = |from: CaretPosition, dir, gran, x_hint| {
+        let q = CaretMove {
+            anchor: from,
+            from,
+            scope: Some(id(host)),
+            alter: CaretAlter::Extend,
+            direction: dir,
+            granularity: gran,
+            x_hint,
+        };
+        let QueryValue::CaretMove(Some(v)) = engine.query(&input(), Query::CaretMove(q)).unwrap()
+        else {
+            panic!("missing {q:?}")
+        };
+        v
+    };
+    let pos = |n, offset| CaretPosition {
+        node: id(n),
+        offset,
+        affinity: Affinity::Downstream,
+    };
+    let mut r = step(pos(a, 7), D::Down, G::Line, None);
+    assert_eq!((r.focus.node, r.focus.offset), (id(b), 2));
+    let hint = r.x_hint.unwrap();
+    assert!(hint > 0.);
+    for (dir, n, offset) in [
+        (D::Down, e, 0),
+        (D::Down, c, 7),
+        (D::Up, e, 0),
+        (D::Up, b, 2),
+        (D::Up, a, 7),
+    ] {
+        r = step(r.focus, dir, G::Line, r.x_hint);
+        assert_eq!((r.focus.node, r.focus.offset), (id(n), offset));
+        assert_eq!(r.x_hint, Some(hint));
+    }
+    let start = step(pos(c, 3), D::Backward, G::DocumentBoundary, None);
+    assert_eq!(
+        (start.focus.node, start.focus.offset, start.x_hint),
+        (id(a), 0, None)
+    );
+    let end = step(pos(c, 3), D::Forward, G::SentenceBoundary, None);
+    // Normal white-space collapses the pair after the full stop.
+    assert_eq!((end.focus.node, end.focus.offset), (id(c), 7));
+    let end = step(pos(c, 3), D::Forward, G::ParagraphBoundary, None);
+    assert_eq!((end.focus.node, end.focus.offset), (id(c), 22));
+}
+
+#[test]
+fn pointer_selection_resolves_words_click_halves_and_wrapped_paragraphs() {
+    use squark_types::engine::{Affinity, PointerUnit as Unit};
+    let mut f = Fixture::new(
+        "body {margin:0;font:16px/24px monospace} section {transform:translate(9px,13px);width:9ch;white-space:pre-wrap}",
+    );
+    let host = f.element(BODY, "section", &[("contenteditable", "true")]);
+    let first = f.element(host, "div", &[]);
+    f.text(first, "one  two, three");
+    let t = f.next;
+    let last = f.element(host, "div", &[]);
+    f.text(last, "next");
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let frame = input();
+    let mut hit = |offset, fraction, unit| {
+        let bounds = text_rects(&mut engine, &frame, t, [offset, offset + 1])[0];
+        let p = Point {
+            x: bounds.origin.x + bounds.size.width * fraction,
+            y: bounds.origin.y + bounds.size.height / 2.,
+        };
+        let QueryValue::HitSelection(Some(hit)) = engine
+            .query(
+                &frame,
+                Query::SelectionAtHit {
+                    hit: id(first),
+                    point: p,
+                    unit,
+                    anchor: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("no selection at {p:?}");
+        };
+        hit
+    };
+    for (offset, fraction, unit, lo, hi) in [
+        (1, 0.1, Unit::Character, 1, 1),
+        (1, 0.9, Unit::Character, 2, 2),
+        (2, 0.9, Unit::Word, 3, 5),
+        (3, 0.1, Unit::Word, 3, 5),
+        (5, 0.1, Unit::Word, 5, 8),
+        (8, 0.1, Unit::Word, 8, 9),
+        (12, 0.1, Unit::Word, 10, 15),
+    ] {
+        let h = hit(offset, fraction, unit);
+        assert_eq!(
+            (h.start.node, h.start.offset, h.end.node, h.end.offset),
+            (id(t), lo, id(t), hi),
+            "{offset} {fraction}"
+        );
+    }
+    let paragraph = hit(12, 0.5, Unit::Paragraph);
+    assert_eq!((paragraph.start.node, paragraph.start.offset), (id(t), 0));
+    assert_eq!(
+        (
+            paragraph.end.node,
+            paragraph.end.offset,
+            paragraph.end.affinity
+        ),
+        (id(last), 0, Affinity::Downstream)
+    );
+}
+
+#[test]
+fn pointer_affinity_distinguishes_the_two_sides_of_a_soft_wrap() {
+    use squark_types::engine::{Affinity, PointerUnit};
+    let mut f = Fixture::new(
+        "body{margin:0;font:20px/25px monospace} #wrap{width:4ch;word-break:break-all}",
+    );
+    let host = f.element(BODY, "div", &[("id", "wrap"), ("contenteditable", "true")]);
+    f.text(host, "abcdefgh");
+    let t = f.next;
+    let second_host = f.element(BODY, "div", &[("contenteditable", "true")]);
+    f.text(second_host, "separate host");
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let frame = input();
+    let lines = text_rects(&mut engine, &frame, t, [0, 8]);
+    assert!(lines.len() >= 2);
+    let wrap = (1..8)
+        .find(|&offset| {
+            text_rects(&mut engine, &frame, t, [offset, offset + 1])[0]
+                .origin
+                .y
+                > lines[0].origin.y
+        })
+        .unwrap();
+    let mut select = |x, y, unit| {
+        let QueryValue::HitSelection(Some(h)) = engine
+            .query(
+                &frame,
+                Query::SelectionAtHit {
+                    hit: id(host),
+                    point: Point { x, y },
+                    unit,
+                    anchor: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("missing hit");
+        };
+        h
+    };
+    let before = select(
+        lines[0].max_x() - 0.1,
+        lines[0].origin.y + 3.,
+        PointerUnit::Character,
+    );
+    let after = select(
+        lines[1].origin.x + 0.1,
+        lines[1].origin.y + 3.,
+        PointerUnit::Character,
+    );
+    assert_eq!(
+        (before.end.offset, before.end.affinity),
+        (wrap, Affinity::Upstream)
+    );
+    assert_eq!(
+        (after.start.offset, after.start.affinity),
+        (wrap, Affinity::Downstream)
+    );
+    let triple = select(
+        lines[0].origin.x + 1.,
+        lines[0].origin.y + 3.,
+        PointerUnit::Paragraph,
+    );
+    assert_eq!(
+        (
+            triple.start.node,
+            triple.start.offset,
+            triple.end.node,
+            triple.end.offset
+        ),
+        (id(t), 0, id(t), 8)
+    );
+}
+
+#[test]
+fn backward_movement_across_a_br_after_lf_stays_before_the_br() {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection, CaretGranularity, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new("");
+    let pre = f.element(BODY, "pre", &[]);
+    f.text(pre, "foo\n");
+    f.element(pre, "br", &[]);
+    f.text(pre, "\nbar\n");
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let start = CaretPosition {
+        node: id(pre),
+        offset: 2,
+        affinity: Affinity::Downstream,
+    };
+    let QueryValue::CaretMove(Some(moved)) = engine
+        .query(
+            &input(),
+            Query::CaretMove(CaretMove {
+                anchor: start,
+                from: start,
+                scope: None,
+                alter: CaretAlter::Move,
+                direction: CaretDirection::Backward,
+                granularity: CaretGranularity::Character,
+                x_hint: None,
+            }),
+        )
+        .unwrap()
+    else {
+        panic!("missing caret");
+    };
+    assert_eq!((moved.focus.node, moved.focus.offset), (id(pre), 1));
 }

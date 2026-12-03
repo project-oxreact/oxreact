@@ -40,7 +40,8 @@ test("each document with a browsing context has one Selection", () => {
   });
   assert.equal(selection.toString(), "");
   assert.throws(() => selection.getRangeAt(0), { name: "IndexSizeError" });
-  assert.equal("modify" in selection, false, "modify needs line and word layout, so it is not offered");
+  selection.modify("extend", "forward", "word");
+  assert.equal(selection.rangeCount, 0, "movement leaves an empty selection empty");
   assert.equal(typeof document.onselectionchange, "object");
   assert.equal("onselectionchange" in document.body, true);
 });

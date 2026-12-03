@@ -279,6 +279,7 @@ fn build_from_fallback(
         }),
     };
     let frame = Frame {
+        focus: Default::default(),
         display_list: Arc::new(vec![item]),
         property_trees: PropertyBuilder::new().finish(),
         hit_test: HitTestTree::default(),

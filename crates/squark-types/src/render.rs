@@ -137,6 +137,23 @@ pub enum DragImageFallback {
     },
 }
 
+/// Focus sampled on the document thread after rendering callbacks, for one window commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameFocus {
+    pub active_document: DocumentId,
+    /// Native window activation. The focused document is retained while inactive.
+    pub window_active: bool,
+}
+
+impl Default for FrameFocus {
+    fn default() -> Self {
+        Self {
+            active_document: DocumentId::ROOT,
+            window_active: true,
+        }
+    }
+}
+
 /// An active iframe generation and its layout snapshot at the window commit.
 pub struct EmbeddedDocument<'a> {
     pub id: DocumentId,
@@ -174,6 +191,7 @@ pub trait FramePainter {
         fragments: &FragmentTree,
         mirror: &dyn MirrorRead,
         _children: &[EmbeddedDocument<'_>],
+        _focus: FrameFocus,
     ) -> Result<FrameId, PaintError> {
         self.commit(tick, fragments, mirror)
     }

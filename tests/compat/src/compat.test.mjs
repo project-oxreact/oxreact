@@ -12,6 +12,7 @@ import { PNG } from "pngjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
 import { APP_SCREENSHOT_TOLERANCE, expandAppNames, resultsGroup } from "./compare-apps.mjs";
 import { LIBRARY_APPS } from "./library-apps.mjs";
+import { runFramePreviewScript } from "./scripts/frame-preview.mjs";
 import { runCounterScript } from "./scripts/counter.mjs";
 import { runShadcnScript } from "./scripts/shadcn.mjs";
 import { runTodoMvcScript } from "./scripts/todomvc.mjs";
@@ -83,6 +84,18 @@ test("apps/counter builds with Vite + React 19 and passes ChromiumDriver script"
     await driver.click("#__squark_fs_test");
     const fsRes = await driver.eval("window.__squarkFsPromise");
     assert.deepEqual(fsRes, { entered: true, exited: true });
+  } finally {
+    await driver.close();
+  }
+});
+
+test("React renders a portal, updates a preview and opens a packaged iframe", async () => {
+  const distDir = buildApp("frame-preview");
+  const driver = await ChromiumDriver.launch({ distDir, width: 800, height: 600 });
+  try {
+    const result = await runFramePreviewScript(driver);
+    assert.equal(result.checkpoints.length, 9);
+    assert.deepEqual(driver.pageErrors, []);
   } finally {
     await driver.close();
   }

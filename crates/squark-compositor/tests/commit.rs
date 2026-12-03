@@ -602,6 +602,7 @@ fn nested_wheel_hits_latch_and_echo_to_their_own_documents() {
                 fragments: &child,
                 mirror: &Mirror,
             }],
+            Default::default(),
         )
         .unwrap();
     compositor
@@ -692,7 +693,7 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
     }];
     let tick = tick(1, 1);
     let frame = painter
-        .commit_documents(&tick, &parent, &Mirror, &embedded)
+        .commit_documents(&tick, &parent, &Mirror, &embedded, Default::default())
         .unwrap();
     compositor
         .adopt_latest(tick.viewport, ResourceSeq(0))
@@ -735,7 +736,7 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
         );
     }
     painter
-        .commit_documents(&tick, &parent, &Mirror, &embedded)
+        .commit_documents(&tick, &parent, &Mirror, &embedded, Default::default())
         .unwrap();
     compositor
         .adopt_latest(tick.viewport, ResourceSeq(0))

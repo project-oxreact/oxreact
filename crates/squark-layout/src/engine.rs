@@ -56,6 +56,7 @@ pub struct StaticDocument<'pack> {
     edited_textareas: BTreeSet<NodeId>,
     cascade_dirty: bool,
     reveal_caret: BTreeSet<NodeId>,
+    editing_platform: crate::EditingPlatform,
     observers: crate::observers::Observers,
     time_origin: Option<Instant>,
     measure_timings: bool,
@@ -133,6 +134,7 @@ impl<'pack> StaticDocument<'pack> {
             edited_textareas: BTreeSet::new(),
             cascade_dirty: true,
             reveal_caret: BTreeSet::new(),
+            editing_platform: Default::default(),
             observers: Default::default(),
             time_origin: None,
             measure_timings,
@@ -150,6 +152,12 @@ impl<'pack> StaticDocument<'pack> {
         resolver: std::sync::Arc<squark_assets::BlobResolver>,
     ) -> Self {
         self.cascade.set_blob_resolver(resolver);
+        self
+    }
+
+    /// Choose the desktop editing policy independently of the host running a fixture.
+    pub fn with_editing_platform(mut self, platform: crate::EditingPlatform) -> Self {
+        self.editing_platform = platform;
         self
     }
 
@@ -307,6 +315,73 @@ impl<'pack> StaticDocument<'pack> {
         }
     }
 
+    fn selection_at_hit(
+        &mut self,
+        hit: NodeId,
+        point: Point,
+        unit: squark_types::engine::PointerUnit,
+        anchor: Option<(NodeId, u32)>,
+    ) -> Option<squark_types::engine::HitSelection> {
+        use squark_types::engine::{Affinity, CaretPosition, HitSelection, PointerUnit};
+        self.layout.flows.prepare();
+        let caret = self.layout.flows.caret_at(&self.geometry(), hit, point)?;
+        let selected = self
+            .layout
+            .selection_unit(&self.document, hit, caret, anchor)?;
+        let position = |(node, offset), affinity| CaretPosition {
+            node,
+            offset,
+            affinity,
+        };
+        if selected.start != caret || selected.end != caret {
+            return Some(HitSelection {
+                start: position(selected.start, Affinity::Downstream),
+                end: position(
+                    selected.end,
+                    if selected.end == selected.start {
+                        Affinity::Downstream
+                    } else {
+                        Affinity::Upstream
+                    },
+                ),
+            });
+        }
+        let mut distance = |affinity| {
+            self.layout
+                .flows
+                .inline_caret(&self.document, caret, affinity)
+                .map(|(id, rect)| {
+                    crate::text_flow::distance(self.content_client_rect(id, rect), point)
+                })
+                .unwrap_or(f32::INFINITY)
+        };
+        let affinity = if distance(Affinity::Upstream) < distance(Affinity::Downstream) {
+            Affinity::Upstream
+        } else {
+            Affinity::Downstream
+        };
+        let caret = position(caret, affinity);
+        if unit == PointerUnit::Character {
+            return Some(HitSelection {
+                start: caret,
+                end: caret,
+            });
+        }
+        let geometry = Geometry {
+            document: &self.document,
+            tree: &self.snapshot,
+            index: &self.boxes,
+            margins: &self.layout.margins,
+        };
+        let host = crate::text_flow::selectability::editing_host(
+            &self.document,
+            anchor.map_or(caret.node, |p| p.0),
+        );
+        self.layout
+            .flows
+            .enclosing_unit(&geometry, caret, unit, host)
+    }
+
     fn svg_bounds(&mut self, target: NodeId) -> Option<(Rect, Rect, NodeId)> {
         let root = std::iter::successors(Some(target), |id| self.document.parent(*id))
             .filter(|&id| self.document.is_svg_root(id))
@@ -449,16 +524,93 @@ impl<'pack> StaticDocument<'pack> {
         self.geometry().client_rect(fragment, rect)
     }
 
-    fn ime_area(&self) -> Option<Rect> {
-        let field = self.layout.editing.get(&self.document.focused()?)?;
+    fn ime_area(&self) -> Option<squark_types::fragment::ImeArea> {
+        use squark_types::fragment::ImeArea;
+        let Some(field) = self
+            .document
+            .focused()
+            .and_then(|owner| self.layout.editing.get(&owner))
+        else {
+            let (fragment, rect) = self.layout.document_caret?;
+            return Some(ImeArea::EditingHost(
+                self.content_client_rect(fragment, rect),
+            ));
+        };
         let preedit = field.positions.preedit(&field.layout);
-        Some(if preedit.is_empty() {
+        Some(ImeArea::Field(if preedit.is_empty() {
             self.field_client_rect(field, field.active_caret())
         } else {
             query::bounding(preedit.into_iter().map(|(rect, _)| {
                 self.field_client_rect(field, crate::editing::place(field.origin, rect))
             }))
-        })
+        }))
+    }
+
+    fn reveal_document_caret(&mut self, host: NodeId, focus: (NodeId, u32)) -> bool {
+        let Some((id, caret)) = self.layout.document_caret else {
+            return false;
+        };
+        if self.document.focused() != Some(host)
+            || !self
+                .document
+                .document_selection()
+                .is_some_and(|s| s.host == Some(host) && s.focus == focus)
+        {
+            return false;
+        }
+        let mut current = Some(id);
+        let mut changed = false;
+        while let Some(ancestor_id) = current {
+            let ancestor = &self.snapshot.nodes[&ancestor_id];
+            current = ancestor.parent;
+            if ancestor.style.stacking.position == squark_types::fragment::PositionKind::Fixed
+                && ancestor.containing_block == Some(self.snapshot.root)
+            {
+                current = None;
+            }
+            let Some(scroll) = ancestor.scroll else {
+                continue;
+            };
+            let source = &self.snapshot.nodes[&id];
+            let own_scroll = source.scroll.map_or(Point::default(), |s| s.offset);
+            let geometry = self.geometry();
+            let Some(inverse) = geometry.client_plane(ancestor).inverse() else {
+                continue;
+            };
+            let relative = geometry.client_plane(source).then(&inverse);
+            let local = euclid::rect(
+                caret.origin.x - own_scroll.x,
+                caret.origin.y - own_scroll.y,
+                caret.size.width,
+                caret.size.height,
+            );
+            let Some(bounds) = relative.outer_transformed_rect(&local) else {
+                continue;
+            };
+            let port = scroll.scrollport;
+            let delta = |start: f32, end: f32, min: f32, max: f32| {
+                if start < min {
+                    start - min
+                } else {
+                    (end - max).max(0.)
+                }
+            };
+            let offset = crate::scroll::clamp(
+                scroll,
+                Point {
+                    x: scroll.offset.x
+                        + delta(bounds.min_x(), bounds.max_x(), port.origin.x, port.max_x()),
+                    y: scroll.offset.y
+                        + delta(bounds.min_y(), bounds.max_y(), port.origin.y, port.max_y()),
+                },
+            );
+            if offset != scroll.offset {
+                self.scroll
+                    .scroll_to(&mut self.snapshot, scroll.owner, offset);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Applies scroll offsets, caret reveals and scroll commands to the
@@ -591,7 +743,11 @@ impl DocumentEngine for StaticDocument<'_> {
                 self.changed |= record.op != Opcode::ScrollTo;
                 self.cascade_dirty |= !matches!(
                     record.op,
-                    Opcode::Focus | Opcode::ScrollTo | Opcode::SetSelection | Opcode::SetPreedit
+                    Opcode::Focus
+                        | Opcode::ScrollTo
+                        | Opcode::SetSelection
+                        | Opcode::SetPreedit
+                        | Opcode::DocumentSelection
                 );
             }
             if edit || record.op == Opcode::Focus {
@@ -786,7 +942,10 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::OffsetFromPoint(id, _) => id,
             Query::ComputedStyle { node, .. } | Query::TextRects { node, .. } => node,
             Query::Selector { scope, .. } => scope,
-            Query::CaretAtHit { hit, .. } => hit,
+            Query::SelectionText { anchor, .. } => anchor.0,
+            Query::CaretMove(_) => self.document.root(),
+            Query::RevealCaret { host, .. } => host,
+            Query::CaretAtHit { hit, .. } | Query::SelectionAtHit { hit, .. } => hit,
             // The document-thread bridge owns FramePainter, and handles these
             // queries against the fresh snapshot without reversing the
             // engine-to-paint seam. It asks for CaretAtHit with the hit element.
@@ -882,13 +1041,48 @@ impl DocumentEngine for StaticDocument<'_> {
                 crate::svg_text::measure(&mut self.layout.fonts, &self.document, node).length,
             ),
             Query::FocusScroll(_) => QueryValue::Void,
+            Query::RevealCaret { host, focus } => {
+                let changed = self.reveal_document_caret(host, focus);
+                if changed {
+                    self.snapshot.ime_area = self.ime_area();
+                    self.snapshot.generation = next_generation();
+                }
+                QueryValue::Bool(changed)
+            }
+            Query::CaretMove(request) => {
+                let geometry = Geometry {
+                    document: &self.document,
+                    tree: &self.snapshot,
+                    index: &self.boxes,
+                    margins: &self.layout.margins,
+                };
+                QueryValue::CaretMove(self.layout.flows.move_caret(
+                    &geometry,
+                    self.editing_platform,
+                    request,
+                ))
+            }
+            Query::SelectionText { anchor, focus } => {
+                QueryValue::String(self.layout.selection_text(&self.document, anchor, focus))
+            }
             Query::CaretRect(_, offset) => {
-                let field = self
-                    .layout
-                    .editing
-                    .get(&node)
-                    .ok_or(EngineError::Unsupported("caret geometry for this node"))?;
-                QueryValue::Rect(self.field_client_rect(field, field.caret(offset)))
+                let rect = if let Some(field) = self.layout.editing.get(&node) {
+                    self.field_client_rect(field, field.caret(offset))
+                } else if self
+                    .document
+                    .document_selection()
+                    .is_some_and(|sel| sel.focus == (node, offset))
+                    && let Some((fragment, rect)) = self.layout.document_caret
+                {
+                    self.content_client_rect(fragment, rect)
+                } else {
+                    let (fragment, rect) = self
+                        .layout
+                        .inline_caret(&self.document, (node, offset), crate::Affinity::Downstream)
+                        .ok_or(EngineError::Unsupported("caret geometry for this node"))?;
+                    self.content_client_rect(fragment, rect)
+                };
+                QueryValue::Rect(rect)
             }
             Query::OffsetFromPoint(_, point) => {
                 let field = self
@@ -927,6 +1121,12 @@ impl DocumentEngine for StaticDocument<'_> {
                         .collect(),
                 )
             }
+            Query::SelectionAtHit {
+                point,
+                unit,
+                anchor,
+                ..
+            } => QueryValue::HitSelection(self.selection_at_hit(node, point, unit, anchor)),
             Query::CaretAtHit { point, .. } => {
                 self.layout.flows.prepare();
                 QueryValue::Caret(self.layout.flows.caret_at(&self.geometry(), node, point))

@@ -29,6 +29,9 @@ mod paint;
 mod table;
 mod taffy_tree;
 mod text_flow;
+pub use text_flow::movement::EditingPlatform;
+pub use text_flow::selectability::SelectionUnit;
+pub use text_flow::selection::{Affinity, SelectionSpan};
 
 use std::{
     ops::{Index, IndexMut},
@@ -61,6 +64,7 @@ pub struct LayoutEngine {
     ids: fragments::FragmentIds,
     margins: fragments::Margins,
     editing: editing::Fields,
+    document_caret: Option<(squark_types::fragment::FragmentId, squark_types::Rect)>,
     table_parts: table::Parts,
     anonymous: std::collections::BTreeSet<squark_types::fragment::FragmentId>,
     flows: text_flow::Flows,
@@ -124,6 +128,7 @@ impl LayoutEngine {
         }
         self.margins = emitted.margins;
         self.editing = emitted.editing;
+        self.document_caret = emitted.document_caret;
         self.table_parts = emitted.table_parts;
         self.anonymous = emitted.anonymous;
         self.flows = emitted.flows;

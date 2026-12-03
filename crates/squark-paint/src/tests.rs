@@ -806,6 +806,7 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
         &Mirror::default(),
         ResourceSeq(0),
         BTreeMap::from([(root.node(node(2)), (contents, Mirror::default()))]),
+        Default::default(),
     )
     .unwrap();
     assert_eq!(
@@ -854,4 +855,48 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
             .document_point(DocumentId(33), point(0., 0.))
             .is_none()
     );
+}
+
+#[test]
+fn host_candidate_geometry_does_not_activate_a_native_composition_session() {
+    use squark_types::{DocumentId, fragment::ImeArea};
+    let tree = tree([fragment(1, None, &[], ink())]);
+    let mut frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+    let rect = Rect::new(5., 8., 1., 14.);
+    frame.ime_area = Some((DocumentId::ROOT, ImeArea::EditingHost(rect)));
+    assert_eq!(frame.window_candidate_area(), Some(rect));
+    assert_eq!(frame.window_ime_area(), None);
+    frame.ime_area = Some((DocumentId::ROOT, ImeArea::Field(rect)));
+    assert_eq!(frame.window_ime_area(), Some(rect));
+}
+
+#[test]
+fn a_fixed_box_stays_in_the_document_viewport_while_an_absolute_sibling_scrolls() {
+    let mut viewport = fragment(1, None, &[2, 3], PaintValues::default());
+    viewport.scroll = Some(ScrollFrame {
+        owner: NodeId::NONE,
+        scrollport: viewport.border_box,
+        content: Rect::new(0., 0., 100., 400.),
+        offset: point(0., 200.),
+        generation: 1,
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+        wheel_axes: [false, true],
+    });
+    let positioned = |id, position, y| {
+        let mut item = fragment(id, Some(1), &[], PaintValues { position, ..ink() });
+        item.border_box = Rect::new(0., y, 20., 20.);
+        item
+    };
+    let tree = tree([
+        viewport,
+        positioned(2, Position::Fixed, 5.),
+        positioned(3, Position::Absolute, 240.),
+    ]);
+    let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+    let hit = |y| hit_test_tree(&frame.hit_test, &frame.property_trees, point(5., y));
+    assert_eq!(hit(10.), Some(node(2)));
+    assert_eq!(hit(45.), Some(node(3)));
 }

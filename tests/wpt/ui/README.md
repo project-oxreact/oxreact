@@ -14,11 +14,12 @@ files**; the [BSD 3-Clause licence](../vendor/LICENSE.md) applies to them,
 except `fonts/Ahem.ttf`, which its name table puts in the public domain (CC0
 where that is not recognised).
 
-The `iframes` subset includes the HTML promise-job incumbent settings test
-and its four frame documents. It checks which window receives replies
-through `MessageEvent.source`. The expectations record the source observed
-in each failing subtest, including the backup incumbent stack cases in the
-pinned Chromium.
+The `iframes` subset covers iframe load and srcdoc replacement, Window and
+Document identity, indexed and named access, custom element registries and
+lifecycle callbacks, and window messaging. All 20 lifecycle subtests that
+insert or remove custom elements in an iframe document pass in both engines.
+The promise-job incumbent page checks the reply window for each
+`MessageEvent.source`, including the backup incumbent stack cases.
 
 The `editing-host` subset runs contenteditable reflection in Node and focus-selection and
 selection/anchor-removal in the packed runtime. Both page tests use element IDs as Window
@@ -49,6 +50,7 @@ column):
 
 | Subset | Files | `node` | `native` | `chromium` |
 | --- | --- | --- | --- | --- |
+| Iframes (HTML, custom elements and web messaging) | 13 | 0 | 13 | 0 |
 | UI Events (`uievents/`) | 54 | 12 | 43 | 0 |
 | Pointer Events (`pointerevents/`) | 144 | 3 | 95 | 76 |
 | ResizeObserver (`resize-observer/`) | 32 | 0 | 32 | 0 |
@@ -83,19 +85,29 @@ before the request leaves it.
 ## Expected failures
 
 [expected-failures.json](expected-failures.json) has one map per engine,
-`file` or `file::subtest` → the observed reason. The Chromium map records reference failures per subtest. A case passes when every
+`file` or `file::subtest` → the observed reason. The Chromium map records
+reference failures per subtest, including the iframe subset. A case passes when every
 subtest passes or fails with an expected reason; an expected failure that
 passes makes the run fail as **stale**, so the list stays true.
 
 The Node lane expects two: `UIEvent.pseudoTarget` and the tentative
-`PointerEvent.persistentDeviceId` are not implemented. The native lane's
-reasons, by the number of files they cover (a file can have more than one):
+`PointerEvent.persistentDeviceId` are not implemented. Each failing iframe assertion has its
+own expectation. The same pages yield 187/194 passing assertions in pinned Chromium and 142/194
+in the native runtime. The native lifecycle failures involve XHR-created
+documents and template document ownership. Other gaps include access to a
+discarded Window, named element globals and blob URL navigation.
+
+Existing UI pages also exercise frames. The expectation file identifies
+requirements such as body onload content attributes, pointer lock, raw pointer
+updates, and observing an element or Document root from a different realm.
+Pages that cannot start or finish the harness report that failure separately.
+
+The original four subsets also recorded these independent native gaps at import.
 
 | Missing feature | Files |
 | --- | --- |
 | event handler content attributes (`<body onload="...">`) are not compiled | 38 |
 | named access on Window (elements by id as globals) | 34 |
-| iframes (nested browsing contexts) | 26 |
 | `document.elementsFromPoint`, which testdriver's `click` and `send_keys` need | 10 |
 | IntersectionObserver root and intersection rects differ (not investigated yet) | 10 |
 | IntersectionObserver geometry for SVG targets | 7 |
