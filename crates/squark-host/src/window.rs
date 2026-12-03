@@ -275,8 +275,7 @@ enum Event {
 
 #[derive(Clone)]
 struct WindowProxy {
-    context: Arc<context::Context>,
-    location: url::Url,
+    document: crate::document::WindowDocument,
     events: EventLoopProxy<Event>,
     address: WindowAddress,
 }
@@ -510,8 +509,7 @@ impl App {
             .windows
             .insert_reserved(window.id(), lease.handle.id, |address| {
                 let proxy = WindowProxy {
-                    context,
-                    location,
+                    document: crate::document::WindowDocument { context, location },
                     events: self.proxy.clone(),
                     address,
                 };
@@ -1064,8 +1062,7 @@ impl Threads {
             }
         };
         let window_sink = proxy.window_sink();
-        let location = proxy.location.clone();
-        let window_context = proxy.context.clone();
+        let root_document = proxy.document.clone();
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
         let document_shutdown = shutdown.clone();
@@ -1075,8 +1072,7 @@ impl Threads {
                 (document_tasks, wake_tasks),
                 document,
                 HostRuntime {
-                    location: Some(location),
-                    window_context: Some(window_context),
+                    document: Some(root_document),
                     test_control,
                     clipboard,
                     file_dialogs,

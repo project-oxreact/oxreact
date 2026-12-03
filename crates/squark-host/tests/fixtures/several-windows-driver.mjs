@@ -37,6 +37,9 @@ try {
 
   assert.deepEqual((await list()).map(w => [w.windowId, w.ready]), [[main.windowId, true], [child, true]]);
   assert.equal(await evaluate(child, "location.pathname + location.search + location.hash"), "/draw/board?mode=edit#top");
+  await evaluate(main.windowId, "Array.prototype.squarkOwner = 1, document.body.id = 'primary', true");
+  assert.deepEqual(await evaluate(child, "[[].squarkOwner ?? null, document.body.id, new URL('next', location.href).pathname]"),
+    [null, "", "/draw/next"]);
   await evaluate(main.windowId, fill("red"));
   assert.equal(await evaluate(child, "typeof globalThis.marker"), "undefined");
   await evaluate(child, fill("blue"));

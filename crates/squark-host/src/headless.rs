@@ -101,8 +101,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
                     (document_tasks, wake_tasks),
                     document,
                     HostRuntime {
-                        location: None,
-                        window_context: None,
+                        document: None,
                         test_control: true,
                         clipboard: ClipboardMode::Memory(service_clipboard),
                         file_dialogs: FileDialogMode::Queued(service_file_dialogs),
