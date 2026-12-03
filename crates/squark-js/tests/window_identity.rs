@@ -27,7 +27,7 @@ fn expose(
 }
 
 #[test]
-fn fresh_contexts_replace_the_script_receiver_even_with_a_forwarding_window() {
+fn navigation_preserves_the_window_proxy_and_replaces_the_document_realm() {
     v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
     v8::V8::initialize();
     let isolate = &mut v8::Isolate::new(Default::default());
@@ -36,13 +36,21 @@ fn fresh_contexts_replace_the_script_receiver_even_with_a_forwarding_window() {
     let scope = &mut v8::ContextScope::new(scope, parent);
     let parent_window = parent.global(scope);
     let origin = parent.get_security_token(scope);
-    let facade = eval(scope, "new Proxy({}, {get: (_, key) => active[key]})");
-    expose(scope, parent_window, "facade", facade);
+    let mut child = v8::Context::new(scope, Default::default());
+    let saved = child.global(scope);
+    expose(scope, parent_window, "saved", saved.into());
 
-    for generation in 0..3 {
-        // V8 requires DetachGlobal before reusing a global in Context::New.
-        // v8 152.2.0 exposes ContextOptions::global_object but lacks detach.
-        let child = v8::Context::new(scope, Default::default());
+    for navigation in 0..3 {
+        if navigation > 0 {
+            child.detach_global();
+            child = v8::Context::new(
+                scope,
+                v8::ContextOptions {
+                    global_object: Some(saved.into()),
+                    ..Default::default()
+                },
+            );
+        }
         child.set_security_token(origin);
         let active = child.global(scope);
         expose(scope, parent_window, "active", active.into());
@@ -53,12 +61,15 @@ fn fresh_contexts_replace_the_script_receiver_even_with_a_forwarding_window() {
                 scope,
                 "this.window = this; this.document = {defaultView: window}",
             );
-            if generation == 0 {
-                // A same-origin first load can install a new Document in the
-                // initial Window. Retained functions then see that Document.
+            if navigation == 0 {
+                // A pending same-origin first load reuses the initial blank
+                // Window. Only its Document changes.
                 let blank = eval(scope, SAMPLE);
                 expose(scope, active, "blank", blank);
-                eval(scope, "this.document = {defaultView: window}");
+                eval(
+                    scope,
+                    "this.blankMarker = 1; this.document = {defaultView: window}",
+                );
                 check(
                     scope,
                     "blank.document !== document && blank.readDocument() === document",
@@ -68,61 +79,45 @@ fn fresh_contexts_replace_the_script_receiver_even_with_a_forwarding_window() {
                     "blank.array === Array && blank.scriptThis === window",
                 );
             }
-            let native = eval(scope, SAMPLE);
-            expose(scope, active, "native", native);
-            check(
-                scope,
-                "native.scriptThis === window && native.implicitThis === window",
-            );
-            check(
-                scope,
-                "native.globalThis === window && document.defaultView === window",
-            );
-            // Give a forwarding facade every explicit alias. Classic script
-            // and implicit function receivers are still supplied by V8.
-            eval(
-                scope,
-                "this.window = this.globalThis = document.defaultView = parent.facade",
-            );
-            let forwarded = eval(scope, SAMPLE);
-            expose(scope, active, "forwarded", forwarded);
+            let sample = eval(scope, SAMPLE);
+            expose(scope, active, "sample", sample);
         }
         check(
             scope,
-            "active.parent === this && active.native.array !== Array",
-        );
-        check(scope, "facade.forwarded.document === active.document");
-        check(
-            scope,
-            "facade.forwarded.window === facade && facade.forwarded.globalThis === facade",
-        );
-        check(scope, "facade.forwarded.document.defaultView === facade");
-        check(
-            scope,
-            "facade.forwarded.scriptThis === active && facade.forwarded.implicitThis === active",
+            "active === saved && active.parent === this && active.Array !== Array",
         );
         check(
             scope,
-            "facade.forwarded.scriptThis !== facade && facade.forwarded.implicitThis !== facade",
+            "saved.sample.scriptThis === saved && saved.sample.implicitThis === saved",
         );
-        if generation == 0 {
-            eval(scope, "const saved = active; const first = active.native");
+        check(
+            scope,
+            "saved.sample.window === saved && saved.sample.globalThis === saved",
+        );
+        check(
+            scope,
+            "saved.sample.document === active.document && active.document.defaultView === saved",
+        );
+        if navigation == 0 {
+            check(scope, "saved.blankMarker === 1");
+            eval(scope, "const first = saved.sample");
         } else {
-            check(scope, "active !== saved && active !== previousWindow");
-            check(scope, "(0, previousSample.readThis)() === previousWindow");
-            check(scope, "active.native.array !== previousSample.array");
-            check(scope, "active.document !== previousSample.document");
             check(
                 scope,
-                "previousSample.readDocument() === previousSample.document",
+                "saved.blankMarker === undefined && previous.array !== active.Array",
             );
-            check(scope, "first.readDocument() === first.document");
+            check(
+                scope,
+                "previous.document !== active.document && previous.readDocument() === previous.document",
+            );
+            check(
+                scope,
+                "first.readDocument() === first.document && (0, previous.readThis)() === saved",
+            );
         }
-        eval(
-            scope,
-            "this.previousWindow = active; this.previousSample = active.native",
-        );
+        eval(scope, "this.previous = saved.sample");
     }
+    child.detach_global();
     eval(scope, "this.active = null");
     check(
         scope,

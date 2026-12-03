@@ -1,32 +1,32 @@
 {
-  "v8Crate": "152.2.0",
+  "v8Crate": "158.0.0",
   "components": [
     {
       "name": "V8",
-      "version": "15.2.124.1",
+      "version": "15.8.62.23",
       "license": "BSD-3-Clause; the Strongtalk assembler is BSD-3-Clause and fdlibm has its own notice",
-      "source": "https://github.com/v8/v8/tree/15.2.124.1",
+      "source": "https://github.com/v8/v8/tree/15.8.62.23",
       "files": ["v8-LICENSE", "v8-LICENSE.v8", "v8-LICENSE.strongtalk", "v8-LICENSE.fdlibm"]
     },
     {
       "name": "Chromium inspector protocol (crdtp), part of V8's inspector",
-      "version": "V8 15.2.124.1's third_party/inspector_protocol",
+      "version": "V8 15.8.62.23's third_party/inspector_protocol",
       "license": "BSD-3-Clause",
-      "source": "https://github.com/v8/v8/tree/15.2.124.1/third_party/inspector_protocol",
+      "source": "https://github.com/v8/v8/tree/15.8.62.23/third_party/inspector_protocol",
       "files": ["inspector_protocol-LICENSE"]
     },
     {
       "name": "ICU",
-      "version": "78.2 (Chromium's copy, d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738)",
+      "version": "78.2 (Chromium's copy, 2a51536dfb3b448bdf3dae70c782ea2879c90904)",
       "license": "Unicode-3.0, with the third-party terms the text lists",
-      "source": "https://github.com/unicode-org/icu/blob/release-78.2/icu4c/LICENSE",
+      "source": "https://chromium.googlesource.com/chromium/deps/icu/+/2a51536dfb3b448bdf3dae70c782ea2879c90904/LICENSE",
       "files": ["icu-LICENSE"]
     },
     {
       "name": "Abseil",
-      "version": "Chromium's copy, ff6e8ce3e932c16cebd1611c8fc42c45080a0e55",
+      "version": "Chromium's copy, 9a0a43cbad88a77703bd73093011a62bbe0a6740",
       "license": "Apache-2.0",
-      "source": "https://github.com/abseil/abseil-cpp",
+      "source": "https://chromium.googlesource.com/chromium/src/third_party/abseil-cpp/+/9a0a43cbad88a77703bd73093011a62bbe0a6740",
       "files": ["abseil-LICENSE"]
     },
     {
@@ -45,9 +45,9 @@
     },
     {
       "name": "fast_float",
-      "version": "34164f547b7df3f5d794ff67e9f885c36819ebfc",
+      "version": "42f254836ee416ffcf2f4e6576260003ac33d48c",
       "license": "MIT (fast_float is Apache-2.0 OR MIT OR BSL-1.0)",
-      "source": "https://github.com/fastfloat/fast_float",
+      "source": "https://github.com/fastfloat/fast_float/tree/42f254836ee416ffcf2f4e6576260003ac33d48c",
       "files": ["fast_float-LICENSE-MIT"]
     },
     {
@@ -59,38 +59,38 @@
     },
     {
       "name": "FP16",
-      "version": "V8 15.2.124.1's third_party/fp16",
+      "version": "V8 15.8.62.23's third_party/fp16",
       "license": "MIT",
-      "source": "https://github.com/v8/v8/tree/15.2.124.1/third_party/fp16",
+      "source": "https://github.com/v8/v8/tree/15.8.62.23/third_party/fp16",
       "files": ["fp16-LICENSE"]
     },
     {
       "name": "rapidhash",
-      "version": "V8 15.2.124.1's third_party/rapidhash-v8",
+      "version": "V8 15.8.62.23's third_party/rapidhash-v8",
       "license": "BSD-2-Clause",
-      "source": "https://github.com/v8/v8/tree/15.2.124.1/third_party/rapidhash-v8",
+      "source": "https://github.com/v8/v8/tree/15.8.62.23/third_party/rapidhash-v8",
       "files": ["rapidhash-v8-LICENSE"]
     },
     {
       "name": "HalfSipHash",
-      "version": "V8 15.2.124.1's third_party/siphash",
+      "version": "V8 15.8.62.23's third_party/siphash",
       "license": "CC0-1.0",
-      "source": "https://github.com/v8/v8/tree/15.2.124.1/third_party/siphash",
+      "source": "https://github.com/v8/v8/tree/15.8.62.23/third_party/siphash",
       "files": ["siphash-LICENSE"]
     },
     {
       "name": "UTF-8 decoder (Bjoern Hoehrmann)",
-      "version": "V8 15.2.124.1's third_party/utf8-decoder",
+      "version": "V8 15.8.62.23's third_party/utf8-decoder",
       "license": "MIT",
-      "source": "https://github.com/v8/v8/tree/15.2.124.1/third_party/utf8-decoder",
+      "source": "https://github.com/v8/v8/tree/15.8.62.23/third_party/utf8-decoder",
       "files": ["utf8-decoder-LICENSE"]
     },
     {
       "name": "LLVM libc++, libc++abi, libunwind and llvm-libc",
-      "version": "libcxx b16984ce99c702355a5b2b4c52574e82cec41fb9, libcxxabi 8f11bb1d4438d0239d0dfc1bd9456a9f31629dda, libunwind 1fd455816c724182cf8736811182bf0c37b03035",
+      "version": "libcxx 9ba7713d3a0f1e179904c984bb626748b15e57d6, libcxxabi 440f88852530ac197479edb1463dda1916692cce, libunwind 9e44ea2ff4f53a60c2a3d2b6f511d7bab9ab12f0, libc 631cc29c6dde5bafcf4b22674af6ecad67147977",
       "license": "Apache-2.0 WITH LLVM-exception",
-      "source": "https://github.com/llvm/llvm-project/blob/main/libcxx/LICENSE.TXT",
-      "files": ["llvm-LICENSE.TXT"]
+      "source": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx.git/+/9ba7713d3a0f1e179904c984bb626748b15e57d6/LICENSE.TXT",
+      "files": ["llvm-LICENSE.TXT", "libcxxabi-LICENSE.TXT", "libunwind-LICENSE.TXT", "libc-LICENSE.TXT"]
     }
   ]
 }
