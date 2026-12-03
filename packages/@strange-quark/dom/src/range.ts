@@ -4,13 +4,15 @@
 
 import {
   CharacterData, childrenOf, Comment, connectedInputTarget, defaultDocument, Document, DocumentFragment, DocumentType,
-  DOMRect, Element, expectNode, HTMLInputElement, HTMLTextAreaElement, nativeRead, Node, parseMarkup, shadowHostOf,
+  DOMRect, Element, expectNode, HTMLInputElement, HTMLTextAreaElement, implementsNode, nativeRead, Node, parseMarkup, shadowHostOf,
   shadowIncludingRoot, Text,
 } from "./document.js";
 import { DOMException } from "./events.js";
+import { shared } from "./related-realms.js";
 
 type Rect = { x: number; y: number; width: number; height: number };
-type Points = { startNode: Node; startOffset: number; endNode: Node; endOffset: number; watch?: () => void };
+type RangeChange = "script" | "characterData" | "childList";
+type Points = { startNode: Node; startOffset: number; endNode: Node; endOffset: number; watch?: (cause: RangeChange) => void };
 type StaticRangeInit = { startContainer: Node; startOffset: number; endContainer: Node; endOffset: number };
 
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
@@ -20,7 +22,7 @@ function fail(name: string, message: string): never { throw new DOMException(mes
 
 export function nodeLength(node: Node): number {
   if (node instanceof DocumentType) return 0;
-  if (node instanceof CharacterData) return node.length;
+  if (implementsNode(node, CharacterData)) return node.length;
   return childrenOf(node).length;
 }
 
@@ -62,24 +64,26 @@ export function comparePoints(nodeA: Node, offsetA: number, nodeB: Node, offsetB
   return siblings.indexOf(pathA[a - 1]) < siblings.indexOf(pathB[b - 1]) ? -1 : 1;
 }
 
-let pointsOf: (range: AbstractRange) => Points;
+// An adopted editing host retains its original prototype. Methods from both
+// realms can therefore repair or replace the same document selection.
+const boundaryPoints = shared("range.points", () => new WeakMap<AbstractRange, Points>());
+
+function pointsOf(range: AbstractRange): Points {
+  const points = boundaryPoints.get(range);
+  if (!points) throw new TypeError("Expected an AbstractRange");
+  return points;
+}
 
 export abstract class AbstractRange {
-  #points: Points;
-
   protected constructor(token: symbol, points: Points) {
     if (token !== constructing) throw new TypeError("Illegal constructor");
-    this.#points = points;
+    boundaryPoints.set(this, points);
   }
 
-  static {
-    pointsOf = (range) => range.#points;
-  }
-
-  get startOffset(): number { return this.#points.startOffset; }
-  get endOffset(): number { return this.#points.endOffset; }
+  get startOffset(): number { return pointsOf(this).startOffset; }
+  get endOffset(): number { return pointsOf(this).endOffset; }
   get collapsed(): boolean {
-    const points = this.#points;
+    const points = pointsOf(this);
     return points.startNode === points.endNode && points.startOffset === points.endOffset;
   }
 }
@@ -117,15 +121,15 @@ export class StaticRange extends NodeRange {
 }
 
 // Live ranges are tracked weakly so short-lived ranges leave the set once collected.
-const liveRanges = new Set<WeakRef<Points>>();
+const liveRanges = shared("range.live", () => new Set<WeakRef<Points>>());
 const releasedRanges = new FinalizationRegistry<WeakRef<Points>>((ref) => { liveRanges.delete(ref); });
 let nextDocument: Document | null = null;
 
 /** The number of live ranges still tracked, for tests. Internal to squark-dom. */
 export function liveRangeCount(): number { return liveRanges.size; }
 
-/** Calls `watch` after a Range method changes the range's boundary points; DOM mutations do not call it. */
-export function watchRange(range: Range, watch: (() => void) | undefined): void {
+/** Watches the boundary points of the Range associated with a Selection. */
+export function watchRange(range: Range, watch: ((cause: RangeChange) => void) | undefined): void {
   pointsOf(range).watch = watch;
 }
 
@@ -141,8 +145,7 @@ export function newRange(document: Document, startNode: Node, startOffset: numbe
   return range;
 }
 
-function update(range: AbstractRange, change: (points: Points) => void): void {
-  const points = pointsOf(range);
+function update(points: Points, change: (points: Points) => void, cause: RangeChange): void {
   const watch = points.watch;
   if (watch === undefined) {
     change(points);
@@ -151,13 +154,13 @@ function update(range: AbstractRange, change: (points: Points) => void): void {
   const { startNode, startOffset, endNode, endOffset } = points;
   change(points);
   if (points.startNode !== startNode || points.startOffset !== startOffset ||
-      points.endNode !== endNode || points.endOffset !== endOffset) watch();
+      points.endNode !== endNode || points.endOffset !== endOffset) watch(cause);
 }
 
 function setBoundary(range: Range, node: Node, offset: number, start: boolean): void {
   if (node instanceof DocumentType) fail("InvalidNodeTypeError", "A range boundary cannot be a doctype");
   if (offset > nodeLength(node)) fail("IndexSizeError", "The offset exceeds the node's length");
-  update(range, (points) => {
+  update(pointsOf(range), (points) => {
     if (start) {
       if (nodeRoot(points.startNode) !== nodeRoot(node) || comparePoints(node, offset, points.endNode, points.endOffset) > 0) {
         points.endNode = node;
@@ -173,16 +176,16 @@ function setBoundary(range: Range, node: Node, offset: number, start: boolean): 
       points.endNode = node;
       points.endOffset = offset;
     }
-  });
+  }, "script");
 }
 
 function setBoth(range: AbstractRange, startNode: Node, startOffset: number, endNode: Node, endOffset: number): void {
-  update(range, (points) => {
+  update(pointsOf(range), (points) => {
     points.startNode = startNode;
     points.startOffset = startOffset;
     points.endNode = endNode;
     points.endOffset = endOffset;
-  });
+  }, "script");
 }
 
 function parentFor(node: Node): Node {
@@ -551,7 +554,7 @@ export class Range extends NodeRange {
     let newOffset = reference === null ? nodeLength(parent) : nodeIndex(reference);
     newOffset += node instanceof DocumentFragment ? nodeLength(node) : 1;
     parent.insertBefore(node, reference);
-    if (this.collapsed) update(this, (current) => { current.endNode = parent; current.endOffset = newOffset; });
+    if (this.collapsed) update(pointsOf(this), (current) => { current.endNode = parent; current.endOffset = newOffset; }, "script");
   }
 
   surroundContents(newParent: Node): void {
@@ -638,18 +641,18 @@ for (const name of ["START_TO_START", "START_TO_END", "END_TO_END", "END_TO_STAR
   Object.defineProperty(Range.prototype, name, { value: Range[name], enumerable: true });
 }
 
-function eachLiveRange(visit: (points: Points) => void): void {
+function eachLiveRange(cause: RangeChange, visit: (points: Points) => void): void {
   for (const ref of liveRanges) {
     const points = ref.deref();
     if (points === undefined) liveRanges.delete(ref);
-    else visit(points);
+    else update(points, visit, cause);
   }
 }
 
 /** The live range pre-remove steps, run before `node` leaves `parent` at `index`. */
 export function rangesBeforeRemove(node: Node, parent: Node, index: number): void {
   if (liveRanges.size === 0) return;
-  eachLiveRange((points) => {
+  eachLiveRange("childList", (points) => {
     if (points.startNode === parent) {
       if (points.startOffset > index) points.startOffset--;
     } else if (isInclusiveAncestor(node, points.startNode)) {
@@ -668,7 +671,7 @@ export function rangesBeforeRemove(node: Node, parent: Node, index: number): voi
 /** The live range insertion steps for one node inserted into `parent` at `index`, before an existing child. */
 export function rangesAfterInsert(parent: Node, index: number): void {
   if (liveRanges.size === 0) return;
-  eachLiveRange((points) => {
+  eachLiveRange("childList", (points) => {
     if (points.startNode === parent && points.startOffset > index) points.startOffset++;
     if (points.endNode === parent && points.endOffset > index) points.endOffset++;
   });
@@ -677,7 +680,7 @@ export function rangesAfterInsert(parent: Node, index: number): void {
 /** The live range steps of replace data: `count` code units at `offset` became `length` code units. */
 export function rangesReplaceData(node: Node, offset: number, count: number, length: number): void {
   if (liveRanges.size === 0) return;
-  eachLiveRange((points) => {
+  eachLiveRange("characterData", (points) => {
     if (points.startNode === node) {
       if (points.startOffset > offset && points.startOffset <= offset + count) points.startOffset = offset;
       else if (points.startOffset > offset + count) points.startOffset += length - count;
@@ -692,7 +695,7 @@ export function rangesReplaceData(node: Node, offset: number, count: number, len
 /** The live range steps of splitting `node` at `offset` into `split`, after `split` was inserted. */
 export function rangesSplitText(node: Text, split: Text, offset: number, parent: Node, index: number): void {
   if (liveRanges.size === 0) return;
-  eachLiveRange((points) => {
+  eachLiveRange("characterData", (points) => {
     if (points.startNode === node && points.startOffset > offset) {
       points.startNode = split;
       points.startOffset -= offset;
@@ -709,7 +712,7 @@ export function rangesSplitText(node: Text, split: Text, offset: number, parent:
 /** normalize() moving boundary points from `merged`, at `index` in `parent`, to `length` in `node`. */
 export function rangesMergeText(node: Text, merged: Text, length: number, parent: Node, index: number): void {
   if (liveRanges.size === 0) return;
-  eachLiveRange((points) => {
+  eachLiveRange("characterData", (points) => {
     if (points.startNode === merged) {
       points.startNode = node;
       points.startOffset += length;

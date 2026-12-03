@@ -147,9 +147,11 @@ impl ElementState {
     pub const READ_ONLY: Self = Self(1 << 9);
     pub const PLACEHOLDER_SHOWN: Self = Self(1 << 10);
     pub const INVALID: Self = Self(1 << 11);
+    /// Effective HTML contenteditable state, including inheritance.
+    pub const EDITABLE: Self = Self(1 << 12);
 
     pub const fn from_bits(bits: u32) -> Option<Self> {
-        if bits >> 12 == 0 {
+        if bits >> 13 == 0 {
             Some(Self(bits))
         } else {
             None

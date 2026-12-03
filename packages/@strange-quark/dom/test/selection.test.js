@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDocument, installDOM, Range, Selection, StaticRange } from "@strange-quark/dom";
 import { Journal } from "@strange-quark/dom/journal";
+import { documentJournal, retireFrameDocument } from "../dist/document.js";
+import { setSelectionFocusAffinity } from "../dist/selection.js";
 
 function setup() {
   const window = {};
@@ -73,7 +75,7 @@ test("addRange keeps the given range and follows its later changes", async () =>
   text.data = "Different";
   paragraph.prepend("x");
   await tick();
-  assert.deepEqual(events, [], "DOM mutations move the range without selectionchange, like Chromium");
+  assert.deepEqual(events.splice(0), [["document", false, true]], "replacing text moved the end of the selected range");
   assert.deepEqual([range.startContainer, range.startOffset], [text, 0]);
 
   range.selectNodeContents(document.createElement("div"));
@@ -325,4 +327,108 @@ test("a focused text control carries the document selection like Chromium", asyn
   password.setSelectionRange(1, 2);
   await tick();
   assert.equal(handled, 1);
+});
+
+test("text fixups retain direction and deliver one selectionchange after mutation observers", async () => {
+  const window = {};
+  const document = installDOM(window);
+  const parent = document.body.appendChild(document.createElement("p"));
+  const text = parent.appendChild(document.createTextNode("abcdef"));
+  const selection = document.getSelection();
+  selection.setBaseAndExtent(text, 5, text, 2);
+  const range = selection.getRangeAt(0);
+  await tick();
+  const events = [];
+  document.addEventListener("selectionchange", () => events.push("selection"));
+  new window.MutationObserver(records => {
+    events.push(...records.filter(r => r.type === "characterData").map(r => r.oldValue));
+  }).observe(parent, { characterData: true, characterDataOldValue: true, subtree: true });
+  text.insertData(0, "z");
+  const tail = text.splitText(2);
+  assert.deepEqual([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset],
+    [tail, 4, tail, 1]);
+  parent.normalize();
+  assert.deepEqual([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset],
+    [text, 6, text, 3]);
+  assert.equal(selection.direction, "backward");
+  assert.equal(selection.getRangeAt(0), range);
+  await Promise.resolve();
+  assert.deepEqual(events, ["abcdef", "zabcdef", "za"]);
+  await tick();
+  assert.deepEqual(events.splice(3), ["selection"]);
+  const loose = document.createTextNode("abc");
+  const unrelated = document.createRange();
+  unrelated.selectNodeContents(loose);
+  loose.deleteData(0, 1);
+  await tick();
+  assert.equal(events.includes("selection"), false);
+});
+
+test("subtree removal and child insertion relocate live selection endpoints without a selectionchange task", async () => {
+  const { document, paragraph, selection, text, events } = setup();
+  const mark = paragraph.appendChild(document.createElement("b"));
+  mark.appendChild(document.createTextNode("end"));
+  selection.setBaseAndExtent(mark.firstChild, 2, text, 1);
+  const range = selection.getRangeAt(0);
+  await tick();
+  events.length = 0;
+  mark.remove();
+  assert.deepEqual([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset],
+    [paragraph, 1, text, 1]);
+  await tick();
+  assert.deepEqual(events, [], "removing the anchor ancestor is silent");
+  paragraph.insertBefore(document.createComment("before"), text);
+  assert.deepEqual([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset],
+    [paragraph, 2, text, 1]);
+  await tick();
+  assert.deepEqual(events, [], "shifting the child offset is silent");
+  assert.equal(selection.direction, "backward");
+  assert.equal(selection.getRangeAt(0), range);
+});
+
+test("a selectionchange listener can replace a repaired selection before another mutation", async () => {
+  const { paragraph, text, selection, document } = setup();
+  selection.collapse(text, 3);
+  await tick();
+  const oldRange = selection.getRangeAt(0);
+  const offsets = [];
+  document.addEventListener("selectionchange", () => {
+    offsets.push(selection.focusOffset);
+    if (offsets.length === 1) selection.collapse(paragraph, 0);
+  });
+  text.deleteData(0, 1);
+  await tick();
+  text.deleteData(0, 1);
+  await tick();
+  assert.deepEqual(offsets, [2, 0]);
+  assert.equal(oldRange.startOffset, 1);
+  selection.removeAllRanges();
+  await tick();
+  text.deleteData(0, 1);
+  await tick();
+  assert.deepEqual(offsets, [2, 0, 0]);
+});
+
+test("affinity-only changes publish once and retiring a document clears its projection", async () => {
+  const { document, selection, text, events } = setup();
+  const journal = documentJournal(document);
+  const write = journal.documentSelection.bind(journal);
+  const records = [];
+  journal.documentSelection = record => { records.push(record); write(record); };
+  selection.collapse(text, 1);
+  await tick();
+  events.length = 0;
+  setSelectionFocusAffinity(document, true);
+  setSelectionFocusAffinity(document, true);
+  assert.deepEqual(records.map(record => record.upstream), [false, true]);
+  selection.collapse(text, 1);
+  assert.equal(records.at(-1).upstream, false);
+  await tick();
+  assert.deepEqual(events, []);
+  retireFrameDocument(document);
+  assert.equal(document.getSelection(), null);
+  assert.equal(records.pop(), null);
+  assert.equal(records.length, 3);
+  selection.collapse(text, 2);
+  assert.equal(records.length, 3);
 });

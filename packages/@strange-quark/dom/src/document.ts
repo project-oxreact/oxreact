@@ -16,7 +16,7 @@ import {
 import { dataset, DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import { reflectedEvent } from "./handlers.js";
 import { FileList, fileList } from "./file-list.js";
-import { editingState, inputMode, isEditable, setEditingState } from "./editing/host.js";
+import { editingState, inputMode, isEditable, isEditingHost, setEditingState } from "./editing/host.js";
 import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
@@ -28,7 +28,7 @@ import {
   AbstractRange, createRange, installRangeGeometry, NodeRange, Range, rangesAfterInsert, rangesBeforeRemove, rangesMergeText,
   rangesReplaceData, rangesSplitText, StaticRange,
 } from "./range.js";
-import { documentSelection, Selection, textControlFocused, textControlSelectionChanged } from "./selection.js";
+import { documentSelection, editingHostFocused, publishSelection, Selection, selectionTreeChanged, textControlFocused, textControlSelectionChanged } from "./selection.js";
 import {
   ceReactions, ceWrap, customElementAdopted, customElementAttributeChanged, customElementInserted, customElementRemoved,
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
@@ -64,6 +64,7 @@ type Attribute = {
 };
 
 type NodeState = {
+  editable?: boolean;
   interfaces: Map<string, Function>;
   id: number;
   type: number;
@@ -88,7 +89,7 @@ const nodeInterfaces = new Map<string, Function>();
 const interfaceNames = new WeakMap<Function, string>();
 
 /** Web IDL accepts a wrapper created in a different same-origin realm. */
-function implementsNode<T>(value: unknown, type: Function & { prototype: T }): value is T {
+export function implementsNode<T>(value: unknown, type: Function & { prototype: T }): value is T {
   if (value instanceof type) return true;
   const interfaces = nodes.get(value as Node)?.interfaces;
   if (!interfaces || interfaces === nodeInterfaces) return false;
@@ -140,6 +141,7 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
 }
 
 type DocumentState = {
+  packedEditingRoots?: Element[];
   journal: Journal | null;
   allocator: Allocator | null;
   quirks: QuirksMode;
@@ -225,7 +227,7 @@ function allocate(document: Document): number {
   return allocator.nextSlot++;
 }
 
-function journalFor(node: Node): Journal | null { return documents.get(ownerOf(node))!.journal; }
+export function journalFor(node: Node): Journal | null { return documents.get(ownerOf(node))!.journal; }
 
 export function nodeId(node: Node): number {
   const state = nodeState(node);
@@ -1450,18 +1452,31 @@ export function disabledControl(element: Element): boolean {
   return false;
 }
 
+/** Propagate a changed inherited bit through light DOM. An explicit boundary
+ * with unchanged effective state also leaves its entire subtree unchanged. */
+function updateEditability(root: Node, inherited: boolean): void {
+  if (!implementsNode(root, Element) || root.namespaceURI !== HTML_NAMESPACE) return;
+  const pending: [Element, boolean][] = [[root, inherited]];
+  while (pending.length) {
+    const [element, parentEditable] = pending.pop()!;
+    const state = nodeState(element);
+    const declaration = editingState(element);
+    const editable = declaration === "inherit" ? parentEditable : declaration !== "false";
+    if (editable === (state.editable ?? false)) continue;
+    state.editable = editable;
+    stateOn(element, ElementState.Editable, editable);
+    for (const child of state.children ?? noChildren) {
+      if (implementsNode(child, Element) && child.namespaceURI === HTML_NAMESPACE) pending.push([child, editable]);
+    }
+  }
+}
+
 function naturalTabIndex(element: HTMLElement): number {
   return formControl(element) || implementsNode(element, HTMLIFrameElement) ||
-    (element.localName === "a" || element.localName === "area") && element.hasAttribute("href") ||
-    editableHost(element) ? 0 : -1;
+    (element.localName === "a" || element.localName === "area") && element.hasAttribute("href") ? 0 : -1;
 }
 
-function editableHost(element: HTMLElement): boolean {
-  const value = lowerAscii(element.getAttribute("contenteditable") ?? "inherit");
-  return value === "" || value === "true" || value === "plaintext-only";
-}
-
-function renderedStyle(element: Element, property: "display" | "visibility"): string {
+function renderedStyle(element: Element, property: "display" | "visibility" | "white-space"): string {
   if (documents.get(element.ownerDocument)!.bindings !== undefined) {
     return nativeRead(element, 4, { property, pseudo: null }) as string;
   }
@@ -1496,7 +1511,7 @@ function displayed(element: Element, known: Map<Element, boolean>): boolean {
 
 function focusable(element: HTMLElement, known = new Map<Element, boolean>()): boolean {
   if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
-  if (!/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && naturalTabIndex(element) < 0) return false;
+  if (!/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && naturalTabIndex(element) < 0 && !isEditingHost(element)) return false;
   return displayed(element, known) && !["hidden", "collapse"].includes(renderedStyle(element, "visibility"));
 }
 
@@ -1539,8 +1554,8 @@ function focusDelegate(host: Element, known = new Map<Element, boolean>()): HTML
 }
 
 /** The focused element, without retargeting: document.activeElement shows its host instead. */
-export function focusedElement(document: Document): Element | null {
-  return documents.get(document)!.active ?? document.body ?? document.documentElement;
+export function focusedElement(document: Document, fallback = true): Element | null {
+  return documents.get(document)!.active ?? (fallback ? document.body ?? document.documentElement : null);
 }
 
 export function changeStateChain(previous: readonly Element[], next: readonly Element[], mask: number): void {
@@ -1562,6 +1577,7 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
     stateOn(previous, ElementState.Focus | ElementState.FocusVisible, false);
     for (const host of focusHosts(previous)) stateOn(host, ElementState.Focus, false);
     journalFor(previous)?.record(Opcode.Focus, nodeId(previous), FocusFlags.Blur, 0);
+    publishSelection(document);
     dispatchTrustedEvent(previous, new FocusEvent("blur", { relatedTarget: next, composed: true }), time);
     const relatedTarget = revision === state.focusRevision ? next : null;
     dispatchTrustedEvent(previous, new FocusEvent("focusout", { bubbles: true, relatedTarget, composed: true }), time);
@@ -1569,11 +1585,13 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
   }
   if (next !== null && focusable(next)) {
     state.active = next;
-    state.focusVisible = state.keyboardModality || textControl(next) || editableHost(next);
+    state.focusVisible = state.keyboardModality || textControl(next) || isEditingHost(next);
     stateOn(next, ElementState.Focus | (state.focusVisible ? ElementState.FocusVisible : 0), true);
     for (const host of focusHosts(next)) stateOn(host, ElementState.Focus, true);
-    if (textControl(next)) textControlFocused(next, selectionFor(next));
     journalFor(next)?.record(Opcode.Focus, nodeId(next), preventScroll ? FocusFlags.PreventScroll : 0, 0);
+    if (textControl(next)) textControlFocused(next, selectionFor(next));
+    else if (isEditingHost(next)) editingHostFocused(next, renderedStyle);
+    publishSelection(document);
   }
   const chain = elementChain(state.active);
   changeStateChain(state.focusChain, chain, ElementState.FocusWithin);
@@ -1747,7 +1765,7 @@ function navigationOrder(owner: Node, known: Map<Element, boolean>): HTMLElement
     const owns = scopeOwner(node);
     if (node instanceof HTMLElement) {
       const attribute = tabindexAttribute(node);
-      const stop = node.tabIndex >= 0 && !delegatesFocus(node) && focusable(node, known);
+      const stop = (attribute === null || attribute >= 0) && !delegatesFocus(node) && focusable(node, known);
       if ((stop || owns) && (attribute === null || attribute >= 0)) {
         candidates.push({ element: node, index: attribute ?? 0, stop, owns });
       }
@@ -1788,7 +1806,7 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
   let next: HTMLElement | null;
   if (index < 0 && previous !== null) {
     const position = traversal.indexOf(previous);
-    const natural = stops.filter(node => node.tabIndex === 0);
+    const natural = stops.filter(node => (tabindexAttribute(node) ?? 0) === 0);
     if (backwards) natural.reverse();
     next = natural.find(node => (traversal.indexOf(node) - position) * step > 0) ?? null;
     if (next === null && backwards) next = stops.filter(node => node.tabIndex > 0).at(-1) ?? null;
@@ -1918,6 +1936,11 @@ export class HTMLElement extends Element {
   }
 
   [attributeChanged](name: string, _oldValue?: string | null): void {
+    if (name === "contenteditable") {
+      const parent = this.parentElement;
+      updateEditability(this, parent !== null && !!nodeState(parent).editable);
+      publishSelection(this.ownerDocument);
+    }
     if (name === "href" && this.localName === "base") documents.get(this.ownerDocument)!.baseElements = true;
     if (name === "disabled" && (implementsNode(this, HTMLInputElement) || implementsNode(this, HTMLTextAreaElement) ||
       implementsNode(this, HTMLSelectElement) || implementsNode(this, HTMLOptionElement) || implementsNode(this, HTMLButtonElement) ||
@@ -1989,8 +2012,10 @@ export function queueDocumentTask(document: Document, task: () => void): void {
   const host = documents.get(document)!.bindings;
   if (host !== undefined) host.postTask(task);
   else {
-    const view = document.defaultView as { setTimeout?: (callback: () => void, delay: number) => void } | null;
-    if (view?.setTimeout !== undefined) view.setTimeout(task, 0);
+    type Timers = { setTimeout?: (callback: () => void, delay: number) => void };
+    const view = document.defaultView as Timers | null;
+    const timers = view?.setTimeout ? view : globalThis as Timers;
+    if (timers.setTimeout) timers.setTimeout(task, 0);
     else Promise.resolve().then(task);
   }
 }
@@ -3586,6 +3611,8 @@ export function defineElementInterface(type: typeof HTMLElement, ...localNames: 
 }
 
 function treeChanged(parent: Node, child: Node, inserted: boolean): void {
+  if (nodeState(parent).editable) updateEditability(child, inserted);
+  selectionTreeChanged(ownerOf(parent));
   for (let node: Node | null = parent; node !== null; node = node.parentNode) {
     if (implementsNode(node, HTMLSelectElement)) {
       node.updateSelection();
@@ -3636,6 +3663,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
       for (const host of focusHosts(active)) stateOn(host, ElementState.Focus, false);
       changeStateChain(state.focusChain, [], ElementState.FocusWithin);
       state.focusChain = [];
+      publishSelection(document);
     }
   }
 }
@@ -4627,6 +4655,7 @@ function recordSubtree(journal: Journal, allocateId: () => number, node: Node,
     for (const attribute of state.attributes?.values() ?? []) {
       journal.record(Opcode.SetAttr, id, attributeAtomFor(journal, attribute), attribute.value);
     }
+    if (state.editable) journal.record(Opcode.SetState, id, ElementState.Editable, ElementState.Editable);
     if (implementsNode(node, HTMLInputElement) || implementsNode(node, HTMLTextAreaElement) || implementsNode(node, HTMLSelectElement)) {
       const value = node.value;
       if (value !== "") journal.record(Opcode.SetValue, id, value, 0);
@@ -5050,6 +5079,13 @@ export function bootstrapDocument(
       state.raw ||= state.text !== "";
     }
   }
+  // The Rust bridge is registered after bootstrap. A large editable subtree
+  // may fill a journal batch, so publish its inherited state during install.
+  for (const item of byId.values()) {
+    if (implementsNode(item, Element) && item.namespaceURI === HTML_NAMESPACE && item.hasAttribute("contenteditable")) {
+      (documents.get(document)!.packedEditingRoots ??= []).push(item);
+    }
+  }
   journal.restoreAtoms(atoms);
   return document;
 }
@@ -5075,6 +5111,10 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   const state = documents.get(document)!;
   state.ready = "loading";
   state.view = installWindowEventTarget(global);
+  if (state.packedEditingRoots) {
+    for (const root of state.packedEditingRoots) updateEditability(root, isEditable(root.parentElement));
+    delete state.packedEditingRoots;
+  }
   observeListenerFlags(state.view, flags => state.journal?.record(Opcode.Listeners, 0, flags, 0));
   if (options?.url !== undefined) state.url = options.url;
   state.fallbackBase = options?.fallbackBase;
@@ -5281,6 +5321,7 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
     const item = materialize(document, journal, child, markScripts);
     const childId = linkFreshChild(target, parent, item);
     journal?.record(Opcode.Insert, parent.id, childId, 0);
+    if (parent.editable) updateEditability(item, true);
   }
   if (implementsNode(element, HTMLSelectElement)) element.updateSelection();
   return element;
@@ -5290,6 +5331,7 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
 export function retireFrameDocument(document: Document): void {
   const state = documents.get(document)!;
   state.view = null;
+  publishSelection(document);
   state.journal = null;
   for (const load of state.frames?.loads.values() ?? []) load.abort();
   state.frames?.loads.clear();
