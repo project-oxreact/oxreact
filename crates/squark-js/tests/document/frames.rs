@@ -323,3 +323,20 @@ fn child_layout_reads_flush_resized_ancestors_in_the_same_task() {
     );
     runner.frame(tick(origin, 1, 16)).unwrap();
 }
+
+#[test]
+fn related_realms_clone_into_the_receiver_and_reject_foreign_dom_objects() {
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, _updates) = real_frame_runner(&pack, Instant::now());
+    assert_eq!(runner.eval(r#"
+        const owner = document.body.appendChild(document.createElement('iframe'));
+        const child = owner.contentWindow, foreign = child.document.body;
+        const source = new Uint8Array([4,6]);
+        const received = child.structuredClone({source}, {transfer: [source.buffer]});
+        const cloneError = () => { try { structuredClone(foreign); } catch (e) { return e.name; } };
+        const live = cloneError();
+        const correct = received instanceof child.Object && received.source instanceof child.Uint8Array;
+        owner.remove();
+        [correct,received.source[1],source.byteLength,live,cloneError()]
+    "#).unwrap(), r#"[true,6,0,"DataCloneError","DataCloneError"]"#);
+}

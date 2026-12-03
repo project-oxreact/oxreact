@@ -26,6 +26,13 @@ export type WorkerPacket =
 
 type WorkerOptions = { type?: unknown; name?: unknown };
 
+// The intrinsic getter checks the ArrayBuffer internal slot across realms.
+const getByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")!.get!;
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  try { getByteLength.call(value); return true; }
+  catch { return false; }
+}
+
 /**
  * Validates postMessage's transfer argument as Chromium does. ArrayBuffers
  * move to the other thread; MessagePorts stay in their realm.
@@ -44,7 +51,7 @@ export function transferList(options: unknown, owner: string, MessagePort: unkno
   }
   const buffers: ArrayBuffer[] = [];
   items.forEach((item, index) => {
-    if (item instanceof ArrayBuffer) {
+    if (isArrayBuffer(item)) {
       if (buffers.includes(item)) throw fail(`ArrayBuffer at index ${index} is a duplicate of an earlier ArrayBuffer.`);
       if (item.detached) throw fail(`ArrayBuffer at index ${index} is already detached.`);
       buffers.push(item);
