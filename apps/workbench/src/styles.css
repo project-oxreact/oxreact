@@ -87,7 +87,10 @@ button {
 }
 
 .wb-explorer {
-  width: 210px;
+  /* 216px leaves 1050px for xterm FitAddon (1280 - 216 - 14), well away from
+     column-count boundaries between OffscreenCanvas and DOM cell measurement
+     across DejaVu Sans Mono, Liberation/JetBrains Mono, Menlo and Consolas. */
+  width: 216px;
   flex: none;
   background: #181818;
   border-right: 1px solid #2b2b2b;
