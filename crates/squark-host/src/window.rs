@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod context;
+mod labeled;
 #[cfg(target_os = "macos")]
 mod macos_menu;
 #[cfg(any(target_os = "macos", windows))]
@@ -157,6 +158,7 @@ struct WindowManifest {
 
 #[derive(Debug, Default, Deserialize)]
 struct WindowDefaults {
+    label: Option<String>,
     title: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
@@ -165,6 +167,7 @@ struct WindowDefaults {
 
 #[derive(Debug)]
 struct WindowSettings {
+    primary_label: Option<String>,
     app_id: String,
     title: String,
     size: LogicalSize<u32>,
@@ -184,6 +187,7 @@ impl WindowSettings {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "squark-runtime".into());
         Ok(Self {
+            primary_label: window.label,
             title: window.title.unwrap_or_else(|| app_id.clone()),
             size: LogicalSize::new(window.width.unwrap_or(800), window.height.unwrap_or(600)),
             resizable: window.resizable.unwrap_or(true),
@@ -277,6 +281,11 @@ enum Event {
     FocusWindow(AppWindowId),
     CloseAuxiliary(AppWindowId),
     OpenWindow(WindowOptions, OpenWindowReply),
+    LabeledWindow(
+        AppWindowId,
+        labeled::Command,
+        squark_types::native::NativeReply,
+    ),
     FirstPresent(WindowAddress),
     Update(WindowAddress, WindowUpdate),
     Failed(WindowAddress, HostError),
@@ -298,6 +307,7 @@ impl WindowProxy {
     fn opener(&self, label: String) -> WindowOpener {
         let events = self.events.clone();
         WindowOpener {
+            thread: thread::current().id(),
             label,
             open: Box::new(move |options, reply| {
                 if let Err(winit::event_loop::EventLoopClosed(Event::OpenWindow(_, reply))) =
@@ -470,7 +480,7 @@ impl App {
         location: url::Url,
         reserved: Option<context::Lease>,
     ) -> Result<WindowAddress, HostError> {
-        let in_use = |label: &str| self.windows.any(|window| window.label == label);
+        let in_use = |label: &str| self.windows.any(|window| window.label() == label);
         let label = match options.label.as_deref() {
             Some("") => return Err(failure("WindowError", "a window label cannot be empty")),
             Some(label) if in_use(label) => {
@@ -490,9 +500,14 @@ impl App {
                 .expect("window labels exhausted"),
         };
         let system = WindowSystem::of(events);
+        let title = options
+            .title
+            .as_ref()
+            .unwrap_or(&self.settings.title)
+            .clone();
         let attrs = system.app_id(
             Window::default_attributes()
-                .with_title(options.title.as_ref().unwrap_or(&self.settings.title))
+                .with_title(&title)
                 .with_inner_size(self.settings.size_for(&options)?)
                 .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
                 .with_visible(!system.presents_while_hidden),
@@ -519,6 +534,7 @@ impl App {
             &lease,
             self.entry.clone(),
             self.pack.clone(),
+            label.clone(),
         ));
         let address = self
             .windows
@@ -569,7 +585,7 @@ impl App {
                     }
                 })?;
                 Ok(WindowState::new(
-                    window, label, threads, proxy, native, stores, lease,
+                    window, title, threads, proxy, native, stores, lease,
                 ))
             })?;
         // App actions must work while the first Metal drawable is occluded.
@@ -580,14 +596,8 @@ impl App {
         Ok(address)
     }
 
-    fn open(
-        &mut self,
-        events: &ActiveEventLoop,
-        options: WindowOptions,
-        url: Option<&str>,
-        reply: OpenReply,
-    ) {
-        let result = app_location(&self.entry, url, &self.pack)
+    fn open(&mut self, events: &ActiveEventLoop, options: WindowOptions, reply: OpenReply) {
+        let result = app_location(&self.entry, options.url.as_deref(), &self.pack)
             .and_then(|location| self.start(events, options, location, None));
         match result {
             Ok(address) => {
@@ -631,7 +641,7 @@ impl App {
         match call.request {
             Request::WindowList {} => {
                 let windows: Vec<_> = self.windows.ordered().into_iter().map(|(address, window)| {
-                    json!({"windowId": address.id().to_string(), "label": window.label, "focused": window.focused, "ready": window.shown})
+                    json!({"windowId": address.id().to_string(), "label": window.label(), "focused": window.focused, "ready": window.shown})
                 }).collect();
                 control::send(call.reply, Ok(json!({"windows":windows})));
                 return;
@@ -662,8 +672,10 @@ impl App {
             Request::OpenWindow { url } => {
                 self.open(
                     events,
-                    WindowOptions::default(),
-                    url.as_deref(),
+                    WindowOptions {
+                        url: url.clone(),
+                        ..Default::default()
+                    },
                     OpenReply::Control(call.reply),
                 );
                 return;
@@ -780,6 +792,7 @@ impl ApplicationHandler<Event> for App {
             && let Err(error) = self.start(
                 events,
                 WindowOptions {
+                    label: self.settings.primary_label.clone(),
                     title: self.request.title.clone(),
                     width: self.request.width,
                     height: self.request.height,
@@ -856,8 +869,11 @@ impl ApplicationHandler<Event> for App {
                     self.request_close(address);
                 }
             }
+            Event::LabeledWindow(source, command, reply) => {
+                self.labeled_window(events, source, command, reply);
+            }
             Event::OpenWindow(options, reply) => {
-                self.open(events, options, None, OpenReply::Native(reply))
+                self.open(events, options, OpenReply::Native(reply))
             }
             Event::FirstPresent(address) => {
                 let _window_map = squark_gpu::StartupSpan::new("show-window");
@@ -893,6 +909,9 @@ impl ApplicationHandler<Event> for App {
                 if self.request.exit_after_first_frame {
                     events.exit();
                 }
+            }
+            Event::Update(address, WindowUpdate::WindowOp(WindowOp::RequestClose)) => {
+                self.request_close(address);
             }
             Event::Update(address, WindowUpdate::WindowOp(WindowOp::Close)) => self.close(address),
             Event::Update(address, update) => {
@@ -1809,11 +1828,12 @@ mod tests {
 
         let manifest = json!({
             "app_name": "workbench",
-            "window": { "title": "My Workbench", "width": 1200, "height": 700, "resizable": false },
+            "window": { "label": "notes", "title": "My Workbench", "width": 1200, "height": 700, "resizable": false },
         });
         let defaults = WindowSettings::load(Some(manifest)).unwrap();
         assert_eq!(defaults.app_id, "workbench");
         assert_eq!(defaults.title, "My Workbench");
+        assert_eq!(defaults.primary_label.as_deref(), Some("notes"));
         assert_eq!(defaults.size, LogicalSize::new(1200, 700));
         assert!(!defaults.resizable);
 

@@ -192,8 +192,17 @@ impl<'engine> RealmInit<'_, 'engine> {
         platform::install(scope, host, sources.host_requests.take())
             .ok_or_else(|| setup("failed to install host services"))?;
         let dev = sources.dev;
-        native::install(scope, host, sources.native.take())
-            .ok_or_else(|| setup("failed to install native module bindings"))?;
+        native::install(
+            scope,
+            host,
+            sources.native.take(),
+            if child {
+                None
+            } else {
+                sources.window_context.clone()
+            },
+        )
+        .ok_or_else(|| setup("failed to install native module bindings"))?;
         let console = bindings::console_enabled(dev, options.test_control);
         worker::install(scope, host, &sources, console)
             .ok_or_else(|| setup("failed to install worker bindings"))?;
@@ -240,6 +249,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             painter,
             decoder,
             dirty: false,
+            overlay_dirty: false,
             staging: Default::default(),
             scroll_dirty: false,
             scroll_delivery: Vec::new(),

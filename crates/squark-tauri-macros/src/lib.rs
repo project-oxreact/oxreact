@@ -68,7 +68,7 @@ fn expand(attr: TokenStream2, function: ItemFn) -> syn::Result<TokenStream2> {
                     ::squark_tauri::AppHandle::from_native(::core::clone::Clone::clone(
                         &__squark_app
                     ))
-                    .main_window()
+                    .current_window()
                 ));
             }
             Some(segment) if segment.ident == "State" => {

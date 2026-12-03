@@ -40,7 +40,7 @@ pub(super) struct WindowState {
     #[cfg(windows)]
     pub(super) native_menu: Option<super::win32_menu::AttachedMenu>,
     lease: Option<super::context::Lease>,
-    pub(super) label: String,
+    title: String,
     window: Arc<Window>,
     pub(super) threads: Threads,
     proxy: WindowProxy,
@@ -69,7 +69,7 @@ pub(super) struct WindowState {
 impl WindowState {
     pub(super) fn new(
         window: Arc<Window>,
-        label: String,
+        title: String,
         threads: Threads,
         proxy: WindowProxy,
         native: Option<NativeRuntime>,
@@ -82,7 +82,7 @@ impl WindowState {
             #[cfg(windows)]
             native_menu: None,
             lease: Some(lease),
-            label,
+            title,
             window,
             threads,
             proxy,
@@ -109,6 +109,20 @@ impl WindowState {
         }
         state.resize(size, scale);
         state
+    }
+
+    pub(super) fn label(&self) -> &str {
+        self.proxy.document.context.label()
+    }
+
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub(super) fn emit(&self, event: &str, payload: &str) {
+        if let Some(lease) = &self.lease {
+            lease.handle.emit(event, payload);
+        }
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>, scale: f64) {
@@ -155,15 +169,18 @@ impl WindowState {
     }
 
     /// A page or module window operation, on the event-loop thread.
-    fn window_op(&mut self, events: &ActiveEventLoop, op: WindowOp) {
+    pub(super) fn window_op(&mut self, events: &ActiveEventLoop, op: WindowOp) {
         match op {
-            WindowOp::SetTitle(title) => self.window.set_title(&title),
+            WindowOp::SetTitle(title) => {
+                self.window.set_title(&title);
+                self.title = title;
+            }
             WindowOp::SetZoom(zoom) => {
                 // Browsers clamp zoom to 25%..500%.
                 self.zoom = zoom.clamp(0.25, 5.0);
                 self.resize(self.window.inner_size(), self.window.scale_factor());
             }
-            WindowOp::Close => unreachable!("handled by the app"),
+            WindowOp::RequestClose | WindowOp::Close => unreachable!("handled by the app"),
             WindowOp::Exit(code) => {
                 crate::request_exit_code(code);
                 events.exit();
@@ -248,7 +265,7 @@ impl WindowState {
                 let _ = self.threads.tasks.send(DocumentTask::MenuEdit(command));
             }
             Activation::About(info) => {
-                let title = info.name.unwrap_or_else(|| self.window.title());
+                let title = info.name.unwrap_or_else(|| self.title.clone());
                 let details = [info.version, info.comments, info.copyright, info.website]
                     .into_iter()
                     .flatten()

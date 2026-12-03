@@ -20,7 +20,17 @@ export interface TauriTransport {
 }
 
 /** Window and process operations the plugins need from the host. */
+type WindowAction = "title" | "focus" | "close" | "destroy" | {setTitle: string} | {setZoom: number};
+type WindowCommand =
+  | {op: "list"}
+  | {op: "create"; label: string; title?: string; url?: string; width?: number; height?: number; resizable?: boolean}
+  | {op: "window"; label: string; action: WindowAction}
+  | {op: "emit"; event: string; payload: unknown};
+
 export interface TauriHost {
+  label?: string;
+  request?(command: WindowCommand): Promise<unknown>;
+  listen?(event: string, deliver: (payload: unknown) => void): () => void;
   setZoom?(factor: number): void;
   relaunch?(): void;
   exit?(code: number): void;
@@ -40,6 +50,8 @@ export interface NativeApi {
   invoke(module: string, command: string, args: unknown): Promise<unknown>;
   listen(event: string, callback: (payload: unknown) => void): () => void;
   readonly window: {
+    label?: string;
+    request?(command: WindowCommand): Promise<unknown>;
     setZoom(factor: number): void;
     relaunch(): void;
     exit(code?: number): void;
@@ -47,6 +59,16 @@ export interface NativeApi {
 }
 
 export const NATIVE_API = Symbol.for("strange-quark.native");
+
+type EventTarget = { kind: string; label?: string };
+// NUL cannot occur in a Tauri event name. Native and JS emitters use this
+// private channel to carry the listener target alongside a JSON payload.
+const targetedEvent = (event: string) => "\0tauri:" + event;
+function accepts(listener: EventTarget, target: EventTarget): boolean {
+  if (listener.kind === "Any" || target.kind === "Any") return true;
+  return listener.label === target.label &&
+    (listener.kind === target.kind || listener.kind === "AnyLabel" || target.kind === "AnyLabel");
+}
 
 type Callback = (data: unknown) => unknown;
 type Clipboard = { readText(): Promise<string>; writeText(text: string): Promise<void> };
@@ -74,7 +96,7 @@ function isWindows(global: ShimGlobal): boolean {
  */
 export function installTauri(global: ShimGlobal, options: TauriShimOptions): void {
   const { transport, host = {} } = options;
-  const label = options.label ?? "main";
+  const label = host.label ?? options.label ?? "main";
   const callbacks = new Map<number, Callback>();
   // eventId → [event, unsubscribe]; frontend-emitted events go to `local`.
   const listeners = new Map<number, [string, () => void]>();
@@ -120,20 +142,28 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     listeners.delete(eventId);
     entry[1]();
   };
-  const listen = (event: string, handler: number): number => {
-    const eventId = nextEvent++;
-    const deliver = (payload: unknown) => runCallback(handler, { event, id: eventId, payload });
+  const subscribe = (event: string, deliver: (payload: unknown) => void) => {
     const unsubscribeBackend = transport.listen(event, deliver);
+    const unsubscribeHost = host.listen?.(event, deliver);
     let set = local.get(event);
     if (!set) local.set(event, (set = new Set()));
     set.add(deliver);
-    listeners.set(eventId, [
-      event,
-      () => {
-        unsubscribeBackend();
-        local.get(event)?.delete(deliver);
-      },
-    ]);
+    return () => {
+      unsubscribeBackend();
+      unsubscribeHost?.();
+      set.delete(deliver);
+      if (set.size === 0) local.delete(event);
+    };
+  };
+  const listen = (event: string, handler: number, target: EventTarget): number => {
+    const eventId = nextEvent++;
+    const deliver = (payload: unknown) => runCallback(handler, { event, id: eventId, payload });
+    const off = subscribe(event, deliver);
+    const offTargeted = subscribe(targetedEvent(event), value => {
+      const [destination, payload] = value as [EventTarget, unknown];
+      if (accepts(target, destination)) deliver(payload);
+    });
+    listeners.set(eventId, [event, () => { off(); offTargeted(); }]);
     return eventId;
   };
   const emitLocal = (event: string, payload: unknown) => {
@@ -142,18 +172,27 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
 
   const plugin = (name: string, command: string, args: Record<string, unknown>): Promise<unknown> => {
     const full = `plugin:${name}|${command}`;
+    const targetLabel = String(args.label ?? label);
+    const windowAction = (action: WindowAction) => host.request?.({ op: "window", label: targetLabel, action }) ?? unavailable(full);
+    const list = async () => host.request ? await host.request({op: "list"}) as string[] : [label];
     switch (name) {
       case "event":
         switch (command) {
           case "listen":
-            return Promise.resolve(listen(String(args.event), Number(args.handler)));
+            return Promise.resolve(listen(String(args.event), Number(args.handler), args.target as EventTarget ?? {kind: "Any"}));
           case "unlisten":
             unlisten(Number(args.eventId));
             return Promise.resolve();
           case "emit":
-          case "emit_to":
-            emitLocal(String(args.event), args.payload);
+          case "emit_to": {
+            const target = args.target as EventTarget | undefined;
+            const scoped = target && target.kind !== "Any";
+            const event = scoped ? targetedEvent(String(args.event)) : String(args.event);
+            const payload = scoped ? [target, args.payload ?? null] : args.payload ?? null;
+            if (host.request) return host.request({op: "emit", event, payload});
+            emitLocal(event, payload);
             return Promise.resolve();
+          }
         }
         break;
       case "clipboard-manager":
@@ -175,8 +214,28 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
           return Promise.resolve();
         }
         break;
+      case "window":
+        switch (command) {
+          case "get_all_windows": return list();
+          case "title": return windowAction("title");
+          case "set_title": return windowAction({setTitle: String(args.value)});
+          case "set_focus": return windowAction("focus");
+          case "close": return windowAction("close");
+          case "destroy": return windowAction("destroy");
+        }
+        break;
       case "webview":
-        if (command === "set_webview_zoom" && host.setZoom) {
+        if (command === "create_webview_window" && host.request) {
+          const options = args.options as Extract<WindowCommand, {op: "create"}>;
+          if (!options.label || /[^\p{Alphabetic}\p{Number}_:/-]/u.test(options.label)) return Promise.reject("invalid window label");
+          // Tauri accepts fractional logical pixels. The native host stores
+          // the initial size in whole logical pixels.
+          const size = (n: number | undefined) => n === undefined ? undefined : Math.round(n);
+          return host.request({...options, op: "create", width: size(options.width), height: size(options.height)});
+        }
+        if (command === "get_all_webviews") return list().then(labels => labels.map(label => ({label, windowLabel: label})));
+        if (command === "set_webview_zoom" && host.request) return windowAction({setZoom: Number(args.value)});
+        if (command === "set_webview_zoom" && targetLabel === label && host.setZoom) {
           host.setZoom(Number(args.value));
           return Promise.resolve();
         }
@@ -249,6 +308,8 @@ export function nativeHost(global: object): TauriHost {
   const api = (global as Record<symbol, NativeApi | undefined>)[NATIVE_API];
   if (!api) return {};
   return {
+    label: api.window.label,
+    request: api.window.request,
     setZoom: factor => api.window.setZoom(factor),
     relaunch: () => api.window.relaunch(),
     exit: code => api.window.exit(code),
@@ -310,5 +371,11 @@ export function installTauriFromConfig(global: ShimGlobal & Record<string, unkno
   } else {
     transport = nativeTransport(global, config.module ?? "app");
   }
-  installTauri(global, { transport, host: nativeHost(global), label: config.label });
+  const host = nativeHost(global);
+  if (config.fixture && host.request) {
+    // Fixture replies use their own event source. Labeled window events still
+    // arrive through the document's native event sink.
+    host.listen = nativeTransport(global, config.module ?? "app").listen;
+  }
+  installTauri(global, { transport, host, label: config.label });
 }

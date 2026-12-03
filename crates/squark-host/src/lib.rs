@@ -13,6 +13,7 @@ mod menu;
 mod native;
 mod pipeline;
 mod runtime;
+mod scrollbar_input;
 mod scrollbars;
 mod services;
 mod timeline;

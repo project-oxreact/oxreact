@@ -66,6 +66,13 @@ pub(crate) fn enabled_modules(manifest: Option<&serde_json::Value>) -> Vec<Strin
         .unwrap_or_default()
 }
 
+pub(crate) fn primary_label(manifest: Option<&serde_json::Value>) -> &str {
+    manifest
+        .and_then(|m| m.pointer("/window/label"))
+        .and_then(|label| label.as_str())
+        .unwrap_or("main")
+}
+
 /// An app runtime's native modules and the host they are started with.
 #[derive(Clone)]
 pub(crate) struct NativeRuntime {
@@ -93,6 +100,7 @@ impl NativeRuntime {
         let host = Arc::new(HostBridge {
             window,
             dialogs,
+            label: opener.label.clone(),
             opener: Some(opener),
         });
         if id == AppWindowId::PRIMARY {
@@ -126,6 +134,7 @@ impl NativeRuntime {
             Arc::new(HostBridge {
                 window,
                 dialogs,
+                label: primary_label(manifest).into(),
                 opener: None,
             })
         });
@@ -134,11 +143,13 @@ impl NativeRuntime {
 }
 
 pub(crate) struct WindowOpener {
+    pub(crate) thread: std::thread::ThreadId,
     pub(crate) label: String,
     pub(crate) open: Box<dyn Fn(WindowOptions, OpenWindowReply) + Send + Sync>,
 }
 
 struct HostBridge {
+    label: String,
     opener: Option<WindowOpener>,
     window: WindowSink,
     dialogs: ModuleDialogs,
@@ -146,7 +157,13 @@ struct HostBridge {
 
 impl NativeHost for HostBridge {
     fn label(&self) -> Option<&str> {
-        self.opener.as_ref().map(|opener| opener.label.as_str())
+        Some(&self.label)
+    }
+
+    fn is_event_loop_thread(&self) -> bool {
+        self.opener
+            .as_ref()
+            .is_some_and(|opener| opener.thread == std::thread::current().id())
     }
 
     fn open_window(&self, options: WindowOptions, reply: OpenWindowReply) {
@@ -234,6 +251,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn headless_labels_follow_the_window_manifest() {
+        assert_eq!(primary_label(None), "main");
+        assert_eq!(
+            primary_label(Some(&serde_json::json!({"window":{"width":400}}))),
+            "main"
+        );
+        assert_eq!(
+            primary_label(Some(&serde_json::json!({"window":{"label":"notes"}}))),
+            "notes"
+        );
+    }
+
+    #[test]
     fn manifest_lists_the_enabled_modules() {
         let manifest = serde_json::json!({ "native": { "modules": ["demo", 3, "extra"] } });
         assert_eq!(enabled_modules(Some(&manifest)), ["demo", "extra"]);
@@ -247,6 +277,7 @@ mod tests {
         queue.push(FileDialogKind::Open, PathBuf::from("/work/project"));
         queue.push(FileDialogKind::Save, PathBuf::from("/work/out.txt"));
         let bridge = HostBridge {
+            label: "main".into(),
             opener: None,
             window: RecordedWindow::default().sink(),
             dialogs: ModuleDialogs::Queued(queue),

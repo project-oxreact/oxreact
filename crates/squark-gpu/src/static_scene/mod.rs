@@ -11,11 +11,13 @@ mod tiles;
 
 use std::{collections::HashSet, fmt, sync::mpsc, time::Duration};
 
-use squark_paint::{CommittedFrame, EffectId, EffectNode, world_transforms};
+use squark_paint::{
+    CommittedFrame, DRAG_IMAGE_ALPHA, DragOverlay, EffectId, EffectNode, world_transforms,
+};
 use squark_types::{
     NodeId,
     fragment::{BlendMode, FragmentId},
-    render::{ResourceMessage, ResourceSeq},
+    render::{FrameId, ResourceMessage, ResourceSeq, Viewport},
 };
 use wgpu::util::DeviceExt;
 
@@ -44,7 +46,15 @@ pub struct StaticRenderer {
     warned_3d: HashSet<FragmentId>,
     tiles: Option<TileCache>,
     tile_stats: TileStats,
+    drag_cache: Option<CachedDragImage>,
     in_flight: Option<wgpu::SubmissionIndex>,
+}
+
+struct CachedDragImage {
+    id: u64,
+    scale_bits: u64,
+    size: [u32; 2],
+    target: Target,
 }
 
 /// How long a frame may wait for the previous frame's GPU work.
@@ -110,6 +120,7 @@ impl StaticRenderer {
             warned_3d: HashSet::new(),
             tiles: None,
             tile_stats: TileStats::default(),
+            drag_cache: None,
             in_flight: None,
         }
     }
@@ -215,6 +226,7 @@ impl StaticRenderer {
         let [width, height] = frame.viewport.device;
         let scale = frame.viewport.scale as f32;
         let data = self.prepare(frame)?;
+        let overlay = self.prepare_drag_overlay(frame)?;
         let size = [width, height];
         let target = Target::new(&self.device, size);
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -235,8 +247,124 @@ impl StaticRenderer {
             };
             passes.group(EffectId(0), &target, &data.batches);
         }
+        if let Some((drag_target, origin, area)) = overlay {
+            self.composite_drag_overlay(&mut encoder, &target, &drag_target, origin, area);
+        }
         self.submit_frame(encoder)?;
         Ok(target.texture)
+    }
+
+    fn prepare_drag_overlay(
+        &mut self,
+        frame: &CommittedFrame,
+    ) -> Result<Option<(Target, [i32; 2], PixelRect)>, Error> {
+        let Some(overlay) = &frame.drag_overlay else {
+            self.drag_cache = None;
+            return Ok(None);
+        };
+        let scale = frame.viewport.scale;
+        let Some((target, drag_size)) = self.drag_image_target(overlay, scale)? else {
+            return Ok(None);
+        };
+        let origin_css = overlay.origin();
+        let origin = [
+            (f64::from(origin_css.x) * scale).round() as i32,
+            (f64::from(origin_css.y) * scale).round() as i32,
+        ];
+        let [vw, vh] = frame.viewport.device;
+        let x0 = origin[0].clamp(0, vw as i32);
+        let y0 = origin[1].clamp(0, vh as i32);
+        let x1 = origin[0].saturating_add(drag_size[0] as i32).clamp(0, vw as i32);
+        let y1 = origin[1].saturating_add(drag_size[1] as i32).clamp(0, vh as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return Ok(None);
+        }
+        let area = [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32];
+        Ok(Some((target, origin, area)))
+    }
+
+    fn drag_image_target(
+        &mut self,
+        overlay: &DragOverlay,
+        scale: f64,
+    ) -> Result<Option<(Target, [u32; 2])>, Error> {
+        let width = (f64::from(overlay.image.size.width) * scale).ceil() as u32;
+        let height = (f64::from(overlay.image.size.height) * scale).ceil() as u32;
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let max = self.device.limits().max_texture_dimension_2d;
+        let size = [width.min(max), height.min(max)];
+        let scale_bits = scale.to_bits();
+        if let Some(cached) = &self.drag_cache
+            && cached.id == overlay.image.id
+            && cached.scale_bits == scale_bits
+            && cached.size == size
+        {
+            return Ok(Some((cached.target.clone(), cached.size)));
+        }
+        let drag_frame = CommittedFrame {
+            id: FrameId(0),
+            viewport: Viewport {
+                css: overlay.image.size,
+                device: size,
+                scale,
+                epoch: 0,
+            },
+            frame: overlay.image.frame.clone(),
+            publication: None,
+            drag_overlay: None,
+        };
+        let data = self.prepare(&drag_frame)?;
+        let target = Target::new(&self.device, size);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        drop(target.pass(&mut encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+        if !data.instances.is_empty() {
+            let raster = self.raster.bind(
+                &self.device,
+                &data,
+                &[[0, 0, size[0], size[1]]],
+                scale as f32,
+            )?;
+            let mut passes = Passes {
+                device: &self.device,
+                encoder: &mut encoder,
+                raster,
+                effects: &self.effects,
+                nodes: &drag_frame.frame.property_trees.effects,
+                masks: &data.masks,
+                size,
+                scale: scale as f32,
+            };
+            passes.group(EffectId(0), &target, &data.batches);
+        }
+        self.submit_frame(encoder)?;
+        self.drag_cache = Some(CachedDragImage {
+            id: overlay.image.id,
+            scale_bits,
+            size,
+            target: target.clone(),
+        });
+        Ok(Some((target, size)))
+    }
+
+    fn composite_drag_overlay(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        drag_target: &Target,
+        origin: [i32; 2],
+        area: PixelRect,
+    ) {
+        self.effects.draw_in(
+            &self.device,
+            encoder,
+            target,
+            [&drag_target.view, &self.placeholder, &self.placeholder],
+            Params::overlay(DRAG_IMAGE_ALPHA, origin),
+            true,
+            Some(area),
+        );
     }
 
     /// Submit a frame once the previous frame's GPU work has finished, so at
@@ -355,10 +483,24 @@ impl StaticRenderer {
             stats.reused = updates.len();
         }
         cache.previous = Some(frame.clone());
-        let scene = cache.scene.texture.clone();
+        let cached_scene = cache.scene.clone();
         self.tile_stats = stats;
         self.tiles = Some(cache);
-        Ok(scene)
+        let Some((drag_target, origin, area)) = self.prepare_drag_overlay(frame)? else {
+            return Ok(cached_scene.texture);
+        };
+        let output = Target::new(&self.device, viewport.device);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        tiles::copy(
+            &mut encoder,
+            &cached_scene,
+            [0, 0],
+            &output,
+            [0, 0, viewport.device[0], viewport.device[1]],
+        );
+        self.composite_drag_overlay(&mut encoder, &output, &drag_target, origin, area);
+        self.submit_frame(encoder)?;
+        Ok(output.texture)
     }
 
     fn prepare(&mut self, frame: &CommittedFrame) -> Result<Prepared, Error> {

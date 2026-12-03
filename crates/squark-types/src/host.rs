@@ -62,6 +62,11 @@ pub type StorageEntries = Vec<(Vec<u16>, Vec<u16>)>;
 pub type WindowSession = std::sync::Mutex<std::collections::HashMap<String, StorageEntries>>;
 
 pub trait WindowContext: Send + Sync {
+    /// Native label, independent of the document's mutable browsing-context name.
+    fn label(&self) -> &str;
+    /// App window commands and replies are JSON, like native module calls.
+    fn window_command(&self, json: &str, reply: crate::native::NativeReply);
+    fn attach_events(&self, sink: Arc<dyn crate::native::NativeEvents>);
     fn session(&self) -> Arc<WindowSession>;
     fn current(&self) -> Arc<dyn AuxiliaryWindow>;
     fn opener(&self) -> Option<Arc<dyn AuxiliaryWindow>>;
@@ -170,6 +175,8 @@ pub enum Input {
         /// The last pointer position hit a different target after presentation.
         /// The pointer position and buttons themselves did not change.
         boundary_update: bool,
+        /// The native scrollbar owns the default action for this pointer sequence.
+        scrollbar: bool,
         /// Explicit click count supplied by test control, when present.
         click_count: Option<u32>,
         id: i32,

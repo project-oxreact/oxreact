@@ -120,11 +120,20 @@ impl<R: Runtime> AppHandle<R> {
         &self.app
     }
 
-    /// Strange Quark has one window; Tauri's default label is "main".
+    /// The window whose command or lifecycle callback supplied this handle.
+    pub fn current_window(&self) -> Window<R> {
+        self.wrap(self.app.window())
+    }
+
     pub fn main_window(&self) -> Window<R> {
+        self.wrap(self.app.primary_window())
+    }
+
+    fn wrap(&self, native: squark_native::Window) -> Window<R> {
         Window {
+            label: native.label(),
+            native,
             app: self.clone(),
-            label: "main".to_owned(),
         }
     }
 
@@ -182,9 +191,12 @@ pub trait Manager<R: Runtime = Wry> {
         self.__handle().app.manage(state)
     }
 
-    /// The one window, under Tauri's default label "main".
+    /// Resolve a live host label at the time of lookup.
     fn get_webview_window(&self, label: &str) -> Option<WebviewWindow<R>> {
-        (label == "main").then(|| self.__handle().main_window())
+        let app = self.__handle();
+        app.app
+            .window_by_label(label)
+            .map(|native| app.wrap(native))
     }
 
     fn get_window(&self, label: &str) -> Option<Window<R>> {
@@ -205,7 +217,30 @@ impl<R: Runtime> Manager<R> for Window<R> {
 }
 
 /// Tauri's `Emitter`: events to the frontend's `listen()`.
-pub trait Emitter<R: Runtime = Wry> {
+pub trait Emitter<R: Runtime = Wry>: Manager<R> {
+    fn emit_to<S: Serialize + Clone>(&self, label: &str, event: &str, payload: S) -> Result<()> {
+        // A listener can subscribe to another window's label or to every
+        // target. Each frontend selects its matching listeners by target.
+        #[derive(Serialize)]
+        struct Target<'a> {
+            kind: &'static str,
+            label: &'a str,
+        }
+        self.__handle()
+            .app
+            .emit(
+                &format!("\0tauri:{event}"),
+                (
+                    Target {
+                        kind: "AnyLabel",
+                        label,
+                    },
+                    payload,
+                ),
+            )
+            .map_err(|error| Error(error.to_string()))
+    }
+
     fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) -> Result<()>;
 }
 
@@ -265,6 +300,7 @@ impl<T: Send + Sync + fmt::Debug + 'static> fmt::Debug for State<'_, T> {
 
 /// The app's window, as Tauri's `Window` and `WebviewWindow`.
 pub struct Window<R: Runtime = Wry> {
+    native: squark_native::Window,
     app: AppHandle<R>,
     label: String,
 }
@@ -276,6 +312,7 @@ impl<R: Runtime> Clone for Window<R> {
         Self {
             app: self.app.clone(),
             label: self.label.clone(),
+            native: self.native.clone(),
         }
     }
 }
@@ -293,20 +330,110 @@ impl<R: Runtime> Window<R> {
         &self.label
     }
 
-    /// Close the window and end the app (Strange Quark has one window).
+    /// Ask this window’s close handlers before closing.
     pub fn close(&self) -> Result<()> {
-        self.app.app.window().close();
+        self.native.request_close();
         Ok(())
     }
 
-    /// As `close`: the window goes without another close request.
+    /// Close this window immediately.
     pub fn destroy(&self) -> Result<()> {
-        self.close()
+        self.native.close();
+        Ok(())
+    }
+
+    pub fn set_zoom(&self, factor: f64) -> Result<()> {
+        if !factor.is_finite() || factor <= 0.0 {
+            return Err(Error("zoom must be positive and finite".into()));
+        }
+        self.native.set_zoom(factor);
+        Ok(())
     }
 
     pub fn set_title(&self, title: &str) -> Result<()> {
-        self.app.app.window().set_title(title);
+        self.native.set_title(title);
         Ok(())
+    }
+}
+
+/// A document in the packed app.
+#[derive(Debug)]
+pub enum WebviewUrl {
+    App(PathBuf),
+}
+
+/// Open a labeled native window and complete after its first presentation.
+#[derive(Debug)]
+pub struct WebviewWindowBuilder<R: Runtime = Wry> {
+    app: AppHandle<R>,
+    options: squark_native::WindowOptions,
+}
+
+impl<R: Runtime> WebviewWindowBuilder<R> {
+    pub fn new(manager: &impl Manager<R>, label: impl Into<String>, url: WebviewUrl) -> Self {
+        let WebviewUrl::App(path) = url;
+        Self {
+            app: manager.app_handle().clone(),
+            options: squark_native::WindowOptions {
+                label: Some(label.into()),
+                url: Some(path.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        }
+    }
+
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.options.title = Some(title.into());
+        self
+    }
+
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.options.resizable = Some(resizable);
+        self
+    }
+
+    pub fn inner_size(mut self, width: f64, height: f64) -> Self {
+        self.options.width = Some(width.round() as u32);
+        self.options.height = Some(height.round() as u32);
+        self
+    }
+
+    fn validate_label(&self) -> Result<()> {
+        let valid = self.options.label.as_deref().is_some_and(|label| {
+            !label.is_empty()
+                && label
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '/' | ':' | '_'))
+        });
+        if valid {
+            Ok(())
+        } else {
+            Err(Error("invalid window label".into()))
+        }
+    }
+
+    pub fn build(self) -> Result<WebviewWindow<R>> {
+        self.validate_label()?;
+        let open = || self.app.app.create_window_blocking(self.options);
+        let native = match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(open)
+            }
+            _ => open(),
+        }
+        .map_err(Error)?;
+        Ok(self.app.wrap(native))
+    }
+
+    pub async fn build_async(self) -> Result<WebviewWindow<R>> {
+        self.validate_label()?;
+        let native = self
+            .app
+            .app
+            .create_window(self.options)
+            .await
+            .map_err(Error)?;
+        Ok(self.app.wrap(native))
     }
 }
 

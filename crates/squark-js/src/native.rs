@@ -82,7 +82,8 @@ impl NativeEvents for Inbox {
 }
 
 struct Native {
-    dispatcher: Arc<dyn NativeDispatcher>,
+    dispatcher: Option<Arc<dyn NativeDispatcher>>,
+    window: Option<Arc<dyn squark_types::host::WindowContext>>,
     inbox: Arc<Inbox>,
 }
 
@@ -90,22 +91,54 @@ pub(crate) fn install(
     scope: &mut PinScope<'_, '_>,
     host: Local<'_, Object>,
     dispatcher: Option<Arc<dyn NativeDispatcher>>,
+    window: Option<Arc<dyn squark_types::host::WindowContext>>,
 ) -> Option<()> {
-    let Some(dispatcher) = dispatcher else {
+    if dispatcher.is_none() && window.is_none() {
         return Some(());
-    };
+    }
     let inbox = Arc::new(Inbox::default());
-    dispatcher.attach(inbox.clone());
-    let modules = dispatcher.modules();
-    scope.set_context_slot(Native { dispatcher, inbox });
-    let names = modules
-        .iter()
-        .map(|name| v8::String::new(scope, name).map(Into::into))
-        .collect::<Option<Vec<Local<Value>>>>()?;
-    let names = v8::Array::new_with_elements(scope, &names);
-    set(scope, host, "nativeModules", names.into())?;
-    let invoke = v8::Function::new(scope, native_invoke)?;
-    set(scope, host, "nativeInvoke", invoke.into())
+    if let Some(window) = &window {
+        window.attach_events(inbox.clone());
+        let label = v8::String::new(scope, window.label())?;
+        set(scope, host, "windowLabel", label.into())?;
+        let command = v8::Function::new(scope, window_command)?;
+        set(scope, host, "labeledWindow", command.into())?;
+    }
+    if let Some(dispatcher) = &dispatcher {
+        dispatcher.attach(inbox.clone());
+        let modules = dispatcher.modules();
+        let names = modules
+            .iter()
+            .map(|name| v8::String::new(scope, name).map(Into::into))
+            .collect::<Option<Vec<Local<Value>>>>()?;
+        let names = v8::Array::new_with_elements(scope, &names);
+        set(scope, host, "nativeModules", names.into())?;
+        let invoke = v8::Function::new(scope, native_invoke)?;
+        set(scope, host, "nativeInvoke", invoke.into())?;
+    }
+    scope.set_context_slot(Native {
+        dispatcher,
+        window,
+        inbox,
+    });
+    Some(())
+}
+
+fn window_command(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue,
+) {
+    let Some((id, json)) = unsigned(args.get(0)).zip(string(scope, args.get(1))) else {
+        throw(scope, "invalid window command", false);
+        return;
+    };
+    let native = scope.context_slot::<Native>().unwrap();
+    let inbox = native.inbox.clone();
+    native.window.as_ref().unwrap().window_command(
+        &json,
+        Box::new(move |result| inbox.push(Message::Reply { id, result })),
+    );
 }
 
 fn native_invoke(
@@ -131,7 +164,11 @@ fn native_invoke(
         return;
     };
     let inbox = Arc::clone(&native.inbox);
-    native.dispatcher.invoke(
+    let Some(dispatcher) = &native.dispatcher else {
+        throw(scope, "native modules are not available", false);
+        return;
+    };
+    dispatcher.invoke(
         call,
         Box::new(move |result| inbox.push(Message::Reply { id, result })),
     );

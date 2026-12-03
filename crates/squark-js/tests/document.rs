@@ -645,6 +645,31 @@ impl FramePainter for Paint {
         self.0.borrow_mut().push("hit".into());
         RECT.contains(point).then_some(BODY)
     }
+    fn set_drag_image(
+        &mut self,
+        _: &FragmentTree,
+        _: &dyn MirrorRead,
+        spec: Option<squark_types::render::DragImageSpec>,
+        _: Option<squark_types::render::DragImageFallback>,
+    ) {
+        let entry = match spec {
+            Some(spec) => format!(
+                "drag-image:{}:{},{}:{},{}",
+                spec.target.raw(),
+                spec.hotspot.x,
+                spec.hotspot.y,
+                spec.pointer.x,
+                spec.pointer.y
+            ),
+            None => "drag-image:clear".into(),
+        };
+        self.0.borrow_mut().push(entry);
+    }
+    fn move_drag_image(&mut self, pointer: Point) {
+        self.0
+            .borrow_mut()
+            .push(format!("drag-move:{},{}", pointer.x, pointer.y));
+    }
 }
 
 #[test]

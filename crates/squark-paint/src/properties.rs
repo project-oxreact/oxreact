@@ -154,6 +154,8 @@ pub struct ScrollNode {
     pub generation: u64,
     pub axes: [bool; 2],
     pub wheel_axes: [bool; 2],
+    pub overlay_scrollbars: bool,
+    pub scrollbar_interaction: [crate::ScrollbarInteraction; 3],
     pub overscroll: [OverscrollBehavior; 2],
 }
 
@@ -238,6 +240,8 @@ impl PropertyBuilder {
                 generation: 0,
                 axes: [false; 2],
                 wheel_axes: [false; 2],
+                overlay_scrollbars: false,
+                scrollbar_interaction: Default::default(),
                 overscroll: [OverscrollBehavior::Auto; 2],
             }],
             descendants: BTreeMap::new(),
@@ -519,6 +523,12 @@ impl PropertyBuilder {
                 generation: scroll.generation,
                 axes,
                 wheel_axes: scroll.wheel_axes,
+                overlay_scrollbars: fragment
+                    .style
+                    .scrollbars
+                    .as_ref()
+                    .is_some_and(|bar| bar.overlay),
+                scrollbar_interaction: Default::default(),
                 overscroll: fragment.style.overscroll,
             });
             refs.scroll = id;

@@ -12,6 +12,18 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+### Added
+
+- App routes can open in separate native windows with independent JavaScript
+  heaps and a shared GPU device. Windows exchange structured-cloned
+  messages through their opener or a BroadcastChannel. Rust modules and
+  Tauri apps can create windows and look them up by label.
+- Native menus attach to each window on Windows and follow the key window
+  on macOS. The macOS application menu supports New Window after the last
+  close and lets any open window veto Quit.
+- Test control can list windows, drive input and capture frames by window
+  ID, and request a close for one window.
+
 ## [0.3.0] - 2026-12-01
 
 0.3.0 puts a test behind every compatibility claim: an app for each

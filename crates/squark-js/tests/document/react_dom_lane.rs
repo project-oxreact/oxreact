@@ -113,6 +113,7 @@ impl Host<'_> {
             input: Input::Pointer {
                 kind,
                 boundary_update: false,
+                scrollbar: false,
                 click_count: None,
                 id: 1,
                 device: PointerType::Mouse,

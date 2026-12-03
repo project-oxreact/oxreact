@@ -42,6 +42,18 @@ pub fn build_hit_test(
 struct Mirror<'a>(&'a dyn css::MirrorRead);
 
 impl input::MirrorRead for Mirror<'_> {
+    fn document_element(&self) -> Option<NodeId> {
+        let mut child = self.0.node(self.0.document())?.links.first;
+        while let Some(id) = child {
+            let node = self.0.node(id)?;
+            if node.kind == css::NodeKind::Element {
+                return Some(id);
+            }
+            child = node.links.next;
+        }
+        None
+    }
+
     fn parent(&self, id: NodeId) -> Option<NodeId> {
         self.0.node(id)?.links.parent
     }

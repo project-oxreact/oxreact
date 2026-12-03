@@ -18,7 +18,8 @@ try {
   assert.equal(main.label, "main");
   await assert.rejects(driver.request("window.open", {url: "https://example.org/"}), /app origin/);
   await assert.rejects(driver.request("window.open", {url: "/other%2ehtml"}), /cannot open this document/);
-  const { windowId: child } = await driver.request("window.open", {url: "/draw/board?mode=edit#top"});
+  assert.equal(await driver.eval(`globalThis.board = window.open("/draw/board?mode=edit#top", "_blank"); !board.closed`), true);
+  const {windowId: child} = await until(async () => (await list()).find(w => w.windowId !== main.windowId && w.ready), "board presentation");
   const target = (windowId, method, params = {}) => driver.request(method, params, { windowId });
   const evaluate = async (windowId, script) => (await target(windowId, "dom.eval", { script })).value;
   const fill = color => `(() => {
@@ -161,15 +162,42 @@ try {
   assert.equal((await target(child, "frame.nextPresented")).windowId, child);
   await assert.rejects(target("9999", "dom.eval", { script: "1" }), /unknown windowId/);
 
+  const press = async (id, key, code) => {
+    for (const kind of ["down", "up"]) await target(id, "input.key", {kind, key, code, modifiers: 0});
+  };
+  await evaluate(main.windowId, `globalThis.keypresses = [], globalThis.packet = null;
+    addEventListener("keydown", e => keypresses.push(e.key));
+    onmessage = e => { if (e.source === board) packet = Array.from(e.data); }; true`);
+  await evaluate(child, `onmessage = e => { if (e.source === opener) {
+    const bytes = e.data; addEventListener("keydown", () => opener.postMessage(bytes, location.origin), {once: true});
+    globalThis.armed = true;
+  }}; true`);
+  await evaluate(main.windowId, `const bytes = new Uint8Array([17, 23]);
+    board.postMessage(bytes, location.origin); bytes[0] = 99; true`);
+  await until(() => evaluate(child, "globalThis.armed === true"), "child received cloned bytes");
+  await press(child, "e", "KeyE");
+  await until(() => driver.eval("packet !== null"), "child handled addressed input");
+  assert.deepEqual(await driver.eval("[packet, keypresses]"), [[17, 23], []]);
+  assert.deepEqual(await target(child, "window.requestClose"), {closed: true});
+  assert.equal(await driver.eval("board.closed"), true);
+  await assert.rejects(target(child, "dom.eval", {script: "true"}), /window closed/);
+  await press(main.windowId, "m", "KeyM");
+  await until(() => driver.eval('keypresses.includes("m")'), "primary remains interactive");
+  assert.deepEqual(await pixel(main.windowId), [255, 0, 0, 255]);
+
+  // Also close the primary first and verify the surviving window still presents.
+  const {windowId: survivor} = await driver.request("window.open");
+  await evaluate(survivor, fill("blue"));
   assert.deepEqual(await driver.request("window.requestClose"), { closed: true });
   await assert.rejects(driver.eval("document.title"), /primary window closed/);
   await assert.rejects(target(main.windowId, "frame.nextPresented"), /window closed/);
-  assert.deepEqual(await pixel(child), [0, 0, 255, 255]);
+  assert.deepEqual(await pixel(survivor), [0, 0, 255, 255]);
   const another = await driver.request("window.open");
-  assert.notEqual(another.windowId, child);
+  assert.notEqual(another.windowId, survivor);
   await target(another.windowId, "window.requestClose");
-  assert.deepEqual((await list()).map(w => w.windowId), [child]);
+  assert.deepEqual((await list()).map(w => w.windowId), [survivor]);
   assert.equal(driver.stderrText().match(/squark-startup device /g)?.length, 1);
+  assert.deepEqual(await driver.request("app.quit"), {ok: true});
 } finally {
   await driver.close();
 }
