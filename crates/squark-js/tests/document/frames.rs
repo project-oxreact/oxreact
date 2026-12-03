@@ -1729,6 +1729,75 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
         tx.send(leave(20, &snap2, DocumentId::ROOT)).unwrap();
         assert_eq!(eval(&tx, "__log.splice(0)"), r#"["parent:dragleave"]"#);
 
+        // 9. First hover directly in a child (no previous hovered document) where
+        //    the child removes itself in dragenter -> only dragenter, no dragover.
+        let _ = eval(
+            &tx,
+            r#"
+            globalThis.__f4 = document.body.appendChild(document.createElement('iframe'));
+            __f4.style.cssText = 'position:absolute;top:10px;border:0;width:90px;height:80px;left:110px';
+            __f4.contentDocument.body.style.cssText = 'margin:0;width:90px;height:80px';
+            __wire('f4', __f4.contentDocument.body);
+            __f4.contentDocument.body.addEventListener('dragenter', () => __f4.remove(), { once: true });
+            __log.splice(0);
+            true
+            "#,
+        );
+        tx.send(DocumentTask::Frame(tick(now, 3, 48))).unwrap();
+        committed_rx.recv().unwrap();
+        let snap3 = Arc::new(squark_paint::HitSnapshot::new(
+            &mailbox.take_latest().unwrap(),
+        ));
+        tx.send(hover(21, &snap3, f1_pt)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["f4:dragenter"]"#);
+
+        // 10. Direct drop in a child (no preceding hover) where the child removes
+        //     itself in dragenter -> only dragenter, no dragover or drop.
+        let _ = eval(
+            &tx,
+            r#"
+            globalThis.__f5 = document.body.appendChild(document.createElement('iframe'));
+            __f5.style.cssText = 'position:absolute;top:10px;border:0;width:90px;height:80px;left:110px';
+            __f5.contentDocument.body.style.cssText = 'margin:0;width:90px;height:80px';
+            __wire('f5', __f5.contentDocument.body);
+            __f5.contentDocument.body.addEventListener('dragenter', () => __f5.remove(), { once: true });
+            __log.splice(0);
+            true
+            "#,
+        );
+        tx.send(DocumentTask::Frame(tick(now, 4, 64))).unwrap();
+        committed_rx.recv().unwrap();
+        let snap4 = Arc::new(squark_paint::HitSnapshot::new(
+            &mailbox.take_latest().unwrap(),
+        ));
+        tx.send(drop_at(22, &snap4, f1_pt)).unwrap();
+        assert_eq!(eval(&tx, "__log.splice(0)"), r#"["f5:dragenter"]"#);
+
+        // 11. Direct drop in a child (no preceding hover) where the child removes
+        //     itself in dragover -> dragenter + dragover, no drop.
+        let _ = eval(
+            &tx,
+            r#"
+            globalThis.__f6 = document.body.appendChild(document.createElement('iframe'));
+            __f6.style.cssText = 'position:absolute;top:10px;border:0;width:90px;height:80px;left:110px';
+            __f6.contentDocument.body.style.cssText = 'margin:0;width:90px;height:80px';
+            __wire('f6', __f6.contentDocument.body);
+            __f6.contentDocument.body.addEventListener('dragover', () => __f6.remove(), { once: true });
+            __log.splice(0);
+            true
+            "#,
+        );
+        tx.send(DocumentTask::Frame(tick(now, 5, 80))).unwrap();
+        committed_rx.recv().unwrap();
+        let snap5 = Arc::new(squark_paint::HitSnapshot::new(
+            &mailbox.take_latest().unwrap(),
+        ));
+        tx.send(drop_at(23, &snap5, f1_pt)).unwrap();
+        assert_eq!(
+            eval(&tx, "__log.splice(0)"),
+            r#"["f6:dragenter","f6:dragover"]"#
+        );
+
         tx.send(DocumentTask::Shutdown).unwrap();
     });
 

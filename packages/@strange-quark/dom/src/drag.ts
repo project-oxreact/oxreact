@@ -213,20 +213,31 @@ export class DragController {
   #enterTarget(hit: Element | null, init: MouseInit, time?: number): void {
     const operation = this.#operation!;
     const state = dragTransfer.state(operation.transfer);
+    const hadView = this.#document.defaultView !== null;
     if (hit !== operation.under) {
       const previous = operation.under;
       operation.under = hit;
       if (hit !== null) {
         state.dropEffect = defaultEffect(state.effectAllowed);
         this.#event("dragenter", hit, init, true, time);
+        if (hadView && this.#document.defaultView === null) {
+          this.#operation = null;
+          return;
+        }
       }
-      if (previous?.isConnected) this.#event("dragleave", previous, init, false, time);
+      if (previous?.isConnected) {
+        this.#event("dragleave", previous, init, false, time);
+        if (hadView && this.#document.defaultView === null) {
+          this.#operation = null;
+        }
+      }
     }
   }
 
   #overTarget(init: MouseInit, time?: number): void {
     const operation = this.#operation;
     if (operation === null) return;
+    const hadView = this.#document.defaultView !== null;
     const state = dragTransfer.state(operation.transfer);
     if (operation.under === null) {
       operation.effect = "none";
@@ -234,6 +245,10 @@ export class DragController {
     }
     state.dropEffect = defaultEffect(state.effectAllowed);
     const accepted = !this.#event("dragover", operation.under, init, true, time);
+    if (hadView && this.#document.defaultView === null) {
+      this.#operation = null;
+      return;
+    }
     if (accepted) {
       operation.effect = allows(state.effectAllowed, state.dropEffect) ? state.dropEffect : "none";
     } else {

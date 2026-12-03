@@ -939,19 +939,22 @@ impl<'engine> DocumentRunner<'engine> {
                         .drop_document
                         .replace(task.document)
                         .filter(|&doc| doc != task.document && self.is_live_document(doc));
-                    let Some(previous) = previous else {
+                    if previous.is_none() && task.document == self.realm.document_id {
                         return self.input_in_document(task, cancelable, coordinates);
-                    };
-                    // Chromium / HTML DnD order across frames: dragenter on the new
-                    // document, dragleave on the previous document, then dragover on
-                    // the new document, rechecking liveness after each callback.
+                    }
+                    // Chromium / HTML DnD order across frames (and for child frames
+                    // that may retire themselves inside dragenter): dragenter on the
+                    // new document, dragleave on the previous document if any, then
+                    // dragover on the new document, rechecking liveness after each.
                     self.input_in_document_with_phase(
                         task,
                         false,
                         coordinates,
                         input::DropHoverPhase::Enter,
                     )?;
-                    if self.is_live_document(previous) {
+                    if let Some(previous) = previous
+                        && self.is_live_document(previous)
+                    {
                         let mut leave = task.clone();
                         leave.document = previous;
                         leave.target = NodeId::NONE;
@@ -978,11 +981,10 @@ impl<'engine> DocumentRunner<'engine> {
                     if !can_deliver(self, task.document, *css) {
                         return Ok(InputResult::discarded(task.request));
                     }
-                    let previous = self
-                        .drop_document
-                        .take()
-                        .filter(|&doc| doc != task.document && self.is_live_document(doc));
-                    if let Some(previous) = previous {
+                    let previous = self.drop_document.take();
+                    if previous != Some(task.document) {
+                        let leave_doc = previous
+                            .filter(|&doc| doc != task.document && self.is_live_document(doc));
                         let mimes: Box<[String]> =
                             files.iter().map(|file| file.mime.clone()).collect();
                         let mut hover = task.clone();
@@ -993,7 +995,9 @@ impl<'engine> DocumentRunner<'engine> {
                             coordinates,
                             input::DropHoverPhase::Enter,
                         )?;
-                        if self.is_live_document(previous) {
+                        if let Some(previous) = leave_doc
+                            && self.is_live_document(previous)
+                        {
                             let mut leave = task.clone();
                             leave.document = previous;
                             leave.target = NodeId::NONE;
