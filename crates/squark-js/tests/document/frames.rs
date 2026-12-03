@@ -1132,3 +1132,65 @@ fn an_adopted_editing_host_updates_only_the_live_child_selection() {
         [child.getSelection(), owner.contentDocument.getSelection().rangeCount, getSelection().rangeCount]
     "#).unwrap(), "[null,0,0]");
 }
+
+#[test]
+fn only_the_active_sibling_document_paints_its_insertion_caret() {
+    let now = Instant::now();
+    let pack = domparser_tests::open_basic_pack();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner
+        .eval(
+            r#"
+        const hosts = [0,1].map(() => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            const d = f.contentDocument;
+            const host = d.body.appendChild(d.createElement('div'));
+            host.contentEditable = 'true';
+            host.textContent = 'abc';
+            host.style.caretColor = '#ff00ff';
+            return host;
+        });
+        function selectHost(i) {
+            const h = hosts[i]; h.focus();
+            h.ownerDocument.getSelection().collapse(h.firstChild, 1);
+        }
+        selectHost(0);
+    "#,
+        )
+        .unwrap();
+    let sample = |runner: &mut DocumentRunner<'_>, seq, ms| {
+        runner.frame(tick(now, seq, ms)).unwrap();
+        let frame = mailbox.take_latest().unwrap();
+        let carets = frame
+            .frame
+            .display_list
+            .iter()
+            .filter_map(|item| {
+                matches!(&item.primitive, squark_paint::Primitive::RoundedRect { color, .. }
+                if color.rgba == [1.,0.,1.,1.])
+                .then_some(item.document)
+            })
+            .collect::<Vec<_>>();
+        (frame.frame.focus.active_document, carets)
+    };
+    let (first, carets) = sample(&mut runner, 1, 0);
+    assert_eq!(carets, [first]);
+    assert!(sample(&mut runner, 2, 500).1.is_empty());
+    runner.eval("selectHost(1)").unwrap();
+    let (second, carets) = sample(&mut runner, 3, 501);
+    assert_ne!(first, second);
+    assert_eq!(carets, [second]);
+
+    runner.window_state(true, false).unwrap();
+    assert!(sample(&mut runner, 4, 502).1.is_empty());
+    runner.window_state(true, true).unwrap();
+    assert_eq!(sample(&mut runner, 5, 503).1, [second]);
+    runner
+        .eval("hosts[1].ownerDocument.getSelection().extend(hosts[1].firstChild, 2)")
+        .unwrap();
+    assert!(sample(&mut runner, 6, 504).1.is_empty());
+    runner
+        .eval("hosts[1].ownerDocument.defaultView.frameElement.remove()")
+        .unwrap();
+    assert!(sample(&mut runner, 7, 505).1.is_empty());
+}
