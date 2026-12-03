@@ -76,6 +76,9 @@ impl<'engine> DocumentRunner<'engine> {
         let child = self.children.remove(index);
         self.pointer_documents
             .retain(|_, doc| *doc != child.document_id);
+        if self.drop_document == Some(child.document_id) {
+            self.drop_document = None;
+        }
         self.isolate.retire(child);
         true
     }
