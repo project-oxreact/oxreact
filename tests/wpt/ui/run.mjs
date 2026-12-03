@@ -31,7 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const defaultVendorRoot = path.resolve(__dirname, "../vendor");
 const testdriverVendor = path.join(__dirname, "testdriver-vendor.js");
 
-export const SUBSETS = ["uievents", "pointerevents", "resize-observer", "intersection-observer"];
+export const SUBSETS = ["uievents", "pointerevents", "resize-observer", "intersection-observer", "iframes"];
 export const ENGINES = ["chromium", "node", "native"];
 
 // Upstream directories a native page may load from, besides its subset's.
@@ -160,7 +160,8 @@ export async function runUiWpt({
   onResult = null,
 } = {}) {
   if (!ENGINES.includes(engine)) throw new Error(`Unknown engine ${engine}: expected ${ENGINES.join(", ")}`);
-  const selected = casesFor(cases ?? loadCases(), engine, { subset, filter });
+  const inventory = cases ?? loadCases();
+  const selected = casesFor(inventory, engine, { subset, filter });
   const expectations = (expected ?? loadExpected())[engine] ?? {};
 
   let summary;
@@ -197,7 +198,8 @@ export async function runUiWpt({
   }
   summary.bySubset = Object.fromEntries(
     SUBSETS.map((name) => {
-      const mine = summary.cases.filter((result) => splitCase(result.file).file.startsWith(`${name}/`));
+      const ids = new Set(casesFor(inventory, engine, { subset: name }));
+      const mine = summary.cases.filter((result) => ids.has(result.file));
       return [
         name,
         {
