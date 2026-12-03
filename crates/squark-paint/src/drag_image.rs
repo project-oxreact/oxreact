@@ -519,7 +519,13 @@ mod tests {
             1.0,
         )
         .expect("detached canvas fallback");
-        assert_eq!(canvas.frame.display_list[0].document, squark_types::DocumentId::ROOT);
+        for drag in [&img, &canvas] {
+            assert_eq!(
+                drag.frame.display_list[0].document,
+                squark_types::DocumentId::ROOT
+            );
+            assert!(drag.frame.hit_test.regions.is_empty());
+        }
         assert_eq!(canvas.size, Size { width: 64.0, height: 32.0 });
         assert!(matches!(
             &canvas.frame.display_list[0].primitive,
