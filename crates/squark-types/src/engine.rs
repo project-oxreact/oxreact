@@ -120,6 +120,11 @@ pub trait DocumentEngine {
         Vec::new()
     }
 
+    /// Parse one inline declaration and serialize its specified value for CSSOM.
+    fn specified_value(&self, _name: &str, _value: &str) -> Option<String> {
+        None
+    }
+
     fn parse_rule(&self, _text: &[u16]) -> Option<Vec<u16>> {
         None
     }

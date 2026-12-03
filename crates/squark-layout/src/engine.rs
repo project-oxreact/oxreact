@@ -923,6 +923,10 @@ impl DocumentEngine for StaticDocument<'_> {
         StaticDocument::take_image_events(self)
     }
 
+    fn specified_value(&self, name: &str, value: &str) -> Option<String> {
+        self.cascade.specified_value(&self.document, name, value)
+    }
+
     fn parse_rule(&self, text: &[u16]) -> Option<Vec<u16>> {
         self.cascade.parse_rule(&self.document, text)
     }

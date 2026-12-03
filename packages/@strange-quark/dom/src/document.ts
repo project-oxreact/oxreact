@@ -1034,6 +1034,10 @@ export class Element extends ParentNode {
       const current = () => nodeState(this).attributes?.get(STYLE_KEY)?.value ?? null;
       style = new CSSStyleDeclaration({
         read: current,
+        specified: (name, value) => {
+          const host = documents.get(this.ownerDocument)?.cssom;
+          return host?.cssSpecifiedValue ? host.cssSpecifiedValue(name, value) : value;
+        },
         commit: (text, changes) => {
           const oldValue = current();
           storeAttribute(this, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text });
@@ -3002,6 +3006,7 @@ type SheetOwner = HTMLStyleElement | HTMLLinkElement;
 type SheetHost = {
   query(kind: number, id: number): unknown;
   cssParseRule(rule: string): string | null;
+  cssSpecifiedValue?(name: string, value: string): string | null;
 };
 type SheetBacking = {
   count: number;
