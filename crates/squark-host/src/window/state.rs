@@ -32,7 +32,7 @@ use crate::{
     fullscreen::FullscreenTracker,
     ime::{CursorArea, Edit, ImeState},
     input::InputRouter,
-    menu::{Activation, KeyDecisions, MenuState},
+    menu::{Activation, KeyDecisions, MenuSelection, MenuState},
     native::NativeRuntime,
 };
 
@@ -193,6 +193,12 @@ impl WindowState {
         #[cfg(target_os = "macos")]
         let action = action.or_else(|| macos_window_action(task));
         Some(self.key_decisions.as_ref()?.watch(action?))
+    }
+
+    pub(super) fn select_menu_item(&mut self, selection: MenuSelection) {
+        if let Some(activation) = self.menu.resolve(selection) {
+            self.activate(activation);
+        }
     }
 
     /// Run a menu item: commands go to the modules and the page.
@@ -370,7 +376,7 @@ impl WindowState {
             }
             Request::MenuActivate { id } => match self.menu.command(&id) {
                 Some(activation) => {
-                    self.activate(activation);
+                    self.select_menu_item(activation);
                     control::send(reply, Ok(json!({ "ok": true })));
                 }
                 None => control::send(
@@ -523,7 +529,9 @@ impl WindowState {
             WindowUpdate::Fullscreen { id, enter } => self.set_fullscreen(id, enter),
             WindowUpdate::WindowOp(op) => self.window_op(events, op),
             WindowUpdate::Shortcut(action) => match action {
-                WindowAction::Menu(activation) => self.activate(activation),
+                WindowAction::Menu(selection) => self.select_menu_item(selection),
+                #[cfg(target_os = "macos")]
+                WindowAction::Quit => self.activate(Activation::Quit),
                 #[cfg(target_os = "macos")]
                 WindowAction::Hide => {
                     use winit::platform::macos::ActiveEventLoopExtMacOS;

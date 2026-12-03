@@ -30,7 +30,7 @@ use crate::{
     failure,
     ime::{CursorArea, Edit, ImeState},
     input::InputRouter,
-    menu::{Activation, KeyDecisions, MenuState},
+    menu::{Activation, KeyDecisions, MenuSelection, MenuState},
     native::{NativeRuntime, RecordedWindow, WindowSink},
     pipeline::{self, RenderPipeline},
     screenshot_viewport,
@@ -162,7 +162,7 @@ fn lock(menu: &Mutex<MenuState>) -> std::sync::MutexGuard<'_, MenuState> {
 
 enum Event {
     Call(Call),
-    Menu(Activation),
+    Menu(MenuSelection),
     Demand,
     Committed(Result<(), HostError>),
     ReadCanvas(ReadCanvas),
@@ -176,7 +176,7 @@ struct Session {
     tasks: mpsc::Sender<DocumentTask>,
     events: mpsc::Receiver<Event>,
     pending_calls: VecDeque<Call>,
-    pending_menus: VecDeque<Activation>,
+    pending_menus: VecDeque<MenuSelection>,
     clock: FrameClock,
     wake: FrameWake,
     now: Instant,
@@ -188,11 +188,16 @@ struct Session {
     fullscreen: RecordedFullscreen,
     menu: Arc<Mutex<MenuState>>,
     menu_events: mpsc::Sender<Event>,
-    key_decisions: Option<KeyDecisions<Activation>>,
+    key_decisions: Option<KeyDecisions<MenuSelection>>,
     native: Option<Arc<dyn NativeDispatcher>>,
 }
 
 impl Session {
+    fn select_menu_item(&mut self, selection: MenuSelection) -> bool {
+        let action = lock(&self.menu).resolve(selection);
+        action.is_none_or(|action| self.activate(action))
+    }
+
     /// Run a menu item. Returns false when it closed the app.
     fn activate(&mut self, activation: Activation) -> bool {
         match activation {
@@ -233,7 +238,7 @@ impl Session {
             } = match event {
                 Ok(Event::Call(call)) => call,
                 Ok(Event::Menu(activation)) => {
-                    if !self.activate(activation) {
+                    if !self.select_menu_item(activation) {
                         break;
                     }
                     continue;
@@ -292,7 +297,7 @@ impl Session {
                     let activation = lock(&self.menu).command(&id);
                     match activation {
                         Some(activation) => {
-                            self.activate(activation);
+                            self.select_menu_item(activation);
                             control::send(reply, Ok(json!({ "ok": true })));
                         }
                         None => control::send(

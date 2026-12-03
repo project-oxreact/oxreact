@@ -50,7 +50,7 @@ use crate::{
     },
     failure,
     ime::CursorArea,
-    menu::Activation,
+    menu::MenuSelection,
     native::{ModuleDialogs, NativeRuntime, WindowOpener, WindowSink},
     pipeline::{self, RenderPipeline},
     services::{
@@ -556,7 +556,9 @@ fn start_control(
 
 #[derive(Debug, PartialEq, Eq)]
 enum WindowAction {
-    Menu(Activation),
+    Menu(MenuSelection),
+    #[cfg(target_os = "macos")]
+    Quit,
     #[cfg(target_os = "macos")]
     Hide,
     #[cfg(target_os = "macos")]
@@ -586,7 +588,7 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
     // AppKit key equivalents follow the character produced by the current
     // keyboard layout, independent of the physical key code.
     match key.as_str() {
-        "q" | "Q" => Some(WindowAction::Menu(Activation::Quit)),
+        "q" | "Q" => Some(WindowAction::Quit),
         "h" | "H" => Some(WindowAction::Hide),
         "m" | "M" => Some(WindowAction::Minimize),
         _ => None,
@@ -1529,7 +1531,12 @@ mod tests {
     fn window_shortcut_queue_keeps_menu_hide_and_minimize_in_key_order() {
         let (send, received) = mpsc::channel();
         let decisions = crate::menu::KeyDecisions::start(move |action| send.send(action).is_ok());
-        let command = decisions.watch(WindowAction::Menu(Activation::Command("save".into())));
+        let mut menu = crate::menu::MenuState::default();
+        menu.set(Some(squark_types::native::Menu {
+            items: vec![squark_types::native::MenuItem::command("save", "Save")],
+        }));
+        let item = menu.command("save").unwrap();
+        let command = decisions.watch(WindowAction::Menu(item.clone()));
         let hide = decisions.watch(WindowAction::Hide);
         let minimize = decisions.watch(WindowAction::Minimize);
 
@@ -1543,10 +1550,7 @@ mod tests {
         }
 
         let timeout = Duration::from_secs(5);
-        assert_eq!(
-            received.recv_timeout(timeout),
-            Ok(WindowAction::Menu(Activation::Command("save".into())))
-        );
+        assert_eq!(received.recv_timeout(timeout), Ok(WindowAction::Menu(item)));
         assert_eq!(received.recv_timeout(timeout), Ok(WindowAction::Hide));
         assert_eq!(received.recv_timeout(timeout), Ok(WindowAction::Minimize));
     }
