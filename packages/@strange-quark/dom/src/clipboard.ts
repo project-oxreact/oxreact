@@ -6,7 +6,7 @@ import type { DOMFile } from "./file-list.js";
 import { blobBytes } from "./fetch.js";
 import type { NetworkBlob } from "./fetch.js";
 
-type TransferEntry = { type: string; value: string | DOMFile };
+type TransferEntry = { type: string; value: string | DOMFile | null };
 const transferToken = Symbol("DataTransfer item constructor");
 
 function format(type: string): string {
@@ -25,13 +25,16 @@ export class DataTransferItem {
   get kind(): "string" | "file" { return typeof this.#entry.value === "string" ? "string" : "file"; }
   get type(): string { return this.#entry.type; }
   getAsFile(): DOMFile | null {
+    if (itemStores.get(this)?.protected) return null;
     const value = this.#entry.value;
     return typeof value === "string" ? null : value;
   }
   getAsString(callback: ((text: string) => void) | null): void {
+    const store = itemStores.get(this);
+    if (store?.protected) return;
     const value = this.#entry.value;
     if (typeof value === "string" && typeof callback === "function") {
-      scheduleTransfers.get(this)?.(() => callback(value));
+      store?.schedule(() => callback(value));
     }
   }
 }
@@ -45,7 +48,7 @@ type Store = {
   schedule: (callback: () => void) => void;
 };
 const listStores = new WeakMap<DataTransferItemList, Store>();
-const scheduleTransfers = new WeakMap<DataTransferItem, Store["schedule"]>();
+const itemStores = new WeakMap<DataTransferItem, Store>();
 const updateItems = Symbol("update items");
 
 export class DataTransferItemList {
@@ -95,11 +98,14 @@ export class DataTransferItemList {
     const store = listStores.get(this)!;
     this.#items = store.entries.map((entry, index) => {
       const item = new DataTransferItem(transferToken, entry);
-      scheduleTransfers.set(item, store.schedule);
+      itemStores.set(item, store);
       Object.defineProperty(this, index, { configurable: true, enumerable: true, value: item });
       return item;
     });
-    updateFileList(this.#files, store.entries.flatMap(({ value }) => typeof value === "string" ? [] : [value]));
+    updateFileList(
+      this.#files,
+      store.entries.flatMap(({ value }) => typeof value === "string" || value === null ? [] : [value]),
+    );
     return this.#files;
   }
 }
@@ -131,6 +137,16 @@ export const dragTransfer = {
   },
   state(transfer: DataTransfer): DragState {
     return dragStates.get(transfer)!;
+  },
+  setPendingFiles(transfer: DataTransfer, mimes: readonly string[]): void {
+    const store = transferStores.get(transfer)!;
+    store.entries = mimes.map(mime => ({ type: String(mime).toLowerCase(), value: null }));
+    transfer.items[updateItems]();
+  },
+  setFiles(transfer: DataTransfer, files: readonly DOMFile[]): void {
+    const store = transferStores.get(transfer)!;
+    store.entries = files.map(file => ({ type: file.type, value: file }));
+    transfer.items[updateItems]();
   },
 };
 
@@ -172,7 +188,7 @@ export class DataTransfer {
   get types(): readonly string[] {
     const entries = transferStores.get(this)!.entries;
     const types = entries.flatMap(({ type, value }) => typeof value === "string" ? [type] : []);
-    if (this.#files.length !== 0) types.push("Files");
+    if (entries.some(({ value }) => typeof value !== "string")) types.push("Files");
     return Object.freeze(types);
   }
   getData(type: string): string {
@@ -241,6 +257,8 @@ export function pasteTransfer(entries: TransferEntry[], schedule: Store["schedul
   return data;
 }
 
-export function clipboardEntries(data: DataTransfer): readonly TransferEntry[] {
-  return transferStores.get(data)!.entries;
+export function clipboardEntries(data: DataTransfer): readonly { type: string; value: string | DOMFile }[] {
+  return transferStores.get(data)!.entries.filter(
+    (entry): entry is { type: string; value: string | DOMFile } => entry.value !== null,
+  );
 }
