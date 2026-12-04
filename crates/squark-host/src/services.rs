@@ -370,13 +370,9 @@ impl SystemClipboard {
 impl ClipboardBackend for SystemClipboard {
     fn read(&mut self) -> Result<Box<[ClipboardItem]>, HostError> {
         let clipboard = self.clipboard()?;
-        let mut items = Vec::new();
-        if let Ok(text) = clipboard.get_text() {
-            items.push(ClipboardItem {
-                mime: "text/plain".into(),
-                bytes: Arc::from(text.into_bytes()),
-            });
-        }
+        let text = clipboard.get_text().ok();
+        let html = clipboard.get().html().ok().filter(|html| !html.is_empty());
+        let mut items = text_items(text, html);
         if let Ok(image) = clipboard.get_image() {
             let width =
                 u32::try_from(image.width).map_err(|error| failure("NotAllowedError", error))?;
@@ -393,43 +389,89 @@ impl ClipboardBackend for SystemClipboard {
 
     fn write(&mut self, items: &[ClipboardItem]) -> Result<(), HostError> {
         let clipboard = self.clipboard()?;
-        let mut image_error = None;
-        if let Some(item) = items.iter().find(|item| item.mime == "image/png") {
-            match decode_png(&item.bytes) {
-                Ok((width, height, bytes)) => {
-                    clipboard
-                        .set_image(arboard::ImageData {
-                            width,
-                            height,
-                            bytes: Cow::Owned(bytes),
-                        })
-                        .map_err(|error| {
-                            failure(
-                                "NotAllowedError",
-                                format_args!("could not write image to system clipboard: {error}"),
-                            )
-                        })?;
-                    return Ok(());
-                }
-                Err(error) => image_error = Some(error),
-            }
-        }
-        if let Some(item) = items.iter().find(|item| item.mime == "text/plain")
-            && let Ok(text) = std::str::from_utf8(&item.bytes)
-        {
-            clipboard.set_text(text).map_err(|error| {
-                failure(
-                    "NotAllowedError",
-                    format_args!("could not write text to system clipboard: {error}"),
-                )
-            })?;
-            return Ok(());
-        }
-        let detail = image_error
-            .as_deref()
-            .unwrap_or("no supported clipboard item");
-        Err(failure("NotAllowedError", detail))
+        let (result, kind) = match clipboard_payload(items)? {
+            Payload::Image {
+                width,
+                height,
+                rgba,
+            } => (
+                clipboard.set_image(arboard::ImageData {
+                    width,
+                    height,
+                    bytes: Cow::Owned(rgba),
+                }),
+                "image",
+            ),
+            Payload::Html { html, text } => (clipboard.set_html(html, text), "HTML"),
+            Payload::Text(text) => (clipboard.set_text(text), "text"),
+        };
+        result.map_err(|error| {
+            failure(
+                "NotAllowedError",
+                format_args!("could not write {kind} to system clipboard: {error}"),
+            )
+        })
     }
+}
+
+/// The textual items of a clipboard read. Writing HTML alone leaves an empty
+/// plain-text entry on some platforms, which is not reported.
+fn text_items(text: Option<String>, html: Option<String>) -> Vec<ClipboardItem> {
+    let text = text.filter(|text| !(text.is_empty() && html.is_some()));
+    [("text/plain", text), ("text/html", html)]
+        .into_iter()
+        .filter_map(|(mime, value)| {
+            Some(ClipboardItem {
+                mime: mime.into(),
+                bytes: Arc::from(value?.into_bytes()),
+            })
+        })
+        .collect()
+}
+
+/// What one write puts on the system clipboard, which takes either an image,
+/// or HTML with its plain-text alternative, or plain text.
+#[derive(Debug, PartialEq, Eq)]
+enum Payload<'a> {
+    Image {
+        width: usize,
+        height: usize,
+        rgba: Vec<u8>,
+    },
+    Html {
+        html: &'a str,
+        text: Option<&'a str>,
+    },
+    Text(&'a str),
+}
+
+fn clipboard_payload(items: &[ClipboardItem]) -> Result<Payload<'_>, HostError> {
+    let item = |mime: &str| items.iter().find(|item| &*item.mime == mime);
+    let string = |mime| item(mime).and_then(|item| std::str::from_utf8(&item.bytes).ok());
+    let mut image_error = None;
+    if let Some(item) = item("image/png") {
+        match decode_png(&item.bytes) {
+            Ok((width, height, rgba)) => {
+                return Ok(Payload::Image {
+                    width,
+                    height,
+                    rgba,
+                });
+            }
+            Err(error) => image_error = Some(error),
+        }
+    }
+    let text = string("text/plain");
+    if let Some(html) = string("text/html") {
+        return Ok(Payload::Html { html, text });
+    }
+    if let Some(text) = text {
+        return Ok(Payload::Text(text));
+    }
+    let detail = image_error
+        .as_deref()
+        .unwrap_or("no supported clipboard item");
+    Err(failure("NotAllowedError", detail))
 }
 
 fn decode_png(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
@@ -634,10 +676,78 @@ mod tests {
     use squark_types::host::{ClipboardItem, HostRequest, HostValue};
 
     use super::{
-        ClipboardBackend, FileDialogQueue, MemoryClipboard, MemoryClipboardBackend,
-        QueuedFileDialogs, accept_filters, decode_png, external_open_command, handle,
-        parse_external_url,
+        ClipboardBackend, FileDialogQueue, MemoryClipboard, MemoryClipboardBackend, Payload,
+        QueuedFileDialogs, SystemClipboard, accept_filters, clipboard_payload, decode_png,
+        external_open_command, handle, parse_external_url, text_items,
     };
+
+    fn item(mime: &str, value: &str) -> ClipboardItem {
+        ClipboardItem {
+            mime: mime.into(),
+            bytes: Arc::from(value.as_bytes()),
+        }
+    }
+
+    #[test]
+    fn html_goes_to_the_system_clipboard_with_its_plain_text() {
+        let both = [item("text/plain", "bold"), item("text/html", "<b>bold</b>")];
+        assert_eq!(
+            clipboard_payload(&both).unwrap(),
+            Payload::Html {
+                html: "<b>bold</b>",
+                text: Some("bold")
+            }
+        );
+        assert_eq!(
+            clipboard_payload(&both[1..]).unwrap(),
+            Payload::Html {
+                html: "<b>bold</b>",
+                text: None
+            }
+        );
+        assert_eq!(
+            clipboard_payload(&both[..1]).unwrap(),
+            Payload::Text("bold")
+        );
+        let error = clipboard_payload(&[item("text/uri-list", "x")]).unwrap_err();
+        assert_eq!(error.name, "NotAllowedError");
+    }
+
+    #[test]
+    fn system_clipboard_reads_report_the_text_kinds_present() {
+        let mimes = |text: Option<&str>, html: Option<&str>| {
+            text_items(text.map(Into::into), html.map(Into::into))
+                .iter()
+                .map(|item| item.mime.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            mimes(Some("a"), Some("<i>a</i>")),
+            ["text/plain", "text/html"]
+        );
+        assert_eq!(mimes(Some(""), Some("<hr>")), ["text/html"]);
+        assert_eq!(mimes(Some(""), None), ["text/plain"]);
+        assert!(mimes(None, None).is_empty());
+    }
+
+    #[test]
+    #[ignore = "overwrites the system clipboard"]
+    fn system_clipboard_round_trips_html_and_text() {
+        let mut clipboard = SystemClipboard::new();
+        clipboard
+            .write(&[
+                item("text/plain", "bold \u{e9}"),
+                item("text/html", "<b>bold \u{e9}</b>"),
+            ])
+            .unwrap();
+        let read = clipboard.read().unwrap();
+        let value = |mime: &str| {
+            let found = read.iter().find(|item| &*item.mime == mime).unwrap();
+            std::str::from_utf8(&found.bytes).unwrap().to_owned()
+        };
+        assert_eq!(value("text/plain"), "bold \u{e9}");
+        assert!(value("text/html").contains("<b>bold \u{e9}</b>"));
+    }
 
     #[test]
     fn external_open_command_uses_platform_default() {
