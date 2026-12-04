@@ -20,6 +20,7 @@ for (const os of ["linux", "windows", "macos"]) {
       ...(os === "macos" ? [
         ["ArrowLeft", { metaKey: true }, "left", "lineboundary"], ["ArrowRight", { metaKey: true }, "right", "lineboundary"],
         ["ArrowUp", { metaKey: true }, "backward", "documentboundary"], ["ArrowDown", { metaKey: true }, "forward", "documentboundary"],
+        ["a", { ctrlKey: true }, "backward", "paragraphboundary"], ["E", { ctrlKey: true }, "forward", "paragraphboundary"],
       ] : [
         ["Home", {}, "backward", "lineboundary"], ["End", {}, "forward", "lineboundary"],
         ["Home", word, "backward", "documentboundary"], ["End", word, "forward", "documentboundary"],
@@ -47,7 +48,7 @@ for (const os of ["linux", "windows", "macos"]) {
     }
     for (const name of ["Backspace", "Delete", "Enter", "a", "c", "z", "Tab", "constructor"]) {
       assert.equal(movementKeybinding(os, "host", key(name)), null);
-      assert.equal(movementKeybinding(os, "host", key(name, { ctrlKey: true })), null);
+      if (os !== "macos" || name !== "a") assert.equal(movementKeybinding(os, "host", key(name, { ctrlKey: true })), null);
     }
   });
 }

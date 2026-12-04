@@ -4,7 +4,7 @@ import type { KeyboardEvent } from "../events.js";
 import type { HostOS } from "../navigator-identity.js";
 
 type Direction = "left" | "right" | "up" | "down" | "backward" | "forward";
-type Granularity = "character" | "word" | "line" | "paragraph" | "lineboundary" | "documentboundary";
+type Granularity = "character" | "word" | "line" | "paragraph" | "lineboundary" | "paragraphboundary" | "documentboundary";
 export type Movement = { alter: "move" | "extend"; direction: Direction; granularity: Granularity };
 type Key = Pick<KeyboardEvent, "type" | "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey" | "isComposing" | "defaultPrevented">;
 type Bindings = ReadonlyMap<string, readonly [Direction, Granularity]>;
@@ -18,6 +18,9 @@ const wordAndParagraph: Bindings = new Map([
   ["ArrowLeft", ["left", "word"]], ["ArrowRight", ["right", "word"]],
   ["ArrowUp", ["backward", "paragraph"]], ["ArrowDown", ["forward", "paragraph"]],
 ]);
+
+// Cocoa's Control+A and Control+E, to the ends of the paragraph.
+const controlLetters: Bindings = new Map([["a", ["backward", "paragraphboundary"]], ["e", ["forward", "paragraphboundary"]]]);
 
 const lineEnds: Bindings = new Map([["Home", ["backward", "lineboundary"]], ["End", ["forward", "lineboundary"]]]);
 const documentEnds: Bindings = new Map([["Home", ["backward", "documentboundary"]], ["End", ["forward", "documentboundary"]]]);
@@ -41,6 +44,8 @@ export function movementKeybinding(os: HostOS, target: "host" | "control" | "non
     binding = wordAndParagraph.get(key) ?? (mac ? undefined : documentEnds.get(key));
   } else if (mac && metaKey && !ctrlKey && !altKey) {
     binding = commandArrows.get(key);
+  } else if (mac && ctrlKey && !metaKey && !altKey) {
+    binding = controlLetters.get(key.toLowerCase());
   }
   if (!binding) return null;
   const [direction, granularity] = binding;

@@ -284,3 +284,23 @@ test("a pasted line ending reaches fields as Chromium's do", async () => {
   assert.equal(root.textContent, "a\nb");
   assert.deepEqual(events.map(event => event.data), [undefined, "a\r\nb", "a\nb"]);
 });
+
+test("on macOS Control+A and Control+E go to the ends of a field's line", () => {
+  const result = page([tree("textarea", { id: "f" })], "macos");
+  const field = result.byId("f");
+  field.value = "abc\ndefgh\nij";
+  field.focus();
+  const press = (key, shiftKey, start, end, direction = "none") => {
+    field.setSelectionRange(start, end, direction);
+    keyboardDefault(result.document, field, { type: "keydown", key, shiftKey, ctrlKey: true, metaKey: false, altKey: false, isComposing: false }, 1, null);
+    return [field.selectionStart, field.selectionEnd, field.selectionDirection];
+  };
+  assert.deepEqual(press("a", false, 6, 6).slice(0, 2), [4, 4]);
+  assert.deepEqual(press("e", false, 6, 6).slice(0, 2), [9, 9]);
+  assert.deepEqual(press("a", false, 1, 11).slice(0, 2), [0, 0]);
+  assert.deepEqual(press("e", false, 1, 11).slice(0, 2), [12, 12]);
+  assert.deepEqual(press("A", true, 6, 6), [4, 6, "backward"]);
+  assert.deepEqual(press("E", true, 6, 6), [6, 9, "forward"]);
+  assert.deepEqual(press("A", true, 6, 8, "forward"), [4, 8, "forward"]);
+  assert.deepEqual(press("E", true, 6, 8, "backward"), [6, 9, "backward"]);
+});

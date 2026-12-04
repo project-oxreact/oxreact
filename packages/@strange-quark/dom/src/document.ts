@@ -3146,6 +3146,17 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent): void {
   else setTextSelection(control, next, next);
 }
 
+/** macOS's Control+A and Control+E in a field, as moveToParagraphEdge in a host. */
+function moveToLineEdge(control: TextControl, forward: boolean, extend: boolean): void {
+  const value = control.value;
+  const { start, end, direction } = selectionFor(control);
+  const to = forward ? lineEnd(value, end) : lineStart(value, start);
+  endHistoryGroup(control);
+  if (!extend) setTextSelection(control, to, to);
+  else if (start !== end) setTextSelection(control, forward ? start : to, forward ? to : end, direction);
+  else if (to !== start) setTextSelection(control, Math.min(start, to), Math.max(start, to), forward ? "forward" : "backward");
+}
+
 export function spaceActivates(target: Element | null): target is HTMLElement {
   return implementsNode(target, HTMLButtonElement) || implementsNode(target, HTMLInputElement) &&
     ["button", "submit", "reset", "radio", "checkbox"].includes(target.type);
@@ -3203,6 +3214,10 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
     const letter = key.key.toLowerCase();
     if ((key.ctrlKey || key.metaKey) && (letter === "z" || letter === "y" && !key.shiftKey)) {
       return menuEdit(document, key.shiftKey || letter === "y" ? "redo" : "undo", time, target);
+    }
+    if (documents.get(document)!.platform?.mac && key.ctrlKey && !key.metaKey && (letter === "a" || letter === "e")) {
+      moveToLineEdge(target, letter === "e", key.shiftKey);
+      return false;
     }
     if (movementKeys.has(key.key)) {
       moveTextCaret(target, key);

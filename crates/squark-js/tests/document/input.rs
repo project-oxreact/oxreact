@@ -854,9 +854,26 @@ fn todo_edit_gesture_dispatches_native_double_click_and_select_all() {
 
     fixture.eval("edit.focus(); edit.setSelectionRange(2, 2);");
     fixture.runner.run_ready().unwrap();
+    // On macOS Control+A moves to the start of the line, as in Chromium, and
+    // Command+A selects all.
+    if cfg!(target_os = "macos") {
+        let mut line_start = key_task(fixture.origin, "a", "KeyA", 1099);
+        line_start.modifiers.ctrl = true;
+        fixture.input(line_start);
+        assert_eq!(
+            fixture.eval("[edit.selectionStart, edit.selectionEnd]"),
+            "[0,0]"
+        );
+        fixture.eval("edit.setSelectionRange(2, 2);");
+        fixture.runner.run_ready().unwrap();
+    }
     fixture.eval("selections.length = 0;");
     let mut ctrl = key_task(fixture.origin, "a", "KeyA", 1100);
-    ctrl.modifiers.ctrl = true;
+    if cfg!(target_os = "macos") {
+        ctrl.modifiers.meta = true;
+    } else {
+        ctrl.modifiers.ctrl = true;
+    }
     fixture.input(ctrl.clone());
     assert_eq!(
         fixture.eval("[edit.selectionStart, edit.selectionEnd, selections.length]"),

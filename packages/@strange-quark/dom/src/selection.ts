@@ -212,11 +212,36 @@ export function moveDocumentSelection(document: Document, alter: string, directi
   const from = { node: selection.focusNode!, offset: selection.focusOffset, upstream: state.navigation.upstream };
   const host = editingHostFor(from.node);
   if (reveal && (host === null || host !== focusedElement(document, false))) return false;
+  if (reveal && granularity === "paragraphboundary") return moveToParagraphEdge(document, host!, alter, direction);
   const moved = measureMove(document, anchor, from, host, alter, direction, granularity, state.navigation.xHint);
   if (moved === null) return false;
   const focus = moved.focus;
   applyDocumentSelection(document, alter === "extend" ? moved.canonicalAnchor ?? anchor : focus, focus, moved.xHint);
   if (reveal && host !== null) revealMove(host, focus);
+  return true;
+}
+
+/**
+ * The macOS keys to a paragraph's start or end act on that end of the
+ * selection, whichever way it runs. Extending keeps the other end and the
+ * direction.
+ */
+function moveToParagraphEdge(document: Document, host: Element, alter: string, direction: string): boolean {
+  const state = stateOf(document);
+  const selection = documentSelection(document);
+  const anchor = { node: selection.anchorNode!, offset: selection.anchorOffset, upstream: state.navigation.anchorUpstream };
+  const focus = { node: selection.focusNode!, offset: selection.focusOffset, upstream: state.navigation.upstream };
+  const [start, end] = state.backward ? [focus, anchor] : [anchor, focus];
+  const forward = direction === "forward";
+  const [from, kept] = forward ? [end, start] : [start, end];
+  const moved = measureMove(document, selection.isCollapsed ? from : kept, from, host, alter, direction, "paragraphboundary", null);
+  if (moved === null) return false;
+  const to = moved.focus;
+  if (alter !== "extend") applyDocumentSelection(document, to, to, moved.xHint);
+  else if (selection.isCollapsed) applyDocumentSelection(document, from, to, moved.xHint);
+  else if (state.backward === forward) applyDocumentSelection(document, to, kept, moved.xHint);
+  else applyDocumentSelection(document, kept, to, moved.xHint);
+  revealMove(host, to);
   return true;
 }
 
