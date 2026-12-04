@@ -341,8 +341,8 @@ fn window_turns_drive_live_children_and_discard_retired_work() {
     assert_eq!(
         *redraws.lock().unwrap(),
         [
-            FrameRequest::Work,
-            FrameRequest::Work,
+            FrameRequest::AnimationFrame,
+            FrameRequest::AnimationFrame,
             FrameRequest::CaretBlink
         ]
     );

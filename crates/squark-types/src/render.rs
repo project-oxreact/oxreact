@@ -38,12 +38,19 @@ pub struct FrameTick {
     pub viewport: Viewport,
 }
 
-/// A caret phase needs presentation but does not interrupt an idle document.
+/// A coalesced frame request. The host can retain these bits until its tick.
+/// CaretBlink needs presentation; all other reasons interrupt idle waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum FrameRequest {
     CaretBlink = 1,
     Work = 2,
+    Observer = 4,
+    Invalidation = 8,
+    Scroll = 16,
+    Animation = 32,
+    AnimationFrame = 64,
+    Mutation = 128,
 }
 
 /// Coalesces document redraw requests until the next tick begins.
@@ -72,8 +79,14 @@ impl FrameDemand {
     }
 
     pub fn request(&self, reason: FrameRequest) {
-        // A work request upgrades a pending blink and must reach the host.
-        if self.0.requested.fetch_max(reason as u8, Ordering::AcqRel) < reason as u8 {
+        // Publish the first work source, including an upgrade from a blink.
+        // Further sources in the same tick do not need another wake.
+        let priority = if reason == FrameRequest::CaretBlink {
+            1
+        } else {
+            2
+        };
+        if self.0.requested.fetch_max(priority, Ordering::AcqRel) < priority {
             (self.0.redraw)(reason);
         }
     }

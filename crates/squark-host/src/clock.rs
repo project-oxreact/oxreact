@@ -151,7 +151,7 @@ impl FrameWake {
         let wake = Self::default();
         let pending = Arc::clone(&wake.0);
         let demand = FrameDemand::with_reason(move |reason| {
-            pending.fetch_max(reason as u8, Ordering::Release);
+            pending.fetch_or(reason as u8, Ordering::Release);
             notify();
         });
         (wake, demand)
@@ -162,11 +162,15 @@ impl FrameWake {
     }
 
     pub fn work_requested(&self) -> bool {
-        self.0.load(Ordering::Acquire) == FrameRequest::Work as u8
+        self.pending_reasons() & !(FrameRequest::CaretBlink as u8) != 0
+    }
+
+    pub fn pending_reasons(&self) -> u8 {
+        self.0.load(Ordering::Acquire)
     }
 
     pub fn require_tick(&self) {
-        self.0.store(FrameRequest::Work as u8, Ordering::Release);
+        self.0.fetch_or(FrameRequest::Work as u8, Ordering::Release);
     }
 
     pub fn begin_tick(&self) {
@@ -265,8 +269,12 @@ mod tests {
         assert!(wake.requested());
         assert!(!wake.work_requested());
 
-        demand.request_frame();
+        demand.request(FrameRequest::Mutation);
         assert!(wake.work_requested());
+        assert_eq!(
+            wake.pending_reasons(),
+            FrameRequest::CaretBlink as u8 | FrameRequest::Mutation as u8
+        );
         wake.begin_tick();
         demand.begin_tick();
         assert!(!wake.requested());

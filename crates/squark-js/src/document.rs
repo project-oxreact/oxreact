@@ -34,7 +34,7 @@ use squark_types::{
     },
     host::{HostError, HostValue, InputTask},
     pack::{DOCUMENT_HEADER_SIZE, DocumentHeader, ScriptKind},
-    render::{FrameDemand, FrameFocus, FrameId, FramePainter, FrameTick, Viewport},
+    render::{FrameDemand, FrameFocus, FrameId, FramePainter, FrameRequest, FrameTick, Viewport},
 };
 use url::Url;
 use v8::{Function, Global, Local, Object, PinScope, Value};
@@ -681,9 +681,7 @@ impl<'engine> DocumentRunner<'engine> {
             .is_some_and(|deadline| now >= deadline)
         {
             self.next_caret_blink = None;
-            self.realm
-                .demand
-                .request(squark_types::render::FrameRequest::CaretBlink);
+            self.realm.demand.request(FrameRequest::CaretBlink);
         }
         self.run_tasks(now + TASK_BUDGET)?;
         self.run_idle()
@@ -1546,23 +1544,36 @@ impl Realm {
         if self.in_frame {
             return true;
         }
-        if observer::pending(scope)
-            || with_bridge(scope, |bridge| {
-                bridge.dirty
-                    || bridge.overlay_dirty
-                    || !bridge.scroll_delivery.is_empty()
-                    || bridge.engine.has_running_animations()
+        // Report the first source that would request this frame. Keep the
+        // short circuit so diagnostics add no extra JS or engine queries.
+        let reason = if observer::pending(scope) {
+            Some(FrameRequest::Observer)
+        } else {
+            with_bridge(scope, |bridge| {
+                if bridge.dirty || bridge.overlay_dirty {
+                    Some(FrameRequest::Invalidation)
+                } else if !bridge.scroll_delivery.is_empty() {
+                    Some(FrameRequest::Scroll)
+                } else if bridge.engine.has_running_animations() {
+                    Some(FrameRequest::Animation)
+                } else {
+                    None
+                }
             })
-            || self.tasks.has_animation_callbacks(scope)
-        {
-            self.demand.request_frame();
+        };
+        if let Some(reason) = reason {
+            self.demand.request(reason);
+            return true;
+        }
+        if self.tasks.has_animation_callbacks(scope) {
+            self.demand.request(FrameRequest::AnimationFrame);
             return true;
         }
         let check = Local::new(scope, &self.pending_records);
         let document = Local::new(scope, &self.document);
         let pending = call(scope, check, &[document.into()]).is_ok_and(|value| value.is_true());
         if pending {
-            self.demand.request_frame();
+            self.demand.request(FrameRequest::Mutation);
         }
         pending
     }
