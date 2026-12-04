@@ -524,6 +524,10 @@ pub struct BoxPaintValues {
     /// Elliptical corner radii in top-left, top-right, bottom-right and bottom-left order.
     pub radii: [Position2D; 4],
     pub border: Edges<BorderSide>,
+    /// The border sides whose colour is the `currentcolor` keyword. Their
+    /// `color` is already resolved, but inset, outset, groove and ridge
+    /// sides paint Chromium's fixed grey bevel in its place.
+    pub border_current_color: Edges<bool>,
     pub outline: Outline,
     pub overflow: [Overflow; 2],
     pub overscroll: [OverscrollBehavior; 2],

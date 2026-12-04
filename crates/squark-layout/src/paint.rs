@@ -127,6 +127,20 @@ pub(crate) fn project(
         style: border_style(style),
         color: color(&shade.resolve_to_absolute(current)),
     };
+    // In a bevelled border (not an outline), Chromium resolves `currentcolor`
+    // inside a colour function against a fixed grey instead of the text colour.
+    let edge_side = |style, shade: &Color| {
+        use style::values::specified::border::BorderStyle as Style;
+        match style {
+            Style::Inset | Style::Outset | Style::Groove | Style::Ridge => BorderSide {
+                style: border_style(style),
+                color: color(
+                    &shade.resolve_to_absolute(&AbsoluteColor::srgb_legacy(238, 238, 238, 1.0)),
+                ),
+            },
+            _ => border_side(style, shade),
+        }
+    };
     PaintValues {
         image_rendering: match css.get_image_rendering() {
             style::values::specified::ImageRendering::Auto => ImageRendering::Auto,
@@ -171,10 +185,16 @@ pub(crate) fn project(
                 overflow(*css.get_overflow_y()),
             ],
             border: Edges {
-                top: border_side(border.border_top_style, &border.border_top_color),
-                right: border_side(border.border_right_style, &border.border_right_color),
-                bottom: border_side(border.border_bottom_style, &border.border_bottom_color),
-                left: border_side(border.border_left_style, &border.border_left_color),
+                top: edge_side(border.border_top_style, &border.border_top_color),
+                right: edge_side(border.border_right_style, &border.border_right_color),
+                bottom: edge_side(border.border_bottom_style, &border.border_bottom_color),
+                left: edge_side(border.border_left_style, &border.border_left_color),
+            },
+            border_current_color: Edges {
+                top: border.border_top_color.is_currentcolor(),
+                right: border.border_right_color.is_currentcolor(),
+                bottom: border.border_bottom_color.is_currentcolor(),
+                left: border.border_left_color.is_currentcolor(),
             },
             radii: [
                 radius(&border.border_top_left_radius),
