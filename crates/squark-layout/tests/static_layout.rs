@@ -594,6 +594,83 @@ fn gives_absolutely_positioned_inlines_a_static_line_anchor() {
 }
 
 #[test]
+fn places_positioned_boxes_among_inline_content_as_chromium_does() {
+    let mut fixture = Fixture::new(
+        "
+        body { margin: 0; font: 20px/30px monospace }
+        .case { position: relative; width: 300px }
+        #narrow { width: 3ch }
+        .out { position: absolute }",
+    );
+    // Each case lists its content: text, <br> as "|", and a positioned
+    // span as "i" or a positioned div as "b", marked by a leading "^".
+    let cases: [(&str, &[&str]); 9] = [
+        ("after a final break", &["x", "|", "^i"]),
+        ("alone after a break", &["|", "^i"]),
+        ("after two breaks", &["x", "|", "|", "^i"]),
+        ("after a break and a space", &["x", "|", " ", "^i", " "]),
+        ("after the column of 'x '", &["x ", "^i", "y"]),
+        ("between spaces", &["x ", "^i", " y"]),
+        ("a block between text", &["ab", "^b", "cd"]),
+        ("a block after a break", &["x", "|", "^b"]),
+        ("after a wrapping space", &["aaa ", "^i", "bbb"]),
+    ];
+    let built: Vec<_> = cases
+        .iter()
+        .map(|&(name, parts)| {
+            let id = if name == "after a wrapping space" {
+                "narrow"
+            } else {
+                "wide"
+            };
+            let case = fixture.element(BODY, "div", &[("class", "case"), ("id", id)]);
+            let mut out = None;
+            for &part in parts {
+                match part {
+                    "|" => {
+                        fixture.element(case, "br", &[]);
+                    }
+                    "^i" | "^b" => {
+                        let tag = if part == "^i" { "span" } else { "div" };
+                        let node = fixture.element(case, tag, &[("class", "out")]);
+                        fixture.text(node, "o");
+                        out = Some(node);
+                    }
+                    text => {
+                        fixture.text(case, text);
+                    }
+                }
+            }
+            (name, case, out.unwrap())
+        })
+        .collect();
+    let tree = layout(&fixture.pack());
+    let placed = |name| {
+        let &(_, case, out) = built.iter().find(|case| case.0 == name).unwrap();
+        let case = find(&tree, case).border_box;
+        let out = tree
+            .nodes
+            .values()
+            .find(|fragment| fragment.owner.raw() == out && fragment.kind == FragmentKind::Box)
+            .unwrap_or_else(|| panic!("{name}: no box"));
+        let origin = out.border_box.origin;
+        (origin.x, origin.y - case.origin.y, case.size.height)
+    };
+    assert_eq!(placed("after a final break"), (0.0, 30.0, 30.0));
+    assert_eq!(placed("alone after a break"), (0.0, 30.0, 30.0));
+    assert_eq!(placed("after two breaks"), (0.0, 60.0, 60.0));
+    assert_eq!(placed("after a break and a space"), (0.0, 30.0, 30.0));
+    // A collapsed space stays ahead of the box that follows it.
+    let spaced = placed("after the column of 'x '");
+    assert!(spaced.0 > 15.0, "{spaced:?}");
+    assert_eq!(placed("between spaces"), spaced);
+    // A block-level box goes below the line without breaking it.
+    assert_eq!(placed("a block between text"), (0.0, 30.0, 30.0));
+    assert_eq!(placed("a block after a break"), (0.0, 30.0, 30.0));
+    assert_eq!(placed("after a wrapping space"), (0.0, 30.0, 60.0));
+}
+
+#[test]
 fn publishes_snapshot_and_exact_resource_keys_before_paint() {
     use std::{collections::HashSet, time::Instant};
 

@@ -29,8 +29,29 @@ pub(crate) enum Token {
         id: Id,
         start: bool,
     },
-    Positioned(Id),
+    /// An absolutely positioned box at its place among inline content.
+    /// `block` says it was block-level before positioning, which puts its
+    /// static position below the content ahead of it.
+    Positioned {
+        id: Id,
+        block: bool,
+    },
     Bidi(&'static str),
+}
+
+impl Token {
+    /// Whether this keeps a line open: text other than collapsible white
+    /// space, an atomic inline or list marker, or the edge of a padded or
+    /// bordered inline.
+    pub(crate) fn is_content(&self) -> bool {
+        match self {
+            Self::Text { units, .. } => units.iter().any(|&unit| {
+                !matches!(char::from_u32(unit.into()), Some(' ' | '\t' | '\n' | '\r'))
+            }),
+            Self::Box(..) | Self::Edge { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +75,8 @@ pub(crate) struct Inline {
     segments: Vec<Segment>,
     sources: Vec<Source>,
     objects: Vec<(usize, Id, InlineBoxKind)>,
+    /// The positioned boxes among `objects` that were block-level.
+    block_positioned: Vec<Id>,
     single_line: bool,
     is_control: bool,
     pub(crate) layout: Option<Rc<TextLayout<TextBrush>>>,
@@ -223,6 +246,7 @@ impl Inline {
             segments: Vec::new(),
             sources: Vec::new(),
             objects: Vec::new(),
+            block_positioned: Vec::new(),
             single_line,
             is_control,
             layout: None,
@@ -231,6 +255,9 @@ impl Inline {
             edit: None,
         };
         let mut space = None;
+        // Inline-level positioned boxes met since the pending space, which
+        // move after it if it survives collapsing.
+        let mut ahead_of_space = 0;
         let mut at_word_start = true;
         for token in tokens {
             match token {
@@ -273,8 +300,12 @@ impl Inline {
                             _ => false,
                         };
                         if collapsible {
-                            if !result.text.is_empty() && !result.text.ends_with('\n') {
-                                space.get_or_insert((style_owner, css.clone(), source));
+                            if !result.text.is_empty()
+                                && !result.text.ends_with('\n')
+                                && space.is_none()
+                            {
+                                space = Some((style_owner, css.clone(), source));
+                                ahead_of_space = 0;
                             }
                             at_word_start = true;
                             continue;
@@ -282,7 +313,7 @@ impl Inline {
                         if ch == '\n' && collapse != Collapse::PreserveSpaces {
                             space = None;
                         } else if let Some((owner, css, source)) = space.take() {
-                            result.push(" ", owner, &css, source);
+                            result.push_space(ahead_of_space, owner, &css, source);
                         }
                         let ch =
                             if collapse == Collapse::PreserveSpaces && matches!(ch, '\n' | '\t') {
@@ -323,15 +354,22 @@ impl Inline {
                     at_word_start = true;
                 }
                 Token::Bidi(control) => result.text.push_str(control),
-                Token::Positioned(id) => {
+                Token::Positioned { id, block } => {
                     result
                         .objects
                         .push((result.text.len(), id, InlineBoxKind::OutOfFlow));
+                    if block {
+                        result.block_positioned.push(id);
+                        ahead_of_space = 0;
+                    } else if space.is_some() {
+                        ahead_of_space += 1;
+                    }
                 }
                 Token::Edge { id, start } => {
                     if start && let Some((owner, css, source)) = space.take() {
-                        result.push(" ", owner, &css, source);
+                        result.push_space(ahead_of_space, owner, &css, source);
                     }
+                    ahead_of_space = 0;
                     result
                         .objects
                         .push((result.text.len(), id, InlineBoxKind::InFlow));
@@ -339,7 +377,7 @@ impl Inline {
                 }
                 Token::Box(id, replaced) => {
                     if let Some((owner, css, source)) = space.take() {
-                        result.push(" ", owner, &css, source);
+                        result.push_space(ahead_of_space, owner, &css, source);
                     }
                     // The containing block supplies the style of the object replacement character.
                     // Replaced DOM elements have boundary points on either side in their parent.
@@ -361,6 +399,31 @@ impl Inline {
             }
         }
         result
+    }
+
+    /// Adds a collapsed space. The last `ahead` objects, positioned boxes
+    /// that came after it in the document, move behind it.
+    fn push_space(&mut self, ahead: usize, owner: NodeId, css: &Css, source: TextRange) {
+        let from = self.objects.len() - ahead;
+        self.push(" ", owner, css, source);
+        for object in &mut self.objects[from..] {
+            object.0 = self.text.len();
+        }
+    }
+
+    /// Whether the line starting at byte `start` has text, an inline edge or
+    /// an atomic inline ahead of byte `index`.
+    fn has_content_before(&self, start: usize, index: usize, on_line: impl Fn(Id) -> bool) -> bool {
+        let Some(before) = self.text.get(start..index) else {
+            return false;
+        };
+        before.char_indices().any(|(offset, c)| match c {
+            '\u{fffc}' => self.objects.iter().any(|&(at, id, kind)| {
+                at == start + offset && kind == InlineBoxKind::InFlow && on_line(id)
+            }),
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => false,
+            _ => true,
+        })
     }
 
     fn push(&mut self, value: &str, owner: NodeId, css: &Css, source: TextRange) {
@@ -818,7 +881,7 @@ impl BoxTree<'_> {
                     (object.id, (layout, candidates, correction))
                 })
                 .collect();
-            for line in layout.lines() {
+            for (line_index, line) in layout.lines().enumerate() {
                 for positioned in line.items() {
                     let parley::PositionedLayoutItem::InlineBox(item) = positioned else {
                         continue;
@@ -832,16 +895,47 @@ impl BoxTree<'_> {
                         } else {
                             AxisStaticEdge::Start
                         };
+                        let mut x = item.x;
+                        let mut y = line.metrics().block_min_coord;
+                        let index = inline
+                            .objects
+                            .iter()
+                            .find(|object| object.1 == child)
+                            .map_or(0, |object| object.0);
+                        // A box that was block-level starts at the line's
+                        // start edge, below any content ahead of it, without
+                        // breaking the text around it.
+                        if inline.block_positioned.contains(&child) {
+                            x = if layout.is_rtl() {
+                                width.unwrap_or(layout.width())
+                            } else {
+                                0.0
+                            };
+                            // An outside list marker is not on the line.
+                            if inline.has_content_before(line.text_range().start, index, |id| {
+                                !self[id].marker_outside
+                            }) {
+                                y = line.metrics().block_max_coord;
+                            }
+                        } else if !layout.is_rtl()
+                            && line.break_reason() == parley::BreakReason::Regular
+                            && index == line.text_range().end
+                            && inline.text[..index].ends_with(' ')
+                            && let Some(next) = layout.get(line_index + 1)
+                        {
+                            // Parley leaves a box that follows a wrapping
+                            // space at the end of the line; Chromium puts it
+                            // at the start of the next one.
+                            x = next.metrics().inline_min_coord + next.metrics().offset;
+                            y = next.metrics().block_min_coord;
+                        }
                         out_of_flow.push(OofCandidate {
                             node: child,
                             order: 0,
                             position,
                             static_position: taffy::Point {
-                                x: AxisStaticPosition::from_edge(item.x, side),
-                                y: AxisStaticPosition::from_edge(
-                                    line.metrics().block_min_coord,
-                                    AxisStaticEdge::Start,
-                                ),
+                                x: AxisStaticPosition::from_edge(x, side),
+                                y: AxisStaticPosition::from_edge(y, AxisStaticEdge::Start),
                             },
                         });
                         continue;

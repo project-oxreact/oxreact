@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use parley::PositionedLayoutItem;
+use parley::{InlineBoxKind, PositionedLayoutItem};
 use squark_assets::{ImageCatalog, Resources};
 use squark_mirror::Document;
 use squark_types::{
@@ -673,7 +673,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let mut last_paint: Option<(&crate::Css, Arc<PaintValues>)> = None;
         let mut line_ids = Vec::new();
-        for (line_index, line) in layout.lines().take(inline.line_count(&layout)).enumerate() {
+        let line_count = inline.line_count(&layout);
+        for (line_index, line) in layout.lines().take(line_count).enumerate() {
             let metrics = line.metrics();
             let line_box = Rect::new(
                 origin.x + metrics.inline_min_coord,
@@ -928,6 +929,27 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             self.nodes.insert(text_id, text);
                             children.push(text_id);
                         }
+                    }
+                }
+            }
+            if line_index + 1 == line_count {
+                // A box positioned after a final line break is alone on the
+                // line past the last one painted. It still needs a fragment.
+                for item in layout
+                    .lines()
+                    .skip(line_count)
+                    .flat_map(|line| line.items())
+                {
+                    if let PositionedLayoutItem::InlineBox(item) = item
+                        && item.kind == InlineBoxKind::OutOfFlow
+                    {
+                        children.push(self.emit_box(
+                            Id::from(item.id as usize),
+                            Some(line_id),
+                            Some(containing_rect),
+                            scroll_owner,
+                            None,
+                        ));
                     }
                 }
             }

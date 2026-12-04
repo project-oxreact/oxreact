@@ -289,9 +289,14 @@ impl Builder<'_, '_> {
                 style::computed_values::position::T::Absolute
                     | style::computed_values::position::T::Fixed
             )
-            && style.get_box().original_display.outside() == DisplayOutside::Inline
+            && (style.get_box().original_display.outside() == DisplayOutside::Inline
+                || tokens.iter().any(Token::is_content))
         {
-            tokens.push(Token::Positioned(self.make_box(owner, style)));
+            // A block-level box among inline content stays in its line, so
+            // the text around it does not break.
+            let block = style.get_box().original_display.outside() != DisplayOutside::Inline;
+            let id = self.make_box(owner, style);
+            tokens.push(Token::Positioned { id, block });
         } else if flex_grid || display.outside() != DisplayOutside::Inline {
             self.flush_parent_inline(parent, tokens);
             let child = self.make_box(owner, style);
