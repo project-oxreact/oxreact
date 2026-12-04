@@ -1788,6 +1788,17 @@ export function notePointerModality(document: Document): void {
   documents.get(document)!.keyboardModality = false;
 }
 
+/**
+ * Focus the editing host a script selected in, without scrolling to it. As in
+ * Chromium, only the document that has the page's focus moves it.
+ */
+export function focusSelectedHost(document: Document, host: HTMLElement): void {
+  const state = documents.get(document)!;
+  if (state.view === null || state.active === host) return;
+  if (state.frames && focusedFrameDocument(ancestorsOfDocument(document)[0]) !== document) return;
+  focus(document, host, true);
+}
+
 export function focusFromPointer(document: Document, target: Element | null, time: number): void {
   const path = elementChain(target);
   if (path.some(disabledControl)) return;

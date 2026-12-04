@@ -130,3 +130,30 @@ test("the focus fixup blurs a focused element that stopped being focusable", () 
   assert.equal(runFocusFixup(document), true);
   assert.equal(document.activeElement, document.body);
 });
+
+test("a script that selects inside an editing host focuses it", () => {
+  const window = {};
+  const document = installDOM(window);
+  const outside = document.body.appendChild(document.createElement("p")).appendChild(document.createTextNode("outside"));
+  const host = document.body.appendChild(document.createElement("div"));
+  host.setAttribute("contenteditable", "");
+  const text = host.appendChild(document.createTextNode("editable"));
+  const selection = window.getSelection();
+  const seen = [];
+  host.addEventListener("focus", () => seen.push([selection.anchorNode, selection.anchorOffset]));
+
+  selection.setBaseAndExtent(outside, 1, text, 2);
+  assert.equal(document.activeElement, document.body, "a selection that starts outside");
+  selection.collapse(text, 3);
+  assert.equal(document.activeElement, host);
+  assert.deepEqual(seen, [[text, 3]], "the selection is set before the host takes focus");
+  host.blur();
+  selection.collapse(text, 3);
+  selection.getRangeAt(0).setEnd(text, 5);
+  assert.equal(document.activeElement, document.body, "an unchanged selection and a moved Range leave focus alone");
+  selection.setBaseAndExtent(text, 4, outside, 1);
+  assert.equal(document.activeElement, host, "the anchor is in the host");
+  selection.collapse(outside, 1);
+  selection.removeAllRanges();
+  assert.equal(document.activeElement, host);
+});

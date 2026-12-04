@@ -4,8 +4,8 @@
 
 import { initialNavigation, measureMove, revealMove } from "./editing/movement.js";
 import type { Navigation, Point } from "./editing/movement.js";
-import { childrenOf, DocumentType, expectNode, focusedElement, HTMLInputElement, journalFor, nativeRead, nodeId, queueDocumentTask, Text } from "./document.js";
-import type { Document, Element, HTMLTextAreaElement, Node } from "./document.js";
+import { childrenOf, DocumentType, expectNode, focusedElement, focusSelectedHost, HTMLInputElement, journalFor, nativeRead, nodeId, queueDocumentTask, Text } from "./document.js";
+import type { Document, Element, HTMLElement, HTMLTextAreaElement, Node } from "./document.js";
 import { editingHostFor, firstEditingPoint } from "./editing/host.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
 import type { DocumentSelection } from "./journal.js";
@@ -173,13 +173,34 @@ function rangeChanged(state: State, range: Range): void {
   scheduleDocument(state);
 }
 
+const differs = (a: readonly unknown[], b: readonly unknown[]): boolean =>
+  a.length !== b.length || a.some((value, index) => value !== b[index]);
+
 /** Sets the selection's range, firing selectionchange when the selection actually changed. */
-function select(state: State, range: Range | null, backward = false, navigation = initialNavigation): void {
+function select(state: State, range: Range | null, backward = false, navigation = initialNavigation): boolean {
   const before = snapshot(state);
   associate(state, range, backward, null, navigation);
   publishSelection(state.document);
-  const after = snapshot(state);
-  if (before.length !== after.length || before.some((value, index) => value !== after[index])) scheduleDocument(state);
+  const changed = differs(before, snapshot(state));
+  if (changed) scheduleDocument(state);
+  return changed;
+}
+
+/**
+ * When a script changes the selection, Chromium focuses the editing host its
+ * anchor is in, or else the one it starts in. Moving a Range does not.
+ */
+function focusScriptSelection(state: State): void {
+  const range = current(state);
+  if (range === null) return;
+  const anchor = state.backward ? range.endContainer : range.startContainer;
+  const host = editingHostFor(anchor) ?? editingHostFor(range.startContainer);
+  if (host !== null) focusSelectedHost(state.document, host as HTMLElement);
+}
+
+/** Set the selection for a Selection API call. */
+function selectFromScript(state: State, range: Range, backward = false): void {
+  if (select(state, range, backward)) focusScriptSelection(state);
 }
 
 export function moveDocumentSelection(document: Document, alter: string, direction: string, granularity: string, reveal: boolean): boolean {
@@ -359,7 +380,7 @@ export class Selection {
     if (!(range instanceof Range)) throw new TypeError("Expected a Range");
     const state = this.#state;
     if (nodeRoot(range.startContainer) !== state.document || current(state) !== null) return;
-    select(state, range);
+    selectFromScript(state, range);
   }
 
   removeRange(range: Range): void {
@@ -377,7 +398,9 @@ export class Selection {
     if ((operation !== "move" && operation !== "extend") ||
         !["forward", "backward", "left", "right"].includes(travel) ||
         !["character", "word", "sentence", "line", "paragraph", "lineboundary", "sentenceboundary", "paragraphboundary", "documentboundary"].includes(unit)) return;
+    const before = snapshot(this.#state);
     moveDocumentSelection(this.#state.document, operation, travel, unit, false);
+    if (differs(before, snapshot(this.#state))) focusScriptSelection(this.#state);
   }
 
   removeAllRanges(): void {
@@ -406,21 +429,21 @@ export class Selection {
     checkPoint(node, offset);
     const state = this.#state;
     if (nodeRoot(node) !== state.document) return;
-    select(state, collapsedAt(state, node, offset));
+    selectFromScript(state, collapsedAt(state, node, offset));
   }
 
   collapseToStart(): void {
     const state = this.#state;
     const range = current(state);
     if (range === null) fail("InvalidStateError", "The selection is empty");
-    select(state, collapsedAt(state, range.startContainer, range.startOffset));
+    selectFromScript(state, collapsedAt(state, range.startContainer, range.startOffset));
   }
 
   collapseToEnd(): void {
     const state = this.#state;
     const range = current(state);
     if (range === null) fail("InvalidStateError", "The selection is empty");
-    select(state, collapsedAt(state, range.endContainer, range.endOffset));
+    selectFromScript(state, collapsedAt(state, range.endContainer, range.endOffset));
   }
 
   extend(node: Node, offset = 0): void {
@@ -433,7 +456,7 @@ export class Selection {
     checkPoint(node, offset);
     const [anchorNode, anchorOffset] = this.#anchor() as [Node, number];
     const backward = comparePoints(node, offset, anchorNode, anchorOffset) < 0;
-    select(state, backward ? newRange(state.document, node, offset, anchorNode, anchorOffset) :
+    selectFromScript(state, backward ? newRange(state.document, node, offset, anchorNode, anchorOffset) :
       newRange(state.document, anchorNode, anchorOffset, node, offset), backward);
   }
 
@@ -451,7 +474,7 @@ export class Selection {
     checkPoint(anchorNode, anchorOffset);
     checkPoint(focusNode, focusOffset);
     const backward = comparePoints(focusNode, focusOffset, anchorNode, anchorOffset) < 0;
-    select(state, backward ? newRange(state.document, focusNode, focusOffset, anchorNode, anchorOffset) :
+    selectFromScript(state, backward ? newRange(state.document, focusNode, focusOffset, anchorNode, anchorOffset) :
       newRange(state.document, anchorNode, anchorOffset, focusNode, focusOffset), backward);
   }
 
@@ -461,7 +484,7 @@ export class Selection {
     if (node instanceof DocumentType) fail("InvalidNodeTypeError", "Cannot select the children of a doctype");
     const state = this.#state;
     if (nodeRoot(node) !== state.document) return;
-    select(state, newRange(state.document, node, 0, node, childrenOf(node).length));
+    selectFromScript(state, newRange(state.document, node, 0, node, childrenOf(node).length));
   }
 
   deleteFromDocument(): void {
