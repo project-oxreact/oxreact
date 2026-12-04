@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
-import { APP_SCREENSHOT_TOLERANCE, expandAppNames, resultsGroup } from "./compare-apps.mjs";
+import { APP_SCREENSHOT_TOLERANCE, compareAppAcrossEngines, expandAppNames, resultsGroup } from "./compare-apps.mjs";
 import { LIBRARY_APPS } from "./library-apps.mjs";
 import { runFramePreviewScript } from "./scripts/frame-preview.mjs";
 import { runCounterScript } from "./scripts/counter.mjs";
@@ -162,6 +162,27 @@ test("apps/virtual-list builds with TanStack Virtual (10k rows) and passes Chrom
   } finally {
     await driver.close();
   }
+});
+
+test("a native interaction failure reports the tail of runtime stderr", {
+  skip: process.env.SQUARK_GPU_TESTS !== "1",
+  timeout: 60_000,
+}, async () => {
+  const result = await compareAppAcrossEngines({
+    appName: "counter",
+    async scriptFn(driver) {
+      if (driver.stderrText) {
+        await driver.eval(`console.error("old diagnostic " + "x".repeat(5000) + " final diagnostic")`);
+        throw new Error("interaction failed");
+      }
+      return { checkpoints: [], screenshots: {} };
+    },
+  });
+  assert.equal(result.pass, false);
+  assert.equal(result.error, "interaction failed");
+  assert.ok(result.runtimeStderr.length <= 4096);
+  assert.doesNotMatch(result.runtimeStderr, /old diagnostic/);
+  assert.match(result.runtimeStderr, /final diagnostic/);
 });
 
 test("the app screenshot tolerance matches specification", () => {

@@ -73,7 +73,19 @@ function defaultRuntimeBin() {
   return process.env.SQUARK_RUNTIME_BIN || path.join(repoRoot, "target/debug/squark-runtime");
 }
 
-export async function compareAppAcrossEngines({
+export async function compareAppAcrossEngines(options) {
+  const diagnostics = {};
+  try {
+    const report = await compareApp(options, diagnostics);
+    if (!report.pass) Object.assign(report, diagnostics);
+    return report;
+  } catch (error) {
+    // Chromium or the checkpoint comparison can throw after the native run.
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), diagnostics);
+  }
+}
+
+async function compareApp({
   appName,
   scriptFn = null,
   squarkBin = defaultSquarkBin(),
@@ -85,7 +97,7 @@ export async function compareAppAcrossEngines({
   dpr = 1,
   outDir = path.join(repoRoot, "tests/results", resultsGroup(appName), appName),
   timeoutMs = APPS[appName]?.timeoutMs ?? 30_000,
-}) {
+}, diagnostics) {
   const entry = APPS[appName];
   const runScript = scriptFn ?? entry?.script;
   if (!runScript) {
@@ -148,6 +160,7 @@ export async function compareAppAcrossEngines({
     squarkError = err?.message || String(err);
   } finally {
     await squarkDriver.close();
+    diagnostics.runtimeStderr = squarkDriver.stderrText().trimEnd().slice(-4096);
   }
 
   // 3. Run the exact same interaction script in headless Chromium at matching viewport/DPR.
@@ -302,6 +315,7 @@ if (isMain) {
         viewport: { width: 0, height: 0, dpr: 0 },
         pass: false,
         error: error?.message || String(error),
+        runtimeStderr: error?.runtimeStderr,
         checkpointsTotal: 0,
         checkpointsPassed: 0,
         screenshotsTotal: 0,
@@ -309,6 +323,7 @@ if (isMain) {
         screenshots: [],
       };
     }
+    if (res.runtimeStderr) console.error(`compat/${appName} runtime stderr (tail):\n${res.runtimeStderr}`);
     results.push(res);
     if (!res.pass) allPass = false;
     const shots = res.screenshots
