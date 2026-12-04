@@ -28,7 +28,9 @@ pub use frame::*;
 pub use gradient::resolve_gradient;
 pub use hit::*;
 pub use properties::*;
-pub use scrollbar::{Scrollbar, ScrollbarGeometry, ScrollbarInteraction};
+pub use scrollbar::{
+    Scrollbar, ScrollbarArrow, ScrollbarGeometry, ScrollbarInteraction, ScrollbarMark,
+};
 pub use shared::{
     SelectionPaint, build_frame, build_frame_for_document, build_hit_test,
     build_hit_test_for_document, build_window_frame, resolve_length, resolve_position,

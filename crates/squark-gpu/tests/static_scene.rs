@@ -2436,3 +2436,108 @@ fn mac_overlay_knob_contrasts_with_its_owner_and_expands_over_content() {
         assert_ne!(pixels.at(115, 14), pixels.at(118, 14));
     }
 }
+
+/// `tests/reftests/fixtures/scrollbars.html` as Chromium 159 painted it on
+/// Windows, against the same scene with the Fluent theme.
+#[test]
+fn fluent_scrollbars_match_windows_chromium() {
+    use squark_types::{engine::ScrollbarTheme, fragment::ScrollbarAppearance};
+    let Some(mut gpu) = gpu() else { return };
+    for (thin, thickness, reference) in [
+        (
+            false,
+            15.,
+            &include_bytes!("fixtures/scrollbars-windows.chromium.png")[..],
+        ),
+        (
+            true,
+            10.,
+            &include_bytes!("fixtures/scrollbars-windows-thin.chromium.png")[..],
+        ),
+    ] {
+        let appearance = |thickness| {
+            Some(Arc::new(ScrollbarAppearance {
+                theme: ScrollbarTheme::Fluent,
+                overlay: false,
+                left: false,
+                thin,
+                thickness,
+                colors: None,
+                custom: None,
+            }))
+        };
+        let scroll = |owner, port: Rect, content: Rect, gutter: Edges<f32>| ScrollFrame {
+            owner,
+            offset: Point::default(),
+            generation: 0,
+            scrollport: port,
+            content,
+            gutter,
+            scroll_x: true,
+            scroll_y: true,
+            clip_x: true,
+            clip_y: true,
+        };
+        let mut viewport = solid(color(1., 1., 1.));
+        viewport.box_paint.scrollbars = appearance([0., thickness]);
+        let mut scene = Scene::new([400, 320], 1., viewport);
+        let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+        let width = 400. - thickness;
+        root.scroll = Some(scroll(
+            root.owner,
+            Rect::new(0., 0., width, 320.),
+            Rect::new(0., 0., width, 700.),
+            Edges {
+                right: thickness,
+                ..Default::default()
+            },
+        ));
+        let mut style = solid(color(238. / 255., 1., 187. / 255.));
+        style.box_paint.overflow = [Overflow::Auto; 2];
+        style.box_paint.scrollbars = appearance([thickness; 2]);
+        let scroller = scene.add(ROOT, Rect::new(0., 0., 120., 120.), style);
+        let port = 120. - thickness;
+        scroller.scroll = Some(scroll(
+            scroller.owner,
+            Rect::new(0., 0., port, port),
+            Rect::new(0., 0., 250., 520.),
+            Edges {
+                right: thickness,
+                bottom: thickness,
+                ..Default::default()
+            },
+        ));
+        let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(reference));
+        decoder.set_transformations(png::Transformations::ALPHA);
+        let mut reader = decoder.read_info().unwrap();
+        let mut expected = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut expected).unwrap();
+        assert_eq!(expected.len(), pixels.data.len());
+        if let Ok(directory) = std::env::var("SQUARK_FLUENT_OUT") {
+            let path = format!("{directory}/fluent-{thickness}.rgba");
+            std::fs::write(path, &pixels.data).unwrap();
+        }
+        // The glyph and corner rasterizers weigh partly covered pixels a little
+        // differently. A misplaced or misshapen edge is off by far more.
+        let differences: Vec<_> = expected
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(pixels.data.as_chunks::<4>().0)
+            .enumerate()
+            .filter_map(|(i, (a, b))| {
+                let delta = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+                (delta > 2).then_some((i % 400, i / 400, delta))
+            })
+            .collect();
+        let worst = differences.iter().map(|d| d.2).max().unwrap_or(0);
+        let clear = differences.iter().filter(|d| d.2 > 10).count();
+        assert!(
+            worst <= 40 && clear <= if thin { 0 } else { 30 },
+            "thin {thin}: {} pixels differ, {clear} by more than 10, worst {worst}: {:?}",
+            differences.len(),
+            &differences[..differences.len().min(12)]
+        );
+    }
+}

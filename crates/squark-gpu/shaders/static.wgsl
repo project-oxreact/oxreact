@@ -276,6 +276,28 @@ fn border(item: Instance, point: vec2f, pixel: f32) -> vec4f {
     return premul(color) * (max(outer - inner, 0.0) * impact);
 }
 
+// The signed distance to a triangle, negative inside.
+fn triangle_distance(point: vec2f, a: vec2f, b: vec2f, c: vec2f) -> f32 {
+    let corners = array(a, b, c);
+    let winding = sign((b.x - a.x) * (a.y - c.y) - (b.y - a.y) * (a.x - c.x));
+    var nearest = 1e15;
+    var side = 1e15;
+    for (var i = 0u; i < 3u; i++) {
+        let edge = corners[(i + 1u) % 3u] - corners[i];
+        let offset = point - corners[i];
+        let away = offset - edge * clamp(dot(offset, edge) / max(dot(edge, edge), 1e-10), 0.0, 1.0);
+        nearest = min(nearest, dot(away, away));
+        side = min(side, winding * (offset.x * edge.y - offset.y * edge.x));
+    }
+    return -sqrt(nearest) * select(-1.0, 1.0, side > 0.0);
+}
+
+fn arrow(item: Instance, point: vec2f, pixel: f32) -> vec4f {
+    let distance = triangle_distance(point, item.params.xy, item.params.zw, item.extra.xy);
+    let button = aa(rounded_distance(point, item.shape, item.radii), pixel);
+    return premul(item.colors[0]) * (aa(distance - item.extra.z, pixel) * button);
+}
+
 fn normal_cdf(x: f32) -> f32 {
     let z = clamp(x, -6.0, 6.0);
     // 0.5 + 0.5 * tanh(y), written as the logistic 1 / (1 + exp(-2y)):
@@ -383,6 +405,7 @@ fn draw(in: Vertex) -> @location(0) vec4f {
             color = premul(item.colors[0]) * coverage;
         }
         case 6u: { color = sample_path(item, local); }
+        case 7u: { color = arrow(item, local, pixel); }
         default: { color = premul(item.colors[0]) * aa(rounded_distance(local, item.shape, item.radii), pixel); }
     }
     return color * clip;

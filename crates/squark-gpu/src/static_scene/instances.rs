@@ -8,7 +8,8 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use squark_paint::{
     BorderStyle, ClipId, ClipShape, CommittedFrame, EffectId, GradientGeometry, ImageSource,
-    InversePlane, Matrix, Primitive, PropertyRefs, RoundedRect, SamplingMode, resolve_gradient,
+    InversePlane, Matrix, Primitive, PropertyRefs, RoundedRect, SamplingMode, ScrollbarArrow,
+    ScrollbarMark, resolve_gradient,
 };
 use squark_types::{
     Point, Rect, Size,
@@ -85,6 +86,17 @@ impl Instance {
         self.flags[3] = kind | ((repeating as u32) << 2);
         self.params = params;
         self.extra[..2].copy_from_slice(&range);
+    }
+
+    /// A scrollbar arrow: `params` holds two corners of its triangle, and
+    /// `extra` the third and the corner radius.
+    fn arrow(&mut self, button: Rect, arrow: ScrollbarArrow, color: [f32; 4]) {
+        self.flags[2] = 7;
+        self.shape(RoundedRect::new(button, Default::default()));
+        let [a, b, c] = arrow.corners;
+        self.params = [a.x, a.y, b.x, b.y];
+        self.extra = [c.x, c.y, arrow.radius, 0.0];
+        self.colors[0] = color;
     }
 
     /// The colours of the inner halves of groove and ridge sides. Borders
@@ -315,7 +327,22 @@ impl Prepared {
                         &scrolls[scroll.0 as usize],
                         scrolls[scroll.0 as usize].scrollbar_interaction[bar.slot()],
                         scale,
-                        |shape, color, sides| {
+                        |mark| {
+                            let (shape, color, sides) = match mark {
+                                ScrollbarMark::Box {
+                                    shape,
+                                    color,
+                                    border,
+                                } => (shape, color, border),
+                                ScrollbarMark::Arrow { arrow, color } => {
+                                    let button = snap_box(arrow.button, world, scale);
+                                    let mut part = draw;
+                                    part.bounds = rect(inflate(button, 1.0 / scale));
+                                    part.arrow(button, arrow, srgb(color));
+                                    scene.push(part, props.effect, 0, scissor);
+                                    return;
+                                }
+                            };
                             if shape.rect.size.width <= 0.0 || shape.rect.size.height <= 0.0 {
                                 return;
                             }

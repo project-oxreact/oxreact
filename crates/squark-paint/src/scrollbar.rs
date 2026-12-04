@@ -34,6 +34,29 @@ pub struct ScrollbarInteraction {
     pub expansion: f32,
 }
 
+/// One shape of a scrollbar's current picture, in paint order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollbarMark {
+    Box {
+        shape: RoundedRect,
+        color: PaintColor,
+        border: [BorderSide; 4],
+    },
+    Arrow {
+        arrow: ScrollbarArrow,
+        color: PaintColor,
+    },
+}
+
+/// A Fluent button arrow: a triangle grown by `radius`, which rounds its
+/// corners, and clipped to its button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollbarArrow {
+    pub button: Rect,
+    pub corners: [Point; 3],
+    pub radius: f32,
+}
+
 #[derive(Debug)]
 pub struct ScrollbarGeometry {
     pub buttons: [Rect; 4],
@@ -265,7 +288,7 @@ impl Scrollbar {
         node: &ScrollNode,
         interaction: ScrollbarInteraction,
         scale: f32,
-        mut draw: impl FnMut(RoundedRect, PaintColor, [BorderSide; 4]),
+        mut draw: impl FnMut(ScrollbarMark),
     ) {
         let skin = &self.appearance;
         if skin.overlay && interaction.overlay_opacity <= 0.0 {
@@ -288,11 +311,11 @@ impl Scrollbar {
                 });
                 let border =
                     std::array::from_fn(|i| shared::border_side(style.border[i], style.widths[i]));
-                draw(
-                    RoundedRect::new(rect, radii),
-                    shared::color(style.background),
+                draw(ScrollbarMark::Box {
+                    shape: RoundedRect::new(rect, radii),
+                    color: shared::color(style.background),
                     border,
-                );
+                });
             }
         };
         let bounds = self.presented_bounds(bounds, interaction);
@@ -326,8 +349,13 @@ impl Scrollbar {
             }
             track.rgba[3] *= interaction.overlay_opacity * interaction.expansion;
         }
+        let fill = |shape, color| ScrollbarMark::Box {
+            shape,
+            color,
+            border: blank,
+        };
         if track.rgba[3] > 0.0 {
-            draw(plain(bounds), track, blank);
+            draw(fill(plain(bounds), track));
         }
         let Some(g) = geometry else { return };
         if !fluent && track.rgba[3] > 0. && skin.colors.is_none() {
@@ -357,8 +385,8 @@ impl Scrollbar {
             } else {
                 (gray(232), gray(237))
             };
-            draw(plain(edge), near_color, blank);
-            draw(plain(far), far_color, blank);
+            draw(fill(plain(edge), near_color));
+            draw(fill(plain(far), far_color));
         }
         if fluent {
             for (index, rect) in g
@@ -385,14 +413,9 @@ impl Scrollbar {
                 } else {
                     thumb
                 };
-                arrow(
-                    g.axis,
-                    rect,
-                    index == 3,
-                    active && interaction.state == State::Pressed,
-                    scale,
-                    |r| draw(plain(r), color, blank),
-                );
+                let pressed = active && interaction.state == State::Pressed;
+                let arrow = arrow(g.axis, rect, index == 3, pressed, scale);
+                draw(ScrollbarMark::Arrow { arrow, color });
             }
         }
         if g.axis.length(g.thumb) <= 0.0 {
@@ -440,7 +463,7 @@ impl Scrollbar {
         if skin.overlay {
             thumb.rgba[3] *= interaction.overlay_opacity;
         }
-        draw(
+        draw(fill(
             RoundedRect::new(
                 thumb_rect,
                 [Size {
@@ -449,8 +472,7 @@ impl Scrollbar {
                 }; 4],
             ),
             thumb,
-            blank,
-        );
+        ));
     }
 }
 
@@ -513,53 +535,62 @@ fn highlighted(thumb: PaintColor, track: PaintColor, authored: bool) -> PaintCol
     PaintColor::srgb(color.map(|v| f32::from(v) / 255.))
 }
 
+/// The arrow Chromium's Fluent theme draws on Windows. It takes the glyph
+/// from a system font; these measurements of that glyph, for an 18px button,
+/// reproduce its coverage.
 fn arrow(
     axis: ScrollAxis,
     rect: Rect,
     increment: bool,
     pressed: bool,
     scale: f32,
-    mut draw: impl FnMut(Rect),
-) {
+) -> ScrollbarArrow {
+    const BASE: f32 = 6.12;
+    const DEPTH: f32 = 4.18;
+    const RADIUS: f32 = 1.42;
+    /// The side of the glyph's square.
+    const BOX: f32 = 9.0;
     let cross = match axis {
         ScrollAxis::Horizontal => rect.size.height,
         ScrollAxis::Vertical => rect.size.width,
     };
-    let size = axis.length(rect).max(cross) * scale / 18.;
-    let mut width = ((if pressed { 7. } else { 9. }) * size).ceil().max(1.) as i32;
-    let pixels = (cross * scale).round() as i32;
-    width = (width + (pixels - width).rem_euclid(2)).min(pixels);
-    let rows = (width + 1) / 2;
-    let step = 1. / scale;
-    let center = axis.length(rect) * scale / 2.;
-    let shift = if increment {
-        size.round()
-    } else {
-        -size.round()
-    };
-    // Quantize once in device coordinates. Rounding adjacent edges on
-    // opposite sides of a half pixel would leave a gap between arrow rows.
-    let origin = (axis.start(rect) * scale + center - 0.5 * width as f32).floor() + shift;
-    // The measured glyph sits on integer pixel boundaries in its square.
-    let middle = match (axis, increment) {
-        (ScrollAxis::Vertical, false) => (rows + 1) / 2,
-        (ScrollAxis::Vertical, true) => (rows + 1) / 4,
-        (ScrollAxis::Horizontal, false) => rows / 2,
-        (ScrollAxis::Horizontal, true) => (width + 2) / 4,
-    } as f32;
-    for row in 0..rows {
-        let n = if increment { rows - 1 - row } else { row };
-        let span = ((width + 1) % 2 + 1 + 2 * n) as f32 * step;
-        let along = (origin + middle + row as f32) * step - axis.start(rect);
-        let r = axis.slice(rect, along, step);
-        let start = ((cross - span) * 0.5 * scale).round() * step;
-        let stripe = match axis {
-            ScrollAxis::Horizontal => Rect::new(r.origin.x, r.origin.y + start, r.size.width, span),
-            ScrollAxis::Vertical => Rect::new(r.origin.x + start, r.origin.y, span, r.size.height),
-        };
-        if let Some(clipped) = stripe.intersection(&rect) {
-            draw(clipped);
+    let length = axis.length(rect);
+    // Device pixels per measured pixel.
+    let unit = length.max(cross) * scale / 18.;
+    let toward = if increment { 1.0 } else { -1.0 };
+    // The glyph sits one step out from the middle of its button. Text
+    // baselines land on whole pixels and advances do not, so only a
+    // vertical bar's arrow moves onto the grid along its axis.
+    let start = axis.start(rect) * scale;
+    let mut center = start + length * scale / 2. + toward * unit.round();
+    if axis == ScrollAxis::Vertical {
+        let half = BOX * unit / 2.;
+        center = (center - half + 0.5).floor() + half;
+    }
+    let unit = unit * if pressed { 7. / BOX } else { 1. } / scale;
+    let center = center / scale;
+    let point = |along: f32, across: f32| {
+        let along = center + toward * along * unit;
+        let across = cross / 2. + across * unit;
+        match axis {
+            ScrollAxis::Horizontal => Point {
+                x: along,
+                y: rect.origin.y + across,
+            },
+            ScrollAxis::Vertical => Point {
+                x: rect.origin.x + across,
+                y: along,
+            },
         }
+    };
+    ScrollbarArrow {
+        button: rect,
+        corners: [
+            point(-DEPTH / 2., -BASE / 2.),
+            point(-DEPTH / 2., BASE / 2.),
+            point(DEPTH / 2., 0.),
+        ],
+        radius: RADIUS * unit,
     }
 }
 
@@ -570,24 +601,53 @@ mod tests {
     use squark_types::fragment::OverscrollBehavior;
 
     #[test]
-    fn arrow_rows_cover_consecutive_device_pixels_at_fractional_scale() {
-        let mut rows = Vec::new();
-        arrow(
+    fn fluent_arrows_sit_where_chromium_puts_the_glyph() {
+        let middle = |arrow: ScrollbarArrow, axis: ScrollAxis| {
+            let [base, _, tip] = arrow.corners;
+            let along = |p: Point| match axis {
+                ScrollAxis::Horizontal => p.x,
+                ScrollAxis::Vertical => p.y,
+            };
+            (along(base) + along(tip)) / 2.
+        };
+        // The 15px bar's 18px buttons: a vertical arrow snaps to whole pixels,
+        // a horizontal one keeps its half pixel.
+        let up = arrow(
+            ScrollAxis::Vertical,
+            Rect::new(105., 0., 15., 18.),
+            false,
+            false,
+            1.,
+        );
+        let down = arrow(
             ScrollAxis::Vertical,
             Rect::new(105., 87., 15., 18.),
             true,
             false,
-            1.5,
-            |r| rows.push(r),
+            1.,
         );
-        for row in &rows {
-            let y = row.origin.y * 1.5;
-            assert!((y - y.round()).abs() < 0.0001);
-        }
-        assert!(
-            rows.windows(2)
-                .all(|r| (r[0].max_y() - r[1].origin.y).abs() < 0.0001)
+        let left = arrow(
+            ScrollAxis::Horizontal,
+            Rect::new(0., 105., 18., 15.),
+            false,
+            false,
+            1.,
         );
+        assert_eq!(middle(up, ScrollAxis::Vertical), 8.5);
+        assert_eq!(middle(down, ScrollAxis::Vertical), 97.5);
+        assert_eq!(middle(left, ScrollAxis::Horizontal), 8.);
+        assert_eq!(up.corners[2].x, 112.5);
+        assert!(up.corners[2].y < up.corners[0].y);
+        // The thin bar's 12px buttons shrink the shape, not the 1px step.
+        let thin = arrow(
+            ScrollAxis::Vertical,
+            Rect::new(110., 0., 10., 12.),
+            false,
+            false,
+            1.,
+        );
+        assert_eq!(middle(thin, ScrollAxis::Vertical), 5.);
+        assert!((thin.radius - up.radius * 2. / 3.).abs() < 0.0001);
     }
 
     #[test]
