@@ -18,6 +18,7 @@ import { reflectedEvent } from "./handlers.js";
 import { FileList, fileList } from "./file-list.js";
 import { documentClip } from "./editing/copy.js";
 import { editingState, inputMode, isEditable, isEditingHost, setEditingState } from "./editing/host.js";
+import { selectAllContents } from "./editing/select-all.js";
 import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
@@ -180,6 +181,8 @@ type DocumentState = {
   bindings?: DocumentBindings;
 };
 type PlatformActions = {
+  /** On macOS only the Command key makes a Select All shortcut. */
+  mac?: boolean;
   clipboard?: (target: Element, key: string, time: number) => void;
   open?: (accept: string[], multiple: boolean) => Promise<DOMFile[] | null>;
   save?: (url: string, name: string) => void;
@@ -3128,13 +3131,20 @@ export function editFocusedDocument(root: Document, command: string, time: numbe
 
 /** Run a desktop menu's editing default on the current focus. */
 export function menuEdit(document: Document, command: string, time: number, target = focusedElement(document)): boolean {
+  if (command === "selectAll" && (target === null || !textControl(target))) {
+    if (target === focusedElement(document)) selectAllContents(document, target, time);
+    return false;
+  }
   if (target === null) return false;
   if (command === "cut" || command === "copy" || command === "paste") {
     documents.get(document)!.platform?.clipboard?.(target, command === "cut" ? "x" : command === "copy" ? "c" : "v", time);
     return false;
   }
   if (target !== focusedElement(document) || !target.isConnected || disabledControl(target) || !textControl(target)) return false;
-  if (command === "selectAll") setTextSelection(target, 0, target.value.length);
+  if (command === "selectAll" &&
+      dispatchTrustedEvent(target, new Event("selectstart", { bubbles: true, cancelable: true, composed: true }), time)) {
+    setTextSelection(target, 0, target.value.length);
+  }
   if (command === "undo" || command === "redo") return applyEditHistory(target, command === "redo", time);
   return false;
 }
@@ -3157,7 +3167,8 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
     }
   }
   if (!key.isComposing && key.type === "keydown" && key.key.toLowerCase() === "a" &&
-      (key.ctrlKey || key.metaKey) && !key.altKey && !key.shiftKey) {
+      (documents.get(document)!.platform?.mac ? key.metaKey && !key.ctrlKey : key.ctrlKey || key.metaKey) &&
+      !key.altKey && !key.shiftKey) {
     return menuEdit(document, "selectAll", time, target);
   }
   if (!key.isComposing && key.type === "keydown" && !key.altKey && target === focusedElement(document) &&

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-// Paste in editing hosts. Expected markup is what the pinned
+// Paste and Select All in editing hosts. Expected markup is what the pinned
 // Chromium produces. HTML parsing goes through parse5 here.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parse } from "parse5";
 import { installDocumentBindings, installDOM, installPlatform } from "@strange-quark/dom";
-import { menuEdit } from "../dist/document.js";
+import { keyboardDefault, menuEdit } from "../dist/document.js";
 
 function parsed(node) {
   switch (node.nodeName) {
@@ -52,7 +52,7 @@ function page(markup, os = "linux") {
   });
   document.body.append(...markup.map(node => node(document)));
   const events = [];
-  for (const type of ["paste", "beforeinput", "input"]) {
+  for (const type of ["selectstart", "paste", "beforeinput", "input"]) {
     document.addEventListener(type, event => events.push(event), true);
   }
   const byId = id => document.getElementById(id);
@@ -200,4 +200,45 @@ test("a paste outside an editing host only fires the event where the selection i
   const { root, events } = await pasted(tree("p", { id: "h" }, "one|two"), text("XY"));
   assert.equal(root.innerHTML, "onetwo");
   assert.deepEqual(events.map(event => [event.type, event.target.id]), [["paste", "h"]]);
+});
+
+const selected = selection => [selection.anchorNode.data, selection.anchorOffset, selection.focusNode.data, selection.focusOffset];
+
+test("select all in an editing host selects the host's contents", () => {
+  const outside = [tree("p", {}, "after")];
+  const { document, selection, events } = marked(host("one ", tree("b", {}, "tw|o"), tree("div", {}, "three")), outside);
+  menuEdit(document, "selectAll", 1, document.activeElement);
+  assert.deepEqual(selected(selection), ["one ", 0, "three", 5]);
+  assert.deepEqual(events.map(event => [event.type, event.target.id]), [["selectstart", "h"]]);
+});
+
+test("select all outside an editing host selects the page", () => {
+  const { document, selection } = page([tree("p", {}, "before"), tree("div", { tabindex: "0", id: "d" }, "mid"), tree("p", {}, "after")]);
+  document.getElementById("d").focus();
+  menuEdit(document, "selectAll", 1, document.activeElement);
+  assert.deepEqual(selected(selection), ["before", 0, "after", 5]);
+});
+
+test("a prevented selectstart keeps the selection, and an empty host its caret", () => {
+  const kept = marked(host("on|e"));
+  kept.document.addEventListener("selectstart", event => event.preventDefault());
+  menuEdit(kept.document, "selectAll", 1, kept.document.activeElement);
+  assert.deepEqual(selected(kept.selection), ["one", 2, "one", 2]);
+  const empty = page([host()]);
+  empty.byId("h").focus();
+  empty.events.length = 0;
+  menuEdit(empty.document, "selectAll", 1, empty.document.activeElement);
+  assert.equal(empty.selection.isCollapsed, true);
+  assert.equal(empty.events.length, 0);
+});
+
+test("on macOS only Command+A selects all", () => {
+  for (const [os, modifier, expected] of [["macos", "ctrlKey", 2], ["macos", "metaKey", 0], ["linux", "ctrlKey", 0]]) {
+    const result = page([host("one")], os);
+    const root = result.byId("h");
+    root.focus();
+    result.selection.collapse(root.firstChild, 2);
+    keyboardDefault(result.document, root, { type: "keydown", key: "a", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, [modifier]: true }, 1, null);
+    assert.equal(result.selection.anchorOffset, expected, `${os} ${modifier}`);
+  }
 });
