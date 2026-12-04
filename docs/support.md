@@ -131,7 +131,7 @@ then judged by the property tables above.
 
 ## Web APIs
 
-squark-dom defines 213 of the 1,015 interfaces, functions and
+squark-dom defines 215 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -153,9 +153,9 @@ and the full list follows it.
 | [Network, storage](#network-storage) | 107 | 35 | 72 |
 | [Graphics, media](#graphics-media) | 325 | 12 | 313 |
 | [Forms, editing](#forms-editing) | 30 | 16 | 14 |
-| [Window and navigation](#window-and-navigation) | 51 | 8 | 43 |
+| [Window and navigation](#window-and-navigation) | 51 | 10 | 41 |
 | [Device and platform](#device-and-platform) | 192 | 4 | 188 |
-| **All** | **1,015** | **213** | **802** |
+| **All** | **1,015** | **215** | **800** |
 
 The runtime also leaves `__squark`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -240,13 +240,13 @@ of [native modules](native-modules.md) under a symbol rather than a name.
 
 ### Window and navigation
 
-**Defined (8):** `console`, `HashChangeEvent`, `History`, `history`, `Location`, `location`, `open()`, `PopStateEvent`.
+**Defined (10):** `blur()`, `console`, `focus()`, `HashChangeEvent`, `History`, `history`, `Location`, `location`, `open()`, `PopStateEvent`.
 
-**Not defined (43):** `alert()`, `BarProp`, `BeforeUnloadEvent`, `blur()`, `captureEvents()`, `close()`, `CloseWatcher`, `confirm()`, `External`, `external`, `find()`, `focus()`, `locationbar`, `menubar`, `moveBy()`, `moveTo()`, `NavigateEvent`, `Navigation…` (7), `navigation`, `NotRestoredReasonDetails`, `NotRestoredReasons`, `Origin`, `PageRevealEvent`, `PageSwapEvent`, `PageTransitionEvent`, `personalbar`, `postMessage()`, `print()`, `prompt()`, `releaseEvents()`, `requestResize()`, `resizeBy()`, `resizeTo()`, `scrollbars`, `statusbar`, `stop()`, `toolbar`.
+**Not defined (41):** `alert()`, `BarProp`, `BeforeUnloadEvent`, `captureEvents()`, `close()`, `CloseWatcher`, `confirm()`, `External`, `external`, `find()`, `locationbar`, `menubar`, `moveBy()`, `moveTo()`, `NavigateEvent`, `Navigation…` (7), `navigation`, `NotRestoredReasonDetails`, `NotRestoredReasons`, `Origin`, `PageRevealEvent`, `PageSwapEvent`, `PageTransitionEvent`, `personalbar`, `postMessage()`, `print()`, `prompt()`, `releaseEvents()`, `requestResize()`, `resizeBy()`, `resizeTo()`, `scrollbars`, `statusbar`, `stop()`, `toolbar`.
 
 <details><summary>Every name not defined in Window and navigation</summary>
 
-`alert()`, `BarProp`, `BeforeUnloadEvent`, `blur()`, `captureEvents()`, `close()`, `CloseWatcher`, `confirm()`, `External`, `external`, `find()`, `focus()`, `locationbar`, `menubar`, `moveBy()`, `moveTo()`, `NavigateEvent`, `Navigation`, `navigation`, `NavigationActivation`, `NavigationCurrentEntryChangeEvent`, `NavigationDestination`, `NavigationHistoryEntry`, `NavigationPrecommitController`, `NavigationTransition`, `NotRestoredReasonDetails`, `NotRestoredReasons`, `Origin`, `PageRevealEvent`, `PageSwapEvent`, `PageTransitionEvent`, `personalbar`, `postMessage()`, `print()`, `prompt()`, `releaseEvents()`, `requestResize()`, `resizeBy()`, `resizeTo()`, `scrollbars`, `statusbar`, `stop()`, `toolbar`
+`alert()`, `BarProp`, `BeforeUnloadEvent`, `captureEvents()`, `close()`, `CloseWatcher`, `confirm()`, `External`, `external`, `find()`, `locationbar`, `menubar`, `moveBy()`, `moveTo()`, `NavigateEvent`, `Navigation`, `navigation`, `NavigationActivation`, `NavigationCurrentEntryChangeEvent`, `NavigationDestination`, `NavigationHistoryEntry`, `NavigationPrecommitController`, `NavigationTransition`, `NotRestoredReasonDetails`, `NotRestoredReasons`, `Origin`, `PageRevealEvent`, `PageSwapEvent`, `PageTransitionEvent`, `personalbar`, `postMessage()`, `print()`, `prompt()`, `releaseEvents()`, `requestResize()`, `resizeBy()`, `resizeTo()`, `scrollbars`, `statusbar`, `stop()`, `toolbar`
 
 </details>
 
