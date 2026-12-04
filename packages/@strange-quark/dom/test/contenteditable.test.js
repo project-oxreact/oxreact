@@ -2,8 +2,10 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installDOM } from "@strange-quark/dom";
-import { focusFromPointer, moveTabFocus } from "../dist/document.js";
+import { bootstrapDocument, installDocumentBindings, installDOM } from "@strange-quark/dom";
+import { Journal, RECORD_BYTES } from "@strange-quark/dom/journal";
+import { focusFromPointer, moveTabFocus, nodeId } from "../dist/document.js";
+import { beginDocumentPress, updateDocumentPress } from "../dist/editing/pointer.js";
 
 test("editing attributes reflect enumerated values with ASCII case folding", () => {
   const element = installDOM({}).createElement("div");
@@ -137,4 +139,42 @@ test("an editing host removed by a blur listener cannot take focus or replace a 
   assert.equal(parent.getSelection().rangeCount, 0);
   assert.equal(sibling.activeElement, other);
   assert.equal(sibling.getSelection().getRangeAt(0), before);
+});
+
+test("a pointer selection keeps to its anchor's side of editing boundaries", () => {
+  const window = {};
+  const journal = new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES);
+  const document = bootstrapDocument(journal, 1, 0, []);
+  installDOM(window, document);
+  const body = document.appendChild(document.createElement("body"));
+  const before = body.appendChild(document.createElement("p")).appendChild(document.createTextNode("before"));
+  const host = body.appendChild(document.createElement("div"));
+  host.setAttribute("contenteditable", "");
+  const text = host.appendChild(document.createTextNode("alpha "));
+  const island = host.appendChild(document.createElement("span"));
+  island.setAttribute("contenteditable", "false");
+  island.append("island");
+  let hit;
+  installDocumentBindings(window, document, {
+    query() { return [hit, hit].map(([node, offset]) => [nodeId(node), offset, false]); },
+    postTask: queueMicrotask,
+  });
+  const selection = document.getSelection();
+  const drag = (from, to) => {
+    hit = from;
+    const press = beginDocumentPress(document, body, 0, 0, 1, false, false, 1);
+    if (press === null) return null;
+    hit = to;
+    updateDocumentPress(press, body, 0, 0);
+    return [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
+  };
+  assert.deepEqual(drag([before, 1], [text, 3]), [before, 1, host, 0]);
+  assert.deepEqual(drag([text, 3], [before, 1]), [text, 3, text, 0]);
+  assert.deepEqual(drag([text, 3], [island.firstChild, 2]), [text, 3, island, 0]);
+  assert.deepEqual(drag([island.firstChild, 2], [text, 3]), [island.firstChild, 2, island.firstChild, 0]);
+  // The hit test places a point beside the host before it.
+  assert.deepEqual(drag([body, 1], [text, 3]), [before, 6, host, 0]);
+  body.firstChild.remove();
+  assert.equal(drag([body, 0], [text, 3]), null);
+  assert.equal(selection.rangeCount, 0);
 });

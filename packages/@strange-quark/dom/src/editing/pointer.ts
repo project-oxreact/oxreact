@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { connectedInputTarget, Element, nativeRead, nodeId } from "../document.js";
-import type { Document } from "../document.js";
+import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, Event } from "../events.js";
-import { comparePoints, nodeLength, nodeRoot } from "../range.js";
-import { applyDocumentSelection, documentSelectionAnchor } from "../selection.js";
-import { editingHostFor } from "./host.js";
+import { comparePoints, nodeIndex, nodeLength, nodeRoot } from "../range.js";
+import { applyDocumentSelection, documentSelection, documentSelectionAnchor } from "../selection.js";
+import { editingHostFor, isEditable } from "./host.js";
 import { revealMove } from "./movement.js";
 import type { Point } from "./movement.js";
 
@@ -31,14 +31,69 @@ function hitUnit(target: Element, x: number, y: number, clickCount: number, anch
   return start && end ? { start, end } : null;
 }
 
+const atoms = new Set(["br", "canvas", "hr", "iframe", "img", "input", "select", "textarea", "video"]);
+
+/** Whether editing starts or stops at this node. */
+function isBoundary(node: Node | undefined): boolean {
+  return node instanceof Element && isEditable(node) !== isEditable(node.parentElement);
+}
+
+/** The editing host or non-editable island the node belongs to; null for the rest of the page. */
+function editingContext(node: Node | null): Element | null {
+  let element = node === null || node instanceof Element ? node : node.parentElement;
+  while (element !== null && !isBoundary(element)) element = element.parentElement;
+  return element;
+}
+
+const rendered = (node: Node): boolean => node instanceof Element || node.nodeType === 3 && /[^\t\n\f\r ]/.test(node.nodeValue!);
+
+/** The caret position at the start or end of a node's content. */
+function edge(node: Node, first: boolean): Point {
+  for (;;) {
+    if (node instanceof Element && atoms.has(node.localName)) {
+      return { node: node.parentNode!, offset: nodeIndex(node) + (first ? 0 : 1), upstream: !first };
+    }
+    const children: Node[] = Array.from(node.childNodes);
+    const child: Node | undefined = (first ? children : children.reverse()).find(rendered);
+    if (child === undefined) return { node, offset: first ? 0 : nodeLength(node), upstream: !first };
+    node = child;
+  }
+}
+
+/** A position beside an editing boundary moves to the text on its own side; null when there is none. */
+function besideBoundary(point: Point): Point | null {
+  if (!(point.node instanceof Element)) return point;
+  const children = Array.from(point.node.childNodes);
+  const before = isBoundary(children[point.offset]);
+  const after = isBoundary(children[point.offset - 1]);
+  if (!before && !after) return point;
+  if (before && after) return null;
+  const sibling = before ? children.slice(0, point.offset).reverse().find(rendered) : children.slice(point.offset).find(rendered);
+  if (sibling === undefined || isBoundary(sibling)) return null;
+  // Chromium starts a following element at its own first position.
+  return after && sibling instanceof Element && !atoms.has(sibling.localName) ?
+    { node: sibling, offset: 0, upstream: false } : edge(sibling, !before);
+}
+
+/**
+ * Keep a selection's focus in the editing context of its anchor, as Chromium
+ * does: it stops at the edge of the anchor's host, and stops short of the
+ * content of a host or island it reaches into.
+ */
+function withinBoundaries(base: Point, focus: Point, backward: boolean): Point {
+  const own = editingContext(base.node);
+  let other = editingContext(focus.node);
+  if (own === other) return besideBoundary(focus) ?? focus;
+  if (own !== null && !own.contains(focus.node)) return edge(own, backward);
+  for (let outer = editingContext(other!.parentElement); outer !== own; outer = editingContext(other!.parentElement)) other = outer;
+  return { node: other!, offset: backward ? other!.childNodes.length : 0, upstream: backward };
+}
+
 function extendPress(press: DocumentPress, unit: Unit): void {
   const { start, end } = press.base;
   const backward = comparePoints(unit.start.node, unit.start.offset, start.node, start.offset) < 0;
   const base = backward ? end : start;
-  let focus = backward ? unit.start : unit.end;
-  if (press.host && !press.host.contains(focus.node)) {
-    focus = { node: press.host, offset: backward ? 0 : press.host.childNodes.length, upstream: !backward };
-  }
+  const focus = withinBoundaries(base, backward ? unit.start : unit.end, backward);
   applyDocumentSelection(press.target.ownerDocument, base, focus, null, press.directionless);
   if (press.host && base.node === focus.node && base.offset === focus.offset) revealMove(press.host, focus);
 }
@@ -53,9 +108,16 @@ export function beginDocumentPress(document: Document, target: Element, x: numbe
   const unit = hitUnit(target, x, y, clickCount, anchor);
   if (!unit) return null;
   const liveAnchor = shift ? documentSelectionAnchor(document, unit.start) : null;
-  const base = liveAnchor ? { start: liveAnchor, end: liveAnchor } : unit;
+  const start = liveAnchor ?? besideBoundary(unit.start);
+  const end = liveAnchor ?? besideBoundary(unit.end);
+  // Pressed between hosts, with no text on this side of them to anchor in.
+  if (start === null || end === null) {
+    documentSelection(document).removeAllRanges();
+    return null;
+  }
+  const base = { start, end };
   const press = { target, host: editingHostFor(base.start.node), clickCount, directionless, base };
-  extendPress(press, unit);
+  extendPress(press, liveAnchor ? unit : base);
   return press;
 }
 
