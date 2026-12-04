@@ -31,6 +31,15 @@ function hitUnit(target: Element, x: number, y: number, clickCount: number, anch
   return start && end ? { start, end } : null;
 }
 
+/**
+ * A drag from inside an editing host hit tests the host itself once the
+ * pointer leaves it, as Chromium does, so the platform decides which position
+ * a point beside, above or below it means.
+ */
+function hitFrom(host: Element | null, hit: Element, x: number, y: number, clickCount: number, anchor: Point): Unit | null {
+  return hitUnit(host === null || host.contains(hit) ? hit : host, x, y, clickCount, anchor);
+}
+
 const atoms = new Set(["br", "canvas", "hr", "iframe", "img", "input", "select", "textarea", "video"]);
 
 /** Whether editing starts or stops at this node. */
@@ -137,6 +146,6 @@ export function updateDocumentPress(press: DocumentPress, hit: Element | null, x
   const { target, base } = press;
   const document = target.ownerDocument;
   if (!target.isConnected || [base.start, base.end].some(p => nodeRoot(p.node) !== document || p.offset > nodeLength(p.node))) return;
-  const unit = hitUnit(hit ?? press.host ?? document.documentElement ?? target, x, y, press.clickCount, base.start);
+  const unit = hitFrom(press.host, hit ?? press.host ?? document.documentElement ?? target, x, y, press.clickCount, base.start);
   if (unit) extendPress(press, unit, time);
 }

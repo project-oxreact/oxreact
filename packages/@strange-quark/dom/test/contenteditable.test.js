@@ -155,26 +155,34 @@ test("a pointer selection keeps to its anchor's side of editing boundaries", () 
   island.setAttribute("contenteditable", "false");
   island.append("island");
   let hit;
+  const tested = [];
   installDocumentBindings(window, document, {
-    query(kind, _id, argument) {
+    query(kind, id, argument) {
       // Kind 20 is the selection hit test; focusing reads computed style.
+      if (kind === 20) tested.push(id);
       if (kind === 20) return [hit, hit].map(([node, offset]) => [nodeId(node), offset, false]);
       return argument?.property === "display" ? "block" : "visible";
     },
     postTask: queueMicrotask,
   });
   const selection = document.getSelection();
-  const drag = (from, to) => {
+  const drag = (from, to, over = body) => {
     hit = from;
     const press = beginDocumentPress(document, body, 0, 0, 1, false, false, 1);
     if (press === null) return null;
     hit = to;
-    updateDocumentPress(press, body, 0, 0, 1);
+    updateDocumentPress(press, over, 0, 0, 1);
     return [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
   };
   assert.deepEqual(drag([before, 1], [text, 3]), [before, 1, host, 0]);
   assert.notEqual(document.activeElement, host, "a selection that starts outside the host");
   assert.deepEqual(drag([text, 3], [before, 1]), [text, 3, text, 0]);
+  // Once the pointer leaves the anchor's host, the host itself is hit tested.
+  tested.length = 0;
+  drag([text, 3], [text, 1], body);
+  assert.equal(tested.at(-1), nodeId(host));
+  drag([text, 3], [text, 1], island);
+  assert.equal(tested.at(-1), nodeId(island));
   assert.deepEqual(drag([text, 3], [island.firstChild, 2]), [text, 3, island, 0]);
   assert.deepEqual(drag([island.firstChild, 2], [text, 3]), [island.firstChild, 2, island.firstChild, 0]);
   const after = body.appendChild(document.createElement("p")).appendChild(document.createTextNode("after"));
