@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+mod idle;
+use idle::{IdleFrame, IdleWait};
+
 use std::{
     collections::VecDeque,
     path::Path,
@@ -238,7 +241,9 @@ impl Session {
         self.advance()?;
         // Input replies wait for a rendered frame. Leave time for dispatch
         // around the GPU fence, including on a software adapter.
-        let reply_timeout = self.gpu.submission_timeout() + Duration::from_secs(2);
+        // Measure idle from receipt, including time spent queued behind a frame.
+        let idle_timeout = self.gpu.submission_timeout();
+        let reply_timeout = idle_timeout + Duration::from_secs(2);
         let _server = Server::start(path, reply_timeout, move |call| {
             submit.send(Event::Call(call)).is_ok()
         })
@@ -412,7 +417,7 @@ impl Session {
                 },
                 Request::WaitIdle { frames } => {
                     let result = self
-                        .wait_idle(frames, reply_timeout)
+                        .wait_idle(frames, received_at + idle_timeout)
                         .map(|frame| json!({ "frameId": frame.0 }));
                     control::send(reply, result);
                 }
@@ -483,11 +488,11 @@ impl Session {
         ))
     }
 
-    fn advance(&mut self) -> Result<(FrameId, bool), HostError> {
+    fn advance(&mut self) -> Result<(FrameId, IdleFrame), HostError> {
         self.advance_frame(false)
     }
 
-    fn advance_frame(&mut self, read_back: bool) -> Result<(FrameId, bool), HostError> {
+    fn advance_frame(&mut self, read_back: bool) -> Result<(FrameId, IdleFrame), HostError> {
         self.render.input.poll();
         let vsync = self.now.max(Instant::now());
         *self.floor.lock().unwrap() = vsync;
@@ -520,6 +525,7 @@ impl Session {
             .ok_or_else(|| failure("PaintError", "expected a headless frame"))?;
         let frame = latched.frame;
         let animating = latched.animating;
+        let scene_changed = latched.changed || latched.repaints.is_none();
         let id = frame.id;
         let ime_area = frame
             .frame
@@ -542,30 +548,32 @@ impl Session {
         let presented =
             self.render
                 .mark_presented(tick.sequence, monotonic_now(&self.floor), &self.tasks)?;
-        let changed = self.render.input.poll()
-            || presented.scrolled
-            || presented.boundary_updated
-            || animating;
-        if changed {
+        let wheel_scrolled = self.render.input.poll();
+        let status = IdleFrame {
+            wheel_scrolled,
+            input_pending: self.render.input.pending(),
+            scrolled: presented.scrolled,
+            boundary_updated: presented.boundary_updated,
+            animating,
+            scene_changed,
+            demand: self.wake.pending_reasons(),
+        };
+        if status.needs_tick() {
             self.wake.require_tick();
         }
-        Ok((
-            id,
-            !changed && !self.render.input.pending() && !self.wake.work_requested(),
-        ))
+        Ok((id, status))
     }
 
-    fn wait_idle(&mut self, frames: u32, timeout: Duration) -> Result<FrameId, HostError> {
-        let deadline = Instant::now() + timeout;
-        let mut remaining = frames;
+    fn wait_idle(&mut self, frames: u32, deadline: Instant) -> Result<FrameId, HostError> {
+        let mut wait = IdleWait::default();
         let mut last = self.render.current().unwrap().id;
-        while remaining != 0 {
+        while wait.consecutive < frames {
             if Instant::now() >= deadline {
-                return Err(failure("ControlError", "timed out waiting for idle frames"));
+                return Err(failure("ControlError", wait.timeout(frames)));
             }
-            let (frame, idle) = self.advance()?;
+            let (frame, status) = self.advance()?;
             last = frame;
-            remaining = if idle { remaining - 1 } else { frames };
+            wait.observe(status);
         }
         Ok(last)
     }
