@@ -3106,6 +3106,65 @@ fn caret_move_uses_platform_word_breaks_and_graphemes_across_marks() {
 }
 
 #[test]
+fn macos_extensions_grow_to_boundaries_and_stop_at_the_anchor() {
+    use squark_layout::EditingPlatform;
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new("body{margin:0;font:20px/25px monospace} div{width:30ch}");
+    let host = f.element(BODY, "div", &[("contenteditable", "")]);
+    f.text(host, "alpha bravo charlie delta echo foxtrot");
+    let t = f.next;
+    let pack = f.pack();
+    let at = |offset| CaretPosition {
+        node: id(t),
+        offset,
+        affinity: Affinity::Downstream,
+    };
+    // (anchor, focus), direction, granularity, then Chromium's result per platform.
+    let cases = [
+        ((2, 9), D::Backward, G::LineBoundary, (0, 9), (2, 0)),
+        ((9, 2), D::Forward, G::LineBoundary, (31, 2), (9, 31)),
+        ((9, 2), D::Backward, G::LineBoundary, (9, 0), (9, 0)),
+        ((2, 9), D::Backward, G::DocumentBoundary, (0, 9), (2, 0)),
+        ((2, 9), D::Backward, G::SentenceBoundary, (2, 0), (2, 0)),
+        ((8, 12), D::Backward, G::Word, (8, 8), (8, 6)),
+        ((8, 5), D::Forward, G::Word, (8, 8), (8, 6)),
+        ((8, 14), D::Backward, G::Line, (8, 8), (8, 0)),
+        ((8, 8), D::Backward, G::Word, (8, 6), (8, 6)),
+    ];
+    for platform in [EditingPlatform::Mac, EditingPlatform::Windows] {
+        let (tx, _rx) = resource_channel();
+        let mut engine = StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx)
+            .unwrap()
+            .with_editing_platform(platform);
+        for ((anchor, focus), direction, granularity, mac, other) in cases {
+            let q = CaretMove {
+                anchor: at(anchor),
+                from: at(focus),
+                scope: Some(id(host)),
+                alter: CaretAlter::Extend,
+                direction,
+                granularity,
+                x_hint: None,
+            };
+            let QueryValue::CaretMove(Some(moved)) =
+                engine.query(&input(), Query::CaretMove(q)).unwrap()
+            else {
+                panic!("missing {q:?}")
+            };
+            let anchor = moved.canonical_anchor.map_or(anchor, |p| p.offset);
+            let expected = if platform == EditingPlatform::Mac {
+                mac
+            } else {
+                other
+            };
+            assert_eq!((anchor, moved.focus.offset), expected, "{platform:?} {q:?}");
+        }
+    }
+}
+
+#[test]
 fn caret_move_keeps_preferred_x_across_short_and_empty_lines() {
     use squark_types::engine::{
         Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,

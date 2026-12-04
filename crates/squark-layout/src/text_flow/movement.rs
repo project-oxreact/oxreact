@@ -254,6 +254,22 @@ impl Navigation {
         }
     }
 
+    /// Whether a move in `direction` from `at` goes forward in the DOM.
+    fn is_forward(&self, at: Order, direction: CaretDirection) -> bool {
+        let i = self.units.partition_point(|u| u.hi <= at);
+        let rtl = self
+            .units
+            .get(i)
+            .or(self.units.last())
+            .is_some_and(|u| u.rtl_block);
+        match direction {
+            CaretDirection::Forward | CaretDirection::Down => true,
+            CaretDirection::Backward | CaretDirection::Up => false,
+            CaretDirection::Right => !rtl,
+            CaretDirection::Left => rtl,
+        }
+    }
+
     /// At the join between two Text nodes a directed range uses the
     /// boundary on the selected side. Returning to the join collapses to
     /// the preceding text end, as Chromium does for a character extension.
@@ -529,9 +545,54 @@ impl Flows {
         request: CaretMove,
     ) -> Option<MovedCaret> {
         let nav = self.navigation(geometry);
+        let doc = geometry.document;
+        let mac_extend = platform == EditingPlatform::Mac && request.alter == CaretAlter::Extend;
+        let anchor = nav
+            .order
+            .point(doc, (request.anchor.node, request.anchor.offset))?;
+        let from = nav
+            .order
+            .point(doc, (request.from.node, request.from.offset))?;
+        // Like NSTextView, Chromium on macOS grows a selection to a boundary
+        // at the end the move heads for, even when that end is the anchor.
+        if mac_extend
+            && anchor != from
+            && matches!(
+                request.granularity,
+                CaretGranularity::LineBoundary
+                    | CaretGranularity::ParagraphBoundary
+                    | CaretGranularity::DocumentBoundary
+            )
+            && (anchor > from) == nav.is_forward(from, request.direction)
+        {
+            let start = CaretMove {
+                from: request.anchor,
+                ..request
+            };
+            let grown = nav.request(geometry, start, platform)?;
+            return Some(MovedCaret {
+                canonical_anchor: Some(grown.focus),
+                focus: request.from,
+                x_hint: None,
+            });
+        }
         let mut moved = nav.request(geometry, request, platform)?;
         if request.alter == CaretAlter::Extend && moved.focus != request.from {
-            nav.canonicalize_extension(geometry.document, request, &mut moved);
+            nav.canonicalize_extension(doc, request, &mut moved);
+        }
+        // A word, line or paragraph extension on macOS stops at the anchor
+        // instead of crossing it.
+        if mac_extend
+            && anchor != from
+            && matches!(
+                request.granularity,
+                CaretGranularity::Word | CaretGranularity::Line | CaretGranularity::Paragraph
+            )
+            && let Some(focus) = nav.order.point(doc, (moved.focus.node, moved.focus.offset))
+            && (focus > anchor) != (from > anchor)
+        {
+            moved.focus = request.anchor;
+            moved.canonical_anchor = None;
         }
         Some(moved)
     }
