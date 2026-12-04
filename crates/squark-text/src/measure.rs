@@ -9,7 +9,6 @@ use skrifa::{
     instance::{NormalizedCoord, Size},
     metrics::Metrics,
     raw::TableProvider,
-    string::StringId,
 };
 use squark_types::{
     NodeId,
@@ -132,7 +131,7 @@ fn platform_font_ascent(_font: &FontRef<'_>, ascent: f32, _descent: f32) -> f32 
     #[cfg(target_os = "macos")]
     let ascent = ascent
         + _font
-            .localized_strings(StringId::FAMILY_NAME)
+            .localized_strings(skrifa::string::StringId::FAMILY_NAME)
             .find(|name| name.chars().next().is_some())
             .map_or(0.0, |name| {
                 parley_engine::FontMetrics::macos_ascent_increase(name.chars(), ascent, _descent)
