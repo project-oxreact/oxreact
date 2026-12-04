@@ -31,6 +31,8 @@ const cases = [
   ["<div id=a>one</div><div id=b>two</div>", "s.setBaseAndExtent(a.firstChild,3,b.firstChild,1)"],
   ["<p id=a>one</p><p id=b>two</p>", "s.setBaseAndExtent(a.firstChild,0,b.firstChild,0)"],
   ["<div id=a>a <b>  b </b> c</div>", "s.setBaseAndExtent(a.firstChild,1,a.lastChild,2)"],
+  ["<p id=a>one</p><p id=b>two</p>", "s.setBaseAndExtent(a.firstChild,3,b.firstChild,1)"],
+  ["<div id=a><span>aa</span> bb</div><div id=b>after</div>", "s.setBaseAndExtent(a,2,b.firstChild,5)"],
 ];
 
 test("a selection reads as it does in Chromium", {
