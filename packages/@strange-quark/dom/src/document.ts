@@ -1599,15 +1599,41 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
   const root = documents.get(path[0])!;
   const old = focusedFrameDocument(path[0]);
   const revision = root.browsingFocusRevision = (root.browsingFocusRevision ?? 0) + 1;
-  if (old === document) {
+  if (old !== document) {
+    if (path.slice(1).some(doc => {
+      const owner = documents.get(doc)!.frameOwner!;
+      return childDocument(owner) !== doc || !focusable(owner);
+    })) return;
+    if (!moveFrameFocus(path, old, revision, preventScroll, time) || !documents.get(document)!.view) return;
+  }
+  const child = childDocument(next);
+  const previous = state.active;
+  if (!child || next === previous) {
     setLocalFocus(document, next, preventScroll, time);
     return;
   }
-  if (path.slice(1).some(doc => {
-    const owner = documents.get(doc)!.frameOwner!;
-    return childDocument(owner) !== doc || !focusable(owner);
-  })) return;
+  // Focusing a frame element focuses its window too. As in Chromium, the
+  // window events come between the old element's blur and the frame's focus.
+  setLocalFocus(document, next, preventScroll, time, false, true);
+  const current = () => revision === root.browsingFocusRevision && state.active === next;
+  if (!current()) return;
+  state.frames.windowEvent("blur", time);
+  if (!current()) return;
+  documents.get(child)!.frames?.windowEvent("focus", time);
+  if (!current()) return;
+  dispatchTrustedEvent(next!, new FocusEvent("focus", { relatedTarget: previous, composed: true }), time);
+  if (current()) {
+    dispatchTrustedEvent(next!, new FocusEvent("focusin", { bubbles: true, relatedTarget: previous, composed: true }), time);
+  }
+}
 
+/**
+ * Moves the browsing context focus from `old` to the last document of `path`.
+ * Returns false when a listener moved focus elsewhere or removed a frame.
+ */
+function moveFrameFocus(path: Document[], old: Document, revision: number, preventScroll: boolean, time?: number): boolean {
+  const document = path[path.length - 1];
+  const root = documents.get(path[0])!;
   // A focused subdocument is represented by its iframe in every ancestor.
   // Only the actual old and new focus targets receive element focus events.
   const oldPath = ancestorsOfDocument(old);
@@ -1617,25 +1643,44 @@ function focus(document: Document, next: HTMLElement | null, preventScroll: bool
     const owner = index >= 0 && index + 1 < path.length ? documents.get(path[index + 1])!.frameOwner! : null;
     if (owner !== null && owner === state.active) break;
     state.frames?.setFocus(null, true, time, childDocument(state.active) !== undefined, false);
-    if (revision !== root.browsingFocusRevision) return;
+    if (revision !== root.browsingFocusRevision) return false;
   }
-  documents.get(old)!.frames?.windowEvent("blur", time);
-  if (revision !== root.browsingFocusRevision) return;
+  // The ancestors name their iframes before either window hears of the move.
   for (const doc of path.slice(1)) {
     const owner = documents.get(doc)!.frameOwner;
-    if (!owner || childDocument(owner) !== doc) return;
-    documents.get(owner.ownerDocument)!.frames!.setFocus(owner, preventScroll, time, false, true);
-    if (revision !== root.browsingFocusRevision || childDocument(owner) !== doc) return;
+    if (!owner || childDocument(owner) !== doc) return false;
+    documents.get(owner.ownerDocument)!.frames!.setFocus(owner, preventScroll, time, false, true, true);
+    if (revision !== root.browsingFocusRevision || childDocument(owner) !== doc) return false;
   }
+  documents.get(old)!.frames?.windowEvent("blur", time);
+  if (revision !== root.browsingFocusRevision) return false;
   documents.get(document)!.frames?.windowEvent("focus", time);
-  if (revision === root.browsingFocusRevision && documents.get(document)!.view) setLocalFocus(document, next, preventScroll, time);
+  return revision === root.browsingFocusRevision;
+}
+
+/**
+ * `window.focus()`: the window's document takes the keyboard, keeping its own
+ * focused element. Unlike focusing the iframe element, it works on a frame
+ * that is hidden or inert and fires nothing on the element, as in Chromium.
+ */
+function focusWindow(document: Document): void {
+  const state = documents.get(document)!;
+  if (!state.view || !state.frames) return;
+  const path = ancestorsOfDocument(document);
+  if (path.slice(1).some(doc => childDocument(documents.get(doc)!.frameOwner!) !== doc)) return;
+  const old = focusedFrameDocument(path[0]);
+  if (old === document) return;
+  const root = documents.get(path[0])!;
+  const revision = root.browsingFocusRevision = (root.browsingFocusRevision ?? 0) + 1;
+  moveFrameFocus(path, old, revision, true);
 }
 
 function setLocalFocus(document: Document, next: HTMLElement | null, preventScroll: boolean, time?: number,
-                       silentBlur = false, silentFocus = false): void {
+                       silentBlur = false, silentFocus = false, anyElement = false): void {
   const state = documents.get(document)!;
   const previous = state.active;
-  if (previous === next || next !== null && !focusable(next)) return;
+  const allowed = (element: HTMLElement) => anyElement || focusable(element);
+  if (previous === next || next !== null && !allowed(next)) return;
   const revision = ++state.focusRevision;
   if (previous !== null) {
     finishComposition(document, time);
@@ -1650,7 +1695,7 @@ function setLocalFocus(document: Document, next: HTMLElement | null, preventScro
     if (!silentBlur) dispatchTrustedEvent(previous, new FocusEvent("focusout", { bubbles: true, relatedTarget, composed: true }), time);
     if (revision !== state.focusRevision) return;
   }
-  if (next !== null && focusable(next)) {
+  if (next !== null && allowed(next)) {
     state.active = next;
     state.focusVisible = state.keyboardModality || textControl(next) || isEditingHost(next);
     stateOn(next, ElementState.Focus | (state.focusVisible ? ElementState.FocusVisible : 0), true);
@@ -1681,7 +1726,8 @@ function setLocalFocus(document: Document, next: HTMLElement | null, preventScro
  */
 export function runFocusFixup(document: Document): boolean {
   const active = documents.get(document)?.active ?? null;
-  if (active === null || focusable(active)) return false;
+  // A frame holding the focus keeps it however its iframe is styled.
+  if (active === null || childDocument(active) || focusable(active)) return false;
   focus(document, null, true);
   return true;
 }
@@ -3353,7 +3399,8 @@ type FrameList = {
   global: Record<PropertyKey, unknown>;
   attach: (id: number, element: HTMLIFrameElement, base: string, url: string, quirks: QuirksMode, opaque: boolean, reuse: boolean) => FrameContent;
   children: Map<HTMLIFrameElement, Document>;
-  setFocus(next: HTMLElement | null, preventScroll: boolean, time?: number, silentBlur?: boolean, silentFocus?: boolean): void;
+  setFocus(next: HTMLElement | null, preventScroll: boolean, time?: number, silentBlur?: boolean, silentFocus?: boolean,
+    anyElement?: boolean): void;
   tabFocus: typeof tabFocus;
   menuEdit: typeof menuEdit;
   windowState(focused: boolean, visible: boolean, notify: boolean, time?: number): void;
@@ -3591,8 +3638,8 @@ export function installFrames(global: Record<PropertyKey, unknown>, document: Do
   const list: FrameList = {
     global, attach, detach, tabFocus, menuEdit, children: new Map(),
     windowState: (focused, visible, notify, time) => applyWindowState(document, focused, visible, notify, time),
-    setFocus: (next, preventScroll, time, silentBlur, silentFocus) =>
-      setLocalFocus(document, next, preventScroll, time, silentBlur, silentFocus),
+    setFocus: (next, preventScroll, time, silentBlur, silentFocus, anyElement) =>
+      setLocalFocus(document, next, preventScroll, time, silentBlur, silentFocus, anyElement),
     windowEvent: (type, time) => {
       const view = documents.get(document)!.view;
       if (view) dispatchTrustedEvent(view, new FocusEvent(type), time);
@@ -3600,7 +3647,16 @@ export function installFrames(global: Record<PropertyKey, unknown>, document: Do
     windows: new Map(), names: new Map(), properties: new Map(), namedWindows: new Map(), loads: new Map(), opaque: new Set(), initial: new Set(),
   };
   documents.get(document)!.frames = list;
+  // A native window already has a focus() that raises it.
+  const raise = global.focus as (() => void) | undefined;
+  const methods = {
+    focus() { raise?.(); focusWindow(document); },
+    // Chromium's window.blur() does nothing.
+    blur() {},
+  };
   Object.defineProperties(global, {
+    focus: { value: methods.focus, writable: true, configurable: true, enumerable: true },
+    blur: { value: methods.blur, writable: true, configurable: true, enumerable: true },
     frames: { get: () => global, configurable: true, enumerable: true },
     length: { get: () => list.properties.size, configurable: true, enumerable: true },
   });
