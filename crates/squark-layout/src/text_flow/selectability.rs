@@ -233,6 +233,14 @@ impl LayoutEngine {
                         ) => {}
                         _ => {
                             let children = document.children(node).unwrap_or_default();
+                            // A range that starts after a box's content
+                            // still crosses the break at its end.
+                            if let Some(&[offset]) = start
+                                && offset as usize == children.len()
+                                && children.iter().any(|&child| self.renders(document, child))
+                            {
+                                text.started = true;
+                            }
                             // A path of one slot is an offset between children;
                             // a longer one continues into that child.
                             let first = start.and_then(|p| p.first()).map_or(0, |&i| i as usize);
@@ -328,8 +336,9 @@ impl PlainText {
         if !self.started {
             return;
         }
-        // The extra line after a paragraph adds to a break already there.
-        let count = if count == 2 {
+        // The extra line after a paragraph adds to a break already there,
+        // once the range has some text.
+        let count = if count == 2 && !self.output.is_empty() {
             2
         } else {
             usize::from(self.trailing_breaks() == 0)
