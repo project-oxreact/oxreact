@@ -2,14 +2,14 @@
 
 use std::{
     sync::{Arc, mpsc},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::json;
 use squark_js::document::{DocumentError, DocumentTask, InputResult};
 use squark_types::{
     Point,
-    host::{DropInput, FileHandle, HostValue, Input, InputTask},
+    host::{DropInput, HostValue, Input, InputTask},
     native::{CloseRequest, WindowOp},
 };
 use winit::{
@@ -36,6 +36,9 @@ use crate::{
     menu::{Activation, KeyDecisions, MenuSelection, MenuState},
     native::NativeRuntime,
 };
+
+/// How often the host samples the cursor while OS files hover a window.
+const DROP_POLL: Duration = Duration::from_millis(16);
 
 pub(super) struct WindowState {
     #[cfg(windows)]
@@ -752,7 +755,11 @@ impl WindowState {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn wayland_drop_complete(&mut self, logical: Point, files: Vec<FileHandle>) {
+    pub(super) fn wayland_drop_complete(
+        &mut self,
+        logical: Point,
+        files: Vec<squark_types::host::FileHandle>,
+    ) {
         let css = self.logical_to_css(logical);
         if files.is_empty() {
             self.dispatch_drop(DropInput::Leave { css });
@@ -777,6 +784,13 @@ impl WindowState {
                 })
             });
             for drop in self.drop.flush(css) {
+                self.dispatch_drop(drop);
+            }
+        } else if self.drop.is_active()
+            && let Some(viewport) = self.viewport.active
+        {
+            let css = crate::drop_cursor::window_cursor_css(&self.window, viewport);
+            if let Some(drop) = self.drop.poll(css, viewport.css.width, viewport.css.height) {
                 self.dispatch_drop(drop);
             }
         }
@@ -804,6 +818,8 @@ impl WindowState {
         let next = self.redraw_at;
         #[cfg(windows)]
         let next = next.into_iter().chain(self.commit_deadline).min();
-        next
+        // Poll the cursor while OS files hover the window; see `crate::drop`.
+        let poll = self.drop.is_active().then(|| now + DROP_POLL);
+        next.into_iter().chain(poll).min()
     }
 }

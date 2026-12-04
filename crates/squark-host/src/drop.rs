@@ -5,6 +5,10 @@
 //! a single event-loop turn without pointer coordinates. `DropTracker` buffers
 //! those paths per window and flushes them in `before_wait`, querying the live
 //! pointer position once per turn and reading file bytes lazily only on drop.
+//! Winit reports macOS, Windows and X11 drags only on enter, drop and leave,
+//! so while a drag hovers the window the host polls the cursor and turns each
+//! move into another hover: `dragenter`, `dragover` and `dragleave` then
+//! follow the pointer across elements as they do in a browser.
 
 use std::path::PathBuf;
 
@@ -29,6 +33,7 @@ pub(crate) struct DropTracker {
     pending_drop: Vec<PathBuf>,
     pending_leave: bool,
     last_css: Option<Point>,
+    mimes: Box<[String]>,
 }
 
 impl DropTracker {
@@ -65,6 +70,7 @@ impl DropTracker {
             let pos = css.or(self.last_css).unwrap_or(Point { x: 0.0, y: 0.0 });
             self.last_css = Some(pos);
             self.active = true;
+            self.mimes = mimes.clone();
             out.push(DropInput::Hover { css: pos, mimes });
         }
 
@@ -101,6 +107,33 @@ impl DropTracker {
         }
 
         out
+    }
+
+    /// True while OS files hover the window between enter and drop or leave.
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Returns a hover at `css` when an active drag's live cursor moved inside
+    /// the `width` x `height` CSS viewport since the last reported position.
+    pub(crate) fn poll(
+        &mut self,
+        css: Option<Point>,
+        width: f32,
+        height: f32,
+    ) -> Option<DropInput> {
+        if !self.active || self.has_pending() {
+            return None;
+        }
+        let css = css.filter(|p| (0.0..width).contains(&p.x) && (0.0..height).contains(&p.y))?;
+        if self.last_css == Some(css) {
+            return None;
+        }
+        self.last_css = Some(css);
+        Some(DropInput::Hover {
+            css,
+            mimes: self.mimes.clone(),
+        })
     }
 }
 
@@ -244,10 +277,37 @@ mod tests {
         // Hover followed by cancel emits Leave.
         tracker.hovered_file(a);
         let _ = tracker.flush(Some(Point { x: 5.0, y: 5.0 }));
+        // Polling reports each move inside the viewport once, with the hover's types.
+        assert!(
+            tracker
+                .poll(Some(Point { x: 5.0, y: 5.0 }), 100.0, 100.0)
+                .is_none()
+        );
+        assert!(matches!(
+            tracker.poll(Some(Point { x: 40.0, y: 60.0 }), 100.0, 100.0),
+            Some(DropInput::Hover { css, mimes })
+                if css == Point { x: 40.0, y: 60.0 } && mimes.as_ref() == ["text/plain"]
+        ));
+        assert!(
+            tracker
+                .poll(Some(Point { x: 40.0, y: 60.0 }), 100.0, 100.0)
+                .is_none()
+        );
+        assert!(
+            tracker
+                .poll(Some(Point { x: -1.0, y: 60.0 }), 100.0, 100.0)
+                .is_none()
+        );
+        assert!(tracker.poll(None, 100.0, 100.0).is_none());
         tracker.hovered_file_cancelled();
         let events = tracker.flush(None);
         assert_eq!(events.len(), 1);
         assert!(matches!(events[0], DropInput::Leave { .. }));
+        assert!(
+            tracker
+                .poll(Some(Point { x: 7.0, y: 7.0 }), 100.0, 100.0)
+                .is_none()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
