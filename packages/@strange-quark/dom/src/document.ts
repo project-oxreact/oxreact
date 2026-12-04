@@ -16,6 +16,7 @@ import {
 import { dataset, DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import { reflectedEvent } from "./handlers.js";
 import { FileList, fileList } from "./file-list.js";
+import { documentClip } from "./editing/copy.js";
 import { editingState, inputMode, isEditable, isEditingHost, setEditingState } from "./editing/host.js";
 import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
@@ -3007,8 +3008,13 @@ function editText(control: TextControl, range: { start: number; end: number }, d
   return false;
 }
 
+/** Whether copy and cut at `target` act on its own text rather than the document selection. */
+export function clipboardControl(document: Document, target: Element): boolean {
+  return target === focusedElement(document) && textControl(target);
+}
+
 export function clipboardSelection(document: Document, target: Element): string {
-  if (target !== focusedElement(document) || !textControl(target) ||
+  if (!clipboardControl(document, target) || !textControl(target) ||
       implementsNode(target, HTMLInputElement) && target.type === "password") return "";
   const { start, end } = selectionFor(target);
   return target.value.slice(start, end);
@@ -4411,7 +4417,9 @@ export class Document extends ParentNode {
     if (arguments.length === 0) throw new TypeError("queryCommandEnabled requires a command");
     if (clipboardCommand(this, commandId) === null || !hasTransientActivation(this)) return false;
     const target = focusedElement(this);
-    return target !== null && clipboardSelection(this, target) !== "";
+    if (target !== null && clipboardControl(this, target)) return clipboardSelection(this, target) !== "";
+    const clip = documentClip(this);
+    return clip !== null && !clip.range.collapsed && (lowerAscii(String(commandId)) === "copy" || clip.host !== null);
   }
 }
 

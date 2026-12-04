@@ -2,9 +2,9 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootstrapDocument, installInput, installPlatform } from "@strange-quark/dom";
+import { bootstrapDocument, installDOM, installInput, installPlatform } from "@strange-quark/dom";
 import { Journal } from "@strange-quark/dom/journal";
-import { nodeId } from "../dist/document.js";
+import { menuEdit, nodeId } from "../dist/document.js";
 
 function navigatorFor(host = {}) {
   const global = { Blob, File, reportError() {} };
@@ -89,4 +89,91 @@ test("execCommand copies and cuts through the platform clipboard only during a u
   assert.deepEqual(events, [["copy", true], ["cut", true]]);
   assert.deepEqual(writes, [[["text/plain", "hello"]], [["text/plain", "hello"]]]);
   assert.equal(field.value, " world");
+});
+
+// A DOM without the engine parses no markup, so the pages are built by hand.
+const tree = (tag, attributes, ...children) => document => {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  element.append(...children.map(child => typeof child === "string" ? child : child(document)));
+  return element;
+};
+
+function selectionPage(markup) {
+  const global = { Blob, File, reportError(error) { throw error; } };
+  const document = installDOM(global);
+  const writes = [];
+  installPlatform(global, document, {
+    utf8Encode: text => new TextEncoder().encode(text),
+    utf8Decode: bytes => new TextDecoder().decode(bytes),
+    postTask() {},
+    clipboardRead() {},
+    clipboardWrite(_request, data) {
+      writes.push(Object.fromEntries(data.map(([type, bytes]) => [type, new TextDecoder().decode(bytes)])));
+    },
+  });
+  document.body.append(markup(document));
+  const events = [];
+  for (const type of ["copy", "cut", "beforeinput", "input"]) {
+    document.addEventListener(type, event => events.push([type, event.target.id, event.inputType ?? ""]), true);
+  }
+  const run = (key, time = 1) => menuEdit(document, key, time, document.activeElement);
+  return { document, writes, events, run, byId: id => document.getElementById(id), selection: document.getSelection() };
+}
+
+test("copying a document selection writes its text and markup", () => {
+  const { writes, events, run, byId, selection } = selectionPage(tree("p", { id: "p" }, "Hello ", tree("b", { id: "b" }, "bold & more")));
+  run("copy");
+  assert.deepEqual(writes, [], "nothing is selected");
+  selection.setBaseAndExtent(byId("p").firstChild, 2, byId("b").firstChild, 6);
+  run("copy");
+  assert.equal(writes[0]["text/plain"], "llo bold &");
+  assert.match(writes[0]["text/html"], /llo .*<b [^>]*>bold &amp;<\/b>/);
+  run("cut");
+  assert.equal(writes.length, 1, "a cut outside an editing host takes nothing");
+  assert.equal(byId("p").textContent, "Hello bold & more");
+  assert.deepEqual(events.map(event => event.slice(0, 2)), [["copy", ""], ["copy", "p"], ["cut", "p"]]);
+});
+
+test("a copy listener that prevents the default supplies the clipboard", () => {
+  const { document, writes, run, byId, selection } = selectionPage(tree("p", { id: "p" }, "Hello"));
+  selection.selectAllChildren(byId("p"));
+  document.addEventListener("copy", event => {
+    event.preventDefault();
+    event.clipboardData.setData("text/plain", "mine");
+  });
+  run("copy");
+  assert.deepEqual(writes, [{ "text/plain": "mine" }]);
+});
+
+test("cutting in an editing host removes the selection", () => {
+  const cut = (children, from, to) => {
+    const page = selectionPage(tree("div", { id: "e", contenteditable: "" }, ...children));
+    const host = page.byId("e");
+    const point = ([path, offset]) => [path.reduce((node, index) => node.childNodes[index], host), offset];
+    page.selection.setBaseAndExtent(...point(from), ...point(to));
+    page.run("cut");
+    return { ...page, html: host.innerHTML, host };
+  };
+  const page = cut(["one two three"], [[0], 4], [[0], 7]);
+  assert.equal(page.writes[0]["text/plain"], "two");
+  assert.equal(page.html, "one&nbsp; three");
+  assert.deepEqual(page.events, [["cut", "e", ""], ["beforeinput", "e", "deleteByCut"], ["input", "e", "deleteByCut"]]);
+  assert.equal(page.selection.anchorOffset, 4);
+  assert.equal(cut(["one two"], [[0], 0], [[0], 3]).html, "&nbsp;two");
+  assert.equal(cut(["one two"], [[0], 4], [[0], 7]).html, "one&nbsp;");
+  assert.equal(cut(["a ", tree("b", {}, "two"), " c"], [[1, 0], 0], [[1, 0], 3]).html, "a &nbsp;c");
+  assert.equal(cut(["one"], [[0], 0], [[0], 3]).html, "<br>");
+  const joined = cut([tree("div", {}, "one"), tree("div", {}, "two ", tree("i", {}, "x"))], [[0, 0], 1], [[1, 0], 2]);
+  assert.equal(joined.html, "<div>oo <i>x</i></div>");
+  assert.equal(joined.selection.anchorNode.data, "oo ");
+});
+
+test("a prevented beforeinput keeps the cut text in place", () => {
+  const { document, writes, run, byId, selection } = selectionPage(tree("div", { id: "e", contenteditable: "" }, "alpha"));
+  selection.setBaseAndExtent(byId("e").firstChild, 1, byId("e").firstChild, 3);
+  document.addEventListener("beforeinput", event => event.preventDefault());
+  run("cut");
+  assert.equal(writes[0]["text/plain"], "lp");
+  assert.equal(byId("e").textContent, "alpha");
 });

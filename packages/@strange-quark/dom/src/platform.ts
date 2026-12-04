@@ -5,9 +5,11 @@ import {
   clipboardEntries, pasteTransfer,
 } from "./clipboard.js";
 import {
-  clipboardSelection, editClipboardSelection, focusedElement, installPlatformActions,
+  clipboardControl, clipboardSelection, editClipboardSelection, focusedElement, installPlatformActions,
 } from "./document.js";
 import type { Document, Element } from "./document.js";
+import { cutSelection, documentClip, selectionMarkup } from "./editing/copy.js";
+import { documentSelection } from "./selection.js";
 import { dispatchTrustedEvent, DOMException, EventTarget } from "./events.js";
 import { FileList } from "./file-list.js";
 import { installFullscreen } from "./fullscreen.js";
@@ -15,6 +17,7 @@ import { registerWindowRequests } from "./native.js";
 import { DragEvent } from "./drag.js";
 import { navigatorIdentity } from "./navigator-identity.js";
 import type { HostArch, HostOS } from "./navigator-identity.js";
+import { shared } from "./related-realms.js";
 import type { DOMFile } from "./file-list.js";
 import { blobBytes } from "./fetch.js";
 import type { BodyInit, NetworkBlob } from "./fetch.js";
@@ -116,6 +119,13 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
     }
   }
 
+  // A same-origin frame's realm has no clipboard bindings of its own; its
+  // shortcuts use its window's, which sandboxed frames cannot reach.
+  const windowClipboard = shared("platform.clipboard", (): { current?: { read: typeof read; write: typeof write } } => ({}));
+  if (canRead && canWrite) windowClipboard.current ??= { read, write };
+  const framed = global.parent !== undefined && global.parent !== global;
+  const editing = canRead && canWrite ? { read, write } : framed ? windowClipboard.current : undefined;
+
   const clipboard = new Clipboard(illegal);
   Object.assign(global, {
     Navigator, Clipboard, ClipboardItem, ClipboardEvent, DataTransfer, DataTransferItem, DataTransferItemList, FileList, DragEvent,
@@ -128,7 +138,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
     }), time);
   }
   async function paste(time: number): Promise<void> {
-    const entries = await read();
+    const entries = await editing!.read();
     const target = focusedElement(document);
     if (target === null || !target.isConnected) return;
     const data = pasteTransfer(entries.map(([type, bytes]) => ({
@@ -140,22 +150,37 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
       editClipboardSelection(document, target, "insertFromPaste", data.getData("text/plain"), time);
     }
   }
-  function copyOrCut(target: Element, kind: "copy" | "cut", time: number): void {
+  function copyOrCut(focused: Element, kind: "copy" | "cut", time: number): void {
+    // Outside a focused text control the document selection is copied, and
+    // the event goes to where it starts.
+    const owner = focused.ownerDocument;
+    const control = clipboardControl(owner, focused);
+    const clip = control ? null : documentClip(owner);
+    const target = clip?.target ?? focused;
     const data = new DataTransfer();
     if (!fire(target, kind, data, time)) {
       const entries: ClipboardData = clipboardEntries(data).map(({ type, value }) =>
         [type, typeof value === "string" ? host.utf8Encode(value) : blobBytes(value)!]);
-      if (entries.length !== 0) void write(entries).catch(report);
-    } else {
-      const selection = clipboardSelection(document, target);
+      if (entries.length !== 0) void editing!.write(entries).catch(report);
+    } else if (control) {
+      const selection = clipboardSelection(owner, target);
       if (selection === "") return;
-      void clipboard.writeText(selection).catch(report);
-      if (kind === "cut") editClipboardSelection(document, target, "deleteByCut", null, time);
+      void editing!.write([["text/plain", host.utf8Encode(selection)]]).catch(report);
+      if (kind === "cut") editClipboardSelection(owner, target, "deleteByCut", null, time);
+    } else {
+      // A listener may have changed the selection. A cut takes only what it can remove.
+      const selected = documentClip(owner);
+      if (selected === null || kind === "cut" && selected.host === null) return;
+      const text = documentSelection(owner).toString();
+      if (text === "") return;
+      void editing!.write([["text/plain", host.utf8Encode(text)],
+        ["text/html", host.utf8Encode(selectionMarkup(selected.range))]]).catch(report);
+      if (kind === "cut") cutSelection({ ...selected, target }, time);
     }
   }
 
   installPlatformActions(document, {
-    clipboard: !canRead || !canWrite ? undefined : (target, key, time) => {
+    clipboard: editing === undefined ? undefined : (target, key, time) => {
       if (key === "c") copyOrCut(target, "copy", time);
       else if (key === "x") copyOrCut(target, "cut", time);
       else if (key === "v") void paste(time).catch(report);
