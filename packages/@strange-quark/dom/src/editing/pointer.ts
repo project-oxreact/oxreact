@@ -61,7 +61,7 @@ function edge(node: Node, first: boolean): Point {
 }
 
 /** A position beside an editing boundary moves to the text on its own side; null when there is none. */
-function besideBoundary(point: Point): Point | null {
+function besideBoundary(point: Point, deep = false): Point | null {
   if (!(point.node instanceof Element)) return point;
   const children = Array.from(point.node.childNodes);
   const before = isBoundary(children[point.offset]);
@@ -70,8 +70,8 @@ function besideBoundary(point: Point): Point | null {
   if (before && after) return null;
   const sibling = before ? children.slice(0, point.offset).reverse().find(rendered) : children.slice(point.offset).find(rendered);
   if (sibling === undefined || isBoundary(sibling)) return null;
-  // Chromium starts a following element at its own first position.
-  return after && sibling instanceof Element && !atoms.has(sibling.localName) ?
+  // Chromium extends to a following element's own first position, but a press goes into it.
+  return !deep && after && sibling instanceof Element && !atoms.has(sibling.localName) ?
     { node: sibling, offset: 0, upstream: false } : edge(sibling, !before);
 }
 
@@ -108,8 +108,8 @@ export function beginDocumentPress(document: Document, target: Element, x: numbe
   const unit = hitUnit(target, x, y, clickCount, anchor);
   if (!unit) return null;
   const liveAnchor = shift ? documentSelectionAnchor(document, unit.start) : null;
-  const start = liveAnchor ?? besideBoundary(unit.start);
-  const end = liveAnchor ?? besideBoundary(unit.end);
+  const start = liveAnchor ?? besideBoundary(unit.start, true);
+  const end = liveAnchor ?? besideBoundary(unit.end, true);
   // Pressed between hosts, with no text on this side of them to anchor in.
   if (start === null || end === null) {
     documentSelection(document).removeAllRanges();
