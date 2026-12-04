@@ -12,6 +12,6 @@
     "measure:native": "node src/measure-native.mjs"
   },
   "dependencies": {
-    "@strange-quark/vite-plugin": "0.3.0"
+    "@strange-quark/vite-plugin": "0.4.0"
   }
 }

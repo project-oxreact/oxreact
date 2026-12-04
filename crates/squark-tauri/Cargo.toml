@@ -12,8 +12,8 @@ publish.workspace = true
 [dependencies]
 http = "1"
 serde = "1"
-squark-native = { version = "=0.3.0", path = "../squark-native" }
-squark-tauri-macros = { version = "=0.3.0", path = "../squark-tauri-macros" }
+squark-native = { version = "=0.4.0", path = "../squark-native" }
+squark-tauri-macros = { version = "=0.4.0", path = "../squark-tauri-macros" }
 tokio = { version = "1", features = ["rt"] }
 
 [dev-dependencies]
