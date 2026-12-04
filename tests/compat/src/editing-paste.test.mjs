@@ -134,6 +134,16 @@ test("paste and select all in editing hosts match Chromium", {
     for (const [markup] of selections) {
       assert.deepEqual(await inSquark(markup, null, "a", selected), await inChromium(markup, null, "a", selected), markup);
     }
+    // A script runs Select All without a user gesture.
+    const command = `JSON.stringify([document.queryCommandSupported("selectAll"), document.queryCommandEnabled("selectAll"),
+      document.execCommand("selectAll"), getSelection().toString(), document.activeElement.id,
+      document.activeElement.selectionStart ?? null, document.activeElement.selectionEnd ?? null,
+      log.map(entry => entry.slice(0, 2))])`;
+    for (const markup of [...selections.map(([markup]) => markup), "<input id=h value=abc>", "<textarea id=h>abc</textarea>"]) {
+      await page.evaluate(setup(markup));
+      await driver.eval(setup(markup));
+      assert.equal(await driver.eval(command), await page.evaluate(command), markup);
+    }
   } finally {
     await driver?.close();
     await browser?.close();
