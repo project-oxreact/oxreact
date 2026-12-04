@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { connectedInputTarget, Element, nativeRead, nodeId } from "../document.js";
+import { connectedInputTarget, Element, focusedElement, focusFromPointer, nativeRead, nodeId } from "../document.js";
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, Event } from "../events.js";
 import { comparePoints, nodeIndex, nodeLength, nodeRoot } from "../range.js";
@@ -89,12 +89,24 @@ function withinBoundaries(base: Point, focus: Point, backward: boolean): Point {
   return { node: other!, offset: backward ? other!.childNodes.length : 0, upstream: backward };
 }
 
-function extendPress(press: DocumentPress, unit: Unit): void {
+/**
+ * Chromium focuses the host a selection was started in, or else the one it
+ * starts in, as when a drag from after a host runs back into it.
+ */
+function focusSelectionHost(base: Point, focus: Point, backward: boolean, time: number): void {
+  const host = editingHostFor(base.node) ?? editingHostFor((backward ? focus : base).node);
+  if (host === null) return;
+  const active = focusedElement(host.ownerDocument);
+  if (active === null || !host.contains(active)) focusFromPointer(host.ownerDocument, host, time);
+}
+
+function extendPress(press: DocumentPress, unit: Unit, time: number): void {
   const { start, end } = press.base;
   const backward = comparePoints(unit.start.node, unit.start.offset, start.node, start.offset) < 0;
   const base = backward ? end : start;
   const focus = withinBoundaries(base, backward ? unit.start : unit.end, backward);
   applyDocumentSelection(press.target.ownerDocument, base, focus, null, press.directionless);
+  focusSelectionHost(base, focus, backward, time);
   if (press.host && base.node === focus.node && base.offset === focus.offset) revealMove(press.host, focus);
 }
 
@@ -117,14 +129,14 @@ export function beginDocumentPress(document: Document, target: Element, x: numbe
   }
   const base = { start, end };
   const press = { target, host: editingHostFor(base.start.node), clickCount, directionless, base };
-  extendPress(press, liveAnchor ? unit : base);
+  extendPress(press, liveAnchor ? unit : base, time);
   return press;
 }
 
-export function updateDocumentPress(press: DocumentPress, hit: Element | null, x: number, y: number): void {
+export function updateDocumentPress(press: DocumentPress, hit: Element | null, x: number, y: number, time: number): void {
   const { target, base } = press;
   const document = target.ownerDocument;
   if (!target.isConnected || [base.start, base.end].some(p => nodeRoot(p.node) !== document || p.offset > nodeLength(p.node))) return;
   const unit = hitUnit(hit ?? press.host ?? document.documentElement ?? target, x, y, press.clickCount, base.start);
-  if (unit) extendPress(press, unit);
+  if (unit) extendPress(press, unit, time);
 }

@@ -4,6 +4,7 @@ import { DragController, dragSource } from "./drag.js";
 import { beginDocumentPress, updateDocumentPress } from "./editing/pointer.js";
 import type { DocumentPress } from "./editing/pointer.js";
 import { editingHostFor } from "./editing/host.js";
+import { extendingSelection } from "./selection.js";
 import { movementKeybinding } from "./editing/keybindings.js";
 import { moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
@@ -317,7 +318,8 @@ class InputController {
         button: touch ? 0 : fields.button, buttons: touch ? 1 : fields.buttons,
       }), time);
       if (allowed && !pointer.scrollbar && fields.button === 0 && !controlClick && target.isConnected) {
-        focusFromPointer(this.document, target, time);
+        if (fields.shiftKey) extendingSelection(this.document, () => focusFromPointer(this.document, target, time));
+        else focusFromPointer(this.document, target, time);
         // A press on a draggable source arms a drag instead of a text selection.
         if (!touch && fields.isPrimary) this.drag.arm(target, fields.x, fields.y, id);
         if (!touch && dragSource(target) === null) {
@@ -342,7 +344,7 @@ class InputController {
     }
     if (type === "pointermove" && mouse && !canceled && (fields.buttons & 1) !== 0 && pointer.selection !== null) {
       if ("control" in pointer.selection) updatePointerSelection(pointer.selection, fields.x, fields.y);
-      else updateDocumentPress(pointer.selection, hit, fields.x, fields.y);
+      else updateDocumentPress(pointer.selection, hit, fields.x, fields.y, time);
     }
     if (released) {
       if (fields.isPrimary) this.drag.disarm();

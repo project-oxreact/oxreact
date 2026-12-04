@@ -27,6 +27,8 @@ type State = {
   navigation: Navigation;
   structureChanged: boolean;
   published: DocumentSelection | null;
+  /** Focus is moving for a pointer selection that goes on from this one. */
+  extending: boolean;
 };
 
 const states = shared("selection.states", () => new WeakMap<Document, State>());
@@ -39,7 +41,7 @@ function stateOf(document: Document): State {
   let state = states.get(document);
   if (state === undefined) {
     state = { document, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false,
-      navigation: initialNavigation, structureChanged: false, published: null };
+      navigation: initialNavigation, structureChanged: false, published: null, extending: false };
     states.set(document, state);
   }
   return state;
@@ -258,11 +260,21 @@ export function editingHostFocused(host: Element, read: Parameters<typeof firstE
   const document = host.ownerDocument;
   if (document.defaultView === null || nodeRoot(host) !== document) return;
   const state = stateOf(document);
+  if (state.extending) return;
   const range = current(state);
-  if (range && state.control === null && editingHostFor(range.startContainer) === host &&
-      editingHostFor(range.endContainer) === host) return;
+  // Chromium keeps a selection that starts, or was started, in the host.
+  if (range && state.control === null && (editingHostFor(range.startContainer) === host ||
+      editingHostFor(state.backward ? range.endContainer : range.startContainer) === host)) return;
   const [node, offset] = firstEditingPoint(host, read);
   select(state, collapsedAt(state, node, offset));
+}
+
+/** Move focus for a press that extends the selection, which focusing a host must not replace. */
+export function extendingSelection(document: Document, focus: () => void): void {
+  const state = stateOf(document);
+  state.extending = true;
+  try { focus(); }
+  finally { state.extending = false; }
 }
 
 /** Focus moved into a text control, so the document selection moves into it too. */

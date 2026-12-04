@@ -156,7 +156,11 @@ test("a pointer selection keeps to its anchor's side of editing boundaries", () 
   island.append("island");
   let hit;
   installDocumentBindings(window, document, {
-    query() { return [hit, hit].map(([node, offset]) => [nodeId(node), offset, false]); },
+    query(kind, _id, argument) {
+      // Kind 20 is the selection hit test; focusing reads computed style.
+      if (kind === 20) return [hit, hit].map(([node, offset]) => [nodeId(node), offset, false]);
+      return argument?.property === "display" ? "block" : "visible";
+    },
     postTask: queueMicrotask,
   });
   const selection = document.getSelection();
@@ -165,13 +169,19 @@ test("a pointer selection keeps to its anchor's side of editing boundaries", () 
     const press = beginDocumentPress(document, body, 0, 0, 1, false, false, 1);
     if (press === null) return null;
     hit = to;
-    updateDocumentPress(press, body, 0, 0);
+    updateDocumentPress(press, body, 0, 0, 1);
     return [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
   };
   assert.deepEqual(drag([before, 1], [text, 3]), [before, 1, host, 0]);
+  assert.notEqual(document.activeElement, host, "a selection that starts outside the host");
   assert.deepEqual(drag([text, 3], [before, 1]), [text, 3, text, 0]);
   assert.deepEqual(drag([text, 3], [island.firstChild, 2]), [text, 3, island, 0]);
   assert.deepEqual(drag([island.firstChild, 2], [text, 3]), [island.firstChild, 2, island.firstChild, 0]);
+  const after = body.appendChild(document.createElement("p")).appendChild(document.createTextNode("after"));
+  host.blur();
+  // Run backwards into the host, a drag makes the selection start there.
+  assert.deepEqual(drag([after, 2], [text, 3]), [after, 2, host, 2]);
+  assert.equal(document.activeElement, host);
   // The hit test places a point beside the host before it.
   assert.deepEqual(drag([body, 1], [text, 3]), [before, 6, host, 0]);
   body.firstChild.remove();
