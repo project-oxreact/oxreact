@@ -261,11 +261,15 @@ fn border(item: Instance, point: vec2f, pixel: f32) -> vec4f {
                 impact = max(aa(edges[side] - width / 3.0, pixel), aa(2.0 * width / 3.0 - edges[side], pixel));
             }
         }
-        case 6u, 7u, 8u, 9u: {
-            var dark = side == 0u || side == 3u;
-            if style == 7u || style == 9u { dark = !dark; }
-            if (style == 6u || style == 7u) && best > 0.5 { dark = !dark; }
-            color = vec4f(color.rgb * select(1.0, 0.65, dark), color.a);
+        case 6u, 7u: {
+            // The CPU shades both halves of a groove or ridge side. Chromium
+            // splits it on a whole CSS pixel at every device scale, and the
+            // top or left half takes the odd one. Snapped widths are within
+            // half a pixel of the CSS width.
+            let odd = select(0.0, 1.0, side == 0u || side == 3u);
+            let split = floor((floor(width + 0.5) + odd) * 0.5);
+            let inner_colors = array(item.texels, item.sample_rect, item.tile, item.period);
+            color = mix(color, inner_colors[side], aa(split - edges[side], pixel));
         }
         default: {}
     }

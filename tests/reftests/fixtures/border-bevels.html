@@ -1,0 +1,49 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<meta charset="utf-8">
+<style>
+  body { margin: 0; background: white; }
+  .row { display: flex; gap: 6px; padding: 3px 6px; height: 28px; }
+  .row > div { box-sizing: border-box; width: 28px; height: 28px; flex: none; border-width: 9px; }
+  .inset > div { border-style: inset; }
+  .outset > div { border-style: outset; }
+  .groove > div { border-style: groove; }
+  .ridge > div { border-style: ridge; }
+  .colors > :nth-child(2) { color: red; }
+  .colors > :nth-child(3) { color: red; border-color: currentcolor; }
+  .colors > :nth-child(4) { color: transparent; }
+  .colors > :nth-child(5) { border-color: black; }
+  .colors > :nth-child(6) { border-color: white; }
+  .colors > :nth-child(7) { border-color: #101010; }
+  .colors > :nth-child(8) { border-color: #202020; }
+  .colors > :nth-child(9) { border-color: #212121; }
+  .colors > :nth-child(10) { border-color: #3366cc; }
+  .colors > :nth-child(11) { border-color: #767676; }
+  .colors > :nth-child(12) { border-color: rgba(51, 102, 204, .5); }
+  .colors > :nth-child(13) { color: red; border-color: color-mix(in srgb, currentcolor, blue); }
+  .colors > :nth-child(14) { border-color: red #005500 #400000 #c0ffc0; }
+  .widths > div { border-color: #3366cc; }
+  .widths > :nth-child(1) { border-width: 1px; }
+  .widths > :nth-child(2) { border-width: 2px; }
+  .widths > :nth-child(3) { border-width: 3px; }
+  .widths > :nth-child(4) { border-width: 4px; }
+  .widths > :nth-child(5) { border-width: 5px; }
+  .widths > :nth-child(6) { border-width: 1px; border-color: currentcolor; }
+  .widths > :nth-child(7) { border-width: 3px; border-color: currentcolor; }
+  .widths > :nth-child(8) { border-width: 1px 3px 5px 7px; }
+  .outlines { padding: 8px 12px; gap: 16px; height: 28px; }
+  .outlines > div { border: 0; color: red; outline-width: 5px; }
+  iframe { position: absolute; left: 8px; top: 420px; width: 60px; height: 30px; }
+  hr { position: absolute; left: 90px; top: 420px; width: 80px; margin: 0; }
+</style>
+<div class="row colors inset"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row colors outset"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row colors groove"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row colors ridge"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row widths inset"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row widths outset"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row widths groove"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row widths ridge"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div class="row outlines"><div style="outline-style: inset"></div><div style="outline-style: outset"></div><div style="outline-style: groove"></div><div style="outline-style: ridge"></div></div>
+<iframe></iframe>
+<hr>

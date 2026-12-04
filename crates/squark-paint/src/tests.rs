@@ -445,6 +445,7 @@ fn outlines_and_text_decorations_keep_their_paint_order() {
         width: 2.0,
         style: BorderStyle::Dashed,
         color,
+        current_color: false,
     };
     let shadow = Shadow {
         offset: point(2.0, 2.0),

@@ -10,6 +10,65 @@ pub(super) fn srgb(color: PaintColor) -> [f32; 4] {
         .map(|x| x.clamp(0.0, 1.0))
 }
 
+/// Chromium's `currentcolor` bevel pair, dark then light.
+const CURRENT_COLOR_BEVEL: [[f32; 4]; 2] = [
+    [154.0 / 255.0, 154.0 / 255.0, 154.0 / 255.0, 1.0],
+    [238.0 / 255.0, 238.0 / 255.0, 238.0 / 255.0, 1.0],
+];
+
+/// The dark and light sRGB colours of an inset, outset, groove or ridge
+/// side, as Chromium derives them. The `currentcolor` keyword on a border
+/// gives a fixed grey pair, whatever the text colour.
+pub(super) fn bevel(color: [f32; 4], current_color: bool) -> [[f32; 4]; 2] {
+    if current_color {
+        return CURRENT_COLOR_BEVEL;
+    }
+    // Colours no brighter than rgb(32, 32, 32) have no room to darken, so
+    // both shades are lighter than the colour.
+    if luminance(color) <= luminance([32.0 / 255.0, 32.0 / 255.0, 32.0 / 255.0, 1.0]) {
+        [light(color), light(light(color))]
+    } else {
+        [dark(color), light(color)]
+    }
+}
+
+/// Relative luminance.
+fn luminance([r, g, b, _]: [f32; 4]) -> f32 {
+    let linear = |c: f32| {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+/// Chromium's `Color::Dark`.
+fn dark(color: [f32; 4]) -> [f32; 4] {
+    let value = color[0].max(color[1]).max(color[2]);
+    if value <= 0.33 {
+        return [0.0, 0.0, 0.0, color[3]];
+    }
+    scale_rgb(color, (value - 0.33) / value)
+}
+
+/// Chromium's `Color::Light`.
+fn light(color: [f32; 4]) -> [f32; 4] {
+    let value = color[0].max(color[1]).max(color[2]);
+    if value == 0.0 {
+        let grey = 84.0 / 255.0;
+        return [grey, grey, grey, color[3]];
+    }
+    scale_rgb(color, (value + 0.33).min(1.0) / value)
+}
+
+/// Scales the colour channels, truncating each to eight bits as Chromium does.
+fn scale_rgb([r, g, b, a]: [f32; 4], multiplier: f32) -> [f32; 4] {
+    let channel = |c: f32| (c * multiplier * 255.999_98).trunc().min(255.0) / 255.0;
+    [channel(r), channel(g), channel(b), a]
+}
+
 pub(super) fn premul([r, g, b, a]: [f32; 4]) -> [f32; 4] {
     [r * a, g * a, b * a, a]
 }
@@ -144,6 +203,38 @@ mod tests {
         let (range, bytes) = gradient_ramp(&gradient(&[(0.5, GRAY), (0.5, CLEAR)], false));
         assert_eq!(texel(range, &bytes, 0.25), gray);
         assert_eq!(texel(range, &bytes, 0.75), [0; 4]);
+    }
+
+    #[test]
+    fn bevel_colors_match_chromium() {
+        let rgb = |r: u8, g: u8, b: u8| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
+        let bytes = |pair: [[f32; 4]; 2]| pair.map(|c| c.map(|x| (x * 255.0).round() as u8));
+        // Measured in Chromium 159: the colour, then its dark and light sides.
+        for (color, dark, light) in [
+            ([0, 0, 0], [84, 84, 84], [168, 168, 168]),
+            ([16, 16, 16], [100, 100, 100], [184, 184, 184]),
+            ([31, 31, 31], [115, 115, 115], [199, 199, 199]),
+            ([32, 32, 32], [116, 116, 116], [200, 200, 200]),
+            ([33, 33, 33], [0, 0, 0], [117, 117, 117]),
+            ([255, 255, 255], [171, 171, 171], [255, 255, 255]),
+            ([0, 0, 128], [0, 0, 44], [0, 0, 212]),
+            ([0, 85, 0], [0, 0, 0], [0, 169, 0]),
+            ([64, 0, 0], [148, 0, 0], [233, 0, 0]),
+            ([118, 118, 118], [33, 33, 33], [202, 202, 202]),
+            ([51, 102, 204], [30, 60, 120], [63, 127, 255]),
+            ([192, 255, 192], [129, 171, 129], [192, 255, 192]),
+            ([255, 0, 0], [171, 0, 0], [255, 0, 0]),
+        ] {
+            let pair = bytes(bevel(rgb(color[0], color[1], color[2]), false));
+            let expected = [dark, light].map(|[r, g, b]: [u8; 3]| [r, g, b, 255]);
+            assert_eq!(pair, expected, "{color:?}");
+        }
+        // Alpha is kept, and `currentcolor` ignores the colour altogether.
+        assert_eq!(bytes(bevel([0.2, 0.4, 0.8, 0.5], false))[0][3], 128);
+        assert_eq!(
+            bytes(bevel([1.0, 0.0, 0.0, 0.0], true)),
+            [[154, 154, 154, 255], [238, 238, 238, 255]]
+        );
     }
 
     #[test]

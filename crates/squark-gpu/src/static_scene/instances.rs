@@ -18,7 +18,7 @@ use squark_types::{
 
 use super::{
     background::{Tile, tile},
-    color::{RAMP_WIDTH, gradient_ramp, srgb},
+    color::{RAMP_WIDTH, bevel, gradient_ramp, srgb},
     depth,
     paths::Paths,
     resources::{Resources, texture},
@@ -85,6 +85,15 @@ impl Instance {
         self.flags[3] = kind | ((repeating as u32) << 2);
         self.params = params;
         self.extra[..2].copy_from_slice(&range);
+    }
+
+    /// The colours of the inner halves of groove and ridge sides. Borders
+    /// sample no image, so they use the sampling fields.
+    fn inner_half_colors(&mut self, [top, right, bottom, left]: [[f32; 4]; 4]) {
+        self.texels = top;
+        self.sample_rect = right;
+        self.tile = bottom;
+        self.period = left;
     }
 
     fn inner(&mut self, shape: RoundedRect) {
@@ -179,7 +188,9 @@ fn border_instance(
     draw.shape(outer);
     draw.inner(inner);
     draw.extra = sides.map(|side| border_style(side.style) as f32);
-    draw.colors = sides.map(|side| srgb(side.color));
+    let colors: [_; 4] = std::array::from_fn(|index| side_colors(sides[index], index));
+    draw.colors = colors.map(|[outer, _]| outer);
+    draw.inner_half_colors(colors.map(|[_, inner]| inner));
     Some(draw)
 }
 
@@ -653,6 +664,35 @@ fn scissor_rect(current: [u32; 4], rect: Rect, world: Matrix, scale: f32) -> [u3
     let y0 = (a[1].min(b[1]).floor() as u32).clamp(y, y + height);
     let y1 = (a[1].max(b[1]).ceil() as u32).clamp(y, y + height);
     [x0, y0, x1 - x0, y1 - y0]
+}
+
+/// The colours of the outer and inner halves of the side at `index`, in
+/// top, right, bottom, left order. Only groove and ridge sides differ.
+fn side_colors(side: squark_paint::BorderSide, index: usize) -> [[f32; 4]; 2] {
+    let color = srgb(side.color);
+    if !side.is_bevel() {
+        return [color; 2];
+    }
+    // Chromium draws a groove or ridge no wider than 1px in its own colour,
+    // at every device scale.
+    if matches!(side.style, BorderStyle::Groove | BorderStyle::Ridge) && side.width <= 1.0 {
+        let plain = if side.current_color {
+            bevel(color, true)[1]
+        } else {
+            color
+        };
+        return [plain; 2];
+    }
+    let [dark, light] = bevel(color, side.current_color);
+    let top_or_left = index == 0 || index == 3;
+    let sunken = matches!(side.style, BorderStyle::Inset | BorderStyle::Groove);
+    let outer = if top_or_left == sunken { dark } else { light };
+    let inner = match side.style {
+        BorderStyle::Groove | BorderStyle::Ridge if outer == dark => light,
+        BorderStyle::Groove | BorderStyle::Ridge => dark,
+        _ => outer,
+    };
+    [outer, inner]
 }
 
 fn border_style(style: BorderStyle) -> u32 {

@@ -238,12 +238,24 @@ pub struct BorderSide {
     pub width: f32,
     pub style: BorderStyle,
     pub color: PaintColor,
+    /// The colour came from the `currentcolor` keyword, which Chromium's
+    /// inset, outset, groove and ridge borders replace with a fixed grey.
+    pub current_color: bool,
 }
 
 impl BorderSide {
+    /// Whether the side shades its colour into a three-dimensional bevel.
+    pub fn is_bevel(self) -> bool {
+        matches!(
+            self.style,
+            BorderStyle::Groove | BorderStyle::Ridge | BorderStyle::Inset | BorderStyle::Outset
+        )
+    }
+
     fn visible(self) -> bool {
+        // A `currentcolor` bevel is opaque grey whatever the text colour.
         self.width > 0.0
-            && self.color.rgba[3] > 0.0
+            && (self.color.rgba[3] > 0.0 || self.current_color && self.is_bevel())
             && !matches!(self.style, BorderStyle::None | BorderStyle::Hidden)
     }
 }
@@ -254,6 +266,7 @@ impl Default for BorderSide {
             width: 0.0,
             style: BorderStyle::None,
             color: PaintColor::srgb([0.0; 4]),
+            current_color: false,
         }
     }
 }

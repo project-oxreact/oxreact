@@ -324,8 +324,9 @@ fn style(fragment: &css::Fragment, active: bool) -> input::PaintValues {
             })
             .collect(),
         radii: radii(box_paint.radii, border.size),
-        border: std::array::from_fn(|i| {
-            border_side(edges(box_paint.border)[i], edges(fragment.border)[i])
+        border: std::array::from_fn(|i| BorderSide {
+            current_color: edges(box_paint.border_current_color)[i],
+            ..border_side(edges(box_paint.border)[i], edges(fragment.border)[i])
         }),
         outline: (box_paint.outline.width > 0.0).then(|| input::Outline {
             side: border_side(box_paint.outline.side, box_paint.outline.width),
@@ -692,6 +693,7 @@ pub(crate) fn border_side(side: css::BorderSide, width: f32) -> BorderSide {
         style,
         width,
         color: color(side.color),
+        current_color: false,
     }
 }
 
