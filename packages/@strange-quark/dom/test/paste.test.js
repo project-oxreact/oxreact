@@ -242,3 +242,28 @@ test("on macOS only Command+A selects all", () => {
     assert.equal(result.selection.anchorOffset, expected, `${os} ${modifier}`);
   }
 });
+
+test("execCommand selects all without a user gesture", () => {
+  const { document, selection, events } = marked(host("on|e"), [tree("p", {}, "after")]);
+  assert.deepEqual([document.queryCommandSupported("SelectAll"), document.queryCommandEnabled("selectAll")], [true, true]);
+  assert.equal(document.execCommand("selectAll"), true);
+  assert.deepEqual(selected(selection), ["one", 0, "one", 3]);
+  assert.deepEqual(events.map(event => [event.type, event.target.id]), [["selectstart", "h"]]);
+
+  const field = page([tree("input", { id: "i", value: "abc" })]);
+  field.byId("i").focus();
+  field.byId("i").setSelectionRange(1, 1);
+  assert.equal(field.document.execCommand("selectAll"), true);
+  assert.deepEqual([field.byId("i").selectionStart, field.byId("i").selectionEnd], [0, 3]);
+
+  const whole = page([tree("p", {}, "a"), tree("p", {}, "b")]);
+  assert.equal(whole.document.execCommand("selectAll"), true);
+  assert.deepEqual(selected(whole.selection), ["a", 0, "b", 1]);
+
+  const empty = page([host()]);
+  empty.byId("h").focus();
+  assert.deepEqual([empty.document.queryCommandEnabled("selectAll"), empty.document.execCommand("selectAll")], [false, false]);
+
+  const detached = whole.document.implementation.createHTMLDocument("");
+  assert.deepEqual([detached.queryCommandSupported("selectAll"), detached.execCommand("selectAll")], [false, false]);
+});

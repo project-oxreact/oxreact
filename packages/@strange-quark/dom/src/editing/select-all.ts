@@ -44,19 +44,26 @@ function edgeWithin(parent: Node, last: boolean): Point | null {
   return null;
 }
 
-/**
- * Chromium's Select All: the contents of the editing host that has the focus
- * or the selection, and otherwise of the page.
- */
-export function selectAllContents(document: Document, focused: Element | null, time: number): void {
-  const selection = documentSelection(document);
-  const host = outermostHost(focused) ?? outermostHost(selection.anchorNode);
+/** What Select All would take, or null when a host has nothing to select. */
+export function selectAllRange(document: Document, focused: Element | null): { root: Node; start: Point; end: Point } | null {
+  const host = outermostHost(focused) ?? outermostHost(documentSelection(document).anchorNode);
   const root = host ?? document.body ?? document.documentElement;
-  if (root === null) return;
+  if (root === null) return null;
   const start: Point = edgeWithin(root, false) ?? [root, 0];
   const end: Point = edgeWithin(root, true) ?? [root, 0];
-  // A host with nothing to select keeps its caret.
-  if (host !== null && start[0] === end[0] && start[1] === end[1]) return;
-  if (!dispatchTrustedEvent(root, new Event("selectstart", { bubbles: true, cancelable: true, composed: true }), time)) return;
-  if (root.isConnected) selection.setBaseAndExtent(...start, ...end);
+  return host !== null && start[0] === end[0] && start[1] === end[1] ? null : { root, start, end };
+}
+
+/**
+ * Chromium's Select All: the contents of the editing host that has the focus
+ * or the selection, and otherwise of the page. False when an empty host keeps
+ * its caret.
+ */
+export function selectAllContents(document: Document, focused: Element | null, time: number): boolean {
+  const range = selectAllRange(document, focused);
+  if (range === null) return false;
+  const { root, start, end } = range;
+  if (dispatchTrustedEvent(root, new Event("selectstart", { bubbles: true, cancelable: true, composed: true }), time) &&
+      root.isConnected) documentSelection(document).setBaseAndExtent(...start, ...end);
+  return true;
 }

@@ -183,7 +183,7 @@ test("document.execCommand and queryCommand helpers return false", () => {
   assert.throws(() => doc.queryCommandSupported(), TypeError);
   assert.throws(() => doc.queryCommandEnabled(), TypeError);
 
-  for (const command of ["copy", "cut", "paste", "bold", "selectAll", "unknownCommand"]) {
+  for (const command of ["copy", "cut", "paste", "bold", "unknownCommand"]) {
     assert.equal(doc.execCommand(command), false);
     assert.equal(doc.queryCommandSupported(command), false);
     assert.equal(doc.queryCommandEnabled(command), false);
