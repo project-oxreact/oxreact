@@ -1469,7 +1469,15 @@ fn run_render(
                     }
                 }
             }
-            Ok(Command::Demand) => request_frame = channel.wake.requested(),
+            Ok(Command::Demand) => {
+                // A blink arriving during a pending presentation can wake the
+                // next redraw after latching without resetting an idle probe.
+                request_frame = if pending.is_some() {
+                    channel.wake.work_requested()
+                } else {
+                    channel.wake.requested()
+                };
+            }
             Ok(Command::Input {
                 task,
                 mouse,
@@ -1688,7 +1696,8 @@ fn run_render(
             || animating
             || (!channel.busy() && !probes.is_empty());
         if let Some(wait) = &mut idle {
-            let quiet = !request_frame && !pipeline.input.pending() && !channel.wake.requested();
+            let quiet =
+                !request_frame && !pipeline.input.pending() && !channel.wake.work_requested();
             // Reusing a scene while an idle-probe tick is in flight does not
             // interrupt a run of quiet commits.
             if wait.presented(presentation.published_hits && !channel.busy(), quiet) {
@@ -1715,7 +1724,7 @@ fn run_render(
         } else if presentation.published_hits && !proxy.send(WindowUpdate::Presented) {
             break;
         }
-        if request_frame {
+        if request_frame || channel.wake.requested() {
             document_redraw = true;
             if !wake_window(proxy, &clock, tick) {
                 break;

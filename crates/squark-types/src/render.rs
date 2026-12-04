@@ -5,7 +5,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
         mpsc,
     },
     time::Instant,
@@ -38,31 +38,61 @@ pub struct FrameTick {
     pub viewport: Viewport,
 }
 
+/// A coalesced frame request. The host can retain these bits until its tick.
+/// CaretBlink needs presentation; all other reasons interrupt idle waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FrameRequest {
+    CaretBlink = 1,
+    Work = 2,
+    Observer = 4,
+    Invalidation = 8,
+    Scroll = 16,
+    Animation = 32,
+    AnimationFrame = 64,
+    Mutation = 128,
+}
+
 /// Coalesces document redraw requests until the next tick begins.
 #[derive(Clone)]
 pub struct FrameDemand(Arc<Demand>);
 
 struct Demand {
-    requested: AtomicBool,
-    redraw: Box<dyn Fn() + Send + Sync>,
+    requested: AtomicU8,
+    redraw: Box<dyn Fn(FrameRequest) + Send + Sync>,
 }
 
 impl FrameDemand {
     pub fn new(redraw: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::with_reason(move |_| redraw())
+    }
+
+    pub fn with_reason(redraw: impl Fn(FrameRequest) + Send + Sync + 'static) -> Self {
         Self(Arc::new(Demand {
-            requested: AtomicBool::new(false),
+            requested: AtomicU8::new(0),
             redraw: Box::new(redraw),
         }))
     }
 
     pub fn request_frame(&self) {
-        if !self.0.requested.swap(true, Ordering::AcqRel) {
-            (self.0.redraw)();
+        self.request(FrameRequest::Work);
+    }
+
+    pub fn request(&self, reason: FrameRequest) {
+        // Publish the first work source, including an upgrade from a blink.
+        // Further sources in the same tick do not need another wake.
+        let priority = if reason == FrameRequest::CaretBlink {
+            1
+        } else {
+            2
+        };
+        if self.0.requested.fetch_max(priority, Ordering::AcqRel) < priority {
+            (self.0.redraw)(reason);
         }
     }
 
     pub fn begin_tick(&self) {
-        self.0.requested.store(false, Ordering::Release);
+        self.0.requested.store(0, Ordering::Release);
     }
 }
 

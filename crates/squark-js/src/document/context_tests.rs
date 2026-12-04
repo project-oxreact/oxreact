@@ -219,23 +219,18 @@ fn documents_on_one_isolate_have_separate_constructors_journals_and_selectors() 
 #[test]
 fn window_turns_drive_live_children_and_discard_retired_work() {
     use super::{DocumentRunner, InitialViewport};
-    use std::{
-        cell::Cell,
-        sync::atomic::{AtomicUsize, Ordering},
-        time::Duration,
-    };
+    use squark_types::render::{FrameDemand, FrameRequest};
+    use std::{cell::Cell, sync::Mutex, time::Duration};
 
     crate::initialize_test_v8();
     let logs = [RefCell::default(), RefCell::default(), RefCell::default()];
     let mut init = document(&logs[0], false);
     let tick = init.options.initial_tick;
     let now = Rc::new(Cell::new(tick.vsync));
-    let redraws = Arc::new(AtomicUsize::default());
-    init.options.frame_demand = squark_types::render::FrameDemand::new({
+    let redraws = Arc::new(Mutex::new(Vec::new()));
+    init.options.frame_demand = FrameDemand::with_reason({
         let redraws = redraws.clone();
-        move || {
-            redraws.fetch_add(1, Ordering::Relaxed);
-        }
+        move |reason| redraws.lock().unwrap().push(reason)
     });
     let mut runner = DocumentRunner::new(
         init.options,
@@ -286,7 +281,7 @@ fn window_turns_drive_live_children_and_discard_retired_work() {
     }
     assert_eq!(runner.next_wakeup(), Some(Duration::ZERO));
     runner.run_ready().unwrap();
-    assert_eq!(redraws.load(Ordering::Relaxed), 1);
+    assert_eq!(redraws.lock().unwrap().len(), 1);
     for child in &mut runner.children {
         runner.isolate.enter(child, |scope, _| {
             assert!(eval(scope, "events.includes('fetch') && events.filter(x => x !== 'fetch').join() === 'one,micro,two,micro'").is_true());
@@ -319,7 +314,7 @@ fn window_turns_drive_live_children_and_discard_retired_work() {
         .unwrap();
     runner.run_ready().unwrap();
     assert_eq!(
-        redraws.load(Ordering::Relaxed),
+        redraws.lock().unwrap().len(),
         2,
         "child requested another frame"
     );
@@ -343,11 +338,18 @@ fn window_turns_drive_live_children_and_discard_retired_work() {
     assert_eq!(runner.next_wakeup(), Some(Duration::from_millis(500)));
     now.set(now.get() + Duration::from_millis(500));
     runner.run_ready().unwrap();
-    assert_eq!(redraws.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        *redraws.lock().unwrap(),
+        [
+            FrameRequest::AnimationFrame,
+            FrameRequest::AnimationFrame,
+            FrameRequest::CaretBlink
+        ]
+    );
     assert!(
         runner.next_wakeup().is_none(),
         "wait for the requested frame"
     );
     runner.run_ready().unwrap();
-    assert_eq!(redraws.load(Ordering::Relaxed), 3);
+    assert_eq!(redraws.lock().unwrap().len(), 3);
 }

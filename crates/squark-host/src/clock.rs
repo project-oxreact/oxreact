@@ -3,10 +3,10 @@
 use std::time::{Duration, Instant};
 
 use squark_js::document::DocumentTask;
-use squark_types::render::{FrameDemand, FrameTick, Viewport};
+use squark_types::render::{FrameDemand, FrameRequest, FrameTick, Viewport};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU8, Ordering},
     mpsc::Sender,
 };
 
@@ -144,29 +144,37 @@ impl FrameClock {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct FrameWake(Arc<AtomicBool>);
+pub(crate) struct FrameWake(Arc<AtomicU8>);
 
 impl FrameWake {
     pub fn pair(notify: impl Fn() + Send + Sync + 'static) -> (Self, FrameDemand) {
         let wake = Self::default();
         let pending = Arc::clone(&wake.0);
-        let demand = FrameDemand::new(move || {
-            pending.store(true, Ordering::Release);
+        let demand = FrameDemand::with_reason(move |reason| {
+            pending.fetch_or(reason as u8, Ordering::Release);
             notify();
         });
         (wake, demand)
     }
 
     pub fn requested(&self) -> bool {
+        self.0.load(Ordering::Acquire) != 0
+    }
+
+    pub fn work_requested(&self) -> bool {
+        self.pending_reasons() & !(FrameRequest::CaretBlink as u8) != 0
+    }
+
+    pub fn pending_reasons(&self) -> u8 {
         self.0.load(Ordering::Acquire)
     }
 
     pub fn require_tick(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.fetch_or(FrameRequest::Work as u8, Ordering::Release);
     }
 
     pub fn begin_tick(&self) {
-        self.0.store(false, Ordering::Release);
+        self.0.store(0, Ordering::Release);
     }
 }
 
@@ -252,6 +260,28 @@ mod tests {
             scale: 1.0,
             epoch,
         }
+    }
+
+    #[test]
+    fn blink_requests_a_tick_but_only_app_work_interrupts_idle() {
+        let (wake, demand) = FrameWake::pair(|| {});
+        demand.request(FrameRequest::CaretBlink);
+        assert!(wake.requested());
+        assert!(!wake.work_requested());
+
+        demand.request(FrameRequest::Mutation);
+        assert!(wake.work_requested());
+        assert_eq!(
+            wake.pending_reasons(),
+            FrameRequest::CaretBlink as u8 | FrameRequest::Mutation as u8
+        );
+        wake.begin_tick();
+        demand.begin_tick();
+        assert!(!wake.requested());
+
+        demand.request_frame();
+        demand.request(FrameRequest::CaretBlink);
+        assert!(wake.work_requested());
     }
 
     #[test]
