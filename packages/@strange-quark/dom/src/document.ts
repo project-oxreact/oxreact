@@ -3003,21 +3003,32 @@ function applyEditHistory(control: TextControl, redo: boolean, time: number): bo
   return false;
 }
 
+/**
+ * Pasted text as a field takes it: a textarea ends its lines with a line
+ * feed, and an input turns them into spaces, dropping those at the end.
+ */
+function pastedText(control: TextControl, text: string): string {
+  return implementsNode(control, HTMLTextAreaElement) ? text.replace(/\r\n?/g, "\n") :
+    text.replace(/[\r\n]+$/, "").replace(/\r\n?|\n/g, " ");
+}
+
 function editText(control: TextControl, range: { start: number; end: number }, data: string | null, inputType: string, time: number): boolean {
   const before = editState(control);
   const value = before.value;
   const { start, end } = range;
   const length = control.getAttribute("maxlength")?.trim().match(/^\d+/)?.[0];
-  if (data !== null && length !== undefined && value.length - (end - start) + data.length > Number(length)) return false;
+  // beforeinput reports a paste as the clipboard has it, input as it entered.
+  const inserted = data !== null && inputType === "insertFromPaste" ? pastedText(control, data) : data;
+  if (inserted !== null && length !== undefined && value.length - (end - start) + inserted.length > Number(length)) return false;
   const inputData = inputType === "insertText" || inputType === "insertFromPaste" ? data : null;
   if (!textBeforeInput(control, inputType, inputData, false, time)) return true;
   if (!editable(control) || control.value !== value) return false;
-  const replacement = data ?? "";
+  const replacement = inserted ?? "";
   if (replaceText(control, start, end, replacement)) {
     const caret = Math.min(start + replacement.length, control.value.length);
     setTextSelection(control, caret, caret, undefined, false);
     rememberEdit(control, before, inputType, time);
-    textInput(control, inputType, inputData, false, time);
+    textInput(control, inputType, inputData === null ? null : inserted, false, time);
   }
   return false;
 }

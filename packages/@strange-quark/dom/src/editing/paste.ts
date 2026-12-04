@@ -406,7 +406,7 @@ export function pasteIntoHost(target: Element, text: string | null, html: string
   const normalized = text?.replace(/\r\n?/g, "\n") ?? "";
   const init = {
     inputType: "insertFromPaste", bubbles: true, composed: true,
-    ...(plaintext ? { data: normalized } : { dataTransfer: transfer() }),
+    ...(plaintext ? { data: text } : { dataTransfer: transfer() }),
   };
   const targetRanges = plaintext ? [] : [new StaticRange(clip.range)];
   if (!dispatchTrustedEvent(target, new InputEvent("beforeinput", { ...init, cancelable: true, targetRanges }), time)) return;
@@ -427,5 +427,5 @@ export function pasteIntoHost(target: Element, text: string | null, html: string
     if (pasted.html) for (const node of added) if (node.parentNode !== null) simplifyStyles(node);
     selection.collapse(...mergeText(texts, caret));
   }
-  dispatchTrustedEvent(host, new InputEvent("input", init), time);
+  dispatchTrustedEvent(host, new InputEvent("input", plaintext ? { ...init, data: normalized } : init), time);
 }

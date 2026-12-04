@@ -267,3 +267,20 @@ test("execCommand selects all without a user gesture", () => {
   const detached = whole.document.implementation.createHTMLDocument("");
   assert.deepEqual([detached.queryCommandSupported("selectAll"), detached.execCommand("selectAll")], [false, false]);
 });
+
+test("a pasted line ending reaches fields as Chromium's do", async () => {
+  for (const [tag, value, entered] of [["textarea", "a\r\nb\rc\n", "a\nb\nc\n"], ["input", "\na\n\nb\r\n", " a  b"]]) {
+    const result = page([tree(tag, { id: "f" })]);
+    const field = result.byId("f");
+    field.focus();
+    result.events.length = 0;
+    await result.paste(text(value));
+    assert.equal(field.value, entered);
+    assert.equal(field.selectionStart, entered.length);
+    assert.deepEqual(result.events.filter(event => event.type !== "paste" && event.type !== "selectstart")
+      .map(event => event.data), [value, entered]);
+  }
+  const { root, events } = await pasted(tree("div", { id: "h", contenteditable: "plaintext-only" }, "|"), text("a\r\nb"));
+  assert.equal(root.textContent, "a\nb");
+  assert.deepEqual(events.map(event => event.data), [undefined, "a\r\nb", "a\nb"]);
+});
