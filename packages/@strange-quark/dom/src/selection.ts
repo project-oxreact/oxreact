@@ -45,6 +45,17 @@ function stateOf(document: Document): State {
   return state;
 }
 
+/** What a range reads as on screen, which a Range's own text content is not. */
+function renderedText(range: Range): string {
+  try {
+    return nativeRead(range.startContainer, 18, [range.startOffset, nodeId(range.endContainer), range.endOffset]) as string;
+  } catch (error) {
+    // A DOM without layout has only the range's text content.
+    if (error instanceof DOMException && error.name === "NotSupportedError") return range.toString();
+    throw error;
+  }
+}
+
 /** The document's selection object. Internal to squark-dom; Document.getSelection() checks the browsing context. */
 export function documentSelection(document: Document): Selection {
   const state = stateOf(document);
@@ -487,6 +498,6 @@ export class Selection {
     const range = current(state);
     if (range === null) return "";
     if (state.control !== null) return controlText(state.control, state.inControl);
-    return range.toString();
+    return range.collapsed ? "" : renderedText(range);
   }
 }

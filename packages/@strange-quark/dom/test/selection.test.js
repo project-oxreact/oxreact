@@ -458,3 +458,30 @@ test("an extension publishes its canonical anchor and focus in a single record",
   selection.modify("extend", "forward", "character");
   assert.deepEqual(records, [{ anchor: id, anchorOffset: 0, focus: id, focusOffset: 1, caret: false, host: 0, upstream: true }]);
 });
+
+test("a document selection reads as the engine renders it, and a Range as its nodes hold it", () => {
+  const window = {};
+  const journal = new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES);
+  const document = bootstrapDocument(journal, 1, 0, []);
+  installDOM(window, document);
+  const host = document.appendChild(document.createElement("div"));
+  const first = host.appendChild(document.createTextNode("  one "));
+  host.appendChild(document.createElement("br"));
+  const last = host.appendChild(document.createTextNode("two"));
+  const queries = [];
+  installDocumentBindings(window, document, {
+    query(kind, id, argument) {
+      queries.push([kind, id, argument]);
+      return "one\ntwo";
+    },
+    postTask: queueMicrotask,
+  });
+  const selection = document.getSelection();
+  selection.setBaseAndExtent(last, 3, first, 0);
+  assert.equal(selection.toString(), "one\ntwo");
+  assert.deepEqual(queries, [[18, nodeId(first), [0, nodeId(last), 3]]]);
+  assert.equal(selection.getRangeAt(0).toString(), "  one two");
+  selection.collapse(first, 1);
+  assert.equal(selection.toString(), "");
+  assert.equal(queries.length, 1);
+});
