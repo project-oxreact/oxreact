@@ -213,8 +213,9 @@ each `@strange-quark/cli-<os>-<cpu>` package.
   animations/transitions, CSS-in-JS, custom elements and Shadow DOM,
   constructable stylesheets, `@font-face`, text editing and IME, wheel/keyboard
   scrolling, visible scrollbars styled with `scrollbar-color` or
-  `::-webkit-scrollbar`, mouse and keyboard text selection, HTML drag and drop
-  with painted drag images, and `squark dev` HMR.
+  `::-webkit-scrollbar`, mouse and keyboard text selection with copy, cut,
+  paste and select all, HTML drag and drop with painted drag images, and
+  `squark dev` HMR.
 - **Desktop integration:** several windows that message each other and share
   storage, same-origin iframes, menu bars on every platform, files dropped from
   other apps, and app and window icons from `squark.config`.

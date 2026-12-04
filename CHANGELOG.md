@@ -12,6 +12,15 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+0.4.0 is for apps with more than one view: several native windows that
+message each other and share storage, same-origin iframes, menu bars on
+every platform, visible and styleable scrollbars, files dropped from other
+apps, and text that can be selected, copied, cut and pasted. Each is
+compared with Chromium on the same platform, and the release passed its
+manual checks on Linux, macOS and Windows.
+
 ### Added
 
 - **Several native windows.** `window.open("/editor", "editor")` opens an
@@ -75,9 +84,9 @@ packages) and the Rust crates share one version number.
   when dropped, and only if a `dragover` listener called
   `preventDefault()`, as in Chromium. Drops reach iframes in child
   coordinates, with Chromium's event order when the pointer moves between
-  frames. On Wayland the position follows the pointer during the drag; on
-  X11, macOS and Windows it is read when the drag enters and when it
-  drops, because winit reports no motion in between. Text, URLs,
+  frames. The position follows the pointer during the drag; on X11, macOS
+  and Windows, where winit reports no motion between enter and drop, the
+  runtime reads the cursor every frame while a drag hovers. Text, URLs,
   directories and dragging out to other apps are not supported yet.
 - **Painted drag images.** Dragging a `draggable` element shows a
   translucent image of it under the pointer, at the point where it was
@@ -102,8 +111,22 @@ packages) and the Rust crates share one version number.
   `::selection` and `caret-color` paint, only the focused document's
   caret blinks, and an unfocused frame or window shows the inactive
   selection colours. Selection pixels match Chromium on Linux and macOS.
-  Typing, deletion, formatting and IME composition inside editing hosts
-  come in a later release.
+  A selection never crosses an editing host's edge, and a mouse or script
+  selection in a host focuses it, as in Chromium. Typing, deletion,
+  formatting and IME composition inside editing hosts come in a later
+  release.
+- **Copy, cut, paste and select all.** Cmd+C or Ctrl+C and
+  `execCommand("copy")` copy a selection in the page or an editing host
+  as `text/plain` and `text/html`, on the system clipboard too, with
+  Windows line endings on Windows as Chromium writes them. Cut and paste
+  work in editing hosts with Chromium's `beforeinput` and `input` events;
+  pasted HTML loses its scripts and event handlers. Cmd+A or Ctrl+A and
+  `execCommand("selectAll")` select an editing host's contents, or the
+  page. On macOS, Ctrl+A and Ctrl+E move to the ends of the paragraph.
+  Same-origin iframes use their window's clipboard.
+- **Focus across frames.** `iframe.contentWindow.focus()` and
+  `window.focus()` move the keyboard between frames with Chromium's
+  `blur`, `focusout` and `focus` order.
 - **Test control for windows and drops.** Test control lists windows,
   drives input and captures frames by window ID, requests a close for one
   window, and sends file drops (`input.drop`; `dropHover()`,
@@ -126,6 +149,18 @@ packages) and the Rust crates share one version number.
   store. A burst of 1,000 writes takes 26 ms on Linux, down from 245 ms.
 - **Linux builds with an `icon`** write `<name>.png` and `<name>.desktop`
   beside the binary, and later packs of `dist/` leave them out.
+- **`Selection.toString()` returns the rendered text,** with line breaks
+  for `<br>`, blocks and paragraphs and tabs between table cells, as in
+  Chromium. `Range.toString()` stays the nodes' own text.
+- **Text fields are as wide as Chromium's** at every display scale and
+  for `sans-serif`, `serif` and `monospace`. A default `<input>` was 7px
+  wider on a Windows display at 200%.
+- **Inset, outset, groove and ridge borders shade as in Chromium.** The
+  default iframe border is a grey bevel instead of solid black.
+- **Windows scrollbar arrows** are rounded triangles, like Chromium's.
+- **On Windows, a drag past an editing host's top or bottom** keeps the
+  pointer's horizontal position, as Chromium does there; macOS and Linux
+  move to the host's start or end.
 
 ### Fixed
 
@@ -140,6 +175,19 @@ packages) and the Rust crates share one version number.
 - Garbage collection could release the first child inserted into a
   document created by script (with `DOMParser`, `createHTMLDocument` or
   `new Document()`) while it was still attached, terminating the runtime.
+- On Windows, text typed by auto-type tools, password managers and remote
+  input (`SendInput` Unicode packets) was dropped.
+- On Windows, the wheel and clicks were ignored after the pointer left the
+  window and came back to the same pixel, as after a title bar click,
+  until it moved.
+- End on a soft-wrapped line stopped before the wrapping space, and Right
+  at the wrap seemed to do nothing. Both now move as in Chromium.
+- On macOS, Shift with Option or Cmd arrows extends a selection as
+  Chromium does there: line and document moves grow it towards the arrow,
+  and word moves stop at the anchor.
+- An absolutely positioned inline after a trailing `<br>` got no box.
+- Moving to the start or end of a paragraph went past `<br>` and line
+  breaks to the ends of the whole block.
 
 ## [0.3.0] - 2026-12-01
 
@@ -443,7 +491,8 @@ Windows (x64, arm64).
 - `--third-party-notices` on every runtime and app, and
   `THIRD_PARTY_NOTICES.txt` in every binary package.
 
-[Unreleased]: https://github.com/project-strange-quark/strange-quark/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/project-strange-quark/strange-quark/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/project-strange-quark/strange-quark/releases/tag/v0.1.0
