@@ -42,6 +42,22 @@ const cases = [
     "e.focus();" + select("c.firstChild", 0, "c.firstChild", 3)],
   ["x", "<p id=o>out</p><div contenteditable id=e>alpha</div>", select("o.firstChild", 1, "e.firstChild", 2)],
   ["x", "<p id=o>out</p><input id=i value=abcdef>", "i.focus();i.setSelectionRange(1,3)"],
+  ["c", "<div contenteditable id=e>alpha<br>beta</div>", "e.focus();getSelection().selectAllChildren(e)"],
+  ["c", "<textarea id=i>x\ny</textarea>", "i.focus();i.select()"],
+];
+
+// Chromium's clipboard is read through a field, which ends every line with a
+// line feed, so squark's text is compared the same way.
+const lines = text => text.replace(/\r\n/g, "\n");
+
+// Read raw, the plain text of a copy ends its lines as the platform does. On
+// Windows these are the CF_UNICODETEXT contents measured after Ctrl+C in headed
+// Chrome for Testing 159.
+const eol = process.platform === "win32" ? "\r\n" : "\n";
+const raw = [
+  ["<div><p id=a>one</p><p id=c>two</p></div>", select("a.firstChild", 1, "c.firstChild", 2), `ne${eol}${eol}tw`],
+  ["<div contenteditable id=e>alpha<br>beta</div>", "e.focus();getSelection().selectAllChildren(e)", `alpha${eol}beta`],
+  ["<textarea id=i>x\ny</textarea>", "i.focus();i.select()", `x${eol}y`],
 ];
 
 const setup = (markup, prepare) => `(() => {
@@ -114,8 +130,8 @@ test("copy and cut take the document selection as Chromium does", {
 
     for (const [key, markup, prepare] of cases) {
       const expected = await inChromium(key, markup, prepare);
-      const { html, ...actual } = await inSquark(key, markup, prepare);
-      assert.deepEqual(actual, expected, `${key} ${markup} ${prepare}`);
+      const { html, text, ...actual } = await inSquark(key, markup, prepare);
+      assert.deepEqual({ ...actual, text: lines(text) }, expected, `${key} ${markup} ${prepare}`);
     }
 
     // A frame's selection copies and cuts too.
@@ -142,7 +158,11 @@ test("copy and cut take the document selection as Chromium does", {
       await driver.waitForIdle(2);
       const { items } = await driver.request("clipboard.read", {});
       const plain = Buffer.from(items.find(item => item.mime === "text/plain").base64, "base64").toString();
-      assert.deepEqual([plain, await driver.eval(content)], [text, expected], `${key} in a frame`);
+      assert.deepEqual([lines(plain), await driver.eval(content)], [text, expected], `${key} in a frame`);
+    }
+
+    for (const [markup, prepare, text] of raw) {
+      assert.equal((await inSquark("c", markup, prepare)).text, text, `raw ${markup}`);
     }
 
     const copied = await inSquark("c", "<p id=a>x <b>bold &amp; <i>it</i></b></p>",
