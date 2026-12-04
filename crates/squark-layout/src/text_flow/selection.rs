@@ -124,7 +124,7 @@ impl Flows {
         spans
     }
 
-    fn append_spans<'a>(
+    pub(super) fn append_spans<'a>(
         &'a self,
         node: NodeId,
         range: Range<u32>,
@@ -153,6 +153,13 @@ impl Flows {
             }
             out.push(flow.selection_span(node, start..end));
         }
+    }
+
+    /// Whether nothing in the node's paragraph follows its text.
+    pub(super) fn ends_paragraph(&self, node: NodeId) -> bool {
+        self.runs(node).last().is_some_and(|(_, flow, run)| {
+            run.end as usize == self.flows[*flow as usize].sources.len()
+        })
     }
 
     fn leaf_caret(&self, node: NodeId, offset: u32, upstream: bool) -> Option<(FragmentId, Rect)> {

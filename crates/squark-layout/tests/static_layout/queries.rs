@@ -2792,7 +2792,7 @@ fn document_selection_copies_selectable_spans_and_resolves_pointer_units() {
     let mut layout = LayoutEngine::default();
     layout.layout(&doc, &cascade, VIEWPORT);
     assert_eq!(layout.selection_text(&doc, (a, 0), (c, 1)), "B");
-    assert_eq!(layout.selection_text(&doc, (e, 1), (a, 0)), "B\n\nDE");
+    assert_eq!(layout.selection_text(&doc, (e, 1), (a, 0)), "B\nDE");
     assert_eq!(
         layout.selection_text(&doc, (edit_text, 0), (edit_text, 8)),
         "editable"
@@ -2820,6 +2820,71 @@ fn document_selection_copies_selectable_spans_and_resolves_pointer_units() {
         .unwrap();
     assert_eq!(layout.selection_text(&doc, (b, 0), drag.end), "B");
     assert_eq!(layout.selection_text(&doc, (b, 1), (b, 0)), "B");
+}
+
+/// The expected strings are what the pinned Chromium's `Selection.toString()`
+/// returns for the same markup.
+#[test]
+fn selection_text_breaks_lines_where_chromium_does() {
+    use super::{Cascade, LayoutEngine, Url, screen};
+    let mut f = Fixture::new("td{padding:0}.out{position:absolute}.gone{display:none}");
+    let root = f.element(BODY, "div", &[]);
+    let start = id(root);
+    f.text(root, "  alpha \n  <  ");
+    f.element(root, "br", &[]);
+    f.element(root, "br", &[]);
+    // An out-of-flow box breaks no line of its own.
+    f.text(root, "in");
+    let inline = f.element(root, "span", &[("class", "out")]);
+    f.text(inline, "out");
+    let gone = f.element(root, "span", &[("class", "gone")]);
+    f.text(gone, "gone");
+    let paragraph = f.element(root, "p", &[]);
+    f.text(paragraph, "p");
+    let empty = f.element(root, "div", &[]);
+    f.element(empty, "br", &[]);
+    let table = f.element(root, "table", &[]);
+    let body = f.element(table, "tbody", &[]);
+    for cells in [["a", "b"], ["c", ""]] {
+        let row = f.element(body, "tr", &[]);
+        for cell in cells {
+            let td = f.element(row, "td", &[]);
+            if !cell.is_empty() {
+                f.text(td, cell);
+            }
+        }
+    }
+    let last = f.element(root, "div", &[]);
+    f.text(last, "z");
+    f.element(last, "br", &[]);
+    let after = f.element(BODY, "div", &[]);
+    f.text(after, "after");
+    let pack = f.pack();
+    let media = screen(VIEWPORT.width, VIEWPORT.height, 1.0);
+    let (mut doc, _, mut cascade) = Cascade::from_pack(
+        &pack,
+        Url::parse("https://app.test/").unwrap(),
+        media.clone(),
+    )
+    .unwrap();
+    cascade.update(&mut doc, media).unwrap();
+    let mut layout = LayoutEngine::default();
+    layout.layout(&doc, &cascade, VIEWPORT);
+    let children = |node| doc.children(node).unwrap().len() as u32;
+    let all = "alpha <\n\ninout\np\n\n\na\tb\nc\t\nz";
+    assert_eq!(
+        layout.selection_text(&doc, (start, 0), (start, children(start))),
+        all
+    );
+    // Only a range that goes on takes the break after its last block.
+    assert_eq!(
+        layout.selection_text(&doc, (start, 0), (id(BODY), 1)),
+        format!("{all}\n")
+    );
+    assert_eq!(
+        layout.selection_text(&doc, (id(last), 0), (id(last), 2)),
+        "z"
+    );
 }
 
 #[test]
