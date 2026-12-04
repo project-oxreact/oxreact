@@ -3693,3 +3693,65 @@ fn only_windows_keeps_the_horizontal_position_past_the_first_and_last_lines() {
         }
     }
 }
+
+#[test]
+fn caret_move_ends_a_paragraph_at_line_breaks() {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new("body{margin:0;font:20px/26px monospace} pre{margin:0}");
+    let host = f.element(BODY, "section", &[("contenteditable", "")]);
+    f.text(host, "abc");
+    let a = f.next;
+    f.element(host, "br", &[]);
+    f.text(host, "defgh");
+    let b = f.next;
+    f.element(host, "br", &[]);
+    f.element(host, "br", &[]);
+    f.text(host, "ij");
+    let pre = f.element(host, "pre", &[]);
+    f.text(pre, "kl\nmn");
+    let c = f.next;
+    let pack = f.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    for (node, offset, start, end) in [
+        (a, 1, 0, 3),
+        (a, 0, 0, 3),
+        (a, 3, 0, 3),
+        (b, 2, 0, 5),
+        (b, 0, 0, 5),
+        (b, 5, 0, 5),
+        (c, 4, 3, 5),
+        (c, 3, 3, 5),
+        (c, 2, 0, 2),
+    ] {
+        let from = CaretPosition {
+            node: id(node),
+            offset,
+            affinity: Affinity::Downstream,
+        };
+        for (direction, expected) in [(D::Backward, start), (D::Forward, end)] {
+            let query = CaretMove {
+                anchor: from,
+                from,
+                scope: Some(id(host)),
+                alter: CaretAlter::Move,
+                direction,
+                granularity: G::ParagraphBoundary,
+                x_hint: None,
+            };
+            let QueryValue::CaretMove(Some(moved)) =
+                engine.query(&input(), Query::CaretMove(query)).unwrap()
+            else {
+                panic!("missing {query:?}")
+            };
+            assert_eq!(
+                (moved.focus.node, moved.focus.offset),
+                (id(node), expected),
+                "{offset} {direction:?}"
+            );
+        }
+    }
+}

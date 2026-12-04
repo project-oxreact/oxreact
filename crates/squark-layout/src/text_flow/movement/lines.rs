@@ -208,10 +208,21 @@ impl Navigation {
                 boundary(i, false)
             }
             G::ParagraphBoundary => {
-                let i = adjacent()
-                    .take_while(|&i| in_paragraph(i))
+                // A line break, a BR or a preserved line feed, ends a
+                // paragraph too. A caret beside one stays on its own side.
+                let breaks = |i: usize| self.units[i].newline;
+                let passed = breaks(current.index) && current.end == forward;
+                let Some(i) = adjacent()
+                    .skip(usize::from(passed))
+                    .take_while(|&i| in_paragraph(i) && !breaks(i))
                     .last()
-                    .unwrap_or(current.index);
+                else {
+                    return Some(MovedCaret {
+                        canonical_anchor: None,
+                        focus: req.from,
+                        x_hint: None,
+                    });
+                };
                 boundary(i, forward && !self.units[i].visual.trimmed)
             }
             G::DocumentBoundary => {
