@@ -112,6 +112,15 @@ impl InputRouter {
                     self.mouse_event(PointerKind::Move, css, -1),
                 )
             }
+            // Winit on Windows drops a `WM_MOUSEMOVE` whose position equals the
+            // last one, so a pointer that leaves (a window covers it, or a title
+            // bar click) and returns to the same pixel reports only this event.
+            // The last position is then exact; without it wheel and clicks would
+            // be ignored until the mouse moved.
+            WindowEvent::CursorEntered { .. } => {
+                self.inside = self.mouse.is_some();
+                return None;
+            }
             WindowEvent::CursorLeft { .. } => {
                 self.inside = false;
                 let css = view.css(self.mouse?);
@@ -807,6 +816,24 @@ mod tests {
                 ..
             }
         ));
+        // Re-entering at the last position brings no `CursorMoved` on Windows.
+        let wheel = || WindowEvent::MouseWheel {
+            device_id,
+            phase: TouchPhase::Moved,
+            delta: MouseScrollDelta::LineDelta(0.0, -1.0),
+        };
+        assert!(send(wheel()).is_none());
+        assert!(send(WindowEvent::CursorEntered { device_id }).is_none());
+        let task = send(wheel()).unwrap();
+        assert_eq!(task.target, hit.target);
+        assert_eq!(
+            task.input,
+            Input::Wheel {
+                css,
+                delta: [0.0, 1.0, 0.0],
+                mode: DeltaMode::Line
+            }
+        );
 
         let viewport = Viewport {
             epoch: 6,
