@@ -176,7 +176,7 @@
         "@codemirror/view",
         "@uiw/react-codemirror"
       ],
-      "note": "Rich-text editors need contenteditable (tier 2). Selection and Range work, and a plain textarea works."
+      "note": "Rich-text editors need typing inside contenteditable (tier 2). Editing hosts take focus, show a caret and select text; Selection, Range and a plain textarea work."
     },
     {
       "id": "iframe",
@@ -250,7 +250,7 @@
         "react-dropzone",
         "react-dnd-html5-backend"
       ],
-      "note": "HTML drag and drop within the page works (draggable, DataTransfer, drop effects). Drops from other apps, such as files from the desktop, do not arrive yet, and no drag image is painted."
+      "note": "HTML drag and drop within the page works (draggable, DataTransfer, drop effects, painted drag images and setDragImage), and files dropped from other apps arrive in DataTransfer.files. Text and URL drops from other apps, directories and dragging out of the app are not supported yet."
     },
     {
       "id": "webrtc-media-devices",
