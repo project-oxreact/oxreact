@@ -318,6 +318,39 @@ impl<'pack> StaticDocument<'pack> {
         }
     }
 
+    /// A point in a box beside a child of other editability resolves before
+    /// or after that child, by the half of it the point is nearer, as in
+    /// Chromium; a press there never lands inside.
+    fn beside_boundary(
+        &self,
+        hit: NodeId,
+        node: NodeId,
+        point: Point,
+    ) -> Option<squark_types::engine::HitSelection> {
+        use crate::text_flow::selectability::{beside_element, boundary_child};
+        let child = boundary_child(&self.document, hit, node)?;
+        let geometry = self.geometry();
+        let rect = query::bounding(
+            geometry
+                .boxes(child)
+                .map(|f| geometry.client_rect(f, f.border_box)),
+        );
+        let (x, y) = (point.x - rect.origin.x, point.y - rect.origin.y);
+        if (0.0..rect.size.width).contains(&x) && (0.0..rect.size.height).contains(&y) {
+            return None;
+        }
+        let (node, offset) = beside_element(&self.document, child, x >= rect.size.width / 2.0)?;
+        let position = squark_types::engine::CaretPosition {
+            node,
+            offset,
+            affinity: squark_types::engine::Affinity::Downstream,
+        };
+        Some(squark_types::engine::HitSelection {
+            start: position,
+            end: position,
+        })
+    }
+
     fn selection_at_hit(
         &mut self,
         hit: NodeId,
@@ -328,6 +361,9 @@ impl<'pack> StaticDocument<'pack> {
         use squark_types::engine::{Affinity, CaretPosition, HitSelection, PointerUnit};
         self.layout.flows.prepare();
         let caret = self.layout.flows.caret_at(&self.geometry(), hit, point)?;
+        if let Some(position) = self.beside_boundary(hit, caret.0, point) {
+            return Some(position);
+        }
         let selected = self
             .layout
             .selection_unit(&self.document, hit, caret, anchor)?;

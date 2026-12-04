@@ -54,6 +54,27 @@ pub(crate) fn editing_host(document: &Document, node: NodeId) -> Option<NodeId> 
         .last()
 }
 
+/// The position in its parent just before or after an element.
+pub(crate) fn beside_element(document: &Document, node: NodeId, after: bool) -> Option<Caret> {
+    beside(document, node, after)
+}
+
+/// The outermost element on the way from `hit` down to `node` whose
+/// editability differs from the hit box's.
+pub(crate) fn boundary_child(document: &Document, hit: NodeId, node: NodeId) -> Option<NodeId> {
+    let outer = editable(document, hit);
+    let mut boundary = None;
+    for n in ancestors(document, node) {
+        if n == hit {
+            return boundary;
+        }
+        if !document.is_text(n) && editable(document, n) != outer {
+            boundary = Some(n);
+        }
+    }
+    None
+}
+
 fn used(document: &Document, node: NodeId, editing: bool) -> Used {
     if editing && editable(document, node) {
         return Used::Text;
