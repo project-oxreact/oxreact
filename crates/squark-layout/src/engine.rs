@@ -360,7 +360,11 @@ impl<'pack> StaticDocument<'pack> {
     ) -> Option<squark_types::engine::HitSelection> {
         use squark_types::engine::{Affinity, CaretPosition, HitSelection, PointerUnit};
         self.layout.flows.prepare();
-        let caret = self.layout.flows.caret_at(&self.geometry(), hit, point)?;
+        let platform = self.editing_platform;
+        let caret = self
+            .layout
+            .flows
+            .caret_at(&self.geometry(), hit, point, platform)?;
         if let Some(position) = self.beside_boundary(hit, caret.0, point) {
             return Some(position);
         }
@@ -1201,7 +1205,12 @@ impl DocumentEngine for StaticDocument<'_> {
             } => QueryValue::HitSelection(self.selection_at_hit(node, point, unit, anchor)),
             Query::CaretAtHit { point, .. } => {
                 self.layout.flows.prepare();
-                QueryValue::Caret(self.layout.flows.caret_at(&self.geometry(), node, point))
+                QueryValue::Caret(self.layout.flows.caret_at(
+                    &self.geometry(),
+                    node,
+                    point,
+                    self.editing_platform,
+                ))
             }
             Query::ElementFromPoint(_)
             | Query::CaretFromPoint(_)

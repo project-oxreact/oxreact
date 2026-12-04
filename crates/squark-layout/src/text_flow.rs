@@ -147,12 +147,19 @@ impl Flows {
     }
 
     /// The caret position for a client point that hit testing resolved to
-    /// `hit`, following Chromium's `PositionForPoint` on Linux.
-    pub fn caret_at(&self, geometry: &Geometry<'_>, hit: NodeId, point: Point) -> Option<Caret> {
+    /// `hit`, following Chromium's `PositionForPoint` on `platform`.
+    pub fn caret_at(
+        &self,
+        geometry: &Geometry<'_>,
+        hit: NodeId,
+        point: Point,
+        platform: movement::EditingPlatform,
+    ) -> Option<Caret> {
         Finder {
             geometry,
             flows: self,
             point,
+            platform,
         }
         .at(hit)
     }
@@ -506,6 +513,7 @@ struct Finder<'a, 'g> {
     geometry: &'a Geometry<'g>,
     flows: &'a Flows,
     point: Point,
+    platform: movement::EditingPlatform,
 }
 
 impl<'a> Finder<'a, '_> {
@@ -677,11 +685,16 @@ impl<'a> Finder<'a, '_> {
                 return Some(caret);
             }
         }
-        // Past the top or bottom, Linux and macOS go to the line boundary.
-        if let Some(index) = before {
-            return self.line_edge(flow, index, true);
+        let (index, end) = match before {
+            Some(index) => (index, true),
+            None => (after?, false),
+        };
+        // Past the top or bottom, Linux and macOS go to the line boundary,
+        // while Windows keeps the horizontal position.
+        if self.platform == movement::EditingPlatform::Windows {
+            return self.in_line(flow, index, &flow.layout.get(index)?, x);
         }
-        self.line_edge(flow, after?, false)
+        self.line_edge(flow, index, end)
     }
 
     fn targets(&self, flow: &'a Flow, index: usize, stops: &[Stop]) -> Vec<Target<'a>> {

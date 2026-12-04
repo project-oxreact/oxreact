@@ -2161,7 +2161,9 @@ fn caret_positions_round_to_glyph_edges_and_clamp_to_line_boundaries() {
     let second = f.element(outer, "p", &[]);
     f.text(second, "second");
     let pack = f.pack();
-    let (mut engine, _updates) = text_engine(&pack);
+    let (engine, _updates) = text_engine(&pack);
+    // Past the top or bottom of a line, Windows differs.
+    let mut engine = engine.with_editing_platform(squark_layout::EditingPlatform::Unix);
     let frame = input();
     let [text] = text_boxes(&mut engine, tall + 1)[..] else {
         panic!("one text box");
@@ -3647,4 +3649,47 @@ fn extending_at_inline_text_joins_returns_the_anchor_on_the_selected_side() {
         panic!("missing word boundary")
     };
     assert_eq!(word.focus, pos(prefix, 4, Affinity::Upstream));
+}
+
+#[test]
+fn only_windows_keeps_the_horizontal_position_past_the_first_and_last_lines() {
+    use squark_layout::EditingPlatform;
+    let mut f = Fixture::new("body{margin:0;font:20px/20px Ahem} div{margin:40px 0 0 40px}");
+    let host = f.element(BODY, "div", &[("contenteditable", "")]);
+    f.text(host, "abcdef");
+    let first = f.next;
+    f.element(host, "br", &[]);
+    f.text(host, "ghijkl");
+    let second = f.next;
+    let pack = f.pack();
+    // Above and below the lines, then left of the second and right of the first.
+    let (x, lines) = (70.0, [50.0, 70.0]);
+    let points = [(x, 10.0), (x, 120.0), (10.0, lines[1]), (300.0, lines[0])];
+    let beside = [(second, 0), (first, 6)];
+    for platform in [
+        EditingPlatform::Mac,
+        EditingPlatform::Unix,
+        EditingPlatform::Windows,
+    ] {
+        let (tx, _rx) = resource_channel();
+        let mut engine = StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx)
+            .unwrap()
+            .with_editing_platform(platform);
+        let frame = input();
+        let past = if platform == EditingPlatform::Windows {
+            let inside = lines.map(|y| caret_at(&mut engine, &frame, host, x, y).unwrap());
+            assert!(inside[0].0 == first && (1..6).contains(&inside[0].1));
+            assert!(inside[1].0 == second && (1..6).contains(&inside[1].1));
+            inside
+        } else {
+            [(first, 0), (second, 6)]
+        };
+        for ((x, y), expected) in points.into_iter().zip(past.into_iter().chain(beside)) {
+            assert_eq!(
+                caret_at(&mut engine, &frame, host, x, y),
+                Some(expected),
+                "{platform:?} at {x},{y}"
+            );
+        }
+    }
 }
