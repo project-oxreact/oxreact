@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { SquarkDriver } from "./squark-driver.mjs";
+import { encodeModifiers, SquarkDriver } from "./squark-driver.mjs";
 
 const page = "<!doctype html><meta charset=utf-8><style>body{font:20px/28px monospace;margin:8px;padding-left:40px}" +
   "p,div{margin:0 0 12px;width:24ch}</style><body></body>";
@@ -31,6 +31,10 @@ const drags = [
   [island, ["n", 2], ["i", 2]], [island, ["n", 2], ["e", 2]], [island, ["e", 2], ["n", 2]],
   [inline, ["o", 1], ["e", 4]], [inline, ["e", 4], ["o", 1]],
   [blocks, ["a", 3], ["q", 4]], [blocks, ["q", 4], ["a", 3]], [blocks, [-20, "a", 0], ["b", 4]],
+];
+// A click, then a shift-click that extends the selection.
+const extensions = [
+  [hosts, ["q", 5], ["e", 8]], [hosts, ["o", 5], ["e", 8]], [hosts, ["e", 5], ["o", 2]],
 ];
 
 const locate = point => `(() => {
@@ -55,10 +59,11 @@ const read = `(() => {
   const s = getSelection();
   const name = node => node && (node.nodeType === 3 ?
     node.parentNode.id + ":" + [...node.parentNode.childNodes].indexOf(node) : node.id || node.nodeName);
-  return JSON.stringify([name(s.anchorNode), s.anchorOffset, name(s.focusNode), s.focusOffset, s.toString()]);
+  return JSON.stringify([name(s.anchorNode), s.anchorOffset, name(s.focusNode), s.focusOffset, s.toString(),
+    document.activeElement.id || document.activeElement.nodeName]);
 })()`;
 
-test("a drag keeps its selection on its own side of editing boundaries, as Chromium does", {
+test("pointer selections respect editing boundaries and move focus as Chromium does", {
   skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 120_000,
 }, async () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -92,6 +97,31 @@ test("a drag keeps its selection on its own side of editing boundaries, as Chrom
       const [x, y] = await driver.eval(locate(from));
       const [endX, endY] = await driver.eval(locate(to));
       await driver.drag({ x, y }, { x: endX, y: endY }, 5);
+      await driver.waitForIdle(2);
+      assert.equal(await driver.eval(read), expected, `${JSON.stringify([from, to])} ${markup}`);
+    }
+    // A click where there is no text beside a host.
+    for (const [markup, from, to] of [...extensions, [hosts, [400, "e", 0]]]) {
+      await reference.evaluate(reset(markup));
+      await reference.mouse.click(...await reference.evaluate(locate(from)));
+      if (to) {
+        await reference.keyboard.down("Shift");
+        await reference.mouse.click(...await reference.evaluate(locate(to)));
+        await reference.keyboard.up("Shift");
+      }
+      const expected = await reference.evaluate(read);
+
+      await driver.eval(reset(markup));
+      await driver.waitForIdle(2);
+      for (const [point, shift] of [[from, false], ...(to ? [[to, true]] : [])]) {
+        const [x, y] = await driver.eval(locate(point));
+        for (const [kind, buttons] of [["down", 1], ["up", 0]]) {
+          await driver.request("input.pointer",
+            { kind, x, y, button: 0, buttons, modifiers: encodeModifiers({ shift }), pointerId: 1, clickCount: 1 });
+        }
+        // Keep the next click from counting as a double click.
+        await new Promise(resolve => setTimeout(resolve, 600));
+      }
       await driver.waitForIdle(2);
       assert.equal(await driver.eval(read), expected, `${JSON.stringify([from, to])} ${markup}`);
     }
