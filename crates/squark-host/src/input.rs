@@ -604,14 +604,7 @@ fn input_modifiers(state: ModifiersState) -> Modifiers {
 }
 
 fn key_event(event: &KeyEvent) -> Input {
-    let key = match &event.logical_key {
-        Key::Character(key) => key.to_string(),
-        Key::Named(NamedKey::Space) => " ".into(),
-        Key::Named(NamedKey::Super) => "Meta".into(),
-        Key::Named(key) => format!("{key:?}"),
-        Key::Dead(_) => "Dead".into(),
-        Key::Unidentified(_) => "Unidentified".into(),
-    };
+    let key = key_value(&event.logical_key, event.text.as_deref());
     let code = match event.physical_key {
         PhysicalKey::Code(KeyCode::SuperLeft) => "MetaLeft".into(),
         PhysicalKey::Code(KeyCode::SuperRight) => "MetaRight".into(),
@@ -634,6 +627,24 @@ fn key_event(event: &KeyEvent) -> Input {
         location,
         repeat: event.repeat,
         composing: false,
+    }
+}
+
+/// The DOM `key` for a winit logical key and the text its press produced.
+fn key_value(logical: &Key, text: Option<&str>) -> String {
+    match logical {
+        Key::Character(key) => key.to_string(),
+        Key::Named(NamedKey::Space) => " ".into(),
+        Key::Named(NamedKey::Super) => "Meta".into(),
+        Key::Named(key) => format!("{key:?}"),
+        Key::Dead(_) => "Dead".into(),
+        // Windows delivers text sent as VK_PACKET (`SendInput` with
+        // KEYEVENTF_UNICODE, as auto-type and remote input tools use) only as
+        // the press's text; the key itself is unidentified.
+        Key::Unidentified(_) => match text {
+            Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => text.into(),
+            _ => "Unidentified".into(),
+        },
     }
 }
 
@@ -851,6 +862,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(task.target, NodeId::NONE);
+    }
+
+    #[test]
+    fn unidentified_keys_report_the_text_they_produced() {
+        use winit::keyboard::NativeKey;
+        let packet = Key::Unidentified(NativeKey::Windows(0xE7));
+        assert_eq!(key_value(&packet, Some("é")), "é");
+        assert_eq!(key_value(&packet, None), "Unidentified");
+        assert_eq!(key_value(&packet, Some("\u{8}")), "Unidentified");
+        assert_eq!(key_value(&Key::Character("a".into()), Some("a")), "a");
     }
 
     #[test]
