@@ -177,3 +177,38 @@ test("a prevented beforeinput keeps the cut text in place", () => {
   assert.equal(writes[0]["text/plain"], "lp");
   assert.equal(byId("e").textContent, "alpha");
 });
+
+test("plain text goes to the Windows clipboard with CR LF line endings", async () => {
+  for (const [os, lines] of [["windows", "a\r\nb\r\nc\r\nd"], ["linux", "a\nb\r\nc\rd"]]) {
+    const global = { Blob, File, reportError(error) { throw error; } };
+    const document = installDOM(global);
+    const writes = [];
+    const complete = installPlatform(global, document, {
+      os,
+      utf8Encode: value => new TextEncoder().encode(value),
+      utf8Decode: bytes => new TextDecoder().decode(bytes),
+      postTask() {},
+      clipboardRead() {},
+      clipboardWrite(request, data) {
+        writes.push(Object.fromEntries(data.map(([type, bytes]) => [type, new TextDecoder().decode(bytes)])));
+        queueMicrotask(() => complete(request, true));
+      },
+    });
+    const value = "a\nb\r\nc\rd";
+    await global.navigator.clipboard.writeText(value);
+    assert.deepEqual(writes, [{ "text/plain": lines }], os);
+
+    writes.length = 0;
+    const field = document.body.appendChild(document.createElement("textarea"));
+    field.value = "x\ny";
+    field.focus();
+    field.select();
+    menuEdit(document, "copy", 1, field);
+    document.addEventListener("copy", event => {
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", "own\nlines");
+    });
+    menuEdit(document, "copy", 1, field);
+    assert.deepEqual(writes.map(entry => entry["text/plain"]), [os === "windows" ? "x\r\ny" : "x\ny", "own\nlines"], os);
+  }
+});

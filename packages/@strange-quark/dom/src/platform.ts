@@ -92,6 +92,10 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
   function write(data: ClipboardData): Promise<void> {
     return canWrite ? request(id => host.clipboardWrite!(id, data)) : clipboardDenied();
   }
+  // As Chromium on Windows does, plain text that the page copies or writes
+  // ends its lines with CR LF. What a copy listener supplies goes as it is.
+  const plainText = (text: string): Bytes =>
+    host.utf8Encode(host.os === "windows" ? text.replace(/\r\n?|\n/g, "\r\n") : text);
   const illegal = Symbol("Clipboard constructor");
   class Clipboard extends EventTarget {
     constructor(token: symbol) {
@@ -103,7 +107,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
       const text = data.find(([mime]) => mime === "text/plain");
       return text === undefined ? "" : host.utf8Decode(text[1]);
     }
-    writeText(text: string): Promise<void> { return write([["text/plain", host.utf8Encode(String(text))]]); }
+    writeText(text: string): Promise<void> { return write([["text/plain", plainText(String(text))]]); }
     async read(): Promise<ClipboardItem[]> {
       const data = await read();
       if (data.length === 0) return [];
@@ -115,7 +119,10 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
       if (list.length !== 1) throw new DOMException("The native clipboard accepts one item", "NotAllowedError");
       const [item] = list;
       if (!(item instanceof ClipboardItem)) throw new TypeError("Expected a ClipboardItem");
-      const entries = await Promise.all(item.types.map(async type => [type, blobBytes(await item.getType(type))!] as ClipboardData[number]));
+      const entries = await Promise.all(item.types.map(async type => {
+        const bytes = blobBytes(await item.getType(type))!;
+        return [type, type === "text/plain" ? plainText(host.utf8Decode(bytes)) : bytes] as ClipboardData[number];
+      }));
       await write(entries);
     }
   }
@@ -176,7 +183,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
     } else if (control) {
       const selection = clipboardSelection(owner, target);
       if (selection === "") return;
-      void editing!.write([["text/plain", host.utf8Encode(selection)]]).catch(report);
+      void editing!.write([["text/plain", plainText(selection)]]).catch(report);
       if (kind === "cut") editClipboardSelection(owner, target, "deleteByCut", null, time);
     } else {
       // A listener may have changed the selection. A cut takes only what it can remove.
@@ -184,7 +191,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
       if (selected === null || kind === "cut" && selected.host === null) return;
       const text = documentSelection(owner).toString();
       if (text === "") return;
-      void editing!.write([["text/plain", host.utf8Encode(text)],
+      void editing!.write([["text/plain", plainText(text)],
         ["text/html", host.utf8Encode(selectionMarkup(selected.range))]]).catch(report);
       if (kind === "cut") cutSelection({ ...selected, target }, time);
     }
