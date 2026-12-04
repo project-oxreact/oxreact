@@ -4,7 +4,7 @@
 import { childrenOf, Element, nativeRead, Text } from "../document.js";
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, InputEvent } from "../events.js";
-import { nodeIndex } from "../range.js";
+import { nodeIndex, StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { editingHostFor } from "./host.js";
@@ -18,9 +18,9 @@ export type DocumentClip = {
 };
 
 const voidElements = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
-const unserialized = new Set(["head", "noscript", "script", "style", "template"]);
-const atoms = new Set(["audio", "br", "canvas", "embed", "hr", "iframe", "img", "input", "object", "select", "textarea", "video"]);
-const blockTags = new Set("address article aside blockquote body dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr html li main menu nav ol p pre section summary table tbody td tfoot th thead tr ul".split(" "));
+export const unserialized = new Set(["head", "noscript", "script", "style", "template"]);
+export const atoms = new Set(["audio", "br", "canvas", "embed", "hr", "iframe", "img", "input", "object", "select", "textarea", "video"]);
+export const blockTags = new Set("address article aside blockquote body dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr html li main menu nav ol p pre section summary table tbody td tfoot th thead tr ul".split(" "));
 // Formatting around the whole selection that its markup keeps.
 const formatting = new Set("a b code del em h1 h2 h3 h4 h5 h6 i ins mark pre s small strong sub sup u".split(" "));
 // The inherited and text properties Chromium writes on copied markup.
@@ -28,7 +28,7 @@ const copiedProperties = ["color", "font-family", "font-size", "font-style", "fo
   "font-weight", "letter-spacing", "orphans", "text-align", "text-indent", "text-transform", "widows", "word-spacing",
   "-webkit-text-stroke-width", "white-space", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"];
 
-function computed(element: Element, property: string): string {
+export function computed(element: Element, property: string): string {
   try {
     return nativeRead(element, 4, { property, pseudo: null }) as string;
   } catch {
@@ -37,7 +37,7 @@ function computed(element: Element, property: string): string {
   }
 }
 
-function isBlock(element: Element): boolean {
+export function isBlock(element: Element): boolean {
   const display = computed(element, "display");
   return display === "" ? blockTags.has(element.localName) : !/^(inline|contents|none|ruby)/.test(display);
 }
@@ -128,7 +128,7 @@ export function selectionMarkup(range: Range): string {
   return markup;
 }
 
-function blockOf(node: Node, host: Element): Element {
+export function blockOf(node: Node, host: Element): Element {
   let element = node instanceof Element ? node : node.parentElement!;
   while (element !== host && !isBlock(element)) element = element.parentElement!;
   return element;
@@ -172,8 +172,11 @@ function keepSpaces(node: Node, offset: number, block: Element): void {
   else if (space(after) && before === null) keep(after!);
 }
 
-/** Remove the selected content as a cut does in an editing host. */
-function deleteSelection(range: Range, host: Element): void {
+/**
+ * Remove the selected content as a cut does in an editing host. An insertion
+ * to follow settles the spaces at the gap itself.
+ */
+export function deleteSelection(range: Range, host: Element, settleSpaces = true): void {
   const { startContainer, startOffset } = range;
   const startBlock = blockOf(startContainer, host);
   const endBlock = blockOf(range.endContainer, host);
@@ -222,14 +225,15 @@ function deleteSelection(range: Range, host: Element): void {
   if (!hasContent(block)) {
     block.append(block.ownerDocument.createElement("br"));
     [node, offset] = [block, 0];
-  } else keepSpaces(node, offset, block);
+  } else if (settleSpaces) keepSpaces(node, offset, block);
   documentSelection(host.ownerDocument).collapse(node, offset);
 }
 
 /** The editing part of a cut, once the clipboard holds the selection. */
 export function cutSelection(clip: DocumentClip, time: number): void {
   const init = { inputType: "deleteByCut", bubbles: true, composed: true };
-  if (!dispatchTrustedEvent(clip.target, new InputEvent("beforeinput", { ...init, cancelable: true }), time)) return;
+  const before = new InputEvent("beforeinput", { ...init, cancelable: true, targetRanges: [new StaticRange(clip.range)] });
+  if (!dispatchTrustedEvent(clip.target, before, time)) return;
   // A listener may have moved the selection or ended editing.
   const live = documentClip(clip.target.ownerDocument);
   if (live === null || live.host === null || live.range.collapsed) return;

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import type { DataTransfer } from "./clipboard.js";
+import type { StaticRange } from "./range.js";
 import { shared, sharedSymbol } from "./related-realms.js";
 
 import { ListenerFlags } from "./journal.js";
@@ -1000,15 +1002,25 @@ export class InputEvent extends UIEvent {
   readonly data: string | null;
   readonly inputType: string;
   readonly isComposing: boolean;
+  readonly dataTransfer: DataTransfer | null;
+  #targetRanges: StaticRange[];
 
-  constructor(type: string, init: UIInit & { data?: string | null; inputType?: string; isComposing?: boolean } | null = {}) {
+  constructor(type: string, init: UIInit & {
+    data?: string | null; inputType?: string; isComposing?: boolean;
+    dataTransfer?: DataTransfer | null; targetRanges?: StaticRange[];
+  } | null = {}) {
     init ??= {};
     if (arguments.length === 0) throw new TypeError("InputEvent requires a type");
     super(type, init);
     this.data = init.data == null ? null : String(init.data);
     this.inputType = String(init.inputType ?? "");
     this.isComposing = Boolean(init.isComposing);
+    this.dataTransfer = init.dataTransfer ?? null;
+    this.#targetRanges = [...init.targetRanges ?? []];
   }
+
+  /** What the edit will replace, in an editing host. */
+  getTargetRanges(): StaticRange[] { return [...this.#targetRanges]; }
 }
 
 export class SubmitEvent extends Event {

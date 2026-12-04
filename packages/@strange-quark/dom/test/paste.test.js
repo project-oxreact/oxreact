@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: MIT
+
+// Paste in editing hosts. Expected markup is what the pinned
+// Chromium produces. HTML parsing goes through parse5 here.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parse } from "parse5";
+import { installDocumentBindings, installDOM, installPlatform } from "@strange-quark/dom";
+import { menuEdit } from "../dist/document.js";
+
+function parsed(node) {
+  switch (node.nodeName) {
+    case "#text": return { kind: "text", value: node.value };
+    case "#comment": return { kind: "comment", value: node.data };
+    case "#documentType": return { kind: "doctype", name: node.name, publicId: "", systemId: "" };
+    default: return {
+      kind: "element", namespace: node.namespaceURI, localName: node.tagName, prefix: null,
+      attrs: node.attrs.map(({ name, value }) => ({ namespace: null, localName: name, prefix: null, value })),
+      children: (node.content ?? node).childNodes.map(parsed),
+    };
+  }
+}
+
+const tree = (tag, attributes, ...children) => document => {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  element.append(...children.map(child => typeof child === "string" ? child : child(document)));
+  return element;
+};
+
+function page(markup, os = "linux") {
+  const global = { Blob, File, URL, reportError(error) { throw error; } };
+  const document = installDOM(global, undefined, { url: "https://app.test/" });
+  installDocumentBindings(global, document, {
+    parseFragment: () => [],
+    parseHtml: html => ({ quirksMode: 0, nodes: parse(html, { scriptingEnabled: false }).childNodes.map(parsed) }),
+    query() { return null; },
+    scrollOffset() { return { left: 0, top: 0 }; },
+    queryNumber() { return 0; },
+    postTask(callback) { callback(); },
+  });
+  let clipboard = [];
+  let read;
+  const complete = installPlatform(global, document, {
+    os,
+    utf8Encode: text => new TextEncoder().encode(text),
+    utf8Decode: bytes => new TextDecoder().decode(bytes),
+    postTask() {},
+    clipboardRead(request) { read = request; },
+    clipboardWrite() {},
+  });
+  document.body.append(...markup.map(node => node(document)));
+  const events = [];
+  for (const type of ["paste", "beforeinput", "input"]) {
+    document.addEventListener(type, event => events.push(event), true);
+  }
+  const byId = id => document.getElementById(id);
+  const paste = async entries => {
+    clipboard = Object.entries(entries).map(([type, text]) => [type, new TextEncoder().encode(text)]);
+    menuEdit(document, "paste", 1, document.activeElement);
+    complete(read, true, clipboard);
+    await new Promise(resolve => setTimeout(resolve));
+  };
+  return { document, selection: document.getSelection(), events, byId, paste };
+}
+
+const host = (...children) => tree("div", { id: "h", contenteditable: "" }, ...children);
+
+/** A host whose caret, or selection, is marked by | or by [ and ] in its text. */
+function marked(markup, extra = []) {
+  const result = page([markup, ...extra]);
+  const root = result.byId("h");
+  const marks = {};
+  const walk = node => {
+    if (node.nodeType !== 3) return [...node.childNodes].forEach(walk);
+    for (const mark of "[]|") {
+      const at = node.data.indexOf(mark);
+      if (at >= 0) {
+        node.data = node.data.slice(0, at) + node.data.slice(at + 1);
+        marks[mark] = [node, at];
+      }
+    }
+  };
+  walk(root);
+  root.focus();
+  if (marks["|"]) result.selection.collapse(...marks["|"]);
+  else if (marks["["]) result.selection.setBaseAndExtent(...marks["["], ...marks["]"]);
+  result.events.length = 0;
+  return { ...result, root };
+}
+
+async function pasted(markup, entries) {
+  const result = marked(markup);
+  await result.paste(entries);
+  return result;
+}
+const text = value => ({ "text/plain": value });
+const html = value => ({ "text/plain": "x", "text/html": value });
+
+test("pasting a line inserts it at the caret with Chromium's events", async () => {
+  const { root, selection, events } = await pasted(host("one |two"), text("XY"));
+  assert.equal(root.innerHTML, "one XYtwo");
+  assert.deepEqual([selection.anchorNode.data, selection.anchorOffset, selection.isCollapsed], ["one XYtwo", 6, true]);
+  assert.deepEqual(events.map(event => [event.type, event.inputType]),
+    [["paste", undefined], ["beforeinput", "insertFromPaste"], ["input", "insertFromPaste"]]);
+  const [, before] = events;
+  assert.equal(before.data, null);
+  assert.equal(before.cancelable, true);
+  assert.deepEqual([...before.dataTransfer.types], ["text/plain"]);
+  assert.equal(before.getTargetRanges()[0].startOffset, 4);
+});
+
+test("pasting replaces the selection, across blocks too", async () => {
+  assert.equal((await pasted(host("one [tw]o"), text("XY"))).root.innerHTML, "one XYo");
+  const blocks = host(tree("div", {}, "fi[rst"), tree("div", {}, "sec]ond"));
+  assert.equal((await pasted(blocks, text("X"))).root.innerHTML, "<div>fiXond</div>");
+});
+
+test("pasted spaces and tabs survive collapsing", async () => {
+  assert.equal((await pasted(host("one|two"), text(" x  y "))).root.innerHTML, "one x&nbsp; y two");
+  assert.equal((await pasted(host("one|"), text("a  "))).root.innerHTML, "onea&nbsp;&nbsp;");
+  assert.equal((await pasted(host("|two"), text("  a"))).root.innerHTML, "&nbsp; atwo");
+  assert.equal((await pasted(host("one|two"), text("a\tb"))).root.innerHTML,
+    'onea<span style="white-space:pre">\t</span>btwo');
+});
+
+test("pasted lines become breaks and divs", async () => {
+  const cases = [
+    ["a\nb", "onea<br>btwo"],
+    ["a\r\nb", "onea<br>btwo"],
+    ["a\n", "onea<br>two"],
+    ["\n", "one<div><br></div>two"],
+    ["a\n\nb", "onea<div><br></div>btwo"],
+    ["a\nb\nc\nd", "onea<div>b</div><div>c</div>dtwo"],
+    ["\na", "one<div><br></div>atwo"],
+  ];
+  for (const [value, expected] of cases) {
+    assert.equal((await pasted(host("one|two"), text(value))).root.innerHTML, expected, JSON.stringify(value));
+  }
+  assert.equal((await pasted(host("one|"), text("a\nb"))).root.innerHTML, "onea<div>b</div>");
+  const empty = page([host()]);
+  empty.byId("h").focus();
+  await empty.paste(text("a\nb"));
+  assert.equal(empty.byId("h").innerHTML, "<div>a</div><div>b</div>");
+  assert.equal(empty.selection.anchorNode.data, "b");
+});
+
+test("pasted lines take the kind of the block they split", async () => {
+  assert.equal((await pasted(host(tree("p", {}, "pa|ra")), text("a\nb"))).root.innerHTML, "<p>paa</p><p>bra</p>");
+  assert.equal((await pasted(host(tree("div", {}, "one|two")), text("a\nb\nc"))).root.innerHTML,
+    "<div>onea</div><div>b</div><div>ctwo</div>");
+  assert.equal((await pasted(host(tree("ul", {}, tree("li", {}, "it|em"))), text("a\nb"))).root.innerHTML,
+    "<ul><li>it</li><li>a</li><li>b</li><li>em</li></ul>");
+});
+
+test("a plaintext-only host takes the text as it is", async () => {
+  const { root, events } = await pasted(tree("div", { id: "h", contenteditable: "plaintext-only" }, "one|two"),
+    { "text/plain": "a\nb", "text/html": "<b>a</b>" });
+  assert.equal(root.textContent, "onea\nbtwo");
+  assert.equal(root.children.length, 0);
+  assert.deepEqual([events[1].data, events[1].dataTransfer, events[1].getTargetRanges().length], ["a\nb", null, 0]);
+});
+
+test("pasted markup is inserted without what could run script", async () => {
+  const { root } = await pasted(host("one|two"), html('<b onclick="alert(1)">x</b><script>bad()</script>' +
+    '<style>b{}</style><img src="x" onerror="bad()"><a href=" java\tscript:bad()">j</a>'));
+  assert.equal(root.innerHTML, 'one<b>x</b><img src="https://app.test/x"><a>j</a>two');
+});
+
+test("pasted paragraphs join the text around the caret", async () => {
+  const cases = [
+    ["<b>bold</b> <i>it</i>", "one<b>bold</b> <i>it</i>two"],
+    ["<div>A</div>", "oneAtwo<br>"],
+    ["<p>A</p><p>B</p>", "oneA<br>Btwo"],
+    ["<p>A</p><p>B</p><p>C</p>", "oneA<p>B</p>Ctwo"],
+    ["A<div>B</div>C", "oneA<div>B</div>Ctwo"],
+    ["<h1>T</h1><p>body</p>", "one<h1>T</h1>bodytwo"],
+    ["<ul><li>A</li></ul>", "one<ul><li>A</li></ul>two"],
+    ["<div>\n  <p>A</p>\n  <p>B</p>\n</div>\n", "oneA<br>Btwo"],
+    ["<html><body>\r\n<!--StartFragment--><i>x</i><!--EndFragment-->\r\n</body></html>", "one<i>x</i>two"],
+  ];
+  for (const [value, expected] of cases) {
+    assert.equal((await pasted(host("one|two"), html(value))).root.innerHTML, expected, value);
+  }
+  assert.equal((await pasted(host(tree("div", {}, "one|two")), html("<div>A</div>"))).root.innerHTML, "<div>oneAtwo</div>");
+});
+
+test("prevented paste and beforeinput events leave the host alone", async () => {
+  for (const type of ["paste", "beforeinput"]) {
+    const result = marked(host("one|two"));
+    result.document.addEventListener(type, event => event.preventDefault());
+    await result.paste(text("XY"));
+    assert.equal(result.root.innerHTML, "onetwo");
+    assert.equal(result.events.some(event => event.type === "input"), false);
+  }
+});
+
+test("a paste outside an editing host only fires the event where the selection is", async () => {
+  const { root, events } = await pasted(tree("p", { id: "h" }, "one|two"), text("XY"));
+  assert.equal(root.innerHTML, "onetwo");
+  assert.deepEqual(events.map(event => [event.type, event.target.id]), [["paste", "h"]]);
+});

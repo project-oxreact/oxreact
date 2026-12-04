@@ -9,6 +9,7 @@ import {
 } from "./document.js";
 import type { Document, Element } from "./document.js";
 import { cutSelection, documentClip, selectionMarkup } from "./editing/copy.js";
+import { pasteIntoHost } from "./editing/paste.js";
 import { documentSelection } from "./selection.js";
 import { dispatchTrustedEvent, DOMException, EventTarget } from "./events.js";
 import { FileList } from "./file-list.js";
@@ -139,16 +140,26 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
   }
   async function paste(time: number): Promise<void> {
     const entries = await editing!.read();
-    const target = focusedElement(document);
-    if (target === null || !target.isConnected) return;
-    const data = pasteTransfer(entries.map(([type, bytes]) => ({
+    const focused = focusedElement(document);
+    if (focused === null || !focused.isConnected) return;
+    const transfer = () => pasteTransfer(entries.map(([type, bytes]) => ({
       type,
       value: type.startsWith("text/") ? host.utf8Decode(bytes) :
         new File([bytes], type === "image/png" ? "image.png" : "clipboard", { type }),
     })), host.postTask);
-    if (fire(target, "paste", data, time) && data.types.includes("text/plain")) {
-      editClipboardSelection(document, target, "insertFromPaste", data.getData("text/plain"), time);
-    }
+    // In an editing host the event goes to where the selection starts.
+    const control = clipboardControl(document, focused);
+    const clip = control ? null : documentClip(document);
+    // The selection takes the event unless another element has the focus.
+    const selected = clip !== null && (focused === document.body || focused === document.documentElement || focused.contains(clip.target));
+    const target = selected ? clip.target : focused;
+    const data = transfer();
+    if (!fire(target, "paste", data, time)) return;
+    const read = (type: string) => data.types.includes(type) ? data.getData(type) : null;
+    if (control) {
+      const text = read("text/plain");
+      if (text !== null) editClipboardSelection(document, target, "insertFromPaste", text, time);
+    } else if (selected) pasteIntoHost(target, read("text/plain"), read("text/html"), transfer, time);
   }
   function copyOrCut(focused: Element, kind: "copy" | "cut", time: number): void {
     // Outside a focused text control the document selection is copied, and
