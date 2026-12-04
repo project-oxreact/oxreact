@@ -370,6 +370,27 @@ fn matches_chromium_text_input_widths_across_sizes_and_fonts_on_macos() {
     assert_eq!(size(helv_5).0, 46.0);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn matches_chromium_text_input_widths_for_generic_families_on_macos() {
+    // Border-box widths from pinned Chromium 159.0.8154.6 on macOS arm64.
+    let mut fixture = Fixture::new(
+        "
+        body { margin: 0 }
+        .row { display: flex; align-items: start; gap: 6px; flex-wrap: wrap }
+        .sans { font: 16px sans-serif }
+        .serif { font: 16px serif }
+        .mono { font: 16px monospace }
+    ",
+    );
+    let row = fixture.element(BODY, "div", &[("class", "row")]);
+    let ids =
+        ["sans", "serif", "mono"].map(|class| fixture.element(row, "input", &[("class", class)]));
+    let tree = layout(&fixture.pack());
+    let widths = ids.map(|id| box_fragment(&tree, id).border_box.size.width);
+    assert_eq!(widths, [174.0, 174.0, 212.0]);
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn matches_chromium_text_input_widths_across_sizes_and_fonts_on_windows() {

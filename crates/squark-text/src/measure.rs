@@ -213,7 +213,6 @@ impl ControlMetricsPlatform {
 }
 
 fn has_valid_avg_char_width(
-    font: &FontRef<'_>,
     css_primary_family: Option<&str>,
     raw_average: f32,
     zero_width: f32,
@@ -224,22 +223,11 @@ fn has_valid_avg_char_width(
         return false;
     }
 
-    if let Some(family) = css_primary_family
-        && (family.is_empty() || FONT_FAMILIES_WITH_INVALID_CHAR_WIDTH.contains(&family))
-    {
-        return false;
-    }
-
-    let mut saw_font_family = false;
-    for name in font.localized_strings(StringId::FAMILY_NAME) {
-        saw_font_family = true;
-        let family: String = name.chars().collect();
-        if FONT_FAMILIES_WITH_INVALID_CHAR_WIDTH.contains(&family.as_str()) {
-            return false;
-        }
-    }
-
-    css_primary_family.is_some() || saw_font_family
+    // Blink looks only at the first family the style names, never at the face
+    // it resolved to: `serif` drawn in Times keeps its average width.
+    css_primary_family.is_some_and(|family| {
+        !family.is_empty() && !FONT_FAMILIES_WITH_INVALID_CHAR_WIDTH.contains(&family)
+    })
 }
 
 /// Computes Blink-compatible `(average, maximum, ascent, height)` control
@@ -312,7 +300,7 @@ fn control_metrics_from_font(
     // include the `max_char_width - avg_char_width` allowance when positive;
     // otherwise fall back to `'0'` advance with no extra max allowance.
     let (average, maximum) =
-        if has_valid_avg_char_width(font, css_primary_family, raw_average, zero_width) {
+        if has_valid_avg_char_width(css_primary_family, raw_average, zero_width) {
             let avg = raw_average.max(raw_average.round());
             (avg, raw_maximum.max(avg))
         } else {
@@ -428,16 +416,17 @@ impl Fonts {
             ascent: layout.first_baseline().unwrap_or_default(),
             height: layout.height().round(),
         };
-        let css_primary_family =
-            css.get_font()
-                .font_family
-                .families
-                .list
-                .first()
-                .and_then(|family| match family {
-                    SingleFontFamily::FamilyName(name) => Some(name.name.as_ref()),
-                    SingleFontFamily::Generic(_) => None,
-                });
+        let css_primary_family = css
+            .get_font()
+            .font_family
+            .families
+            .list
+            .first()
+            .map(|family| match family {
+                SingleFontFamily::FamilyName(name) => name.name.as_ref(),
+                // No generic keyword is on Blink's list of invalid names.
+                SingleFontFamily::Generic(_) => "generic",
+            });
         let authored_line = (!matches!(
             css.get_line_height(),
             style::values::computed::LineHeight::Normal
@@ -833,8 +822,10 @@ mod tests {
         assert_eq!(helv.maximum, zero);
 
         // CJK heuristic: raw_average > 1.7 * zero_width falls back to zero_width.
-        assert!(!has_valid_avg_char_width(&font, Some("Arial"), 17.1, 10.0));
-        assert!(has_valid_avg_char_width(&font, Some("Arial"), 16.9, 10.0));
+        assert!(!has_valid_avg_char_width(Some("Arial"), 17.1, 10.0));
+        assert!(has_valid_avg_char_width(Some("Arial"), 16.9, 10.0));
+        // A style that names no family has no average to trust.
+        assert!(!has_valid_avg_char_width(None, 8.0, 10.0));
     }
 
     #[test]
