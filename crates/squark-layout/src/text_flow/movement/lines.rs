@@ -17,14 +17,36 @@ pub(super) struct OnLine {
     start: Point,
     end: Point,
     trimmed: bool,
+    /// Sits after the line's end: a break, or collapsible spaces before a
+    /// break or at the end of the block. A soft wrap's space stays on the
+    /// line, as Chromium moves End past it.
+    after_end: bool,
 }
 
 impl OnLine {
     pub fn positions(flow: &Flow) -> Vec<(std::ops::Range<usize>, Self)> {
         let mut stops = Vec::new();
-        for (&id, line) in flow.lines.iter().zip(flow.layout.lines()) {
+        for (index, (&id, line)) in flow.lines.iter().zip(flow.layout.lines()).enumerate() {
             let y = flow.origin.y + line.metrics().baseline;
-            for stop in flow.stops(&line) {
+            let mut line_stops = flow.stops(&line);
+            line_stops.sort_by_key(|stop| stop.bytes.start);
+            let mut after_end = vec![false; line_stops.len()];
+            let mut trailing = index + 1 == flow.lines.len();
+            for (k, stop) in line_stops.iter().enumerate().rev() {
+                match stop.kind {
+                    StopKind::Newline => trailing = true,
+                    StopKind::Empty => continue,
+                    StopKind::Text | StopKind::Hanging
+                        if trailing
+                            && flow.collapsible
+                            && flow.text[stop.bytes.clone()]
+                                .chars()
+                                .all(|c| matches!(c, ' ' | '\t')) => {}
+                    _ => break,
+                }
+                after_end[k] = true;
+            }
+            for (stop, after_end) in line_stops.into_iter().zip(after_end) {
                 let (start, end) = if stop.rtl {
                     (stop.x.end, stop.x.start)
                 } else {
@@ -45,6 +67,7 @@ impl OnLine {
                         },
                         trimmed: stop.kind == StopKind::Newline
                             || (flow.collapsible && stop.kind == StopKind::Hanging),
+                        after_end,
                     },
                 ));
             }
@@ -53,8 +76,14 @@ impl OnLine {
         stops
     }
 
+    /// The collapsed space where a line soft-wraps.
+    pub fn wraps(&self) -> bool {
+        self.trimmed && !self.after_end
+    }
+
     pub fn through(mut self, last: Self) -> Self {
         self.end = last.end;
+        self.after_end |= last.after_end;
         self
     }
 
@@ -65,6 +94,7 @@ impl OnLine {
             start,
             end: start,
             trimmed: false,
+            after_end: false,
         }
     }
 
@@ -145,16 +175,37 @@ impl Navigation {
                     boundary(i, forward && !self.units[i].visual.trimmed)
                 }
             }
+            G::LineBoundary if forward => {
+                let after_end = |i: usize| self.units[i].visual.after_end;
+                let back = InDirection {
+                    forward: false,
+                    ..traversal
+                };
+                let behind = || {
+                    back.from(current.index)
+                        .filter(|&i| allowed(i))
+                        .take_while(|&i| on_line(i))
+                };
+                // The line ends after its last content; from a break or a
+                // collapsed space, that content is behind the caret.
+                let content = adjacent()
+                    .take_while(|&i| on_line(i))
+                    .filter(|&i| !after_end(i))
+                    .last()
+                    .or_else(|| behind().find(|&i| !after_end(i)));
+                let mut point = match content {
+                    Some(i) => boundary(i, true),
+                    None => boundary(behind().last().unwrap_or(current.index), false),
+                };
+                point.affinity = Affinity::Upstream;
+                point
+            }
             G::LineBoundary => {
                 let i = adjacent()
                     .take_while(|&i| on_line(i))
                     .last()
                     .unwrap_or(current.index);
-                let mut point = boundary(i, forward && !self.units[i].visual.trimmed);
-                if forward {
-                    point.affinity = Affinity::Upstream;
-                }
-                point
+                boundary(i, false)
             }
             G::ParagraphBoundary => {
                 let i = adjacent()

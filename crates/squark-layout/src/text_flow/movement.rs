@@ -428,6 +428,19 @@ impl Navigation {
                         };
                     }
                 }
+                // Passing a soft wrap's collapsed space lands at the start of
+                // the next line, as Chromium's Right does.
+                if forward
+                    && unit.visual.wraps()
+                    && let Some(j) = i
+                        .checked_add(1)
+                        .filter(|&j| allowed(j) && self.units[j].flow == unit.flow)
+                {
+                    edge = Edge {
+                        index: j,
+                        end: false,
+                    };
+                }
                 edge
             }
             CaretGranularity::Word => {

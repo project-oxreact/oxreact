@@ -3370,6 +3370,89 @@ fn backward_movement_across_a_br_after_lf_stays_before_the_br() {
 }
 
 #[test]
+fn line_end_passes_a_soft_wraps_space_but_stops_before_a_break_or_the_blocks_end() {
+    use squark_types::engine::{
+        Affinity, CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove, CaretPosition,
+    };
+    let mut f = Fixture::new("body{margin:0;font:20px/25px monospace} div{width:10ch}");
+    let wrapped = f.element(BODY, "div", &[("contenteditable", "")]);
+    f.text(wrapped, "one two three four");
+    let wrap = f.next;
+    let broken = f.element(BODY, "div", &[("contenteditable", "")]);
+    f.text(broken, "one two ");
+    let before_br = f.next;
+    f.element(broken, "br", &[]);
+    f.text(broken, "three");
+    let ending = f.element(BODY, "div", &[("contenteditable", "")]);
+    f.text(ending, "one two ");
+    let end = f.next;
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let mut step = |host, from: CaretPosition, direction, granularity| {
+        let QueryValue::CaretMove(Some(moved)) = engine
+            .query(
+                &input(),
+                Query::CaretMove(CaretMove {
+                    anchor: from,
+                    from,
+                    scope: Some(id(host)),
+                    alter: CaretAlter::Move,
+                    direction,
+                    granularity,
+                    x_hint: None,
+                }),
+            )
+            .unwrap()
+        else {
+            panic!("missing caret");
+        };
+        moved.focus
+    };
+    let at = |node, offset| CaretPosition {
+        node: id(node),
+        offset,
+        affinity: Affinity::Downstream,
+    };
+    // Chromium's End lands after "one two " on the first line, and Home and
+    // a further End stay on that line.
+    let line_end = step(wrapped, at(wrap, 1), D::Forward, G::LineBoundary);
+    assert_eq!(
+        (line_end.node, line_end.offset, line_end.affinity),
+        (id(wrap), 8, Affinity::Upstream)
+    );
+    assert_eq!(
+        step(wrapped, line_end, D::Forward, G::LineBoundary),
+        line_end
+    );
+    assert_eq!(
+        step(wrapped, line_end, D::Backward, G::LineBoundary).offset,
+        0
+    );
+    let next = step(wrapped, line_end, D::Forward, G::Character);
+    assert_eq!(next.offset, 9);
+    assert_eq!(step(wrapped, next, D::Forward, G::LineBoundary).offset, 18);
+    // Right from "two|" passes the collapsed space to the next line's start.
+    let wrapped_to = step(wrapped, at(wrap, 7), D::Forward, G::Character);
+    assert_eq!(
+        (wrapped_to.offset, wrapped_to.affinity),
+        (8, Affinity::Downstream)
+    );
+    assert_eq!(
+        step(wrapped, wrapped_to, D::Backward, G::LineBoundary).offset,
+        8
+    );
+    // A collapsed space before a break or at the block's end is not passed.
+    for (host, text, from) in [
+        (broken, before_br, 1),
+        (ending, end, 1),
+        (broken, before_br, 8),
+    ] {
+        let moved = step(host, at(text, from), D::Forward, G::LineBoundary);
+        assert_eq!((moved.node, moved.offset), (id(text), 7));
+    }
+}
+
+#[test]
 fn extending_at_inline_text_joins_returns_the_anchor_on_the_selected_side() {
     use squark_types::engine::{
         Affinity, CaretAlter, CaretDirection as D, CaretGranularity, CaretMove, CaretPosition,
