@@ -7,6 +7,7 @@ use parley::{
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
     instance::{NormalizedCoord, Size},
+    metrics::Metrics,
     raw::TableProvider,
     string::StringId,
 };
@@ -21,10 +22,28 @@ use crate::{Fonts, TextBrush};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ControlMetrics {
+    /// Average and maximum character widths in device pixels.
     pub average: f32,
     pub maximum: f32,
+    /// Device pixels per CSS pixel.
+    pub scale: f32,
+    /// Ascent and line height in CSS pixels.
     pub ascent: f32,
     pub height: f32,
+}
+
+impl ControlMetrics {
+    /// The intrinsic content width, in CSS pixels, of a text field of `size`
+    /// characters (Blink `TextFieldIntrinsicInlineSize`).
+    pub fn field_width(&self, size: u32) -> f32 {
+        (self.average * size as f32 + (self.maximum - self.average).max(0.0)).ceil() / self.scale
+    }
+
+    /// The same for a textarea of `columns`, without its scrollbar
+    /// (`TextAreaIntrinsicInlineSize`).
+    pub fn columns_width(&self, columns: u32) -> f32 {
+        (self.average * columns as f32).ceil() / self.scale
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -237,6 +256,7 @@ fn has_valid_avg_char_width(
 ///   (`HasValidAvgCharWidth`, `GetAvgCharWidth`)
 /// - `third_party/blink/renderer/core/layout/layout_box.cc`
 ///   (`TextFieldIntrinsicInlineSize`, `TextAreaIntrinsicInlineSize`)
+#[allow(clippy::too_many_arguments)]
 fn control_metrics_from_font(
     font: &FontRef<'_>,
     font_size: Size,
@@ -245,20 +265,44 @@ fn control_metrics_from_font(
     zero_width: f32,
     authored_line: Option<(f32, f32)>,
     platform: ControlMetricsPlatform,
+    scale: f32,
 ) -> ControlMetrics {
-    let metrics = font.metrics(font_size, coords);
-    let glyph_metrics = font.glyph_metrics(font_size, coords);
+    let rounded = |metrics: &Metrics| {
+        let descent = metrics.descent.abs().round();
+        let ascent = match platform {
+            ControlMetricsPlatform::Apple => {
+                platform_font_ascent(font, metrics.ascent.round(), descent)
+            }
+            ControlMetricsPlatform::Windows | ControlMetricsPlatform::Other => {
+                metrics.ascent.round()
+            }
+        };
+        (ascent, descent)
+    };
+    let line = font.metrics(font_size, coords);
+    let (line_ascent, line_descent) = rounded(&line);
+
+    // Chromium lays out in device pixels, so character widths come from the
+    // font at the scaled size, where their rounding differs: a default input
+    // is 153px wide at 1x and 147px at 2x on macOS. Blink's font cache keys
+    // the size to a hundredth of a pixel.
+    let css_size = font_size.ppem().unwrap_or_default();
+    let device_size = (css_size * scale * 100.0 + 0.01).floor() / 100.0;
+    let size = Size::new(device_size);
+    let zero_width = if css_size > 0.0 {
+        zero_width * device_size / css_size
+    } else {
+        zero_width
+    };
+    let metrics = font.metrics(size, coords);
+    // Scale the advance from font units: a scaled lookup rounds it to 1/64.
+    let glyph_metrics = font.glyph_metrics(Size::unscaled(), coords);
     let x_width = font
         .charmap()
         .map('x')
-        .and_then(|gid| glyph_metrics.advance_width(gid));
-    let rounded_descent = metrics.descent.abs().round();
-    let rounded_ascent = match platform {
-        ControlMetricsPlatform::Apple => {
-            platform_font_ascent(font, metrics.ascent.round(), rounded_descent)
-        }
-        ControlMetricsPlatform::Windows | ControlMetricsPlatform::Other => metrics.ascent.round(),
-    };
+        .and_then(|gid| glyph_metrics.advance_width(gid))
+        .map(|advance| advance * device_size / f32::from(metrics.units_per_em));
+    let (rounded_ascent, _) = rounded(&metrics);
     let x_height = metrics.x_height.filter(|&x| x > 0.0).unwrap_or_else(|| {
         let ascent = if rounded_ascent != metrics.ascent.round() {
             rounded_ascent
@@ -312,14 +356,15 @@ fn control_metrics_from_font(
     // (including half-leading) and fractional height.
     let (ascent, height) = authored_line.unwrap_or_else(|| {
         (
-            rounded_ascent,
-            rounded_ascent + rounded_descent + metrics.leading.round(),
+            line_ascent,
+            line_ascent + line_descent + line.leading.round(),
         )
     });
 
     ControlMetrics {
         average,
         maximum,
+        scale,
         ascent,
         height,
     }
@@ -404,15 +449,17 @@ impl Fonts {
         })
     }
 
-    pub fn control_metrics(&mut self, css: &ComputedValues) -> ControlMetrics {
+    /// `scale` is the number of device pixels per CSS pixel.
+    pub fn control_metrics(&mut self, css: &ComputedValues, scale: f32) -> ControlMetrics {
         let mut style = crate::style(NodeId::NONE, css);
         style.letter_spacing = 0.0;
         style.word_spacing = 0.0;
         let layout = self.shape_plain("0", style, Direction::Ltr, false);
         let zero_width = layout.full_width();
         let fallback = ControlMetrics {
-            average: zero_width,
-            maximum: zero_width,
+            average: zero_width * scale,
+            maximum: zero_width * scale,
+            scale,
             ascent: layout.first_baseline().unwrap_or_default(),
             height: layout.height().round(),
         };
@@ -450,6 +497,7 @@ impl Fonts {
                     zero_width,
                     authored_line,
                     ControlMetricsPlatform::current(),
+                    scale,
                 );
             }
         }
@@ -710,7 +758,8 @@ mod tests {
     #[test]
     fn control_metrics_platform_branches_match_blink_rules() {
         let font = FontRef::from_index(LIBERATION_MONO, 0).unwrap();
-        let size = Size::new(13.3333);
+        // A whole hundredth of a pixel, the size Blink's font cache keeps.
+        let size = Size::new(13.33);
         let no_coords: &[NormalizedCoord] = &[];
         let metrics = font.metrics(size, no_coords);
         let zero = font
@@ -730,6 +779,7 @@ mod tests {
             zero,
             None,
             ControlMetricsPlatform::Apple,
+            1.0,
         );
         assert_eq!(apple.average, x_adv.max(x_adv.round()));
         assert_eq!(apple.maximum, metrics.ascent.round().max(apple.average));
@@ -742,6 +792,7 @@ mod tests {
             zero,
             None,
             ControlMetricsPlatform::Windows,
+            1.0,
         );
         assert_eq!(windows.average, x_adv.max(x_adv.round()));
         let bounds = metrics.bounds.unwrap();
@@ -759,6 +810,7 @@ mod tests {
             zero,
             None,
             ControlMetricsPlatform::Other,
+            1.0,
         );
         assert_eq!(linux.average, os2_avg.max(os2_avg.round()));
         assert_eq!(
@@ -784,7 +836,16 @@ mod tests {
             .advance_width(font.charmap().map('0').unwrap())
             .unwrap();
         let metrics = |platform| {
-            control_metrics_from_font(&font, size, NO_COORDS, Some("Arial"), zero, None, platform)
+            control_metrics_from_font(
+                &font,
+                size,
+                NO_COORDS,
+                Some("Arial"),
+                zero,
+                None,
+                platform,
+                1.0,
+            )
         };
         let x_advance = font
             .glyph_metrics(size, NO_COORDS)
@@ -804,7 +865,7 @@ mod tests {
     #[test]
     fn invalid_avg_char_width_families_and_cjk_heuristic_fall_back_to_zero_width() {
         let font = FontRef::from_index(LIBERATION_MONO, 0).unwrap();
-        let size = Size::new(13.3333);
+        let size = Size::new(13.0);
         let no_coords: &[NormalizedCoord] = &[];
         let zero = 7.5;
 
@@ -817,6 +878,7 @@ mod tests {
             zero,
             None,
             ControlMetricsPlatform::Apple,
+            1.0,
         );
         assert_eq!(helv.average, zero);
         assert_eq!(helv.maximum, zero);
@@ -843,6 +905,7 @@ mod tests {
             8.4,
             None,
             ControlMetricsPlatform::Other,
+            1.0,
         );
         assert_eq!(normal.ascent, metrics.ascent.round());
 
@@ -854,10 +917,46 @@ mod tests {
             8.4,
             Some((24.75, 40.0)),
             ControlMetricsPlatform::Other,
+            1.0,
         );
         assert_eq!(authored.ascent, 24.75);
         assert_eq!(authored.height, 40.0);
         assert_eq!(authored.average, normal.average);
         assert_eq!(authored.maximum, normal.maximum);
+    }
+
+    #[test]
+    fn control_widths_are_measured_at_the_device_font_size() {
+        let ttf = wuff::decompress_woff2(include_bytes!(
+            "../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2"
+        ))
+        .unwrap();
+        let font = FontRef::from_index(&ttf, 0).unwrap();
+        let metrics = |scale| {
+            control_metrics_from_font(
+                &font,
+                Size::new(13.333_333),
+                &[],
+                Some("Arial"),
+                7.4,
+                None,
+                ControlMetricsPlatform::Windows,
+                scale,
+            )
+        };
+        // Liberation Sans shares Arial's advances: 'x' is half an em. At 1x it
+        // rounds up from 6.665 to 7; at 2x it stays 13.33.
+        let (one, two) = (metrics(1.0), metrics(2.0));
+        assert_eq!(one.average, 7.0);
+        assert!((two.average - 13.33).abs() < 0.001, "{}", two.average);
+        assert_eq!(one.field_width(20), (7.0 * 19.0 + one.maximum).ceil());
+        assert_eq!(
+            two.field_width(20),
+            (two.average * 19.0 + two.maximum).ceil() / 2.0
+        );
+        assert!(two.field_width(20) < one.field_width(20) - 5.0);
+        assert_eq!(two.columns_width(20), 133.5);
+        // Line boxes stay in CSS pixels.
+        assert_eq!((one.ascent, one.height), (two.ascent, two.height));
     }
 }

@@ -140,7 +140,7 @@ pub(crate) fn build(
 
     let menu_css = (kind == Kind::Menu).then(|| menu_style(document, owner, css.clone()));
     let css = menu_css.as_ref().unwrap_or(css);
-    let metrics = fonts.control_metrics(css);
+    let metrics = fonts.control_metrics(css, cascade.device_pixel_ratio());
     control.metrics = Some(metrics);
     control.intrinsic.height = metrics.height;
 
@@ -167,8 +167,7 @@ pub(crate) fn build(
             } else {
                 number("size", 20)
             };
-            control.intrinsic.width =
-                (metrics.average * (columns - 1) as f32 + metrics.maximum).ceil();
+            control.intrinsic.width = metrics.field_width(columns);
             let value = document
                 .live_value(owner)
                 .or_else(|| document.attribute(owner, "value"))
@@ -189,8 +188,7 @@ pub(crate) fn build(
             } else {
                 0.0
             };
-            control.intrinsic.width =
-                (metrics.average * number("cols", 20) as f32).ceil() + scrollbar;
+            control.intrinsic.width = metrics.columns_width(number("cols", 20)) + scrollbar;
             control.intrinsic.height *= number("rows", 2) as f32;
             let value = document
                 .live_value(owner)

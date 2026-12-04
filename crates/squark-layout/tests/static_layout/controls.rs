@@ -17,6 +17,8 @@ use squark_types::{
 };
 
 use super::{BODY, Fixture, VIEWPORT, apply, layout};
+#[cfg(target_os = "macos")]
+use super::{Cascade, LayoutEngine, Url, screen};
 
 fn box_fragment(tree: &FragmentTree, owner: u32) -> &Fragment {
     tree.nodes
@@ -371,9 +373,24 @@ fn matches_chromium_text_input_widths_across_sizes_and_fonts_on_macos() {
 }
 
 #[cfg(target_os = "macos")]
+fn layout_at_scale(pack: &Pack, scale: f32) -> FragmentTree {
+    let media = screen(VIEWPORT.width, VIEWPORT.height, scale);
+    let (mut document, _, mut cascade) = Cascade::from_pack(
+        pack,
+        Url::parse("https://app.test/index.html").unwrap(),
+        media.clone(),
+    )
+    .unwrap();
+    cascade.update(&mut document, media).unwrap();
+    LayoutEngine::default().layout(&document, &cascade, VIEWPORT)
+}
+
+#[cfg(target_os = "macos")]
 #[test]
-fn matches_chromium_text_input_widths_for_generic_families_on_macos() {
-    // Border-box widths from pinned Chromium 159.0.8154.6 on macOS arm64.
+fn matches_chromium_text_control_widths_for_generic_families_and_scales_on_macos() {
+    // Border-box widths from pinned Chromium 159.0.8154.6 on macOS arm64,
+    // launched with `--force-device-scale-factor`. Playwright's emulated
+    // scale does not change them; a real display's does.
     let mut fixture = Fixture::new(
         "
         body { margin: 0 }
@@ -381,14 +398,34 @@ fn matches_chromium_text_input_widths_for_generic_families_on_macos() {
         .sans { font: 16px sans-serif }
         .serif { font: 16px serif }
         .mono { font: 16px monospace }
+        textarea { overflow: hidden }
     ",
     );
     let row = fixture.element(BODY, "div", &[("class", "row")]);
-    let ids =
-        ["sans", "serif", "mono"].map(|class| fixture.element(row, "input", &[("class", class)]));
-    let tree = layout(&fixture.pack());
-    let widths = ids.map(|id| box_fragment(&tree, id).border_box.size.width);
-    assert_eq!(widths, [174.0, 174.0, 212.0]);
+    let ids = [
+        fixture.element(row, "input", &[]),
+        fixture.element(row, "input", &[("size", "100")]),
+        fixture.element(row, "input", &[("class", "sans")]),
+        fixture.element(row, "input", &[("class", "serif")]),
+        fixture.element(row, "input", &[("class", "mono")]),
+        fixture.element(row, "textarea", &[]),
+    ];
+    let pack = fixture.pack();
+    for (scale, expected) in [
+        (1.0, [153.0, 713.0, 174.0, 174.0, 212.0, 166.0]),
+        (1.5, [146.667, 680.0, 174.667, 174.667, 205.333, 166.0]),
+        (2.0, [147.0, 680.0, 175.0, 174.5, 205.0, 166.0]),
+    ] {
+        let tree = layout_at_scale(&pack, scale);
+        let widths = ids.map(|id| box_fragment(&tree, id).border_box.size.width);
+        assert!(
+            widths
+                .iter()
+                .zip(expected)
+                .all(|(width, expected): (&f32, f32)| (width - expected).abs() < 0.02),
+            "at {scale}x: {widths:?}, Chromium {expected:?}"
+        );
+    }
 }
 
 #[cfg(target_os = "windows")]
