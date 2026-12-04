@@ -31,6 +31,8 @@ const drags = [
   [island, ["n", 2], ["i", 2]], [island, ["n", 2], ["e", 2]], [island, ["e", 2], ["n", 2]],
   [inline, ["o", 1], ["e", 4]], [inline, ["e", 4], ["o", 1]],
   [blocks, ["a", 3], ["q", 4]], [blocks, ["q", 4], ["a", 3]], [blocks, [-20, "a", 0], ["b", 4]],
+  // Past the top or bottom of a host, where Windows keeps the pointer's horizontal position.
+  [blocks, ["b", 4], [60, "a", -40]], [blocks, ["b", 4], ["q", 3]], [blocks, ["b", 4], [400, "a", 0]],
 ];
 // A click, then a shift-click that extends the selection.
 const extensions = [
