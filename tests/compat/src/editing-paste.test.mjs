@@ -45,6 +45,11 @@ const pastes = [
   [host("<div>one|two</div>"), rich("<div>A</div>")],
   [host(""), rich("<p>A</p><p>B</p>")],
   ["<p id=h>one|two</p>", plain("XY")],
+  // Chromium on Windows writes these with CR LF, whatever the page wrote.
+  [host("", "contenteditable=plaintext-only"), plain("a\r\nb")],
+  [host("one|two"), plain("a\r\nb\n")],
+  ["<textarea id=h></textarea>", plain("a\nb\r\n")],
+  ["<input id=h>", plain("\na\n\nb\n")],
 ];
 const selections = [
   [`<p>before</p>${host("one <b>tw|o</b><div>three</div>")}<p>after</p>`],
@@ -76,8 +81,13 @@ const setup = markup => `(() => {
     }
   }
   globalThis.log = [];
+  if (!globalThis.watching) {
+    watching = true;
+    document.addEventListener("paste", event => { globalThis.arrived = event.clipboardData.getData("text/plain"); }, true);
+  }
 })()`;
-const pasted = "JSON.stringify({ log, html: document.body.innerHTML })";
+const pasted = `JSON.stringify({ log, html: document.body.innerHTML,
+  values: [...document.querySelectorAll("input, textarea")].map(field => field.value) })`;
 const selected = "JSON.stringify({ log, text: getSelection().toString() })";
 
 test("paste and select all in editing hosts match Chromium", {
@@ -109,12 +119,20 @@ test("paste and select all in editing hosts match Chromium", {
     const write = entries => `navigator.clipboard.write([new ClipboardItem(Object.fromEntries(
       Object.entries(${JSON.stringify(entries)}).map(([type, value]) => [type, new Blob([value], { type })])))])`;
     const settle = () => new Promise(resolve => setTimeout(resolve, 80));
+    // Where headless Chromium uses the system clipboard, another program may
+    // write it between our write and the paste, so a paste of other text is
+    // tried again.
+    const lines = value => value.replace(/\r\n?/g, "\n");
     async function inChromium(markup, entries, key, state) {
-      await page.evaluate(setup(markup));
-      if (entries) await page.evaluate(write(entries));
-      await page.keyboard.press((process.platform === "darwin" ? "Meta+" : "Control+") + key);
-      await settle();
-      return JSON.parse(await page.evaluate(state));
+      for (let attempt = 1; ; attempt++) {
+        await page.evaluate(setup(markup));
+        if (entries) await page.evaluate(write(entries));
+        await page.keyboard.press((process.platform === "darwin" ? "Meta+" : "Control+") + key);
+        await settle();
+        const arrived = entries ? await page.evaluate("globalThis.arrived") : null;
+        if (!entries || lines(arrived ?? "") === lines(entries["text/plain"])) return JSON.parse(await page.evaluate(state));
+        assert.ok(attempt < 3, `the clipboard held ${JSON.stringify(arrived)}`);
+      }
     }
     async function inSquark(markup, entries, key, state) {
       await driver.eval(setup(markup));
