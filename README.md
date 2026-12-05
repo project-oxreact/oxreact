@@ -268,6 +268,7 @@ Full docs are published at
 - [Migrating an existing app](docs/migrating.md) — porting a Next.js, Remix, TanStack Start, Electron, Tauri, or Electrobun app.
 - [Architecture](docs/architecture.md) — module-by-module design.
 - [Excalidraw measurements](docs/excalidraw.md) — full Linux, macOS, and Windows test tables and evidence links.
+- [Roadmap](ROADMAP.md): milestones, budgets, and open design decisions on the way to v1.0.
 - [Changelog](CHANGELOG.md) — release notes by version.
 - [Releasing](scripts/npm/README.md) — staging and publishing the npm packages.
 

@@ -8,6 +8,7 @@
     { "source": "docs/support.md", "slug": "support", "nav": "Support table" },
     { "source": "docs/architecture.md", "slug": "architecture", "nav": "Architecture" },
     { "source": "docs/excalidraw.md", "slug": "excalidraw", "nav": "Excalidraw measurements" },
+    { "source": "ROADMAP.md", "slug": "roadmap", "nav": "Roadmap" },
     { "source": "CHANGELOG.md", "slug": "changelog", "nav": "Changelog" }
   ],
   "media": "docs/media"
