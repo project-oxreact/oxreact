@@ -195,6 +195,36 @@ test("the config helper fills in squark.config's generic preludes", async () => 
   }
 });
 
+test("window-state maps to persisted geometry and rejects unsupported masks", async () => {
+  const requests = [];
+  fresh(fixtureTransport(), {
+    label: "workbench",
+    async request(command) {
+      requests.push(command);
+      return null;
+    },
+  });
+  await core.invoke("plugin:window-state|save_window_state", { flags: 0xff });
+  await core.invoke("plugin:window-state|restore_state", {
+    label: "editor",
+    flags: 1 | 2 | 4 | 32,
+  });
+  // Unsupported visibility and decoration bits are dropped, not stored.
+  await core.invoke("plugin:window-state|restore_state", { flags: 1 | 8 });
+  assert.deepEqual(requests, [
+    { op: "windowStateSaveAll" },
+    { op: "windowState", label: "editor", action: "restore", flags: 1 | 2 | 4 | 32 },
+    { op: "windowState", label: "workbench", action: "restore", flags: 1 },
+  ]);
+  for (const flags of [8, 8 | 16, 16]) {
+    await assert.rejects(
+      core.invoke("plugin:window-state|restore_state", { flags }),
+      /visibility and decorations are not persisted/,
+    );
+  }
+  assert.equal(requests.length, 3);
+});
+
 test("the upstream WebviewWindow gets creation, lookup and addressed operations from the host", async () => {
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const labels = new Map([["workbench", "Primary"]]);

@@ -35,6 +35,7 @@ use this prelude.
 | `WebviewWindow` | Open an app route with a unique label. Creation settles on first presentation. Lookup, list, metadata, title, zoom, focus, close and destroy address live windows |
 | `listen` / `once` / `emit` / `emitTo` | App-wide and target-filtered events across native windows |
 | `plugin:clipboard-manager` text | `navigator.clipboard` |
+| `plugin:window-state\|save_window_state`, `restore_state` | persisted window geometry, with the supported `StateFlags` mask below |
 | `plugin:opener\|open_url` | the system browser |
 | `plugin:webview\|set_webview_zoom` | page zoom |
 | `plugin:process\|restart`, `exit` | relaunch, exit |

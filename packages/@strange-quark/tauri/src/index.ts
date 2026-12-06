@@ -25,7 +25,26 @@ type WindowCommand =
   | {op: "list"}
   | {op: "create"; label: string; title?: string; url?: string; width?: number; height?: number; resizable?: boolean}
   | {op: "window"; label: string; action: WindowAction}
+  | {op: "windowState"; label: string; action: "save" | "restore"; flags?: number}
+  | {op: "windowStateSaveAll"}
   | {op: "emit"; event: string; payload: unknown};
+
+const WINDOW_STATE_SUPPORTED = 1 | 2 | 4 | 32; // size | position | maximized | fullscreen
+const WINDOW_STATE_UNSUPPORTED = 8 | 16; // visible | decorations
+
+function windowStateFlags(value: unknown, full: string): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  const flags = Number(value);
+  if (!Number.isInteger(flags) || flags < 0 || flags > 0xffff_ffff) {
+    throw new TypeError(full + " requires integer StateFlags");
+  }
+  if ((flags & WINDOW_STATE_UNSUPPORTED) !== 0 && (flags & WINDOW_STATE_SUPPORTED) === 0) {
+    throw new Error(
+      full + " supports size, position, maximized and fullscreen only; visibility and decorations are not persisted",
+    );
+  }
+  return flags & WINDOW_STATE_SUPPORTED;
+}
 
 export interface TauriHost {
   label?: string;
@@ -212,6 +231,37 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
         if (command === "open_url") {
           openExternal(String(args.url));
           return Promise.resolve();
+        }
+        break;
+      case "window-state":
+        switch (command) {
+          case "save_window_state": {
+            try {
+              windowStateFlags(args.flags, full);
+            } catch (error) {
+              return Promise.reject(error);
+            }
+            return host.request ? host.request({op: "windowStateSaveAll"}) : unavailable(full);
+          }
+          case "restore_state": {
+            let flags: number | undefined;
+            try {
+              flags = windowStateFlags(args.flags, full);
+            } catch (error) {
+              return Promise.reject(error);
+            }
+            if (!host.request) return unavailable(full);
+            return host.request({
+              op: "windowState",
+              label: String(args.label ?? targetLabel),
+              action: "restore",
+              ...(flags === undefined ? {} : {flags}),
+            });
+          }
+          case "filename":
+            return Promise.reject(
+              "window-state|filename is not available: Strange Quark stores one file per window label",
+            );
         }
         break;
       case "window":
