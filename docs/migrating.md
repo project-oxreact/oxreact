@@ -303,6 +303,8 @@ optional compatibility module:
     `squark.config` has an `updater` section and releases are signed with
     `squark update`. The shim refuses `allowDowngrades`, `target` and
     `proxy`, which Tauri lets a page set but the signed manifest decides here.
+    Tauri's minisign `pubkey` is not read: list ML-DSA-65 keys in
+    `updater.publicKeys` instead.
 - **Changed:** `src-tauri/Cargo.toml` gets a `squark` feature next to the
   Tauri one, so the same core builds for both shells. `tauri::Builder`
   setup moves into a Tauri-only module. Close and exit hooks become the

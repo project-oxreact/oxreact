@@ -32,11 +32,18 @@ squark update keygen --out ~/.config/my-app/release.key --pub-out release.pub
 Keep it out of the repository: `keygen` refuses to write inside a project
 directory or any git work tree unless you pass `--force`. Anyone holding the
 private key can ship an update to every installed copy of your app, so treat
-it like a code-signing certificate. If you lose it, installed apps can never
-be updated again, because their copy of the public key is the only one they
-accept.
+it like a code-signing certificate. If you lose it and have no other listed
+key, installed apps can never be updated again, because the keys in their pack
+are the only ones they accept.
 
 `release.pub` holds the public key. It is safe to commit.
+
+**Make a second key now.** Run `keygen` again for a backup key, keep its private
+half offline (a hardware token, or a sealed copy somewhere other than your CI),
+and ship both public keys from the first release. An installed app only learns
+about a new key from an update that a key it already accepts has signed, so a
+backup that is added after the primary is lost or stolen cannot help the apps
+that are already out there. See [rotating keys](#rotating-keys).
 
 ### 2. Configure the app
 
@@ -48,15 +55,26 @@ export default defineConfig({
   distribution: { identifier: "org.example.notes", version: "1.0.0" },
   updater: {
     endpoint: "https://updates.example.org/notes/latest.json",
-    publicKey: "ml-dsa-65:…", // the contents of release.pub
+    publicKeys: [
+      "ml-dsa-65:…", // the primary key: the contents of release.pub
+      "ml-dsa-65:…", // the offline backup key
+    ],
   },
 });
 ```
 
+`publicKeys` lists one to four keys, and a release is accepted when any one of
+them verifies its signature. An app with a single key can write
+`publicKey: "ml-dsa-65:…"` instead; give one of the two, never both.
+
 `squark build` and `squark pack` check the section and bake it into the pack:
-the endpoint must be `https://` without embedded credentials, and the key must
-decode as an ML-DSA-65 public key. Pages cannot change either value. The
-private key is never accepted in the config and never enters the pack.
+the endpoint must be `https://` without embedded credentials, and every key
+must decode as an ML-DSA-65 public key. An empty list, a key listed twice, a
+fifth key, and a malformed key each fail the build. Four keys is room for a
+primary, an offline backup, and two more while a key is being retired; every
+key you accept is one more secret that, if stolen, can sign an update, so the
+list is kept short. Pages cannot change the endpoint or the keys. The private
+keys are never accepted in the config and never enter the pack.
 
 An app without an `updater` section has no updater: `updater` is `undefined`
 in the page, and the Tauri commands reject.
@@ -105,6 +123,9 @@ squark update manifest --version 1.1.0 --notes-file CHANGES.txt \
 `manifest` checks that every URL is `https://`, that all entries agree on the
 version and that targets are unique. Upload `latest.json` to the endpoint
 last: the manifest going live is what releases the update.
+
+A manifest holds one signature per platform, so nothing about it changes when
+an app accepts several keys: sign with whichever key you hold.
 
 The manifest looks like this:
 
@@ -175,6 +196,10 @@ with Tauri's `Started`, `Progress` and `Finished` events. As in Tauri, `install`
 does not restart the app; call `relaunch()` from `@tauri-apps/plugin-process`
 afterwards.
 
+The key is not part of the plugin's JavaScript API. Tauri's own `pubkey` in
+`tauri.conf.json` is a different signature scheme and is not read: set
+`updater.publicKeys` in `squark.config` instead.
+
 The shim rejects what would let a page override the signed manifest:
 `allowDowngrades`, `target` and `proxy` in `check`, and custom `headers` in
 `download`.
@@ -242,6 +267,24 @@ listed there and pages cannot reach them through `fetch`. A request follows
 at most 10 redirects, stalls for at most 30 seconds, and takes at most 10
 minutes in total.
 
-Not covered: a stolen private key (there is no revocation in 0.5; ship an
-update signed with the old key that carries a new public key in its config),
-and a compromised build machine that signs malicious code.
+### Rotating keys
+
+Each copy of the app accepts exactly the keys in the pack it was built from.
+To retire a key you still hold, ship a release signed with one of the keys the
+installed apps accept, whose config lists the new set. For example, with the
+primary `A` and the offline backup `B` installed everywhere, release 1.4 is
+signed with `A` and lists `[A, B, C]`; once most users have 1.4, release 1.5 is
+signed with `C` and lists `[B, C]`.
+
+If a key is **stolen**, there is nothing to revoke. Every installed copy keeps
+accepting that key until it installs an update that no longer lists it, and
+whoever holds the key can sign an update in that window, including one that
+keeps the key in the list. The backup key is for losing a key, not for undoing
+a theft. Having several keys also means several secrets to protect: an
+attacker needs only one of them.
+
+### Not covered
+
+- A stolen private key: see above. There is no revocation in 0.5.
+- A compromised build machine that signs malicious code.
+- An app that never installs another update: it keeps its original keys.

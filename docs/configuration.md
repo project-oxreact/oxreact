@@ -132,10 +132,13 @@ updater.
 | Option | Meaning |
 | --- | --- |
 | `endpoint` | The `https://` URL of the update manifest, without embedded credentials |
-| `publicKey` | The public half of the signing key, `ml-dsa-65:<base64>`, from `squark update keygen` |
+| `publicKeys` | One to four public keys, `ml-dsa-65:<base64>`, from `squark update keygen`. A release signed by any one is accepted. Keep a backup key offline and list both from the first release |
+| `publicKey` | A single key, as a shorthand for a list of one. Give `publicKey` or `publicKeys`, not both |
 
-Both are checked when the config loads and baked into the pack with the app's
-identifier and version. The private key is never accepted here.
+The endpoint and keys are checked when the config loads and baked into the
+pack with the app's identifier and version. An empty list, a repeated key,
+more than four keys, or a malformed key is an error. The private key is never
+accepted here. See [rotating keys](updater.md#rotating-keys).
 
 ### `network`
 
