@@ -4,7 +4,7 @@ pub(crate) mod activation;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) mod instance;
 pub(crate) mod launches;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod notifications;
 #[cfg(target_os = "linux")]
 pub(crate) mod shortcuts;
