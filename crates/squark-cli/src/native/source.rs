@@ -393,4 +393,40 @@ mod tests {
             assert!(!cache.join(VERSION).join(&pin.sha256).exists());
         }
     }
+    /// The runtime's link flags live in the one `.cargo/config.toml` that
+    /// `squark build` copies into generated runtimes. Identical-function
+    /// folding is lld-only: Linux arm64 links with the system GNU ld, which
+    /// rejects `--icf`, so it must stay scoped to the x86_64 Linux target.
+    #[test]
+    fn icf_is_scoped_to_the_linux_target_whose_default_linker_is_lld() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cargo/config.toml");
+        let config: toml::Table = fs::read_to_string(path).unwrap().parse().unwrap();
+        let targets = config["target"].as_table().unwrap();
+        let mut folded = Vec::new();
+        for (target, settings) in targets {
+            let flags = settings.get("rustflags").and_then(toml::Value::as_array);
+            if flags.is_some_and(|flags| {
+                flags
+                    .iter()
+                    .any(|flag| flag.as_str().is_some_and(|flag| flag.contains("--icf")))
+            }) {
+                folded.push(target.as_str());
+            }
+        }
+        assert_eq!(folded, ["x86_64-unknown-linux-gnu"]);
+        let flags = targets["x86_64-unknown-linux-gnu"]["rustflags"]
+            .as_array()
+            .unwrap();
+        assert!(
+            flags
+                .iter()
+                .any(|flag| flag.as_str() == Some("link-arg=-Wl,--icf=safe")),
+            "only `safe` folding keeps address-significant functions distinct"
+        );
+        assert!(
+            !flags
+                .iter()
+                .any(|flag| flag.as_str().is_some_and(|f| f.contains("icf=all")))
+        );
+    }
 }
