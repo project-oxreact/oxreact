@@ -2,6 +2,7 @@
 //! Freedesktop notification discovery and delivery over the session bus.
 
 use super::*;
+use ::image;
 use futures_util::{FutureExt, StreamExt, future::join_all, stream::Peekable};
 use ordered_stream::{IntoStream, Join, OrderedStreamExt};
 use squark_types::pack::ICON_PATH;

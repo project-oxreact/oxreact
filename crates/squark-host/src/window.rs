@@ -164,8 +164,7 @@ pub(crate) fn run_window_detailed(
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let icon = crate::icon::load_pack_icon(&pack);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let notifications = (request.test_control.is_none() && !(cfg!(target_os = "macos") && _dev))
+    let notifications = (request.test_control.is_none() && !(!cfg!(target_os = "linux") && _dev))
         .then(|| {
             let proxy = events.create_proxy();
             crate::shell::notifications::Service::new(
@@ -244,7 +243,6 @@ pub(crate) fn run_window_detailed(
         tray,
         #[cfg(any(target_os = "macos", windows))]
         tray_items: Default::default(),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         notifications,
         desktop,
         relaunch: false,
@@ -306,7 +304,6 @@ pub(crate) fn run_window_detailed(
     if let Some(error) = app.error {
         return Err(WindowRunError::Host(error));
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     drop(app.notifications.take());
     drop(app.shortcuts.take());
     #[cfg(any(target_os = "macos", windows))]
@@ -351,9 +348,7 @@ struct WindowDefaults {
 
 #[derive(Debug)]
 struct WindowSettings {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     app_name: String,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     desktop_entry: Option<String>,
     primary_label: Option<String>,
     app_id: String,
@@ -383,9 +378,7 @@ impl WindowSettings {
             size: LogicalSize::new(window.width.unwrap_or(800), window.height.unwrap_or(600)),
             resizable: window.resizable.unwrap_or(true),
             app_id: identifier.clone().unwrap_or_else(|| app_name.clone()),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             app_name,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             desktop_entry: identifier,
         })
     }
@@ -470,12 +463,10 @@ enum Event {
     #[cfg(any(target_os = "macos", windows))]
     DesktopShortcut(crate::shell::shortcuts::Message),
     Tray(AppWindowId, crate::shell::tray::Delivery),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Notification(
         squark_types::native::NotificationRequest,
         squark_types::native::ShellReply,
     ),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     NotificationEvent(squark_types::native::NotificationEvent),
     ModulesReady,
     DeliverActivations,
@@ -533,21 +524,14 @@ impl WindowProxy {
         let ready_proxy = events.clone();
         let state_events = self.events.clone();
         let state_address = self.address;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let notifications = self.events.clone();
         WindowOpener {
             shortcuts: self.document.context.shortcut_client(),
             tray: self.document.context.tray_client(),
             notification: Box::new(move |request, reply| {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Err(winit::event_loop::EventLoopClosed(Event::Notification(_, reply))) =
                     notifications.send_event(Event::Notification(request, reply))
                 {
-                    reply(Err(squark_types::native::ShellError::Unsupported));
-                }
-                #[cfg(windows)]
-                {
-                    let _ = request;
                     reply(Err(squark_types::native::ShellError::Unsupported));
                 }
             }),
@@ -678,7 +662,6 @@ struct App {
     #[cfg(any(target_os = "macos", windows))]
     shortcuts: Option<crate::shell::shortcuts::Controller>,
     tray: Option<Arc<crate::shell::tray::Service>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     notifications: Option<crate::shell::notifications::Service>,
     desktop: activation::DesktopLaunches,
     relaunch: bool,
@@ -903,7 +886,6 @@ impl App {
             label.clone(),
         );
         context.window_state = self.settings.window_state;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(service) = &self.notifications {
             context.notifications = Some(service.desktop.clone());
         }
@@ -1283,7 +1265,6 @@ impl ApplicationHandler<Event> for App {
                     window.tray_action(action);
                 }
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Event::Notification(request, reply) => {
                 if let Some(service) = &mut self.notifications {
                     service.request(request, reply);
@@ -1291,7 +1272,6 @@ impl ApplicationHandler<Event> for App {
                     reply(Err(squark_types::native::ShellError::Unsupported));
                 }
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Event::NotificationEvent(event) => {
                 if let Some(native) = &self.native {
                     native
