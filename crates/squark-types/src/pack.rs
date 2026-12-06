@@ -11,9 +11,10 @@ use std::fmt;
 
 use crate::NodeId;
 
+pub mod locator;
 pub mod runtime_hooks;
 
-/// Magic bytes for the 32-byte EOF trailer appended to a packed runtime binary.
+/// Magic bytes for the 32-byte trailer appended to a packed runtime binary.
 pub const TRAILER_MAGIC: [u8; 8] = *b"SQPACK\0\0";
 /// Byte size of [`PackTrailer`].
 pub const TRAILER_SIZE: usize = 32;
@@ -230,7 +231,7 @@ impl fmt::Display for PackFormatError {
 
 impl std::error::Error for PackFormatError {}
 
-/// 32-byte trailer at `EOF - 32..EOF` of a packed runtime executable.
+/// 32-byte trailer following an appended pack, before any PE signature table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackTrailer {
     /// Absolute byte offset of the `.sqpak` header from the start of the file (4096-byte aligned).

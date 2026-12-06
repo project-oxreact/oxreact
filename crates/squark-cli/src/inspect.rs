@@ -13,10 +13,9 @@ use squark_types::NodeId;
 use squark_types::journal::{AtomKind, Opcode, Record};
 use squark_types::pack::{
     BATCH_DIR_ENTRY_SIZE, BatchDirEntry, DOCUMENT_HEADER_SIZE, DOCUMENT_PATH, DocumentHeader,
-    MIME_CUSTOM, PACK_ENTRY_SIZE, PACK_HEADER_SIZE, PackEntry, PackHeader, PackTrailer, QuirksMode,
+    MIME_CUSTOM, PACK_ENTRY_SIZE, PACK_HEADER_SIZE, PackEntry, PackHeader, QuirksMode,
     SCRIPT_ENTRY_SIZE, SQDOC_MAGIC, SQPK_MAGIC, ScriptEntry, ScriptFlags, ScriptKind,
-    TRAILER_MAGIC, TRAILER_SIZE, decode_utf16_string_table, fnv1a_64, is_valid_pack_path,
-    mime_from_id,
+    decode_utf16_string_table, fnv1a_64, is_valid_pack_path, mime_from_id,
 };
 
 use crate::error::CliError;
@@ -160,25 +159,12 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<PackInspection, CliError> {
         });
     }
 
-    if bytes.len() >= TRAILER_SIZE
-        && bytes[bytes.len() - TRAILER_SIZE..].starts_with(&TRAILER_MAGIC)
+    if let Some(trailer) =
+        squark_types::pack::locator::locate(&mut std::io::Cursor::new(bytes), bytes.len() as u64)
+            .map_err(|error| CliError::PackValidation(error.to_string()))?
     {
-        let trailer_slice: &[u8; TRAILER_SIZE] = bytes[bytes.len() - TRAILER_SIZE..]
-            .try_into()
-            .expect("trailer slice length checked");
-        let trailer = PackTrailer::decode(trailer_slice)?;
-        let expected_end = (bytes.len() - TRAILER_SIZE) as u64;
-        let pack_end = trailer
-            .pack_offset
-            .checked_add(u64::from(trailer.pack_len))
-            .ok_or_else(|| CliError::PackValidation("trailer pack range overflow".to_owned()))?;
-        if pack_end != expected_end {
-            return Err(CliError::PackValidation(format!(
-                "trailer pack range {}..{} does not end at trailer offset {}",
-                trailer.pack_offset, pack_end, expected_end
-            )));
-        }
-        let pack_slice = &bytes[trailer.pack_offset as usize..pack_end as usize];
+        let start = trailer.pack_offset as usize;
+        let pack_slice = &bytes[start..start + trailer.pack_len as usize];
         let actual_crc = crc32fast::hash(pack_slice);
         if actual_crc != trailer.pack_crc32 {
             return Err(CliError::PackValidation(format!(

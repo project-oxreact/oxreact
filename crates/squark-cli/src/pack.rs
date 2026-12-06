@@ -10,8 +10,7 @@ use serde::Serialize;
 use squark_types::pack::{
     BUILTIN_MIMES, DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH, MIME_CUSTOM, PACK_DATA_ALIGN,
     PACK_ENTRY_DATA_ALIGN, PACK_ENTRY_SIZE, PACK_HEADER_SIZE, PackEntry, PackHeader, PackTrailer,
-    TRAILER_ALIGN, TRAILER_MAGIC, TRAILER_SIZE, fnv1a_64, is_valid_pack_path,
-    mime_id_for_extension, mime_id_from_str,
+    TRAILER_ALIGN, fnv1a_64, is_valid_pack_path, mime_id_for_extension, mime_id_from_str,
 };
 use walkdir::WalkDir;
 
@@ -216,20 +215,14 @@ pub fn append_pack_to_binary(
     runtime_bytes: &[u8],
     sqpak_bytes: &[u8],
 ) -> Result<Vec<u8>, CliError> {
-    let pack_len = u32::try_from(sqpak_bytes.len()).map_err(|_| CliError::SizeOverflow {
-        reason: "pack size exceeds 4 GiB (u32::MAX)",
+    let length = appended_payload_len(runtime_bytes, sqpak_bytes.len())?;
+    let pack_len = u32::try_from(length).map_err(|_| CliError::SizeOverflow {
+        reason: "pack size exceeds u32",
     })?;
     let pack_offset =
         align_up_u64(runtime_bytes.len() as u64, TRAILER_ALIGN).ok_or(CliError::SizeOverflow {
             reason: "runtime binary alignment overflow",
         })?;
-    let pack_crc32 = crc32fast::hash(sqpak_bytes);
-    let trailer = PackTrailer {
-        pack_offset,
-        pack_len,
-        pack_crc32,
-    };
-
     let pack_offset_usize = usize::try_from(pack_offset).map_err(|_| CliError::SizeOverflow {
         reason: "pack_offset exceeds usize::MAX",
     })?;
@@ -237,8 +230,27 @@ pub fn append_pack_to_binary(
     out.extend_from_slice(runtime_bytes);
     out.resize(pack_offset_usize, 0);
     out.extend_from_slice(sqpak_bytes);
+    out.resize(pack_offset_usize + length, 0);
+    let trailer = PackTrailer {
+        pack_offset,
+        pack_len,
+        pack_crc32: crc32fast::hash(&out[pack_offset_usize..]),
+    };
     out.extend_from_slice(&trailer.encode());
     Ok(out)
+}
+
+// Authenticode aligns its certificate table to eight bytes. Include that
+// padding in the payload length and CRC of newly packed PE executables.
+fn appended_payload_len(runtime: &[u8], len: usize) -> Result<usize, CliError> {
+    if crate::pe_icon::is_pe(runtime) {
+        len.checked_next_multiple_of(8)
+            .ok_or(CliError::SizeOverflow {
+                reason: "PE pack padding overflow",
+            })
+    } else {
+        Ok(len)
+    }
 }
 
 /// Window defaults written to `/__squark/manifest.json`.
@@ -562,23 +574,7 @@ pub(crate) fn pack_with_policy(
     }
 
     let entry_count = builder.entries.len();
-    let sqpak = builder.build()?;
-    let sqpak_crc32 = crc32fast::hash(&sqpak);
-
-    if let Some(out_sqpak) = &options.out_sqpak {
-        if let Some(parent) = out_sqpak.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|source| CliError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        fs::write(out_sqpak, &sqpak).map_err(|source| CliError::Io {
-            path: out_sqpak.clone(),
-            source,
-        })?;
-    }
+    let mut sqpak = builder.build()?;
 
     let mut installer_output = None;
     let mut output = None;
@@ -587,6 +583,7 @@ pub(crate) fn pack_with_policy(
             path: runtime_path.clone(),
             source,
         })?;
+        sqpak.resize(appended_payload_len(&runtime_bytes, sqpak.len())?, 0);
         if let Some(enabled) = developer_hooks {
             crate::runtime_hooks::seal(&mut runtime_bytes, enabled)?;
         }
@@ -659,6 +656,22 @@ pub(crate) fn pack_with_policy(
         }
     }
 
+    if let Some(out_sqpak) = &options.out_sqpak {
+        if let Some(parent) = out_sqpak.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|source| CliError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        fs::write(out_sqpak, &sqpak).map_err(|source| CliError::Io {
+            path: out_sqpak.clone(),
+            source,
+        })?;
+    }
+
+    let sqpak_crc32 = crc32fast::hash(&sqpak);
     Ok(PackSummary {
         installer_output,
         output,
@@ -759,34 +772,19 @@ fn relative_to_pack_path(rel: &Path) -> Result<String, CliError> {
     Ok(joined)
 }
 
-/// True when the file ends with a SQPACK trailer (an appended runtime binary).
+/// Recognize previously packed runtime binaries, including signed PE files.
 fn has_pack_trailer(path: &Path) -> Result<bool, CliError> {
-    let mut file = fs::File::open(path).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let len = file
-        .metadata()
+    let check = || {
+        let mut file = fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        squark_types::pack::locator::locate(&mut file, len)
+    };
+    check()
+        .map(|trailer| trailer.is_some())
         .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
+            path: path.to_owned(),
             source,
-        })?
-        .len();
-    if len < TRAILER_SIZE as u64 {
-        return Ok(false);
-    }
-    use std::io::{Read, Seek, SeekFrom};
-    file.seek(SeekFrom::End(-(TRAILER_SIZE as i64)))
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    let mut magic = [0u8; 8];
-    file.read_exact(&mut magic).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    Ok(magic == TRAILER_MAGIC)
+        })
 }
 
 fn normalize_output_path(path: &Path) -> Result<PathBuf, std::io::Error> {
