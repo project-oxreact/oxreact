@@ -182,6 +182,74 @@ if (native) {
 | `window.setMenu(template)` | Sets the window's menu from an Electron-style template, or removes it with `null` |
 | `onMenu(callback)` | Hears activated menu commands by id; returns an unsubscribe function |
 
+## Typed commands and events
+
+Run `squark types` in the app directory and include the generated
+`squark-native.d.ts` in the app's `tsconfig.json`. The command uses the
+Rust crate, features and module allowlist from the same configuration as
+`squark build`. It calls `modules()` to read registrations, so keep that
+function free of side effects and put startup work in `.setup()`.
+
+Import `invoke` and `listen` from `strange-quark/native`. For example, the
+`files` module above gives this call a `Promise<string>` result.
+
+```ts
+import { invoke } from "strange-quark/native";
+
+const text = await invoke("files", "read_text", { path: "notes.txt" });
+```
+
+To type an event, declare an `Event<P>` in Rust, register it with
+`Module::event`, and pass the same descriptor to `emit_typed`. This example
+adds the declaration to the `files` module.
+
+```rust
+use serde::Serialize;
+use squark_native::{App, Event, Module, wire_type};
+
+#[wire_type]
+#[derive(Serialize)]
+struct Change { session: String }
+
+const CHANGED: Event<Change> = Event::new("changed");
+
+fn notify(app: &App, session: String) -> Result<(), squark_native::Error> {
+    app.emit_typed(CHANGED, &Change { session })
+}
+
+fn register_events(files: Module) -> Module {
+    files.event(CHANGED)
+}
+```
+
+After regenerating the declarations, the listener receives the serialized
+payload. Call the returned function to unsubscribe.
+
+```ts
+import { listen } from "strange-quark/native";
+
+const stop = listen("changed", change => console.log(change.session));
+stop();
+```
+
+Command arguments use Serde's deserialization shape. Results, errors and
+event payloads use its serialization shape. A command returning
+`Result<T, E>` resolves with `T`. Its declared error is available as
+`NativeErrors["module"]["command"]` from the same import path. Transport
+errors can also reject a call, so narrow a caught value before using it.
+Rust integers travel as JSON numbers. Use a string for IDs that need exact
+values outside JavaScript's safe integer range.
+
+If two explicitly renamed Rust types produce the same declaration name for
+their serialization or deserialization shapes, generation stops and identifies
+both Rust types and their native modules. Give one type a distinct
+`#[serde(rename = "...")]` or share one Rust type between the modules.
+
+Use `squark types --check` in CI to check the committed declaration. A
+missing or stale declaration makes the command exit unsuccessfully and
+preserves the existing file. To choose another destination, pass the
+same `--out <file>` to both generation and checking.
+
 ## Opening app windows
 
 `window.open("/editor", "editor")` opens the packed app at that route in a
