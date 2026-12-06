@@ -215,10 +215,25 @@ impl InstallerOutput {
         if bytes == 0 {
             return Err(CliError::Usage("cannot publish an empty installer".into()));
         }
-        file.persist(&self.path).map_err(|e| CliError::Io {
-            path: self.path.clone(),
-            source: e.error,
-        })?;
+        // Close our staging handle before renaming so it cannot block the next
+        // publisher. Windows can still deny a replace while the destination is
+        // open or delete-pending. Retry the same atomic rename for up to 630 ms.
+        let mut staged = file.into_temp_path();
+        let mut delays_ms = [10, 20, 40, 80, 160, 320].into_iter();
+        while let Err(err) = staged.persist(&self.path) {
+            if cfg!(windows)
+                && matches!(err.error.raw_os_error(), Some(5 | 32))
+                && let Some(delay) = delays_ms.next()
+            {
+                staged = err.path;
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            } else {
+                return Err(CliError::Io {
+                    path: self.path.clone(),
+                    source: err.error,
+                });
+            }
+        }
         Ok(self
             .architectures
             .iter()
@@ -250,19 +265,67 @@ mod tests {
             version: "2.1.0".into(),
         };
         let plan = InstallerOutput::for_host(&tmp.path().join("notes"), "notes", &id).unwrap();
+        let payloads = [vec![0xa5; 1024], vec![0x5a; 2048]];
+        let staged = payloads.each_ref().map(|payload| {
+            let mut file = plan.stage().unwrap();
+            file.write_all(payload).unwrap();
+            (file, payload.len() as u64)
+        });
+        let ready = &std::sync::Barrier::new(staged.len());
         std::thread::scope(|scope| {
-            for size in [1024, 2048] {
-                let plan = &plan;
+            let plan = &plan;
+            for (file, size) in staged {
                 scope.spawn(move || {
-                    let mut file = plan.stage().unwrap();
-                    file.write_all(&vec![size as u8 + 1; size]).unwrap();
-                    assert_eq!(plan.publish(file, false).unwrap()[0].bytes, size as u64);
+                    ready.wait();
+                    assert_eq!(plan.publish(file, false).unwrap()[0].bytes, size);
                 });
             }
         });
         let previous = fs::read(&plan.path).unwrap();
-        assert!([1024, 2048].contains(&previous.len()));
+        assert!(payloads.contains(&previous));
         assert!(plan.publish(plan.stage().unwrap(), false).is_err());
         assert_eq!(fs::read(&plan.path).unwrap(), previous);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publication_succeeds_after_a_reader_releases_the_destination() {
+        use std::io::Read;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let id = AppIdentity {
+            identifier: "org.example.notes".into(),
+            version: "2.1.0".into(),
+        };
+        let plan = InstallerOutput::for_host(&tmp.path().join("notes"), "notes", &id).unwrap();
+        let mut staged = plan.stage().unwrap();
+        staged.write_all(b"replacement").unwrap();
+        fs::write(&plan.path, b"previous").unwrap();
+        let mut reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&plan.path)
+            .unwrap();
+        let mut blocked = plan.stage().unwrap();
+        blocked.write_all(b"blocked").unwrap();
+        assert!(matches!(
+            plan.publish(blocked, false),
+            Err(CliError::Io { path, source })
+                if path == plan.path && matches!(source.raw_os_error(), Some(5 | 32))
+        ));
+        let mut previous = String::new();
+        reader.read_to_string(&mut previous).unwrap();
+        assert_eq!(previous, "previous");
+
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                drop(reader);
+            });
+            plan.publish(staged, false).unwrap();
+        });
+        assert_eq!(fs::read(&plan.path).unwrap(), b"replacement");
     }
 }
