@@ -163,7 +163,9 @@ and the full list follows it.
 The runtime also leaves `__squark`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
 On Linux, that API exposes [`tray`](native-modules.md#system-tray-on-linux) while the session has
-both a StatusNotifier watcher and a tray host.
+both a StatusNotifier watcher and a tray host. It exposes
+[`globalShortcut`](native-modules.md#global-shortcuts-on-linux) on X11 and on Wayland desktops
+with the GlobalShortcuts portal.
 
 ### DOM
 

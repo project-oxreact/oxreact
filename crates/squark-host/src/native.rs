@@ -148,6 +148,7 @@ impl NativeRuntime {
 }
 
 pub(crate) struct WindowOpener {
+    pub(crate) shortcuts: Option<Arc<dyn squark_types::native::ShortcutClient>>,
     pub(crate) tray: Option<Arc<dyn squark_types::native::TrayClient>>,
     pub(crate) initial: Option<Arc<Activation>>,
     pub(crate) notification: Box<dyn Fn(NotificationRequest, ShellReply) + Send + Sync>,
@@ -184,6 +185,12 @@ impl NativeHost for HostBridge {
 
     fn shell(&self, request: ShellRequest, reply: ShellReply) {
         match request {
+            ShellRequest::Shortcut(request) => {
+                match self.opener.as_ref().and_then(|o| o.shortcuts.as_ref()) {
+                    Some(client) => client.request(request, reply),
+                    None => reply(Err(ShellError::Unsupported)),
+                }
+            }
             ShellRequest::Tray(request) => match self.opener.as_ref().and_then(|o| o.tray.as_ref())
             {
                 Some(client) => client.request(request, reply),

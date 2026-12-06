@@ -7,6 +7,8 @@ pub(crate) mod launches;
 #[cfg(target_os = "linux")]
 pub(crate) mod notifications;
 #[cfg(target_os = "linux")]
+pub(crate) mod shortcuts;
+#[cfg(target_os = "linux")]
 pub(crate) mod tray;
 
 /// Re-run one protocol test on an isolated session bus without service activation.

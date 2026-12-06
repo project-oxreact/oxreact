@@ -63,7 +63,7 @@ swash = "=0.2.10"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-sys = { version = "0.31", features = ["client"] }
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["xkb"] }
 
 # The test-control channel is a named pipe that only the current user may open,
 # and OS file drops query the cursor position on the live HWND.

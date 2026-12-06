@@ -170,6 +170,27 @@ pub(crate) fn run_window_detailed(
         )
     });
     #[cfg(target_os = "linux")]
+    let shortcuts = if request.test_control.is_none() {
+        use crate::shell::shortcuts::{Backend, Service};
+        use winit::platform::x11::EventLoopExtX11;
+        let proxy = events.create_proxy();
+        // XWayland passive grabs cover only X clients. A Wayland session
+        // uses the desktop portal even if winit was forced to use X11.
+        let wayland_session = std::env::var("XDG_SESSION_TYPE")
+            .map(|kind| kind.eq_ignore_ascii_case("wayland"))
+            .unwrap_or_else(|_| std::env::var_os("WAYLAND_DISPLAY").is_some());
+        let backend = if events.is_x11() && !wayland_session {
+            Backend::X11
+        } else {
+            Backend::Portal
+        };
+        Service::new(backend, move |owner, event| {
+            let _ = proxy.send_event(Event::Shortcut(owner, event));
+        })
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
     let tray = if request.test_control.is_none() {
         let proxy = events.create_proxy();
         crate::shell::tray::Service::new(
@@ -183,6 +204,8 @@ pub(crate) fn run_window_detailed(
         None
     };
     let mut app = App {
+        #[cfg(target_os = "linux")]
+        shortcuts,
         #[cfg(target_os = "linux")]
         tray,
         #[cfg(target_os = "linux")]
@@ -248,6 +271,7 @@ pub(crate) fn run_window_detailed(
     #[cfg(target_os = "linux")]
     {
         drop(app.notifications.take());
+        drop(app.shortcuts.take());
         drop(app.tray.take());
     }
     drop(app.desktop);
@@ -393,6 +417,8 @@ impl OpenReply {
 
 enum Event {
     #[cfg(target_os = "linux")]
+    Shortcut(AppWindowId, squark_types::native::ShortcutEvent),
+    #[cfg(target_os = "linux")]
     Tray(AppWindowId, crate::shell::tray::Delivery),
     #[cfg(target_os = "linux")]
     Notification(
@@ -457,6 +483,7 @@ impl WindowProxy {
         #[cfg(target_os = "linux")]
         let notifications = self.events.clone();
         WindowOpener {
+            shortcuts: self.document.context.shortcut_client(),
             tray: self.document.context.tray_client(),
             notification: Box::new(move |request, reply| {
                 #[cfg(target_os = "linux")]
@@ -584,6 +611,8 @@ impl ViewportState {
 type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 
 struct App {
+    #[cfg(target_os = "linux")]
+    shortcuts: Option<Arc<crate::shell::shortcuts::Service>>,
     #[cfg(target_os = "linux")]
     tray: Option<Arc<crate::shell::tray::Service>>,
     #[cfg(target_os = "linux")]
@@ -740,6 +769,7 @@ impl App {
         }
         #[cfg(target_os = "linux")]
         {
+            context.shortcuts = self.shortcuts.as_ref().map(Arc::downgrade);
             context.tray = self.tray.as_ref().map(Arc::downgrade);
         }
         context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial.clone());
@@ -831,6 +861,10 @@ impl App {
             drops.unregister_window(address);
         }
         if let Some(mut window) = self.windows.remove(address) {
+            #[cfg(target_os = "linux")]
+            if let Some(shortcuts) = &self.shortcuts {
+                shortcuts.retire(address.id());
+            }
             #[cfg(target_os = "linux")]
             if let Some(tray) = &self.tray {
                 tray.retire(address.id());
@@ -1065,6 +1099,14 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            #[cfg(target_os = "linux")]
+            Event::Shortcut(owner, event) => {
+                if let Ok(address) = self.windows.lookup(Some(owner))
+                    && let Some(window) = self.windows.get_mut(address)
+                {
+                    window.shell_event(squark_types::native::ShellEvent::Shortcut(event));
+                }
+            }
             #[cfg(target_os = "linux")]
             Event::Tray(owner, action) => {
                 if let Ok(address) = self.windows.lookup(Some(owner))
