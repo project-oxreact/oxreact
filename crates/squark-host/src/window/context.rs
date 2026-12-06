@@ -364,6 +364,7 @@ mod tests {
                 host_requests: mpsc::channel().0,
                 canvas: None,
                 native: None,
+                updater: false,
             },
             tick(),
             true,

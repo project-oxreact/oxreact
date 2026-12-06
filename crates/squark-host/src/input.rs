@@ -1061,6 +1061,7 @@ mod tests {
                 host_requests: host_service.sender(),
                 canvas: None,
                 native: None,
+                updater: false,
             },
             first,
             false,

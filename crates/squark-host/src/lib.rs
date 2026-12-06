@@ -162,6 +162,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
                             host_requests: host_service.sender(),
                             canvas: document.canvas,
                             native: None,
+                            updater: false,
                         },
                         InitialViewport { tick, media },
                         false,
