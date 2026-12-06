@@ -110,6 +110,10 @@ def lifecycle(project):
     def verify(path):
         if signed:
             run(os.environ["SQ_TEST_SIGNTOOL"], "verify", "/pa", "/all", path)
+            script = """$sig = Get-AuthenticodeSignature -LiteralPath $env:SQ_TEST_SIGNED_FILE
+if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:SQUARK_WINDOWS_SIGN_THUMBPRINT) { exit 1 }"""
+            run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script,
+                env=dict(os.environ, SQ_TEST_SIGNED_FILE=str(path)))
 
     def prop():
         if not wine:

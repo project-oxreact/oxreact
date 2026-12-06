@@ -89,6 +89,11 @@ jobs:
             printf '%s\n' "${need#GLIBC_}" 2.35 | sort -V -C || { echo "::error::$bin needs $need, newer than the documented 2.35"; exit 1; }
           done
 
+      - name: Install verified NSIS for the Windows npm smoke test
+        if: runner.os == 'Windows' && matrix.smoke
+        shell: pwsh
+        run: ./scripts/install-nsis.ps1
+
       - name: Smoke-test the npm install
         if: matrix.smoke
         shell: bash

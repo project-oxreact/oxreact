@@ -162,3 +162,9 @@ packages. The script publishes the six platform packages before
 node scripts/npm/publish.mjs --dry-run --no-provenance   # check first
 node scripts/npm/publish.mjs --no-provenance             # provenance needs CI
 ```
+
+
+The Windows install smoke builds an NSIS setup executable from the installed
+npm package. Put the NSIS 3.11 compiler directory on PATH. The release job
+downloads the upstream portable package into the runner's temporary directory
+and checks its SHA-256 before extraction.
