@@ -138,7 +138,7 @@ objects that the reference Chromium has on `window` (see
 **Not defined means absent.** `'Name' in window` is `false` for each name listed as not defined, so
 an app that detects the feature behaves as it does in a browser without it, and takes its fallback.
 
-The table includes desktop services when available. Top-level Linux app windows and signed macOS app bundles expose
+Top-level windows in Linux apps, signed macOS app bundles, and Windows apps installed with their per-user installer expose
 [`Notification`](native-modules.md#desktop-notifications) while their notification service is available.
 
 ECMAScript's built-ins (`Promise`, `Intl`, `WebAssembly`, …) come from V8 and are not counted, nor
