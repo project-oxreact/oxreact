@@ -30,6 +30,19 @@ runtime has one planned DMG for both architectures. See the
 [distribution settings](configuration.md#distribution) for identity and
 version defaults.
 
+### Building in CI
+
+Use a native runner for each target architecture, install the app's locked
+npm dependencies with `npm ci`, then run `npx --no-install squark build --dry-run`
+and `npx --no-install squark build` in the app project. Archive the file
+at the dry run's `path` after the build succeeds.
+
+| Runner | Before the build | Verify the finished artifact |
+| --- | --- | --- |
+| Linux x64 or arm64 | Install the matching Strange Quark npm binary package with the app's dependencies. | Run the AppImage with `--appimage-extract` in an empty directory and compare `squashfs-root/AppRun` to the standalone executable. |
+| macOS | Install the Xcode command-line tools. For a publisher build, provision the signing identity and notary profile described below. | Run `hdiutil verify` on the DMG and `codesign --verify --deep --strict` on the app. Validate both tickets for a notarized build. |
+| Windows x64 or arm64 | Put NSIS 3.11 on PATH. For a publisher build, provision the SDK, certificate and timestamp service described below. | In a disposable current-user profile, run setup with `/S`, verify the installed app and uninstaller with SignTool, and uninstall with `/S`. |
+
 ## Linux AppImage
 
 On Linux x86-64 and arm64, `npx squark build` produces the runnable and a
@@ -62,12 +75,12 @@ launches of a single-instance app use the distribution identifier in its
 manifest, so different temporary mount paths resolve to the same instance.
 
 On an Intel Core Ultra 7 265KF Linux desktop, sealed Excalidraw took a
-median **167 ms** from exec to first presented frame when launched directly,
-**590 ms** mounted and **335 ms** with fresh extraction. The measured
-overheads were **422 ms** and **167 ms** respectively. Each median covers
+median **177 ms** from exec to first presented frame when launched directly,
+**372 ms** mounted and **342 ms** with fresh extraction. The measured
+overheads were **195 ms** and **165 ms** respectively. Each median covers
 five interleaved launches with the artifact's file pages evicted before
 each run. The OS and graphics stack were already running. To repeat the
-measurement on a Linux desktop, run
+measurement in the [Linux x64 packaging report](../tests/results/excalidraw/packaging-linux-x64-installer.json) on a Linux desktop, run
 `python3 tests/excalidraw/appimage-startup.py <packed-executable> <AppImage>`.
 
 ### Optional desktop integration
@@ -239,3 +252,22 @@ open dist/MyApp.app
 
 An ad-hoc signature seals the contents for local testing. Distribution to
 users through Gatekeeper requires a Developer ID signature and notarization.
+
+## Measuring an Excalidraw installer
+
+In a Strange Quark checkout with the Excalidraw web output built, run
+`node tests/excalidraw/src/packaging.mjs --skip-app-build --installer`.
+Set `SQUARK_BIN` to the matching CLI first. On Linux, build it with
+`scripts/build-linux-tools.sh` and use `target/dist/squark`. On a Linux
+desktop with FUSE, set `SQUARK_WINDOW_TESTS=1` to record five cold-file
+first-frame samples each for the executable, mounted image and extraction
+fallback. On Windows, use `--windows-install` in a disposable user profile
+to measure a fresh silent installation and remove it afterwards.
+
+The report in `tests/results/excalidraw/packaging-<platform>-<arch>-installer.json`
+records the packed-app and installer download sizes independently. The
+150 MiB release limit applies to the packed app. Installed and temporary
+payload sizes count logical file bytes, excluding filesystem metadata,
+system caches and installer engine overhead. Windows temporary payload is
+the expanded app staged before setup moves it into place. Linux reports
+mount and extraction separately.
