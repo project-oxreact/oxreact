@@ -47,11 +47,31 @@ mod glibc {
     }
 }
 
+/// Whether the user already chose an arena limit, with `MALLOC_ARENA_MAX` or a
+/// `glibc.malloc.arena_max` entry in `GLIBC_TUNABLES`.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn arena_limit_chosen(
+    arena_max: Option<&std::ffi::OsStr>,
+    tunables: Option<&std::ffi::OsStr>,
+) -> bool {
+    arena_max.is_some()
+        || tunables.is_some_and(|tunables| {
+            tunables
+                .to_string_lossy()
+                .split(':')
+                .any(|entry| entry.split('=').next() == Some("glibc.malloc.arena_max"))
+        })
+}
+
 /// Caps the number of malloc arenas, unless the user already chose a limit with
-/// `MALLOC_ARENA_MAX`. Call before the runtime starts its threads.
+/// `MALLOC_ARENA_MAX` or `GLIBC_TUNABLES`. Call before the runtime starts its
+/// threads.
 pub(crate) fn configure_arenas() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+    if !arena_limit_chosen(
+        std::env::var_os("MALLOC_ARENA_MAX").as_deref(),
+        std::env::var_os("GLIBC_TUNABLES").as_deref(),
+    ) {
         // SAFETY: `mallopt` only changes allocator tunables. It is
         // thread-safe, takes plain integers and cannot invalidate any
         // allocation; a rejected value is reported through the return value.
@@ -136,14 +156,6 @@ impl Trimmer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static RELEASES: AtomicUsize = AtomicUsize::new(0);
-
-    fn counted() -> bool {
-        RELEASES.fetch_add(1, Ordering::SeqCst);
-        true
-    }
 
     fn secs(start: Instant, s: u64) -> Instant {
         start + Duration::from_secs(s)
@@ -164,6 +176,26 @@ mod tests {
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
+    fn a_user_chosen_arena_limit_is_left_alone() {
+        use std::ffi::OsStr;
+        assert!(!arena_limit_chosen(None, None));
+        assert!(arena_limit_chosen(Some(OsStr::new("2")), None));
+        assert!(arena_limit_chosen(
+            None,
+            Some(OsStr::new(
+                "glibc.malloc.tcache_count=0:glibc.malloc.arena_max=2"
+            ))
+        ));
+        assert!(!arena_limit_chosen(
+            None,
+            Some(OsStr::new(
+                "glibc.malloc.arena_test=2:glibc.malloc.tcache_count=0"
+            ))
+        ));
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
     fn glibc_gives_back_a_freed_block() {
         // A large allocation is mmapped and returned directly, so churn many
         // small ones, free every other one and check the call runs and reports.
@@ -176,6 +208,15 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn waits_for_input_to_stop_and_spaces_trims() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static RELEASES: AtomicUsize = AtomicUsize::new(0);
+
+        fn counted() -> bool {
+            RELEASES.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+
         let before = RELEASES.load(Ordering::SeqCst);
         let start = Instant::now();
         let mut trimmer = Trimmer::with(start, counted);
