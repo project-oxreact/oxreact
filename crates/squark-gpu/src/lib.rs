@@ -3,6 +3,7 @@
 //! per platform: Vulkan on Linux, Metal on macOS, Direct3D 12 on Windows.
 
 mod primitives;
+mod selection;
 mod startup;
 mod static_scene;
 mod window;
@@ -10,6 +11,12 @@ mod window;
 use std::{sync::mpsc, time::Duration};
 
 use primitives::Primitives;
+pub use selection::{
+    AdapterCapabilities, AdapterSource, AdapterSummary, AdapterTier, BackendAttempt, BackendKind,
+    BackendOverride, CandidateSpec, EnumeratedAdapters, FailureStage, GpuSelectionConfig,
+    GraphicsError, SelectedAdapter, StageError, TargetPlatform, candidate_plan, log_selection,
+    select_with_source,
+};
 use squark_paint::display_items::Frame;
 pub use startup::StartupSpan;
 pub use static_scene::{CanvasPixels, StaticRenderer, TileStats};
