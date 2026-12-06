@@ -436,3 +436,20 @@ async fn named_windows_resolve_after_presentation_and_leave_lookup_on_close() {
         AppWindowId::PRIMARY
     );
 }
+
+#[test]
+fn existing_hosts_report_unavailable_shell_requests() {
+    use squark_native::bridge::{ShellError, ShellRequest};
+
+    let (send, recv) = mpsc::channel();
+    Host::default().shell(
+        ShellRequest::InitialActivation,
+        Box::new(move |result| {
+            send.send(result).unwrap();
+        }),
+    );
+    assert_eq!(
+        recv.recv_timeout(Duration::from_secs(1)).unwrap(),
+        Err(ShellError::Unsupported)
+    );
+}

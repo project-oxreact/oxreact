@@ -9,7 +9,7 @@
 //! document never needs the app's types and apps without native modules link
 //! none of this beyond the trait objects.
 
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{ffi::OsString, fmt, path::PathBuf, sync::Arc};
 
 /// A top-level window's stable identity within its app, independent of OS handles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -51,6 +51,8 @@ pub trait NativeEvents: Send + Sync {
 /// Window operations, requested by JavaScript or by a module.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowOp {
+    /// Ask the window system to bring this window to the foreground.
+    Focus,
     SetTitle(String),
     /// Page zoom: CSS pixels per device-independent pixel, as browser zoom.
     SetZoom(f64),
@@ -226,6 +228,54 @@ pub struct WindowOptions {
 /// Resolves on first presentation or creation failure. Must not block.
 pub type OpenWindowReply = Box<dyn FnOnce(Result<AppWindowId, String>) + Send>;
 
+/// A launch received from the command line or the desktop. Native argument and
+/// path types preserve filenames that cannot be represented as Unicode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Activation {
+    /// Process-local sequence number, shared by all recipients of this event.
+    pub id: u64,
+    pub source: ActivationSource,
+    pub argv: Vec<OsString>,
+    /// Present for process launches, absent for desktop open events.
+    pub cwd: Option<PathBuf>,
+    pub targets: Vec<OpenTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivationSource {
+    Initial,
+    SecondLaunch,
+    Desktop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenTarget {
+    Url(String),
+    File(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellRequest {
+    InitialActivation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellValue {
+    InitialActivation(Option<Activation>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellError {
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellEvent {
+    Activation(Activation),
+}
+
+pub type ShellReply = Box<dyn FnOnce(Result<ShellValue, ShellError>) + Send>;
+
 /// The host side: what a module may ask of the window system.
 pub trait NativeHost: Send + Sync {
     /// The live window label assigned by the host, when available.
@@ -238,6 +288,10 @@ pub trait NativeHost: Send + Sync {
     }
     fn open_window(&self, _options: WindowOptions, reply: OpenWindowReply) {
         reply(Err("this host cannot open another window".into()));
+    }
+    /// Complete a shell operation once. The reply may run on any thread.
+    fn shell(&self, _request: ShellRequest, reply: ShellReply) {
+        reply(Err(ShellError::Unsupported));
     }
     fn window(&self, op: WindowOp);
     /// Blocks the calling (module worker) thread until the user answers.
@@ -287,6 +341,9 @@ pub trait NativeDispatcher: Send + Sync {
     /// accelerator. Handlers must not block the caller (the window's event
     /// loop).
     fn menu(&self, _id: &str) {}
+    /// Deliver a process shell event to enabled modules. The callback runs on
+    /// the host event loop and must return promptly.
+    fn shell_event(&self, _event: &ShellEvent) {}
     /// The app is ending: the window closed or the app exited. Called once,
     /// after the page has stopped, so modules can stop child processes.
     fn exit(&self) {}
