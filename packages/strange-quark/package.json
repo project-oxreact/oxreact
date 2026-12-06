@@ -41,6 +41,10 @@
       "types": "./dist/config.d.ts",
       "default": "./dist/config.js"
     },
+    "./native": {
+      "types": "./dist/native.d.ts",
+      "default": "./dist/native.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
