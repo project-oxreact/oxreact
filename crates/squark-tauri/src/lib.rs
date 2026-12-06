@@ -49,6 +49,7 @@ use serde::Serialize;
 pub use squark_tauri_macros::{command, generate_handler};
 
 pub mod menu;
+pub mod single_instance;
 
 /// Tauri's error type, for `tauri::Result`.
 #[squark_native::wire_type(as_type = String)]
@@ -348,6 +349,11 @@ impl<R: Runtime> Window<R> {
             return Err(Error("zoom must be positive and finite".into()));
         }
         self.native.set_zoom(factor);
+        Ok(())
+    }
+
+    pub fn set_focus(&self) -> Result<()> {
+        self.native.focus();
         Ok(())
     }
 

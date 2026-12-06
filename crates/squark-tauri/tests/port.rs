@@ -465,3 +465,41 @@ squark_native::__with_types! {
         }
     ) ()
 }
+
+#[test]
+fn single_instance_gives_the_enabled_tauri_core_the_forwarded_operands() {
+    use squark_native::{Activation, ActivationSource, OpenTarget, bridge::ShellEvent};
+
+    let (sender, receiver) = mpsc::channel();
+    let module =
+        tauri::single_instance::on_second_launch(Module::new("app"), move |app, launch| {
+            app.main_window().set_focus().unwrap();
+            sender.send(launch.clone()).unwrap();
+        });
+    let dispatcher = dispatcher([module]);
+    let host = Arc::new(Host::default());
+    let mut launch = Activation {
+        id: 1,
+        source: ActivationSource::Initial,
+        argv: vec!["demo://open".into()],
+        targets: vec![OpenTarget::Url("demo://open".into())],
+        cwd: Some(std::env::temp_dir()),
+    };
+    dispatcher.start(host.clone(), &["app".into()]);
+    assert!(!dispatcher.shell_event(&ShellEvent::Activation(launch.clone())));
+    launch.source = ActivationSource::Desktop;
+    assert!(!dispatcher.shell_event(&ShellEvent::Activation(launch.clone())));
+    launch.source = ActivationSource::SecondLaunch;
+    for id in [2, 3] {
+        launch.id = id;
+        assert!(dispatcher.shell_event(&ShellEvent::Activation(launch.clone())));
+        assert_eq!(receiver.try_recv().unwrap(), launch);
+        launch.argv.clear();
+        launch.targets.clear();
+    }
+    assert!(receiver.try_recv().is_err());
+    assert!(matches!(
+        host.ops.lock().unwrap().as_slice(),
+        [WindowOp::Focus, WindowOp::Focus]
+    ));
+}
