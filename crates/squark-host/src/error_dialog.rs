@@ -137,6 +137,15 @@ fn copy_to_clipboard(text: &str) -> bool {
         .is_ok()
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+fn rfd_dialog_requests_copy(result: &rfd::MessageDialogResult, copy_label: &str) -> bool {
+    match result {
+        rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => true,
+        rfd::MessageDialogResult::Custom(label) => label == copy_label,
+        rfd::MessageDialogResult::No | rfd::MessageDialogResult::Cancel => false,
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn show_platform_dialog(content: &ErrorDialogContent) -> DialogAction {
     const COPY_LABEL: &str = "Copy details";
@@ -150,10 +159,7 @@ fn show_platform_dialog(content: &ErrorDialogContent) -> DialogAction {
             "Close".to_owned(),
         ))
         .show();
-    if matches!(
-        result,
-        rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Custom(ref label) if label == COPY_LABEL
-    ) {
+    if rfd_dialog_requests_copy(&result, COPY_LABEL) {
         let _ = copy_to_clipboard(&content.details);
         DialogAction::CopyDetails
     } else {
@@ -173,7 +179,7 @@ fn show_platform_dialog(content: &ErrorDialogContent) -> DialogAction {
         .set_description(&body)
         .set_buttons(rfd::MessageButtons::YesNo)
         .show();
-    if matches!(result, rfd::MessageDialogResult::Yes) {
+    if rfd_dialog_requests_copy(&result, "Copy details") {
         let _ = copy_to_clipboard(&content.details);
         DialogAction::CopyDetails
     } else {
@@ -1200,6 +1206,34 @@ mod tests {
         let seen = presenter.seen.borrow();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].title, "MyApp — Graphics Error");
+    }
+
+    #[test]
+    fn rfd_dialog_result_triggers_copy_only_for_copy_button_or_yes() {
+        assert!(rfd_dialog_requests_copy(
+            &rfd::MessageDialogResult::Custom("Copy details".into()),
+            "Copy details",
+        ));
+        assert!(!rfd_dialog_requests_copy(
+            &rfd::MessageDialogResult::Custom("Close".into()),
+            "Copy details",
+        ));
+        assert!(rfd_dialog_requests_copy(
+            &rfd::MessageDialogResult::Yes,
+            "Copy details",
+        ));
+        assert!(rfd_dialog_requests_copy(
+            &rfd::MessageDialogResult::Ok,
+            "Copy details",
+        ));
+        assert!(!rfd_dialog_requests_copy(
+            &rfd::MessageDialogResult::No,
+            "Copy details",
+        ));
+        assert!(!rfd_dialog_requests_copy(
+            &rfd::MessageDialogResult::Cancel,
+            "Copy details",
+        ));
     }
 
     #[cfg(target_os = "linux")]
