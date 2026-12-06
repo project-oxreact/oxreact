@@ -29,8 +29,9 @@ use self::{
     tiles::{PixelRect, TEXTURE_BUDGET, TileCache, Update, intersection},
 };
 use crate::{
-    AdapterPreference, Error, SCENE_FORMAT, connect, extent, native_instance, readback_region,
-    readback_rgba, select_adapter, validate_extent,
+    AdapterPreference, BackendKind, Error, FailureStage, GpuSelectionConfig, GraphicsError,
+    SCENE_FORMAT, connect, extent, readback_region, readback_rgba, select_headless_renderer,
+    validate_extent,
 };
 
 /// GPU renderer for a committed static document and its ordered resources.
@@ -82,8 +83,12 @@ impl StaticRenderer {
     }
 
     pub async fn headless_on(preference: AdapterPreference) -> Result<Self, Error> {
-        let adapter = select_adapter(&native_instance(), None, preference).await?;
-        Self::new(&adapter).await
+        let config = crate::resolve_selection_config(preference)?;
+        Self::headless_with(config).await.map_err(Into::into)
+    }
+
+    pub async fn headless_with(config: GpuSelectionConfig) -> Result<Self, GraphicsError> {
+        select_headless_renderer(config).await
     }
 
     /// Use an adapter selected for the eventual surface, or the headless adapter.
@@ -92,6 +97,45 @@ impl StaticRenderer {
         let (device, queue) = connect(adapter).await?;
         drop(device_start);
         Ok(Self::with_device(adapter, device, queue))
+    }
+
+    pub(crate) fn with_validated_device(
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        validate_vello: bool,
+    ) -> Result<Self, (FailureStage, String)> {
+        let val_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let int_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let mut renderer = Self::with_device(adapter, device.clone(), queue);
+        if validate_vello {
+            let _vello_span = crate::StartupSpan::new("vello-validate");
+            match vello::Renderer::new(&device, squark_canvas::vello_options(&device)) {
+                Ok(vello) => renderer.vello = Some(vello),
+                Err(error) => {
+                    let _ = pollster::block_on(int_scope.pop());
+                    let _ = pollster::block_on(val_scope.pop());
+                    return Err((
+                        FailureStage::Pipeline,
+                        format!("Vello renderer initialization failed: {error}"),
+                    ));
+                }
+            }
+        }
+        if let Some(error) = pollster::block_on(int_scope.pop()) {
+            let _ = pollster::block_on(val_scope.pop());
+            return Err((
+                FailureStage::Pipeline,
+                format!("GPU internal error: {error}"),
+            ));
+        }
+        if let Some(error) = pollster::block_on(val_scope.pop()) {
+            return Err((
+                FailureStage::Pipeline,
+                format!("GPU validation error: {error}"),
+            ));
+        }
+        Ok(renderer)
     }
 
     pub(crate) fn with_device(
@@ -135,6 +179,14 @@ impl StaticRenderer {
 
     pub fn adapter_name(&self) -> &str {
         &self.adapter_info.name
+    }
+
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.adapter_info
+    }
+
+    pub fn backend(&self) -> Option<BackendKind> {
+        BackendKind::from_wgpu(self.adapter_info.backend)
     }
 
     /// Maximum wait for a GPU submission on the selected adapter.

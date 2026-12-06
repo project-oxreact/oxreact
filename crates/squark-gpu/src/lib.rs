@@ -54,10 +54,82 @@ pub const fn native_backend_name() -> &'static str {
     }
 }
 
+pub(crate) fn instance_for_backend(
+    backend: BackendKind,
+    display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+) -> wgpu::Instance {
+    let mut descriptor = match display {
+        Some(handle) => wgpu::InstanceDescriptor::new_with_display_handle(handle),
+        None => wgpu::InstanceDescriptor::new_without_display_handle(),
+    };
+    descriptor.backends = backend.to_wgpu();
+    wgpu::Instance::new(descriptor)
+}
+
 fn native_instance() -> wgpu::Instance {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = native_backend();
     wgpu::Instance::new(descriptor)
+}
+
+pub(crate) fn resolve_selection_config(
+    preference: AdapterPreference,
+) -> Result<GpuSelectionConfig, GraphicsError> {
+    let cli = (preference != AdapterPreference::Auto).then_some(preference);
+    GpuSelectionConfig::from_env(cli).map_err(|reason| GraphicsError {
+        platform: TargetPlatform::current(),
+        config: GpuSelectionConfig::new(preference),
+        attempts: vec![BackendAttempt {
+            backend: None,
+            tier: None,
+            adapter_name: None,
+            device_type: None,
+            driver: None,
+            stage: FailureStage::Config,
+            reason,
+        }],
+    })
+}
+
+pub(crate) async fn select_headless_renderer(
+    config: GpuSelectionConfig,
+) -> Result<StaticRenderer, GraphicsError> {
+    struct HeadlessSource;
+
+    impl AdapterSource for HeadlessSource {
+        type Handle = wgpu::Adapter;
+        type Activated = StaticRenderer;
+
+        fn enumerate(
+            &mut self,
+            backend: BackendKind,
+        ) -> Result<EnumeratedAdapters<Self::Handle>, StageError> {
+            let instance = instance_for_backend(backend, None);
+            let adapters = pollster::block_on(instance.enumerate_adapters(backend.to_wgpu()));
+            Ok(adapters
+                .into_iter()
+                .map(|adapter| (AdapterSummary::from_adapter(&adapter, None), adapter))
+                .collect())
+        }
+
+        fn activate(
+            &mut self,
+            _summary: &AdapterSummary,
+            adapter: Self::Handle,
+            is_fallback: bool,
+        ) -> Result<Self::Activated, StageError> {
+            let device_start = crate::StartupSpan::new("device");
+            let (device, queue) = pollster::block_on(connect(&adapter))
+                .map_err(|error| (FailureStage::Device, error.to_string()))?;
+            drop(device_start);
+            StaticRenderer::with_validated_device(&adapter, device, queue, is_fallback)
+        }
+    }
+
+    let mut source = HeadlessSource;
+    let selected = select_with_source(TargetPlatform::current(), config, false, &mut source)?;
+    log_selection(&selected);
+    Ok(selected.activated)
 }
 
 pub(crate) fn adapter_supports_view_formats(adapter: &wgpu::Adapter) -> bool {
@@ -86,8 +158,40 @@ pub struct Renderer {
 
 impl Renderer {
     pub async fn headless() -> Result<Self, Error> {
-        let adapter = Self::adapter(&native_instance(), None).await?;
-        Self::new(&adapter).await
+        let config = resolve_selection_config(AdapterPreference::Auto)?;
+        struct PrimitivesSource;
+
+        impl AdapterSource for PrimitivesSource {
+            type Handle = wgpu::Adapter;
+            type Activated = Renderer;
+
+            fn enumerate(
+                &mut self,
+                backend: BackendKind,
+            ) -> Result<EnumeratedAdapters<Self::Handle>, StageError> {
+                let instance = instance_for_backend(backend, None);
+                let adapters = pollster::block_on(instance.enumerate_adapters(backend.to_wgpu()));
+                Ok(adapters
+                    .into_iter()
+                    .map(|adapter| (AdapterSummary::from_adapter(&adapter, None), adapter))
+                    .collect())
+            }
+
+            fn activate(
+                &mut self,
+                _summary: &AdapterSummary,
+                adapter: Self::Handle,
+                _is_fallback: bool,
+            ) -> Result<Self::Activated, StageError> {
+                pollster::block_on(Renderer::new(&adapter))
+                    .map_err(|error| (FailureStage::Device, error.to_string()))
+            }
+        }
+
+        let mut source = PrimitivesSource;
+        let selected = select_with_source(TargetPlatform::current(), config, false, &mut source)?;
+        log_selection(&selected);
+        Ok(selected.activated)
     }
 
     async fn adapter(

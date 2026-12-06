@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: MIT
 
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use squark_paint::{CommittedFrame, display_items::Frame};
 use wgpu::CurrentSurfaceTexture as Current;
 
 use crate::{
-    AdapterPreference, Error, Renderer, StaticRenderer, native_instance, select_adapter,
+    AdapterPreference, AdapterSource, AdapterSummary, BackendAttempt, BackendKind,
+    EnumeratedAdapters, Error, FailureStage, GpuSelectionConfig, GraphicsError, Renderer,
+    StageError, StaticRenderer, TargetPlatform, candidate_plan, instance_for_backend,
+    log_selection, native_instance, resolve_selection_config, select_adapter, select_with_source,
     validate_extent,
 };
 
@@ -27,7 +35,9 @@ impl WindowRenderer {
     }
 
     pub async fn with_surface(
-        WindowSurface { instance, surface }: WindowSurface,
+        WindowSurface {
+            instance, surface, ..
+        }: WindowSurface,
         frame: &Frame,
         scene_size: [u32; 2],
     ) -> Result<Self, Error> {
@@ -70,6 +80,7 @@ impl WindowRenderer {
 /// it, off the startup path.
 #[derive(Debug)]
 pub struct WindowSurface {
+    backend: BackendKind,
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
 }
@@ -77,24 +88,57 @@ pub struct WindowSurface {
 impl WindowSurface {
     pub fn new(window: impl Into<wgpu::SurfaceTarget<'static>>) -> Result<Self, Error> {
         let _span = crate::StartupSpan::new("instance-and-surface");
+        let backend = candidate_plan(TargetPlatform::current(), GpuSelectionConfig::default())
+            .into_iter()
+            .next()
+            .map_or(BackendKind::Vulkan, |spec| spec.backend);
         let instance = native_instance();
         let surface = instance.create_surface(window)?;
-        Ok(Self { instance, surface })
+        Ok(Self {
+            backend,
+            instance,
+            surface,
+        })
+    }
+
+    pub fn backend(&self) -> BackendKind {
+        self.backend
     }
 }
 
+type DisplayHandleFactory = Arc<dyn Fn() -> Box<dyn wgpu::wgt::WgpuHasDisplayHandle> + Send + Sync>;
+
 /// The instance and device shared by the windows of one application. The first
-/// render thread selects the adapter against its surface after the initial tick.
-#[derive(Debug)]
+/// render thread selects the adapter against its surface after the initial tick,
+/// falling back across backends and adapters when startup fails.
 pub struct WindowGraphics {
-    preference: AdapterPreference,
-    instance: OnceLock<wgpu::Instance>,
-    device: Mutex<Option<WindowDevice>>,
+    config: Result<GpuSelectionConfig, GraphicsError>,
+    display_factory: Option<DisplayHandleFactory>,
+    state: Mutex<GraphicsState>,
+    locked_for_app: Arc<AtomicBool>,
     submissions: Arc<RwLock<()>>,
+}
+
+impl fmt::Debug for WindowGraphics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WindowGraphics")
+            .field("config", &self.config)
+            .field("has_display_factory", &self.display_factory.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct GraphicsState {
+    instances: HashMap<BackendKind, wgpu::Instance>,
+    device: Option<WindowDevice>,
+    failed_adapters: HashSet<(BackendKind, String)>,
+    startup_failures: Vec<BackendAttempt>,
 }
 
 #[derive(Clone, Debug)]
 struct WindowDevice {
+    backend: BackendKind,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -109,40 +153,433 @@ impl WindowDevice {
 impl WindowGraphics {
     pub fn new(preference: AdapterPreference) -> Self {
         Self {
-            preference,
-            instance: OnceLock::new(),
-            device: Mutex::default(),
+            config: resolve_selection_config(preference),
+            display_factory: None,
+            state: Mutex::default(),
+            locked_for_app: Arc::new(AtomicBool::new(false)),
             submissions: Arc::default(),
         }
+    }
+
+    pub fn with_config(config: GpuSelectionConfig) -> Self {
+        Self {
+            config: Ok(config),
+            display_factory: None,
+            state: Mutex::default(),
+            locked_for_app: Arc::new(AtomicBool::new(false)),
+            submissions: Arc::default(),
+        }
+    }
+
+    /// Supply the window system's display handle so EGL/GLES instances can
+    /// present to native Wayland and X11 surfaces instead of surfaceless EGL.
+    pub fn with_display_handle(
+        mut self,
+        factory: impl Fn() -> Box<dyn wgpu::wgt::WgpuHasDisplayHandle> + Send + Sync + 'static,
+    ) -> Self {
+        self.display_factory = Some(Arc::new(factory));
+        self
+    }
+
+    pub fn config(&self) -> Result<GpuSelectionConfig, GraphicsError> {
+        self.config.clone()
+    }
+
+    /// The first backend this graphics configuration will try, or `None` if
+    /// already locked to a backend (returns that locked backend) or disabled.
+    pub fn primary_backend(&self) -> Option<BackendKind> {
+        let state = self.state.lock().unwrap();
+        if let Some(device) = &state.device {
+            return Some(device.backend);
+        }
+        drop(state);
+        let config = self.config.as_ref().ok()?;
+        candidate_plan(TargetPlatform::current(), *config)
+            .into_iter()
+            .next()
+            .map(|spec| spec.backend)
+    }
+
+    fn instance_for(&self, backend: BackendKind) -> wgpu::Instance {
+        let mut state = self.state.lock().unwrap();
+        state
+            .instances
+            .entry(backend)
+            .or_insert_with(|| {
+                let display = self.display_factory.as_ref().map(|make| make());
+                instance_for_backend(backend, display)
+            })
+            .clone()
+    }
+
+    pub fn surface_for_backend(
+        &self,
+        backend: BackendKind,
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+    ) -> Result<WindowSurface, Error> {
+        let _span = crate::StartupSpan::new("instance-and-surface");
+        let instance = self.instance_for(backend);
+        let surface = instance.create_surface(window)?;
+        Ok(WindowSurface {
+            backend,
+            instance,
+            surface,
+        })
     }
 
     pub fn surface(
         &self,
         window: impl Into<wgpu::SurfaceTarget<'static>>,
     ) -> Result<WindowSurface, Error> {
-        let _span = crate::StartupSpan::new("instance-and-surface");
-        let instance = self.instance.get_or_init(native_instance);
-        let surface = instance.create_surface(window)?;
-        Ok(WindowSurface {
-            instance: instance.clone(),
-            surface,
-        })
+        let backend = self.primary_backend().ok_or_else(|| {
+            self.config
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or_else(|| self.finish_startup_error())
+        })?;
+        self.surface_for_backend(backend, window)
     }
 
+    /// Lock in the active backend once the app's first window has presented.
+    pub fn mark_presented(&self) {
+        self.locked_for_app.store(true, Ordering::Release);
+    }
+
+    /// Record a pre-first-present failure on `renderer`, release the tentative
+    /// device so another candidate can be tried, and return `true` if the
+    /// startup fallback loop should retry.
+    pub fn report_first_frame_failure(
+        &self,
+        renderer: SharedWindowRenderer,
+        stage: FailureStage,
+        reason: String,
+    ) -> bool {
+        let info = renderer.window.renderer.adapter_info().clone();
+        let backend = BackendKind::from_wgpu(info.backend);
+        drop(renderer);
+        let mut state = self.state.lock().unwrap();
+        if self.locked_for_app.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Some(backend) = backend {
+            state.failed_adapters.insert((backend, info.name.clone()));
+        }
+        let driver = match (info.driver.is_empty(), info.driver_info.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(info.driver),
+            (true, false) => Some(info.driver_info),
+            (false, false) => Some(format!("{} ({})", info.driver, info.driver_info)),
+        };
+        state.startup_failures.push(BackendAttempt {
+            backend,
+            tier: None,
+            adapter_name: Some(info.name),
+            device_type: Some(info.device_type),
+            driver,
+            stage,
+            reason,
+        });
+        state.device = None;
+        true
+    }
+
+    /// Build a complete `GraphicsError` combining all recorded startup failures.
+    pub fn finish_startup_error(&self) -> GraphicsError {
+        let config = match &self.config {
+            Ok(config) => *config,
+            Err(error) => return error.clone(),
+        };
+        let mut attempts = self.state.lock().unwrap().startup_failures.clone();
+        if attempts.is_empty() && config.backend == crate::BackendOverride::None {
+            attempts.push(BackendAttempt {
+                backend: None,
+                tier: None,
+                adapter_name: None,
+                device_type: None,
+                driver: None,
+                stage: FailureStage::Config,
+                reason: "GPU backends disabled by configuration (none)".to_owned(),
+            });
+        }
+        GraphicsError {
+            platform: TargetPlatform::current(),
+            config,
+            attempts,
+        }
+    }
+
+    /// Create a renderer for a window, falling back across every configured
+    /// backend and adapter until one initializes its pipelines and configures
+    /// the window surface cleanly.
+    pub fn startup_renderer<F>(
+        &self,
+        mut initial_surface: Option<WindowSurface>,
+        mut create_surface: F,
+        size: [u32; 2],
+        on_device_lost: impl Fn(String) + Send + Sync + 'static,
+    ) -> Result<SharedWindowRenderer, GraphicsError>
+    where
+        F: FnMut(BackendKind) -> Result<WindowSurface, String>,
+    {
+        let config = self.config.clone()?;
+        let existing = self.state.lock().unwrap().device.clone();
+        if let Some(device) = existing {
+            let surface = match initial_surface.take() {
+                Some(surface) if surface.backend == device.backend => surface,
+                _ => create_surface(device.backend).map_err(|reason| GraphicsError {
+                    platform: TargetPlatform::current(),
+                    config,
+                    attempts: vec![BackendAttempt {
+                        backend: Some(device.backend),
+                        tier: None,
+                        adapter_name: Some(device.adapter.get_info().name),
+                        device_type: Some(device.adapter.get_info().device_type),
+                        driver: None,
+                        stage: FailureStage::Surface,
+                        reason,
+                    }],
+                })?,
+            };
+            if !device.adapter.is_surface_supported(&surface.surface) {
+                return Err(GraphicsError {
+                    platform: TargetPlatform::current(),
+                    config,
+                    attempts: vec![BackendAttempt {
+                        backend: Some(device.backend),
+                        tier: None,
+                        adapter_name: Some(device.adapter.get_info().name),
+                        device_type: Some(device.adapter.get_info().device_type),
+                        driver: None,
+                        stage: FailureStage::Surface,
+                        reason: "the app's graphics adapter cannot present to this window".into(),
+                    }],
+                });
+            }
+            let _submitting = self.submissions.read().unwrap();
+            let renderer = device.scene();
+            let window = StaticWindowRenderer::with_renderer(
+                surface.surface,
+                &device.adapter,
+                size,
+                renderer,
+            )
+            .map_err(|error| GraphicsError {
+                platform: TargetPlatform::current(),
+                config,
+                attempts: vec![BackendAttempt {
+                    backend: Some(device.backend),
+                    tier: None,
+                    adapter_name: Some(device.adapter.get_info().name),
+                    device_type: Some(device.adapter.get_info().device_type),
+                    driver: None,
+                    stage: FailureStage::SurfaceConfig,
+                    reason: error.to_string(),
+                }],
+            })?;
+            return Ok(SharedWindowRenderer {
+                window,
+                submissions: self.submissions.clone(),
+            });
+        }
+
+        let failed_adapters = self.state.lock().unwrap().failed_adapters.clone();
+        let on_device_lost: Arc<dyn Fn(String) + Send + Sync> = Arc::new(on_device_lost);
+
+        struct WindowSource<'a, F> {
+            initial_surface: Option<WindowSurface>,
+            create_surface: F,
+            surfaces: HashMap<BackendKind, WindowSurface>,
+            size: [u32; 2],
+            failed_adapters: HashSet<(BackendKind, String)>,
+            locked_for_app: &'a Arc<AtomicBool>,
+            on_device_lost: Arc<dyn Fn(String) + Send + Sync>,
+        }
+
+        impl<F> AdapterSource for WindowSource<'_, F>
+        where
+            F: FnMut(BackendKind) -> Result<WindowSurface, String>,
+        {
+            type Handle = wgpu::Adapter;
+            type Activated = (WindowDevice, StaticWindowRenderer);
+
+            fn enumerate(
+                &mut self,
+                backend: BackendKind,
+            ) -> Result<EnumeratedAdapters<Self::Handle>, StageError> {
+                if !self.surfaces.contains_key(&backend) {
+                    let surface = if self
+                        .initial_surface
+                        .as_ref()
+                        .is_some_and(|s| s.backend == backend)
+                    {
+                        self.initial_surface.take().unwrap()
+                    } else {
+                        (self.create_surface)(backend)
+                            .map_err(|reason| (FailureStage::Surface, reason))?
+                    };
+                    self.surfaces.insert(backend, surface);
+                }
+                let surface = self.surfaces.get(&backend).expect("surface inserted");
+                let adapters =
+                    pollster::block_on(surface.instance.enumerate_adapters(backend.to_wgpu()));
+                Ok(adapters
+                    .into_iter()
+                    .filter(|adapter| {
+                        !self
+                            .failed_adapters
+                            .contains(&(backend, adapter.get_info().name))
+                    })
+                    .map(|adapter| {
+                        (
+                            AdapterSummary::from_adapter(&adapter, Some(&surface.surface)),
+                            adapter,
+                        )
+                    })
+                    .collect())
+            }
+
+            fn activate(
+                &mut self,
+                summary: &AdapterSummary,
+                adapter: Self::Handle,
+                is_fallback: bool,
+            ) -> Result<Self::Activated, StageError> {
+                let device_start = crate::StartupSpan::new("device");
+                let (device, queue) = pollster::block_on(crate::connect(&adapter))
+                    .map_err(|error| (FailureStage::Device, error.to_string()))?;
+                drop(device_start);
+                let on_lost = Arc::clone(&self.on_device_lost);
+                let locked = Arc::clone(self.locked_for_app);
+                device.set_device_lost_callback(move |reason, message| {
+                    // Before the first frame presents, a broken driver losing
+                    // its device must let startup fall through to the next
+                    // candidate instead of aborting the app early.
+                    if reason == wgpu::DeviceLostReason::Unknown && locked.load(Ordering::Acquire) {
+                        on_lost(message);
+                    }
+                });
+                let renderer = StaticRenderer::with_validated_device(
+                    &adapter,
+                    device.clone(),
+                    queue.clone(),
+                    is_fallback,
+                )?;
+                let surface = match self.surfaces.remove(&summary.backend) {
+                    Some(surface) => surface,
+                    None => (self.create_surface)(summary.backend)
+                        .map_err(|reason| (FailureStage::Surface, reason))?,
+                };
+                let mut window = StaticWindowRenderer::with_renderer(
+                    surface.surface,
+                    &adapter,
+                    self.size,
+                    renderer,
+                )
+                .map_err(|error| (FailureStage::SurfaceConfig, error.to_string()))?;
+                if !self.size.contains(&0) {
+                    let val_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                    let int_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
+                    let config_res = window.presenter.configure(&device, self.size);
+                    let int_err = pollster::block_on(int_scope.pop());
+                    let val_err = pollster::block_on(val_scope.pop());
+                    config_res.map_err(|error| (FailureStage::SurfaceConfig, error.to_string()))?;
+                    if let Some(err) = int_err {
+                        return Err((
+                            FailureStage::SurfaceConfig,
+                            format!("surface configuration internal error: {err}"),
+                        ));
+                    }
+                    if let Some(err) = val_err {
+                        return Err((
+                            FailureStage::SurfaceConfig,
+                            format!("surface configuration validation error: {err}"),
+                        ));
+                    }
+                }
+                let window_device = WindowDevice {
+                    backend: summary.backend,
+                    adapter,
+                    device,
+                    queue,
+                };
+                Ok((window_device, window))
+            }
+        }
+
+        let mut source = WindowSource {
+            initial_surface,
+            create_surface,
+            surfaces: HashMap::new(),
+            size,
+            failed_adapters,
+            locked_for_app: &self.locked_for_app,
+            on_device_lost,
+        };
+
+        let adapter_start = crate::StartupSpan::new("adapter");
+        let outcome = select_with_source(TargetPlatform::current(), config, true, &mut source);
+        drop(adapter_start);
+
+        match outcome {
+            Ok(mut selected) => {
+                let mut state = self.state.lock().unwrap();
+                if !state.startup_failures.is_empty() {
+                    let mut combined = state.startup_failures.clone();
+                    combined.extend(selected.prior_attempts);
+                    selected.prior_attempts = combined;
+                    selected.fallback_used = true;
+                }
+                state.startup_failures = selected.prior_attempts.clone();
+                let (window_device, window) = selected.activated;
+                state.device = Some(window_device);
+                drop(state);
+                let log_selected = crate::SelectedAdapter {
+                    summary: selected.summary,
+                    activated: (),
+                    fallback_used: selected.fallback_used,
+                    prior_attempts: selected.prior_attempts,
+                };
+                log_selection(&log_selected);
+                Ok(SharedWindowRenderer {
+                    window,
+                    submissions: self.submissions.clone(),
+                })
+            }
+            Err(mut error) => {
+                let state = self.state.lock().unwrap();
+                if !state.startup_failures.is_empty() {
+                    let mut combined = state.startup_failures.clone();
+                    combined.extend(error.attempts);
+                    error.attempts = combined;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn device(
         &self,
         surface: Option<&wgpu::Surface<'_>>,
         on_device_lost: impl Fn(String) + Send + 'static,
     ) -> Result<WindowDevice, Error> {
-        let mut shared = self.device.lock().unwrap();
-        if let Some(device) = shared.as_ref() {
+        let mut state = self.state.lock().unwrap();
+        if let Some(device) = state.device.as_ref() {
             return Ok(device.clone());
         }
-        let instance = self.instance.get_or_init(native_instance);
-        let adapter_start = crate::StartupSpan::new("adapter");
-        let adapter = pollster::block_on(select_adapter(instance, surface, self.preference))?;
-        drop(adapter_start);
-        let _span = crate::StartupSpan::new("device");
+        let config = self.config.clone()?;
+        let backend = candidate_plan(TargetPlatform::current(), config)
+            .into_iter()
+            .next()
+            .map_or(BackendKind::Vulkan, |spec| spec.backend);
+        let instance = state
+            .instances
+            .entry(backend)
+            .or_insert_with(|| instance_for_backend(backend, None))
+            .clone();
+        drop(state);
+        let adapter = pollster::block_on(select_adapter(&instance, surface, config.preference))?;
         let (device, queue) = pollster::block_on(crate::connect(&adapter))?;
         device.set_device_lost_callback(move |reason, message| {
             if reason == wgpu::DeviceLostReason::Unknown {
@@ -150,11 +587,12 @@ impl WindowGraphics {
             }
         });
         let device = WindowDevice {
+            backend,
             adapter,
             device,
             queue,
         };
-        *shared = Some(device.clone());
+        self.state.lock().unwrap().device = Some(device.clone());
         Ok(device)
     }
 
@@ -162,26 +600,20 @@ impl WindowGraphics {
         &self,
         surface: WindowSurface,
         size: [u32; 2],
-        on_device_lost: impl Fn(String) + Send + 'static,
+        on_device_lost: impl Fn(String) + Send + Sync + 'static,
     ) -> Result<SharedWindowRenderer, Error> {
-        if self.instance.get() != Some(&surface.instance) {
-            return Err("window surface belongs to another graphics instance".into());
-        }
-        let device = self.device(Some(&surface.surface), on_device_lost)?;
-        if !device.adapter.is_surface_supported(&surface.surface) {
-            return Err("the app's graphics adapter cannot present to this window".into());
-        }
-        let _submitting = self.submissions.read().unwrap();
-        let renderer = device.scene();
-        Ok(SharedWindowRenderer {
-            window: StaticWindowRenderer::with_renderer(
-                surface.surface,
-                &device.adapter,
-                size,
-                renderer,
-            )?,
-            submissions: self.submissions.clone(),
-        })
+        self.startup_renderer(
+            Some(surface),
+            |backend| {
+                Err(format!(
+                    "no surface factory provided for fallback backend {}",
+                    backend.name()
+                ))
+            },
+            size,
+            on_device_lost,
+        )
+        .map_err(Into::into)
     }
 }
 
@@ -233,7 +665,9 @@ pub struct StaticWindowRenderer {
 
 impl StaticWindowRenderer {
     pub async fn new(
-        WindowSurface { instance, surface }: WindowSurface,
+        WindowSurface {
+            instance, surface, ..
+        }: WindowSurface,
         size: [u32; 2],
         preference: AdapterPreference,
     ) -> Result<Self, Error> {
@@ -439,5 +873,73 @@ mod tests {
         let pixels = right.read_canvas(id, ResourceSeq(1), None).unwrap();
         assert_eq!(pixels.size, [2, 4]);
         assert_eq!(pixels.rgba, [0; 32]);
+    }
+
+    #[test]
+    fn headless_with_none_backend_returns_structured_graphics_error() {
+        let config = GpuSelectionConfig {
+            preference: AdapterPreference::Auto,
+            backend: crate::BackendOverride::None,
+        };
+        let err = pollster::block_on(StaticRenderer::headless_with(config))
+            .expect_err("none backend must fail");
+        assert_eq!(err.attempts.len(), 1);
+        assert_eq!(err.attempts[0].stage, FailureStage::Config);
+        assert!(err.diagnostic_report("TestApp").contains("TestApp"));
+    }
+
+    #[test]
+    fn window_graphics_none_backend_fails_without_creating_surface() {
+        let config = GpuSelectionConfig {
+            preference: AdapterPreference::Auto,
+            backend: crate::BackendOverride::None,
+        };
+        let graphics = WindowGraphics::with_config(config);
+        assert_eq!(graphics.primary_backend(), None);
+        let mut called = false;
+        let err = graphics
+            .startup_renderer(
+                None,
+                |_| {
+                    called = true;
+                    Err("should not be called".into())
+                },
+                [640, 480],
+                |_| {},
+            )
+            .expect_err("none backend must fail");
+        assert!(!called, "create_surface must not run when backend is none");
+        assert_eq!(err.attempts.len(), 1);
+        assert_eq!(err.attempts[0].stage, FailureStage::Config);
+        let finished = graphics.finish_startup_error();
+        assert_eq!(finished.attempts.len(), 1);
+        assert_eq!(finished.attempts[0].stage, FailureStage::Config);
+    }
+
+    #[test]
+    fn measure_primary_vello_validation_when_gpu_tests_enabled() {
+        if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let config = GpuSelectionConfig::new(AdapterPreference::Auto);
+        let renderer = pollster::block_on(StaticRenderer::headless_with(config))
+            .expect("primary headless renderer");
+        let start = std::time::Instant::now();
+        let vello = vello::Renderer::new(
+            renderer.device(),
+            squark_canvas::vello_options(renderer.device()),
+        )
+        .expect("vello renderer initializes on primary adapter");
+        let elapsed = start.elapsed();
+        drop(vello);
+        let _ = renderer.adapter_name();
+        if std::env::var("SQUARK_STARTUP_PROFILE").is_ok() {
+            eprintln!(
+                "vello-primary-init: {:.2}ms on {} ({:?})",
+                elapsed.as_secs_f64() * 1000.0,
+                renderer.adapter_name(),
+                renderer.backend()
+            );
+        }
     }
 }
