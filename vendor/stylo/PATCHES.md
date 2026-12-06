@@ -42,3 +42,11 @@ stylesheet scope, declaration ordering and inheritance.
 In `device/servo.rs`, the embedder can set the space reserved by the root
 element's scrollbar policy. Viewport unit resolution deducts this space.
 Media queries continue to use the device's full CSS viewport.
+
+## Use pregenerated Servo properties in runtime source distributions
+
+When `properties/pregenerated/properties.rs` is present, `build.rs` copies
+the Servo generator outputs into Cargo's output directory. The release archive
+supplies the Rust properties and their HTML and JSON descriptions so that
+compiling an app runtime does not require a Python interpreter. A checkout
+generates the same files with the upstream Python script.

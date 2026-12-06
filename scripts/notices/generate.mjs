@@ -62,6 +62,20 @@ function v8Section() {
   ].join("\n");
 }
 
+// cargo-about groups identical licence texts. Keep a group whenever at least
+// one third-party crate uses it, including local patches outside the workspace.
+export function renderRustLicenses(licenses, workspaceMembers) {
+  const members = new Set(workspaceMembers);
+  const groups = [];
+  for (const license of licenses) {
+    const users = license.used_by.map(entry => entry.crate).filter(crate => !members.has(crate.id));
+    if (users.length === 0) continue;
+    const names = users.map(crate => `  ${crate.name} ${crate.version}${crate.repository ? ` <${crate.repository}>` : ""}`);
+    groups.push([RULE, license.name, "Used by:", ...names, THIN_RULE, "", license.text].join("\n"));
+  }
+  return groups.join("\n").replace(/\r\n/g, "\n").trim();
+}
+
 function rustSection() {
   const version = execFileSync("cargo", ["about", "--version"], { encoding: "utf8" }).trim();
   if (version !== `cargo-about ${CARGO_ABOUT_VERSION}`) {
@@ -73,7 +87,10 @@ function rustSection() {
   // cargo-about runs offline, so its output never depends on a network lookup;
   // fetch the locked crates first so a clean checkout has them.
   execFileSync("cargo", ["fetch", "--locked"], { cwd: repoRoot, stdio: ["ignore", "ignore", "inherit"] });
-  const text = execFileSync(
+  const metadata = JSON.parse(execFileSync("cargo",
+    ["metadata", "--format-version=1", "--no-deps", "--locked", "--offline"],
+    { cwd: repoRoot, encoding: "utf8" }));
+  const report = execFileSync(
     "cargo",
     [
       "about",
@@ -84,11 +101,12 @@ function rustSection() {
       "--workspace",
       "-c",
       path.join(here, "about.toml"),
-      path.join(here, "notices.hbs"),
+      "--format", "json",
     ],
     { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] },
   );
-  return ["Part 2: Rust crates", "", text.replace(/\r\n/g, "\n").trim(), ""].join("\n");
+  const text = renderRustLicenses(JSON.parse(report).licenses, metadata.workspace_members);
+  return ["Part 2: Rust crates", "", text, ""].join("\n");
 }
 
 export function renderNotices() {
