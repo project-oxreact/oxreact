@@ -27,4 +27,12 @@ path with no frame header, and the panic crossed the `extern "C"` entry point
 and aborted the process. Use `is_some_and` so the same condition is skipped
 instead.
 
+### Fix ITU-T T.35 `payload_size` underflow
+
+Ported from upstream `9d78516f` ("Fix ITUT T.35 payload_size underflow"),
+which closes upstream issue #1476. In `src/obu.rs`, `payload_size` was a
+`usize`; subtracting the trailing bits and the country-code fields could
+underflow, and the following index used the wrapped value. Use `isize`, as
+dav1d does, and index only after the `payload_size <= 0` check.
+
 
