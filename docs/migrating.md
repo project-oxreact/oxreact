@@ -302,11 +302,51 @@ optional compatibility module:
   Tauri one, so the same core builds for both shells. `tauri::Builder`
   setup moves into a Tauri-only module. Close and exit hooks become the
   native module's `on_close_requested` and `on_exit`.
-- **Stubbed:** the updater, tray, global shortcuts, deep links,
-  custom URI schemes and `convertFileSrc` in iframes. The
-  shim rejects those calls, so the app's error path runs.
+- **Stubbed:** custom URI protocols that serve content and `convertFileSrc`
+  in iframes.
 - **Watch for:** menus work through their accelerators, but Linux doesn't
   draw a menu bar yet.
+
+#### Desktop shell calls
+
+| Official JavaScript entry point | Supported calls and behavior |
+| --- | --- |
+| `@tauri-apps/plugin-deep-link` | `getCurrent()` returns the ordered startup URLs or `null`. `onOpenUrl(fn)` delivers later URL opens and returns an unlisten function. File targets are filtered out. Declare schemes in `shell.urlSchemes`. Dynamic `register`, `unregister` and `isRegistered` reject. |
+| `@tauri-apps/api/tray` | `TrayIcon.new({ id, icon, tooltip, action })`, `setTooltip`, `setIcon` and `close`. Omit the icon to use the bundled app icon, or pass an absolute packed PNG path, such as `/icons/sync.png`. Image resource IDs, raw bytes, clearing the icon, JS menu resources and visibility controls are unsupported. |
+| `@tauri-apps/plugin-notification` | `isPermissionGranted()`, `requestPermission()` and `sendNotification(titleOrOptions)` use the desktop notification service. A notification can include a title, body, icon and silent flag. |
+| `@tauri-apps/plugin-global-shortcut` | `register`, `unregister`, `unregisterAll` and `isRegistered`. The action callback receives press and release events for the registered shortcut. |
+
+The tray action receives a Tauri `Click` with the item ID and button.
+macOS and Windows report the pointer position and icon rectangle in screen
+pixels on button-down. On Linux, a StatusNotifierItem activation supplies
+the panel's x/y coordinates. The icon rectangle has zero size at the origin
+because the panel does not supply one. The adapter reports an activation
+as `Down` and maps primary, secondary and context actions to Left, Middle and
+Right respectively.
+
+A Rust core can build a tray with `tauri::tray::TrayIconBuilder::new` or
+`with_id`, then call `tooltip`, `menu(&menu)` and `build(&app)` from a
+blocking module command. An async task can await `build_async(&app)`. The
+returned native item supports `update` and `remove`. Register menu and click
+handlers with `Module::on_tray`.
+
+For the single-instance startup plugin, set `shell.singleInstance` to
+`true` in the Strange Quark config, or declare URL schemes or file
+associations. Register the Rust callback on the module enabled by the app.
+
+```rust
+let module = tauri::single_instance::on_second_launch(
+    squark_native::Module::new("app"),
+    |app, _launch| {
+        // Use _launch.argv and _launch.cwd to open operands relative to their sender.
+        let _ = app.main_window().set_focus();
+    },
+);
+```
+
+The callback also runs for an empty second launch. The startup config owns
+the process lock. The typed activation carries matching file and URL targets
+alongside the original operands. [Desktop launches](native-modules.md#desktop-launches)
 
 The report compares against the original Tauri app, which renders through
 the system WebView.
