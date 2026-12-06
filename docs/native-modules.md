@@ -594,12 +594,18 @@ to dismiss an individual notification. Closing the document releases its
 remaining notifications. Rust modules use `app.notifications()` and
 `Module::on_notification` with the same desktop service.
 
-## Desktop launches on Linux
+## Desktop launches
 
 Set `shell.singleInstance` to `true` to forward a second process's launch to
 the running app. Declaring `shell.urlSchemes` or `shell.fileAssociations`
 enables it by default. Pass file and URL operands after `--`. A relative
 file name resolves against the launching process's working directory.
+
+On macOS, Finder and Launch Services send the installed app a URL or an
+ordered list of documents. A matching open delivered at startup is part of
+the initial activation. Later system opens have source `desktop`, with an
+empty argument list and a null working directory. Launching the executable a
+second time forwards its arguments and working directory to the primary.
 
 ```js
 const native = globalThis[Symbol.for("strange-quark.native")];
