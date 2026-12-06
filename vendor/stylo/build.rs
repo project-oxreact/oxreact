@@ -41,6 +41,17 @@ pub static PYTHON: LazyLock<String> = LazyLock::new(|| {
 });
 
 fn generate_properties(engine: &str) {
+    let generated = Path::new("properties/pregenerated");
+    if engine == "servo" && generated.join("properties.rs").is_file() {
+        let out = env::var_os("OUT_DIR").unwrap();
+        for name in ["properties.rs", "css-properties.json", "css-properties.html"] {
+            let input = generated.join(name);
+            println!("cargo:rerun-if-changed={}", input.display());
+            std::fs::copy(&input, Path::new(&out).join(name))
+                .unwrap_or_else(|err| panic!("copy {}: {err}", input.display()));
+        }
+        return;
+    }
     for entry in WalkDir::new("properties") {
         let entry = entry.unwrap();
         match entry.path().extension().and_then(|e| e.to_str()) {
