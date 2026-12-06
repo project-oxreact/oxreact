@@ -558,9 +558,9 @@ Rust modules use `app.global_shortcuts().register(accelerator, description)`,
 `Module::on_global_shortcut` on the owning window. Registration on a host
 without the service returns `ShellError::Unsupported`.
 
-## Desktop notifications on Linux
+## Desktop notifications
 
-A top-level app window exposes `Notification` when the Linux desktop notification
+A top-level app window exposes `Notification` when its desktop notification
 service is available. Discovery runs during startup and updates as the service
 starts or stops. Check availability at the point of use. Headless and
 test-control runs omit the constructor.
@@ -573,6 +573,13 @@ if ("Notification" in window && Notification.permission === "granted") {
   saved.onclick = () => openSavedFile();
 }
 ```
+
+On macOS, run the signed app bundle that `squark build` produces. The bare
+development executable has no notification identity. A fresh bundle starts
+with permission `"default"`. Call `await Notification.requestPermission()`
+from a button to ask the user through System Settings. A grant or denial is
+shared across the app's windows. macOS controls the sender icon and whether
+a banner appears. A packed image can accompany the message as an attachment.
 
 Linux follows the desktop app permission model. Both `Notification.permission`
 and `await Notification.requestPermission()` return `"granted"` when the service
