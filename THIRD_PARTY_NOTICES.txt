@@ -10572,6 +10572,7 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License
 Used by:
+  global-hotkey 0.11.0 <https://github.com/tauri-apps/global-hotkey>
   muda 0.20.0 <https://github.com/tauri-apps/muda>
   tray-icon 0.25.1 <https://github.com/tauri-apps/tray-icon>
 --------------------------------------------------------------------------------

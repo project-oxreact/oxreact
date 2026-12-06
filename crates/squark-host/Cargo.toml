@@ -47,6 +47,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 # Native menu bars on AppKit and Win32. Linux draws the document menu.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
+global-hotkey = { version = "=0.11.0", default-features = false }
 muda = { version = "=0.20.0", default-features = false }
 tray-icon = { version = "=0.25.1", default-features = false }
 
