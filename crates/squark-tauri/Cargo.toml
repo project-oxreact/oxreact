@@ -14,7 +14,7 @@ http = "1"
 serde = "1"
 squark-native = { version = "=0.4.0", path = "../squark-native" }
 squark-tauri-macros = { version = "=0.4.0", path = "../squark-tauri-macros" }
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
