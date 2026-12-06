@@ -118,7 +118,7 @@ fn serve(parent: Pid, extract: bool) -> Result<()> {
         // AutoUnmount implicitly enables allow_other in fuser. The server
         // owns the ordinary private mount until the original process exits.
         fuser::spawn_mount2(
-            Image::open()?,
+            crate::mount::Mount::new(Image::open()?),
             dir.path(),
             &[MountOption::RO, MountOption::NoSuid, MountOption::NoDev],
         )

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #[cfg(target_os = "linux")]
+mod cache;
+#[cfg(target_os = "linux")]
 mod image;
 #[cfg(target_os = "linux")]
 mod launch;

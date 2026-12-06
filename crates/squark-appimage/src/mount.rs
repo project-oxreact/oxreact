@@ -51,12 +51,29 @@ impl Image {
 
 const TTL: Duration = Duration::from_secs(3600);
 
-impl Filesystem for Image {
+pub struct Mount {
+    image: Image,
+    cache: crate::cache::BlockCache,
+}
+
+impl Mount {
+    pub fn new(image: Image) -> Self {
+        let cache = crate::cache::BlockCache::new(image.fs.block_size as usize);
+        Self { image, cache }
+    }
+}
+
+impl Filesystem for Mount {
+    fn open(&mut self, _: &Request<'_>, _: u64, _: i32, reply: fuser::ReplyOpen) {
+        reply.opened(0, fuser::consts::FOPEN_KEEP_CACHE);
+    }
+
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
         let attr = self
+            .image
             .node(parent)
-            .and_then(|dir| self.paths.get(&dir.fullpath.join(name)))
-            .and_then(|ino| self.attr(*ino));
+            .and_then(|dir| self.image.paths.get(&dir.fullpath.join(name)))
+            .and_then(|ino| self.image.attr(*ino));
         match attr {
             Some(attr) => reply.entry(&TTL, &attr, 0),
             None => reply.error(Errno::NOENT.raw_os_error()),
@@ -64,27 +81,27 @@ impl Filesystem for Image {
     }
 
     fn getattr(&mut self, _: &Request<'_>, ino: u64, _: Option<u64>, reply: ReplyAttr) {
-        match self.attr(ino) {
+        match self.image.attr(ino) {
             Some(attr) => reply.attr(&TTL, &attr),
             None => reply.error(Errno::NOENT.raw_os_error()),
         }
     }
 
     fn readlink(&mut self, _: &Request<'_>, ino: u64, reply: ReplyData) {
-        match self.node(ino).map(|n| &n.inner) {
+        match self.image.node(ino).map(|n| &n.inner) {
             Some(InnerNode::Symlink(link)) => reply.data(link.link.as_os_str().as_bytes()),
             _ => reply.error(Errno::INVAL.raw_os_error()),
         }
     }
 
     fn readdir(&mut self, _: &Request<'_>, ino: u64, _: u64, off: i64, mut reply: ReplyDirectory) {
-        let Some(node) = self.node(ino) else {
+        let Some(node) = self.image.node(ino) else {
             return reply.error(Errno::NOENT.raw_os_error());
         };
         let dir = &node.fullpath;
         let parent = dir
             .parent()
-            .and_then(|p| self.paths.get(p))
+            .and_then(|p| self.image.paths.get(p))
             .copied()
             .unwrap_or(1);
         let prefix = [
@@ -92,6 +109,7 @@ impl Filesystem for Image {
             (parent, FileType::Directory, OsStr::new("..")),
         ];
         let children = self
+            .image
             .nodes
             .iter()
             .enumerate()
@@ -99,7 +117,7 @@ impl Filesystem for Image {
             .map(|(i, n)| {
                 (
                     i as u64 + 1,
-                    self.attr(i as u64 + 1).unwrap().kind,
+                    self.image.attr(i as u64 + 1).unwrap().kind,
                     n.fullpath.file_name().unwrap(),
                 )
             });
@@ -127,21 +145,22 @@ impl Filesystem for Image {
         _: Option<u64>,
         reply: ReplyData,
     ) {
-        let Some(InnerNode::File(file)) = self.node(ino).map(|n| &n.inner) else {
+        let Some(InnerNode::File(file)) = self.image.node(ino).map(|n| &n.inner) else {
             return reply.error(Errno::INVAL.raw_os_error());
         };
         let Ok(pos) = usize::try_from(off) else {
             return reply.error(Errno::INVAL.raw_os_error());
         };
-        let len = file.file_len().saturating_sub(pos).min(size as usize);
-        let mut buf = vec![0; len];
-        let file = self.fs.file(file);
-        let mut reader = file.reader();
-        match reader
-            .seek(SeekFrom::Start(pos as u64))
-            .and_then(|_| reader.read_exact(&mut buf))
-        {
-            Ok(()) => reply.data(&buf),
+        let data = self
+            .cache
+            .read(ino, pos, size as usize, file.file_len(), |start, bytes| {
+                let file = self.image.fs.file(file);
+                let mut reader = file.reader();
+                reader.seek(SeekFrom::Start(start as u64))?;
+                reader.read_exact(bytes)
+            });
+        match data {
+            Ok(bytes) => reply.data(&bytes),
             Err(_) => reply.error(Errno::IO.raw_os_error()),
         }
     }
