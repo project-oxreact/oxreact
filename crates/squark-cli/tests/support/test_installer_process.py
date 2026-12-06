@@ -8,11 +8,51 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
-from installer_process import run_captured
+from installer_process import run_captured, start
 
 
 class InstallerProcessTests(unittest.TestCase):
+    def test_windows_powershell_gets_native_module_paths(self):
+        env = {"PsModulePath": "pwsh7-modules", "SQ_TEST_SIGNED_FILE": "setup.exe"}
+        with patch.dict(os.environ, env, clear=True), patch("subprocess.Popen") as spawn:
+            for source in (None, env):
+                start("Start Windows PowerShell", ["powershell.exe"], env=source)
+                self.assertEqual(spawn.call_args.kwargs["env"], {"SQ_TEST_SIGNED_FILE": "setup.exe"})
+            start("Start PowerShell 7", ["pwsh"], env=env)
+            self.assertEqual(spawn.call_args.kwargs["env"]["PsModulePath"], "pwsh7-modules")
+
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
+    def test_failed_creation_keeps_original_error_during_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = Path(tmp) / "Windows Kits/10/bin/10.0.1/x64"
+            sdk.mkdir(parents=True)
+            (sdk / "signtool.exe").touch()
+            env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_ACTIONS="true")
+            env.pop("PROGRAMFILES(X86)", None)  # os.environ uppercases Windows keys.
+            env["ProgramFiles(x86)"] = tmp
+            # Stand in for the process supervisor. No signing or store commands run.
+            script = """
+function python {
+    $global:LASTEXITCODE = switch ($args[2]) {
+        'Create the current-user signing key' { 7 }
+        'Remove current-user signing key' { 9 }
+        'Remove fixture certificate from machine trust' { throw 'Touched unused trust store' }
+        default { 0 }
+    }
+}
+try { & ./scripts/check-windows-installer.ps1 }
+catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+"""
+            result = run_captured(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+                                  step="Simulate failed creation and failed cleanup", env=env, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"Create the current-user signing key failed (7)", result.stderr)
+            self.assertIn(b"Remove current-user signing key failed (9)", result.stdout)
+            self.assertNotIn(b"Touched unused trust store", result.stdout)
+            self.assertEqual(list(Path(tmp).glob("sq-sign-*")), [])
+
     @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
     def test_signing_fixture_refuses_to_start_outside_ci(self):
         env = os.environ.copy()
