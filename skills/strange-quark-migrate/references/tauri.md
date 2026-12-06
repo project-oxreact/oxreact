@@ -68,10 +68,11 @@ its optional Tauri compatibility module:
 | `tauri_plugin_dialog` from Rust | `squark-tauri`'s `DialogExt` (`"*"` filters mean "any file") | mechanical |
 | `tauri_plugin_opener` `open_url` from Rust | `squark-tauri`'s `OpenerExt` (http, https and mailto only; `open_path` errors) | mechanical |
 | `plugin-clipboard-manager` text, `plugin-opener` `open_url`, `webview.setZoom`, `plugin-process` `restart`/`exit` | Handled by `@strange-quark/tauri` | mechanical |
+| `plugin-window-state` `save_window_state` and `restore_state` | Persisted size, position, maximized and fullscreen. `StateFlags` visibility and decorations are ignored, and a mask selecting only those is rejected | mechanical |
 | `plugin-http` `fetch` | Global `fetch` with `network.allow`, or the core's own client | mechanical |
 | `on_window_event` close interception | `Module::on_close_requested` + `window.destroy()` / `app.window().close()` | mechanical |
 | `RunEvent::Exit` cleanup | `Module::on_exit` | mechanical |
-| `plugin-updater`, tray, global shortcuts, deep links, window-state | Not available; the shim rejects them, so the app's error path runs | stub |
+| `plugin-updater`, tray, global shortcuts, deep links | Not available; the shim rejects them, so the app's error path runs | stub |
 | Native menus (`tauri::menu` builders, `set_menu`, `on_menu_event`) | `squark-tauri`'s `menu`, `AppHandle::set_menu`, `Module::on_menu`. Accelerators run when the page leaves the key alone, as in Chromium. No bar is drawn on Linux yet, so the menu's items are reachable only by their accelerators | behavioural |
 | Custom URI schemes, `convertFileSrc` loads in iframes | Custom-scheme documents load as empty opaque content | stub |
 | `tauri.conf.json` window size and title | `squark.config.ts` `window` | mechanical |

@@ -41,6 +41,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `window` | object | | [The window](#window) |
 | `build` | object | | [How the app is built and packed](#build) |
 | `distribution` | object | | [App identity and release metadata](#distribution) |
+| `shell` | object | | [Desktop integration](#shell) |
 | `network` | object | | [What `fetch` and `WebSocket` may reach](#network) |
 | `assets` | array | `[]` | [Extra files to pack](#assets) |
 | `native` | object | | [Native modules](#native) |
@@ -104,6 +105,20 @@ and the X11 window class. The window title can change independently.
 | `licenseFile` | None | UTF-8 licence file relative to the config file |
 | `categories` | `["Utility"]` | List of desktop category tokens |
 | `macOS.buildNumber` | Numeric major, minor and patch of `version` | One to three numeric components for `CFBundleVersion`. The short version always uses the numeric SemVer core |
+
+### `shell`
+
+| Option | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `windowState` | boolean | `false` | Persist the normal size, monitor-relative position, maximized and fullscreen state of the primary window and of top-level windows opened with an explicit label. Auto-named `window-N` windows and auxiliary windows are not persisted |
+
+Snapshots are versioned JSON files under the app's data directory, keyed by
+the distribution identifier. A window restores onto a visible monitor; if the
+saved monitor is gone, the nearest one is used and the window is clamped so it
+stays visible. Wayland restores size and state only, never position. Normal
+geometry is written after 500 ms without changes and flushed when a window
+closes or the app quits. Apps can also call `native.windowState.save()` and
+`native.windowState.restore()`; both are absent unless `windowState` is `true`.
 
 ### `network`
 

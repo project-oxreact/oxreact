@@ -294,13 +294,16 @@ optional compatibility module:
   - the Rust core's commands, `State`, events, menus, and the dialog and
     opener plugins compile unchanged as a
     [native module](native-modules.md#tauri-apps) against the
-    `squark-tauri` crate.
+    `squark-tauri` crate;
+  - `plugin:window-state` saves size, position, maximized and fullscreen and
+    restores them by flag. Visibility and decorations are not persisted, and
+    a mask that selects only those is rejected.
 - **Changed:** `src-tauri/Cargo.toml` gets a `squark` feature next to the
   Tauri one, so the same core builds for both shells. `tauri::Builder`
   setup moves into a Tauri-only module. Close and exit hooks become the
   native module's `on_close_requested` and `on_exit`.
 - **Stubbed:** the updater, tray, global shortcuts, deep links,
-  window-state, custom URI schemes and `convertFileSrc` in iframes. The
+  custom URI schemes and `convertFileSrc` in iframes. The
   shim rejects those calls, so the app's error path runs.
 - **Watch for:** menus work through their accelerators, but Linux doesn't
   draw a menu bar yet.
