@@ -177,6 +177,7 @@ impl WindowState {
     /// A page or module window operation, on the event-loop thread.
     pub(super) fn window_op(&mut self, events: &ActiveEventLoop, op: WindowOp) {
         match op {
+            WindowOp::Focus => self.focus(),
             WindowOp::SetTitle(title) => {
                 self.window.set_title(&title);
                 self.title = title;
