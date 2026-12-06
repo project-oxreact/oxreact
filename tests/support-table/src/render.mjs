@@ -298,6 +298,8 @@ function webSection(chromium, squark) {
   out.push(
     "The runtime also leaves `__squark`, its internal host bindings, on the global, and keeps the API",
     "of [native modules](native-modules.md) under a symbol rather than a name.",
+    "On Linux, that API exposes [`tray`](native-modules.md#system-tray-on-linux) while the session has",
+    "both a StatusNotifier watcher and a tray host.",
     "",
   );
 

@@ -29,8 +29,11 @@ use crate::{
 };
 
 mod notifications;
+mod tray;
 
 enum Message {
+    TrayAvailability,
+    Tray(String),
     NotificationPermission,
     Notification(u32, &'static str),
     Activation(Arc<Activation>),
@@ -91,6 +94,7 @@ impl NativeEvents for Inbox {
 }
 
 struct Native {
+    tray: Option<Arc<dyn squark_types::native::TrayClient>>,
     notifications: Option<Arc<notifications::Page>>,
     activation_receiver: Option<Arc<ActivationReceiver>>,
     dispatcher: Option<Arc<dyn NativeDispatcher>>,
@@ -108,6 +112,10 @@ pub(crate) fn install(
         return Some(());
     }
     let inbox = Arc::new(Inbox::default());
+    let tray = window.as_ref().and_then(|w| w.tray_client());
+    if let Some(client) = &tray {
+        tray::install(scope, host, client.as_ref(), inbox.clone())?;
+    }
     let notifications = match window.as_ref().and_then(|w| w.notifications()) {
         Some(desktop) => Some(notifications::Page::install(
             scope,
@@ -143,6 +151,7 @@ pub(crate) fn install(
         set(scope, host, "nativeInvoke", invoke.into())?;
     }
     scope.set_context_slot(Native {
+        tray,
         notifications,
         activation_receiver: None,
         dispatcher,
@@ -294,6 +303,7 @@ pub(crate) fn wakeup(scope: &mut PinScope<'_, '_>) -> Option<Duration> {
 pub(crate) fn close(scope: &mut PinScope<'_, '_>) {
     if let Some(native) = scope.context_slot_mut::<Native>() {
         native.activation_receiver = None;
+        native.tray = None;
         native.notifications = None;
         native.inbox.closed.store(true, Ordering::Release);
     }
@@ -304,6 +314,11 @@ pub(crate) fn close(scope: &mut PinScope<'_, '_>) {
 pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
     let message = scope.context_slot::<Native>()?.inbox.pop()?;
     let values: Vec<Local<Value>> = match message {
+        Message::TrayAvailability => vec![v8::String::new(scope, "trayAvailability")?.into()],
+        Message::Tray(json) => vec![
+            v8::String::new(scope, "tray")?.into(),
+            v8::String::new(scope, &json)?.into(),
+        ],
         Message::NotificationPermission => {
             vec![v8::String::new(scope, "notificationPermission")?.into()]
         }

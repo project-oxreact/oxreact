@@ -48,7 +48,7 @@ pub(crate) fn apply_window_icon(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Cursor;
 
     use image::{DynamicImage, Rgba, RgbaImage};
@@ -75,8 +75,7 @@ mod tests {
         assert!(decode_png_icon(b"not a png").is_err());
     }
 
-    #[test]
-    fn loads_icon_entry_from_sqpak_and_handles_missing_entry() {
+    pub(crate) fn icon_pack() -> Pack {
         use squark_types::pack::{
             PACK_DATA_ALIGN, PACK_HEADER_SIZE, PackEntry, PackHeader, fnv1a_64,
         };
@@ -114,19 +113,25 @@ mod tests {
         sqpak.resize(data_offset as usize, 0);
         sqpak.extend_from_slice(&png);
 
-        let open_bytes = |name: &str, bytes: &[u8]| {
-            let path = std::env::temp_dir().join(format!(
-                "squark-host-icon-test-{}-{name}.sqpak",
-                std::process::id()
-            ));
-            std::fs::write(&path, bytes).unwrap();
-            let file = std::fs::File::open(&path).unwrap();
-            let pack = Pack::open(&file).unwrap();
-            let _ = std::fs::remove_file(&path);
-            pack
-        };
+        open_bytes("with-icon", &sqpak)
+    }
 
-        let pack = open_bytes("with-icon", &sqpak);
+    fn open_bytes(name: &str, bytes: &[u8]) -> Pack {
+        let path = std::env::temp_dir().join(format!(
+            "squark-host-icon-test-{}-{name}.sqpak",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let pack = Pack::open(&file).unwrap();
+        let _ = std::fs::remove_file(&path);
+        pack
+    }
+
+    #[test]
+    fn loads_icon_entry_from_sqpak_and_handles_missing_entry() {
+        use squark_types::pack::{PACK_DATA_ALIGN, PACK_HEADER_SIZE, PackHeader};
+        let pack = icon_pack();
         assert!(load_pack_icon(&pack).is_some());
 
         // A pack without ICON_PATH returns None.

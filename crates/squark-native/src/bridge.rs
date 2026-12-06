@@ -293,10 +293,63 @@ pub struct NotificationEvent {
     pub kind: NotificationEventKind,
 }
 
+/// A desktop tray item. Icon paths are absolute paths inside the app pack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrayOptions {
+    pub id: String,
+    pub icon: Option<String>,
+    pub tooltip: String,
+    pub menu: Menu,
+}
+
+/// Omitted fields keep their values. An empty icon path restores the app icon.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrayUpdate {
+    pub icon: Option<String>,
+    pub tooltip: Option<String>,
+    pub menu: Option<Menu>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayRequest {
+    Create(TrayOptions),
+    Update(u64, TrayUpdate),
+    Remove(u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayEvent {
+    pub handle: u64,
+    pub id: String,
+    pub kind: TrayEventKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayEventKind {
+    Primary,
+    Secondary,
+    Context,
+    Menu { command: String, revision: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayChange {
+    Availability,
+    Event(TrayEvent),
+}
+
+/// A window or realm owns a client. Its last reference releases its items.
+pub trait TrayClient: Send + Sync {
+    fn available(&self) -> bool;
+    fn request(&self, request: TrayRequest, reply: ShellReply);
+    fn listen(&self, receiver: Box<dyn Fn(TrayChange) + Send + Sync>);
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellRequest {
     InitialActivation,
     Notification(NotificationRequest),
+    Tray(TrayRequest),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -304,6 +357,7 @@ pub enum ShellValue {
     InitialActivation(Option<Activation>),
     Permission(NotificationPermission),
     NotificationId(u64),
+    TrayHandle(u64),
     Done,
 }
 
@@ -317,6 +371,7 @@ pub enum ShellError {
 pub enum ShellEvent {
     Activation(Activation),
     Notification(NotificationEvent),
+    Tray(TrayEvent),
 }
 
 pub type ShellReply = Box<dyn FnOnce(Result<ShellValue, ShellError>) + Send>;

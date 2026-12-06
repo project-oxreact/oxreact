@@ -5,12 +5,15 @@
 // under `Symbol.for("strange-quark.native")`, where `@strange-quark/native` and
 // `@strange-quark/tauri` find it. It exists only in the native runtime.
 
+import { installTray } from "./tray.js";
 import { installNotifications } from "./notification.js";
 import { installActivation } from "./desktop-activation.js";
 import { Document, editFocusedDocument } from "./document.js";
 import { DOMException } from "./events.js";
 
 type NativeHost = {
+  trayAvailable?: () => boolean;
+  trayRequest?: (id: number, json: string) => void;
   notificationPermission?: () => "granted" | "denied" | "default" | null;
   requestNotificationPermission?: (id: number) => void;
   pageNotification?: (token: number, options: string | null) => void;
@@ -113,7 +116,10 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
       host.pageNotification, () => { void windowOp("focus").catch(report); }, report) : undefined;
   const activation = host.initialActivation && host.watchActivations
     ? installActivation(host.initialActivation, host.watchActivations, report) : undefined;
+  const tray = host.trayAvailable && host.trayRequest
+    ? installTray(host.trayAvailable, command => call(command, host.trayRequest!), menuTemplate, report) : undefined;
   const api = Object.freeze({
+    __proto__: tray?.prototype ?? Object.prototype,
     ...activation?.api,
     modules,
     invoke(module: string, command: string, args: unknown = {}): Promise<unknown> {
@@ -175,7 +181,11 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
 
   return (message: unknown[]) => {
     const [kind, first, second, third] = message;
-    if (kind === "notificationPermission") {
+    if (kind === "trayAvailability") {
+      tray?.refresh();
+    } else if (kind === "tray") {
+      tray?.deliver(first as string);
+    } else if (kind === "notificationPermission") {
       notifications?.refresh();
     } else if (kind === "notification") {
       notifications?.deliver(first as number, second as string);

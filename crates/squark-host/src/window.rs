@@ -169,7 +169,22 @@ pub(crate) fn run_window_detailed(
             },
         )
     });
+    #[cfg(target_os = "linux")]
+    let tray = if request.test_control.is_none() {
+        let proxy = events.create_proxy();
+        crate::shell::tray::Service::new(
+            pack.clone(),
+            settings.app_name.clone(),
+            move |owner, action| {
+                let _ = proxy.send_event(Event::Tray(owner, action));
+            },
+        )
+    } else {
+        None
+    };
     let mut app = App {
+        #[cfg(target_os = "linux")]
+        tray,
         #[cfg(target_os = "linux")]
         notifications,
         desktop,
@@ -231,7 +246,10 @@ pub(crate) fn run_window_detailed(
         return Err(WindowRunError::Host(error));
     }
     #[cfg(target_os = "linux")]
-    drop(app.notifications.take());
+    {
+        drop(app.notifications.take());
+        drop(app.tray.take());
+    }
     drop(app.desktop);
     if app.relaunch {
         crate::relaunch().map_err(|e| failure("LaunchError", e))?;
@@ -375,6 +393,8 @@ impl OpenReply {
 
 enum Event {
     #[cfg(target_os = "linux")]
+    Tray(AppWindowId, crate::shell::tray::Delivery),
+    #[cfg(target_os = "linux")]
     Notification(
         squark_types::native::NotificationRequest,
         squark_types::native::ShellReply,
@@ -437,6 +457,7 @@ impl WindowProxy {
         #[cfg(target_os = "linux")]
         let notifications = self.events.clone();
         WindowOpener {
+            tray: self.document.context.tray_client(),
             notification: Box::new(move |request, reply| {
                 #[cfg(target_os = "linux")]
                 if let Err(winit::event_loop::EventLoopClosed(Event::Notification(_, reply))) =
@@ -563,6 +584,8 @@ impl ViewportState {
 type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 
 struct App {
+    #[cfg(target_os = "linux")]
+    tray: Option<Arc<crate::shell::tray::Service>>,
     #[cfg(target_os = "linux")]
     notifications: Option<crate::shell::notifications::Service>,
     desktop: activation::DesktopLaunches,
@@ -715,6 +738,10 @@ impl App {
         if let Some(service) = &self.notifications {
             context.notifications = Some(service.desktop.clone());
         }
+        #[cfg(target_os = "linux")]
+        {
+            context.tray = self.tray.as_ref().map(Arc::downgrade);
+        }
         context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial.clone());
         let context = Arc::new(context);
         let address = self
@@ -804,6 +831,10 @@ impl App {
             drops.unregister_window(address);
         }
         if let Some(mut window) = self.windows.remove(address) {
+            #[cfg(target_os = "linux")]
+            if let Some(tray) = &self.tray {
+                tray.retire(address.id());
+            }
             self.control_renderers.lock().unwrap().remove(&address.id());
             if let Some(reply) = self.opening.remove(&address) {
                 reply.finish(Err(failure(
@@ -1034,6 +1065,14 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            #[cfg(target_os = "linux")]
+            Event::Tray(owner, action) => {
+                if let Ok(address) = self.windows.lookup(Some(owner))
+                    && let Some(window) = self.windows.get_mut(address)
+                {
+                    window.tray_action(action);
+                }
+            }
             #[cfg(target_os = "linux")]
             Event::Notification(request, reply) => {
                 if let Some(service) = &mut self.notifications {
