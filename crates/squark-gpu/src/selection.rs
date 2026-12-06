@@ -683,6 +683,7 @@ pub fn select_with_source<S: AdapterSource>(
     // only enumerates Vulkan once.
     let mut cached: HashMap<BackendKind, Result<EnumeratedAdapters<S::Handle>, StageError>> =
         HashMap::new();
+    let mut failed_attempts = Vec::new();
 
     for (slot_index, spec) in plan.iter().enumerate() {
         let is_fallback = slot_index > 0 || spec.tier == AdapterTier::Software;
@@ -694,7 +695,7 @@ pub fn select_with_source<S: AdapterSource>(
             Ok(list) => list,
             Err((stage, reason)) => {
                 // Record the backend-level enumeration error once per slot.
-                attempts.push(BackendAttempt {
+                let attempt = BackendAttempt {
                     backend: Some(spec.backend),
                     tier: Some(spec.tier),
                     adapter_name: None,
@@ -702,7 +703,9 @@ pub fn select_with_source<S: AdapterSource>(
                     driver: None,
                     stage: *stage,
                     reason: reason.clone(),
-                });
+                };
+                attempts.push(attempt.clone());
+                failed_attempts.push(attempt);
                 continue;
             }
         };
@@ -718,6 +721,8 @@ pub fn select_with_source<S: AdapterSource>(
             .collect();
 
         if matching_indices.is_empty() {
+            // An absent tier (e.g. no hardware GPU on a software-only host) is
+            // recorded for total-exhaustion diagnostics, not as a failed candidate.
             attempts.push(BackendAttempt {
                 backend: Some(spec.backend),
                 tier: Some(spec.tier),
@@ -744,7 +749,7 @@ pub fn select_with_source<S: AdapterSource>(
         for (_, summary, handle) in tier_adapters {
             let driver = summary.driver_label();
             if require_surface && !summary.surface_supported {
-                attempts.push(BackendAttempt {
+                let attempt = BackendAttempt {
                     backend: Some(spec.backend),
                     tier: Some(spec.tier),
                     adapter_name: Some(summary.name),
@@ -752,11 +757,13 @@ pub fn select_with_source<S: AdapterSource>(
                     driver: (!driver.is_empty()).then_some(driver),
                     stage: FailureStage::Surface,
                     reason: "adapter cannot present to the window surface".into(),
-                });
+                };
+                attempts.push(attempt.clone());
+                failed_attempts.push(attempt);
                 continue;
             }
             if let Err(reason) = summary.capabilities.validate() {
-                attempts.push(BackendAttempt {
+                let attempt = BackendAttempt {
                     backend: Some(spec.backend),
                     tier: Some(spec.tier),
                     adapter_name: Some(summary.name),
@@ -764,20 +771,22 @@ pub fn select_with_source<S: AdapterSource>(
                     driver: (!driver.is_empty()).then_some(driver),
                     stage: FailureStage::Capability,
                     reason,
-                });
+                };
+                attempts.push(attempt.clone());
+                failed_attempts.push(attempt);
                 continue;
             }
             match source.activate(&summary, handle, is_fallback) {
                 Ok(activated) => {
                     return Ok(SelectedAdapter {
-                        fallback_used: is_fallback || summary.device_type == wgpu::DeviceType::Cpu,
+                        fallback_used: !failed_attempts.is_empty(),
                         summary,
                         activated,
-                        prior_attempts: attempts,
+                        prior_attempts: failed_attempts,
                     });
                 }
                 Err((stage, reason)) => {
-                    attempts.push(BackendAttempt {
+                    let attempt = BackendAttempt {
                         backend: Some(spec.backend),
                         tier: Some(spec.tier),
                         adapter_name: Some(summary.name),
@@ -785,7 +794,9 @@ pub fn select_with_source<S: AdapterSource>(
                         driver: (!driver.is_empty()).then_some(driver),
                         stage,
                         reason,
-                    });
+                    };
+                    attempts.push(attempt.clone());
+                    failed_attempts.push(attempt);
                 }
             }
         }
@@ -804,14 +815,22 @@ pub fn gpu_logging_enabled() -> bool {
         || std::env::var_os("SQUARK_STARTUP_PROFILE").is_some()
 }
 
-/// Emit adapter selection and fallback diagnostics to stderr.
-pub fn log_selection<T>(selected: &SelectedAdapter<T>) {
-    let verbose = gpu_logging_enabled();
-    if !selected.fallback_used && selected.prior_attempts.is_empty() && !verbose {
-        return;
+/// Format stderr log lines for adapter selection.
+///
+/// Logs unconditionally only when at least one candidate actually failed
+/// (`prior_attempts` non-empty): one line per failed candidate plus the final
+/// chosen adapter. Selecting a software adapter because it is the only adapter
+/// present stays silent unless `verbose` (`SQUARK_GPU_LOG` or
+/// `SQUARK_STARTUP_PROFILE`) is set.
+pub fn format_selection_log<T>(selected: &SelectedAdapter<T>, verbose: bool) -> Vec<String> {
+    if selected.prior_attempts.is_empty() && !verbose {
+        return Vec::new();
     }
+    let mut lines = Vec::with_capacity(selected.prior_attempts.len() + 1);
     for attempt in &selected.prior_attempts {
-        eprintln!("squark-gpu: fallback past failed candidate: {attempt}");
+        lines.push(format!(
+            "squark-gpu: fallback past failed candidate: {attempt}"
+        ));
     }
     let driver = selected.summary.driver_label();
     let driver_suffix = if driver.is_empty() {
@@ -819,16 +838,24 @@ pub fn log_selection<T>(selected: &SelectedAdapter<T>) {
     } else {
         format!(" [{driver}]")
     };
-    if selected.fallback_used {
-        eprintln!(
+    if !selected.prior_attempts.is_empty() {
+        lines.push(format!(
             "squark-gpu: using fallback {} adapter {:?} ({:?}){driver_suffix}",
             selected.summary.backend, selected.summary.name, selected.summary.device_type
-        );
+        ));
     } else {
-        eprintln!(
+        lines.push(format!(
             "squark-gpu: selected {} adapter {:?} ({:?}){driver_suffix}",
             selected.summary.backend, selected.summary.name, selected.summary.device_type
-        );
+        ));
+    }
+    lines
+}
+
+/// Emit adapter selection and fallback diagnostics to stderr.
+pub fn log_selection<T>(selected: &SelectedAdapter<T>) {
+    for line in format_selection_log(selected, gpu_logging_enabled()) {
+        eprintln!("{line}");
     }
 }
 
@@ -1057,14 +1084,87 @@ mod tests {
 
         assert_eq!(selected.activated, "lavapipe");
         assert!(selected.fallback_used);
-        assert_eq!(selected.prior_attempts.len(), 2);
-        assert_eq!(selected.prior_attempts[0].stage, FailureStage::Adapter);
-        assert_eq!(selected.prior_attempts[1].stage, FailureStage::Capability);
+        assert_eq!(selected.prior_attempts.len(), 1);
+        assert_eq!(selected.prior_attempts[0].stage, FailureStage::Capability);
         assert!(
-            selected.prior_attempts[1]
+            selected.prior_attempts[0]
                 .reason
                 .contains("compute shaders")
         );
+        let log_lines = format_selection_log(&selected, false);
+        assert_eq!(log_lines.len(), 2);
+        assert!(log_lines[0].contains("Old OpenGL 3.3 GPU"));
+        assert!(log_lines[1].contains("using fallback Vulkan adapter"));
+    }
+
+    #[test]
+    fn software_only_host_is_silent_without_verbose_log_and_logs_when_verbose() {
+        let mut source = FakeSource::new().with_backend(
+            BackendKind::Vulkan,
+            vec![fake(
+                BackendKind::Vulkan,
+                "llvmpipe (LLVM 20)",
+                wgpu::DeviceType::Cpu,
+                Ok("lavapipe"),
+            )],
+        );
+
+        let selected = select_with_source(
+            TargetPlatform::Linux,
+            GpuSelectionConfig::default(),
+            false,
+            &mut source,
+        )
+        .unwrap();
+
+        assert_eq!(selected.activated, "lavapipe");
+        assert!(!selected.fallback_used);
+        assert!(selected.prior_attempts.is_empty());
+        assert!(
+            format_selection_log(&selected, false).is_empty(),
+            "selecting the only available software adapter must stay silent on stderr"
+        );
+        let verbose = format_selection_log(&selected, true);
+        assert_eq!(verbose.len(), 1);
+        assert!(verbose[0].contains("selected Vulkan adapter \"llvmpipe (LLVM 20)\""));
+    }
+
+    #[test]
+    fn fallback_after_real_candidate_failure_logs_failure_and_final_choice() {
+        let mut source = FakeSource::new().with_backend(
+            BackendKind::Vulkan,
+            vec![
+                fake(
+                    BackendKind::Vulkan,
+                    "Broken Discrete GPU",
+                    wgpu::DeviceType::DiscreteGpu,
+                    Err((FailureStage::Device, "VK_ERROR_DEVICE_LOST")),
+                ),
+                fake(
+                    BackendKind::Vulkan,
+                    "llvmpipe (LLVM 20)",
+                    wgpu::DeviceType::Cpu,
+                    Ok("lavapipe"),
+                ),
+            ],
+        );
+
+        let selected = select_with_source(
+            TargetPlatform::Linux,
+            GpuSelectionConfig::default(),
+            false,
+            &mut source,
+        )
+        .unwrap();
+
+        assert_eq!(selected.activated, "lavapipe");
+        assert!(selected.fallback_used);
+        assert_eq!(selected.prior_attempts.len(), 1);
+        let lines = format_selection_log(&selected, false);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("Broken Discrete GPU"));
+        assert!(lines[0].contains("VK_ERROR_DEVICE_LOST"));
+        assert!(lines[1].contains("using fallback Vulkan adapter \"llvmpipe (LLVM 20)\""));
     }
 
     #[test]

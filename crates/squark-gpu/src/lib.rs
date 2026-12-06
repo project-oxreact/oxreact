@@ -14,8 +14,8 @@ use primitives::Primitives;
 pub use selection::{
     AdapterCapabilities, AdapterSource, AdapterSummary, AdapterTier, BackendAttempt, BackendKind,
     BackendOverride, CandidateSpec, EnumeratedAdapters, FailureStage, GpuSelectionConfig,
-    GraphicsError, SelectedAdapter, StageError, TargetPlatform, candidate_plan, log_selection,
-    select_with_source,
+    GraphicsError, SelectedAdapter, StageError, TargetPlatform, candidate_plan,
+    format_selection_log, log_selection, select_with_source,
 };
 use squark_paint::display_items::Frame;
 pub use startup::StartupSpan;
