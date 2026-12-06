@@ -437,6 +437,7 @@ impl WindowProxy {
         #[cfg(target_os = "linux")]
         let notifications = self.events.clone();
         WindowOpener {
+            tray: self.document.context.tray_client(),
             notification: Box::new(move |request, reply| {
                 #[cfg(target_os = "linux")]
                 if let Err(winit::event_loop::EventLoopClosed(Event::Notification(_, reply))) =

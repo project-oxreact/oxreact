@@ -94,6 +94,10 @@ pub trait DesktopNotifications: Send + Sync {
 }
 
 pub trait WindowContext: Send + Sync {
+    fn tray_client(&self) -> Option<Arc<dyn crate::native::TrayClient>> {
+        None
+    }
+
     fn notifications(&self) -> Option<Arc<dyn DesktopNotifications>> {
         None
     }

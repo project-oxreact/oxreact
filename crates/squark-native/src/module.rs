@@ -15,7 +15,8 @@ use crate::bridge::{
     Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu, NativeCall,
     NativeDispatcher, NativeEvents, NativeHost, NativeReply, NativeResult, NotificationEvent,
     NotificationOptions, NotificationPermission, NotificationRequest, OpenWindowReply, ShellError,
-    ShellEvent, ShellRequest, ShellValue, WindowOp, WindowOptions,
+    ShellEvent, ShellRequest, ShellValue, TrayEvent, TrayOptions, TrayRequest, TrayUpdate,
+    WindowOp, WindowOptions,
 };
 use serde::Serialize;
 
@@ -108,6 +109,7 @@ impl<T: ?Sized> State<T> {
 
 type CloseHandler = Arc<dyn Fn(&App) -> CloseRequest + Send + Sync>;
 type ActivationHandler = Arc<dyn Fn(&App, &Activation) -> bool + Send + Sync>;
+type TrayHandler = Arc<dyn Fn(&App, &TrayEvent) + Send + Sync>;
 type NotificationHandler = Arc<dyn Fn(&App, NotificationEvent) + Send + Sync>;
 type MenuHandler = Arc<dyn Fn(&App, &str) + Send + Sync>;
 type SetupHandler = Box<dyn FnOnce(&App) + Send>;
@@ -125,6 +127,7 @@ pub struct Module {
     on_menu: Option<MenuHandler>,
     activation_handlers: Vec<ActivationHandler>,
     notification_handlers: Vec<NotificationHandler>,
+    tray_handlers: Vec<TrayHandler>,
     on_exit: Vec<ExitHandler>,
 }
 
@@ -157,6 +160,7 @@ impl Module {
             on_menu: None,
             activation_handlers: Vec::new(),
             notification_handlers: Vec::new(),
+            tray_handlers: Vec::new(),
             on_exit: Vec::new(),
         }
     }
@@ -221,6 +225,12 @@ impl Module {
                 handler(app, activation);
                 true
             }));
+        self
+    }
+
+    /// Handle clicks and menu commands from items belonging to this window.
+    pub fn on_tray(mut self, handler: impl Fn(&App, &TrayEvent) + Send + Sync + 'static) -> Self {
+        self.tray_handlers.push(Arc::new(handler));
         self
     }
 
@@ -357,6 +367,10 @@ impl App {
     /// The runtime async commands run on, for spawning background work.
     pub fn runtime(&self) -> tokio::runtime::Handle {
         self.shared.runtime.get_or_init(runtime).clone()
+    }
+
+    pub fn tray(&self) -> SystemTray<'_> {
+        SystemTray(self)
     }
 
     /// Access notifications offered by the current desktop.
@@ -524,6 +538,49 @@ impl Activations<'_> {
 
 fn unexpected_reply() -> ShellError {
     ShellError::Failed("unexpected desktop shell reply".into())
+}
+
+#[derive(Debug)]
+pub struct SystemTray<'a>(&'a App);
+
+impl SystemTray<'_> {
+    pub async fn create(&self, options: TrayOptions) -> Result<TrayItem, ShellError> {
+        match self
+            .0
+            .shell(ShellRequest::Tray(TrayRequest::Create(options)))
+            .await?
+        {
+            ShellValue::TrayHandle(handle) => Ok(TrayItem {
+                app: self.0.clone(),
+                handle,
+            }),
+            _ => Err(ShellError::Failed("invalid tray handle".into())),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TrayItem {
+    app: App,
+    handle: u64,
+}
+
+impl TrayItem {
+    pub fn handle(&self) -> u64 {
+        self.handle
+    }
+    pub async fn update(&self, update: TrayUpdate) -> Result<(), ShellError> {
+        self.apply(TrayRequest::Update(self.handle, update)).await
+    }
+    pub async fn remove(&self) -> Result<(), ShellError> {
+        self.apply(TrayRequest::Remove(self.handle)).await
+    }
+    async fn apply(&self, request: TrayRequest) -> Result<(), ShellError> {
+        match self.app.shell(ShellRequest::Tray(request)).await? {
+            ShellValue::Done => Ok(()),
+            _ => Err(ShellError::Failed("invalid tray response".into())),
+        }
+    }
 }
 
 /// The process notification service, shared by the app's windows.
@@ -709,6 +766,7 @@ struct Modules {
     on_menu: Vec<MenuHandler>,
     activation_handlers: Vec<(String, ActivationHandler)>,
     notification_handlers: Vec<(String, NotificationHandler)>,
+    tray_handlers: Vec<(String, TrayHandler)>,
     on_exit: Mutex<Vec<ExitHandler>>,
 }
 
@@ -730,6 +788,7 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
     let mut on_menu = Vec::new();
     let mut activation_handlers = Vec::new();
     let mut notification_handlers = Vec::new();
+    let mut tray_handlers = Vec::new();
     let mut on_exit = Vec::new();
     for module in modules {
         for (id, state) in module.states {
@@ -752,6 +811,12 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
         setup.extend(module.setup);
         on_close.extend(module.on_close);
         on_menu.extend(module.on_menu);
+        tray_handlers.extend(
+            module
+                .tray_handlers
+                .into_iter()
+                .map(|h| (module.name.clone(), h)),
+        );
         notification_handlers.extend(
             module
                 .notification_handlers
@@ -778,6 +843,7 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
             on_menu,
             activation_handlers,
             notification_handlers,
+            tray_handlers,
             on_exit: Mutex::new(on_exit),
         }),
     })
@@ -969,6 +1035,23 @@ impl NativeDispatcher for Dispatcher {
         let enabled = self.modules();
         let activation = match event {
             ShellEvent::Activation(a) => a,
+            ShellEvent::Tray(event) => {
+                let mut handled = false;
+                for (name, handler) in &self.modules.tray_handlers {
+                    if enabled.contains(name) {
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            handler(&self.app, event)
+                        })) {
+                            Ok(()) => handled = true,
+                            Err(_) => eprintln!(
+                                "squark-native: module {name:?} panicked handling tray item {:?}",
+                                event.id
+                            ),
+                        }
+                    }
+                }
+                return handled;
+            }
             ShellEvent::Notification(event) => {
                 let mut handled = false;
                 for (name, handler) in &self.modules.notification_handlers {

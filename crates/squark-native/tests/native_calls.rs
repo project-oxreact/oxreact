@@ -607,3 +607,64 @@ async fn desktop_notifications_use_the_bound_host_and_enabled_handlers() {
     assert_eq!(receive.try_recv().unwrap(), event);
     assert_eq!(disabled_calls.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn tray_handles_use_the_bound_host_and_enabled_handlers() {
+    use squark_native::bridge::{
+        ShellError, ShellEvent, ShellReply, ShellRequest, ShellValue, TrayRequest,
+    };
+    use squark_native::{TrayEvent, TrayEventKind, TrayOptions, TrayUpdate};
+    struct Host;
+    impl NativeHost for Host {
+        fn window(&self, _: WindowOp) {}
+        fn open_external(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn dialog(&self, _: DialogRequest) -> Option<Vec<PathBuf>> {
+            unreachable!()
+        }
+        fn shell(&self, r: ShellRequest, reply: ShellReply) {
+            reply(match r {
+                ShellRequest::Tray(TrayRequest::Create(o)) if o.id == "save" => {
+                    Ok(ShellValue::TrayHandle(7))
+                }
+                ShellRequest::Tray(TrayRequest::Update(7, u))
+                    if u.tooltip.as_deref() == Some("saved") =>
+                {
+                    Ok(ShellValue::Done)
+                }
+                ShellRequest::Tray(TrayRequest::Remove(7)) => Ok(ShellValue::Done),
+                _ => Err(ShellError::Unsupported),
+            });
+        }
+    }
+    let (send, rx) = mpsc::channel();
+    let d = dispatcher([
+        Module::new("on").on_tray(move |_, e| send.send(e.clone()).unwrap()),
+        Module::new("off").on_tray(|_, _| panic!("disabled tray handler")),
+    ]);
+    d.start(Arc::new(Host), &["on".into()]);
+    let item = d
+        .app()
+        .tray()
+        .create(TrayOptions {
+            id: "save".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    item.update(TrayUpdate {
+        tooltip: Some("saved".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let e = TrayEvent {
+        handle: item.handle(),
+        id: "save".into(),
+        kind: TrayEventKind::Primary,
+    };
+    assert!(d.shell_event(&ShellEvent::Tray(e.clone())));
+    assert_eq!(rx.try_recv().unwrap(), e);
+    item.remove().await.unwrap();
+}
