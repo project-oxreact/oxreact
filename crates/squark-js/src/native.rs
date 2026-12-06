@@ -28,7 +28,11 @@ use crate::{
     context_slots::ContextSlots,
 };
 
+mod notifications;
+
 enum Message {
+    NotificationPermission,
+    Notification(u32, &'static str),
     Activation(Arc<Activation>),
     Reply { id: u32, result: NativeResult },
     Event { name: String, payload: String },
@@ -87,6 +91,7 @@ impl NativeEvents for Inbox {
 }
 
 struct Native {
+    notifications: Option<Arc<notifications::Page>>,
     activation_receiver: Option<Arc<ActivationReceiver>>,
     dispatcher: Option<Arc<dyn NativeDispatcher>>,
     window: Option<Arc<dyn squark_types::host::WindowContext>>,
@@ -103,6 +108,15 @@ pub(crate) fn install(
         return Some(());
     }
     let inbox = Arc::new(Inbox::default());
+    let notifications = match window.as_ref().and_then(|w| w.notifications()) {
+        Some(desktop) => Some(notifications::Page::install(
+            scope,
+            host,
+            desktop,
+            inbox.clone(),
+        )?),
+        None => None,
+    };
     if let Some(window) = &window {
         if window.initial_activation().is_some() {
             let initial = v8::Function::new(scope, initial_activation)?;
@@ -129,6 +143,7 @@ pub(crate) fn install(
         set(scope, host, "nativeInvoke", invoke.into())?;
     }
     scope.set_context_slot(Native {
+        notifications,
         activation_receiver: None,
         dispatcher,
         window,
@@ -279,6 +294,7 @@ pub(crate) fn wakeup(scope: &mut PinScope<'_, '_>) -> Option<Duration> {
 pub(crate) fn close(scope: &mut PinScope<'_, '_>) {
     if let Some(native) = scope.context_slot_mut::<Native>() {
         native.activation_receiver = None;
+        native.notifications = None;
         native.inbox.closed.store(true, Ordering::Release);
     }
 }
@@ -288,6 +304,14 @@ pub(crate) fn close(scope: &mut PinScope<'_, '_>) {
 pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
     let message = scope.context_slot::<Native>()?.inbox.pop()?;
     let values: Vec<Local<Value>> = match message {
+        Message::NotificationPermission => {
+            vec![v8::String::new(scope, "notificationPermission")?.into()]
+        }
+        Message::Notification(token, kind) => vec![
+            v8::String::new(scope, "notification")?.into(),
+            v8::Integer::new_from_unsigned(scope, token).into(),
+            v8::String::new(scope, kind)?.into(),
+        ],
         Message::Activation(activation) => {
             let (kind, text) = match activation_json(&activation) {
                 Ok(json) => ("activation", json),

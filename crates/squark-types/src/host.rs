@@ -63,7 +63,41 @@ pub type StorageEntries = Vec<(Vec<u16>, Vec<u16>)>;
 /// the same session and an auxiliary window with an opener copies the map.
 pub type WindowSession = std::sync::Mutex<std::collections::HashMap<String, StorageEntries>>;
 
+/// Desktop updates for top-level document realms. Only the owning realm maps
+/// a host notification ID back to a JavaScript object.
+#[derive(Clone, Copy, Debug)]
+pub enum DesktopNotificationUpdate {
+    PermissionChanged,
+    Event(crate::native::NotificationEvent),
+}
+
+pub type DesktopNotificationReceiver = dyn Fn(DesktopNotificationUpdate) + Send + Sync;
+
+pub trait DesktopNotifications: Send + Sync {
+    fn permission(&self) -> Option<crate::native::NotificationPermission>;
+    fn watch(&self, receiver: std::sync::Weak<DesktopNotificationReceiver>);
+    fn request(
+        &self,
+        request: crate::native::NotificationRequest,
+        reply: crate::native::ShellReply,
+    );
+    /// Release every notification owned by a retired document, including a show
+    /// that completed after retirement.
+    fn release(&self, ids: Vec<u64>) {
+        for id in ids {
+            self.request(
+                crate::native::NotificationRequest::Close(id),
+                Box::new(|_| {}),
+            );
+        }
+    }
+}
+
 pub trait WindowContext: Send + Sync {
+    fn notifications(&self) -> Option<Arc<dyn DesktopNotifications>> {
+        None
+    }
+
     /// Native label, independent of the document's mutable browsing-context name.
     fn label(&self) -> &str;
     /// App window commands and replies are JSON, like native module calls.
