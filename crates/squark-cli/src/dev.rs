@@ -91,6 +91,8 @@ struct DevNetworkManifest {
 
 #[derive(Debug, Serialize)]
 struct DevManifest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<&'a str>,
     origin: &'a str,
     hmr: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +108,8 @@ struct DevNativeManifest {
 
 #[derive(Debug, Serialize)]
 struct DevPackManifest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shell: Option<&'a crate::config::shell::ShellConfig>,
     version: u32,
     app_name: &'a str,
     entry_html: &'a str,
@@ -128,6 +132,18 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         source,
     })?;
     let project = ProjectConfig::load(&cwd, &options.project_dir, options.config_path.as_deref())?;
+    // The Vite port and temporary pack path may change across dev launches.
+    // A canonical project URL identifies this checkout even for non-UTF-8 Unix paths.
+    let project_url = if project.raw.shell.is_some() {
+        Some(url::Url::from_directory_path(&project.dir).map_err(|()| {
+            CliError::Usage(format!(
+                "invalid project directory {}",
+                project.dir.display()
+            ))
+        })?)
+    } else {
+        None
+    };
     let (cfg_width, cfg_height) = project.window_size();
     let width = options.width.unwrap_or(cfg_width);
     let height = options.height.unwrap_or(cfg_height);
@@ -185,6 +201,8 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         &pack_path,
         &html,
         DevPackInput {
+            shell: project.raw.shell.as_ref(),
+            project: project_url.as_ref().map(url::Url::as_str),
             app_name: report.app_name.as_deref().unwrap_or(&project.app_name),
             origin: &report.origin,
             hmr: &report.hmr,
@@ -498,6 +516,8 @@ fn read_launcher_report(work_dir: &Path) -> Result<LauncherReport, CliError> {
 }
 
 struct DevPackInput<'a> {
+    shell: Option<&'a crate::config::shell::ShellConfig>,
+    project: Option<&'a str>,
     app_name: &'a str,
     origin: &'a str,
     hmr: &'a str,
@@ -536,6 +556,7 @@ fn write_dev_pack(
     }
 
     let manifest = DevPackManifest {
+        shell: input.shell,
         version: 1,
         app_name: input.app_name,
         entry_html: PACK_ENTRY_HTML,
@@ -545,6 +566,7 @@ fn write_dev_pack(
             modules: input.native_modules,
         }),
         dev: DevManifest {
+            project: input.project,
             origin: input.origin,
             hmr: input.hmr,
             entry: input.entry,
@@ -624,6 +646,8 @@ mod tests {
 
     fn input<'a>(origin: &'a str, allow: Vec<String>) -> DevPackInput<'a> {
         DevPackInput {
+            shell: None,
+            project: None,
             app_name: "counter",
             origin,
             hmr: "ws://127.0.0.1:5173/",
@@ -642,6 +666,24 @@ mod tests {
             prelude: None,
             window_icon_png: None,
         }
+    }
+
+    #[test]
+    fn dev_packs_carry_normalized_shell_settings_and_a_project_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dev.sqpak");
+        let shell = serde_json::from_value(serde_json::json!({"urlSchemes": ["NOTES"]})).unwrap();
+        let mut options = input("http://localhost:5173", vec![]);
+        options.shell = Some(&shell);
+        options.project = Some("file:///code/notes/");
+        write_dev_pack(&path, "<html></html>", options).unwrap();
+        let manifest = read_manifest(&path).unwrap();
+        assert_eq!(
+            manifest["shell"]["urlSchemes"],
+            serde_json::json!(["notes"])
+        );
+        assert_eq!(manifest["shell"]["singleInstance"], true);
+        assert_eq!(manifest["dev"]["project"], "file:///code/notes/");
     }
 
     #[test]
@@ -730,6 +772,8 @@ mod tests {
         let manifest = read_manifest(&pack).unwrap();
         assert_eq!(manifest["app_name"], "counter");
         assert_eq!(manifest["entry_html"], PACK_ENTRY_HTML);
+        assert!(manifest.get("shell").is_none());
+        assert!(manifest["dev"].get("project").is_none());
         assert_eq!(manifest["dev"]["origin"], "http://127.0.0.1:5173");
         assert_eq!(manifest["dev"]["hmr"], "ws://127.0.0.1:5173/");
         assert_eq!(manifest["dev"]["entry"], "/src/main.tsx");
