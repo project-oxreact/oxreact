@@ -307,6 +307,49 @@ press outside dismisses the popup and consumes that gesture. Keyboard input
 then resumes in the previously focused field, including inside an iframe.
 Editing roles act on that field. Selecting a checkbox toggles it once.
 
+## System tray on Linux
+
+On Wayland and X11, a window exposes `native.tray` while a StatusNotifier
+watcher and tray host are present on the session bus. The panel supplies
+the host, for example the Plasma system tray, Waybar's tray module, or an
+AppIndicator extension on GNOME. Check availability when creating an item.
+
+```js
+const native = globalThis[Symbol.for("strange-quark.native")];
+if (native?.tray) {
+  const item = await native.tray.create({
+    id: "sync",
+    tooltip: "Sync in progress",
+    menu: [{ id: "pause", label: "Pause sync", type: "checkbox", click: toggleSync }],
+  });
+  const unsubscribe = item.onClick(kind => {
+    if (kind === "primary") openSyncStatus();
+  });
+  await item.update({ tooltip: "Sync complete" });
+  // When the app no longer needs this item:
+  unsubscribe();
+  await item.remove();
+}
+```
+
+Use a unique item ID within the app. By default the tray uses the app's
+packed icon. To select another PNG, pass an absolute pack path such as
+`icon: "/icons/sync.png"`. Images may be up to 1024 pixels on each side.
+A missing or invalid image rejects the operation and preserves any existing
+item. An update can replace the tooltip, icon, or entire menu independently.
+
+Tray menus accept the window menu template, including submenus, separators,
+checkboxes and roles. Roles act on the owning window. Use `item.onMenu(fn)`
+to receive command IDs from that item. Both `onMenu` and `onClick` return
+unsubscribe functions. The panel decides which gestures produce a
+`primary`, `secondary`, or `context` click and can open the menu itself.
+
+Live items register again when the panel returns. Closing the owning document
+releases its page items. Closing the window removes its remaining items.
+Rust modules use `app.tray().create(TrayOptions)`, the returned handle's
+`update` and `remove` methods, and `Module::on_tray`. A host without a
+system tray returns `ShellError::Unsupported` on creation.
+
 ## Desktop notifications on Linux
 
 A top-level app window exposes `Notification` when the Linux desktop notification
