@@ -11,33 +11,32 @@ use futures_channel::oneshot;
 use futures_lite::future;
 use objc2_foundation::{NSArray, NSError, NSString, NSUUID};
 use objc2_user_notifications::{UNNotification, UNNotificationRequest, UNUserNotificationCenter};
-use std::{fmt, future::Future, ptr::NonNull, time::Duration};
+use std::{fmt, future::Future, ptr::NonNull, sync::Arc, time::Duration};
 
 /// Couples a `request_id` to a response receiver, auto-deregistering on drop.
 struct PendingGuard {
-    request_id: String,
+    request_id: Arc<str>,
     rx: oneshot::Receiver<NotificationResponse>,
 }
 
 impl PendingGuard {
-    fn new(request_id: String, rx: oneshot::Receiver<NotificationResponse>) -> Self {
-        Self { request_id, rx }
-    }
-
-    /// Consume the guard and return the receiver, skipping deregistration.
-    fn into_receiver(self) -> oneshot::Receiver<NotificationResponse> {
-        let manual = std::mem::ManuallyDrop::new(self);
-        // SAFETY: we are consuming `self` via ManuallyDrop, so Drop won't run.
-        // We move `rx` out of the ManuallyDrop'd value before it is forgotten.
-        unsafe { std::ptr::read(&manual.rx) }
+    async fn wait(
+        mut self,
+        closed: impl Future<Output = Result<NotificationResponse, Error>>,
+    ) -> Result<NotificationResponse, Error> {
+        let reply = async {
+            (&mut self.rx)
+                .await
+                .map_err(|_| Error::NotificationRejected)
+        };
+        future::or(reply, closed).await
     }
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
-        // If the guard is dropped without being consumed (timeout, cancel),
-        // clean up the sender so the PENDING map doesn't leak.
-        delegate::deregister_response_sender(&self.request_id);
+        self.rx.close();
+        delegate::deregister_response_sender(&self.request_id, &self.rx);
     }
 }
 
@@ -48,7 +47,6 @@ impl Drop for PendingGuard {
 /// The notification stays visible but the response sender is cleaned up.
 ///
 pub struct NotificationHandle {
-    notification_id: String,
     guard: PendingGuard,
     timeout: Option<Duration>,
     /// `false` when no action buttons were registered, meaning macOS will not fire
@@ -62,7 +60,7 @@ impl fmt::Debug for NotificationHandle {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("NotificationHandle")
-            .field("notification_id", &self.notification_id)
+            .field("notification_id", &self.guard.request_id)
             .field("timeout", &self.timeout)
             .field("has_actions", &self.has_actions)
             .finish()
@@ -75,7 +73,7 @@ impl NotificationHandle {
     /// Can be passed to [`close_delivered`] or [`cancel_pending`] even when no
     /// explicit ID was set via [`Notification::id`].
     pub fn notification_id(&self) -> &str {
-        &self.notification_id
+        &self.guard.request_id
     }
 
     /// Wait for the user's response.
@@ -89,25 +87,20 @@ impl NotificationHandle {
     /// `UNUserNotificationCenter` has no native TTL; the close is performed
     /// by this crate calling [`close_delivered`] when the timer fires.
     pub async fn response(self) -> Result<NotificationResponse, Error> {
-        let notification_id = self.notification_id.clone();
-        let receiver = self.guard.into_receiver();
-        let delegate_future = async { receiver.await.map_err(|_| Error::NotificationRejected) };
-
-        if let Some(duration) = self.timeout {
-            future::or(delegate_future, async move {
-                futures_timer::Delay::new(duration).await;
-                close_delivered(&notification_id).await;
-                Ok(NotificationResponse::timed_out(notification_id))
+        let id = self.guard.request_id.clone();
+        self.guard
+            .wait(async move {
+                if let Some(duration) = self.timeout {
+                    futures_timer::Delay::new(duration).await;
+                    remove_delivered(id.to_string(), false).await;
+                    Ok(NotificationResponse::timed_out(id.to_string()))
+                } else if !self.has_actions {
+                    poll_until_dismissed(id.to_string()).await
+                } else {
+                    future::pending().await
+                }
             })
             .await
-        } else if !self.has_actions {
-            // No action buttons → macOS never fires didReceiveNotificationResponse on
-            // a silent dismiss. Race the delegate future against a poll loop that
-            // resolves as soon as the notification disappears from deliveredNotifications.
-            future::or(delegate_future, poll_until_dismissed(notification_id)).await
-        } else {
-            delegate_future.await
-        }
     }
 }
 
@@ -203,13 +196,7 @@ fn send_inner(
 /// Has no effect if the identifier is unknown.
 #[cfg(feature = "blocking-wrappers")]
 pub fn close_delivered_blocking(notification_id: &str) {
-    let id = notification_id.to_owned();
-    worker::dispatch(move || {
-        let ids = NSArray::from_retained_slice(&[NSString::from_str(&id)]);
-        UNUserNotificationCenter::currentNotificationCenter()
-            .removeDeliveredNotificationsWithIdentifiers(&ids);
-        log::debug!("removed delivered notification {id:?}");
-    });
+    drop(remove_delivered(notification_id.to_owned(), true));
 }
 
 /// Cancel a pending (not yet delivered) notification by its identifier.
@@ -234,13 +221,19 @@ pub fn cancel_pending_blocking(notification_id: &str) {
 /// Unlike [`close_delivered`], this waits for the worker thread to execute the removal
 /// before resolving. Useful when you need to confirm the call was processed.
 pub fn close_delivered(notification_id: &str) -> impl Future<Output = ()> + Send + 'static {
-    let id = notification_id.to_owned();
+    remove_delivered(notification_id.to_owned(), true)
+}
+
+fn remove_delivered(id: String, notify: bool) -> impl Future<Output = ()> + Send + 'static {
     let (tx, rx) = worker::sender::<()>();
     worker::dispatch(move || {
         let ids = NSArray::from_retained_slice(&[NSString::from_str(&id)]);
         UNUserNotificationCenter::currentNotificationCenter()
             .removeDeliveredNotificationsWithIdentifiers(&ids);
         log::debug!("removed delivered notification {id:?}");
+        if notify {
+            delegate::deliver_response(NotificationResponse::dismissed(id));
+        }
         tx.send(());
     });
 
@@ -353,12 +346,14 @@ pub async fn send_and_wait_for_delivery(
     let (response_tx, response_rx) = oneshot::channel();
     let timeout = notification.action_timeout;
     let has_actions = !notification.actions.is_empty();
-    let guard = PendingGuard::new(request_id.clone(), response_rx);
+    let guard = PendingGuard {
+        request_id: Arc::from(request_id.as_str()),
+        rx: response_rx,
+    };
 
-    send_inner(notification, Some(response_tx), request_id.clone()).await?;
+    send_inner(notification, Some(response_tx), request_id).await?;
 
     Ok(NotificationHandle {
-        notification_id: request_id,
         guard,
         timeout,
         has_actions,
@@ -388,16 +383,105 @@ pub async fn send_with_actions(notification: Notification) -> Result<Notificatio
     let (response_tx, response_rx) = oneshot::channel();
     let timeout = notification.action_timeout;
     let has_actions = !notification.actions.is_empty();
-    let guard = PendingGuard::new(request_id.clone(), response_rx);
+    let guard = PendingGuard {
+        request_id: Arc::from(request_id.as_str()),
+        rx: response_rx,
+    };
 
-    send_inner(notification, Some(response_tx), request_id.clone()).await?;
+    send_inner(notification, Some(response_tx), request_id).await?;
 
     NotificationHandle {
-        notification_id: request_id,
         guard,
         timeout,
         has_actions,
     }
     .response()
     .await
+}
+
+#[cfg(test)]
+mod response_lifetime {
+    use super::*;
+    use std::sync::Weak;
+
+    fn registered(id: &str) -> (NotificationHandle, Weak<str>) {
+        let request_id = Arc::<str>::from(id);
+        let allocation = Arc::downgrade(&request_id);
+        let (sender, rx) = oneshot::channel();
+        delegate::register_response_sender(id.to_owned(), sender);
+        (
+            NotificationHandle {
+                guard: PendingGuard { request_id, rx },
+                has_actions: true,
+                timeout: None,
+            },
+            allocation,
+        )
+    }
+
+    fn released(id: &str, allocation: &Weak<str>) {
+        assert!(
+            allocation.upgrade().is_none(),
+            "request identifier is still allocated"
+        );
+        assert!(!delegate::has_pending(id), "callback is still registered");
+    }
+
+    #[test]
+    fn click_and_explicit_removal_release_the_id_and_callback() {
+        for id in ["clicked", "removed"] {
+            let (handle, allocation) = registered(id);
+            let response = if id == "clicked" {
+                NotificationResponse::from_objc(id.into(), "clicked".into(), None)
+            } else {
+                NotificationResponse::dismissed(id.into())
+            };
+            delegate::deliver_response(response.clone());
+            assert_eq!(future::block_on(handle.response()).unwrap(), response);
+            released(id, &allocation);
+        }
+    }
+
+    #[test]
+    fn polled_dismissal_releases_the_id_and_callback() {
+        let id = "polled-dismissal";
+        let (handle, allocation) = registered(id);
+        let dismissed = async { Ok(NotificationResponse::dismissed(id.into())) };
+        assert!(
+            future::block_on(handle.guard.wait(dismissed))
+                .unwrap()
+                .is_dismiss_action()
+        );
+        released(id, &allocation);
+    }
+
+    #[test]
+    fn cancelling_a_polled_response_releases_the_id_and_callback() {
+        let id = "cancelled";
+        let (handle, allocation) = registered(id);
+        let mut waiting = Box::pin(handle.response());
+        assert!(future::block_on(future::poll_once(&mut waiting)).is_none());
+        drop(waiting);
+        released(id, &allocation);
+    }
+
+    #[test]
+    fn cancellation_before_registration_or_after_replacement_is_safe() {
+        let id = "registration-race";
+        let (sender, rx) = oneshot::channel();
+        drop(PendingGuard {
+            request_id: id.into(),
+            rx,
+        });
+        delegate::register_response_sender(id.into(), sender);
+        assert!(!delegate::has_pending(id));
+
+        let (old, old_id) = registered(id);
+        let (new, new_id) = registered(id);
+        drop(old);
+        assert!(old_id.upgrade().is_none());
+        assert!(delegate::has_pending(id));
+        drop(new);
+        released(id, &new_id);
+    }
 }

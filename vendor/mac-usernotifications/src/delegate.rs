@@ -42,20 +42,38 @@ pub(crate) fn register_response_sender(
     request_id: String,
     tx: oneshot::Sender<NotificationResponse>,
 ) {
-    pending()
-        .lock()
-        .expect("pending map poisoned")
-        .insert(request_id, tx);
+    let mut pending = pending().lock().expect("pending map poisoned");
+    if !tx.is_canceled() {
+        pending.insert(request_id, tx);
+    }
 }
 
-pub(crate) fn deregister_response_sender(request_id: &str) {
-    let removed = pending()
+pub(crate) fn deregister_response_sender(
+    request_id: &str,
+    rx: &oneshot::Receiver<NotificationResponse>,
+) {
+    let mut pending = pending().lock().expect("pending map poisoned");
+    if pending
+        .get(request_id)
+        .is_some_and(|tx| tx.is_connected_to(rx))
+    {
+        pending.remove(request_id);
+    }
+}
+
+pub(crate) fn deliver_response(response: NotificationResponse) {
+    let sender = pending()
         .lock()
         .expect("pending map poisoned")
-        .remove(request_id);
-    if removed.is_some() {
-        log::debug!("deregistered pending sender for {request_id:?}");
+        .remove(&response.notification_id);
+    if let Some(sender) = sender {
+        let _ = sender.send(response);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn has_pending(request_id: &str) -> bool {
+    pending().lock().unwrap().contains_key(request_id)
 }
 
 define_class!(
@@ -110,26 +128,9 @@ define_class!(
                 log::debug!("reply text = {text:?}");
             }
 
-            if let Some(tx) = pending()
-                .lock()
-                .expect("pending map poisoned")
-                .remove(&request_id)
-            {
-                let resp =
-                    NotificationResponse::from_objc(request_id.clone(), action_id, reply_text);
-                if tx.send(resp).is_err() {
-                    log::warn!(
-                        "receiver for request {request_id:?} \
-                         was already dropped"
-                    );
-                }
-            } else {
-                log::debug!(
-                    "no pending sender for request {request_id:?} \
-                     (fire-and-forget notification)"
-                );
-            }
-
+            deliver_response(NotificationResponse::from_objc(
+                request_id, action_id, reply_text,
+            ));
             completion_handler.call(());
         }
     }
