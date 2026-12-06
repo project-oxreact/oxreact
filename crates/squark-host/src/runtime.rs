@@ -210,7 +210,9 @@ fn run(
     args.validate_hooks(RuntimeHooks::current())
         .map_err(|reason| RunError::Other(reason.into()))?;
     if !args.activation.is_empty() && (args.headless || args.screenshot) {
-        return Err(RunError::Other("desktop activation requires a window".into()));
+        return Err(RunError::Other(
+            "desktop activation requires a window".into(),
+        ));
     }
     let input = match args.input {
         Some(path) => path,
