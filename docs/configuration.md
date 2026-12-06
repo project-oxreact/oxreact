@@ -71,7 +71,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 
 The output on each platform:
 
-- **Linux:** one executable, `dist/<name>`, with the pack appended to the
+- **Linux:** a matching native build writes an AppImage under `dist/installers/` and an executable, `dist/<name>`, with the pack appended to the
   runtime. When `icon` is set, `squark build` also writes `dist/<name>.png`
   and `dist/<name>.desktop` (with `StartupWMClass` matching the distribution identifier)
   beside the binary so Wayland and X11 launchers show the icon; the runtime
@@ -177,6 +177,7 @@ Runs the app's build, then packs its output into a native app.
 | `--sqpak-out <path>` | Also write the pack as a standalone `.sqpak` |
 | `--runtime <path>` | Pack onto this `squark-runtime` (or set `SQUARK_RUNTIME_BIN`) |
 | `--dist <dir>` | Pack this directory (overrides `build.distDir`) |
+| `--no-installer` | Write the runnable only, including for cross-packed Linux executables |
 | `--dry-run` | Print the planned installer path, kind and target architectures as JSON without running the app build or writing output |
 | `--skip-app-build` | Don't run the app's build command; pack what is there |
 | `--include-sourcemaps` | Pack `.map` files too |
