@@ -1,6 +1,6 @@
 {
   "name": "@strange-quark/tauri",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Tauri 2 frontend compatibility for Strange Quark: window.__TAURI_INTERNALS__ over native modules.",
   "keywords": [
     "tauri",

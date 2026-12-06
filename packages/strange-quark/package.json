@@ -1,6 +1,6 @@
 {
   "name": "strange-quark",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Run unmodified React apps as native desktop applications with no WebView.",
   "keywords": [
     "react",

@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-squark-native = { version = "=0.4.0", path = "../squark-native", default-features = false, features = ["io-runtime"] }
+squark-native = { version = "=0.5.0", path = "../squark-native", default-features = false, features = ["io-runtime"] }
 bytes = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }

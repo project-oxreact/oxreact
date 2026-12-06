@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-squark-native = { version = "=0.4.0", path = "../squark-native", default-features = false }
+squark-native = { version = "=0.5.0", path = "../squark-native", default-features = false }
 
 [lints]
 workspace = true
