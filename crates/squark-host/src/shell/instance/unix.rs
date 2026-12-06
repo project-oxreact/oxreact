@@ -2,7 +2,7 @@
 
 use rustix::{
     fs::OFlags,
-    net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with},
+    net::{AddressFamily, SocketAddrUnix, SocketType, connect},
     process::geteuid,
 };
 use std::{
@@ -77,13 +77,40 @@ pub(super) fn client(
     timeout: Duration,
 ) -> io::Result<(UnixStream, Option<super::Nonce>)> {
     let address = SocketAddrUnix::new(base.with_extension("sock"))?;
-    let fd = socket_with(
+    #[cfg(target_os = "linux")]
+    let fd = rustix::net::socket_with(
         AddressFamily::UNIX,
         SocketType::STREAM,
-        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        rustix::net::SocketFlags::CLOEXEC | rustix::net::SocketFlags::NONBLOCK,
         None,
     )?;
-    connect(&fd, &address)?;
+    #[cfg(target_os = "macos")]
+    let fd = {
+        let fd = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+        rustix::io::ioctl_fionbio(&fd, true)?;
+        fd
+    };
+    match connect(&fd, &address) {
+        Ok(()) => {}
+        #[cfg(target_os = "macos")]
+        Err(rustix::io::Errno::INPROGRESS) => {
+            use rustix::event::{PollFd, PollFlags, poll};
+            if poll(
+                &mut [PollFd::new(&fd, PollFlags::OUT)],
+                Some(
+                    &timeout
+                        .try_into()
+                        .map_err(|_| io::ErrorKind::InvalidInput)?,
+                ),
+            )? == 0
+            {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            rustix::net::sockopt::socket_error(&fd)??;
+        }
+        Err(error) => return Err(error.into()),
+    }
     let stream = UnixStream::from(fd);
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(timeout))?;

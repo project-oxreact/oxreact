@@ -40,6 +40,7 @@ winit.workspace = true
 squark-native = { version = "=0.4.0", path = "../squark-native", default-features = false, features = ["io-runtime"] }
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 mac-usernotifications = { version = "=0.3.1", default-features = false }
+rustix = { version = "1.1", features = ["fs", "process", "net", "event"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSControl", "NSEvent", "NSResponder", "NSScroller", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSUserDefaults"] }

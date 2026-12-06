@@ -14,7 +14,6 @@ use squark_types::{
 use winit::event_loop::EventLoopProxy;
 
 use super::{Event, WindowRegistry, WindowState};
-#[cfg(any(target_os = "linux", windows))]
 use crate::shell::instance::{self, Election, Primary};
 use crate::{
     HostError, failure,
@@ -29,9 +28,7 @@ pub(super) struct DesktopLaunches {
     pub(super) launches: Option<Arc<Launches>>,
     observers: BTreeMap<AppWindowId, Weak<ActivationReceiver>>,
     pub(super) modules_ready: bool,
-    #[cfg(any(target_os = "linux", windows))]
     owner: Option<Primary>,
-    #[cfg(any(target_os = "linux", windows))]
     server: Option<instance::Server>,
 }
 
@@ -66,33 +63,24 @@ impl DesktopLaunches {
         };
         let mut result = Self::default();
         if !isolated {
-            #[cfg(any(target_os = "linux", windows))]
-            {
-                let identity = instance_identity(manifest.unwrap())?;
-                match instance::elect(&identity, &launch).map_err(|e| failure("LaunchError", e))? {
-                    Election::Forwarded => return Ok(None),
-                    Election::Primary(owner) => result.owner = Some(owner),
-                }
+            let identity = instance_identity(manifest.unwrap())?;
+            match instance::elect(&identity, &launch).map_err(|e| failure("LaunchError", e))? {
+                Election::Forwarded => return Ok(None),
+                Election::Primary(owner) => result.owner = Some(owner),
             }
-            #[cfg(not(any(target_os = "linux", windows)))]
-            return Err(failure(
-                "NotSupportedError",
-                "single-instance delivery is unavailable on this platform",
-            ));
         }
         result.launches = Some(Arc::new(Launches::new(shell, launch, has_modules)));
         Ok(Some(result))
     }
 
-    pub(super) fn listen(&mut self, _proxy: EventLoopProxy<Event>) -> Result<(), HostError> {
-        #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn listen(&mut self, proxy: EventLoopProxy<Event>) -> Result<(), HostError> {
         if let Some(owner) = self.owner.take() {
             let launches = self.launches.as_ref().unwrap().clone();
             self.server = Some(
                 owner
                     .serve(move |launch| {
                         launches.submit(launch, || {
-                            _proxy.send_event(Event::DeliverActivations).is_ok()
+                            proxy.send_event(Event::DeliverActivations).is_ok()
                         })
                     })
                     .map_err(|e| failure("LaunchError", e))?,
@@ -133,7 +121,6 @@ impl DesktopLaunches {
     }
 }
 
-#[cfg(any(target_os = "linux", windows, test))]
 fn instance_identity(manifest: &Value) -> Result<String, HostError> {
     let (namespace, key) = if manifest.get("dev").is_some() {
         ("dev", "/dev/project")
