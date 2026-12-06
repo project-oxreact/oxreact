@@ -237,7 +237,6 @@ pub fn plan_output(options: &BuildOptions) -> Result<crate::installer::Installer
             plan.commands = crate::dmg::describe(crate::dmg::commands(
                 &settings,
                 &plan.identifier,
-                &plan.architectures,
                 &staged_bundle,
                 (!options.no_installer).then_some(plan.path.as_path()),
                 work,
