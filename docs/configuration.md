@@ -238,6 +238,38 @@ Lists and validates what is in a `.sqpak`, a packed app or a `document.bin`.
 | `SQUARK_SOURCE_DIR` | `squark` | A source checkout for native module builds, like `native.squarkSource` |
 | `SQUARK_VITE_PLUGIN` | `squark dev` | An `@strange-quark/vite-plugin` directory (or its `dev-main.js`) to use instead of the one in `node_modules` |
 | `SQUARK_CONSOLE=1` | the runtime | Print `console` output to stderr in a built app (it is always on in `squark dev`) |
+| `SQUARK_GPU_ADAPTER` | the runtime | Adapter preference: `auto` (default), `hardware`, or `software`. Overridden by `--gpu-adapter` |
+| `SQUARK_GPU_BACKEND` | the runtime | Force a graphics backend (`auto`, `vulkan`, `dx12`, `metal`, `gles`, or `none`). Takes precedence over `WGPU_BACKEND` |
+| `WGPU_BACKEND` | the runtime | Fallback backend override (`vulkan`, `dx12`, `metal`, `gles`, `gl`) when `SQUARK_GPU_BACKEND` is unset |
+| `SQUARK_GPU_LOG=1` | the runtime | Log the selected graphics backend and adapter to stderr even on the primary hardware path (fallback selection is always logged) |
+
+## Graphics backends and fallback
+
+At startup, the runtime tries graphics backends in platform order until one
+passes capability checks, creates a device and pipelines, configures the
+surface, and presents the first frame cleanly:
+
+- **Windows:** Direct3D 12 (hardware) → Vulkan (hardware) → Direct3D 12 software (WARP)
+- **Linux:** Vulkan (hardware) → OpenGL / GLES (hardware, compute-capable) → Vulkan software (lavapipe)
+- **macOS:** Metal
+
+Any failure before the first frame presents (adapter enumeration, missing
+compute capabilities, device creation, pipeline validation, surface
+configuration, or first-frame render/present) falls through to the next
+candidate while the window stays hidden. Once a window presents, the active
+backend is locked in for the rest of the process.
+
+If no backend can start, the runtime writes a full diagnostic report to stderr
+and, in interactive windowed runs, shows a native error dialog with platform
+advice, the failed backends, and a button to copy the diagnostic details:
+
+- **macOS and Windows:** native OS alert dialog.
+- **Linux:** `zenity`, then `kdialog`, then a CPU-rendered fallback window using system fonts.
+
+Automated runs (`--screenshot`, `--test-control`, `--exit-after-first-frame`)
+and Linux sessions without `WAYLAND_DISPLAY` or `DISPLAY` skip the dialog and
+exit non-zero immediately. Set `SQUARK_GPU_BACKEND=none` to test the failure
+and error-dialog path on a working machine.
 
 ## Built apps
 
