@@ -126,7 +126,7 @@ pub(crate) fn run_window_detailed(
         return Ok(());
     };
     let settings = WindowSettings::load(manifest)?;
-    let entry = crate::document::document_location(&pack)?.0;
+    let (entry, _dev) = crate::document::document_location(&pack)?;
     initialize_v8();
     let mut builder = EventLoop::<Event>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -156,7 +156,22 @@ pub(crate) fn run_window_detailed(
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let icon = crate::icon::load_pack_icon(&pack);
+    #[cfg(target_os = "linux")]
+    let notifications = request.test_control.is_none().then(|| {
+        let proxy = events.create_proxy();
+        crate::shell::notifications::Service::new(
+            settings.app_name.clone(),
+            settings.desktop_entry.clone().filter(|_| !_dev),
+            pack.clone(),
+            entry.clone(),
+            move |event| {
+                let _ = proxy.send_event(Event::NotificationEvent(event));
+            },
+        )
+    });
     let mut app = App {
+        #[cfg(target_os = "linux")]
+        notifications,
         desktop,
         relaunch: false,
         origins: Default::default(),
@@ -215,6 +230,8 @@ pub(crate) fn run_window_detailed(
     if let Some(error) = app.error {
         return Err(WindowRunError::Host(error));
     }
+    #[cfg(target_os = "linux")]
+    drop(app.notifications.take());
     drop(app.desktop);
     if app.relaunch {
         crate::relaunch().map_err(|e| failure("LaunchError", e))?;
@@ -246,6 +263,10 @@ struct WindowDefaults {
 
 #[derive(Debug)]
 struct WindowSettings {
+    #[cfg(target_os = "linux")]
+    app_name: String,
+    #[cfg(target_os = "linux")]
+    desktop_entry: Option<String>,
     primary_label: Option<String>,
     app_id: String,
     title: String,
@@ -265,16 +286,17 @@ impl WindowSettings {
             .app_name
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "squark-runtime".into());
+        let identifier = manifest.distribution.identifier.filter(|id| !id.is_empty());
         Ok(Self {
             primary_label: window.label,
             title: window.title.unwrap_or_else(|| app_name.clone()),
             size: LogicalSize::new(window.width.unwrap_or(800), window.height.unwrap_or(600)),
             resizable: window.resizable.unwrap_or(true),
-            app_id: manifest
-                .distribution
-                .identifier
-                .filter(|id| !id.is_empty())
-                .unwrap_or(app_name),
+            app_id: identifier.clone().unwrap_or_else(|| app_name.clone()),
+            #[cfg(target_os = "linux")]
+            app_name,
+            #[cfg(target_os = "linux")]
+            desktop_entry: identifier,
         })
     }
 
@@ -352,6 +374,13 @@ impl OpenReply {
 }
 
 enum Event {
+    #[cfg(target_os = "linux")]
+    Notification(
+        squark_types::native::NotificationRequest,
+        squark_types::native::ShellReply,
+    ),
+    #[cfg(target_os = "linux")]
+    NotificationEvent(squark_types::native::NotificationEvent),
     ModulesReady,
     DeliverActivations,
     WatchActivations(
@@ -405,7 +434,22 @@ impl WindowProxy {
         let events = self.events.clone();
         let initial = self.document.context.initial_activation();
         let ready_proxy = events.clone();
+        #[cfg(target_os = "linux")]
+        let notifications = self.events.clone();
         WindowOpener {
+            notification: Box::new(move |request, reply| {
+                #[cfg(target_os = "linux")]
+                if let Err(winit::event_loop::EventLoopClosed(Event::Notification(_, reply))) =
+                    notifications.send_event(Event::Notification(request, reply))
+                {
+                    reply(Err(squark_types::native::ShellError::Unsupported));
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = request;
+                    reply(Err(squark_types::native::ShellError::Unsupported));
+                }
+            }),
             modules_ready: initial.as_ref().map(|_| {
                 Arc::new(move || {
                     let _ = ready_proxy.send_event(Event::ModulesReady);
@@ -519,6 +563,8 @@ impl ViewportState {
 type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 
 struct App {
+    #[cfg(target_os = "linux")]
+    notifications: Option<crate::shell::notifications::Service>,
     desktop: activation::DesktopLaunches,
     relaunch: bool,
     origins: squark_js::AppOrigins,
@@ -984,6 +1030,22 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            #[cfg(target_os = "linux")]
+            Event::Notification(request, reply) => {
+                if let Some(service) = &mut self.notifications {
+                    service.request(request, reply);
+                } else {
+                    reply(Err(squark_types::native::ShellError::Unsupported));
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Event::NotificationEvent(event) => {
+                if let Some(native) = &self.native {
+                    native
+                        .dispatcher
+                        .shell_event(&squark_types::native::ShellEvent::Notification(event));
+                }
+            }
             Event::WatchActivations(id, observer) => {
                 self.desktop.watch(id, observer);
                 self.deliver_activations();
@@ -2256,6 +2318,15 @@ mod tests {
         .unwrap();
         assert_eq!(distributed.app_id, "org.example.Workbench");
         assert_eq!(distributed.title, "workbench");
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(distributed.app_name, "workbench");
+            assert_eq!(
+                distributed.desktop_entry.as_deref(),
+                Some("org.example.Workbench")
+            );
+            assert_eq!(defaults.desktop_entry, None);
+        }
 
         let options = WindowOptions {
             width: Some(500),

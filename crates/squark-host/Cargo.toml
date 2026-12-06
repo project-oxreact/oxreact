@@ -51,7 +51,12 @@ muda = { version = "=0.20.0", default-features = false }
 # parley/swash when zenity and kdialog are unavailable.
 [target.'cfg(target_os = "linux")'.dependencies]
 fontique.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+ordered-stream = "0.2"
 parley.workspace = true
+squark-native = { version = "=0.4.0", path = "../squark-native", default-features = false, features = ["io-runtime"] }
+tokio = { version = "1", features = ["macros", "sync", "time"] }
+zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 rustix = { version = "1.1", features = ["event", "fs", "net", "pipe", "process"] }
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 swash = "=0.2.10"
