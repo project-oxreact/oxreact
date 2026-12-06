@@ -6,6 +6,7 @@ import fs from "node:fs";
 import test from "node:test";
 
 import {
+  COLD_CACHE_ENV,
   MEMORY_LIMIT_BYTES,
   MEMORY_WORKLOAD,
   childProcesses,
@@ -170,6 +171,26 @@ test("formatMemorySeries gates the median run's peak on the limit", () => {
   assert.equal(judged.passed, false);
   assert.deepEqual(judged.invalidReasons, ["run 3: the host reported no peak resident set"]);
   assert.equal(formatMemorySeries([]).status, "not-run");
+});
+
+test("a report-only series carries no limit and no verdict, and names the cache state", () => {
+  const runs = [640, 660, 650].map((value) => formatMemoryRun(driverSummary({ peakBytes: value * MiB })));
+  const cold = formatMemorySeries(runs, { reportOnly: true });
+  assert.equal(cold.cacheState, "cold");
+  assert.equal(cold.reportOnly, true);
+  assert.equal(cold.medianPeakBytes, 650 * MiB);
+  assert.equal(cold.passed, null, "650 MiB is over the budget and still gets no verdict");
+  assert.equal(cold.limitBytes, null);
+  assert.equal(cold.limitMiB, null);
+  assert.deepEqual(cold.cacheEnv, COLD_CACHE_ENV);
+  assert.equal(COLD_CACHE_ENV.__GL_SHADER_DISK_CACHE, "0");
+  assert.equal(COLD_CACHE_ENV.MESA_SHADER_CACHE_DISABLE, "true");
+
+  const warm = formatMemorySeries(runs.slice(0, 1), { limitBytes: 700 * MiB });
+  assert.equal(warm.cacheState, "warm");
+  assert.equal(warm.reportOnly, false);
+  assert.equal(warm.passed, true);
+  assert.equal(Object.hasOwn(warm, "cacheEnv"), false);
 });
 
 test("the memory driver exists", () => {

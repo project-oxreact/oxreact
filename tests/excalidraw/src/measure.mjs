@@ -16,6 +16,9 @@
 // which executes inside `systemd-run --user --scope -p CPUWeight=10000`.
 // Flags select measurements (--startup, --pan, --memory, --typing; none runs
 // all four); --pan-runs, --memory-runs and --typing-runs set run counts.
+// --memory-cold is opt-in and never part of "all four": it repeats the memory
+// workload with the GPU drivers' shader caches disabled (a first launch) and
+// reports that peak in memory-cold.json without comparing it with the budget.
 // Packaging checks live in src/packaging.mjs and are not touched here.
 
 import assert from "node:assert/strict";
@@ -32,7 +35,7 @@ import {
   resolveRuntime,
   squarkBin,
 } from "./build.mjs";
-import { MEMORY_LIMIT_BYTES, MEMORY_RUNS, formatMemoryRun, formatMemorySeries } from "./memory.mjs";
+import { COLD_CACHE_ENV, MEMORY_LIMIT_BYTES, MEMORY_RUNS, formatMemoryRun, formatMemorySeries } from "./memory.mjs";
 import { repoRelative } from "./platform.mjs";
 import {
   TYPING_P95_LIMIT_MS,
@@ -473,11 +476,11 @@ export async function measurePan({ binary, runs = 3, reportOnly = false, timeout
  * Runs one driver command in a nested Hyprland and returns the summary.json
  * it wrote into `runDir`, or throws with the tail of its output.
  */
-async function runNested(command, { runDir, hz = 60, timeoutMs = 240_000, label }) {
+async function runNested(command, { runDir, hz = 60, timeoutMs = 240_000, label, env = {} }) {
   fs.mkdirSync(runDir, { recursive: true });
   const summaryPath = path.join(runDir, "summary.json");
   fs.rmSync(summaryPath, { force: true });
-  const childEnv = { ...process.env };
+  const childEnv = { ...process.env, ...env };
   // Never inherit a lavapipe ICD when measuring on the hardware adapter.
   delete childEnv.VK_ICD_FILENAMES;
   delete childEnv.VK_DRIVER_FILES;
@@ -529,8 +532,10 @@ function assertMeasureScope() {
 /**
  * Peak resident memory of the packed Excalidraw over memory.mjs's workload:
  * the median of `runs` windowed runs on the hardware adapter. Linux only.
+ * With `cold`, the drivers' shader disk caches are off and the series is
+ * report-only: it carries no limit and no verdict.
  */
-export async function measureMemory({ binary, runs = MEMORY_RUNS, limitBytes = MEMORY_LIMIT_BYTES } = {}) {
+export async function measureMemory({ binary, runs = MEMORY_RUNS, limitBytes = MEMORY_LIMIT_BYTES, cold = false } = {}) {
   if (!windowed) {
     return { status: "not-run", reason: "set SQUARK_WINDOW_TESTS=1 to open windows for the measurement" };
   }
@@ -541,15 +546,17 @@ export async function measureMemory({ binary, runs = MEMORY_RUNS, limitBytes = M
   const runtime = resolveRuntime();
   const formatted = [];
   for (let run = 1; run <= runs; run += 1) {
-    const runDir = path.join(workDir, "memory", `run-${run}`);
+    const runDir = path.join(workDir, cold ? "memory-cold" : "memory", `run-${run}`);
     const summary = await runNested(["node", memoryDriverPath, binary, runDir], {
       runDir,
-      label: `memory run ${run}`,
+      label: `${cold ? "cold-cache memory" : "memory"} run ${run}`,
+      env: cold ? COLD_CACHE_ENV : {},
     });
     formatted.push(formatMemoryRun(summary));
   }
   return formatMemorySeries(formatted, {
     limitBytes,
+    reportOnly: cold,
     cpuWeight,
     binary: { path: repoRelative(repoRoot, binary), bytes: fs.statSync(binary).size },
     runtime: { path: repoRelative(repoRoot, runtime.path), profile: runtime.profile, bytes: runtime.bytes },
@@ -607,7 +614,10 @@ export async function measureTyping({ binary, runs = TYPING_RUNS, limitMs = TYPI
 /** Which measurements a command line selects: the flags named, or all four. */
 export function selectedMeasurements(args) {
   const named = ["startup", "pan", "memory", "typing"].filter((name) => args.includes(`--${name}`));
-  return new Set(named.length > 0 ? named : ["startup", "pan", "memory", "typing"]);
+  const cold = args.includes("--memory-cold") ? ["memory-cold"] : [];
+  // --memory-cold alone selects only itself; with no flag at all, the four.
+  if (named.length === 0 && cold.length === 0) return new Set(["startup", "pan", "memory", "typing"]);
+  return new Set([...named, ...cold]);
 }
 
 /** The value of a `--<name>-runs N` flag, or `fallback`. */
@@ -691,6 +701,29 @@ if (isMain) {
       if (!memory.passed) failed = true;
     } else {
       console.log(`memory: ${memory.reason}`);
+    }
+  }
+
+  if (selected.has("memory-cold")) {
+    const cold = await measureMemory({ binary: nativeBinary, runs: runCount(args, "--memory-runs", MEMORY_RUNS), cold: true });
+    fs.writeFileSync(path.join(resultsDir, "memory-cold.json"), `${JSON.stringify(cold, null, 2)}\n`);
+    if (cold.status === "measured") {
+      for (const run of cold.samples) {
+        console.log(
+          `memory-cold run ${run.run}: ${run.valid ? "" : `INVALID (${run.invalidReasons.join("; ")}) `}` +
+            `peak ${run.peakMiB} MiB, load ${run.loadStart?.join(" ")} -> ${run.loadEnd?.join(" ")}`,
+        );
+      }
+      // Report-only: a run that did not complete is still a failure, but the
+      // peak is never compared with the budget.
+      console.log(
+        `memory-cold: ${cold.valid ? "REPORT" : "INVALID"} median peak ${cold.medianPeakMiB} MiB, range ` +
+          `${(cold.minPeakBytes / 1048576).toFixed(1)}-${(cold.maxPeakBytes / 1048576).toFixed(1)} MiB over ${cold.runs} runs ` +
+          `with the driver shader caches off (not compared with the ${MEMORY_LIMIT_BYTES / 1048576} MiB budget, adapter ${cold.adapter})`,
+      );
+      if (!cold.valid) failed = true;
+    } else {
+      console.log(`memory-cold: ${cold.reason}`);
     }
   }
 

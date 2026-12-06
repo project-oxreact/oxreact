@@ -15,6 +15,7 @@ mod headless;
 mod icon;
 mod ime;
 mod input;
+mod memory;
 mod menu;
 mod native;
 mod pipeline;

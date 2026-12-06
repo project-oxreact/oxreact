@@ -21,10 +21,24 @@ import fs from "node:fs";
 /**
  * Peak-memory budget: the median peak of three runs on a quiet machine
  * (311.1 and 308.1 MiB in two sets; RX 9060 XT, RADV, 2026-11-30), times
- * 1.25, rounded up to 32 MiB.
+ * 1.25, rounded up to 32 MiB. It gates the warm-cache run only; the
+ * cold-cache run below is reported next to it and never compared with it.
  */
 export const MEMORY_LIMIT_BYTES = 416 * 1024 * 1024;
 export const MEMORY_RUNS = 3;
+/**
+ * The cold-cache variant (`--memory-cold`) runs the same workload with the GPU
+ * drivers' shader disk caches off, which is what a first launch after a driver
+ * update or on a new machine looks like. NVIDIA's cache is `__GL_SHADER_DISK_CACHE`
+ * and Mesa's is `MESA_SHADER_CACHE_DISABLE`. Pipelines then compile at startup
+ * and leave freed memory in the allocator, so the peak is much higher (645 MiB
+ * against 489 MiB on an RTX 5070). The number is reported and never compared
+ * with MEMORY_LIMIT_BYTES: the budget gates the warm run.
+ */
+export const COLD_CACHE_ENV = Object.freeze({
+  __GL_SHADER_DISK_CACHE: "0",
+  MESA_SHADER_CACHE_DISABLE: "true",
+});
 export const PEAK_METHOD = "max(VmHWM before quit, VmRSS sampled every 100 ms)";
 export const MEMORY_WORKLOAD = Object.freeze([
   "startup: launch at 1280x800 and wait for the app shell and a presented frame",
@@ -170,7 +184,10 @@ export function formatMemoryRun(summary) {
  * Folds N formatted runs into the memory report. The budget compares the
  * median run's peak with `limitBytes`; every run must be valid.
  */
-export function formatMemorySeries(runs, { limitBytes = MEMORY_LIMIT_BYTES, binary = null, runtime = null, cpuWeight = null } = {}) {
+export function formatMemorySeries(
+  runs,
+  { limitBytes = MEMORY_LIMIT_BYTES, binary = null, runtime = null, cpuWeight = null, reportOnly = false } = {},
+) {
   if (runs.length === 0) {
     return { status: "not-run", reason: "no memory runs finished" };
   }
@@ -178,9 +195,12 @@ export function formatMemorySeries(runs, { limitBytes = MEMORY_LIMIT_BYTES, bina
   const peaks = runs.map((run) => run.peakBytes).filter((bytes) => typeof bytes === "number");
   const sorted = [...peaks].sort((a, b) => a - b);
   const medianPeakBytes = sorted.length > 0 ? sorted[Math.floor(sorted.length / 2)] : null;
-  const passed = valid && medianPeakBytes !== null && medianPeakBytes <= limitBytes;
+  // A report-only series (the cold-cache run) has no limit and no verdict.
+  const passed = reportOnly ? null : valid && medianPeakBytes !== null && medianPeakBytes <= limitBytes;
   return {
     status: "measured",
+    cacheState: reportOnly ? "cold" : "warm",
+    reportOnly,
     platform: process.platform,
     method: `${PEAK_METHOD}, from /proc/<pid>/status of the runtime process`,
     workload: [...MEMORY_WORKLOAD],
@@ -196,8 +216,9 @@ export function formatMemorySeries(runs, { limitBytes = MEMORY_LIMIT_BYTES, bina
     medianPeakMiB: mib(medianPeakBytes),
     minPeakBytes: sorted[0] ?? null,
     maxPeakBytes: sorted.at(-1) ?? null,
-    limitBytes,
-    limitMiB: mib(limitBytes),
+    limitBytes: reportOnly ? null : limitBytes,
+    limitMiB: reportOnly ? null : mib(limitBytes),
+    ...(reportOnly ? { cacheEnv: { ...COLD_CACHE_ENV } } : {}),
     passed,
     samples: runs.map((run, index) => ({ run: index + 1, ...run })),
   };
