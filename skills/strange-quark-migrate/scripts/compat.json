@@ -1,8 +1,8 @@
 {
-  "snapshot": "Strange Quark v0.4.0, December 2026 (macOS arm64 and x64, Linux x64 and arm64 with glibc 2.35+, Windows x64 and arm64; Compat mode, V8). A probe of the installed runtime wins over this file.",
+  "snapshot": "Strange Quark v0.5.0, December 2026 (macOS arm64 and x64, Linux x64 and arm64 with glibc 2.35+, Windows x64 and arm64; Compat mode, V8). Probe Web APIs in the installed runtime and verify desktop services in a windowed, packaged app.",
   "statuses": {
     "server": "Runs on a server in the source framework; Strange Quark has no server. Move behind an HTTP API, or stub it.",
-    "shell": "Desktop shell API (Electron, Tauri, Electrobun). A Tauri 2 app can keep its Rust backend as native modules through the optional squark-tauri crate and @strange-quark/tauri package (references/tauri.md). For other shells, use a web equivalent if one exists, otherwise stub and flag it.",
+    "shell": "Desktop shell API. Map Electron preload and Electrobun RPC calls to web or native desktop APIs. For Tauri 2, check the supported calls in references/tauri.md.",
     "node": "Node.js API used from UI code; not available in Strange Quark.",
     "tier2": "Planned for a later Strange Quark release; undefined or ignored today.",
     "not-planned": "Strange Quark does not plan to support it.",
@@ -84,7 +84,8 @@
       "status": "shell",
       "label": "import of 'electron'",
       "pattern": "(require\\(\\s*['\"]electron['\"]\\s*\\)|from\\s+['\"]electron['\"])",
-      "where": "code"
+      "where": "code",
+      "note": "Map menus, tray, global shortcuts, notifications, desktop opens, single instance, saved window state and updates using references/electron.md. File-system and process work need a backend."
     },
     {
       "id": "tauri-api",
@@ -92,14 +93,15 @@
       "label": "Tauri invoke, plugins or events",
       "pattern": "(@tauri-apps/(api|plugin-[a-z-]+)|window\\.__TAURI(_INTERNALS)?__)",
       "where": "code",
-      "note": "Maps to native modules: build the backend against squark-tauri and add @strange-quark/tauri (references/tauri.md). Plugins with no equivalent (updater, tray, global shortcuts) reject, so the app's error path runs."
+      "note": "Use squark-tauri for the Rust core and @strange-quark/tauri for supported deep-link, tray, notification, global-shortcut, window-state and updater calls. Check individual methods and config in references/tauri.md."
     },
     {
       "id": "electrobun",
       "status": "shell",
       "label": "Electrobun RPC or APIs",
       "pattern": "(from\\s+['\"]electrobun(/[a-z]+)?['\"]|\\bElectroview\\b|\\bdefineRPC\\b)",
-      "where": "code"
+      "where": "code",
+      "note": "Port tray items, menus and signed updates using references/electrobun.md. Inventory Bun-side file, process and database work separately."
     },
     {
       "id": "node-builtin-in-ui",
@@ -121,7 +123,7 @@
       "label": "Tauri convertFileSrc (local file URLs)",
       "pattern": "\\bconvertFileSrc\\s*\\(",
       "where": "code",
-      "note": "convertFileSrc URLs serve files to <img> and fetch through Tauri's asset protocol; Strange Quark has no custom URI schemes yet. Stub, or read the file through a native command."
+      "note": "convertFileSrc constructs an asset URL. Strange Quark handles declared deep links as desktop opens, but does not serve file contents through a custom protocol. Return needed image data from a Rust command or use packed assets."
     }
   ],
   "features": [
@@ -261,10 +263,19 @@
     },
     {
       "id": "notifications",
-      "status": "not-planned",
+      "status": "limited",
       "label": "Notifications API",
-      "pattern": "(new\\s+Notification\\s*\\(|Notification\\.requestPermission)",
-      "where": "code"
+      "pattern": "\\b(new\\s+Notification\\s*\\(|Notification\\.(requestPermission|permission)\\b)",
+      "where": "code",
+      "note": "Test the page Notification API in a top-level desktop window. Linux needs a notification service (actions for clicks), macOS a signed app bundle and permission, and Windows a per-user install with its Start-menu identity. Headless and test-control windows omit the constructor."
+    },
+    {
+      "id": "responsive-image-source",
+      "status": "limited",
+      "label": "Responsive image source selection",
+      "pattern": "<picture\\b|\\bsrc[Ss]et\\s*=",
+      "where": "code",
+      "note": "AVIF decodes in img, CSS images and Canvas. The renderer uses img.src as the fallback and does not select candidates from picture or srcset."
     },
     {
       "id": "geolocation",

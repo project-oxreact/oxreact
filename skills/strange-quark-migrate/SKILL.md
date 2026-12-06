@@ -48,14 +48,16 @@ the line.
   - *behavioural*: something works differently now, such as data fetched on
     the client instead of rendered on the server;
   - *stub*: functionality removed and replaced with a placeholder.
-- **Prefer a real web equivalent to a stub.** The first-release target has
-  web APIs for file pickers, downloads, the clipboard, `localStorage`,
-  IndexedDB and opening a URL in the browser. Check the installed-runtime
-  probe before relying on any of them.
-- **Stub, and flag, everything with no equivalent.** That means Node
-  backend calls, Electron and Electrobun IPC, tray icons, global shortcuts
-  and OS hooks. Tauri commands and menus have an equivalent: port them as
-  `references/tauri.md` says. A stub lives in `src/strange-quark-stubs/`. It keeps the original
+- **Map each preload or RPC call to the API that provides its behaviour.**
+  File pickers, downloads, the clipboard and storage have web APIs. Menus,
+  tray items, global shortcuts, desktop notifications, incoming URLs and
+  files, single instance, saved window state and signed updates have desktop
+  equivalents. Check the source shell's playbook for the supported calls.
+  Exercise desktop integration in a window on each target platform.
+- **Stub, and flag, calls that still lack an implementation.** Examples
+  include custom protocols that serve content and Node or Bun file-system
+  and process calls that have no port to a native module. A stub lives in
+  `src/strange-quark-stubs/`. It keeps the original
   function's signature and starts with a `// STRANGE-QUARK STUB:` comment saying
   what the real code did. It either returns clearly fake data or throws
   `NotAvailableInStrangeQuark`, whichever lets the rest of the UI keep working.
@@ -69,20 +71,22 @@ the line.
 ## Step 0: Find Strange Quark
 
 Run `squark --version` (or `npx squark --version`) and record the version.
-Probe the exact runtime or built app binary the user plans to ship:
+Probe the installed runtime, or a test copy of the app built with
+`--developer-hooks` from the same version and configuration:
 
 ```sh
 node <skill-dir>/scripts/probe.mjs \
-  --squark-binary <path-to-squark-runtime-or-built-app> \
+  --squark-binary <path-to-squark-runtime-or-test-app> \
   --out strange-quark-migration/probe.json
 ```
 
 If you have the `squark` CLI but not a packed app, pass `--squark <path-to-squark>`
 instead. The probe result is the authority for what that installed runtime
-supports. It wins over `references/compatibility.md` and the Strange Quark
-README when they disagree. `docs/architecture.md` is a design document,
-not a support list. Confirm every gap attributed to Strange Quark with the
-probe or a measured failure.
+supports in headless test-control mode. Desktop APIs such as `Notification`,
+tray and shortcuts depend on a window and the desktop service. Record their
+results from a windowed run. Use the observed behaviour to resolve differences
+with the compatibility snapshot. Confirm each reported gap with a probe
+result or a measured failure.
 The probe checks file-input selection through the DOM. Measure the native
 file chooser separately if a core flow depends on it.
 
@@ -149,8 +153,8 @@ files, normally Vite with React and a client router. Work in this order:
      that server running somewhere. When the extraction would be large,
      stub it instead, and say so.
    - *Desktop backend code* (IPC, commands, Node or Rust APIs) gets the
-     real web equivalent where one exists. Everything else is stubbed and
-     flagged.
+     web or desktop equivalent from the playbook. Port backend work to a
+     native module where feasible and record any remaining stubs.
 3. **Add `squark.config.ts`:** the app name, the window size and title, the
    build command and output directory, and `network.allow` for every host
    the app fetches from.
@@ -167,10 +171,13 @@ gap, not a Strange Quark result.
 ## Step 4: Build with Strange Quark
 
 ```sh
-squark build            # or: npx squark build; writes dist/<name>
+squark build
+squark build --developer-hooks --no-installer --out target/migration-test
 ```
 
-Run the binary once, headless and in a window if a display is available.
+Use the developer-hooks test copy for headless control. Use the normal
+packaged build for desktop flows, installed where the OS integration
+requires it.
 Keep everything it prints: unsupported-CSS warnings, console errors,
 undefined APIs. These are evidence.
 
@@ -181,7 +188,7 @@ and run them in both engines:
 
 ```sh
 node <skill-dir>/scripts/measure.mjs \
-  --dist <build-output-dir> --squark-binary dist/<name> \
+  --dist <build-output-dir> --squark-binary <path-to-test-executable-or-app-bundle> \
   --flows strange-quark-migration/flows.json --out strange-quark-migration/results
 ```
 

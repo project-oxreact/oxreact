@@ -44,7 +44,7 @@ MIGRATION.md.>
 
 | Gap | Kind | Affects | What would close it |
 | --- | --- | --- | --- |
-| <e.g. Tauri command `index_folder` stubbed> | stub | core flow "search notes" | <a Strange Quark native module (not in v0.1.0), or moving indexing to a server> |
+| <e.g. Tauri command `index_folder` stubbed> | stub | core flow "search notes" | <port the existing Rust indexer as a native module, or move indexing to a server> |
 | <e.g. `@container` queries ignored> | Strange Quark gap (tier 2) | card layout at narrow widths | <Strange Quark tier 2 work, or media queries in the app> |
 
 Kinds: migration gap (fixable in the app), Strange Quark gap (missing feature

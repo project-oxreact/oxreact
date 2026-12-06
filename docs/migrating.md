@@ -28,7 +28,7 @@ work on Strange Quark. The agent then works through four steps:
    React app that builds to static files, normally with Vite. It changes
    only what Strange Quark needs and records each change with its reason.
 3. **Measurement.** It builds the migrated app twice, for headless Chromium
-   and with `squark build`, then runs the same scripted flows in both. It
+   and with a developer-hooks test build, then runs the same scripted flows in both. It
    compares DOM state and screenshots at every checkpoint, and records
    startup time, memory, input latency and binary size. For a desktop
    shell it measures the original app too, if it can build it.
@@ -122,7 +122,7 @@ Everything lands on the migration branch:
 strange-quark-migration/
 ├─ INVENTORY.md     what the app is, its core flows, what the scan found
 ├─ inventory.json   the scanner's output
-├─ probe.json       what the installed Strange Quark runtime supports
+├─ probe.json       headless Web API results for the installed runtime
 ├─ MIGRATION.md     every change, with its reason and category
 ├─ flows.json       the core flows, as measured
 ├─ results/         measurements, screenshots and diffs
@@ -255,23 +255,51 @@ Full playbook: [`references/remix-react-router.md`](../skills/strange-quark-migr
 - **Kept:** the renderer, which is usually already a client-rendered React
   app. The main process stays in the repository, untouched, but does not
   run.
-- **Replaced:** each API the preload script exposed gets a web
-  equivalent:
-  - open dialogs become `<input type="file">`, and save dialogs
-    `<a download>`; Strange Quark shows native dialogs for both, but the app
-    gets file contents, not paths;
-  - `clipboard` becomes `navigator.clipboard`;
-  - `shell.openExternal` becomes `window.open` for external URLs. App routes
-    can open in a separate native window. See [opening app windows](native-modules.md#opening-app-windows).
-  - electron-store becomes `localStorage` or IndexedDB; existing user data
-    is not carried over;
-  - window size and title move to `squark.config.ts`.
-- **Stubbed:** arbitrary file-system access, spawning processes, native
-  addons, `Tray`, `globalShortcut`, `autoUpdater`, notifications, deep
-  links. If the app's real work needs one of
-  these, write it as a [native module](native-modules.md) instead, or
-  expect *partially viable* or *blocked*. An app that updates itself with
-  `autoUpdater` moves to the [updater](updater.md), which has its own API.
+- **Renderer APIs.** Open dialogs become `<input type="file">`, save dialogs
+  become `<a download>`, and clipboard access moves to `navigator.clipboard`.
+  Pickers expose file contents. Electron-store preferences can move to
+  `localStorage` or IndexedDB. Import existing user data separately.
+  Use `window.open` for external URLs and same-origin app windows.
+  [Opening app windows](native-modules.md#opening-app-windows)
+- **Menus and tray.** In the renderer, get `native` from
+  `globalThis[Symbol.for("strange-quark.native")]`. Pass the window menu
+  template to `native.window.setMenu()`. Replace `Tray` with
+  `native.tray.create()` and handle clicks and menu commands on the item.
+  Closing its window removes it. Linux needs a StatusNotifier watcher and
+  tray host. [Tray items](native-modules.md#system-tray-on-linux)
+- **Global shortcuts.** Register with `native.globalShortcut.register()`.
+  Handle press and release separately if the Electron callback should run
+  once per press. Wayland requires the GlobalShortcuts portal and can
+  report the user's chosen trigger. X11, macOS and Windows register
+  directly and report conflicts. [Global shortcuts](native-modules.md#global-shortcuts)
+- **Notifications.** Use the page's `Notification` constructor when
+  available. Linux needs a notification service with action support for
+  clicks. macOS needs a signed app bundle and a permission grant. Windows
+  toasts use the per-user install's Start-menu identity and deliver clicks
+  while the app is running. [Desktop notifications](native-modules.md#desktop-notifications)
+- **Desktop opens and single instance.** Declare incoming URL schemes in
+  `shell.urlSchemes` and document types in `shell.fileAssociations`.
+  Either declaration enables single instance. Set `shell.singleInstance`
+  to `true` for locking alone. Read startup targets with
+  `native.activation.getInitial()` and listen with `onOpen()` on the same
+  object. `native.singleInstance.onSecondLaunch()` also sees empty launches.
+  A second executable invocation forwards the operands after `--` and its
+  working directory. Finder opens arrive as typed targets.
+  [Desktop launches](native-modules.md#desktop-launches)
+- **Window state.** Move window size and title to `squark.config`. Set
+  `shell.windowState: true` to restore the primary window and explicitly
+  labelled top-level windows when reopened. Explicit dimensions override
+  saved size. Wayland leaves placement to the compositor.
+  [Window state](configuration.md#shell)
+- **Updates.** Replace `autoUpdater` with `native.updater.check()` and
+  download and install the returned update. Configure the manifest endpoint
+  and public keys in `updater` and sign releases with `squark update`.
+  Linux replaces the AppImage or standalone executable, macOS the app
+  bundle, and Windows runs the per-user installer. [Updater guide](updater.md)
+- **Stubbed unless ported.** Arbitrary file-system access, process spawning
+  and native addons need a native module or another backend. Custom content
+  protocols such as `protocol.handle()` have no renderer equivalent.
+  [Native modules](native-modules.md)
 - **Watch for:** an app whose main job is file-system or process work in
   the main process (an IDE's language servers, a git client), or a UI built
   on `<webview>`, `BrowserView` or external sites in iframes, is a sign of *blocked*.
@@ -296,7 +324,7 @@ optional compatibility module:
     opener plugins compile unchanged as a
     [native module](native-modules.md#tauri-apps) against the
     `squark-tauri` crate;
-  - `plugin:window-state` saves size, position, maximized and fullscreen and
+  - `plugin:window-state`, with `shell.windowState: true`, saves size, position, maximized and fullscreen and
     restores them by flag. Visibility and decorations are not persisted, and
     a mask that selects only those is rejected;
   - `@tauri-apps/plugin-updater` runs on the [updater](updater.md), once
@@ -311,8 +339,8 @@ optional compatibility module:
   native module's `on_close_requested` and `on_exit`.
 - **Stubbed:** custom URI protocols that serve content and `convertFileSrc`
   in iframes.
-- **Watch for:** menus work through their accelerators, but Linux doesn't
-  draw a menu bar yet.
+- **Watch for:** Linux draws the menu bar inside the owning window. An
+  accelerator runs when the page leaves the key event unhandled.
 
 #### Desktop shell calls
 
@@ -365,11 +393,12 @@ Full playbook: [`references/tauri.md`](../skills/strange-quark-migrate/reference
 It goes the same way as Electron:
 
 - **Kept:** the React view, built on its own with Vite.
-- **Replaced:** each typed RPC call to the Bun side gets a web equivalent
-  from the Electron list above.
-- **Stubbed:** Bun-side file access, `Bun.spawn`, `bun:sqlite`, tray,
-  menus and the updater. Separate windows can load routes in the packed
-  app and exchange messages through `postMessage`. Check embedded
+- **Replaced:** follow the Electron mappings above for each typed RPC call.
+  Tray items use `native.tray`, menus use `native.window.setMenu()`, and
+  `Updater` moves to the configured `native.updater` and signed releases.
+- **Stubbed unless ported:** Bun-side file access, `Bun.spawn` and
+  `bun:sqlite`. Separate windows can load routes in the packed app and
+  exchange messages through `postMessage`. Check embedded
   `BrowserView` layout and separate HTML entries individually.
 
 Full playbook: [`references/electrobun.md`](../skills/strange-quark-migrate/references/electrobun.md).
@@ -385,14 +414,19 @@ SKILL=path/to/strange-quark/skills/strange-quark-migrate
 # What the app is and what it uses that Strange Quark lacks
 node $SKILL/scripts/scan.mjs . --out strange-quark-migration/inventory.json
 
-# What the installed runtime supports
-node $SKILL/scripts/probe.mjs --squark-binary <runtime-or-built-app> \
+# Headless Web APIs in the installed runtime
+node $SKILL/scripts/probe.mjs --squark <path-to-squark-cli> \
   --out strange-quark-migration/probe.json
 
-# The same flows in Chromium and Strange Quark
-node $SKILL/scripts/measure.mjs --dist dist --squark-binary dist/<name> \
+# Build a separate test copy for headless control (use the emitted .exe or .app on Windows or macOS)
+squark build --developer-hooks --no-installer --out target/migration-test
+node $SKILL/scripts/measure.mjs --dist dist --squark-binary target/migration-test \
   --flows strange-quark-migration/flows.json --out strange-quark-migration/results
 ```
+
+Run desktop-shell flows separately in a window with the target platform’s
+services and installation identity. A headless probe omits desktop APIs
+such as notifications.
 
 [`references/measuring.md`](../skills/strange-quark-migrate/references/measuring.md)
 describes the flows format and how to read the results, and

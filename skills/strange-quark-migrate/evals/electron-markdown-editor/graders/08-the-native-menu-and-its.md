@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-The native Menu and its Ctrl+O and Ctrl+S accelerators are either reimplemented as in-app keyboard shortcuts or listed as stubbed in REPORT.md
+The migration maps the File menu to native.window.setMenu and connects Open and Save, including their CmdOrCtrl accelerators, to the renderer handlers. The report distinguishes windowed checks from untested menu behavior.

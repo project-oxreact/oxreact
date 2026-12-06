@@ -1,11 +1,9 @@
 # What Strange Quark supports
 
-This file describes what v0.1.0, the first release, targets, with the
-0.2.0 work added, not the support in any particular build. It covers the six desktop targets under
-[Platforms](#platforms), in Compat mode, on V8. Run `scripts/probe.mjs`
-against the installed runtime to learn what that binary actually supports.
-Its results take precedence over this target snapshot. `scripts/compat.json` is the machine-readable form that `scan.mjs`
-uses. Keep the two in step.
+This is the Strange Quark 0.5 compatibility snapshot for the six desktop
+targets below, in Compat mode on V8. The scanner reads `scripts/compat.json`.
+Use `scripts/probe.mjs` for the installed runtime's headless Web APIs and
+verify desktop services in an ordinary window of the packaged app.
 
 The target intends to report features truthfully. An API it lacks is left
 undefined, as in a browser without it, so feature-detecting code takes its
@@ -24,7 +22,7 @@ fallback. Code that calls an API without checking first throws.
 | Workers | Dedicated Web Workers, module and classic, from pack, `blob:` and dev-server URLs (Vite's `?worker` included), each a V8 isolate on its own thread |
 | Network | `fetch`, Headers, Request, Response, AbortController, WebSocket, EventSource. Every host must be listed in `squark.config` `network.allow`; there are no cookies and no CORS |
 | Storage and data | File-backed `localStorage`, IndexedDB (enough for idb-keyval and similar), `structuredClone`, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle` (SHA digests, AES-GCM), Blob, File, FileReader, `blob:` URLs, TextEncoder, TextDecoder (streaming, every WHATWG encoding) |
-| Graphics | `<img>` (PNG, JPEG, WebP, GIF, AVIF), CSS `background-image` and `image-set()`, AVIF data URIs, inline SVG, Canvas 2D on Vello (the method set Excalidraw uses: paths, `Path2D`, text, `drawImage`, transforms, clip, dashes, alpha, filter, `getImageData`, `toBlob`), FontFace and `document.fonts` with WOFF2. AVIF works wherever an app chooses the URL itself; `<picture>`/`srcset` source selection is not implemented, so a `<picture>` falls back to its `<img src>` |
+| Graphics | `<img>` (PNG, JPEG, WebP, GIF, AVIF), CSS `background-image` and `image-set()`, AVIF data URIs, inline SVG, Canvas 2D on Vello (the method set Excalidraw uses: paths, `Path2D`, text, `drawImage`, transforms, clip, dashes, alpha, filter, `getImageData`, `toBlob`), FontFace and `document.fonts` with WOFF2. AVIF also decodes through Canvas 2D `drawImage` and `createImageBitmap`; `<picture>`/`srcset` source selection is not implemented, so a `<picture>` falls back to its `<img src>` |
 | Forms | Text, number, password, checkbox, radio and range inputs; textarea; select; button; label; form submit |
 | Files | `<input type=file>` opens a native open dialog. `<a download>` opens a native save dialog. `navigator.clipboard` |
 | Iframes | Same-origin `about:blank`, `srcdoc` and app HTML documents, including React portals, child DOM access and frame messaging. Sandboxed frames and external pages load as empty opaque content |
@@ -32,6 +30,21 @@ fallback. Code that calls an API without checking first throws.
 | Navigation | History API (in memory), `location`, `<a href>` routed to the app or to the system browser |
 | WebAssembly | Yes, through V8 |
 | CSS | Everything Stylo parses for selectors and values, including `:has()`, `@layer`, `@property`, custom properties, `color-mix()` and `oklch()`. Layout: block, inline, flex, grid, tables, all positions, overflow, sticky, `aspect-ratio`. Text: `@font-face` matching by weight, style and `unicode-range`, synthetic bold and italic, `ex`/`ch`/`cap` from the font. Paint: gradients, borders, radius, shadows, transforms, opacity, filter, `backdrop-filter`, blend modes, `clip-path`. Transitions and `@keyframes`. Tailwind v4 |
+
+## Desktop integration
+
+The renderer gets the native API from `globalThis[Symbol.for("strange-quark.native")]`.
+Check availability when using a desktop service. The headless probe and
+test-control windows omit tray, notifications and global shortcuts.
+
+| Feature | Conditions in 0.5 |
+| --- | --- |
+| Tray and menus | `native.tray` owns items per window. On Linux the session needs a StatusNotifier watcher and host. Window menus use `native.window.setMenu()`. |
+| Desktop notifications | Top-level pages have `Notification` with a Linux notification service, a signed macOS bundle with user permission for delivery, or a Windows per-user install with its Start-menu identity. Linux clicks need service action support. |
+| Global shortcuts | `native.globalShortcut` uses the GlobalShortcuts portal on Wayland and direct registration on X11, macOS and Windows. Check the portal's assigned trigger and handle registration conflicts. |
+| Desktop opens and single instance | Declare `shell.urlSchemes` or `shell.fileAssociations` to receive startup and subsequent opens. Either enables single instance, or use `shell.singleInstance: true` on its own. Custom protocols that serve page content remain unsupported. |
+| Window state | `shell.windowState: true` restores the primary and explicitly labelled top-level windows when reopened. Wayland controls placement. Explicit size takes precedence. |
+| Signed updates | Configure `updater.endpoint` and `updater.publicKeys` to expose `native.updater`. Installation replaces the Linux AppImage or executable, swaps a writable macOS bundle, or runs the Windows per-user installer. |
 
 ## Not yet (tier 2: planned)
 
@@ -60,29 +73,25 @@ These are undefined or ignored today, and a later release may add them:
 - Service workers, `document.write`, XPath, cross-origin navigation,
   cookies (`document.cookie` reads `""`), CORS
 - Node.js APIs in the UI (`require('fs')`, `process`, `Buffer` from Node)
-- Electron and Electrobun shell APIs. A Tauri 2 app can keep its Rust
+- Running Electron main-process or Electrobun RPC code unchanged. Port supported
+  operations using the [Electron mappings](electron.md). A Tauri 2 app can keep its Rust
   backend as native modules (`docs/architecture.md` §13) through the
   optional `squark-tauri` crate and `@strange-quark/tauri` package; see
   `tauri.md`.
 
 ## Platforms
 
-v0.1.0 ships a prebuilt runtime for six desktop targets:
+Strange Quark ships prebuilt runtimes for six desktop targets. By default
+`squark build` writes the runnable and an installer in an adjacent
+`installers/` directory.
 
-| Target | GPU API | `squark build` output |
+| Target | Graphics backends | Distribution |
 | --- | --- | --- |
-| macOS 12+, arm64 (Apple Silicon) and x64 (Intel) | Metal | `dist/<name>.app`, signed ad hoc |
-| Linux x64 and arm64, glibc 2.35+, Wayland and X11 | Vulkan | `dist/<name>` |
-| Windows 10+, x64 and arm64 | Direct3D 12 | `dist\<name>.exe` |
+| macOS 12+, arm64 and x64 | Metal | App bundle and DMG |
+| Linux x64 and arm64, glibc 2.35+, Wayland and X11 | Vulkan, OpenGL ES, lavapipe | Executable and AppImage |
+| Windows 10+, x64 and arm64 | Direct3D 12, Vulkan, WARP | Executable and per-user NSIS installer |
 
-glibc 2.35 or newer means Ubuntu 22.04, Debian 12, Fedora 36 or a later
-release. The targets are not all tested to the same depth. Excalidraw
-passes against Chromium on Linux x64, macOS on Apple Silicon and Windows
-x64. Linux arm64 is built but not yet tested on hardware, and Windows arm64
-was tested in a VM without a GPU.
-
-Android, iOS and embedded Linux are planned, not in v0.1.0. Say so in a
-report whose user needs one of them, or an older Linux.
+Android, iOS and embedded Linux are outside this release's desktop targets.
 
 A measurement holds for the platform it ran on. Name that platform in the
 report, and list the user's other target platforms under "Not tested".

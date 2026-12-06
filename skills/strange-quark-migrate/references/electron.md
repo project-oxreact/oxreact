@@ -30,11 +30,23 @@ removes the shell, and replaces what the shell gave the renderer.
 | electron-store, `app.getPath('userData')` with JSON files | `localStorage` or IndexedDB | behavioural (different location, and no migration of existing user data) |
 | `net`, or `fetch` from main to avoid CORS | Renderer `fetch` with the host in `network.allow`. Strange Quark has no CORS | mechanical |
 | Reading or writing arbitrary paths, watching folders, spawning processes, native addons, SQLite through `better-sqlite3` | No web equivalent. **Stub** | stub |
-| `Menu`, `Tray`, `globalShortcut`, `autoUpdater`, `powerMonitor`, `Notification`, deep links, protocol handlers | No equivalent in Strange Quark's first release. **Stub**. In-app keyboard shortcuts on `window` keydown still work | stub |
-| `BrowserWindow` size, title, minimum size | `squark.config.ts` `window` | mechanical |
+| `Menu` and accelerators | `native.window.setMenu(template)`; route item clicks to renderer handlers. Linux draws the bar inside its window | mechanical |
+| `Tray` | `native.tray.create({id, icon, tooltip, menu})`. Use the item's `update`, `onClick`, `onMenu` and `remove`. Use a packed PNG or the app icon. Linux needs a StatusNotifier watcher and tray host | behavioural |
+| `globalShortcut` | `native.globalShortcut.register(key, handler)`, then `unregister(key)`. Filter for `pressed` to run once per press. Wayland needs the GlobalShortcuts portal and may assign a different trigger. X11, macOS and Windows report direct registration conflicts | behavioural |
+| Electron `Notification` | Feature-detect the page's `Notification` constructor. Linux needs a notification service, and clicks require action support. Request permission from a signed macOS app bundle. Windows needs the per-user install and its Start-menu shortcut | behavioural |
+| Incoming URL and file opens | Declare `shell.urlSchemes` and `shell.fileAssociations`. Read `native.activation.getInitial()` and subscribe with `native.activation.onOpen(fn)`. Deduplicate by event ID if using both. Finder sends matching targets; Linux needs the AppImage's desktop associations installed | behavioural |
+| `app.requestSingleInstanceLock()`, `second-instance` | Declaring associations enables the lock, or use `shell.singleInstance: true` alone. `native.singleInstance.onSecondLaunch(fn)` gets the sender's working directory and operands after `--`, including empty launches. Use `native.window.focus()` if appropriate | behavioural |
+| Saved bounds | `shell.windowState: true` restores the primary window and explicitly labelled top-level windows on reopen. Explicit dimensions override saved size. Wayland restores size and state only | behavioural |
+| `autoUpdater` | Configure `updater` with the manifest endpoint and public keys. Publish Strange Quark signed releases. Call `native.updater.check()`, then `update.downloadAndInstall()` when it returns an update. Target the Linux AppImage or executable, macOS app bundle or Windows per-user installer | behavioural |
+| `powerMonitor`, custom content handlers such as `protocol.handle()` | Stub unported OS hooks. Move content to packed assets or a native command as appropriate. Registering a deep-link scheme handles desktop opens only | stub unless ported |
+| `BrowserWindow` initial size and title | `squark.config.ts` `window` | mechanical |
 | Several windows | Open same-origin app routes with `window.open` or native `app.create_window`. Port cross-window DOM access to messages | behavioural |
 
-4. **Write the stubs** in `src/strange-quark-stubs/electron-api.ts`. Implement
+   In the renderer, `native` is `globalThis[Symbol.for("strange-quark.native")]`.
+   Test the shell calls in a window with the OS service present. The headless
+   renderer comparison covers the UI.
+
+4. **Write the remaining stubs** in `src/strange-quark-stubs/electron-api.ts`. Implement
    the same TypeScript interface the preload exposed, and install them
    where the renderer expected `window.api`. Each stub method starts with a
    `// STRANGE-QUARK STUB:` comment naming the IPC channel and what the main
