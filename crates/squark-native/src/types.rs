@@ -195,6 +195,15 @@ pub fn describe(modules: Vec<Module>, enabled: &[String]) -> Result<Descriptions
     }
     // The native transport serializes Rust integers as JSON numbers.
     let numbers = Remapper::new().dangerous_bigints_as_number();
+    let rust_names: BTreeMap<_, _> = types
+        .into_sorted_iter()
+        .map(|ty| {
+            (
+                (ty.module_path.clone(), ty.location),
+                format!("{}::{}", ty.module_path, ty.name),
+            )
+        })
+        .collect();
     let mut mapped = numbers.remap_types(types);
     let public_names = distinct_names(&mut mapped);
     let mut types = PhasesFormat
@@ -210,12 +219,14 @@ pub fn describe(modules: Vec<Module>, enabled: &[String]) -> Result<Descriptions
             unreachable!()
         };
         let generated = mapped.get(&reference).is_none();
-        if let Some((other, was_generated)) = names.insert(&ty.name, (&ty.module_path, generated))
-            && (was_generated || generated || other == &ty.module_path)
+        if let Some((other, was_generated)) = names.insert(&ty.name, (ty, generated))
+            && (was_generated || generated || other.module_path == ty.module_path)
         {
             return Err(format!(
-                "ambiguous wire type {} in {} and {}. Give the wire types distinct names",
-                ty.name, other, ty.module_path
+                "ambiguous wire type {} for {} and {}. Rename one with #[serde(rename = \"...\")] or share one Rust type",
+                ty.name,
+                rust_names[&(other.module_path.clone(), other.location)],
+                rust_names[&(ty.module_path.clone(), ty.location)]
             ));
         }
     }
