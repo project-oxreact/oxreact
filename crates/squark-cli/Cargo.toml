@@ -34,6 +34,7 @@ tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
 tendril = "0.5"
 thiserror = "2"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 url = "2.5"
 walkdir = "2.5"
 

@@ -9,10 +9,12 @@
 //! checkout, and uses the result as the runtime the pack is appended to.
 //! Apps without native modules keep the prebuilt runtime.
 
+mod resolution;
 mod source;
 
 use std::{
     fs,
+    io::Write,
     path::{Component, Path, PathBuf},
     process::Command,
 };
@@ -106,6 +108,7 @@ fn toml_path(path: &Path) -> String {
 /// The generated runtime crate's manifest.
 pub fn runtime_manifest(
     source: &Path,
+    api_version: &str,
     app_crate: &Path,
     app_package: &str,
     features: &[String],
@@ -139,10 +142,12 @@ path = "main.rs"
 
 [dependencies]
 squark-host = {{ path = "{host}" }}
-squark-native = {{ path = "{native}" }}
+squark-native = "={api_version}"
 app = {{ path = "{app}", package = "{package}", features = [{features}], default-features = {default_features} }}
 
 [patch.crates-io]
+squark-native = {{ path = "{native}" }}
+squark-native-macros = {{ path = "{macros}" }}
 {parley_patch}stylo = {{ path = "{stylo}" }}
 
 [profile.release]
@@ -162,6 +167,7 @@ opt-level = 2
 "#,
         host = toml_path(&source.join("crates/squark-host")),
         native = toml_path(&source.join("crates/squark-native")),
+        macros = toml_path(&source.join("crates/squark-native-macros")),
         app = toml_path(app_crate),
         package = app_package.replace('"', ""),
         stylo = toml_path(&source.join("vendor/stylo")),
@@ -180,42 +186,16 @@ fn write_if_changed(path: &Path, contents: &[u8]) -> Result<(), CliError> {
     if fs::read(path).is_ok_and(|current| current == contents) {
         return Ok(());
     }
-    fs::write(path, contents).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
+    let replace = || -> std::io::Result<()> {
+        let mut staged = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        staged.write_all(contents)?;
+        staged.persist(path)?;
+        Ok(())
+    };
+    replace().map_err(|source| CliError::Io {
+        path: path.to_owned(),
         source,
     })
-}
-
-/// Copies the checkout's build settings into the runtime build directory.
-/// The checkout pins the toolchain and every dependency version the runtime
-/// is tested with; the app's own dependencies then join the lockfile, so an
-/// existing Cargo.lock is kept. Its `.cargo/config.toml` carries the
-/// compiler flags release builds use, such as Windows' static C runtime.
-fn copy_build_settings(source: &Path, dir: &Path) -> Result<(), CliError> {
-    let read = |name: &str| {
-        fs::read(source.join(name)).map_err(|error| CliError::Io {
-            path: source.join(name),
-            source: error,
-        })
-    };
-    write_if_changed(
-        &dir.join("rust-toolchain.toml"),
-        &read("rust-toolchain.toml")?,
-    )?;
-    if !dir.join("Cargo.lock").is_file() {
-        write_if_changed(&dir.join("Cargo.lock"), &read("Cargo.lock")?)?;
-    }
-    let config = Path::new(".cargo").join("config.toml");
-    if source.join(&config).is_file() {
-        let bytes = read(".cargo/config.toml")?;
-        let cargo_dir = dir.join(".cargo");
-        fs::create_dir_all(&cargo_dir).map_err(|error| CliError::Io {
-            path: cargo_dir.clone(),
-            source: error,
-        })?;
-        write_if_changed(&dir.join(config), &bytes)?;
-    }
-    Ok(())
 }
 
 /// The `channel` a rust-toolchain.toml pins, if any.
@@ -297,10 +277,13 @@ pub fn build_native_runtime(
         path: dir.clone(),
         source: error,
     })?;
+    let _guard = resolution::project_lock(&dir)?;
+    let settings = resolution::Settings::load(&source)?;
     write_if_changed(
         &dir.join("Cargo.toml"),
         runtime_manifest(
             &source,
+            settings.api_version()?,
             &app_crate,
             &package,
             &native.features,
@@ -309,7 +292,7 @@ pub fn build_native_runtime(
         .as_bytes(),
     )?;
     write_if_changed(&dir.join("main.rs"), RUNTIME_MAIN.as_bytes())?;
-    copy_build_settings(&source, &dir)?;
+    settings.resolve(&source, &dir, &package)?;
 
     let target_dir = dir.join("target");
     eprintln!(
@@ -317,13 +300,11 @@ pub fn build_native_runtime(
         package,
         profile.cargo_name()
     );
-    let toolchain = fs::read_to_string(source.join("rust-toolchain.toml"))
-        .ok()
-        .and_then(|text| toolchain_channel(&text));
-    let status = nested_cargo(toolchain.as_deref())
+    let status = nested_cargo(settings.channel().as_deref())
         .current_dir(&dir)
         .args([
             "build",
+            "--locked",
             "--profile",
             profile.cargo_name(),
             "--manifest-path",
@@ -453,40 +434,6 @@ mod tests {
     }
 
     #[test]
-    fn copies_the_checkouts_toolchain_lockfile_and_cargo_config() {
-        let source = tempfile::tempdir().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(source.path().join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
-        fs::write(source.path().join("Cargo.lock"), "checkout lock").unwrap();
-        fs::create_dir(source.path().join(".cargo")).unwrap();
-        fs::write(source.path().join(".cargo/config.toml"), "crt-static").unwrap();
-
-        super::copy_build_settings(source.path(), dir.path()).unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.path().join("rust-toolchain.toml")).unwrap(),
-            "[toolchain]\n"
-        );
-        assert_eq!(
-            fs::read_to_string(dir.path().join(".cargo/config.toml")).unwrap(),
-            "crt-static"
-        );
-
-        // The app's dependencies join an existing lockfile, which is kept.
-        fs::write(dir.path().join("Cargo.lock"), "app lock").unwrap();
-        super::copy_build_settings(source.path(), dir.path()).unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.path().join("Cargo.lock")).unwrap(),
-            "app lock"
-        );
-
-        // A checkout without a cargo config still builds.
-        fs::remove_dir_all(source.path().join(".cargo")).unwrap();
-        let fresh = tempfile::tempdir().unwrap();
-        super::copy_build_settings(source.path(), fresh.path()).unwrap();
-        assert!(!fresh.path().join(".cargo").exists());
-    }
-
-    #[test]
     fn the_nested_build_uses_the_checkouts_toolchain_channel() {
         assert_eq!(
             super::toolchain_channel(
@@ -522,7 +469,14 @@ mod tests {
             ("/src/Strange Quark", r#"/app/"native""#)
         };
         let source = Path::new(source);
-        let manifest = runtime_manifest(source, Path::new(app), "demo", &["squark".into()], false);
+        let manifest = runtime_manifest(
+            source,
+            "0.5.0",
+            Path::new(app),
+            "demo",
+            &["squark".into()],
+            false,
+        );
         for (dependency, path) in [
             ("squark-host", source.join("crates/squark-host")),
             ("squark-native", source.join("crates/squark-native")),
@@ -543,12 +497,12 @@ mod tests {
         let source = tempfile::tempdir().unwrap();
         let parley_engine = source.path().join("vendor/parley_engine");
         let app = source.path().join("app");
-        let old = runtime_manifest(source.path(), &app, "demo", &[], true);
+        let old = runtime_manifest(source.path(), "0.5.0", &app, "demo", &[], true);
         assert!(!old.contains("parley_engine"));
 
         fs::create_dir_all(&parley_engine).unwrap();
         fs::write(parley_engine.join("Cargo.toml"), "").unwrap();
-        let updated = runtime_manifest(source.path(), &app, "demo", &[], true);
+        let updated = runtime_manifest(source.path(), "0.5.0", &app, "demo", &[], true);
         let path = serde_json::to_string(parley_engine.to_str().unwrap()).unwrap();
         assert!(updated.contains(&format!("parley_engine = {{ path = {path} }}")));
     }
