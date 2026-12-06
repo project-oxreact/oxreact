@@ -406,6 +406,11 @@ jobs:
           timeout 3000 cargo build --profile dist -p squark-host --bin squark-runtime
           runtime_size="$(stat -c%s target/dist/squark-runtime)"
           echo "stripped squark-runtime: ${runtime_size} bytes ($((runtime_size / 1024 / 1024)) MiB)"
+          # .cargo/config.toml links this target with --icf=safe (about 6% smaller).
+          {
+            echo "### Stripped linux x86_64 squark-runtime"
+            echo "${runtime_size} bytes ($(awk -v b="${runtime_size}" 'BEGIN { printf "%.2f", b / 1048576 }') MiB), linked with identical-function folding"
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Build the squark CLI
         run: timeout 900 cargo build -p squark-cli --bin squark
@@ -417,6 +422,7 @@ jobs:
           timeout 300 target/debug/squark build --no-installer apps/counter --out target/dist/counter
           size="$(stat -c%s target/dist/counter)"
           echo "shipped apps/counter binary: ${size} bytes ($((size / 1024 / 1024)) MiB)"
+          echo "shipped apps/counter binary: ${size} bytes ($(awk -v b="${size}" 'BEGIN { printf "%.2f", b / 1048576 }') MiB)" >> "${GITHUB_STEP_SUMMARY}"
           # Size ceiling that catches a runtime shipped with debug info (a debug
           # build was 229 MB; the stripped runtime is about 72 MiB).
           test "${size}" -lt 157286400
