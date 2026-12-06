@@ -23,10 +23,23 @@ native.activation.onOpen(event => {
   state.opens.push(summarize(event));
   document.querySelector("p").append(" | " + event.source + " " + event.argv.join(" "));
   publish();
-  if (event.targets.some(target => target.url?.endsWith("://finish"))) native.window.exit(0);
 });
 native.singleInstance.onSecondLaunch(async event => {
   state.seconds.push(summarize(event));
+  // After the ordinary warm open, report the next handoff even if it has no
+  // classified targets (in which case onOpen never runs).
+  if (inputs.receipt && state.seconds.length === 2) {
+    const target = event.targets[0];
+    const opened = state.opens.some(open => open.id === event.id);
+    const finish = opened && event.targets.length === 1 && target.kind === "url" &&
+      event.argv.length === 1 && event.argv[0] === target.url &&
+      (target.url === inputs.finish || target.url === inputs.finish + "/");
+    const body = JSON.stringify({ event, opened, finish });
+    native.window.setTitle("SQ activation " + body);
+    const response = await fetch(inputs.receipt, { method: "POST", body });
+    if (response.ok && finish) await native.window.exit(0);
+    return;
+  }
   await native.window.focus();
   state.focused.push(event.id);
   publish();
