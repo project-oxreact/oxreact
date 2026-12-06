@@ -8,6 +8,8 @@
 // Strange Quark native modules in a real app, or canned replies (a fixture) to
 // run a frontend with no backend at all.
 //
+import { Resources } from "./resources.js";
+import { trayPlugin, type NativeTray } from "./tray.js";
 import { deepLinkCommand, listenForUrls, type NativeActivation } from "./deep-link.js";
 
 /** Where app commands and backend events go. */
@@ -46,6 +48,7 @@ function windowStateFlags(value: unknown, full: string): number | undefined {
 }
 
 export interface TauriHost {
+  readonly tray?: NativeTray;
   readonly activation?: NativeActivation;
   label?: string;
   request?(command: WindowCommand): Promise<unknown>;
@@ -65,6 +68,7 @@ export interface TauriShimOptions {
 
 /** The private native API squark-dom installs when the pack lists native modules. */
 export interface NativeApi {
+  readonly tray?: NativeTray;
   readonly activation?: NativeActivation;
   readonly modules: readonly string[];
   invoke(module: string, command: string, args: unknown): Promise<unknown>;
@@ -156,6 +160,9 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     if (callback) callback(data);
   };
 
+  const resources = new Resources();
+  const tray = trayPlugin(host, resources, runCallback, randomId);
+
   const unlisten = (eventId: number) => {
     const entry = listeners.get(eventId);
     if (!entry) return;
@@ -199,6 +206,8 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     const windowAction = (action: WindowAction) => host.request?.({ op: "window", label: targetLabel, action }) ?? unavailable(full);
     const list = async () => host.request ? await host.request({op: "list"}) as string[] : [label];
     switch (name) {
+      case "resources": if (command === "close") return resources.close(Number(args.rid)); break;
+      case "tray": return tray(command, args);
       case "deep-link": return deepLinkCommand(host.activation, command);
       case "event":
         switch (command) {
@@ -363,6 +372,7 @@ export function nativeHost(global: object): TauriHost {
   const api = (global as Record<symbol, NativeApi | undefined>)[NATIVE_API];
   if (!api) return {};
   return {
+    get tray() { return api.tray; },
     get activation() { return api.activation; },
     label: api.window.label,
     request: api.window.request,
