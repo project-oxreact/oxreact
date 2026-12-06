@@ -9,8 +9,8 @@ use crate::{
 };
 use squark_assets::Pack;
 use squark_types::native::{
-    AppWindowId, Menu, ShellError, ShellReply, ShellValue, TrayClient, TrayEventKind, TrayOptions,
-    TrayRequest, TrayUpdate,
+    AppWindowId, Menu, ShellError, ShellReply, ShellValue, TrayClient, TrayEventKind, TrayGeometry,
+    TrayOptions, TrayRequest, TrayUpdate,
 };
 use std::{
     collections::HashMap,
@@ -23,7 +23,7 @@ use tray_icon::{
 pub(crate) enum Command {
     Request(Arc<Owner>, TrayRequest, ShellReply),
     RetireClient(u64),
-    Click(TrayIconId, TrayEventKind),
+    Click(TrayIconId, TrayEventKind, TrayGeometry),
 }
 
 impl Command {
@@ -49,7 +49,8 @@ impl Service {
                 id,
                 button,
                 button_state: MouseButtonState::Down,
-                ..
+                position,
+                rect,
             } = event
             {
                 let kind = match button {
@@ -58,7 +59,13 @@ impl Service {
                     MouseButton::Right => TrayEventKind::Context,
                 };
                 if let Some(send) = send.upgrade() {
-                    send(Command::Click(id, kind));
+                    let point = position.cast::<i32>();
+                    let origin = rect.position.cast::<i32>();
+                    let geometry = TrayGeometry {
+                        position: Some((point.x, point.y)),
+                        rect: Some((origin.x, origin.y, rect.size.width, rect.size.height)),
+                    };
+                    send(Command::Click(id, kind, geometry));
                 }
             }
         }));
@@ -138,10 +145,13 @@ impl ItemMenu {
             self.bindings.set_checked(&selection, value);
         }
         Some(match action {
-            Activation::Command(command) => Action::Event(TrayEventKind::Menu {
-                command,
-                revision: self.revision,
-            }),
+            Activation::Command(command) => Action::Event(
+                TrayEventKind::Menu {
+                    command,
+                    revision: self.revision,
+                },
+                TrayGeometry::default(),
+            ),
             role => Action::Role(role),
         })
     }
@@ -237,9 +247,9 @@ impl Items {
             Command::RetireClient(id) => self
                 .live
                 .retain(|_, i| i.owner.upgrade().is_some_and(|o| o.id != id)),
-            Command::Click(id, kind) => {
+            Command::Click(id, kind, geometry) => {
                 if let Some(item) = self.live.values().find(|i| i.native.id() == &id) {
-                    (item.dispatch)(Action::Event(kind));
+                    (item.dispatch)(Action::Event(kind, geometry));
                 }
             }
         }
@@ -354,7 +364,7 @@ mod tests {
         assert!(current.select(document.id()).is_none());
         let active = current.menu.items()[0].id().clone();
         assert!(
-            matches!(current.select(&active), Some(Action::Event(TrayEventKind::Menu { command, revision: 2 })) if command == "shared")
+            matches!(current.select(&active), Some(Action::Event(TrayEventKind::Menu { command, revision: 2 }, _)) if command == "shared")
         );
     }
 }

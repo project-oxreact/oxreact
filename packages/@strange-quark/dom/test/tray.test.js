@@ -26,7 +26,7 @@ test("tray follows panel availability and preserves handles and menu callbacks a
     assert.equal("tray" in api, present);
   }
   function click(revision, kind = "menu") {
-    dispatch(["tray", JSON.stringify({ handle: "33", revision, command: "item", kind })]);
+    dispatch(["tray", JSON.stringify({ handle: "33", revision, command: "item", kind, position: {x: -5, y: 19}, rect: null })]);
   }
   function template(label) {
     return [{ label, id: "item", click: () => log.push(label) }];
@@ -35,7 +35,10 @@ test("tray follows panel availability and preserves handles and menu callbacks a
   assert.equal("tray" in api, false);
   panel(true);
   const item = await api.tray.create({ id: "notes", menu: template("old") });
-  const off = item.onClick(kind => log.push(kind));
+  const off = item.onClick((kind, geometry) => {
+    assert.deepEqual(geometry, {position: {x: -5, y: 19}, rect: null});
+    log.push(kind);
+  });
   item.onMenu(id => log.push(id));
   click(1, "primary");
   off();

@@ -268,13 +268,17 @@ fn watcher_lifecycle_and_dbusmenu() {
         item::PATH,
         Some(ITEM),
         "SecondaryActivate",
-        &(0i32, 0i32),
+        &(-31i32, 47i32),
     ))
     .unwrap();
     assert!(matches!(
         seen.recv_timeout(LIMIT).unwrap().1,
         Delivery::Event(TrayEvent {
             kind: TrayEventKind::Secondary,
+            geometry: squark_types::native::TrayGeometry {
+                position: Some((-31, 47)),
+                rect: None
+            },
             ..
         })
     ));
