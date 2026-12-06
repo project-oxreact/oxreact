@@ -15,6 +15,11 @@
 #   --memory measures peak resident memory (Linux /proc VmHWM) over the workload in
 #   tests/excalidraw/src/memory.mjs, 3 runs in a nested Hyprland (median gates;
 #   --memory-runs N), into tests/results/excalidraw/memory.json.
+#   --memory-cold repeats the memory workload with the drivers' shader caches
+#   off (__GL_SHADER_DISK_CACHE=0, MESA_SHADER_CACHE_DISABLE=true), the state of
+#   a first launch, into tests/results/excalidraw/memory-cold.json. It is
+#   report-only: opt-in (never part of the default four), no limit, no verdict,
+#   and never compared with the 416 MiB budget, which gates the warm run.
 #   --typing measures keydown-to-present latency while typing 100 keys into
 #   Excalidraw's text tool and a plain <textarea>, 3 runs each in a 60 Hz
 #   nested Hyprland (pooled p95 gates; --typing-runs N), into

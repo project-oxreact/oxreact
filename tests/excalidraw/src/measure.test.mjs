@@ -185,6 +185,12 @@ test("selectedMeasurements runs the flags named, or all four", () => {
   assert.deepEqual([...selectedMeasurements(["--memory", "--memory-runs", "5", "--pan"])], ["pan", "memory"]);
 });
 
+test("--memory-cold is opt-in: alone it selects only itself, beside others it adds to them", () => {
+  assert.deepEqual([...selectedMeasurements(["--memory-cold"])], ["memory-cold"]);
+  assert.deepEqual([...selectedMeasurements(["--memory", "--memory-cold"])], ["memory", "memory-cold"]);
+  assert.equal(selectedMeasurements([]).has("memory-cold"), false);
+});
+
 test("runCount reads a positive run count or falls back", () => {
   assert.equal(runCount(["--memory-runs", "5"], "--memory-runs", 3), 5);
   assert.equal(runCount(["--typing"], "--typing-runs", 3), 3);
