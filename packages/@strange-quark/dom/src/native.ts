@@ -5,11 +5,14 @@
 // under `Symbol.for("strange-quark.native")`, where `@strange-quark/native` and
 // `@strange-quark/tauri` find it. It exists only in the native runtime.
 
+import { installActivation } from "./desktop-activation.js";
 import { Document, editFocusedDocument } from "./document.js";
 import { DOMException } from "./events.js";
 
 type NativeHost = {
   windowLabel?: string;
+  initialActivation?: () => string;
+  watchActivations?: (active: boolean) => void;
   labeledWindow?: (id: number, json: string) => void;
   nativeModules?: readonly string[];
   nativeInvoke?: (id: number, module: string, command: string, json: string) => void;
@@ -100,7 +103,10 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
     });
   };
 
+  const activation = host.initialActivation && host.watchActivations
+    ? installActivation(host.initialActivation, host.watchActivations, report) : undefined;
   const api = Object.freeze({
+    ...activation?.api,
     modules,
     invoke(module: string, command: string, args: unknown = {}): Promise<unknown> {
       module = String(module);
@@ -126,6 +132,7 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
         label: host.windowLabel,
         request: (args: unknown) => call(args, host.labeledWindow!),
       }),
+      focus: () => windowOp("focus"),
       setTitle: (title: string) => windowOp("title", String(title)),
       setZoom: (factor: number) => windowOp("zoom", Number(factor)),
       close: () => windowOp("close"),
@@ -160,7 +167,11 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
 
   return (message: unknown[]) => {
     const [kind, first, second, third] = message;
-    if (kind === "reply") {
+    if (kind === "activation") {
+      activation?.deliver(first as string);
+    } else if (kind === "activationError") {
+      report(new TypeError(String(first)));
+    } else if (kind === "reply") {
       const entry = pending.get(first as number);
       pending.delete(first as number);
       if (entry === undefined) return;

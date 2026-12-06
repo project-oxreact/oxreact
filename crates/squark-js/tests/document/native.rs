@@ -145,6 +145,7 @@ fn window_operations_go_to_the_host_and_the_api_exists_without_modules() {
         {API}.invoke("demo", "x", {{}}).catch(error => rejected = error);
         {API}.window.setZoom(1.25);
         {API}.window.setTitle("Demo — notes.md");
+        {API}.window.focus();
         "#
     ));
     assert_eq!(
@@ -159,6 +160,13 @@ fn window_operations_go_to_the_host_and_the_api_exists_without_modules() {
         HostRequest::Window {
             id: 2,
             op: WindowOp::SetTitle("Demo — notes.md".into())
+        }
+    );
+    assert_eq!(
+        h.host.try_recv().unwrap(),
+        HostRequest::Window {
+            id: 3,
+            op: WindowOp::Focus
         }
     );
     h.runner.host_reply(1, Ok(HostValue::Done)).unwrap();
