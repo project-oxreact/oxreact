@@ -33,7 +33,7 @@ use crate::{
 #[cfg(windows)]
 #[allow(unsafe_code)]
 #[path = "control/pipe.rs"]
-mod transport;
+pub(crate) mod transport;
 #[cfg(unix)]
 #[path = "control/unix.rs"]
 pub(crate) mod transport;

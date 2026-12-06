@@ -3988,6 +3988,7 @@ dependencies = [
  "squark-layout",
  "squark-paint",
  "squark-types",
+ "tokio",
  "url",
  "v8",
  "wayland-backend",

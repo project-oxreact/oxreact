@@ -71,7 +71,7 @@ impl<T: ?Sized> State<T> {
 }
 
 type CloseHandler = Arc<dyn Fn(&App) -> CloseRequest + Send + Sync>;
-type ActivationHandler = Arc<dyn Fn(&App, &Activation) + Send + Sync>;
+type ActivationHandler = Arc<dyn Fn(&App, &Activation) -> bool + Send + Sync>;
 type MenuHandler = Arc<dyn Fn(&App, &str) + Send + Sync>;
 type SetupHandler = Box<dyn FnOnce(&App) + Send>;
 type ExitHandler = Box<dyn FnOnce(&App) + Send>;
@@ -160,9 +160,11 @@ impl Module {
     pub fn on_open(mut self, handler: impl Fn(&App, &Activation) + Send + Sync + 'static) -> Self {
         self.activation_handlers
             .push(Arc::new(move |app, activation| {
-                if !activation.targets.is_empty() {
-                    handler(app, activation);
+                if activation.targets.is_empty() {
+                    return false;
                 }
+                handler(app, activation);
+                true
             }));
         self
     }
@@ -174,9 +176,11 @@ impl Module {
     ) -> Self {
         self.activation_handlers
             .push(Arc::new(move |app, activation| {
-                if activation.source == ActivationSource::SecondLaunch {
-                    handler(app, activation);
+                if activation.source != ActivationSource::SecondLaunch {
+                    return false;
                 }
+                handler(app, activation);
+                true
             }));
         self
     }
@@ -801,22 +805,24 @@ impl NativeDispatcher for Dispatcher {
         }
     }
 
-    fn shell_event(&self, event: &ShellEvent) {
+    fn shell_event(&self, event: &ShellEvent) -> bool {
         let ShellEvent::Activation(activation) = event;
         let enabled = self.modules();
+        let mut handled = false;
         for (name, handler) in &self.modules.activation_handlers {
-            if enabled.contains(name)
-                && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if enabled.contains(name) {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     handler(&self.app, activation)
-                }))
-                .is_err()
-            {
-                eprintln!(
-                    "squark-native: module {name:?} panicked while handling activation {}",
-                    activation.id
-                );
+                })) {
+                    Ok(matched) => handled |= matched,
+                    Err(_) => eprintln!(
+                        "squark-native: module {name:?} panicked while handling activation {}",
+                        activation.id
+                    ),
+                }
             }
         }
+        handled
     }
 
     fn menu(&self, id: &str) {

@@ -14,7 +14,7 @@ use squark_types::{
 use winit::event_loop::EventLoopProxy;
 
 use super::{Event, WindowRegistry, WindowState};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::shell::instance::{self, Election, Primary};
 use crate::{
     HostError, failure,
@@ -29,9 +29,9 @@ pub(super) struct DesktopLaunches {
     pub(super) launches: Option<Arc<Launches>>,
     observers: BTreeMap<AppWindowId, Weak<ActivationReceiver>>,
     pub(super) modules_ready: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     owner: Option<Primary>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     server: Option<instance::Server>,
 }
 
@@ -66,7 +66,7 @@ impl DesktopLaunches {
         };
         let mut result = Self::default();
         if !isolated {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             {
                 let identity = instance_identity(manifest.unwrap())?;
                 match instance::elect(&identity, &launch).map_err(|e| failure("LaunchError", e))? {
@@ -74,7 +74,7 @@ impl DesktopLaunches {
                     Election::Primary(owner) => result.owner = Some(owner),
                 }
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", windows)))]
             return Err(failure(
                 "NotSupportedError",
                 "single-instance delivery is unavailable on this platform",
@@ -85,7 +85,7 @@ impl DesktopLaunches {
     }
 
     pub(super) fn listen(&mut self, _proxy: EventLoopProxy<Event>) -> Result<(), HostError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(owner) = self.owner.take() {
             let launches = self.launches.as_ref().unwrap().clone();
             self.server = Some(
@@ -125,13 +125,15 @@ impl DesktopLaunches {
             && let Some(dispatcher) = native
         {
             for event in launches.take_modules() {
-                dispatcher.shell_event(&ShellEvent::Activation((*event).clone()));
+                if dispatcher.shell_event(&ShellEvent::Activation((*event).clone())) {
+                    launches.module_handled(event.id);
+                }
             }
         }
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 fn instance_identity(manifest: &Value) -> Result<String, HostError> {
     let (namespace, key) = if manifest.get("dev").is_some() {
         ("dev", "/dev/project")

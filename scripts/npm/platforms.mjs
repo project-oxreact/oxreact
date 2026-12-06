@@ -97,6 +97,8 @@ export const JS_PACKAGES = [
       "dist/load-config.js",
       "dist/resolve-bin.d.ts",
       "dist/resolve-bin.js",
+      "dist/shell-config.d.ts",
+      "dist/shell-config.js",
       "package.json",
     ],
   },

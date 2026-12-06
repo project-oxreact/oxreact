@@ -14,7 +14,8 @@ use squark_types::native::NativeDispatcher;
 use squark_types::pack::runtime_hooks::RuntimeHooks;
 
 use crate::{
-    GpuAdapter, ScreenshotRequest, WindowRequest, render_headless, run_headless_control, run_window,
+    GpuAdapter, ScreenshotRequest, WindowRequest, render_headless, run_headless_control,
+    window::run_window_with_operands,
 };
 
 #[derive(Debug, Parser)]
@@ -162,8 +163,8 @@ fn run(
     native: Option<Arc<dyn NativeDispatcher>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     args.validate_hooks(RuntimeHooks::current())?;
-    if !args.activation.is_empty() {
-        return Err("this app does not handle file or URL activation".into());
+    if !args.activation.is_empty() && (args.headless || args.screenshot) {
+        return Err("desktop activation requires a window".into());
     }
     let input = match args.input {
         Some(path) => path,
@@ -195,16 +196,19 @@ fn run(
                 .expect("clap requires --test-control"),
         )?;
     } else {
-        run_window(WindowRequest {
-            input,
-            width: args.width,
-            height: args.height,
-            title: args.title,
-            gpu_adapter: args.gpu_adapter,
-            exit_after_first_frame: args.exit_after_first_frame,
-            test_control: args.test_control,
-            native,
-        })?;
+        run_window_with_operands(
+            WindowRequest {
+                input,
+                width: args.width,
+                height: args.height,
+                title: args.title,
+                gpu_adapter: args.gpu_adapter,
+                exit_after_first_frame: args.exit_after_first_frame,
+                test_control: args.test_control,
+                native,
+            },
+            args.activation,
+        )?;
     }
     Ok(())
 }
@@ -236,5 +240,24 @@ mod tests {
             Args::try_parse_from(["app", "--", "foo.sqpak", "--test-control", "file"]).unwrap();
         assert_eq!(args.activation, ["foo.sqpak", "--test-control", "file"]);
         assert!(args.input.is_none() && args.test_control.is_none());
+    }
+    #[test]
+    fn desktop_operands_in_automated_modes_are_rejected_before_opening_a_pack() {
+        for flags in [
+            ["--screenshot", "--out", "shot.png"],
+            ["--headless", "--test-control", "control"],
+        ] {
+            let args = Args::try_parse_from(
+                ["runtime", "absent.sqpak"]
+                    .into_iter()
+                    .chain(flags)
+                    .chain(["--", "notes://open"]),
+            )
+            .unwrap();
+            assert_eq!(
+                run(args, None).unwrap_err().to_string(),
+                "desktop activation requires a window"
+            );
+        }
     }
 }

@@ -23,6 +23,10 @@ use serde::{Deserialize, Serialize};
 
 use super::activation::Launch;
 
+#[cfg(windows)]
+#[path = "instance/windows.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
 #[path = "instance/linux.rs"]
 mod platform;
 
@@ -51,9 +55,9 @@ fn nonce() -> io::Result<Nonce> {
     Ok(id)
 }
 
-fn key(identity: &str) -> String {
+fn key(identity: impl AsRef<[u8]>) -> String {
     use std::fmt::Write;
-    let digest = digest::digest(&digest::SHA256, identity.as_bytes());
+    let digest = digest::digest(&digest::SHA256, identity.as_ref());
     let mut key = String::with_capacity(32);
     for byte in &digest.as_ref()[..16] {
         write!(key, "{byte:02x}").expect("write to string");
@@ -75,7 +79,7 @@ pub(crate) struct Primary {
 }
 
 pub(crate) fn elect(identity: &str, launch: &Launch) -> io::Result<Election> {
-    elect_at(&platform::runtime_dir(), identity, launch)
+    elect_at(&platform::runtime_dir()?, identity, launch)
 }
 
 fn elect_at(dir: &Path, identity: &str, launch: &Launch) -> io::Result<Election> {
@@ -103,10 +107,11 @@ fn elect_at(dir: &Path, identity: &str, launch: &Launch) -> io::Result<Election>
                         "primary exited before confirming the launch",
                     ));
                 }
+                let generation = nonce()?;
                 return Ok(Election::Primary(Primary {
-                    listener: platform::listen(&base)?,
+                    listener: platform::listen(&base, &generation)?,
                     _lock: lock,
-                    generation: nonce()?,
+                    generation,
                 }));
             }
             Err(TryLockError::Error(e)) => return Err(e),
@@ -143,7 +148,7 @@ fn elect_at(dir: &Path, identity: &str, launch: &Launch) -> io::Result<Election>
 }
 
 fn forward(
-    mut stream: impl Read + Write,
+    (mut stream, expected): (impl Read + Write, Option<Nonce>),
     message: &[u8],
     sent_to: &mut Option<Nonce>,
 ) -> io::Result<()> {
@@ -157,6 +162,12 @@ fn forward(
     }
     let mut generation = [0; 16];
     stream.read_exact(&mut generation)?;
+    if expected.is_some_and(|expected| expected != generation) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "instance server identity mismatch",
+        ));
+    }
     if sent_to.is_some_and(|previous| previous != generation) {
         return Err(io::Error::other(
             "primary changed before confirming the launch",
@@ -306,7 +317,7 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let dir = PathBuf::from("/tmp").join(key(&format!("{:?}", nonce().unwrap())));
+            let dir = std::env::temp_dir().join(key(format!("{:?}", nonce().unwrap())));
             platform::private_dir(&dir).unwrap();
             Self(dir)
         }
@@ -330,6 +341,23 @@ mod tests {
     }
 
     #[test]
+    fn a_different_server_generation_never_receives_the_launch_body() {
+        let mut greeting = vec![VERSION];
+        greeting.extend_from_slice(&[3; 16]);
+        let mut stream = io::Cursor::new(greeting.clone());
+        let mut sent_to = None;
+        let err = forward(
+            (&mut stream, Some([4; 16])),
+            b"private argument",
+            &mut sent_to,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(stream.into_inner(), greeting);
+        assert!(sent_to.is_none());
+    }
+
+    #[test]
     fn retry_is_acknowledged_once_and_full_queue_refuses() {
         let fixture = Fixture::new();
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -343,17 +371,23 @@ mod tests {
                 .unwrap();
         let mut sent_to = None;
         for _ in 0..2 {
-            forward(
-                platform::client(&base, DEADLINE).unwrap(),
-                &message,
-                &mut sent_to,
-            )
-            .unwrap();
+            let deadline = Instant::now() + DEADLINE;
+            let client = loop {
+                match platform::client(&base, deadline.saturating_duration_since(Instant::now())) {
+                    Err(e)
+                        if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                    {
+                        thread::sleep(POLL)
+                    }
+                    result => break result.unwrap(),
+                }
+            };
+            forward(client, &message, &mut sent_to).unwrap();
         }
         assert!(elect_at(&fixture.0, "test", &fixture.launch()).is_err());
         assert_eq!(receiver.try_iter().collect::<Vec<_>>(), [fixture.launch()]);
         drop(server);
-        assert!(!base.with_extension("sock").exists());
+        assert!(!base.with_extension(platform::ENDPOINT_EXTENSION).exists());
         drop(fixture.primary());
     }
 
@@ -391,9 +425,9 @@ mod tests {
         // The owning process remains alive with a bound socket. Kill it without running Drop.
         drop(children);
         let base = fixture.0.join(key("test"));
-        assert!(base.with_extension("sock").exists());
+        assert!(base.with_extension(platform::ENDPOINT_EXTENSION).exists());
         drop(fixture.primary());
-        assert!(!base.with_extension("sock").exists());
+        assert!(!base.with_extension(platform::ENDPOINT_EXTENSION).exists());
     }
 
     #[test]
@@ -421,7 +455,10 @@ mod tests {
     #[test]
     fn stale_cleanup_preserves_unexpected_files() {
         let fixture = Fixture::new();
-        let path = fixture.0.join(key("test")).with_extension("sock");
+        let path = fixture
+            .0
+            .join(key("test"))
+            .with_extension(platform::ENDPOINT_EXTENSION);
         fs::write(&path, "keep").unwrap();
         assert!(elect_at(&fixture.0, "test", &fixture.launch()).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "keep");

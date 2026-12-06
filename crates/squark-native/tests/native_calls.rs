@@ -478,13 +478,13 @@ fn only_enabled_modules_receive_the_applicable_launches_in_order() {
         cwd: None,
         targets: vec![OpenTarget::Url("notes://open/1".into())],
     };
-    dispatcher.shell_event(&ShellEvent::Activation(activation.clone()));
+    assert!(dispatcher.shell_event(&ShellEvent::Activation(activation.clone())));
     activation.id = 2;
     activation.source = ActivationSource::SecondLaunch;
-    dispatcher.shell_event(&ShellEvent::Activation(activation.clone()));
+    assert!(dispatcher.shell_event(&ShellEvent::Activation(activation.clone())));
     activation.id = 3;
     activation.targets.clear();
-    dispatcher.shell_event(&ShellEvent::Activation(activation));
+    assert!(dispatcher.shell_event(&ShellEvent::Activation(activation)));
     assert_eq!(
         receive.try_iter().collect::<Vec<_>>(),
         [("open", 1), ("open", 2), ("second", 2), ("second", 3)]
@@ -502,4 +502,31 @@ async fn an_unconfigured_host_exposes_no_initial_activation_or_instance() {
         Err(squark_native::ShellError::Unsupported)
     );
     assert!(!app.single_instance().enabled().await);
+}
+
+#[test]
+fn receipt_requires_a_matching_enabled_callback_to_return() {
+    use squark_native::{Activation, ActivationSource, OpenTarget, bridge::ShellEvent};
+    let broken = Module::new("broken").on_open(|_, _| panic!("test panic"));
+    let disabled = Module::new("disabled").on_open(|_, _| {});
+    let second = Module::new("second").on_second_launch(|_, _| {});
+    let owner = dispatcher([broken, disabled, second]);
+    owner.start(
+        Arc::new(Host::default()),
+        &["broken".into(), "second".into()],
+    );
+    let mut activation = Activation {
+        id: 1,
+        source: ActivationSource::Initial,
+        argv: vec![],
+        cwd: None,
+        targets: vec![],
+    };
+    assert!(!owner.shell_event(&ShellEvent::Activation(activation.clone())));
+    activation
+        .targets
+        .push(OpenTarget::Url("notes://open".into()));
+    assert!(!owner.shell_event(&ShellEvent::Activation(activation.clone())));
+    activation.source = ActivationSource::SecondLaunch;
+    assert!(owner.shell_event(&ShellEvent::Activation(activation)));
 }
