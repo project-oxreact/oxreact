@@ -238,3 +238,33 @@ fn handwritten_commands_require_a_description_only_when_enabled() {
         "{error}"
     );
 }
+
+#[cfg(feature = "type-export")]
+#[test]
+fn colliding_explicit_phase_names_report_both_module_paths() {
+    mod left {
+        #[squark_native::wire_type]
+        #[derive(serde::Serialize)]
+        #[serde(rename = "Document")]
+        pub struct First {
+            #[serde(default)]
+            pub x: String,
+        }
+    }
+    mod right {
+        #[squark_native::wire_type]
+        #[derive(serde::Serialize)]
+        #[serde(rename = "Document")]
+        pub struct Second {
+            #[serde(default)]
+            pub y: bool,
+        }
+    }
+    let module = squark_native::Module::new("both")
+        .event(squark_native::Event::<left::First>::new("first"))
+        .event(squark_native::Event::<right::Second>::new("second"));
+    let error = squark_native::types::describe(vec![module], &["both".into()]).unwrap_err();
+    for part in ["Document_", "::left", "::right"] {
+        assert!(error.contains(part), "{error}");
+    }
+}
