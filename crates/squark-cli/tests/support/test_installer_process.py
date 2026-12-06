@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""Regression checks for a hung tool and a descendant that inherits output."""
+"""Regression checks for the installer fixture's process deadlines and CI guard."""
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,6 +13,23 @@ from installer_process import run_captured
 
 
 class InstallerProcessTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
+    def test_signing_fixture_refuses_to_start_outside_ci(self):
+        env = os.environ.copy()
+        env.pop("RUNNER_TEMP", None)  # The guard must run before fixture setup.
+        env.pop("GITHUB_ACTIONS", None)
+        for value in (None, "false", "TRUE"):
+            with self.subTest(value=value):
+                if value is not None:
+                    env["GITHUB_ACTIONS"] = value
+                result = run_captured(["pwsh", "-NoProfile", "-NonInteractive", "-Command",
+                                       "try { & ./scripts/check-windows-installer.ps1 } "
+                                       "catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"],
+                                      step=f"Check CI guard with GITHUB_ACTIONS={value}", env=env, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(b"changes the machine trust store and runs only on CI runners", result.stderr)
+                self.assertEqual(result.stdout, b"")
+
     def test_parent_exit_is_enough_even_if_descendant_keeps_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp) / "release"

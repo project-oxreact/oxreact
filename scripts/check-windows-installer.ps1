@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: MIT
+# Run only on disposable GitHub Actions runners. This fixture temporarily adds
+# its public signing certificate to the machine trust store.
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -cne 'true') {
+    throw 'check-windows-installer.ps1 changes the machine trust store and runs only on CI runners'
+}
 $fixture = Join-Path $env:RUNNER_TEMP ("sq-sign-" + [guid]::NewGuid())
 $support = 'crates/squark-cli/tests/support'
 $previousPath = $env:PATH
