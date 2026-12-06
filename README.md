@@ -229,8 +229,11 @@ each `@strange-quark/cli-<os>-<cpu>` package.
 
 ## Building from source
 
-Only needed when developing Strange Quark itself or building custom native
-modules from a source checkout (app users only need Node.js >= 22.18.0):
+Use these steps to develop Strange Quark itself. App authors can install the
+npm CLI and build Rust modules using the matching release source. See the
+[native module prerequisites](docs/native-modules.md#what-you-need).
+
+For a framework checkout, install the following tools:
 
 - **Linux** with a Vulkan driver, `pkg-config`, and fontconfig headers
   (`libfontconfig1-dev` on Debian/Ubuntu); **macOS 12+** with Xcode command

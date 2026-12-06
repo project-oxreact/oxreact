@@ -146,7 +146,7 @@ Links the app's own Rust into its runtime. See
 | --- | --- | --- | --- |
 | `crate` | string | | The native module crate's directory, relative to the app's directory. Its library's `modules()` returns `Vec<squark_native::Module>` |
 | `modules` | string[] | `[]` | The modules the page may call; calls to any other fail |
-| `squarkSource` | string | `$SQUARK_SOURCE_DIR` | A Strange Quark source checkout to build the app runtime from, relative to the app's directory |
+| `squarkSource` | string | Verified release source | Override the runtime source with a local checkout, relative to the app or absolute. Takes precedence over `SQUARK_SOURCE_DIR` |
 | `features` | string[] | `[]` | Cargo features of the crate to enable |
 | `defaultFeatures` | boolean | `true` | Whether the crate's default features stay on |
 
@@ -182,6 +182,14 @@ Runs the app's build, then packs its output into a native app.
 | `--skip-app-build` | Don't run the app's build command; pack what is there |
 | `--include-sourcemaps` | Pack `.map` files too |
 | `--developer-hooks` | Enable developer hooks for this build, such as a harness that drives the executable via `--test-control` |
+
+### `squark types [dir]`
+
+Generate `squark-native.d.ts` in the app directory for the configured native
+crate and enabled modules. Use `--config <file>` to select a config and
+`--out <file>` to select an output path relative to the current directory.
+`--check` returns a nonzero status if the declarations are missing or stale.
+See [Typed commands and events](native-modules.md#typed-commands-and-events).
 
 ### `squark dev [dir]`
 
@@ -258,7 +266,10 @@ Lists and validates what is in a `.sqpak`, a packed app or a `document.bin`.
 | --- | --- | --- |
 | `SQUARK_BIN` | the `strange-quark` package | A `squark` binary to run instead of the installed one |
 | `SQUARK_RUNTIME_BIN` | `squark` | A `squark-runtime` to pack onto or run, like `--runtime` |
-| `SQUARK_SOURCE_DIR` | `squark` | A source checkout for native module builds, like `native.squarkSource` |
+| `SQUARK_SOURCE_DIR` | `squark` | Use a source checkout when `native.squarkSource` is unset |
+| `SQUARK_SOURCE_ARCHIVE` | `squark` | Local release tarball to verify against the installed CLI pin and extract into the source cache |
+| `SQUARK_RUNTIME_SOURCE_MANIFEST` | `squark` | Select the trusted runtime-source descriptor for a standalone CLI. The packaged CLI reads `runtime-source.json` beside its executable |
+| `CARGO_NET_OFFLINE=true` | `squark`, Cargo | Use a verified cached source or local source input and resolve Cargo dependencies offline. See [offline builds](native-modules.md#source-cache-and-offline-builds) |
 | `SQUARK_VITE_PLUGIN` | `squark dev` | An `@strange-quark/vite-plugin` directory (or its `dev-main.js`) to use instead of the one in `node_modules` |
 | `SQUARK_CONSOLE=1` | the runtime | Print `console` output to stderr in a built app (it is always on in `squark dev`) |
 | `SQUARK_GPU_ADAPTER` | the runtime | Adapter preference: `auto` (default), `hardware`, or `software`. Overridden by `--gpu-adapter` |
