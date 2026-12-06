@@ -145,7 +145,6 @@ impl From<bitreader::BitReaderError> for Error {
     #[cfg_attr(debug_assertions, track_caller)]
     fn from(err: bitreader::BitReaderError) -> Self {
         log::warn!("bitreader: {err}");
-        debug_assert!(!matches!(err, bitreader::BitReaderError::TooManyBitsForType { .. })); // bug
         Self::InvalidData("truncated bits")
     }
 }
@@ -683,7 +682,9 @@ fn read_box_header<T: ReadBytesExt>(src: &mut T) -> Result<BoxHeader> {
     } else {
         None
     };
-    assert!(offset <= size);
+    if offset > size {
+        return Err(Error::InvalidData("box header offset past its size"));
+    }
     Ok(BoxHeader { name, size, offset })
 }
 
@@ -721,7 +722,9 @@ fn skip_box_content<T: Read>(src: &mut BMFFBox<T>) -> Result<()> {
             .checked_sub(header.offset)
             .ok_or(Error::InvalidData("header offset > size"))?
     };
-    assert_eq!(to_skip, src.bytes_left());
+    if to_skip != src.bytes_left() {
+        return Err(Error::InvalidData("box size does not match its content"));
+    }
     skip(src, to_skip)
 }
 
@@ -1179,7 +1182,6 @@ fn read_pixi<T: Read>(src: &mut BMFFBox<T>) -> Result<ArrayVec<u8, 16>> {
     let num_channels = usize::from(src.read_u8()?);
     let mut channels = ArrayVec::new();
     channels.extend((0..num_channels.min(channels.capacity())).map(|_| 0));
-    debug_assert_eq!(num_channels, channels.len());
     src.read_exact(&mut channels).map_err(|_| Error::InvalidData("invalid num_channels"))?;
 
     check_parser_state(&src.content)?;
@@ -1395,7 +1397,6 @@ fn check_parser_state<T>(left: &Take<T>) -> Result<(), Error> {
     if limit == 0 {
         Ok(())
     } else {
-        debug_assert_eq!(0, limit, "bad parser state bytes left");
         Err(Error::InvalidData("unread box content or bad parser sync"))
     }
 }
