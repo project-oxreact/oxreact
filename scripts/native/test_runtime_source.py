@@ -30,6 +30,7 @@ class RuntimeSourceTest(unittest.TestCase):
             for required in ("Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml",
                              "THIRD_PARTY_NOTICES.txt", "crates/squark-host/build.rs",
                              "crates/squark-host/tests/native_windows.rs",
+                             "vendor/rav1d/Cargo.toml", "vendor/avif-parse/Cargo.toml",
                              "vendor/stylo/PATCHES.md", "vendor/parley_engine/PATCHES.md",
                              "packages/@strange-quark/dom/dist/linux-menu.js"):
                 self.assertIn(required, files)
