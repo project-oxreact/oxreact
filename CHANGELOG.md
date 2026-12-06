@@ -12,6 +12,156 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+This release is about distribution: what `squark build` produces can go
+straight to end users. Each platform gets an installer with a documented
+signing path, and apps can update themselves from signed releases. Native
+modules build without a Strange Quark checkout. Apps get the desktop shell
+features they usually need when migrating from Tauri or Electron: tray
+items, notifications, global shortcuts, deep links and file associations,
+single-instance locking and saved window state. When no GPU backend works,
+the app explains why instead of failing silently.
+
+### Added
+
+- **Installers for every desktop platform.** On a matching host OS and
+  architecture, `squark build` writes an installer to the `installers/`
+  directory beside the runnable: a self-contained AppImage on Linux x64
+  and arm64, a drag-to-Applications DMG on macOS, and a per-user NSIS
+  installer on Windows (NSIS 3.11 is needed to build it). `--dry-run`
+  shows the planned installer path and target, and `--no-installer`
+  builds only the runnable. AppImages carry a desktop entry, plus MIME
+  metadata for the URL schemes and file associations the app declares.
+  Registering them with the Linux desktop is optional and manual. Mac
+  bundles declare their URL and file handlers, and the Windows installer
+  registers handlers and a Start-menu shortcut whose AppUserModelID is
+  `distribution.identifier`, so the app keeps one identity through
+  packaging, desktop integration and updates. See
+  [docs/distribution.md](docs/distribution.md).
+- **Signing and notarization.** Mac releases can be signed with a
+  Developer ID, and the app and DMG notarized and stapled. A universal
+  build serves both Mac updater targets from the same signed bundle.
+  Windows releases can Authenticode-sign the app, the uninstaller and the
+  setup. Silent Windows upgrades accept a bounded `/WAITPID=<pid>` and an
+  explicit `/RELAUNCH`.
+- **Application updates.** An app with an `updater` section in
+  `squark.config` can check for, download, verify and install signed
+  releases, strict SemVer upgrades only. Releases are signed with
+  ML-DSA-65 (FIPS 204), and the signature covers the app identifier,
+  target, version, size and SHA-256. `updater.publicKeys` accepts one to
+  four keys, so a backup key kept offline can sign the release that moves
+  users to a new key set (`publicKey` is the one-key shorthand). Linux
+  replaces the AppImage or standalone executable and can relaunch it,
+  macOS swaps the `.app` from a verified archive, and Windows runs the
+  per-user installer silently. `squark update keygen`, `archive`, `sign`
+  and `manifest` produce the release. `squark build --artifacts-json
+  <file>` records the build's outputs for `squark update sign
+  --from-artifacts <file>`, which signs the AppImage and the Windows setup
+  directly and, on macOS, archives the signed `.app` as `.app.tar.gz` and
+  signs that once per target. Pages use `native.updater` and Rust modules
+  `App::updater()`. See [docs/updater.md](docs/updater.md).
+- **Native modules without a checkout.** Add `squark-native = "0.5"` to the
+  module's `Cargo.toml`, set `native.crate` to its directory and list the
+  modules the app uses in `native.modules`, then run `squark dev` or
+  `squark build`. The installed CLI downloads the runtime source for its
+  exact version, verifies its SHA-256 and caches it for other apps; the
+  module and runtime build with the release's Rust toolchain and locked
+  dependencies. For offline builds, preinstall the pinned Rust toolchain,
+  the platform SDK, the npm and Cargo dependencies and the matching V8
+  archive, set `CARGO_NET_OFFLINE=true`, and point `SQUARK_SOURCE_ARCHIVE`
+  at the release tarball or reuse the verified source cache. Runtime-source
+  downloads honour `HTTPS_PROXY` and `NO_PROXY`.
+- **Typed native commands and events.** `squark types` generates
+  `squark-native.d.ts` for the modules and Cargo features an app enables.
+  Include it in the app's `tsconfig.json` and TypeScript checks calls to
+  `invoke` and `listen` from `strange-quark/native`: command names,
+  arguments, results and event payloads. Rust modules can register an
+  `Event<P>` and check the payload when sending with `emit_typed`.
+  `squark types --check` catches missing or stale declarations in CI.
+- **Reusable native modules.** A module crate can depend on the public
+  `squark-native` API and re-export its registrations through `modules()`.
+  See [Publish a reusable module](docs/native-modules.md#publish-a-reusable-module).
+- **Deep links, file associations and single-instance apps.** Declare
+  `shell.urlSchemes` or `shell.fileAssociations` to receive matching URLs
+  and documents in JavaScript or Rust, from the initial launch or from
+  later opens (including Finder opens on macOS). A second invocation of the
+  executable forwards the operands after `--` and its working directory to
+  the running app, which can request focus. `shell.singleInstance` enables
+  the single-instance part on its own.
+- **System tray items** on macOS, Windows, and Linux desktops with a
+  StatusNotifier watcher and tray host. Pages and Rust modules create tray
+  items, update their icons, tooltips and menus, and handle clicks, with
+  the click position where the platform provides it, and menu commands.
+  Closing the owning window removes its items.
+- **Desktop notifications.** The page `Notification` API and Rust
+  notification handles show notifications on Linux (when a notification
+  service is running), from signed app bundles on macOS once notification
+  permission is granted, and as toasts under the app's Start-menu identity
+  on Windows when installed with the per-user installer. While running,
+  apps can handle clicks and dismissals, replace a notification by reusing
+  a nonempty tag, and close it. On Linux, click events need a notification
+  service that supports actions.
+- **Global shortcuts.** Register a key combination and receive presses and
+  releases while another app has focus. On Wayland, shortcuts need the
+  desktop's GlobalShortcuts portal, which can report the trigger the user
+  chose. X11, macOS and Windows register directly and report registration
+  conflicts. Closing the document releases its shortcuts.
+- **Saved window state.** With `shell.windowState: true`, the primary
+  window comes back with its size, position, maximized and fullscreen
+  state on launch, and a top-level window with an explicit label restores
+  when the app opens it again, unless the app passes an explicit size.
+  Windows opened with `window.open()` and other unlabelled windows are not
+  saved. A missing monitor falls back to the nearest one and the window is
+  kept on screen; Wayland restores size and state and leaves placement to
+  the compositor. Pages use `native.windowState.save()` and `.restore()`,
+  Rust modules `save_state()` and `restore_state()`.
+- **Tauri 2 desktop APIs and plugins** through `@strange-quark/tauri`:
+  deep links (`getCurrent`, `onOpenUrl`), `@tauri-apps/api/tray`
+  (`TrayIcon.new` with click actions, `setIcon`, `setTooltip` and
+  `close`), notification, global-shortcut, window-state (size, position,
+  maximized and fullscreen, when `shell.windowState` is on) and updater.
+  Rust cores can reuse their tray menus and handle second launches with the
+  sender's operands and working directory.
+- **GPU backend fallback and an error dialog.** At startup the runtime
+  tries backends in platform order (Windows: Direct3D 12, Vulkan, then
+  WARP; Linux: Vulkan, OpenGL ES, then lavapipe; macOS: Metal) until one
+  presents a first frame; on Linux and Windows the window stays hidden
+  meanwhile. If none works, it writes a diagnostic report to stderr and,
+  in an interactive run, shows a native error dialog with platform advice,
+  the failed backends and a button that copies the details.
+  `SQUARK_GPU_BACKEND` and `SQUARK_GPU_ADAPTER` override the choice. See
+  [docs/configuration.md](docs/configuration.md#graphics-backends-and-fallback).
+- **AVIF images** in `<img>`, CSS `background-image` and `image-set()`,
+  `data:` URIs, Canvas 2D `drawImage` and `createImageBitmap`: 8-, 10- and
+  12-bit, 4:0:0 to 4:4:4, straight alpha, limited and full range,
+  BT.601/709/2020, and PQ/HLG converted to SDR, honouring `irot` and
+  `imir`. Files with premultiplied alpha are treated as broken images.
+  `<picture>` and `srcset` source selection are not supported yet, so a
+  `<picture>` shows its `<img src>`.
+
+### Changed
+
+- **Built apps disable three developer and test hooks by default.** The
+  test-control endpoint, the alternate pack argument and the
+  `SQUARK_OPEN_EXTERNAL_COMMAND` override are off in apps made by
+  `squark build`. Pass `--developer-hooks` or set `build.developerHooks`
+  for test builds; the bare development runtime keeps them.
+  Cross-packing a macOS bundle on Linux or Windows now needs `rcodesign`.
+- **A smaller Linux runtime.** The x86_64 Linux runtime is linked with
+  identical-code folding, which takes about 5.6 MB off it. A packed
+  Excalidraw is 101.5 MiB, close to 0.4's 100.9 MiB.
+- **Lower peak memory on Linux with a cold GPU driver cache.** With glibc,
+  the runtime caps malloc at four arenas and returns freed memory to the
+  system once input has stopped for a second. With an empty driver shader
+  cache this lowers the Excalidraw peak by about 110 MiB; with a warm
+  cache the difference is within measurement noise. A `MALLOC_ARENA_MAX`
+  or `glibc.malloc.arena_max` tunable set by the user is left alone.
+
+### Fixed
+
+- **Native builds on Windows** treat a directory's short and long names as
+  the same Cargo dependency; a temporary path such as `C:\Users\RUNNER~1`
+  could cause a package collision.
+
 ## [0.4.0] - 2026-12-04
 
 0.4.0 is for apps with more than one view: several native windows that
