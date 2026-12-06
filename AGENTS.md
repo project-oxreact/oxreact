@@ -71,9 +71,10 @@ issue that says exactly what you need.
   its URL and document selectors with `NSAppleEventManager`; Windows `window/win32_menu.rs` to attach and detach
   a muda menu on the live winit HWND on its owning thread; Linux
   `drop_wayland.rs` to attach a private `wl_data_device` queue to winit's
-  `wl_display` and read `wl_surface` object IDs; and Windows/macOS
+  `wl_display` and read `wl_surface` object IDs; Windows/macOS
   `drop_cursor.rs` to query the live cursor position on an OS file drop (X11
-  uses safe `x11rb`). In `squark-assets`, the only opt-in is the `ffi` module
+  uses safe `x11rb`); and Linux glibc `memory.rs` to call `mallopt` and
+  `malloc_trim`, which std does not wrap. In `squark-assets`, the only opt-in is the `ffi` module
   in `src/avif.rs`, which calls rav1d's C ABI (`dav1d_*`); the crate root stays
   denied. Every `unsafe` block or `unsafe fn` impl carries a `// SAFETY:`
   comment. Prefer a maintained safe crate, `bytemuck` and safe wgpu APIs; a

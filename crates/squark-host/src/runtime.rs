@@ -87,6 +87,7 @@ const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES.txt
 /// runtime passes `None`.
 pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
     crate::process_start();
+    crate::memory::configure_arenas();
     let args = Args::parse();
     if args.third_party_notices {
         // A closed pipe or, for a Windows GUI app run without a redirect, a

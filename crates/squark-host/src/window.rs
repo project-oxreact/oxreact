@@ -256,6 +256,7 @@ pub(crate) fn run_window_detailed(
         linux_error_dialog: None,
         show_error_dialog,
         dialog_shown: false,
+        memory: crate::memory::Trimmer::new(Instant::now()),
         native,
         updater,
         windows: WindowRegistry::new(),
@@ -657,6 +658,25 @@ impl ViewportState {
 
 type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 
+/// Events that come from the person at the keyboard, pointer or touch surface,
+/// as opposed to the window system's own bookkeeping (redraws, resizes).
+fn is_user_input(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::KeyboardInput { .. }
+            | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::Ime(_)
+            | WindowEvent::CursorMoved { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::PinchGesture { .. }
+            | WindowEvent::PanGesture { .. }
+            | WindowEvent::Touch(_)
+            | WindowEvent::HoveredFile(_)
+            | WindowEvent::DroppedFile(_)
+    )
+}
+
 struct App {
     #[cfg(target_os = "linux")]
     shortcuts: Option<Arc<crate::shell::shortcuts::Service>>,
@@ -677,6 +697,7 @@ struct App {
     linux_error_dialog: Option<crate::error_dialog::LinuxCpuDialog>,
     show_error_dialog: bool,
     dialog_shown: bool,
+    memory: crate::memory::Trimmer,
     request: WindowRequest,
     pack: Arc<Pack>,
     icon: Option<winit::window::Icon>,
@@ -1222,6 +1243,11 @@ impl ApplicationHandler<Event> for App {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = events;
+        if is_user_input(&event) {
+            self.memory.input(Instant::now());
+        } else {
+            self.memory.activity();
+        }
         if let Some(window) = self.windows.by_native_id(id) {
             #[cfg(target_os = "macos")]
             let focused = matches!(event, WindowEvent::Focused(true)).then(|| window.address());
@@ -1236,6 +1262,12 @@ impl ApplicationHandler<Event> for App {
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
+        // A test-control command stands in for a person at the keyboard.
+        if matches!(event, Event::Control(_)) {
+            self.memory.input(Instant::now());
+        } else {
+            self.memory.activity();
+        }
         match event {
             #[cfg(any(target_os = "macos", windows))]
             Event::DesktopShortcut(message) => {
@@ -1553,6 +1585,7 @@ impl ApplicationHandler<Event> for App {
         }
         let now = Instant::now();
         let next = self.windows.before_wait(|window| window.before_wait(now));
+        let next = [next, self.memory.poll(now)].into_iter().flatten().min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
