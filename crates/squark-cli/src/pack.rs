@@ -375,7 +375,7 @@ struct PackNativeManifest<'a> {
 #[derive(Serialize)]
 struct PackUpdaterManifest<'a> {
     endpoint: &'a str,
-    public_key: &'a str,
+    public_keys: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -462,11 +462,10 @@ pub(crate) fn pack_directory_with(
     });
     let updater = match updater {
         Some(cfg) => {
-            squark_updater::UpdaterConfig::parse(&cfg.endpoint, &cfg.public_key)
-                .map_err(|err| CliError::Usage(format!("invalid updater config: {err}")))?;
+            let checked = cfg.validate()?;
             Some(PackUpdaterManifest {
                 endpoint: &cfg.endpoint,
-                public_key: &cfg.public_key,
+                public_keys: checked.public_keys.encode(),
             })
         }
         None => None,
@@ -954,4 +953,112 @@ fn align_up_u64(value: u64, align: u64) -> Option<u64> {
     debug_assert!(align.is_power_of_two());
     let mask = align - 1;
     value.checked_add(mask).map(|v| v & !mask)
+}
+
+#[cfg(test)]
+mod updater_tests {
+    use super::*;
+    use crate::config::RawUpdaterConfig;
+    use squark_updater::SecretKey;
+
+    fn key(seed: u8) -> String {
+        SecretKey::from_seed([seed; 32]).public_key().encode()
+    }
+
+    fn pack_with(updater: &RawUpdaterConfig) -> Result<Vec<u8>, CliError> {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        fs::create_dir(&web).unwrap();
+        fs::write(web.join("index.html"), "<!doctype html><p>updater</p>").unwrap();
+        let out = dir.path().join("app.sqpak");
+        pack_directory_with(
+            &PackOptions {
+                web_dir: web,
+                html_path: None,
+                out_sqpak: Some(out.clone()),
+                out_binary: None,
+                runtime_binary: None,
+                include_sourcemaps: false,
+                app_name: Some("updater-demo".to_owned()),
+                skip_other_html: false,
+                window: None,
+                network_allow: Vec::new(),
+                extra_assets: Vec::new(),
+                native_modules: Vec::new(),
+                prelude: None,
+                icons: None,
+            },
+            None,
+            None,
+            None,
+            false,
+            Some(updater),
+        )?;
+        Ok(fs::read(out).unwrap())
+    }
+
+    fn contains(haystack: &[u8], needle: &str) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    }
+
+    #[test]
+    fn the_pack_embeds_the_key_list_in_order_for_either_config_spelling() {
+        let (primary, backup) = (key(1), key(2));
+        let endpoint = "https://updates.example.com/latest.json".to_owned();
+
+        let list = pack_with(&RawUpdaterConfig {
+            endpoint: endpoint.clone(),
+            public_key: None,
+            public_keys: Some(vec![primary.clone(), format!(" {backup} ")]),
+        })
+        .unwrap();
+        assert!(contains(&list, &endpoint));
+        assert!(contains(&list, &primary));
+        assert!(contains(&list, &backup));
+        assert!(contains(&list, "\"public_keys\""));
+        let position = |needle: &str| {
+            list.windows(needle.len())
+                .position(|window| window == needle.as_bytes())
+                .unwrap()
+        };
+        assert!(
+            position(&primary) < position(&backup),
+            "keys keep their order"
+        );
+
+        // A single `publicKey` is embedded as a list of one.
+        let single = pack_with(&RawUpdaterConfig {
+            endpoint,
+            public_key: Some(primary.clone()),
+            public_keys: None,
+        })
+        .unwrap();
+        assert!(contains(&single, &primary));
+        assert!(contains(&single, "\"public_keys\""));
+        assert!(!contains(&single, "\"public_key\""));
+        assert!(!contains(&single, &backup));
+    }
+
+    #[test]
+    fn the_pack_refuses_a_bad_key_list() {
+        let endpoint = "https://updates.example.com/latest.json".to_owned();
+        let k = key(1);
+        for (public_key, public_keys) in [
+            (Some(k.clone()), Some(vec![k.clone()])),
+            (None, None),
+            (None, Some(Vec::new())),
+            (None, Some(vec![k.clone(), k.clone()])),
+            (None, Some((1..=5).map(key).collect())),
+            (None, Some(vec![k.clone(), "ml-dsa-65:AAAA".to_owned()])),
+        ] {
+            let result = pack_with(&RawUpdaterConfig {
+                endpoint: endpoint.clone(),
+                public_key,
+                public_keys,
+            });
+            assert!(matches!(result, Err(CliError::Usage(_))));
+        }
+    }
 }

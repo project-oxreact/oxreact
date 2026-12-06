@@ -60,7 +60,24 @@ pub struct RawSquarkConfig {
 #[serde(rename_all = "camelCase")]
 pub struct RawUpdaterConfig {
     pub endpoint: String,
-    pub public_key: String,
+    /// One public key. Give this or `public_keys`, not both.
+    #[serde(default)]
+    pub public_key: Option<String>,
+    /// One to four public keys; a signature from any one is accepted.
+    #[serde(default)]
+    pub public_keys: Option<Vec<String>>,
+}
+
+impl RawUpdaterConfig {
+    /// Check the section as the runtime will read it.
+    pub fn validate(&self) -> Result<squark_updater::UpdaterConfig, CliError> {
+        squark_updater::UpdaterConfig::parse(
+            &self.endpoint,
+            self.public_key.as_deref(),
+            self.public_keys.as_deref(),
+        )
+        .map_err(|err| CliError::Usage(format!("invalid updater config: {err}")))
+    }
 }
 
 /// `native`: the app's native modules (architecture §13).
@@ -158,8 +175,7 @@ impl ProjectConfig {
             None => RawSquarkConfig::default(),
         };
         if let Some(updater) = &raw.updater {
-            squark_updater::UpdaterConfig::parse(&updater.endpoint, &updater.public_key)
-                .map_err(|err| CliError::Usage(format!("invalid updater config: {err}")))?;
+            updater.validate()?;
         }
         let app_name = raw
             .name

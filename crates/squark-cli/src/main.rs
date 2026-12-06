@@ -462,7 +462,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 if let Some(pub_path) = &summary.public_key_path {
                     println!("wrote public key to {}", pub_path.display());
                 }
-                println!("public key (add to squark.config updater.publicKey):");
+                println!(
+                    "public key (list it in squark.config updater.publicKeys, with a backup key):"
+                );
                 println!("{}", summary.public_key);
                 eprintln!("Keep the private key file out of version control and out of app packs.");
                 Ok(())

@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::{
     UpdaterError,
-    crypto::{PublicKey, Signature, SignedPayload, encode_sha256_hex, parse_sha256_hex},
+    crypto::{PublicKeys, Signature, SignedPayload, encode_sha256_hex, parse_sha256_hex},
 };
 
 /// Maximum release manifest JSON payload accepted by the updater (256 KiB).
@@ -129,17 +129,26 @@ pub fn validate_https_url(raw: &str) -> Result<Url, UpdaterError> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdaterConfig {
     pub endpoint: Url,
-    pub public_key: PublicKey,
+    pub public_keys: PublicKeys,
 }
 
 impl UpdaterConfig {
-    pub fn parse(endpoint: &str, public_key: &str) -> Result<Self, UpdaterError> {
-        let endpoint = validate_https_url(endpoint)?;
-        let public_key = PublicKey::parse(public_key)?;
+    /// Check an `updater` section as `squark.config` writes it: an endpoint,
+    /// and exactly one of `publicKey` and `publicKeys`.
+    pub fn parse<S: AsRef<str>>(
+        endpoint: &str,
+        public_key: Option<&str>,
+        public_keys: Option<&[S]>,
+    ) -> Result<Self, UpdaterError> {
         Ok(Self {
-            endpoint,
-            public_key,
+            endpoint: validate_https_url(endpoint)?,
+            public_keys: PublicKeys::from_config(public_key, public_keys)?,
         })
+    }
+
+    /// The section as a pack records it: the endpoint and the list of keys.
+    pub fn from_keys(endpoint: &str, public_keys: &[String]) -> Result<Self, UpdaterError> {
+        Self::parse(endpoint, None, Some(public_keys))
     }
 }
 
@@ -292,7 +301,7 @@ pub fn evaluate_manifest(
     app_id: &str,
     current_version: &Version,
     target: Target,
-    public_key: &PublicKey,
+    public_keys: &PublicKeys,
 ) -> Result<Option<VerifiedUpdate>, UpdaterError> {
     if app_id.trim().is_empty() {
         return Err(UpdaterError::Config(
@@ -337,7 +346,7 @@ pub fn evaluate_manifest(
         size: entry.size,
         sha256,
     };
-    public_key.verify_payload(&payload, &signature)?;
+    public_keys.verify_payload(&payload, &signature)?;
 
     Ok(Some(VerifiedUpdate {
         app: app_id.to_owned(),

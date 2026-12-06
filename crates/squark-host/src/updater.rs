@@ -190,7 +190,7 @@ struct ManifestDistribution {
 #[derive(Deserialize)]
 struct ManifestUpdater {
     endpoint: String,
-    public_key: String,
+    public_keys: Vec<String>,
 }
 
 /// Resolved identity and updater config read from `/__squark/manifest.json`.
@@ -208,7 +208,7 @@ impl PackUpdaterSpec {
         let updater = parsed.updater?;
         let dist = parsed.distribution?;
         let current_version = Version::parse(&dist.version).ok()?;
-        let config = UpdaterConfig::parse(&updater.endpoint, &updater.public_key).ok()?;
+        let config = UpdaterConfig::from_keys(&updater.endpoint, &updater.public_keys).ok()?;
         Some(Self {
             app_id: dist.identifier,
             current_version,
@@ -286,7 +286,7 @@ impl UpdaterService {
             &self.spec.app_id,
             &self.spec.current_version,
             self.target,
-            &self.spec.config.public_key,
+            &self.spec.config.public_keys,
         )?
         else {
             return Ok(None);
@@ -394,7 +394,7 @@ impl UpdaterService {
             // marking the staged file eligible for install().
             self.spec
                 .config
-                .public_key
+                .public_keys
                 .verify_payload(&verified.payload(), &verified.signature)?;
 
             on_progress(UpdateProgress::Finished);
@@ -442,7 +442,7 @@ impl UpdaterService {
         let file = File::open(&staged_path)?;
         squark_updater::verify_reader(
             file,
-            &self.spec.config.public_key,
+            &self.spec.config.public_keys,
             &verified.payload(),
             &verified.signature,
             MAX_ARTIFACT_BYTES,
@@ -756,9 +756,9 @@ mod tests {
         let spec = PackUpdaterSpec {
             app_id: app_id.to_owned(),
             current_version: Version::parse("1.0.0").unwrap(),
-            config: UpdaterConfig::parse(
+            config: UpdaterConfig::from_keys(
                 "https://updates.example.com/latest.json",
-                &secret.public_key().encode(),
+                &[secret.public_key().encode()],
             )
             .unwrap(),
         };
@@ -833,9 +833,9 @@ mod tests {
         let spec = PackUpdaterSpec {
             app_id: app_id.to_owned(),
             current_version: Version::parse("1.0.0").unwrap(),
-            config: UpdaterConfig::parse(
+            config: UpdaterConfig::from_keys(
                 "https://updates.example.com/latest.json",
-                &secret.public_key().encode(),
+                &[secret.public_key().encode()],
             )
             .unwrap(),
         };
@@ -919,9 +919,9 @@ mod tests {
         let spec = PackUpdaterSpec {
             app_id: app_id.to_owned(),
             current_version: Version::parse("1.0.0").unwrap(),
-            config: UpdaterConfig::parse(
+            config: UpdaterConfig::from_keys(
                 "https://updates.example.com/latest.json",
-                &secret.public_key().encode(),
+                &[secret.public_key().encode()],
             )
             .unwrap(),
         };
@@ -1049,6 +1049,11 @@ mod tests {
         /// An installed 1.0.0 AppImage and a service whose manifest host serves
         /// `manifest` and whose file host serves `file`.
         fn installed(secret: &SecretKey, manifest: Vec<u8>, file: &[u8]) -> Release {
+            installed_accepting(&[secret.public_key().encode()], manifest, file)
+        }
+
+        /// As [`installed`], for an app whose pack lists `public_keys`.
+        fn installed_accepting(public_keys: &[String], manifest: Vec<u8>, file: &[u8]) -> Release {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let appimage = dir.path().join("Notes.AppImage");
@@ -1057,9 +1062,9 @@ mod tests {
             let spec = PackUpdaterSpec {
                 app_id: APP.to_owned(),
                 current_version: Version::parse("1.0.0").unwrap(),
-                config: UpdaterConfig::parse(
+                config: UpdaterConfig::from_keys(
                     "https://updates.example.com/latest.json",
-                    &secret.public_key().encode(),
+                    public_keys,
                 )
                 .unwrap(),
             };
@@ -1139,6 +1144,53 @@ mod tests {
                 release.service.install(info.handle, true, &window.sink()),
                 Err(UpdaterError::State(_))
             ));
+        }
+
+        #[test]
+        fn a_pack_that_lists_two_keys_installs_a_release_signed_by_the_second_and_refuses_an_unlisted_signer()
+         {
+            let primary = SecretKey::from_seed([0x50; 32]);
+            let backup = SecretKey::from_seed([0x51; 32]);
+            let stranger = SecretKey::from_seed([0x52; 32]);
+            let listed = [primary.public_key().encode(), backup.public_key().encode()];
+
+            // The list is read from the pack's manifest the way the runtime reads it.
+            let pack_manifest = serde_json::json!({
+                "distribution": { "identifier": APP, "version": "1.0.0" },
+                "updater": {
+                    "endpoint": "https://updates.example.com/latest.json",
+                    "public_keys": listed,
+                },
+            });
+            let spec = PackUpdaterSpec::from_manifest(Some(&pack_manifest)).expect("a valid spec");
+            assert_eq!(spec.config.public_keys.encode(), listed);
+
+            // A release signed by the second key installs.
+            let manifest =
+                make_signed_manifest(&backup, APP, Target::LinuxX86_64, "2.0.0", NEW_BYTES);
+            let release = installed_accepting(&listed, manifest, NEW_BYTES);
+            let info = release.service.check(None, &[]).unwrap().unwrap();
+            release.service.download(info.handle, |_| {}).unwrap();
+            let window = RecordedWindow::default();
+            release
+                .service
+                .install(info.handle, true, &window.sink())
+                .unwrap();
+            assert_eq!(fs::read(&release.appimage).unwrap(), NEW_BYTES);
+
+            // A release signed by a key the pack does not list is never offered,
+            // and the installed app is untouched.
+            let manifest =
+                make_signed_manifest(&stranger, APP, Target::LinuxX86_64, "2.0.0", NEW_BYTES);
+            let release = installed_accepting(&listed, manifest, NEW_BYTES);
+            assert!(matches!(
+                release.service.check(None, &[]),
+                Err(UpdaterError::Signature(_))
+            ));
+            assert_eq!(
+                fs::read(&release.appimage).unwrap(),
+                b"#!/bin/sh\n# notes 1.0.0\n"
+            );
         }
 
         #[test]

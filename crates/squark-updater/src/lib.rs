@@ -11,9 +11,9 @@ pub use archive::{
     MAX_ARCHIVE_ENTRIES, MAX_EXTRACTED_BYTES, create_app_archive, extract_app_archive,
 };
 pub use crypto::{
-    BoundedHasher, PUBLIC_KEY_LEN, PUBLIC_KEY_PREFIX, PublicKey, SECRET_SEED_PREFIX, SEED_LEN,
-    SIGNATURE_LEN, SIGNATURE_PREFIX, SIGNING_CONTEXT, SecretKey, Signature, SignedPayload,
-    encode_sha256_hex, hash_reader, parse_sha256_hex, verify_reader,
+    BoundedHasher, MAX_PUBLIC_KEYS, PUBLIC_KEY_LEN, PUBLIC_KEY_PREFIX, PublicKey, PublicKeys,
+    SECRET_SEED_PREFIX, SEED_LEN, SIGNATURE_LEN, SIGNATURE_PREFIX, SIGNING_CONTEXT, SecretKey,
+    Signature, SignedPayload, encode_sha256_hex, hash_reader, parse_sha256_hex, verify_reader,
 };
 pub use error::UpdaterError;
 pub use install::{
@@ -80,7 +80,7 @@ mod tests {
 
         verify_reader(
             Cursor::new(artifact),
-            &parsed_public,
+            &PublicKeys::single(parsed_public.clone()),
             &payload,
             &parsed_sig,
             MAX_ARTIFACT_BYTES,
@@ -104,7 +104,7 @@ mod tests {
         // Tampered bytes fail hash check.
         let err = verify_reader(
             Cursor::new(b"tampered release payloa"),
-            &public,
+            &PublicKeys::single(public.clone()),
             &payload,
             &sig,
             MAX_ARTIFACT_BYTES,
@@ -115,7 +115,7 @@ mod tests {
         // Truncated bytes fail size check.
         let err = verify_reader(
             Cursor::new(b"short"),
-            &public,
+            &PublicKeys::single(public.clone()),
             &payload,
             &sig,
             MAX_ARTIFACT_BYTES,
@@ -191,7 +191,7 @@ mod tests {
             "org.example.app",
             &Version::parse("1.1.0").unwrap(),
             Target::LinuxX86_64,
-            &public,
+            &PublicKeys::single(public.clone()),
         )
         .unwrap()
         .expect("update should be available");
@@ -205,7 +205,7 @@ mod tests {
                 "org.example.app",
                 &Version::parse("1.2.0").unwrap(),
                 Target::LinuxX86_64,
-                &public,
+                &PublicKeys::single(public.clone()),
             )
             .unwrap()
             .is_none()
@@ -218,7 +218,7 @@ mod tests {
                 "org.example.app",
                 &Version::parse("2.0.0").unwrap(),
                 Target::LinuxX86_64,
-                &public,
+                &PublicKeys::single(public.clone()),
             )
             .unwrap()
             .is_none()
@@ -241,7 +241,7 @@ mod tests {
                 "org.example.app",
                 &Version::parse("1.1.0").unwrap(),
                 Target::LinuxX86_64,
-                &public,
+                &PublicKeys::single(public.clone()),
             ),
             Err(UpdaterError::Manifest(_))
         ));
@@ -255,7 +255,7 @@ mod tests {
                 "org.example.app",
                 &Version::parse("1.1.0").unwrap(),
                 Target::LinuxX86_64,
-                &public,
+                &PublicKeys::single(public.clone()),
             ),
             Err(UpdaterError::SizeExceeded { .. })
         ));
@@ -271,15 +271,175 @@ mod tests {
     #[test]
     fn config_rejects_non_https_and_credentials_and_unknown_key_prefix() {
         let public = SecretKey::from_seed([7u8; SEED_LEN]).public_key().encode();
-        assert!(UpdaterConfig::parse("https://updates.example.com/latest.json", &public).is_ok());
-        assert!(UpdaterConfig::parse("http://updates.example.com/latest.json", &public).is_err());
-        assert!(
-            UpdaterConfig::parse("https://user:pass@updates.example.com/latest.json", &public)
-                .is_err()
+        let parse =
+            |endpoint: &str, key: &str| UpdaterConfig::parse::<&str>(endpoint, Some(key), None);
+        assert!(parse("https://updates.example.com/latest.json", &public).is_ok());
+        assert!(parse("http://updates.example.com/latest.json", &public).is_err());
+        assert!(parse("https://user:pass@updates.example.com/latest.json", &public).is_err());
+        assert!(parse("https://updates.example.com/latest.json", "ed25519:AAAA").is_err());
+    }
+
+    fn key(seed: u8) -> SecretKey {
+        SecretKey::from_seed([seed; SEED_LEN])
+    }
+
+    fn signed_manifest(secret: &SecretKey, artifact: &[u8]) -> ReleaseManifest {
+        let (payload, sig) = sign_artifact(
+            secret,
+            "org.example.app",
+            Target::LinuxX86_64,
+            "1.2.0",
+            artifact,
         );
-        assert!(
-            UpdaterConfig::parse("https://updates.example.com/latest.json", "ed25519:AAAA")
-                .is_err()
+        let mut platforms = BTreeMap::new();
+        platforms.insert(
+            "linux-x86_64".to_owned(),
+            PlatformArtifact {
+                url: "https://downloads.example.com/app.AppImage".to_owned(),
+                sha256: encode_sha256_hex(&payload.sha256),
+                size: artifact.len() as u64,
+                signature: sig.encode(),
+            },
         );
+        ReleaseManifest {
+            version: "1.2.0".to_owned(),
+            pub_date: None,
+            notes: None,
+            platforms,
+        }
+    }
+
+    fn evaluate(
+        manifest: &ReleaseManifest,
+        keys: &PublicKeys,
+    ) -> Result<Option<VerifiedUpdate>, UpdaterError> {
+        evaluate_manifest(
+            manifest,
+            "org.example.app",
+            &Version::parse("1.1.0").unwrap(),
+            Target::LinuxX86_64,
+            keys,
+        )
+    }
+
+    #[test]
+    fn a_release_signed_by_any_listed_key_is_accepted_and_by_none_is_refused() {
+        let artifact = b"release bytes";
+        let primary = key(1);
+        let backup = key(2);
+        let stranger = key(3);
+        let listed = PublicKeys::new(vec![primary.public_key(), backup.public_key()]).unwrap();
+
+        // Signed with the first key, and with the second key.
+        for signer in [&primary, &backup] {
+            let manifest = signed_manifest(signer, artifact);
+            let verified = evaluate(&manifest, &listed).unwrap().expect("offered");
+            assert_eq!(verified.version, Version::parse("1.2.0").unwrap());
+            // The staged-file check accepts the same signature.
+            verify_reader(
+                Cursor::new(artifact),
+                &listed,
+                &verified.payload(),
+                &verified.signature,
+                MAX_ARTIFACT_BYTES,
+            )
+            .unwrap();
+        }
+
+        // A key that is not listed is refused, by the manifest check and by the
+        // staged-file check, and the error names how many keys were tried.
+        let manifest = signed_manifest(&stranger, artifact);
+        let error = evaluate(&manifest, &listed).unwrap_err();
+        assert!(
+            matches!(&error, UpdaterError::Signature(m) if m.contains("any of the 2 accepted keys")),
+            "{error}"
+        );
+        let verified = evaluate(&manifest, &PublicKeys::single(stranger.public_key()))
+            .unwrap()
+            .unwrap();
+        let error = verify_reader(
+            Cursor::new(artifact),
+            &listed,
+            &verified.payload(),
+            &verified.signature,
+            MAX_ARTIFACT_BYTES,
+        )
+        .unwrap_err();
+        assert!(matches!(error, UpdaterError::Signature(_)));
+
+        // One listed key is the same as the single-key form, with its message.
+        let error = evaluate(&manifest, &PublicKeys::single(primary.public_key())).unwrap_err();
+        assert!(
+            matches!(&error, UpdaterError::Signature(m) if m == "ML-DSA-65 signature did not match payload"),
+            "{error}"
+        );
+
+        // Listing a key does not weaken the other checks: a valid signature
+        // from a listed key still cannot be moved to another file.
+        let manifest = signed_manifest(&backup, artifact);
+        let verified = evaluate(&manifest, &listed).unwrap().unwrap();
+        let error = verify_reader(
+            Cursor::new(b"other bytes!!"),
+            &listed,
+            &verified.payload(),
+            &verified.signature,
+            MAX_ARTIFACT_BYTES,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            UpdaterError::HashMismatch { .. } | UpdaterError::SizeMismatch { .. }
+        ));
+    }
+
+    #[test]
+    fn the_key_list_is_validated() {
+        let encoded: Vec<String> = (1..=5)
+            .map(|seed| key(seed).public_key().encode())
+            .collect();
+        let endpoint = "https://updates.example.com/latest.json";
+
+        // One to MAX_PUBLIC_KEYS distinct keys.
+        for count in 1..=MAX_PUBLIC_KEYS {
+            let config = UpdaterConfig::parse(endpoint, None, Some(&encoded[..count])).unwrap();
+            assert_eq!(config.public_keys.len(), count);
+            assert_eq!(config.public_keys.encode(), encoded[..count]);
+        }
+        assert_eq!(MAX_PUBLIC_KEYS, 4);
+        let error = UpdaterConfig::parse(endpoint, None, Some(&encoded[..5])).unwrap_err();
+        assert!(error.to_string().contains("at most 4"), "{error}");
+
+        // Empty, duplicated, malformed or foreign-scheme entries.
+        let empty: [&str; 0] = [];
+        assert!(UpdaterConfig::parse(endpoint, None, Some(&empty)).is_err());
+        let duplicated = [
+            encoded[0].clone(),
+            encoded[1].clone(),
+            format!(" {} ", encoded[0]),
+        ];
+        let error = UpdaterConfig::parse(endpoint, None, Some(&duplicated)).unwrap_err();
+        assert!(error.to_string().contains("repeats"), "{error}");
+        let error = UpdaterConfig::parse(
+            endpoint,
+            None,
+            Some(&[encoded[0].as_str(), "ml-dsa-65:AAAA"]),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("public key 2"), "{error}");
+        assert!(UpdaterConfig::parse(endpoint, None, Some(&["ed25519:AAAA"])).is_err());
+
+        // Exactly one of publicKey and publicKeys.
+        let both =
+            UpdaterConfig::parse(endpoint, Some(&encoded[0]), Some(&encoded[..1])).unwrap_err();
+        assert!(both.to_string().contains("not both"), "{both}");
+        let neither = UpdaterConfig::parse::<&str>(endpoint, None, None).unwrap_err();
+        assert!(
+            neither
+                .to_string()
+                .contains("needs publicKey or publicKeys"),
+            "{neither}"
+        );
+        let single = UpdaterConfig::parse::<&str>(endpoint, Some(&encoded[2]), None).unwrap();
+        assert_eq!(single.public_keys.encode(), vec![encoded[2].clone()]);
     }
 }

@@ -790,14 +790,14 @@ mod tests {
                 "org.example.notes",
                 &Version::parse("1.1.0").unwrap(),
                 target,
-                &public,
+                &squark_updater::PublicKeys::single(public.clone()),
             )
             .unwrap()
             .expect("update should verify");
             let file = File::open(&archive_path).unwrap();
             squark_updater::verify_reader(
                 file,
-                &public,
+                &squark_updater::PublicKeys::single(public.clone()),
                 &update.payload(),
                 &update.signature,
                 MAX_ARTIFACT_BYTES,

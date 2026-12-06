@@ -144,6 +144,73 @@ fn project_config_validates_updater_section_and_rejects_http() {
     assert!(ProjectConfig::load(dir.path(), dir.path(), None).is_err());
 }
 
+#[test]
+fn project_config_accepts_a_key_list_and_rejects_bad_ones_before_building() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys: Vec<String> = (1u8..=5)
+        .map(|seed| SecretKey::from_seed([seed; 32]).public_key().encode())
+        .collect();
+    let endpoint = "https://updates.example.com/latest.json";
+    let load = |updater: serde_json::Value| {
+        fs::write(
+            dir.path().join("squark.config.json"),
+            serde_json::json!({ "name": "updater-demo", "updater": updater }).to_string(),
+        )
+        .unwrap();
+        ProjectConfig::load(dir.path(), dir.path(), None)
+    };
+
+    // One to four keys.
+    for count in 1..=4 {
+        let cfg = load(serde_json::json!({ "endpoint": endpoint, "publicKeys": &keys[..count] }))
+            .unwrap();
+        assert_eq!(cfg.raw.updater.unwrap().public_keys.unwrap().len(), count);
+    }
+    // The single-key form still works.
+    assert!(load(serde_json::json!({ "endpoint": endpoint, "publicKey": &keys[0] })).is_ok());
+
+    for (case, updater, message) in [
+        (
+            "both spellings",
+            serde_json::json!({ "endpoint": endpoint, "publicKey": &keys[0], "publicKeys": [&keys[1]] }),
+            "not both",
+        ),
+        (
+            "neither",
+            serde_json::json!({ "endpoint": endpoint }),
+            "needs publicKey or publicKeys",
+        ),
+        (
+            "empty list",
+            serde_json::json!({ "endpoint": endpoint, "publicKeys": [] }),
+            "at least one",
+        ),
+        (
+            "duplicate",
+            serde_json::json!({ "endpoint": endpoint, "publicKeys": [&keys[0], &keys[1], &keys[0]] }),
+            "repeats",
+        ),
+        (
+            "five keys",
+            serde_json::json!({ "endpoint": endpoint, "publicKeys": &keys[..5] }),
+            "at most 4",
+        ),
+        (
+            "malformed key",
+            serde_json::json!({ "endpoint": endpoint, "publicKeys": [&keys[0], "ml-dsa-65:AAAA"] }),
+            "public key 2",
+        ),
+        (
+            "other scheme",
+            serde_json::json!({ "endpoint": endpoint, "publicKeys": ["ed25519:AAAA"] }),
+            "public key 1",
+        ),
+    ] {
+        let error = load(updater).expect_err(case).to_string();
+        assert!(error.contains(message), "{case}: {error}");
+    }
+}
+
 /// Runs `squark` and returns its output, failing the test with stderr on error.
 fn run_ok(args: &[&std::ffi::OsStr], key: Option<&str>) -> std::process::Output {
     let mut command = Command::new(squark_bin());
@@ -163,7 +230,9 @@ fn run_ok(args: &[&std::ffi::OsStr], key: Option<&str>) -> std::process::Output 
 #[test]
 fn sign_from_artifacts_signs_every_build_record_and_verifies_like_an_installed_app() {
     use semver::Version;
-    use squark_updater::{MAX_ARTIFACT_BYTES, PublicKey, Target, evaluate_manifest, verify_reader};
+    use squark_updater::{
+        MAX_ARTIFACT_BYTES, PublicKey, PublicKeys, Target, evaluate_manifest, verify_reader,
+    };
 
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("dist");
@@ -299,13 +368,13 @@ fn sign_from_artifacts_signs_every_build_record_and_verifies_like_an_installed_a
             "org.example.notes",
             &Version::parse("1.0.0").unwrap(),
             target,
-            &public,
+            &PublicKeys::single(public.clone()),
         )
         .unwrap()
         .unwrap_or_else(|| panic!("{target} should have an update"));
         verify_reader(
             fs::File::open(file).unwrap(),
-            &public,
+            &PublicKeys::single(public.clone()),
             &update.payload(),
             &update.signature,
             MAX_ARTIFACT_BYTES,
@@ -318,7 +387,7 @@ fn sign_from_artifacts_signs_every_build_record_and_verifies_like_an_installed_a
                 "org.example.other",
                 &Version::parse("1.0.0").unwrap(),
                 target,
-                &public
+                &PublicKeys::single(public.clone())
             )
             .is_err()
         );
@@ -328,7 +397,7 @@ fn sign_from_artifacts_signs_every_build_record_and_verifies_like_an_installed_a
                 "org.example.notes",
                 &Version::parse("1.1.0").unwrap(),
                 target,
-                &public
+                &PublicKeys::single(public.clone())
             )
             .unwrap()
             .is_none(),
@@ -339,7 +408,7 @@ fn sign_from_artifacts_signs_every_build_record_and_verifies_like_an_installed_a
         assert!(
             verify_reader(
                 fs::File::open(other).unwrap(),
-                &public,
+                &PublicKeys::single(public.clone()),
                 &update.payload(),
                 &update.signature,
                 MAX_ARTIFACT_BYTES

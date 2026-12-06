@@ -242,6 +242,133 @@ impl PublicKey {
     }
 }
 
+/// The most public keys an app can accept.
+///
+/// A primary key, an offline backup key, and room for two more while a key is
+/// being rotated out. Each accepted key is one more thing whose theft lets an
+/// attacker sign an update, so the list stays short; each key is 1952 bytes in
+/// the pack and checking one costs well under a millisecond.
+pub const MAX_PUBLIC_KEYS: usize = 4;
+
+/// The set of public keys an app accepts updates from.
+///
+/// A signature is accepted when any one key in the set verifies it. The set
+/// holds one to [`MAX_PUBLIC_KEYS`] distinct keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicKeys {
+    keys: Vec<PublicKey>,
+}
+
+impl PublicKeys {
+    /// A set of exactly one key.
+    pub fn single(key: PublicKey) -> Self {
+        Self { keys: vec![key] }
+    }
+
+    /// Check and keep a list of keys: not empty, at most [`MAX_PUBLIC_KEYS`],
+    /// no key twice.
+    pub fn new(keys: Vec<PublicKey>) -> Result<Self, UpdaterError> {
+        if keys.is_empty() {
+            return Err(UpdaterError::Config(
+                "updater public keys must list at least one key".to_owned(),
+            ));
+        }
+        if keys.len() > MAX_PUBLIC_KEYS {
+            return Err(UpdaterError::Config(format!(
+                "updater accepts at most {MAX_PUBLIC_KEYS} public keys, got {}",
+                keys.len()
+            )));
+        }
+        for (index, key) in keys.iter().enumerate() {
+            if keys[..index].contains(key) {
+                return Err(UpdaterError::Config(format!(
+                    "updater public key {} repeats an earlier key",
+                    index + 1
+                )));
+            }
+        }
+        Ok(Self { keys })
+    }
+
+    /// Parse prefixed key strings (`ml-dsa-65:<base64>`) and check the list as
+    /// [`PublicKeys::new`] does.
+    pub fn parse<S: AsRef<str>>(encoded: &[S]) -> Result<Self, UpdaterError> {
+        let mut keys = Vec::with_capacity(encoded.len().min(MAX_PUBLIC_KEYS + 1));
+        for (index, key) in encoded.iter().enumerate() {
+            keys.push(PublicKey::parse(key.as_ref()).map_err(|error| match error {
+                UpdaterError::Config(message) => {
+                    UpdaterError::Config(format!("updater public key {}: {message}", index + 1))
+                }
+                other => other,
+            })?);
+        }
+        Self::new(keys)
+    }
+
+    /// Resolve the two spellings a config offers: `publicKey` (one key) or
+    /// `publicKeys` (a list). Exactly one must be given.
+    pub fn from_config<S: AsRef<str>>(
+        public_key: Option<&str>,
+        public_keys: Option<&[S]>,
+    ) -> Result<Self, UpdaterError> {
+        match (public_key, public_keys) {
+            (Some(_), Some(_)) => Err(UpdaterError::Config(
+                "updater takes publicKey or publicKeys, not both".to_owned(),
+            )),
+            (Some(key), None) => Ok(Self::single(PublicKey::parse(key)?)),
+            (None, Some(keys)) => Self::parse(keys),
+            (None, None) => Err(UpdaterError::Config(
+                "updater needs publicKey or publicKeys".to_owned(),
+            )),
+        }
+    }
+
+    pub fn as_slice(&self) -> &[PublicKey] {
+        &self.keys
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// Encode every key as `ml-dsa-65:<base64>`, in order.
+    pub fn encode(&self) -> Vec<String> {
+        self.keys.iter().map(PublicKey::encode).collect()
+    }
+
+    /// Verify a signature over a canonical [`SignedPayload`]: accepted when
+    /// any one key in the set verifies it.
+    pub fn verify_payload(
+        &self,
+        payload: &SignedPayload,
+        signature: &Signature,
+    ) -> Result<(), UpdaterError> {
+        let mut first_error = None;
+        for key in &self.keys {
+            match key.verify_payload(payload, signature) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        match (first_error, self.keys.len()) {
+            (Some(error), 1) => Err(error),
+            (Some(UpdaterError::Signature(_)), count) => Err(UpdaterError::Signature(format!(
+                "ML-DSA-65 signature did not match payload under any of the {count} accepted keys"
+            ))),
+            (Some(error), _) => Err(error),
+            (None, _) => Err(UpdaterError::Config(
+                "updater has no public keys".to_owned(),
+            )),
+        }
+    }
+}
+
 /// ML-DSA-65 signature over a canonical [`SignedPayload`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct Signature {
@@ -405,7 +532,7 @@ pub fn hash_reader(mut reader: impl Read, max_bytes: u64) -> Result<(u64, [u8; 3
 /// Verify a streamed artifact's exact byte size, SHA-256 digest, and ML-DSA-65 signature.
 pub fn verify_reader(
     reader: impl Read,
-    public_key: &PublicKey,
+    public_keys: &PublicKeys,
     payload: &SignedPayload,
     signature: &Signature,
     max_bytes: u64,
@@ -416,7 +543,7 @@ pub fn verify_reader(
             actual: payload.size,
         });
     }
-    public_key.verify_payload(payload, signature)?;
+    public_keys.verify_payload(payload, signature)?;
     let (actual_size, actual_sha256) = hash_reader(reader, max_bytes)?;
     if actual_size != payload.size {
         return Err(UpdaterError::SizeMismatch {
