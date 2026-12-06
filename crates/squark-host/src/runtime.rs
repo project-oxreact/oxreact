@@ -10,12 +10,14 @@ use std::{
 use std::sync::Arc;
 
 use clap::Parser;
+use squark_gpu::{BackendAttempt, FailureStage, GpuSelectionConfig, GraphicsError, TargetPlatform};
 use squark_types::native::NativeDispatcher;
 use squark_types::pack::runtime_hooks::RuntimeHooks;
 
 use crate::{
-    GpuAdapter, ScreenshotRequest, WindowRequest, render_headless, run_headless_control,
-    window::run_window_with_operands,
+    GpuAdapter, ScreenshotRequest, WindowRequest, error_dialog, render_headless,
+    run_headless_control,
+    window::{WindowRunError, run_window_detailed},
 };
 
 #[derive(Debug, Parser)]
@@ -45,8 +47,8 @@ struct Args {
     title: Option<String>,
     #[arg(long, default_value_t = 1.0)]
     dpr: f64,
-    #[arg(long, default_value = "auto")]
-    gpu_adapter: GpuAdapter,
+    #[arg(long)]
+    gpu_adapter: Option<GpuAdapter>,
     #[arg(long, hide = true, conflicts_with = "screenshot")]
     exit_after_first_frame: bool,
     /// Enable the local test-control socket.
@@ -95,13 +97,24 @@ pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let automated = args.screenshot || args.test_control.is_some();
-    match run(args, native) {
+    let automated = args.screenshot || args.test_control.is_some() || args.exit_after_first_frame;
+    match run(args, native, automated) {
         Ok(()) => match crate::requested_exit_code() {
             0 => ExitCode::SUCCESS,
             code => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         },
-        Err(error) => {
+        Err(RunError::Graphics {
+            app_name,
+            error,
+            dialog_shown,
+        }) => {
+            if !dialog_shown {
+                eprintln!("{}", error.diagnostic_report(&app_name));
+                let _ = error_dialog::present_graphics_error(&app_name, &error, automated);
+            }
+            ExitCode::FAILURE
+        }
+        Err(RunError::Other(error)) => {
             let message = format!("squark-runtime: {error}");
             eprintln!("{message}");
             if !automated && !has_stderr() {
@@ -110,6 +123,37 @@ pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+enum RunError {
+    Graphics {
+        app_name: String,
+        error: GraphicsError,
+        dialog_shown: bool,
+    },
+    Other(Box<dyn std::error::Error>),
+}
+
+impl<E: std::error::Error + 'static> From<E> for RunError {
+    fn from(error: E) -> Self {
+        Self::Other(Box::new(error))
+    }
+}
+
+fn resolve_gpu_config(cli: Option<GpuAdapter>) -> Result<GpuSelectionConfig, GraphicsError> {
+    GpuSelectionConfig::from_env(cli).map_err(|reason| GraphicsError {
+        platform: TargetPlatform::current(),
+        config: GpuSelectionConfig::new(cli.unwrap_or(GpuAdapter::Auto)),
+        attempts: vec![BackendAttempt {
+            backend: None,
+            tier: None,
+            adapter_name: None,
+            device_type: None,
+            driver: None,
+            stage: FailureStage::Config,
+            reason,
+        }],
+    })
 }
 
 /// Whether stderr reaches anything. A GUI-subsystem process started from
@@ -161,23 +205,37 @@ fn bundle_pack(input: &Path) -> Option<PathBuf> {
 fn run(
     args: Args,
     native: Option<Arc<dyn NativeDispatcher>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    args.validate_hooks(RuntimeHooks::current())?;
+    automated: bool,
+) -> Result<(), RunError> {
+    args.validate_hooks(RuntimeHooks::current())
+        .map_err(|reason| RunError::Other(reason.into()))?;
     if !args.activation.is_empty() && (args.headless || args.screenshot) {
-        return Err("desktop activation requires a window".into());
+        return Err(RunError::Other("desktop activation requires a window".into()));
     }
     let input = match args.input {
         Some(path) => path,
         None => env::current_exe()?,
     };
     let input = bundle_pack(&input).unwrap_or(input);
+    let gpu_config = match resolve_gpu_config(args.gpu_adapter) {
+        Ok(config) => config,
+        Err(error) => {
+            let app_name = args.title.unwrap_or_else(|| "squark-runtime".to_owned());
+            return Err(RunError::Graphics {
+                app_name,
+                error,
+                dialog_shown: false,
+            });
+        }
+    };
+    let gpu_adapter = gpu_config.preference;
     if let Some(out) = args.out {
         let png = render_headless(ScreenshotRequest {
             input,
             width: args.width.unwrap_or(800),
             height: args.height.unwrap_or(600),
             dpr: args.dpr,
-            gpu_adapter: args.gpu_adapter,
+            gpu_adapter,
             native: None,
         })?;
         fs::write(out, png)?;
@@ -188,7 +246,7 @@ fn run(
                 width: args.width.unwrap_or(800),
                 height: args.height.unwrap_or(600),
                 dpr: args.dpr,
-                gpu_adapter: args.gpu_adapter,
+                gpu_adapter,
                 native,
             },
             args.test_control
@@ -196,19 +254,33 @@ fn run(
                 .expect("clap requires --test-control"),
         )?;
     } else {
-        run_window_with_operands(
+        run_window_detailed(
             WindowRequest {
                 input,
                 width: args.width,
                 height: args.height,
                 title: args.title,
-                gpu_adapter: args.gpu_adapter,
+                gpu_adapter,
                 exit_after_first_frame: args.exit_after_first_frame,
                 test_control: args.test_control,
                 native,
             },
             args.activation,
-        )?;
+            Some(gpu_config),
+            !automated,
+        )
+        .map_err(|error| match error {
+            WindowRunError::Host(host) => RunError::Other(Box::new(host)),
+            WindowRunError::Graphics {
+                app_name,
+                error,
+                dialog_shown,
+            } => RunError::Graphics {
+                app_name,
+                error,
+                dialog_shown,
+            },
+        })?;
     }
     Ok(())
 }
@@ -254,10 +326,10 @@ mod tests {
                     .chain(["--", "notes://open"]),
             )
             .unwrap();
-            assert_eq!(
-                run(args, None).unwrap_err().to_string(),
-                "desktop activation requires a window"
-            );
+            let Err(RunError::Other(error)) = run(args, None, true) else {
+                panic!("desktop activation in an automated mode must fail before opening a pack");
+            };
+            assert_eq!(error.to_string(), "desktop activation requires a window");
         }
     }
 }

@@ -47,8 +47,14 @@ muda = { version = "=0.20.0", default-features = false }
 
 # The control socket checks its peer's uid with SO_PEERCRED; Wayland file drops
 # attach a non-blocking wl_data_device queue and X11 queries pointer coordinates.
+# Startup graphics error dialogs fall back to CPU rendering via softbuffer and
+# parley/swash when zenity and kdialog are unavailable.
 [target.'cfg(target_os = "linux")'.dependencies]
+fontique.workspace = true
+parley.workspace = true
 rustix = { version = "1.1", features = ["event", "fs", "net", "pipe", "process"] }
+softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+swash = "=0.2.10"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-sys = { version = "0.31", features = ["client"] }

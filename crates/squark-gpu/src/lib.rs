@@ -3,6 +3,7 @@
 //! per platform: Vulkan on Linux, Metal on macOS, Direct3D 12 on Windows.
 
 mod primitives;
+mod selection;
 mod startup;
 mod static_scene;
 mod window;
@@ -10,6 +11,12 @@ mod window;
 use std::{sync::mpsc, time::Duration};
 
 use primitives::Primitives;
+pub use selection::{
+    AdapterCapabilities, AdapterSource, AdapterSummary, AdapterTier, BackendAttempt, BackendKind,
+    BackendOverride, CandidateSpec, EnumeratedAdapters, FailureStage, GpuSelectionConfig,
+    GraphicsError, SelectedAdapter, StageError, TargetPlatform, candidate_plan, log_selection,
+    select_with_source,
+};
 use squark_paint::display_items::Frame;
 pub use startup::StartupSpan;
 pub use static_scene::{CanvasPixels, StaticRenderer, TileStats};
@@ -47,10 +54,97 @@ pub const fn native_backend_name() -> &'static str {
     }
 }
 
+pub(crate) fn instance_for_backend(
+    backend: BackendKind,
+    display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+) -> wgpu::Instance {
+    let mut descriptor = match display {
+        Some(handle) => wgpu::InstanceDescriptor::new_with_display_handle(handle),
+        None => wgpu::InstanceDescriptor::new_without_display_handle(),
+    };
+    descriptor.backends = backend.to_wgpu();
+    wgpu::Instance::new(descriptor)
+}
+
 fn native_instance() -> wgpu::Instance {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = native_backend();
     wgpu::Instance::new(descriptor)
+}
+
+pub(crate) fn resolve_selection_config(
+    preference: AdapterPreference,
+) -> Result<GpuSelectionConfig, GraphicsError> {
+    let cli = (preference != AdapterPreference::Auto).then_some(preference);
+    GpuSelectionConfig::from_env(cli).map_err(|reason| GraphicsError {
+        platform: TargetPlatform::current(),
+        config: GpuSelectionConfig::new(preference),
+        attempts: vec![BackendAttempt {
+            backend: None,
+            tier: None,
+            adapter_name: None,
+            device_type: None,
+            driver: None,
+            stage: FailureStage::Config,
+            reason,
+        }],
+    })
+}
+
+pub(crate) async fn select_headless_renderer(
+    config: GpuSelectionConfig,
+) -> Result<StaticRenderer, GraphicsError> {
+    struct HeadlessSource;
+
+    impl AdapterSource for HeadlessSource {
+        type Handle = wgpu::Adapter;
+        type Activated = StaticRenderer;
+
+        fn enumerate(
+            &mut self,
+            backend: BackendKind,
+        ) -> Result<EnumeratedAdapters<Self::Handle>, StageError> {
+            let instance = instance_for_backend(backend, None);
+            let adapters = pollster::block_on(instance.enumerate_adapters(backend.to_wgpu()));
+            Ok(adapters
+                .into_iter()
+                .map(|adapter| (AdapterSummary::from_adapter(&adapter, None), adapter))
+                .collect())
+        }
+
+        fn activate(
+            &mut self,
+            _summary: &AdapterSummary,
+            adapter: Self::Handle,
+            is_fallback: bool,
+        ) -> Result<Self::Activated, StageError> {
+            let device_start = crate::StartupSpan::new("device");
+            let (device, queue) = pollster::block_on(connect(&adapter))
+                .map_err(|error| (FailureStage::Device, error.to_string()))?;
+            drop(device_start);
+            StaticRenderer::with_validated_device(&adapter, device, queue, is_fallback)
+        }
+    }
+
+    let mut source = HeadlessSource;
+    let selected = select_with_source(TargetPlatform::current(), config, false, &mut source)?;
+    log_selection(&selected);
+    Ok(selected.activated)
+}
+
+pub(crate) fn adapter_supports_view_formats(adapter: &wgpu::Adapter) -> bool {
+    adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+}
+
+pub(crate) fn scene_view_formats(supports_view_formats: bool) -> &'static [wgpu::TextureFormat] {
+    if supports_view_formats {
+        &[wgpu::TextureFormat::Rgba8UnormSrgb]
+    } else {
+        &[]
+    }
 }
 
 #[derive(Debug)]
@@ -59,12 +153,45 @@ pub struct Renderer {
     queue: wgpu::Queue,
     primitives: Primitives,
     adapter_info: wgpu::AdapterInfo,
+    supports_view_formats: bool,
 }
 
 impl Renderer {
     pub async fn headless() -> Result<Self, Error> {
-        let adapter = Self::adapter(&native_instance(), None).await?;
-        Self::new(&adapter).await
+        let config = resolve_selection_config(AdapterPreference::Auto)?;
+        struct PrimitivesSource;
+
+        impl AdapterSource for PrimitivesSource {
+            type Handle = wgpu::Adapter;
+            type Activated = Renderer;
+
+            fn enumerate(
+                &mut self,
+                backend: BackendKind,
+            ) -> Result<EnumeratedAdapters<Self::Handle>, StageError> {
+                let instance = instance_for_backend(backend, None);
+                let adapters = pollster::block_on(instance.enumerate_adapters(backend.to_wgpu()));
+                Ok(adapters
+                    .into_iter()
+                    .map(|adapter| (AdapterSummary::from_adapter(&adapter, None), adapter))
+                    .collect())
+            }
+
+            fn activate(
+                &mut self,
+                _summary: &AdapterSummary,
+                adapter: Self::Handle,
+                _is_fallback: bool,
+            ) -> Result<Self::Activated, StageError> {
+                pollster::block_on(Renderer::new(&adapter))
+                    .map_err(|error| (FailureStage::Device, error.to_string()))
+            }
+        }
+
+        let mut source = PrimitivesSource;
+        let selected = select_with_source(TargetPlatform::current(), config, false, &mut source)?;
+        log_selection(&selected);
+        Ok(selected.activated)
     }
 
     async fn adapter(
@@ -87,6 +214,7 @@ impl Renderer {
             queue,
             primitives,
             adapter_info: adapter.get_info(),
+            supports_view_formats: adapter_supports_view_formats(adapter),
         })
     }
 
@@ -105,7 +233,7 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            view_formats: scene_view_formats(self.supports_view_formats),
         });
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -251,6 +379,89 @@ mod tests {
     fn vello_accepts_our_wgpu_device() {
         let _make_renderer =
             |device: &wgpu::Device| vello::Renderer::new(device, vello::RendererOptions::default());
+    }
+
+    #[test]
+    fn scene_view_formats_requires_downlevel_view_formats_support() {
+        assert_eq!(
+            super::scene_view_formats(true),
+            &[wgpu::TextureFormat::Rgba8UnormSrgb]
+        );
+        assert!(super::scene_view_formats(false).is_empty());
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    #[test]
+    fn gles_runs_vello_and_static_scene_when_available() {
+        if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::GL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::GL));
+        let Some(adapter) = adapters.into_iter().next() else {
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(crate::connect(&adapter)) else {
+            // Some surfaceless EGL drivers (such as NVIDIA without a display
+            // handle) reject headless device creation; windowed fallback uses
+            // the event loop's display handle.
+            return;
+        };
+
+        let scope_val = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope_int = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let mut vello = vello::Renderer::new(&device, squark_canvas::vello_options(&device))
+            .expect("vello::Renderer::new failed on GL");
+        let mut scene = vello::Scene::new();
+        scene.fill(
+            vello::peniko::Fill::NonZero,
+            vello::kurbo::Affine::IDENTITY,
+            vello::peniko::Color::from_rgba8(255, 0, 0, 255),
+            None,
+            &vello::kurbo::Rect::new(0.0, 0.0, 32.0, 32.0),
+        );
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("gles vello probe"),
+            size: crate::extent(32, 32),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        vello
+            .render_to_texture(
+                &device,
+                &queue,
+                &scene,
+                &view,
+                &vello::RenderParams {
+                    base_color: vello::peniko::Color::TRANSPARENT,
+                    width: 32,
+                    height: 32,
+                    antialiasing_method: vello::AaConfig::Area,
+                },
+            )
+            .expect("vello render_to_texture failed on GL");
+        let rgba = crate::readback_rgba(&device, &queue, &target).expect("readback failed");
+        let _canvas = squark_canvas::Renderer::new(&device, &queue)
+            .expect("squark_canvas::Renderer::new failed on GL");
+        let _static_renderer =
+            crate::StaticRenderer::with_device(&adapter, device.clone(), queue.clone());
+        let err_int = pollster::block_on(scope_int.pop());
+        let err_val = pollster::block_on(scope_val.pop());
+        assert!(err_int.is_none(), "GL internal error: {err_int:?}");
+        assert!(err_val.is_none(), "GL validation error: {err_val:?}");
+        assert_eq!(
+            &rgba[(16 * 32 + 16) * 4..(16 * 32 + 16) * 4 + 4],
+            &[255, 0, 0, 255]
+        );
     }
 }
 

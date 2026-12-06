@@ -42,6 +42,7 @@ pub(crate) fn connect() -> (DocumentPipeline, RenderPipeline, Arc<HitSnapshots>)
         hits: Arc::clone(&hits),
         mouse: PresentedMouse::default(),
         receiver,
+        startup_resources: Some(Vec::new()),
         bars: crate::scrollbar_input::ScrollbarInput::new(Arc::clone(&scroll)),
         input: InputQueue::new(scroll),
     };
@@ -78,6 +79,9 @@ pub(crate) struct RenderPipeline {
     hits: Arc<HitSnapshots>,
     mouse: PresentedMouse,
     receiver: mpsc::Receiver<ResourceMessage>,
+    /// Resources drained before the first frame presents, retained briefly so
+    /// a pre-first-frame GPU backend fallback can replay them onto a new device.
+    startup_resources: Option<Vec<ResourceMessage>>,
     pub input: InputQueue,
     bars: crate::scrollbar_input::ScrollbarInput,
 }
@@ -114,7 +118,22 @@ pub(crate) struct Presentation {
 }
 
 impl RenderPipeline {
-    pub fn read_canvas(&self, renderer: &mut StaticRenderer, request: ReadCanvas) {
+    pub fn clear_startup_resources(&mut self) {
+        self.startup_resources = None;
+    }
+
+    pub fn replay_startup_resources(&self, renderer: &mut StaticRenderer) -> Result<(), HostError> {
+        if let Some(resources) = &self.startup_resources
+            && !resources.is_empty()
+        {
+            renderer
+                .apply_resources(resources.iter().cloned())
+                .map_err(|error| failure("GpuError", error))?;
+        }
+        Ok(())
+    }
+
+    pub fn read_canvas(&mut self, renderer: &mut StaticRenderer, request: ReadCanvas) {
         let pending = request
             .through
             .0
@@ -122,8 +141,12 @@ impl RenderPipeline {
         // ResourceSender publishes its watermark after enqueuing. The
         // captured prefix is already readable, even while the document is
         // blocked inside its readback call and has no committed frame.
+        let batch: Vec<ResourceMessage> = self.receiver.try_iter().take(pending as usize).collect();
+        if let Some(log) = &mut self.startup_resources {
+            log.extend(batch.iter().cloned());
+        }
         let pixels = renderer
-            .apply_resources(self.receiver.try_iter().take(pending as usize))
+            .apply_resources(batch)
             .and_then(|_| {
                 renderer.read_document_canvas(
                     request.document,
@@ -216,9 +239,17 @@ impl RenderPipeline {
         paced: bool,
     ) -> Result<Option<LatchedFrame<'_>>, HostError> {
         let viewport = tick.viewport;
-        let applied = renderer
-            .drain_resources(&self.receiver)
-            .map_err(|error| failure("GpuError", error))?;
+        let applied = if let Some(log) = &mut self.startup_resources {
+            let batch: Vec<ResourceMessage> = self.receiver.try_iter().collect();
+            log.extend(batch.iter().cloned());
+            renderer
+                .apply_resources(batch)
+                .map_err(|error| failure("GpuError", error))?
+        } else {
+            renderer
+                .drain_resources(&self.receiver)
+                .map_err(|error| failure("GpuError", error))?
+        };
         let deadline = (paced
             && self
                 .current()

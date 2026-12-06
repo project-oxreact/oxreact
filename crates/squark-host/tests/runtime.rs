@@ -811,3 +811,59 @@ fn revoked_blob_urls_fail_to_load() {
     }
     run_blob_driver("revoke");
 }
+
+#[test]
+fn gpu_backend_none_fails_with_diagnostic_report_without_hanging() {
+    let out = std::env::temp_dir().join(format!("squark-gpu-none-{}.png", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let run = timeout::output(
+        Command::new(env!("CARGO_BIN_EXE_squark-runtime"))
+            .arg(pack())
+            .arg("--screenshot")
+            .arg("--out")
+            .arg(&out)
+            .env("SQUARK_GPU_BACKEND", "none"),
+        Duration::from_secs(15),
+    )
+    .unwrap();
+    assert!(!run.status.success(), "none backend must fail cleanly");
+    assert!(
+        !out.exists(),
+        "no screenshot should be written on GPU failure"
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("all graphics backends disabled"),
+        "expected structured GPU failure on stderr, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Attempts:"),
+        "expected attempts list on stderr, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn invalid_gpu_backend_env_reports_configuration_error() {
+    let out = std::env::temp_dir().join(format!("squark-gpu-bogus-{}.png", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let run = timeout::output(
+        Command::new(env!("CARGO_BIN_EXE_squark-runtime"))
+            .arg(pack())
+            .arg("--screenshot")
+            .arg("--out")
+            .arg(&out)
+            .env("SQUARK_GPU_BACKEND", "bogus"),
+        Duration::from_secs(15),
+    )
+    .unwrap();
+    assert!(!run.status.success(), "bogus backend override must fail");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("invalid GPU backend override"),
+        "expected configuration error on stderr, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Attempts:"),
+        "expected full diagnostic report on stderr, got:\n{stderr}"
+    );
+}

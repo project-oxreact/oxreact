@@ -24,7 +24,10 @@ use serde::Deserialize;
 use serde_json::json;
 use squark_assets::Pack;
 use squark_compositor::HitSnapshots;
-use squark_gpu::{SharedWindowRenderer, WindowGraphics, WindowSurface};
+use squark_gpu::{
+    BackendKind, FailureStage, GpuSelectionConfig, GraphicsError, SharedWindowRenderer,
+    WindowGraphics, WindowSurface,
+};
 use squark_js::{
     DocumentShutdown,
     document::{DocumentError, DocumentTask, InputResult},
@@ -80,14 +83,35 @@ pub struct WindowRequest {
     pub native: Option<Arc<dyn NativeDispatcher>>,
 }
 
-pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
-    run_window_with_operands(request, Vec::new())
+#[derive(Debug)]
+pub(crate) enum WindowRunError {
+    Host(HostError),
+    Graphics {
+        app_name: String,
+        error: GraphicsError,
+        dialog_shown: bool,
+    },
 }
 
-pub(crate) fn run_window_with_operands(
+impl From<HostError> for WindowRunError {
+    fn from(error: HostError) -> Self {
+        Self::Host(error)
+    }
+}
+
+pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
+    run_window_detailed(request, Vec::new(), None, false).map_err(|error| match error {
+        WindowRunError::Host(host) => host,
+        WindowRunError::Graphics { error, .. } => failure("GpuError", error),
+    })
+}
+
+pub(crate) fn run_window_detailed(
     request: WindowRequest,
     argv: Vec<std::ffi::OsString>,
-) -> Result<(), HostError> {
+    gpu_config: Option<GpuSelectionConfig>,
+    show_error_dialog: bool,
+) -> Result<(), WindowRunError> {
     crate::process_start();
     let setup_start = squark_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(open_pack(&request.input)?);
@@ -123,6 +147,12 @@ pub(crate) fn run_window_with_operands(
         }));
     }
     desktop.listen(events.create_proxy())?;
+    let display_handle = events.owned_display_handle();
+    let graphics = match gpu_config {
+        Some(config) => WindowGraphics::with_config(config),
+        None => WindowGraphics::new(request.gpu_adapter),
+    }
+    .with_display_handle(move || Box::new(display_handle.clone()));
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let icon = crate::icon::load_pack_icon(&pack);
@@ -134,12 +164,16 @@ pub(crate) fn run_window_with_operands(
         menu: macos_menu::AppMenu::new(events.create_proxy()),
         #[cfg(target_os = "linux")]
         wayland_drops: None,
+        #[cfg(target_os = "linux")]
+        linux_error_dialog: None,
+        show_error_dialog,
+        dialog_shown: false,
         native,
         windows: WindowRegistry::new(),
         retiring: HashMap::new(),
         opening: HashMap::new(),
         control_renderers: Default::default(),
-        graphics: Arc::new(WindowGraphics::new(request.gpu_adapter)),
+        graphics: Arc::new(graphics),
         proxy: events.create_proxy(),
         clipboard: MemoryClipboard::default(),
         file_dialogs: FileDialogQueue::default(),
@@ -150,6 +184,7 @@ pub(crate) fn run_window_with_operands(
         entry,
         server: None,
         error: None,
+        graphics_error: None,
     };
     let result = events
         .run_app(&mut app)
@@ -170,8 +205,15 @@ pub(crate) fn run_window_with_operands(
     }
     result?;
     shutdown?;
+    if let Some(error) = app.graphics_error {
+        return Err(WindowRunError::Graphics {
+            app_name: app.settings.title,
+            error,
+            dialog_shown: app.dialog_shown,
+        });
+    }
     if let Some(error) = app.error {
-        return Err(error);
+        return Err(WindowRunError::Host(error));
     }
     drop(app.desktop);
     if app.relaunch {
@@ -336,8 +378,14 @@ enum Event {
         squark_types::native::NativeReply,
     ),
     FirstPresent(WindowAddress),
+    CreateSurface(
+        WindowAddress,
+        BackendKind,
+        mpsc::Sender<Result<WindowSurface, String>>,
+    ),
     Update(WindowAddress, WindowUpdate),
     Failed(WindowAddress, HostError),
+    GraphicsFailed(WindowAddress, GraphicsError),
     DeviceLost(String),
     RenderStopped(WindowAddress),
     RequestClose(WindowAddress),
@@ -478,6 +526,10 @@ struct App {
     menu: macos_menu::AppMenu,
     #[cfg(target_os = "linux")]
     wayland_drops: Option<crate::drop_wayland::WaylandDrops>,
+    #[cfg(target_os = "linux")]
+    linux_error_dialog: Option<crate::error_dialog::LinuxCpuDialog>,
+    show_error_dialog: bool,
+    dialog_shown: bool,
     request: WindowRequest,
     pack: Arc<Pack>,
     icon: Option<winit::window::Icon>,
@@ -494,6 +546,7 @@ struct App {
     file_dialogs: FileDialogQueue,
     server: Option<Server>,
     error: Option<HostError>,
+    graphics_error: Option<GraphicsError>,
 }
 
 impl App {
@@ -906,7 +959,16 @@ impl ApplicationHandler<Event> for App {
         }
     }
 
-    fn window_event(&mut self, _events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        #[cfg(target_os = "linux")]
+        if let Some(dialog) = &mut self.linux_error_dialog
+            && dialog.window_id() == id
+        {
+            dialog.window_event(events, event);
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = events;
         if let Some(window) = self.windows.by_native_id(id) {
             #[cfg(target_os = "macos")]
             let focused = matches!(event, WindowEvent::Focused(true)).then(|| window.address());
@@ -999,6 +1061,7 @@ impl ApplicationHandler<Event> for App {
                 self.open(events, options, OpenReply::Native(reply))
             }
             Event::FirstPresent(address) => {
+                self.graphics.mark_presented();
                 let _window_map = squark_gpu::StartupSpan::new("show-window");
                 let primary = self.windows.primary() == Some(address);
                 let Some(window) = self.windows.get_mut(address) else {
@@ -1032,6 +1095,16 @@ impl ApplicationHandler<Event> for App {
                 if self.request.exit_after_first_frame {
                     events.exit();
                 }
+            }
+            Event::CreateSurface(address, backend, reply) => {
+                let result = if let Some(window) = self.windows.get_mut(address) {
+                    self.graphics
+                        .surface_for_backend(backend, Arc::clone(&window.window))
+                        .map_err(|error| error.to_string())
+                } else {
+                    Err("window closed before surface creation".to_owned())
+                };
+                let _ = reply.send(result);
             }
             Event::Update(address, WindowUpdate::WindowOp(WindowOp::RequestClose)) => {
                 self.request_close(address);
@@ -1073,6 +1146,44 @@ impl ApplicationHandler<Event> for App {
                     }
                 }
             }
+            Event::GraphicsFailed(address, error) => {
+                if let Some(reply) = self.opening.remove(&address) {
+                    reply.finish(Err(failure("GpuError", &error)));
+                    self.close(address);
+                } else if self.windows.get_mut(address).is_some() {
+                    self.close(address);
+                    if self.windows.is_empty() {
+                        #[cfg(target_os = "linux")]
+                        if self.show_error_dialog {
+                            eprintln!("{}", error.diagnostic_report(&self.settings.title));
+                            let content =
+                                crate::error_dialog::ErrorDialogContent::from_graphics_error(
+                                    &self.settings.title,
+                                    &error,
+                                );
+                            if crate::error_dialog::try_external_linux_dialog(&content).is_some() {
+                                self.dialog_shown = true;
+                                self.graphics_error = Some(error);
+                                events.exit();
+                                return;
+                            }
+                            if let Some(dialog) =
+                                crate::error_dialog::LinuxCpuDialog::open(events, content)
+                            {
+                                self.dialog_shown = true;
+                                self.graphics_error = Some(error);
+                                self.linux_error_dialog = Some(dialog);
+                                return;
+                            }
+                        }
+                        let _ = self.show_error_dialog;
+                        self.graphics_error = Some(error);
+                        events.exit();
+                    } else {
+                        eprintln!("squark-runtime: window {}: {error}", address.id());
+                    }
+                }
+            }
             Event::DeviceLost(reason) => {
                 self.error = Some(failure(
                     "GpuError",
@@ -1088,7 +1199,14 @@ impl ApplicationHandler<Event> for App {
                     self.error = Some(error);
                     events.exit();
                 }
-                if self.windows.is_empty() && self.retiring.is_empty() && !cfg!(target_os = "macos")
+                #[cfg(target_os = "linux")]
+                let error_dialog_open = self.linux_error_dialog.is_some();
+                #[cfg(not(target_os = "linux"))]
+                let error_dialog_open = false;
+                if self.windows.is_empty()
+                    && self.retiring.is_empty()
+                    && !error_dialog_open
+                    && !cfg!(target_os = "macos")
                 {
                     events.exit();
                 }
@@ -1123,6 +1241,7 @@ impl ApplicationHandler<Event> for App {
         #[cfg(target_os = "linux")]
         {
             self.wayland_drops = None;
+            self.linux_error_dialog = None;
         }
     }
 }
@@ -1214,14 +1333,13 @@ impl Threads {
         system: WindowSystem,
     ) -> Result<Self, HostError> {
         // macOS and winit's Windows backend hand out the window's native
-        // handle only on the main thread. Elsewhere the render thread makes
-        // the surface, off the startup path.
+        // handle only on the main thread. Eagerly try the primary backend's
+        // surface here on the happy path; if it fails or a fallback backend
+        // is needed, run_render requests a surface via Event::CreateSurface.
         let surface = if cfg!(any(target_os = "macos", windows)) {
-            Some(
-                graphics
-                    .surface(window.clone())
-                    .map_err(|error| failure("GpuError", error))?,
-            )
+            graphics
+                .primary_backend()
+                .and_then(|backend| graphics.surface_for_backend(backend, window.clone()).ok())
         } else {
             None
         };
@@ -1298,6 +1416,7 @@ impl Threads {
                     let _ = replies.send(Command::Committed);
                 },
             )
+            .map_err(WorkerError::Host)
         })?;
         *document_thread.lock().unwrap() = Some(document);
         let channel = TickChannel::new(tasks.clone(), wake);
@@ -1385,10 +1504,21 @@ enum Worker {
     Render,
 }
 
+enum WorkerError {
+    Host(HostError),
+    Graphics(GraphicsError),
+}
+
+impl From<HostError> for WorkerError {
+    fn from(error: HostError) -> Self {
+        Self::Host(error)
+    }
+}
+
 fn spawn(
     worker: Worker,
     proxy: &WindowProxy,
-    work: impl FnOnce(&WindowProxy) -> Result<(), HostError> + Send + 'static,
+    work: impl FnOnce(&WindowProxy) -> Result<(), WorkerError> + Send + 'static,
 ) -> Result<JoinHandle<()>, HostError> {
     let proxy = proxy.clone();
     let name = match worker {
@@ -1401,10 +1531,22 @@ fn spawn(
             let error =
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&proxy))) {
                     Ok(result) => result.err(),
-                    Err(_) => Some(failure("ThreadError", format_args!("{name} panicked"))),
+                    Err(_) => Some(WorkerError::Host(failure(
+                        "ThreadError",
+                        format_args!("{name} panicked"),
+                    ))),
                 };
             if let Some(error) = error {
-                let _ = proxy.events.send_event(Event::Failed(proxy.address, error));
+                match error {
+                    WorkerError::Host(error) => {
+                        let _ = proxy.events.send_event(Event::Failed(proxy.address, error));
+                    }
+                    WorkerError::Graphics(error) => {
+                        let _ = proxy
+                            .events
+                            .send_event(Event::GraphicsFailed(proxy.address, error));
+                    }
+                }
             }
             if matches!(worker, Worker::Render) {
                 let _ = proxy.events.send_event(Event::RenderStopped(proxy.address));
@@ -1431,7 +1573,7 @@ fn run_render(
     mut services: RenderServices,
     proxy: &WindowProxy,
     system: WindowSystem,
-) -> Result<(), HostError> {
+) -> Result<(), WorkerError> {
     let mut clock = FrameClock::new(system.self_paced);
     // AppKit redraws arrive after our timer fires. Submission intervals
     // include that delay and feeding them back into the clock compounds it.
@@ -1446,23 +1588,60 @@ fn run_render(
     let Some(first) = start_first_tick(&requests, &mut channel, &mut clock) else {
         return Ok(());
     };
-    let surface = match services.surface.take() {
-        Some(surface) => surface,
-        None => graphics
-            .surface(window.clone())
-            .map_err(|error| failure("GpuError", error))?,
+    let mut initial_surface = services.surface.take();
+    let mut create_surface = |backend: BackendKind| -> Result<WindowSurface, String> {
+        if cfg!(any(target_os = "macos", windows)) {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            proxy
+                .events
+                .send_event(Event::CreateSurface(proxy.address, backend, reply_tx))
+                .map_err(|_| "the app event loop has closed".to_owned())?;
+            reply_rx
+                .recv()
+                .map_err(|_| "window closed while creating graphics surface".to_owned())?
+        } else {
+            graphics
+                .surface_for_backend(backend, Arc::clone(&window))
+                .map_err(|error| error.to_string())
+        }
     };
-    let events = proxy.events.clone();
-    services.gpu = Some(
-        graphics
-            .renderer(surface, first.viewport.device, move |reason| {
-                let _ = events.send_event(Event::DeviceLost(reason));
-            })
-            .map_err(|error| failure("GpuError", error))?,
-    );
+    let mut acquire_renderer = |pipeline: &RenderPipeline,
+                                size: [u32; 2],
+                                timeline: &mut Timeline|
+     -> Result<SharedWindowRenderer, WorkerError> {
+        loop {
+            let events = proxy.events.clone();
+            let mut renderer = graphics
+                .startup_renderer(
+                    initial_surface.take(),
+                    &mut create_surface,
+                    size,
+                    move |reason| {
+                        let _ = events.send_event(Event::DeviceLost(reason));
+                    },
+                )
+                .map_err(WorkerError::Graphics)?;
+            renderer.with_scene(|scene| timeline.set_adapter(scene.adapter_name()));
+            match renderer.with_scene(|scene| pipeline.replay_startup_resources(scene)) {
+                Ok(()) => return Ok(renderer),
+                Err(error) => {
+                    if !graphics.report_first_frame_failure(
+                        renderer,
+                        FailureStage::FirstFrame,
+                        error.to_string(),
+                    ) {
+                        return Err(WorkerError::Host(error));
+                    }
+                }
+            }
+        }
+    };
     let RenderServices { pipeline, gpu, .. } = &mut services;
-    let gpu = gpu.as_mut().unwrap();
-    gpu.with_scene(|scene| timeline.set_adapter(scene.adapter_name()));
+    *gpu = Some(acquire_renderer(
+        pipeline,
+        first.viewport.device,
+        &mut timeline,
+    )?);
     let mut pending = Some(first);
     let mut last_tick = pending;
     let mut viewport = Some(first.viewport);
@@ -1483,7 +1662,10 @@ fn run_render(
     let mut scheduled_deadline = None;
     loop {
         if capture.as_mut().is_some_and(|capture| {
-            capture.complete(current_viewport_frame(pipeline, viewport), gpu)
+            capture.complete(
+                current_viewport_frame(pipeline, viewport),
+                gpu.as_mut().unwrap(),
+            )
         }) {
             capture = None;
         }
@@ -1598,9 +1780,10 @@ fn run_render(
                 request_frame = current_viewport_frame(pipeline, viewport).is_none();
                 capture = Some(next);
             }
-            Ok(Command::ReadCanvas(request)) => {
-                gpu.with_scene(|scene| pipeline.read_canvas(scene, request))
-            }
+            Ok(Command::ReadCanvas(request)) => gpu
+                .as_mut()
+                .unwrap()
+                .with_scene(|scene| pipeline.read_canvas(scene, request)),
             Ok(Command::Committed) => {
                 if !channel.committed() {
                     break;
@@ -1651,12 +1834,39 @@ fn run_render(
         if let Some(sample) = &mut trace {
             sample.deadline_wake = deadline_wake;
         }
-        let latched = {
+        let adopt_result = {
             let _startup = (!presented)
                 .then(|| squark_gpu::StartupSpan::new("first-resource-drain-and-latch"));
             #[cfg(debug_assertions)]
             puffin::profile_scope!("latch and resolve properties");
-            gpu.with_scene(|scene| pipeline.adopt(scene, tick, presented))?
+            gpu.as_mut()
+                .unwrap()
+                .with_scene(|scene| pipeline.adopt(scene, tick, presented))
+        };
+        let latched = match adopt_result {
+            Ok(latched) => latched,
+            Err(error) if !presented => {
+                timeline.finish_frame(trace, false);
+                let failed = gpu.take().unwrap();
+                if graphics.report_first_frame_failure(
+                    failed,
+                    FailureStage::FirstFrame,
+                    error.to_string(),
+                ) {
+                    *gpu = Some(acquire_renderer(
+                        pipeline,
+                        tick.viewport.device,
+                        &mut timeline,
+                    )?);
+                    pending = Some(tick);
+                    retry_start = Some(Instant::now());
+                    rendered = None;
+                    on_screen = false;
+                    continue;
+                }
+                return Err(WorkerError::Host(error));
+            }
+            Err(error) => return Err(WorkerError::Host(error)),
         };
         let Some(latched) = latched else {
             timeline.finish_frame(trace, false);
@@ -1681,6 +1891,7 @@ fn run_render(
         pending = None;
         retry_start = None;
         let mut encoded = false;
+        let mut fallback_failure: Option<(FailureStage, String)> = None;
         if rendered != Some(frame.id) || latched.changed {
             // An rAF loop that changes nothing still commits each tick. Its
             // frame keeps the scene already encoded for the previous one.
@@ -1689,13 +1900,21 @@ fn run_render(
                     (!presented).then(|| squark_gpu::StartupSpan::new("first-render-encode"));
                 #[cfg(debug_assertions)]
                 puffin::profile_scope!("prepare and encode scene");
-                gpu.render(frame)
-                    .map_err(|error| failure("GpuError", error))?;
-                on_screen = false;
-                encoded = true;
+                match gpu.as_mut().unwrap().render(frame) {
+                    Ok(()) => {
+                        on_screen = false;
+                        encoded = true;
+                    }
+                    Err(error) if !presented => {
+                        fallback_failure = Some((FailureStage::FirstFrame, error.to_string()));
+                    }
+                    Err(error) => return Err(WorkerError::Host(failure("GpuError", error))),
+                }
             }
-            rendered = Some(frame.id);
-            rendered_animating = animating;
+            if fallback_failure.is_none() {
+                rendered = Some(frame.id);
+                rendered_animating = animating;
+            }
         }
         let encode = start.elapsed();
         timeline.encoded(&mut trace, encoded);
@@ -1704,22 +1923,49 @@ fn run_render(
         // Test control still sees presentations while it waits for them.
         let skip =
             presented && on_screen && probes.is_empty() && idle.is_none() && capture.is_none();
-        let submitted = skip || {
+        let submitted = if fallback_failure.is_some() {
+            false
+        } else if skip {
+            true
+        } else {
             let _startup =
                 (!presented).then(|| squark_gpu::StartupSpan::new("first-surface-present"));
             #[cfg(debug_assertions)]
             puffin::profile_scope!("blit and present");
             let compositor_paced = clock.compositor_paced();
-            gpu.present(tick.viewport.device, || {
+            match gpu.as_mut().unwrap().present(tick.viewport.device, || {
                 // AppKit's implementation is a no-op, but winit calls it
                 // synchronously on the main thread. The render thread must
                 // be able to finish even after the window event loop exits.
                 if compositor_paced && !cfg!(target_os = "macos") {
                     window.pre_present_notify();
                 }
-            })
-            .map_err(|error| failure("GpuError", error))?
+            }) {
+                Ok(submitted) => submitted,
+                Err(error) if !presented => {
+                    fallback_failure = Some((FailureStage::FirstFrame, error.to_string()));
+                    false
+                }
+                Err(error) => return Err(WorkerError::Host(failure("GpuError", error))),
+            }
         };
+        if let Some((stage, reason)) = fallback_failure {
+            timeline.finish_frame(trace, false);
+            let failed = gpu.take().unwrap();
+            if graphics.report_first_frame_failure(failed, stage, reason.clone()) {
+                *gpu = Some(acquire_renderer(
+                    pipeline,
+                    tick.viewport.device,
+                    &mut timeline,
+                )?);
+                pending = Some(tick);
+                retry_start = Some(Instant::now());
+                rendered = None;
+                on_screen = false;
+                continue;
+            }
+            return Err(WorkerError::Host(failure("GpuError", reason)));
+        }
         timeline.finish_frame(trace, submitted && !skip);
         if !submitted {
             clock.reset();
@@ -1795,6 +2041,8 @@ fn run_render(
         }
         if !presented {
             presented = true;
+            graphics.mark_presented();
+            pipeline.clear_startup_resources();
             if proxy
                 .events
                 .send_event(Event::FirstPresent(proxy.address))
@@ -1812,7 +2060,7 @@ fn run_render(
             }
         }
     }
-    timeline.write()
+    timeline.write().map_err(WorkerError::Host)
 }
 
 fn start_first_tick(
