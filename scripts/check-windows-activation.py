@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager
 import ctypes as C
 from ctypes import wintypes as W
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -62,13 +63,13 @@ def shell_open(operand, directory, progid=None):
 
 
 def wait_exit(handle, expected, seconds=20):
-    assert _winapi.WaitForSingleObject(handle, seconds * 1000) == _winapi.WAIT_OBJECT_0, "process stayed open"
+    assert _winapi.WaitForSingleObject(handle, seconds * 1000) == _winapi.WAIT_OBJECT_0, (
+        f"PID {kernel.GetProcessId(handle)} stayed open after {seconds}s")
     code = _winapi.GetExitCodeProcess(handle)
     assert code == expected, (code, expected)
 
 
-def wait_state(primary, ready, seconds=45):
-    pid = kernel.GetProcessId(primary)
+def read_state(pid):
     prefix = "SQ activation "
     title = ""
 
@@ -85,20 +86,27 @@ def wait_state(primary, ready, seconds=45):
                 return False
         return True
 
+    user.EnumWindows(read_window, 0)
+    if title:
+        try:
+            return json.loads(title[len(prefix):])
+        except json.JSONDecodeError:
+            pass  # The title can grow between the length and text calls.
+    return None
+
+
+def wait_state(primary, ready, seconds=45):
+    pid = kernel.GetProcessId(primary)
     end = time.monotonic() + seconds
     state = {}
     while time.monotonic() < end:
         assert _winapi.WaitForSingleObject(primary, 0) == _winapi.WAIT_TIMEOUT, (
             "primary exited", pid, _winapi.GetExitCodeProcess(primary))
-        user.EnumWindows(read_window, 0)
-        if title:
-            try:
-                state = json.loads(title[len(prefix):])
-            except json.JSONDecodeError:
-                pass  # The title can grow between the length and text calls.
-            else:
-                if ready(state):
-                    return state
+        current = read_state(pid)
+        if current is not None:
+            state = current
+            if ready(state):
+                return state
         time.sleep(0.05)
     raise AssertionError(f"timed out waiting for activation in PID {pid}, last state {state}")
 
@@ -146,7 +154,20 @@ def check_events(state, cold, warm=None):
     assert state["focused"] == [second["id"]], state
 
 
-def exercise(root, manual):
+class FinishReceipt(BaseHTTPRequestHandler):
+    timeout = 5
+
+    def do_POST(self):
+        if self.path != "/finish":
+            self.send_error(404)
+            return
+        self.server.receipt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        print(f"Recovered primary page received {self.server.receipt!a}", flush=True)
+        self.send_response(204)
+        self.end_headers()
+
+
+def exercise(root, receipts):
     token = uuid.uuid4().hex[:12]
     scheme, ext, app_id = "sq-open-" + token, "sq" + token, "org.strangequark.open" + token
     progid = app_id + ".File." + ext
@@ -161,11 +182,16 @@ def exercise(root, manual):
     config = {"name": "open-test", "distribution": {"identifier": app_id, "displayName": "SQ Open " + token},
               "shell": {"urlSchemes": [scheme], "fileAssociations": [
                   {"name": "SQ document", "extensions": [ext], "mimeType": "application/x-" + ext}]}}
-    (root / "squark.config.json").write_text(json.dumps(config))
     web = root / "web"
     shutil.copytree(Path(__file__).resolve().parents[1] / "tests/fixtures/windows-activation", web)
     url = scheme + "://cold/path%20one?x=1&y=two"
-    inputs = {"url": url, "file": str(document), "primaryDir": str(root), "secondaryDir": str(secondary_dir)}
+    inputs = {"url": url, "file": str(document), "primaryDir": str(root), "secondaryDir": str(secondary_dir),
+              "finish": scheme + "://finish"}
+    if receipts is not None:
+        origin = f"http://127.0.0.1:{receipts.server_port}"
+        config["network"] = {"allow": [origin]}
+        inputs["receipt"] = origin + "/finish"
+    (root / "squark.config.json").write_text(json.dumps(config))
     (web / "inputs.js").write_text("const inputs = " + json.dumps(inputs) + ";")
     binaries = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
     subprocess.run([binaries / "squark.exe", "build", root, "--skip-app-build", "--dist", web,
@@ -199,15 +225,30 @@ def exercise(root, manual):
                     assert endpoint.read_bytes() == record, "expected a stale endpoint after the crash"
                     old_record = record
                     continue
-                if manual:
+                if receipts is None:
                     print(f"Open {document} in Explorer with SQ Open {token}.", flush=True)
                     state = wait_state(primary, lambda s: len(s["focused"]) >= 2, seconds=180)
                     assert state["seconds"][-1]["kind"] == "file", state
                     print("Check foreground focus and the document name, then close the probe window.", flush=True)
                     wait_exit(primary, 0, seconds=120)
                 else:
-                    with shell_open(scheme + "://finish", root) as secondary:
+                    pid = kernel.GetProcessId(primary)
+                    with shell_open(inputs["finish"], root) as secondary:
                         wait_exit(secondary, 0)
+                    print(f"Finish sender exited 0. Waiting for PID {pid}'s page receipt.", flush=True)
+                    receipts.timeout = 20
+                    receipts.receipt = None
+                    receipts.handle_request()
+                    receipt = receipts.receipt
+                    if receipt is None:
+                        print(f"PID {pid} last caption: {read_state(pid)!a}. Previous page state: {state!a}", flush=True)
+                        raise AssertionError("Finish sender was acknowledged but the page receipt did not arrive")
+                    assert receipt["opened"] and receipt["finish"], receipt
+                    event = receipt["event"]
+                    assert event["source"] == "secondLaunch" and event["id"] not in {
+                        state["initial"]["id"], state["seconds"][0]["id"]}, receipt
+                    assert event["argv"] in ([inputs["finish"]], [inputs["finish"] + "/"]), receipt
+                    assert event["targets"] == [{"kind": "url", "url": event["argv"][0]}], receipt
                     wait_exit(primary, 0)
                 assert not endpoint.exists(), "clean exit retained the pipe endpoint"
     finally:
@@ -230,4 +271,5 @@ if __name__ == "__main__":
             raise OSError("could not initialize the Shell COM apartment")
         stack.callback(C.windll.ole32.OleUninitialize)
         folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="sq-open-"))
-        exercise(Path(folder).resolve(), args.manual)
+        receipts = None if args.manual else stack.enter_context(HTTPServer(("127.0.0.1", 0), FinishReceipt))
+        exercise(Path(folder).resolve(), receipts)
