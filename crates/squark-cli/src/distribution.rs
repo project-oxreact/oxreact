@@ -33,6 +33,8 @@ pub struct MacConfig {
 pub struct SigningConfig {
     #[serde(default, rename = "macOS")]
     pub macos: MacSigning,
+    #[serde(default)]
+    pub windows: WindowsSigning,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -56,21 +58,67 @@ fn read_selector<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Strin
     Ok(Some(value))
 }
 
+fn selector(key: &str, configured: &Option<String>) -> Result<Option<String>, CliError> {
+    let value = match std::env::var(key) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => configured.clone(),
+        Err(_) => return Err(CliError::Usage(format!("{key} must be UTF-8"))),
+    };
+    if value.as_deref().is_some_and(|s| !valid_selector(s)) {
+        return Err(CliError::Usage(format!(
+            "invalid signing selector for {key}"
+        )));
+    }
+    Ok(value)
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WindowsSigning {
+    pub thumbprint: Option<String>,
+    pub timestamp_url: Option<String>,
+}
+
+impl WindowsSigning {
+    pub(crate) fn resolved(&self) -> Result<Self, CliError> {
+        let thumbprint = selector("SQUARK_WINDOWS_SIGN_THUMBPRINT", &self.thumbprint)?;
+        let timestamp_url = selector("SQUARK_WINDOWS_TIMESTAMP_URL", &self.timestamp_url)?;
+        if thumbprint
+            .as_ref()
+            .is_some_and(|s| s.len() != 40 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(CliError::Usage(
+                "Windows signing thumbprint must have 40 hexadecimal digits".into(),
+            ));
+        }
+        if thumbprint.is_some() != timestamp_url.is_some() {
+            return Err(CliError::Usage(
+                "Windows signing requires both a thumbprint and an HTTPS timestamp URL".into(),
+            ));
+        }
+        if let Some(s) = &timestamp_url {
+            let valid = url::Url::parse(s).is_ok_and(|u| {
+                u.scheme() == "https"
+                    && u.host().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.fragment().is_none()
+            });
+            if !valid || s.chars().any(char::is_whitespace) {
+                return Err(CliError::Usage(
+                    "invalid HTTPS timestamp URL for Windows signing".into(),
+                ));
+            }
+        }
+        Ok(Self {
+            thumbprint,
+            timestamp_url,
+        })
+    }
+}
+
 impl MacSigning {
     pub(crate) fn resolved(&self) -> Result<Self, CliError> {
-        fn selector(key: &str, configured: &Option<String>) -> Result<Option<String>, CliError> {
-            let value = match std::env::var(key) {
-                Ok(value) => Some(value),
-                Err(std::env::VarError::NotPresent) => configured.clone(),
-                Err(_) => return Err(CliError::Usage(format!("{key} must be UTF-8"))),
-            };
-            if value.as_deref().is_some_and(|s| !valid_selector(s)) {
-                return Err(CliError::Usage(format!(
-                    "invalid signing selector for {key}"
-                )));
-            }
-            Ok(value)
-        }
         let identity = selector("SQUARK_MAC_SIGN_IDENTITY", &self.identity)?;
         let notary_profile = selector("SQUARK_MAC_NOTARY_PROFILE", &self.notary_profile)?;
         if notary_profile.is_some() && identity.is_none() {
@@ -100,6 +148,7 @@ pub struct Distribution {
     pub license_file: Option<PathBuf>,
     pub categories: Vec<String>,
     pub macos_signing: MacSigning,
+    pub windows_signing: WindowsSigning,
     pub short_version: String,
     pub build_number: String,
 }
@@ -219,6 +268,7 @@ impl Distribution {
                 version,
             },
             macos_signing: config.signing.macos.clone(),
+            windows_signing: config.signing.windows.clone(),
             short_version,
             build_number,
             display_name,

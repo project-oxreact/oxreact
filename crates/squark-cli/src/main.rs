@@ -314,6 +314,16 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     artifact.os,
                     artifact.arch
                 );
+                if artifact.kind == squark_cli::installer::InstallerKind::Nsis {
+                    println!(
+                        "Windows Authenticode: {}",
+                        if artifact.signed {
+                            "verified"
+                        } else {
+                            "unsigned"
+                        }
+                    );
+                }
             }
             Ok(())
         }

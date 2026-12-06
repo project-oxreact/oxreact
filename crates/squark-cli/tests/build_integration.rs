@@ -901,6 +901,8 @@ fn dry_run_resolves_installer_from_the_runtime_without_writing_output() {
         .arg("--runtime")
         .arg(&rt)
         .arg("--dry-run")
+        .env_remove("SQUARK_WINDOWS_SIGN_THUMBPRINT")
+        .env_remove("SQUARK_WINDOWS_TIMESTAMP_URL")
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -908,6 +910,31 @@ fn dry_run_resolves_installer_from_the_runtime_without_writing_output() {
     assert_eq!(plan["os"], "windows");
     assert_eq!(plan["architectures"], serde_json::json!(["x86_64"]));
     assert_eq!(plan["kind"], "Nsis");
+    assert_eq!(
+        plan["commands"],
+        serde_json::json!([["makensis", "/NOCONFIG", "installer.nsi"]])
+    );
+    let signed = Command::new(squark_bin())
+        .args(["build", "--dry-run", "--runtime"])
+        .arg(&rt)
+        .arg(app)
+        .env("SQUARK_WINDOWS_SIGN_THUMBPRINT", "ab".repeat(20))
+        .env(
+            "SQUARK_WINDOWS_TIMESTAMP_URL",
+            "https://tsa.example/rfc3161",
+        )
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    let signed: serde_json::Value = serde_json::from_slice(&signed.stdout).unwrap();
+    let commands = signed["commands"].as_array().unwrap();
+    let targets: Vec<_> = commands
+        .iter()
+        .filter(|args| args[1] == "sign")
+        .map(|a| a[10].as_str().unwrap())
+        .collect();
+    assert_eq!(targets, ["app.exe", "uninstall.exe", "package.exe"]);
+
     assert_eq!(plan["version"], "1.2.3-rc.4+main");
     assert!(!app.join("dist").exists());
 }

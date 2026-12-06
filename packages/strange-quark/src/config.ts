@@ -81,7 +81,7 @@ export interface SquarkDistributionConfig {
   licenseFile?: string;
   categories?: string[];
   macOS?: { buildNumber?: string };
-  signing?: { macOS?: { identity?: string; notaryProfile?: string } };
+  signing?: { macOS?: { identity?: string; notaryProfile?: string }; windows?: { thumbprint?: string; timestampUrl?: string } };
 }
 
 function validateDistribution(d: SquarkDistributionConfig): void {
@@ -117,6 +117,22 @@ function validateDistribution(d: SquarkDistributionConfig): void {
   if (d.signing !== undefined) {
     if (!d.signing || typeof d.signing !== "object" || Array.isArray(d.signing)) {
       throw new TypeError("distribution.signing must be an object");
+    }
+    const win = d.signing.windows;
+    if (win !== undefined) {
+      if (!win || typeof win !== "object" || Array.isArray(win) ||
+          Object.keys(win).some(key => !["thumbprint", "timestampUrl"].includes(key))) {
+        throw new TypeError("invalid distribution.signing.windows");
+      }
+      if (win.thumbprint !== undefined && (typeof win.thumbprint !== "string" || win.thumbprint.length !== 40 || !/^[a-f0-9]{40}$/i.test(win.thumbprint))) {
+        throw new TypeError("invalid distribution.signing.windows.thumbprint");
+      }
+      if (win.timestampUrl !== undefined) {
+        const url = typeof win.timestampUrl === "string" && URL.canParse(win.timestampUrl) && new URL(win.timestampUrl);
+        if (!url || url.protocol !== "https:" || url.username || url.password || url.hash || /[\s\p{Cc}]/u.test(win.timestampUrl)) {
+          throw new TypeError("invalid distribution.signing.windows.timestampUrl");
+        }
+      }
     }
     const mac = d.signing.macOS;
     if (mac !== undefined) {

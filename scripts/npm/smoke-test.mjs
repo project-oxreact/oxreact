@@ -161,6 +161,12 @@ export function runSmokeTest({
       process.platform === "win32"
         ? [path.join(projectDir, "node_modules/.bin"), nodeBinDir, process.env.SystemRoot ? path.join(process.env.SystemRoot, "System32") : ""]
         : [path.join(projectDir, "node_modules/.bin"), nodeBinDir, "/usr/bin", "/bin"];
+    if (host.os === "win32") {
+      const nsisDir = process.env.PATH.split(pathSep).find(dir =>
+        dir && fs.existsSync(path.join(dir, "makensis.exe")) && !fs.existsSync(path.join(dir, "squark.exe")));
+      if (!nsisDir) throw new Error("Add the NSIS 3.11 compiler directory to PATH for the Windows installer smoke test");
+      baseDirs.push(nsisDir);
+    }
     const cleanEnv = cleanChildEnv(process.env, baseDirs.filter(Boolean).join(pathSep));
 
     const helpRes = runChecked(npxBin, ["--no-install", "squark", "--help"], {
@@ -206,9 +212,16 @@ export function runSmokeTest({
     );
     const outBinary = path.join(projectDir, `smoke-out${host.exeSuffix}`);
     const args = ["--no-install", "squark", "build", "--skip-app-build", "--dist", "web", "--out", outBinary];
-    if (host.os === "win32") args.push("--no-installer");
+
     const build = () => runChecked(npxBin, args, { cwd: projectDir, env: cleanEnv });
     const buildRes = build();
+    if (host.os === "win32") {
+      const installers = path.join(projectDir, "installers");
+      const files = fs.readdirSync(installers).filter(name => name.endsWith("-setup.exe"));
+      if (files.length !== 1 || !fs.statSync(path.join(installers, files[0])).size) {
+        throw new Error("Expected a per-user Windows installer from the installed npm package");
+      }
+    }
     if (host.os === "linux") {
       const installers = path.join(projectDir, "installers");
       const files = fs.readdirSync(installers);

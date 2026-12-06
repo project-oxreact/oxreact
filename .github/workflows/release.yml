@@ -121,6 +121,11 @@ jobs:
           name: native-source
           path: target/native-source
 
+      - name: Install verified NSIS for the Windows npm smoke test
+        if: runner.os == 'Windows' && matrix.smoke
+        shell: pwsh
+        run: ./scripts/install-nsis.ps1
+
       - name: Smoke-test the npm install
         if: matrix.smoke
         shell: bash

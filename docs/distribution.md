@@ -108,13 +108,59 @@ the download with `gpg --verify Notes.AppImage.asc Notes.AppImage` and
 compare the signing fingerprint with the publisher's independently obtained
 fingerprint.
 
-## Signing a packed Windows executable
+## Windows per-user installer
 
-Apply Authenticode after building the executable so the signature covers
-the sealed runtime and the pack. To check the embedded assets after signing,
-run `npx squark inspect --dump-pack MyApp.exe`. The CLI and runtime find the
-pack immediately before the certificate table and check its CRC. Use the
-platform signature verifier to check the signer.
+Install the Unicode NSIS 3.11 compiler and put its `makensis.exe` directory
+on PATH. Run `npx squark build` on Windows with a matching x64 or arm64
+runtime. For example, version `1.2.0` of an app named `notes` on x64
+produces `dist/notes.exe` and `dist/installers/notes-1.2.0-x86_64-setup.exe`.
+The compiler runs on the build machine. The user only needs the setup EXE.
+Use `--no-installer` for an executable-only build. [NSIS 3.11 download](https://sourceforge.net/projects/nsis/files/NSIS%203/3.11/)
+
+Setup installs into `%LOCALAPPDATA%\Programs\<distribution.identifier>`.
+It creates a Start-menu shortcut for the current user and an entry in
+Installed apps. The shortcut's `System.AppUserModel.ID` is the distribution
+identifier. An unpackaged app can use this identifier with the WinRT toast
+notifier. Declared file types appear in *Open with*. Available URL schemes
+register a quoted command that passes the operand after `--`. Windows keeps
+the user's chosen default handlers. [Microsoft desktop toast guidance](https://learn.microsoft.com/en-us/windows/win32/shell/quickstart-sending-desktop-toast)
+
+Keep the identifier stable across releases. The updater can run the new
+installer with `/S /WAITPID=<decimal-pid> /RELAUNCH`. Setup waits up to
+15 seconds for the specified process to exit. A successful silent upgrade
+starts the installed app only when requested with `/RELAUNCH`. Exit code
+0 means success, 32 means the installed app is in use, 1460 means the wait
+timed out, and 1618 means another setup or uninstall is running. A failed
+replacement restores the previous payload. The uninstaller also accepts
+`/S`. Per-user app data survives upgrade and uninstall.
+
+### Authenticode signing
+
+With the Windows SDK's `signtool.exe` on PATH, set the SHA-1 thumbprint of
+a code-signing certificate in the current user's certificate store and
+an HTTPS RFC 3161 timestamp service supported by your publisher.
+
+```powershell
+$env:SQUARK_WINDOWS_SIGN_THUMBPRINT = '<40 hexadecimal digits>'
+$env:SQUARK_WINDOWS_TIMESTAMP_URL = 'https://timestamp.example.com/rfc3161'
+npx squark build --dry-run
+npx squark build
+```
+
+The CLI signs the sealed app with SHA-256. NSIS signs and verifies its
+uninstaller before embedding it. The CLI signs and verifies the final
+setup EXE before publishing its path and byte count to the updater. An
+unsigned local build uses the same installer layout. To verify a release,
+run `signtool verify /pa /all <file>` on the setup, installed
+`current\app.exe` and `current\uninstall.exe`. Use
+`npx squark inspect --dump-pack <installed-app.exe> --json` to inspect the
+signed app's pack. [Microsoft SignTool reference](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
+
+On Linux and macOS, cross-pack a Windows runtime with `--no-installer`.
+The external `osslsigncode` tool can sign and verify a finished PE,
+including using a hardware key through a supported provider. To distribute
+a signed installer, sign all three executables in the order above.
+[osslsigncode](https://github.com/mtrojnar/osslsigncode)
 
 ## macOS disk images
 

@@ -191,3 +191,17 @@ test("macOS signing selectors survive config resolution", async () => {
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test("Windows signing selects a certificate and HTTPS timestamp service", async () => {
+  const windows = {thumbprint: "ab".repeat(20), timestampUrl: "https://tsa.example/rfc3161"};
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sq-win-signing-"));
+  try {
+    fs.writeFileSync(path.join(dir, "squark.config.json"), JSON.stringify({distribution: {signing: {windows}}}));
+    assert.deepEqual((await resolveConfig(dir)).distribution.signing.windows, windows);
+    for (const invalid of [{thumbprint: "bad"}, {timestampUrl: "http://tsa.example"}, {timestampUrl: "https://user@tsa.example"}, {privateKey: "secret"}]) {
+      assert.throws(() => defineConfig({distribution: {signing: {windows: invalid}}}), TypeError);
+    }
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

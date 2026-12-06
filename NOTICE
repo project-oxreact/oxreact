@@ -73,3 +73,8 @@ the public domain, with the CC0 declaration where that is not recognised.
 
 Code copied into the repository gets an entry here in the commit that brings
 it in (see AGENTS.md, "Licences").
+
+Windows installers made with NSIS 3.11 contain its Unicode stubs, zlib
+decompressor and stock System plug-in. The included assembly uses the MIT
+licence. The installer-specific notices and upstream version are in
+crates/squark-cli/src/nsis/NOTICE.txt and the installed THIRD_PARTY_NOTICES.txt.
