@@ -201,6 +201,7 @@ pub(crate) fn reply<'s>(
         }
         Ok(HostValue::Done) => v8::undefined(scope).into(),
         Ok(HostValue::Cancelled) => v8::null(scope).into(),
+        Ok(HostValue::Updater(_)) => v8::undefined(scope).into(),
         Err(error) => {
             let name = v8::String::new(scope, &error.name)?;
             let message = v8::String::new(scope, &error.message)?;

@@ -395,24 +395,26 @@ pub(crate) fn run_packed(
         return Ok(());
     };
     let startup = squark_gpu::StartupSpan::new("document-bootstrap-and-first-commit");
+    let pack_manifest = manifest(&pack).ok().flatten();
     if let Some(native) = &runtime.native {
         let dialogs = match &runtime.file_dialogs {
             FileDialogMode::Queued(queue) => ModuleDialogs::Queued(queue.clone()),
             FileDialogMode::System => ModuleDialogs::System,
         };
-        let manifest = manifest(&pack).ok().flatten();
-        native.start(runtime.window.clone(), dialogs, manifest.as_ref());
+        native.start(runtime.window.clone(), dialogs, pack_manifest.as_ref());
     }
+    let updater = crate::updater::UpdaterService::from_manifest(pack_manifest.as_ref());
     let dispatcher = runtime
         .native
         .as_ref()
         .map(|native| Arc::clone(&native.dispatcher));
-    let host_service = match HostService::start(
+    let host_service = match HostService::start_with_updater(
         wake_tasks.clone(),
         runtime.clipboard,
         runtime.file_dialogs,
         runtime.fullscreen,
         runtime.window,
+        updater,
     ) {
         Ok(service) => service,
         Err(error) => {

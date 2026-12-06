@@ -24,6 +24,7 @@ mod scrollbars;
 mod services;
 mod shell;
 mod timeline;
+mod updater;
 mod wheel;
 mod window;
 mod window_state;
@@ -66,10 +67,40 @@ pub(crate) fn request_exit_code(code: i32) {
 }
 
 /// Start this executable again with the same arguments; the caller exits.
+///
+/// On Linux AppImage installs, launches `$APPIMAGE` with the AppImage runtime
+/// environment cleared so an updated image mounts fresh. On macOS app bundles,
+/// launches the bundle through `/usr/bin/open -n` (falling back to the binary).
 pub(crate) fn relaunch() -> std::io::Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = std::env::var_os("APPIMAGE")
+        && !appimage.is_empty()
+    {
+        let path = PathBuf::from(&appimage);
+        if path.is_absolute() && path.is_file() {
+            let mut cmd = std::process::Command::new(path);
+            cmd.args(&args);
+            for var in ["APPIMAGE", "APPDIR", "OWD", "ARGV0"] {
+                cmd.env_remove(var);
+            }
+            return cmd.spawn().map(drop);
+        }
+    }
     let exe = std::env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    if let Ok(bundle) = squark_updater::resolve_macos_bundle(&exe) {
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        cmd.arg("-n").arg(&bundle);
+        if !args.is_empty() {
+            cmd.arg("--args").args(&args);
+        }
+        if cmd.spawn().is_ok() {
+            return Ok(());
+        }
+    }
     std::process::Command::new(exe)
-        .args(std::env::args_os().skip(1))
+        .args(&args)
         .spawn()
         .map(drop)
 }

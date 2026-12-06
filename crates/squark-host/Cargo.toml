@@ -21,9 +21,13 @@ squark-assets = { version = "=0.4.0", path = "../squark-assets" }
 squark-compositor = { version = "=0.4.0", path = "../squark-compositor" }
 squark-js = { version = "=0.4.0", path = "../squark-js" }
 squark-layout = { version = "=0.4.0", path = "../squark-layout" }
+squark-net = { version = "=0.4.0", path = "../squark-net" }
 squark-types.workspace = true
+squark-updater = { version = "=0.4.0", path = "../squark-updater" }
 mime_guess.workspace = true
 rfd.workspace = true
+semver = "1"
+tempfile = "3"
 ring = "0.17"
 url = "2.5"
 squark-gpu = { version = "=0.4.0", path = "../squark-gpu" }

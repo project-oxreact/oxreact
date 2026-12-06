@@ -271,6 +271,8 @@ pub enum HostTask {
     FullscreenChanged {
         fullscreen: bool,
     },
+    /// Streaming progress event emitted during an application update download.
+    UpdaterEvent(UpdaterEvent),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +317,73 @@ pub enum HostRequest {
         id: u32,
         op: crate::native::WindowOp,
     },
+    /// Application updater request (`check`, `download`, `install`, `close`).
+    /// The reply is `HostValue::Updater(...)`.
+    Updater {
+        id: u32,
+        request: UpdaterRequest,
+    },
+}
+
+/// Request sent to the host's application updater service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdaterRequest {
+    Check {
+        timeout_ms: Option<u64>,
+        headers: Box<[(String, String)]>,
+    },
+    Download {
+        handle: u64,
+    },
+    Install {
+        handle: u64,
+        relaunch: bool,
+    },
+    Close {
+        handle: u64,
+    },
+}
+
+/// Metadata for a verified available application update.
+///
+/// `pub_date` and `notes` are unsigned informational metadata and must be
+/// treated as untrusted plain text (never HTML).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateInfo {
+    pub handle: u64,
+    pub current_version: String,
+    pub version: String,
+    pub pub_date: Option<String>,
+    pub notes: Option<String>,
+    pub size: u64,
+}
+
+/// Streaming progress emitted while downloading an update artifact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateProgress {
+    Started {
+        content_length: Option<u64>,
+    },
+    Progress {
+        chunk_length: u64,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Finished,
+}
+
+/// Download progress event correlated to an in-flight `HostRequest::Updater` id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdaterEvent {
+    pub request: u32,
+    pub event: UpdateProgress,
+}
+
+/// Result value for a `HostRequest::Updater` request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdaterValue {
+    Available(Option<UpdateInfo>),
+    Done,
 }
 
 /// Owned contents and metadata selected by a file dialog.
@@ -332,6 +401,7 @@ pub enum HostValue {
     Clipboard(Box<[ClipboardItem]>),
     Files(Box<[FileHandle]>),
     Cancelled,
+    Updater(UpdaterValue),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

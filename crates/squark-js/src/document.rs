@@ -155,6 +155,8 @@ pub enum DocumentTask {
         request: u32,
         result: Result<HostValue, HostError>,
     },
+    /// Streaming progress event emitted during an application update download.
+    UpdaterEvent(squark_types::host::UpdaterEvent),
     /// The host left (or entered) fullscreen without a document request.
     FullscreenChanged {
         fullscreen: bool,
@@ -625,6 +627,7 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::HostReply { request, result } => {
                         self.host_reply(request, result)?
                     }
+                    DocumentTask::UpdaterEvent(_event) => {}
                     DocumentTask::FullscreenChanged { fullscreen } => {
                         self.fullscreen_changed(fullscreen)?
                     }

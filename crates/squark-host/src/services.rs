@@ -37,6 +37,17 @@ impl HostService {
         fullscreen: FullscreenMode,
         window: WindowSink,
     ) -> Result<Self, HostError> {
+        Self::start_with_updater(tasks, clipboard, file_dialogs, fullscreen, window, None)
+    }
+
+    pub(crate) fn start_with_updater(
+        tasks: mpsc::Sender<DocumentTask>,
+        clipboard: ClipboardMode,
+        file_dialogs: FileDialogMode,
+        fullscreen: FullscreenMode,
+        window: WindowSink,
+        updater: Option<Arc<crate::updater::UpdaterService>>,
+    ) -> Result<Self, HostError> {
         let (sender, receiver) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("squark-host-services".into())
@@ -48,6 +59,7 @@ impl HostService {
                     file_dialogs.backend(),
                     fullscreen,
                     window,
+                    updater,
                 )
             })
             .map_err(|error| failure("ThreadError", error))?;
@@ -520,6 +532,7 @@ fn serve(
     mut file_dialogs: Box<dyn FileDialogBackend>,
     fullscreen: FullscreenMode,
     window: WindowSink,
+    updater: Option<Arc<crate::updater::UpdaterService>>,
 ) {
     while let Ok(request) = requests.recv() {
         let (request, result) = match (request, &fullscreen) {
@@ -531,6 +544,16 @@ fn serve(
                 } else {
                     (id, Err(failure("WindowError", "the window has closed")))
                 }
+            }
+            (HostRequest::Updater { id, request }, _) => {
+                crate::updater::dispatch(
+                    updater.clone(),
+                    id,
+                    request,
+                    tasks.clone(),
+                    window.clone(),
+                );
+                continue;
             }
             (HostRequest::Fullscreen { id, enter }, FullscreenMode::Window(forward)) => {
                 // The winit window lives on the event-loop thread, which replies.
@@ -576,7 +599,9 @@ fn handle(
             mime,
             bytes,
         } => (id, file_dialogs.save(&suggested_name, &mime, &bytes)),
-        HostRequest::Fullscreen { id, .. } | HostRequest::Window { id, .. } => (
+        HostRequest::Fullscreen { id, .. }
+        | HostRequest::Window { id, .. }
+        | HostRequest::Updater { id, .. } => (
             id,
             Err(failure(
                 "WindowError",
