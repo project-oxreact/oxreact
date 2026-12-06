@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { npmCommand } from "./npm-command.mjs";
@@ -21,6 +22,11 @@ for (const key of Object.keys(env)) {
 const cacheHome = path.join(app, "cache");
 if (windows) env.LOCALAPPDATA = cacheHome;
 else if (process.platform === "linux") env.XDG_CACHE_HOME = cacheHome;
+else {
+  env.CARGO_HOME ??= path.join(os.homedir(), ".cargo");
+  env.RUSTUP_HOME ??= path.join(os.homedir(), ".rustup");
+  env.HOME = cacheHome;
+}
 env.PYTHON3 = path.join(app, "unused-stylo-interpreter");
 const cli = path.join(app, "node_modules/strange-quark/dist/cli.js");
 const platformBin = path.join(app, "node_modules", spec.platformPackage, "bin");
@@ -30,7 +36,7 @@ const timeout = 90 * 60_000;
 
 function run(command, args, cwd = app, capture = false) {
   return execFileSync(command, args, { cwd, env, timeout, encoding: "utf8",
-    stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"], maxBuffer: 64 * 1024 * 1024 });
+    stdio: ["ignore", capture ? "pipe" : "inherit", capture ? "pipe" : "inherit"], maxBuffer: 64 * 1024 * 1024 });
 }
 function squark(...args) { run(process.execPath, [cli, ...args]); }
 
@@ -90,9 +96,14 @@ squark-native = "=${spec.version}"
     ? "dist/native-release.app/Contents/MacOS/native-release"
     : `dist/native-release${windows ? ".exe" : ""}`;
   const binaryPath = path.join(app, executable);
-  const size = fs.statSync(binaryPath).size;
-  console.log(`runtime source ${pin.size} bytes; executable ${size} bytes`);
-  assert.ok(size < 150 * 1024 * 1024, "fixture executable exceeds the release budget");
+  let size = fs.statSync(binaryPath).size;
+  if (process.platform === "darwin") {
+    const files = fs.readdirSync(path.join(app, "dist/native-release.app"), { recursive: true, withFileTypes: true });
+    size = files.filter(file => file.isFile())
+      .reduce((bytes, file) => bytes + fs.statSync(path.join(file.parentPath, file.name)).size, 0);
+  }
+  console.log(`runtime source ${pin.size} bytes; packed app ${size} bytes`);
+  assert.ok(size < 150 * 1024 * 1024, "packed fixture exceeds the release budget");
   if (process.platform === "linux") {
     await checkPage(await SquarkDriver.launch({ binaryPath, env, gpuAdapter: "software", timeoutMs: 60_000 }));
   }
@@ -100,6 +111,16 @@ squark-native = "=${spec.version}"
   env.CARGO_NET_OFFLINE = "true";
   squark("types", "--check");
   squark("build", "--skip-app-build", "--developer-hooks", "--no-installer");
+  const pin = JSON.parse(fs.readFileSync(path.join(platformBin, "runtime-source.json")));
+  const root = windows ? path.join(cacheHome, "strange-quark/Cache")
+    : path.join(cacheHome, process.platform === "darwin" ? "Library/Caches/strange-quark" : "strange-quark");
+  const cached = path.join(root, "runtime-source", spec.version, pin.sha256);
+  assert.equal(fs.readFileSync(path.join(cached, ".squark-source-sha256"), "utf8"), pin.sha256);
+  fs.rmSync(cached, { recursive: true }); // Only this fixture's private cache.
+  assert.throws(() => run(process.execPath, [cli, "types", "--check"], app, true),
+    error => error.status === 1 && error.stderr?.includes("no verified cached runtime source"));
+  env.SQUARK_SOURCE_ARCHIVE = path.join(inputs, spec.archive);
+  squark("types", "--check");
 } else if (mode === "dev" && process.platform === "linux") {
   env.CARGO_NET_OFFLINE = "true";
   env.RUSTY_V8_ARCHIVE ??= path.join(generated, "target/dist/gn_out/obj/librusty_v8.a");
