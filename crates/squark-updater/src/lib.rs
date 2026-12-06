@@ -1,16 +1,26 @@
 // SPDX-License-Identifier: MIT
 //! Post-quantum ML-DSA-65 application updater signing, verification, and manifest evaluation.
 
+pub mod archive;
 pub mod crypto;
 pub mod error;
+pub mod install;
 pub mod manifest;
 
+pub use archive::{
+    MAX_ARCHIVE_ENTRIES, MAX_EXTRACTED_BYTES, create_app_archive, extract_app_archive,
+};
 pub use crypto::{
     BoundedHasher, PUBLIC_KEY_LEN, PUBLIC_KEY_PREFIX, PublicKey, SECRET_SEED_PREFIX, SEED_LEN,
     SIGNATURE_LEN, SIGNATURE_PREFIX, SIGNING_CONTEXT, SecretKey, Signature, SignedPayload,
     encode_sha256_hex, hash_reader, parse_sha256_hex, verify_reader,
 };
 pub use error::UpdaterError;
+pub use install::{
+    InstallOutcome, LinuxTarget, apply_linux_update, apply_macos_bundle_update,
+    apply_windows_nsis_update, cleanup_stale_artifacts, ensure_dir_writable, nsis_install_args,
+    resolve_linux_target, resolve_macos_bundle,
+};
 pub use manifest::{
     MAX_ARTIFACT_BYTES, MAX_MANIFEST_BYTES, PlatformArtifact, ReleaseManifest, SignedFragment,
     Target, UpdaterConfig, VerifiedUpdate, evaluate_manifest, require_upgrade, validate_https_url,
