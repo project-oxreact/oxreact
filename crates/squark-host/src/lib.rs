@@ -21,6 +21,7 @@ mod runtime;
 mod scrollbar_input;
 mod scrollbars;
 mod services;
+mod shell;
 mod timeline;
 mod wheel;
 mod window;
