@@ -350,6 +350,47 @@ Rust modules use `app.tray().create(TrayOptions)`, the returned handle's
 `update` and `remove` methods, and `Module::on_tray`. A host without a
 system tray returns `ShellError::Unsupported` on creation.
 
+## Global shortcuts on Linux
+
+A top-level app window can register a shortcut that still works when another
+app has focus. On Wayland, `native.globalShortcut` is available while the
+desktop offers the GlobalShortcuts portal. On X11 it uses the X server's
+passive key grabs. Use the same accelerator syntax as for window menus.
+
+```js
+const native = globalThis[Symbol.for("strange-quark.native")];
+const shortcuts = native?.globalShortcut;
+if (shortcuts) {
+  const key = "CmdOrCtrl+Shift+P";
+  const registration = await shortcuts.register(key, event => {
+    if (event.state === "pressed") openPalette();
+  }, { description: "Open command palette" });
+  showShortcutLabel(registration.triggerDescription ?? "No trigger reported");
+  // When the command is disabled:
+  await shortcuts.unregister(key);
+}
+```
+
+The portal can ask the user to choose a different key. The registration's
+`triggerDescription` is the label the desktop actually returned, or
+`null` if it reported none. A portal may accept an action without assigning
+its preferred key. `await shortcuts.isRegistered(key)` reports whether this
+owner has a registration with a reported trigger. Continue using the
+original accelerator for queries and removal.
+
+The handler receives `pressed`, `released`, `changed` and `closed` events
+with the registration ID, requested accelerator and current trigger label.
+A rejected request or a key conflict leaves earlier registrations intact.
+An accelerator can be reserved by one owner at a time, including while a
+request is pending. To cancel a pending registration, unregister its key.
+Closing the document releases its shortcuts. Headless and test-control
+windows omit the API.
+
+Rust modules use `app.global_shortcuts().register(accelerator, description)`,
+`unregister` and `is_registered`, and receive events through
+`Module::on_global_shortcut` on the owning window. Registration on a host
+without the service returns `ShellError::Unsupported`.
+
 ## Desktop notifications on Linux
 
 A top-level app window exposes `Notification` when the Linux desktop notification
