@@ -525,8 +525,11 @@ fn database_name(name: &[u16]) -> String {
     format!("idb-{}", hex(hash.finish().as_ref()))
 }
 
-/// The per-app data directory shared by localStorage and window state:
-/// `<platform data dir>/strange-quark/app-<hex(app name)>`.
+/// The per-app directory `<platform data dir>/strange-quark/app-<hex(key)>`.
+///
+/// Local storage passes the app name. Window state passes the distribution
+/// identifier when the app sets one, falling back to the app name, so the
+/// two share a directory only when the app has no identifier.
 pub fn app_data_directory(app: &str) -> Option<PathBuf> {
     app_data_directory_with(app, |name| env::var_os(name))
 }
