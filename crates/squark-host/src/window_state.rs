@@ -11,9 +11,11 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
+use winit::{monitor::MonitorHandle, window::Window};
 
 /// Current on-disk snapshot version. Unknown versions are ignored on read.
 pub(crate) const VERSION: u32 = 1;
@@ -175,6 +177,165 @@ fn file_key(label: &str) -> String {
     key
 }
 
+/// How long normal geometry must stay unchanged before it is written.
+pub(crate) const DEBOUNCE: Duration = Duration::from_millis(500);
+
+/// Per-window lifecycle state: normal bounds, flags, and the debounce deadline.
+#[derive(Debug)]
+pub(crate) struct Tracker {
+    store: Option<Store>,
+    label: String,
+    persistent: bool,
+    normal: Option<NormalBounds>,
+    monitor: Option<MonitorHint>,
+    maximized: bool,
+    fullscreen: bool,
+    dirty: Option<Instant>,
+    reported_error: bool,
+}
+
+impl Tracker {
+    pub(crate) fn new(
+        store: Option<Store>,
+        label: String,
+        persistent: bool,
+        saved: Option<SavedWindow>,
+    ) -> Self {
+        let (normal, monitor, maximized, fullscreen) = saved.map_or_else(
+            || (None, None, false, false),
+            |saved| {
+                (
+                    Some(saved.normal),
+                    saved.monitor,
+                    saved.maximized,
+                    saved.fullscreen,
+                )
+            },
+        );
+        Self {
+            store,
+            label,
+            persistent,
+            normal,
+            monitor,
+            maximized,
+            fullscreen,
+            dirty: None,
+            reported_error: false,
+        }
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.persistent && self.store.is_some()
+    }
+
+    /// Record the window's current state. Normal bounds are only replaced
+    /// while the window is genuinely in its normal state, so a resize or move
+    /// event from a maximize/fullscreen transition cannot overwrite them.
+    pub(crate) fn observe(&mut self, window: &Window, now: Instant, dirty: bool) {
+        if !self.enabled() {
+            return;
+        }
+        let maximized = window.is_maximized();
+        let fullscreen = window.fullscreen().is_some();
+        let minimized = window.is_minimized().unwrap_or(false);
+        if !maximized
+            && !fullscreen
+            && !minimized
+            && let Some(normal) = normal_bounds(window)
+        {
+            self.normal = Some(normal);
+            self.monitor = monitor_hint(window);
+        }
+        self.maximized = maximized;
+        self.fullscreen = fullscreen;
+        if dirty {
+            self.dirty = Some(now + DEBOUNCE);
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.dirty
+    }
+
+    /// Write a due debounced snapshot. `None` means no write was due.
+    pub(crate) fn flush_due(&mut self, _window: &Window, now: Instant) -> Option<io::Result<()>> {
+        if self.dirty.is_some_and(|deadline| deadline <= now) {
+            self.dirty = None;
+            Some(self.save())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn save_now(&mut self, _window: &Window) -> io::Result<()> {
+        self.dirty = None;
+        self.save()
+    }
+
+    fn save(&mut self) -> io::Result<()> {
+        let result = match (&self.store, &self.normal) {
+            (Some(store), Some(normal)) => store.save(&SavedWindow {
+                version: VERSION,
+                label: self.label.clone(),
+                normal: *normal,
+                monitor: self.monitor.clone(),
+                maximized: self.maximized,
+                fullscreen: self.fullscreen,
+            }),
+            _ => Ok(()),
+        };
+        if let Err(error) = &result
+            && !self.reported_error
+        {
+            self.reported_error = true;
+            eprintln!(
+                "squark-runtime: could not save window state for {:?}: {error}",
+                self.label
+            );
+        }
+        result
+    }
+}
+
+fn normal_bounds(window: &Window) -> Option<NormalBounds> {
+    let size = window.inner_size();
+    let scale = window.scale_factor();
+    if size.width == 0 || size.height == 0 || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let position = window.outer_position().ok();
+    let monitor = window.current_monitor();
+    let relative = position.zip(monitor.as_ref()).map(|(position, monitor)| {
+        let origin = monitor.position();
+        [
+            (f64::from(position.x - origin.x) / scale),
+            (f64::from(position.y - origin.y) / scale),
+        ]
+    });
+    Some(NormalBounds {
+        width: f64::from(size.width) / scale,
+        height: f64::from(size.height) / scale,
+        relative,
+        absolute: position.map(|position| [position.x, position.y]),
+        scale,
+    })
+}
+
+fn monitor_hint(window: &Window) -> Option<MonitorHint> {
+    let monitor = window.current_monitor()?;
+    let position = monitor.position();
+    let size = monitor.size();
+    Some(MonitorHint {
+        name: monitor.name(),
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+        scale: monitor.scale_factor(),
+    })
+}
+
 /// Tauri window-state flags. The values deliberately match
 /// `@tauri-apps/plugin-window-state`'s `StateFlags`.
 pub(crate) const SIZE: u8 = 1 << 0;
@@ -194,7 +355,7 @@ impl RestoreMask {
         Self(bits & SUPPORTED)
     }
 
-    pub(crate) const ALL: Self = Self(ALL);
+    pub(crate) const ALL: Self = Self::new(ALL);
 
     fn has(self, bit: u8) -> bool {
         self.0 & bit != 0
@@ -208,6 +369,19 @@ pub(crate) struct Monitor {
     pub position: [i32; 2],
     pub size: [u32; 2],
     pub scale: f64,
+}
+
+impl Monitor {
+    pub(crate) fn from_handle(handle: &MonitorHandle) -> Self {
+        let position = handle.position();
+        let size = handle.size();
+        Self {
+            name: handle.name(),
+            position: [position.x, position.y],
+            size: [size.width, size.height],
+            scale: handle.scale_factor(),
+        }
+    }
 }
 
 /// The physical geometry to apply. `None` leaves the field at its default.

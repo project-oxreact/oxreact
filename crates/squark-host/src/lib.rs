@@ -26,7 +26,6 @@ mod shell;
 mod timeline;
 mod wheel;
 mod window;
-#[allow(dead_code)] // Wired into the window lifecycle in the next commit.
 mod window_state;
 
 pub use headless::run_headless_control;

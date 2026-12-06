@@ -44,7 +44,7 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    window::{Window, WindowAttributes, WindowId},
+    window::{Fullscreen, Window, WindowAttributes, WindowId},
 };
 
 pub(crate) use self::registry::WindowAddress;
@@ -68,6 +68,7 @@ use crate::{
         RecordedFullscreen,
     },
     timeline::Timeline,
+    window_state,
 };
 
 #[derive(Clone, Debug)]
@@ -126,6 +127,11 @@ pub(crate) fn run_window_detailed(
         return Ok(());
     };
     let settings = WindowSettings::load(manifest)?;
+    let window_state_store = settings
+        .window_state
+        .then(|| squark_js::app_data_directory(&settings.app_id))
+        .flatten()
+        .map(window_state::Store::new);
     let (entry, _dev) = crate::document::document_location(&pack)?;
     initialize_v8();
     let mut builder = EventLoop::<Event>::with_user_event();
@@ -211,6 +217,7 @@ pub(crate) fn run_window_detailed(
         pack,
         icon,
         settings,
+        window_state_store,
         entry,
         server: None,
         error: None,
@@ -227,6 +234,7 @@ pub(crate) fn run_window_detailed(
         )));
     }
     for mut window in app.windows.drain().chain(app.retiring.into_values()) {
+        window.save_state_now();
         window.detach_native();
         shutdown = shutdown.and(window.threads.stop());
     }
@@ -261,8 +269,16 @@ pub(crate) fn run_window_detailed(
 struct WindowManifest {
     #[serde(default)]
     distribution: WindowDistribution,
+    #[serde(default)]
+    shell: WindowShell,
     app_name: Option<String>,
     window: Option<WindowDefaults>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowShell {
+    window_state: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -287,6 +303,7 @@ struct WindowSettings {
     desktop_entry: Option<String>,
     primary_label: Option<String>,
     app_id: String,
+    window_state: bool,
     title: String,
     size: LogicalSize<u32>,
     resizable: bool,
@@ -307,6 +324,7 @@ impl WindowSettings {
         let identifier = manifest.distribution.identifier.filter(|id| !id.is_empty());
         Ok(Self {
             primary_label: window.label,
+            window_state: manifest.shell.window_state,
             title: window.title.unwrap_or_else(|| app_name.clone()),
             size: LogicalSize::new(window.width.unwrap_or(800), window.height.unwrap_or(600)),
             resizable: window.resizable.unwrap_or(true),
@@ -603,6 +621,7 @@ struct App {
     pack: Arc<Pack>,
     icon: Option<winit::window::Icon>,
     settings: WindowSettings,
+    window_state_store: Option<window_state::Store>,
     entry: url::Url,
     native: Option<NativeRuntime>,
     windows: WindowRegistry<WindowState>,
@@ -626,6 +645,20 @@ impl App {
                 .as_ref()
                 .map(|runtime| runtime.dispatcher.as_ref()),
         );
+    }
+
+    fn save_all_window_states(&mut self) {
+        let addresses: Vec<_> = self
+            .windows
+            .ordered()
+            .into_iter()
+            .map(|(address, _)| *address)
+            .collect();
+        for address in addresses {
+            if let Some(window) = self.windows.get_mut(address) {
+                window.save_state_now();
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -675,6 +708,7 @@ impl App {
         location: url::Url,
         reserved: Option<context::Lease>,
     ) -> Result<WindowAddress, HostError> {
+        let primary = self.windows.primary().is_none();
         let in_use = |label: &str| self.windows.any(|window| window.label() == label);
         let label = match options.label.as_deref() {
             Some("") => return Err(failure("WindowError", "a window label cannot be empty")),
@@ -685,7 +719,7 @@ impl App {
                 ));
             }
             Some(label) => label.to_owned(),
-            None if self.windows.primary().is_none() => "main".into(),
+            None if primary => "main".into(),
             None => (reserved.as_ref().map_or_else(
                 || self.windows.ids.last() + 1,
                 |lease| lease.handle.id.0.get(),
@@ -694,21 +728,66 @@ impl App {
                 .find(|label| !in_use(label))
                 .expect("window labels exhausted"),
         };
+        let persistent = primary || options.label.is_some();
+        let saved = if persistent {
+            self.window_state_store.as_ref().and_then(|store| {
+                store.load(&label).unwrap_or_else(|error| {
+                    eprintln!("squark-runtime: could not read window state for {label:?}: {error}");
+                    None
+                })
+            })
+        } else {
+            None
+        };
+        let monitors: Vec<_> = events
+            .available_monitors()
+            .map(|monitor| window_state::Monitor::from_handle(&monitor))
+            .collect();
+        let primary_monitor = events
+            .primary_monitor()
+            .map(|monitor| window_state::Monitor::from_handle(&monitor));
+        let placement = saved.as_ref().and_then(|saved| {
+            window_state::place(
+                saved,
+                &monitors,
+                primary_monitor.as_ref(),
+                window_state::RestoreMask::ALL,
+                None,
+            )
+        });
         let system = WindowSystem::of(events);
         let title = options
             .title
             .as_ref()
             .unwrap_or(&self.settings.title)
             .clone();
+        // Explicit dimensions win over the saved size; saved position and
+        // state still apply.
+        let explicit_size = options.width.is_some() || options.height.is_some();
+        let initial_size = if !explicit_size {
+            placement.and_then(|placement| placement.size)
+        } else {
+            None
+        };
+        let mut attrs = Window::default_attributes()
+            .with_title(&title)
+            .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
+            .with_visible(!system.presents_while_hidden);
+        attrs = if let Some([width, height]) = initial_size {
+            attrs.with_inner_size(PhysicalSize::new(width, height))
+        } else {
+            attrs.with_inner_size(self.settings.size_for(&options)?)
+        };
+        // Wayland leaves placement to the compositor.
+        let can_place = cfg!(not(target_os = "linux")) || system.self_paced;
+        if let Some([x, y]) = placement
+            .and_then(|placement| placement.position)
+            .filter(|_| can_place)
+        {
+            attrs = attrs.with_position(PhysicalPosition::new(x, y));
+        }
         let attrs = crate::icon::apply_window_icon(
-            system.app_id(
-                Window::default_attributes()
-                    .with_title(&title)
-                    .with_inner_size(self.settings.size_for(&options)?)
-                    .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
-                    .with_visible(!system.presents_while_hidden),
-                &self.settings.app_id,
-            ),
+            system.app_id(attrs, &self.settings.app_id),
             self.icon.as_ref(),
         );
         let window_start = squark_gpu::StartupSpan::new("create-window");
@@ -718,6 +797,20 @@ impl App {
                 .map_err(|error| failure("WindowError", error))?,
         );
         drop(window_start);
+        if let Some(placement) = placement {
+            if placement.fullscreen {
+                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            } else if placement.maximized {
+                window.set_maximized(true);
+            }
+        }
+        let mut window_state = window_state::Tracker::new(
+            self.window_state_store.clone(),
+            label.clone(),
+            persistent,
+            saved,
+        );
+        window_state.observe(&window, Instant::now(), false);
         let lease = reserved.unwrap_or_else(|| {
             let events = self.proxy.clone();
             context::Lease::new(
@@ -800,6 +893,7 @@ impl App {
                     native,
                     stores,
                     lease,
+                    window_state,
                 ))
             })?;
         // App actions must work while the first Metal drawable is occluded.
@@ -842,6 +936,7 @@ impl App {
                     "window closed before first present",
                 )));
             }
+            window.save_state_now();
             window.retire();
             self.retiring.insert(address, window);
             #[cfg(target_os = "macos")]
@@ -1100,6 +1195,7 @@ impl ApplicationHandler<Event> for App {
             Event::DeliverActivations => self.deliver_activations(),
             Event::Update(address, WindowUpdate::WindowOp(WindowOp::Relaunch)) => {
                 if self.windows.get_mut(address).is_some() {
+                    self.save_all_window_states();
                     self.relaunch = true;
                     events.exit();
                 }
@@ -1234,6 +1330,7 @@ impl ApplicationHandler<Event> for App {
                 if self.windows.get_mut(address).is_some()
                     && self.windows.allows_quit(WindowState::allows_close)
                 {
+                    self.save_all_window_states();
                     events.exit();
                 }
             }
@@ -1343,6 +1440,7 @@ impl ApplicationHandler<Event> for App {
     }
 
     fn exiting(&mut self, _events: &ActiveEventLoop) {
+        self.save_all_window_states();
         #[cfg(target_os = "linux")]
         {
             self.wayland_drops = None;
@@ -2354,6 +2452,13 @@ mod tests {
         assert_eq!(defaults.primary_label.as_deref(), Some("notes"));
         assert_eq!(defaults.size, LogicalSize::new(1200, 700));
         assert!(!defaults.resizable);
+        assert!(!defaults.window_state);
+
+        let stateful = WindowSettings::load(Some(json!({
+            "shell": {"windowState": true},
+        })))
+        .unwrap();
+        assert!(stateful.window_state);
 
         let distributed = WindowSettings::load(Some(json!({
             "app_name": "workbench", "distribution": {"identifier": "org.example.Workbench"}

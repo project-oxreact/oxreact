@@ -59,6 +59,7 @@ pub(super) struct WindowState {
     control_ime_pending: bool,
     fullscreen: FullscreenTracker,
     viewport: ViewportState,
+    window_state: crate::window_state::Tracker,
     /// Page zoom, applied on top of the window's scale factor.
     zoom: f64,
     pub(super) focused: bool,
@@ -72,6 +73,7 @@ pub(super) struct WindowState {
 }
 
 impl WindowState {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         window: Arc<Window>,
         title: String,
@@ -80,6 +82,7 @@ impl WindowState {
         native: Option<NativeRuntime>,
         stores: ControlStores,
         lease: super::context::Lease,
+        window_state: crate::window_state::Tracker,
     ) -> Self {
         let size = window.inner_size();
         let scale = window.scale_factor();
@@ -101,6 +104,7 @@ impl WindowState {
             control_ime_pending: false,
             fullscreen: FullscreenTracker::default(),
             viewport: ViewportState::default(),
+            window_state,
             zoom: 1.0,
             focused: true,
             reported_window_state: Some((true, true)),
@@ -141,6 +145,8 @@ impl WindowState {
                 .tasks
                 .send(DocumentTask::FullscreenChanged { fullscreen });
         }
+        self.window_state
+            .observe(&self.window, Instant::now(), true);
     }
 
     /// Applies a document fullscreen request on the event-loop thread, then
@@ -149,6 +155,8 @@ impl WindowState {
         self.window
             .set_fullscreen(enter.then_some(Fullscreen::Borderless(None)));
         self.fullscreen.request(enter);
+        self.window_state
+            .observe(&self.window, Instant::now(), true);
         let _ = self.threads.tasks.send(DocumentTask::HostReply {
             request: id,
             result: Ok(HostValue::Done),
@@ -189,6 +197,7 @@ impl WindowState {
             }
             WindowOp::RequestClose | WindowOp::Close => unreachable!("handled by the app"),
             WindowOp::Exit(code) => {
+                self.save_state_now();
                 crate::request_exit_code(code);
                 events.exit();
             }
@@ -343,6 +352,11 @@ impl WindowState {
 
     pub(super) fn focus(&self) {
         self.window.focus_window();
+    }
+
+    /// Flush this window's state before it retires or the app exits.
+    pub(super) fn save_state_now(&mut self) {
+        let _ = self.window_state.save_now(&self.window);
     }
 
     pub(super) fn retire(&mut self) {
@@ -617,6 +631,7 @@ impl WindowState {
                 #[cfg(windows)]
                 self.report_window_state();
             }
+            WindowEvent::Moved(_) => self.window_state.observe(window, Instant::now(), true),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.resize(window.inner_size(), scale_factor)
             }
@@ -823,11 +838,17 @@ impl WindowState {
             self.redraw_at = None;
             self.window.request_redraw();
         }
+        // The tracker reports the first storage error without blocking the
+        // window.
+        let _ = self.window_state.flush_due(&self.window, now);
         let next = self.redraw_at;
         #[cfg(windows)]
         let next = next.into_iter().chain(self.commit_deadline).min();
         // Poll the cursor while OS files hover the window; see `crate::drop`.
         let poll = self.drop.is_active().then(|| now + DROP_POLL);
-        next.into_iter().chain(poll).min()
+        next.into_iter()
+            .chain(poll)
+            .chain(self.window_state.deadline())
+            .min()
     }
 }
