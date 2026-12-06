@@ -307,6 +307,46 @@ press outside dismisses the popup and consumes that gesture. Keyboard input
 then resumes in the previously focused field, including inside an iframe.
 Editing roles act on that field. Selecting a checkbox toggles it once.
 
+## Desktop launches on Linux
+
+Set `shell.singleInstance` to `true` to forward a second process's launch to
+the running app. Declaring `shell.urlSchemes` or `shell.fileAssociations`
+enables it by default. Pass file and URL operands after `--`. A relative
+file name resolves against the launching process's working directory.
+
+```js
+const native = globalThis[Symbol.for("strange-quark.native")];
+if (native?.activation) {
+  const stop = native.activation.onOpen(({ targets }) => {
+    for (const target of targets) {
+      if (target.kind === "file") openFile(target.path);
+      else openLink(target.url);
+    }
+  });
+  // Call stop() when the view closes.
+}
+```
+
+`activation.getInitial()` returns a promise for the initial activation.
+`activation.onOpen(callback)` receives launches with a matching target.
+`singleInstance.onSecondLaunch(callback)` receives every forwarded launch,
+including one with an empty argument list. Both subscriptions return a
+function that removes the listener. Each launch carries a string `id`,
+`source`, `argv`, `cwd` and ordered `targets`. The initial query and
+callbacks use the same ID for the same launch. Rust module code can use
+`app.activation().initial().await`, `Module::on_open` and
+`Module::on_second_launch`. Rust preserves native file names. The JavaScript
+query rejects a non-Unicode path or argument and callback delivery reports
+the conversion error to the page.
+
+The host keeps up to 256 launches for a late page listener. When the queue
+fills, it can expire the oldest page copy that an enabled Rust callback has
+already handled successfully. The host logs the expired ID. Launches that
+no module handled stay available to the page. When the host cannot make
+room, the launching process receives an error and exits unsuccessfully.
+`getInitial()` remains available even if the initial launch has left the
+queue.
+
 ## Tauri apps
 
 A Tauri 2 app can keep both halves through the optional Tauri compatibility
