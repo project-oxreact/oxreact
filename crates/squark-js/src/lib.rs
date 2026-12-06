@@ -57,3 +57,4 @@ pub use canvas::CanvasBackend;
 pub use data::{BlobAsset, BlobRegistry};
 pub use loader::ScriptSources;
 pub use shutdown::DocumentShutdown;
+pub use storage::app_data_directory;
