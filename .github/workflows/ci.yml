@@ -727,6 +727,33 @@ jobs:
   # The macOS and Windows ports are in progress. These jobs build and test the
   # workspace on each host but do not fail the run yet; remove
   # continue-on-error once the ports are green.
+  macos-intel-jit:
+    name: Intel macOS hardened V8 render with allow-jit only
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-26
+        with:
+          toolchain: "1.98.1"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos-intel-jit
+      - name: Prepare embedded DOM and build the checked-out Intel runtime
+        run: |
+          test "$(uname -m)" = x86_64
+          sysctl -n machdep.cpu.brand_string | grep -i Intel
+          rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
+          npm ci
+          npm run build --workspace @strange-quark/dom
+          cargo build --locked -p squark-host -p squark-cli --bins
+      - name: Sign with allow-jit alone and check a JavaScript-rendered pixel
+        run: node scripts/check-intel-jit.mjs
+
   macos-port:
     name: macOS build and tests (port in progress)
     continue-on-error: true
