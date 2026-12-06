@@ -19,14 +19,19 @@ workspace = true
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 crc32fast = "1.5"
+flate2 = "1"
 editpe = { version = "=0.2.4", default-features = false, features = ["std"] }
 html5ever.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 squark-journal.workspace = true
 squark-types.workspace = true
 markup5ever = "0.40.0"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+ring = "0.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+tar = { version = "0.4.46", default-features = false }
+tempfile = "3"
 tendril = "0.5"
 thiserror = "2"
 url = "2.5"
@@ -34,6 +39,3 @@ walkdir = "2.5"
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1.0.5"
-
-[dev-dependencies]
-tempfile = "3"

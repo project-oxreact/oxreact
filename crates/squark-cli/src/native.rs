@@ -9,6 +9,8 @@
 //! checkout, and uses the result as the runtime the pack is appended to.
 //! Apps without native modules keep the prebuilt runtime.
 
+mod source;
+
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -51,13 +53,7 @@ fn squark_source(project_dir: &Path, native: &RawNativeConfig) -> Result<PathBuf
     let source = match (&native.squark_source, std::env::var_os("SQUARK_SOURCE_DIR")) {
         (Some(path), _) => resolve_path(project_dir, Path::new(path)),
         (None, Some(path)) => PathBuf::from(path),
-        (None, None) => {
-            return Err(CliError::Usage(
-                "native.crate needs a Strange Quark source checkout to build the app runtime: set \
-                 native.squarkSource in squark.config.ts or SQUARK_SOURCE_DIR"
-                    .to_owned(),
-            ));
-        }
+        (None, None) => return source::release_source(),
     };
     if !source.join("crates/squark-host/Cargo.toml").is_file() {
         return Err(CliError::Usage(format!(
