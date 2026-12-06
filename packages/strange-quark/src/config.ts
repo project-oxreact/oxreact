@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Configuration types, defineConfig helper, and config loader for squark.config.{ts,mjs,js,json}.
 
+import {resolveShellConfig, type ResolvedShellConfig, type SquarkShellConfig} from "./shell-config.js";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -71,6 +72,7 @@ export interface SquarkPrelude {
 }
 
 export interface SquarkConfig {
+  shell?: SquarkShellConfig;
   primaryWindowLabel?: string;
   name?: string;
   /** App icon file relative to the config file (PNG recommended; `.icns` and `.ico` pass through). */
@@ -86,6 +88,7 @@ export interface SquarkConfig {
 }
 
 export interface ResolvedSquarkConfig {
+  shell?: ResolvedShellConfig;
   name: string;
   icon: string | null;
   configPath: string | null;
@@ -133,6 +136,7 @@ export function validateConfig(config: unknown): asserts config is SquarkConfig 
     throw new TypeError("squark.config must export a plain object");
   }
   const c = config as SquarkConfig;
+  if (c.shell !== undefined) resolveShellConfig(c.shell);
   if (c.name !== undefined && (typeof c.name !== "string" || c.name.trim() === "")) {
     throw new TypeError("squark.config.name must be a non-empty string");
   }
@@ -290,6 +294,7 @@ export async function resolveConfig(
 
   return {
     name,
+    ...(raw.shell !== undefined && {shell: resolveShellConfig(raw.shell)}),
     icon: raw.icon ?? null,
     configPath,
     window: {

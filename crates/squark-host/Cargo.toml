@@ -23,6 +23,7 @@ squark-layout = { version = "=0.4.0", path = "../squark-layout" }
 squark-types.workspace = true
 mime_guess.workspace = true
 rfd.workspace = true
+ring = "0.17"
 url = "2.5"
 squark-gpu = { version = "=0.4.0", path = "../squark-gpu" }
 squark-paint = { version = "=0.4.0", path = "../squark-paint" }
@@ -47,7 +48,7 @@ muda = { version = "=0.20.0", default-features = false }
 # The control socket checks its peer's uid with SO_PEERCRED; Wayland file drops
 # attach a non-blocking wl_data_device queue and X11 queries pointer coordinates.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["event", "net", "pipe", "process"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "pipe", "process"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-sys = { version = "0.31", features = ["client"] }

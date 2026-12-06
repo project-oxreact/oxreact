@@ -36,7 +36,7 @@ use crate::{
 mod transport;
 #[cfg(unix)]
 #[path = "control/unix.rs"]
-mod transport;
+pub(crate) mod transport;
 
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);

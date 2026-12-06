@@ -14,7 +14,7 @@ use crate::config::{
 };
 use crate::error::CliError;
 use crate::native::{RuntimeProfile, build_native_runtime, preludes};
-use crate::pack::{PackOptions, PackSummary, pack_directory};
+use crate::pack::{PackOptions, PackSummary, pack_directory_with_shell};
 
 /// Options for `squark build`.
 #[derive(Clone, Debug)]
@@ -96,7 +96,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
     let include_sourcemaps =
         options.include_sourcemaps || raw_cfg.build.include_sourcemaps.unwrap_or(false);
 
-    let pack = pack_directory(&PackOptions {
+    let pack_options = PackOptions {
         web_dir: web_dir.clone(),
         html_path: Some(html_path),
         out_sqpak,
@@ -111,7 +111,8 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         native_modules: raw_cfg.native.modules.clone(),
         prelude,
         icons: (!icons.is_empty()).then_some(icons),
-    })?;
+    };
+    let pack = pack_directory_with_shell(&pack_options, raw_cfg.shell.as_ref())?;
     let output = pack
         .output
         .clone()

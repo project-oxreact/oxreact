@@ -3939,6 +3939,7 @@ dependencies = [
  "pollster 0.4.0",
  "puffin",
  "rfd",
+ "ring",
  "rustix 1.1.6",
  "serde",
  "serde_json",

@@ -331,6 +331,7 @@ fn squark_build_resolves_cli_path_flags_against_cwd_and_writes_network_allow_man
         tmp.join("cfg/squark.config.json"),
         r#"{
   "name": "cwd-app",
+  "shell": {"fileAssociations": [{"name": "Notes", "extensions": ["NOTE"], "mimeType": "text/plain"}]},
   "network": {
     "allow": ["https://api.example.test", "wss://live.example.test:8443"]
   }
@@ -389,6 +390,12 @@ fn squark_build_resolves_cli_path_flags_against_cwd_and_writes_network_allow_man
     let end = start + manifest_entry.data_len as usize;
     let manifest: serde_json::Value = serde_json::from_slice(&sqpak_bytes[start..end]).unwrap();
     assert_eq!(manifest["app_name"], "cwd-app");
+    assert_eq!(manifest["shell"]["singleInstance"], true);
+    assert_eq!(
+        manifest["shell"]["fileAssociations"][0]["extensions"],
+        serde_json::json!(["note"])
+    );
+    assert!(manifest.get("dev").is_none());
     assert_eq!(
         manifest["network"]["allow"],
         serde_json::json!(["https://api.example.test", "wss://live.example.test:8443"])

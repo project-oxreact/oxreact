@@ -12,3 +12,4 @@ export type {
   SquarkWindowConfig,
   ResolvedSquarkConfig,
 } from "./config.js";
+export type {SquarkFileAssociation, SquarkShellConfig, ResolvedShellConfig} from "./shell-config.js";

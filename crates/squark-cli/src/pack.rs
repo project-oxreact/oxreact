@@ -367,6 +367,8 @@ struct PackManifest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     window: Option<&'a PackWindow>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    shell: Option<&'a crate::config::shell::ShellConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     network: Option<PackNetworkManifest<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native: Option<PackNativeManifest<'a>>,
@@ -374,6 +376,13 @@ struct PackManifest<'a> {
 
 /// Packs a web directory into a `.sqpak` archive and optionally appends it to a runtime binary.
 pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
+    pack_directory_with_shell(options, None)
+}
+
+pub(crate) fn pack_directory_with_shell(
+    options: &PackOptions,
+    shell: Option<&crate::config::shell::ShellConfig>,
+) -> Result<PackSummary, CliError> {
     if options.out_binary.is_some() && options.runtime_binary.is_none() {
         return Err(CliError::Usage(
             "--binary requires --runtime <path-to-squark-runtime>".to_owned(),
@@ -426,6 +435,7 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
         app_name: &app_name,
         entry_html: &entry_html_pack_path,
         window: options.window.as_ref(),
+        shell,
         network,
         native: (!options.native_modules.is_empty()).then_some(PackNativeManifest {
             modules: &options.native_modules,
