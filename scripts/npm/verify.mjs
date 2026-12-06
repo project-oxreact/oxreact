@@ -19,6 +19,7 @@ import {
   PLATFORM_TARGETS,
   REPO_ROOT,
   expectedFilesForPlatform,
+  platformBinaries,
   isValidSemver,
 } from "./platforms.mjs";
 
@@ -138,9 +139,7 @@ function defaultEntriesFromRepo(repoRoot) {
     })),
     ...PLATFORM_TARGETS.map((t) => {
       const dir = path.join(repoRoot, t.dir);
-      const hasBins =
-        fs.existsSync(path.join(dir, `bin/squark${t.exeSuffix}`)) &&
-        fs.existsSync(path.join(dir, `bin/squark-runtime${t.exeSuffix}`));
+      const hasBins = Object.values(platformBinaries(t)).every((name) => fs.existsSync(path.join(dir, "bin", name)));
       return {
         id: t.id,
         name: t.packageName,

@@ -141,13 +141,18 @@ export const JS_PACKAGES = [
   },
 ];
 
+export function platformBinaries(target) {
+  const files = { squark: `squark${target.exeSuffix}`, runtime: `squark-runtime${target.exeSuffix}` };
+  if (target.os === "linux") files.launcher = "squark-appimage";
+  return files;
+}
+
 export function expectedFilesForPlatform(target) {
   return [
     "LICENSE",
     "README.md",
     "THIRD_PARTY_NOTICES.txt",
-    `bin/squark${target.exeSuffix}`,
-    `bin/squark-runtime${target.exeSuffix}`,
+    ...Object.values(platformBinaries(target)).map((name) => `bin/${name}`),
     "package.json",
   ].sort();
 }

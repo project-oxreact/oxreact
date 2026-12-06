@@ -28,6 +28,7 @@ function writeSyntheticBinaries(targetDir, targets, { useHostDist = false } = {}
       ? path.join(targetDir, "dist")
       : path.join(targetDir, target.rustTriple, "dist");
     fs.mkdirSync(dir, { recursive: true });
+    if (target.os === "linux") fs.writeFileSync(path.join(dir, "squark-appimage"), "launcher");
     fs.writeFileSync(path.join(dir, `squark${target.exeSuffix}`), `synthetic-squark-${target.id}`);
     fs.writeFileSync(
       path.join(dir, `squark-runtime${target.exeSuffix}`),

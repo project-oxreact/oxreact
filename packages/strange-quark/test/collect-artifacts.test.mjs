@@ -19,6 +19,7 @@ test("places each platform's binaries under target/<triple>/dist and makes Unix 
     const artifacts = path.join(root, "artifacts");
     for (const [id, files] of [
       ["darwin-arm64", ["squark", "squark-runtime"]],
+      ["linux-arm64", ["squark", "squark-runtime", "squark-appimage"]],
       ["win32-x64", ["squark.exe", "squark-runtime.exe"]],
     ]) {
       fs.mkdirSync(path.join(artifacts, `bin-${id}`), { recursive: true });
@@ -26,7 +27,7 @@ test("places each platform's binaries under target/<triple>/dist and makes Unix 
     }
     const target = path.join(root, "target");
     const placed = collectArtifacts({ artifactsDir: artifacts, targetDir: target });
-    assert.deepEqual(placed.map((entry) => entry.id), ["darwin-arm64", "win32-x64"]);
+    assert.deepEqual(placed.map((entry) => entry.id), ["darwin-arm64", "linux-arm64", "win32-x64"]);
 
     const runtime = path.join(target, "aarch64-apple-darwin", "dist", "squark-runtime");
     assert.equal(fs.readFileSync(runtime, "utf8"), "squark-runtime");

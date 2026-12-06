@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PLATFORM_TARGETS, REPO_ROOT } from "./platforms.mjs";
+import { PLATFORM_TARGETS, REPO_ROOT, platformBinaries } from "./platforms.mjs";
 
 /** Copies every platform's artifacts into place; returns what was placed. */
 export function collectArtifacts({ artifactsDir, targetDir = path.join(REPO_ROOT, "target") }) {
@@ -25,7 +25,7 @@ export function collectArtifacts({ artifactsDir, targetDir = path.join(REPO_ROOT
     const to = path.join(targetDir, target.rustTriple, "dist");
     fs.mkdirSync(to, { recursive: true });
     const files = [];
-    for (const name of ["squark", "squark-runtime"].map((bin) => `${bin}${target.exeSuffix}`)) {
+    for (const name of Object.values(platformBinaries(target))) {
       const source = path.join(from, name);
       if (!fs.existsSync(source)) {
         throw new Error(`artifact bin-${target.id} is missing ${name}`);
