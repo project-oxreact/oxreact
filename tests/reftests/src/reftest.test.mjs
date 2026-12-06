@@ -249,9 +249,9 @@ test("headless Chromium renders smoke/box-and-text.html into target/", async (t)
   }
 });
 
-test("r1 suite has 161 static cases, expected Chromium PNGs, and inline geometry", () => {
+test("r1 suite has 169 static cases, expected Chromium PNGs, and inline geometry", () => {
   const cases = discoverCases(path.join(reftestsRoot, "cases"), "r1");
-  assert.equal(cases.length, 161);
+  assert.equal(cases.length, 169);
 
   for (const c of cases) {
     const html = fs.readFileSync(c.filePath, "utf8");
