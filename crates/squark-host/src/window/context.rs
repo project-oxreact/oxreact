@@ -427,10 +427,14 @@ mod tests {
             panic!("page did not register for desktop launches");
         };
         assert_eq!(id, AppWindowId::PRIMARY);
-        for a in queue.take_page() {
-            observer.upgrade().unwrap()(a);
+        let launches = queue.take_page();
+        for a in &launches {
+            observer.upgrade().unwrap()(a.clone());
         }
-        runner.run_ready().unwrap();
+        // A busy document can exhaust its per-turn time budget after one task.
+        for _ in launches {
+            runner.run_ready().unwrap();
+        }
         assert_eq!(
             runner.eval("received").unwrap(),
             r#"[["initial","1"],["1","notes://open"],["2","notes://open"]]"#
