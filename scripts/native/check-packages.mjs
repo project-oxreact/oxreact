@@ -102,6 +102,8 @@ fn main() {
 `);
   cargo(["run", "--target-dir", path.join(output, "consumer")], consumer);
   cargo(["run", "--locked", "--features", "bindings", "--target-dir", path.join(output, "consumer")], consumer);
+  // The release workflow retains the exact crate archives that passed verification.
+  if (process.argv[2]) fs.cpSync(registry, path.resolve(process.argv[2]), { recursive: true });
   console.log("Both staged native crates built in an external registry consumer.");
 } finally {
   fs.rmSync(consumer, { recursive: true, force: true });

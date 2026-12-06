@@ -1,0 +1,5 @@
+{
+  "name": "native-release",
+  "build": { "command": "npm run build", "distDir": "web" },
+  "native": { "crate": "module", "modules": ["sample"] }
+}
