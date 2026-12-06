@@ -59,7 +59,7 @@ try {
     # shell. Hosted runners are disposable and already elevated. Trust only the
     # public code-signing cert in the machine store; the private key stays per-user.
     $trustAttempted = $true
-    Invoke-Step 'Trust fixture certificate on the disposable runner' 30 certutil.exe @('-silent', '-f', '-addstore', 'Root', $env:SQ_TEST_PUBLIC_CERT)
+    Invoke-Step 'Trust fixture certificate on the disposable runner' 30 certutil.exe @('-f', '-addstore', 'Root', $env:SQ_TEST_PUBLIC_CERT)
     $env:SQUARK_WINDOWS_TIMESTAMP_URL = 'https://timestamp.invalid/fixture'
     $env:PATH = "$fixture;$previousPath"
     Invoke-Step 'Run signed per-user installer lifecycle' 480 python @('-u', "$support/windows_nsis.py", 'target/debug/squark.exe', "$fixture/probe.exe")
@@ -67,13 +67,6 @@ try {
     $failures.Add($_)
 } finally {
     $env:PATH = $previousPath
-    $removeTrust = {
-        $ErrorActionPreference = 'Stop'
-        Import-Module Microsoft.PowerShell.Security
-        $certs = @(Get-ChildItem Cert:\LocalMachine\Root | Where-Object Subject -eq $env:SQ_TEST_CERT_SUBJECT)
-        if (!$certs.Count) { Write-Host '[NSIS] No fixture certificate in machine trust' }
-        $certs | ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -Confirm:$false }
-    }
     $removeKey = {
         $ErrorActionPreference = 'Stop'
         Import-Module Microsoft.PowerShell.Security
@@ -83,7 +76,7 @@ try {
     }
     if ($trustAttempted) {
         Invoke-Cleanup {
-            Invoke-Step 'Remove fixture certificate from machine trust' 30 powershell.exe @('-NoProfile', '-NonInteractive', '-Command', $removeTrust.ToString())
+            Invoke-Step 'Remove fixture certificate from machine trust' 30 certutil.exe @('-delstore', 'Root', $env:SQUARK_WINDOWS_SIGN_THUMBPRINT)
         }
     }
     if ($keyAttempted) {

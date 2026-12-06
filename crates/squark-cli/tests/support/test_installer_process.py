@@ -23,15 +23,23 @@ class InstallerProcessTests(unittest.TestCase):
             start("Start PowerShell 7", ["pwsh"], env=env)
             self.assertEqual(spawn.call_args.kwargs["env"]["PsModulePath"], "pwsh7-modules")
 
+    def run_fixture(self, tmp, script, step):
+        sdk = Path(tmp) / "Windows Kits/10/bin/10.0.1/x64"
+        sdk.mkdir(parents=True)
+        (sdk / "signtool.exe").touch()
+        env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_ACTIONS="true")
+        env.pop("PROGRAMFILES(X86)", None)  # os.environ uppercases Windows keys.
+        env["ProgramFiles(x86)"] = tmp
+        script += """
+try { & ./scripts/check-windows-installer.ps1 }
+catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+"""
+        return run_captured(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+                            step=step, env=env, timeout=10)
+
     @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
     def test_failed_creation_keeps_original_error_during_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
-            sdk = Path(tmp) / "Windows Kits/10/bin/10.0.1/x64"
-            sdk.mkdir(parents=True)
-            (sdk / "signtool.exe").touch()
-            env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_ACTIONS="true")
-            env.pop("PROGRAMFILES(X86)", None)  # os.environ uppercases Windows keys.
-            env["ProgramFiles(x86)"] = tmp
             # Stand in for the process supervisor. No signing or store commands run.
             script = """
 function python {
@@ -42,16 +50,39 @@ function python {
         default { 0 }
     }
 }
-try { & ./scripts/check-windows-installer.ps1 }
-catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 """
-            result = run_captured(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
-                                  step="Simulate failed creation and failed cleanup", env=env, timeout=10)
+            result = self.run_fixture(tmp, script, "Simulate failed creation and failed cleanup")
             self.assertEqual(result.returncode, 1)
             self.assertIn(b"Create the current-user signing key failed (7)", result.stderr)
             self.assertIn(b"Remove current-user signing key failed (9)", result.stdout)
             self.assertNotIn(b"Touched unused trust store", result.stdout)
             self.assertEqual(list(Path(tmp).glob("sq-sign-*")), [])
+
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
+    def test_certutil_adds_and_removes_the_same_fixture_certificate(self):
+        # Keep the test certificate in memory and record both store operations.
+        script = """
+$key = [Security.Cryptography.RSA]::Create(2048)
+$request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+    'CN=Test', $key, 'SHA256', [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$cert = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-1), [DateTimeOffset]::UtcNow.AddMinutes(1))
+function python {
+    $global:LASTEXITCODE = 0
+    if ($args[2] -eq 'Create the current-user signing key') {
+        [IO.File]::WriteAllBytes($env:SQ_TEST_PUBLIC_CERT, $cert.RawData)
+    }
+    if ($args[4] -eq 'certutil.exe') {
+        $cmd = ($args[5..($args.Count - 1)] -join '|').Replace($env:SQ_TEST_PUBLIC_CERT, '<file>')
+        Write-Host ('store command ' + $cmd.Replace($cert.Thumbprint, '<thumbprint>'))
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_fixture(tmp, script, "Check certutil import and cleanup arguments")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [line for line in result.stdout.splitlines() if line.startswith(b"store command ")]
+        self.assertEqual(commands, [b"store command -f|-addstore|Root|<file>",
+                                    b"store command -delstore|Root|<thumbprint>"])
 
     @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
     def test_signing_fixture_refuses_to_start_outside_ci(self):
