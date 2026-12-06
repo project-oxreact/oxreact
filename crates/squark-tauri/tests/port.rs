@@ -446,3 +446,22 @@ fn labeled_windows_share_commands_and_keep_their_native_identity() {
     window.destroy().unwrap();
     assert!(replacement.ops.ops.lock().unwrap().is_empty());
 }
+
+squark_native::__with_types! {
+    (
+        #[test]
+        fn tauri_wrappers_describe_their_native_wire_signatures() {
+            let module = Module::new("port").commands(squark_tauri::generate_handler![
+                remember, announce, echo, nested::status
+            ]);
+            let output = squark_native::types::describe(vec![module], &["port".into()]).unwrap();
+            let commands = &output.modules["port"];
+            assert_eq!(commands["remember"].arguments.keys().collect::<Vec<_>>(), ["item"]);
+            assert_eq!(commands["remember"].result, "number");
+            assert_eq!(commands["announce"].arguments.keys().collect::<Vec<_>>(), ["sessionId"]);
+            assert_eq!(commands["echo"].arguments.keys().collect::<Vec<_>>(), ["raw_value"]);
+            assert_eq!(commands["status"].result, "null");
+            assert!(commands["status"].error.is_some());
+        }
+    ) ()
+}
