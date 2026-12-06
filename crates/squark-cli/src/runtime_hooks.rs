@@ -121,8 +121,7 @@ mod tests {
         image
     }
 
-    #[test]
-    fn universal_binaries_require_a_template_in_each_slice_before_sealing_either() {
+    fn universal_runtime() -> Vec<u8> {
         let mut binary = vec![0; 48];
         binary[..8].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]);
         for (i, cpu) in [
@@ -140,6 +139,52 @@ mod tests {
             binary[arch + 12..arch + 16].copy_from_slice(&(slice.len() as u32).to_be_bytes());
             binary.extend(slice);
         }
+        binary
+    }
+
+    #[test]
+    fn universal_installer_publishes_a_record_per_architecture() {
+        let binary = universal_runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let id = crate::distribution::AppIdentity {
+            identifier: "org.example.app".into(),
+            version: "2.1.0-rc.1+nightly".into(),
+        };
+        let plan = crate::installer::InstallerOutput::for_runtime(
+            &binary,
+            &dir.path().join("My App"),
+            "my-app",
+            &id,
+        )
+        .unwrap();
+        assert_eq!(plan.architectures, ["aarch64", "x86_64"]);
+        assert_eq!(plan.os, "darwin");
+        assert!(
+            plan.path
+                .ends_with("installers/my-app-2.1.0-rc.1+nightly-universal.dmg")
+        );
+        assert_eq!(
+            plan.bundle_path.as_deref(),
+            Some(dir.path().join("My App.app").as_path())
+        );
+        // Model a signed DMG already produced by the macOS backend.
+        std::fs::create_dir(plan.path.parent().unwrap()).unwrap();
+        let mut dmg = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        std::io::Write::write_all(&mut dmg, b"finished DMG").unwrap();
+        let records = plan.publish(dmg, true).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!([records[0].arch, records[1].arch], ["aarch64", "x86_64"]);
+        for record in records {
+            assert_eq!(record.path, plan.path);
+            assert_eq!(record.bundle_path, plan.bundle_path);
+            assert_eq!(record.bytes, 12);
+            assert!(record.signed);
+        }
+    }
+
+    #[test]
+    fn universal_binaries_require_a_template_in_each_slice_before_sealing_either() {
+        let mut binary = universal_runtime();
         let mut incompatible = binary.clone();
         *incompatible.last_mut().unwrap() = b'?';
         let original = incompatible.clone();

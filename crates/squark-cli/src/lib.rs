@@ -11,6 +11,7 @@ pub mod error;
 pub mod html;
 pub mod icon;
 pub mod inspect;
+pub mod installer;
 pub mod native;
 pub mod pack;
 pub mod pe_icon;

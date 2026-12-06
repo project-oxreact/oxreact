@@ -340,6 +340,7 @@ fn insert_first_script(html: &str, tag: &str) -> String {
 /// Summary of a completed `squark pack` run.
 #[derive(Clone, Debug)]
 pub struct PackSummary {
+    pub installer_output: Option<crate::installer::InstallerOutput>,
     /// The runtime output written for `out_binary`, if any.
     pub output: Option<RuntimeOutput>,
     pub entry_count: usize,
@@ -496,11 +497,18 @@ pub(crate) fn pack_with_policy(
     let mut files: Vec<PathBuf> = Vec::new();
     // A previous macOS `squark build` leaves an app bundle in `dist/`; its pack
     // in Contents/Resources identifies it, so none of it is packed again.
+    let installer_dir = options
+        .out_binary
+        .as_ref()
+        .filter(|_| distribution.is_some())
+        .and_then(|out| normalize_output_path(&out.with_file_name("installers")).ok());
     let walk = WalkDir::new(&web_dir)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
-            !(entry.file_type().is_dir() && crate::bundle::pack_in_bundle(entry.path()).is_some())
+            !(entry.file_type().is_dir()
+                && (installer_dir.as_deref() == Some(entry.path())
+                    || crate::bundle::pack_in_bundle(entry.path()).is_some()))
         });
     for entry in walk {
         let entry = entry.map_err(|err| CliError::Io {
@@ -572,6 +580,7 @@ pub(crate) fn pack_with_policy(
         })?;
     }
 
+    let mut installer_output = None;
     let mut output = None;
     if let (Some(out_binary), Some(runtime_path)) = (&options.out_binary, &options.runtime_binary) {
         let mut runtime_bytes = fs::read(runtime_path).map_err(|source| CliError::Io {
@@ -582,6 +591,14 @@ pub(crate) fn pack_with_policy(
             crate::runtime_hooks::seal(&mut runtime_bytes, enabled)?;
         }
         let name = options.app_name.as_deref().unwrap_or("app");
+        if let Some(d) = distribution {
+            installer_output = Some(crate::installer::InstallerOutput::for_runtime(
+                &runtime_bytes,
+                out_binary,
+                name,
+                &d.identity,
+            )?);
+        }
         let display_name = options
             .window
             .as_ref()
@@ -643,6 +660,7 @@ pub(crate) fn pack_with_policy(
     }
 
     Ok(PackSummary {
+        installer_output,
         output,
         entry_count,
         sqpak_bytes: sqpak.len(),

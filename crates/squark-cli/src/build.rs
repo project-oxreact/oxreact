@@ -35,6 +35,8 @@ pub struct BuildOptions {
 pub struct BuildSummary {
     pub app_name: String,
     pub distribution: crate::distribution::Distribution,
+    pub installer_output: crate::installer::InstallerOutput,
+    pub artifacts: Vec<crate::installer::FinalArtifact>,
     pub config_path: Option<PathBuf>,
     pub web_dir: PathBuf,
     /// The app as shipped: a single binary, or a `.app` bundle on macOS.
@@ -87,11 +89,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
     let prelude = preludes(&project_dir, &raw_cfg.preludes)?;
     let icons = project.load_icons()?;
 
-    let out_binary = match (&options.out_binary, &raw_cfg.build.out) {
-        (Some(path), _) => resolve_path(&cwd, path),
-        (None, Some(cfg_out)) => resolve_path(&project_dir, Path::new(cfg_out)),
-        (None, None) => project_dir.join("dist").join(&app_name),
-    };
+    let out_binary = output_path(options, &project, &cwd);
     let out_sqpak = options.out_sqpak.as_deref().map(|p| resolve_path(&cwd, p));
 
     let entry_html = raw_cfg.build.entry_html.as_deref().unwrap_or("index.html");
@@ -124,7 +122,13 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         .clone()
         .expect("pack_directory writes a runtime output when given out_binary and a runtime");
 
+    let installer_output = pack
+        .installer_output
+        .clone()
+        .expect("a build has a distribution target");
     Ok(BuildSummary {
+        installer_output,
+        artifacts: Vec::new(),
         distribution,
         app_name,
         config_path: project.config_path,
@@ -134,6 +138,50 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         out_bytes: output.bytes,
         pack,
     })
+}
+
+fn output_path(options: &BuildOptions, project: &ProjectConfig, cwd: &Path) -> PathBuf {
+    match (&options.out_binary, &project.raw.build.out) {
+        (Some(path), _) => resolve_path(cwd, path),
+        (None, Some(cfg_out)) => resolve_path(&project.dir, Path::new(cfg_out)),
+        (None, None) => project.dir.join("dist").join(&project.app_name),
+    }
+}
+
+/// Resolve the target from the runtime override, or the host for a native
+/// module build, without starting the app build or writing anything.
+pub fn plan_output(options: &BuildOptions) -> Result<crate::installer::InstallerOutput, CliError> {
+    let cwd = std::env::current_dir().map_err(|source| CliError::Io {
+        path: ".".into(),
+        source,
+    })?;
+    let project = ProjectConfig::load(&cwd, &options.project_dir, options.config_path.as_deref())?;
+    let distribution = crate::distribution::Distribution::resolve(&project)?;
+    let out = output_path(options, &project, &cwd);
+    if project.raw.native.crate_dir.is_some()
+        && options.runtime_binary.is_none()
+        && project.raw.build.runtime.is_none()
+    {
+        return crate::installer::InstallerOutput::for_host(
+            &out,
+            &project.app_name,
+            &distribution.identity,
+        );
+    }
+    let path = resolve_runtime_binary(
+        &cwd,
+        &project.dir,
+        options.runtime_binary.as_deref(),
+        project.raw.build.runtime.as_deref(),
+        RuntimePreference::Dist,
+    )?;
+    let bytes = std::fs::read(&path).map_err(|source| CliError::Io { path, source })?;
+    crate::installer::InstallerOutput::for_runtime(
+        &bytes,
+        &out,
+        &project.app_name,
+        &distribution.identity,
+    )
 }
 
 fn resolve_web_dir(

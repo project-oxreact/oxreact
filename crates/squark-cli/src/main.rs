@@ -103,6 +103,9 @@ struct DevArgs {
 
 #[derive(Debug, Args)]
 struct BuildArgs {
+    /// Print the planned installer location and target as JSON without building or writing files
+    #[arg(long)]
+    dry_run: bool,
     /// Application directory containing package.json / squark.config.ts
     #[arg(default_value = ".")]
     dir: PathBuf,
@@ -255,7 +258,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Command::Build(args) => {
-            let summary = build_app(&BuildOptions {
+            let options = BuildOptions {
                 project_dir: args.dir,
                 config_path: args.config,
                 out_binary: args.out,
@@ -265,7 +268,13 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 skip_app_build: args.skip_app_build,
                 developer_hooks: args.developer_hooks,
                 include_sourcemaps: args.include_sourcemaps,
-            })?;
+            };
+            if args.dry_run {
+                let planned = squark_cli::build::plan_output(&options)?;
+                println!("{}", serde_json::to_string_pretty(&planned)?);
+                return Ok(());
+            }
+            let summary = build_app(&options)?;
             println!(
                 "built {} -> {} ({:.1} MiB; {} entries, {} bytes pack, crc32={:#010x})",
                 summary.app_name,
