@@ -30,6 +30,13 @@ Commit 32a137efbb228ad0b1c6a46b979dfb55d4584eae. The original MIT and
 Apache-2.0 licence texts remain with the source. See
 vendor/parley_engine/PATCHES.md for the local macOS font metrics change.
 
+rav1d 1.1.0, used under BSD-2-Clause, in vendor/rav1d. Published on crates.io
+with checksum
+1932f060d5e7bd49dc9f8b272c1dc5e9ce0ffe141c28be900265d3989b36c9ed; upstream
+commit 782dab2135ea64a057c097088a13eb8ed3cc3320. The unmodified source and its
+COPYING licence remain in the directory. See vendor/rav1d/PATCHES.md for the
+local panic-to-error fixes.
+
 Bundled reftest fonts under tests/reftests/cases/r1/_assets/fonts/, with
 copies of LiberationSans-Regular and Assistant-Regular under
 tests/reftests/cases/r3-canvas/_assets/fonts/ (used only by the test suite,

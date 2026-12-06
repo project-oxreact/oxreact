@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Vendored rav1d
+
+This directory contains the unmodified `rav1d` 1.1.0 crate published on
+crates.io, with checksum
+`1932f060d5e7bd49dc9f8b272c1dc5e9ce0ffe141c28be900265d3989b36c9ed`.
+It comes from the published source at upstream commit
+`782dab2135ea64a057c097088a13eb8ed3cc3320`
+(`https://github.com/memorysafety/rav1d`), and remains under the
+BSD-2-Clause licence in `COPYING`.
+
+The workspace patches it in through `[patch.crates-io]`, builds it without
+the `asm` feature, and keeps every call to its C ABI in the private `ffi`
+module of `crates/squark-assets/src/avif.rs`.
+
+## Local patches
+
+Each patch below turns a panic reachable from corrupt input into an error
+return, and names the upstream commit it is ported from when one exists.
