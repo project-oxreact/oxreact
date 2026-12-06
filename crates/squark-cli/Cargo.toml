@@ -22,11 +22,14 @@ crc32fast = "1.5"
 editpe = { version = "=0.2.4", default-features = false, features = ["std"] }
 html5ever.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
-squark-journal.workspace = true
-squark-types.workspace = true
 markup5ever = "0.40.0"
+memchr = "2"
+object = { version = "=0.39.1", default-features = false, features = ["std", "read_core", "elf", "pe", "macho", "unaligned"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+squark-journal.workspace = true
+squark-types.workspace = true
+tempfile = "3"
 tendril = "0.5"
 thiserror = "2"
 url = "2.5"
@@ -34,6 +37,3 @@ walkdir = "2.5"
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1.0.5"
-
-[dev-dependencies]
-tempfile = "3"

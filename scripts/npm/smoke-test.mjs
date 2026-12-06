@@ -214,7 +214,7 @@ export function runSmokeTest({
         `Unexpected debug-build fallback warning from installed squark build:\n${buildRes.stderr}`,
       );
     }
-    // macOS gets an app bundle around the unchanged runtime; Linux and
+    // macOS gets an app bundle around the personalized runtime; Linux and
     // Windows get the runtime with the pack appended.
     const bundle = `${outBinary}.app`;
     if (fs.existsSync(bundle)) {
@@ -232,6 +232,19 @@ export function runSmokeTest({
       const outSize = fs.statSync(outBinary).size;
       if (outSize <= fs.statSync(installedRuntime).size) {
         throw new Error(`Expected packed binary ${outBinary} (${outSize} B) to be larger than squark-runtime`);
+      }
+    }
+
+    const appExecutable = fs.existsSync(bundle)
+      ? path.join(bundle, "Contents", "MacOS", path.basename(outBinary))
+      : outBinary;
+    for (const [args, diagnostic] of [
+      [["--test-control", "unused-endpoint"], "--test-control disabled"],
+      [["unused.sqpak"], "pack argument disabled"],
+    ]) {
+      const result = spawnSync(appExecutable, args, { cwd: projectDir, env: cleanEnv, encoding: "utf8", timeout: 10_000 });
+      if (result.error || result.status !== 1 || !result.stderr.includes(diagnostic)) {
+        throw new Error(`Built app failed to reject ${args[0]}: ${result.error ?? result.stderr}`);
       }
     }
 

@@ -374,6 +374,13 @@ struct PackManifest<'a> {
 
 /// Packs a web directory into a `.sqpak` archive and optionally appends it to a runtime binary.
 pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
+    pack_with_policy(options, None)
+}
+
+pub(crate) fn pack_with_policy(
+    options: &PackOptions,
+    developer_hooks: Option<bool>,
+) -> Result<PackSummary, CliError> {
     if options.out_binary.is_some() && options.runtime_binary.is_none() {
         return Err(CliError::Usage(
             "--binary requires --runtime <path-to-squark-runtime>".to_owned(),
@@ -567,6 +574,9 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
             path: runtime_path.clone(),
             source,
         })?;
+        if let Some(enabled) = developer_hooks {
+            crate::runtime_hooks::seal(&mut runtime_bytes, enabled)?;
+        }
         let name = options.app_name.as_deref().unwrap_or("app");
         let display_name = options
             .window
@@ -589,7 +599,11 @@ pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
                     display_name,
                     icon_icns: icon_icns.as_deref(),
                 },
-                crate::bundle::Signing::AdHocIfAvailable,
+                if developer_hooks.is_some() {
+                    crate::bundle::Signing::Required
+                } else {
+                    crate::bundle::Signing::AdHocIfAvailable
+                },
             )?;
             output = Some(RuntimeOutput {
                 path: bundle.bundle,

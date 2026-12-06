@@ -172,7 +172,7 @@ export async function renderNativeScenes({
           scenes: [],
         };
       }
-      packedBinary = packExcalidraw().binary;
+      packedBinary = packExcalidraw({ developerHooks: true }).binary;
     }
   }
 

@@ -68,7 +68,7 @@ for (const fixture of VITE_MATRIX) {
           path.join(path.dirname(squarkBin), `squark-runtime${process.platform === "win32" ? ".exe" : ""}`);
         const out = path.join(workDir, "counter");
         fs.mkdirSync(workDir, { recursive: true });
-        execFileSync(squarkBin, ["build", appDir, "--runtime", runtime, "--out", out], {
+        execFileSync(squarkBin, ["build", appDir, "--developer-hooks", "--runtime", runtime, "--out", out], {
           stdio: ["ignore", "pipe", "pipe"],
           timeout: 120_000,
         });

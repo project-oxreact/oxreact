@@ -21,11 +21,15 @@ use crate::error::CliError;
 const MACH_O_64: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
 /// `FAT_MAGIC`, stored big-endian, for a universal binary.
 const MACH_O_FAT: [u8; 4] = [0xca, 0xfe, 0xba, 0xbe];
+const MACH_O_FAT64: [u8; 4] = [0xca, 0xfe, 0xba, 0xbf];
 
 /// True when `runtime` is a 64-bit or universal Mach-O executable, so the
 /// app ships as a bundle rather than a single file.
 pub fn is_mach_o(runtime: &[u8]) -> bool {
-    matches!(runtime.first_chunk::<4>(), Some(&MACH_O_64 | &MACH_O_FAT))
+    matches!(
+        runtime.first_chunk::<4>(),
+        Some(&MACH_O_64 | &MACH_O_FAT | &MACH_O_FAT64)
+    )
 }
 
 /// What the bundle's `Info.plist` says about the app.
@@ -55,6 +59,8 @@ pub enum Signing {
     /// Ad-hoc sign with `codesign` when it is available (on macOS), which
     /// seals the pack and Info.plist into the signature.
     AdHocIfAvailable,
+    /// The executable was personalized and the complete bundle must be signed.
+    Required,
     /// Leave the runtime's own linker signature (for tests on fake runtimes).
     Skip,
 }
@@ -97,17 +103,22 @@ pub fn write_app_bundle(
 ) -> Result<AppBundle, CliError> {
     let bundle = bundle_path(out);
     let executable_name = executable_name(&bundle)?;
-    let contents = bundle.join("Contents");
-    if bundle.exists() {
-        // Only ever replace something that is an app bundle.
-        if !contents.join("Info.plist").is_file() {
-            return Err(CliError::Usage(format!(
-                "{} exists and is not an app bundle; refusing to replace it",
-                bundle.display()
-            )));
-        }
-        fs::remove_dir_all(&bundle).map_err(|source| io(&bundle, source))?;
+    if bundle.exists() && !bundle.join("Contents/Info.plist").is_file() {
+        return Err(CliError::Usage(format!(
+            "{} exists and is not an app bundle; refusing to replace it",
+            bundle.display()
+        )));
     }
+    let parent = bundle
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(|source| io(parent, source))?;
+    let staging = tempfile::tempdir_in(parent).map_err(|source| io(parent, source))?;
+    let staged_bundle = staging
+        .path()
+        .join(bundle.file_name().expect("bundle has a name"));
+    let contents = staged_bundle.join("Contents");
     let macos = contents.join("MacOS");
     let resources = contents.join("Resources");
     for dir in [&macos, &resources] {
@@ -132,9 +143,25 @@ pub fn write_app_bundle(
     )?;
     write(&contents.join("PkgInfo"), b"APPL????")?;
 
-    if signing == Signing::AdHocIfAvailable {
-        sign_ad_hoc(&bundle)?;
+    if signing != Signing::Skip {
+        sign_ad_hoc(&staged_bundle, signing)?;
     }
+    let backup = staging.path().join("previous");
+    if bundle.exists() {
+        fs::rename(&bundle, &backup).map_err(|source| io(&bundle, source))?;
+    }
+    if let Err(source) = fs::rename(&staged_bundle, &bundle) {
+        if backup.exists() && fs::rename(&backup, &bundle).is_err() {
+            let retained = staging.keep().join("previous");
+            return Err(CliError::Usage(format!(
+                "could not replace {} ({source}); previous bundle saved at {}",
+                bundle.display(),
+                retained.display()
+            )));
+        }
+        return Err(io(&bundle, source));
+    }
+    let executable = bundle.join("Contents/MacOS").join(executable_name);
     Ok(AppBundle { bundle, executable })
 }
 
@@ -231,24 +258,31 @@ fn xml_escape(text: &str) -> String {
     out
 }
 
-/// Signs the bundle ad hoc. Without `codesign` (packing on Linux for a Mac),
-/// the runtime keeps its own linker signature, which is still valid because
-/// the executable is unchanged; the pack is then not sealed.
-fn sign_ad_hoc(bundle: &Path) -> Result<(), CliError> {
-    let status = match Command::new("codesign")
-        // `--` ends the options, so a bundle path starting with `-` is not
-        // read as one.
-        .args(["--force", "--sign", "-", "--"])
-        .arg(bundle)
-        .status()
-    {
+/// The low-level pack command keeps the existing executable intact. A build
+/// changes it, which invalidates the linker signature even when cross-packing.
+fn sign_ad_hoc(bundle: &Path, signing: Signing) -> Result<(), CliError> {
+    let cross_sign = !cfg!(target_os = "macos") && signing == Signing::Required;
+    let (tool, flags): (&str, &[&str]) = if cross_sign {
+        ("rcodesign", &["sign"])
+    } else {
+        ("codesign", &["--force", "--sign", "-", "--"])
+    };
+    let status = match Command::new(tool).args(flags).arg(bundle).status() {
         Ok(status) => status,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!(
-                "warning: codesign not found; {} keeps the runtime's own signature",
-                bundle.display()
-            );
-            return Ok(());
+            if cross_sign {
+                return Err(CliError::Usage("cross-packing a macOS app requires rcodesign on PATH; install it with cargo install --locked apple-codesign".into()));
+            }
+            if signing == Signing::AdHocIfAvailable {
+                eprintln!(
+                    "warning: codesign not found; {} keeps the runtime's own signature",
+                    bundle.display()
+                );
+                return Ok(());
+            }
+            return Err(CliError::Usage(
+                "macOS app builds require Apple's codesign on PATH".into(),
+            ));
         }
         Err(source) => return Err(io(bundle, source)),
     };
@@ -256,7 +290,7 @@ fn sign_ad_hoc(bundle: &Path) -> Result<(), CliError> {
         Ok(())
     } else {
         Err(CliError::Usage(format!(
-            "codesign failed to sign {} ({status})",
+            "{tool} failed to sign {} ({status})",
             bundle.display()
         )))
     }

@@ -13,4 +13,5 @@ pub mod inspect;
 pub mod native;
 pub mod pack;
 pub mod pe_icon;
+mod runtime_hooks;
 pub mod screenshot;

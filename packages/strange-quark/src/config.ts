@@ -25,6 +25,8 @@ export interface SquarkBuildConfig {
   entryHtml?: string;
   /** Include .map sourcemap files in the .sqpak archive (default: false). */
   includeSourcemaps?: boolean;
+  /** Enable developer and test hooks in the built application (default: false). */
+  developerHooks?: boolean;
   /** Path to the prebuilt squark-runtime binary. */
   runtime?: string;
   /** Output binary path relative to project root (default: dist/<name>). */
@@ -103,6 +105,7 @@ export interface ResolvedSquarkConfig {
     distDir: string | null;
     entryHtml: string;
     includeSourcemaps: boolean;
+    developerHooks: boolean;
     runtime: string | null;
     out: string | null;
   };
@@ -174,6 +177,9 @@ export function validateConfig(config: unknown): asserts config is SquarkConfig 
   }
   const isStringArray = (value: unknown) =>
     Array.isArray(value) && value.every((entry) => typeof entry === "string");
+  if (c.build?.developerHooks !== undefined && typeof c.build.developerHooks !== "boolean") {
+    throw new TypeError("squark.config.build.developerHooks must be a boolean");
+  }
   if (c.native !== undefined) {
     if (typeof c.native !== "object" || c.native === null) {
       throw new TypeError("squark.config.native must be an object");
@@ -306,6 +312,7 @@ export async function resolveConfig(
       distDir: raw.build?.distDir ?? null,
       entryHtml: raw.build?.entryHtml ?? "index.html",
       includeSourcemaps: raw.build?.includeSourcemaps ?? false,
+      developerHooks: raw.build?.developerHooks ?? false,
       runtime: raw.build?.runtime ?? null,
       out: raw.build?.out ?? null,
     },

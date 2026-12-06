@@ -259,6 +259,7 @@ async function runSmoke() {
   const isolatedExecutable = isMac
     ? path.join(isolatedBundle, "Contents", "MacOS", "excalidraw")
     : isolatedBinary;
+  const scratch = scratchTempDir(repoRoot, "squark-excalidraw-probe-");
   let driver = null;
   try {
     if (isMac) {
@@ -276,8 +277,18 @@ async function runSmoke() {
       `unexpected files beside the copied ${expectedName}: ${entries}`,
     );
 
+    // Launch the actual distribution artifact, then probe the very same pack
+    // with a bare test runtime so the shipped executable can stay sealed.
+    const screenshot = path.join(scratch, "frame.png");
+    run(isolatedExecutable, ["--screenshot", "--out", screenshot, "--gpu-adapter", gpuAdapter], {
+      cwd: isolatedDir,
+      env: { ...process.env, XDG_DATA_HOME: scratch },
+      timeout: 120_000,
+    });
+    assert.ok(fs.statSync(screenshot).size > 0, "shipped app produced no screenshot");
     driver = await SquarkDriver.launch({
-      binaryPath: isolatedExecutable,
+      binaryPath: runtimePath,
+      args: [isMac ? path.join(isolatedBundle, "Contents", "Resources", "app.sqpak") : isolatedExecutable],
       headless: true,
       width: 1280,
       height: 800,
@@ -299,6 +310,7 @@ async function runSmoke() {
   } finally {
     await driver?.close();
     fs.rmSync(isolatedDir, { recursive: true, force: true });
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -627,7 +639,7 @@ await check("system libraries and package ownership", async () => {
   };
 });
 
-await check("isolated headless test-control smoke", runSmoke);
+await check("isolated shipped app launch and pack mount probe", runSmoke);
 
 await check("submodule remains clean after build", async () => {
   report.submodule.statusAfter = submoduleStatus();

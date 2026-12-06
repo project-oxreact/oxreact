@@ -114,7 +114,7 @@ async function compareApp({
   // 1. Build the unmodified React app + pack + append to real squark-runtime via `squark build`.
   execFileSync(
     squarkBin,
-    ["build", appDir, "--runtime", runtimeBin, "--out", nativeBinary],
+    ["build", appDir, "--developer-hooks", "--runtime", runtimeBin, "--out", nativeBinary],
     { encoding: "utf8", timeout: 120_000, maxBuffer: 32 * 1024 * 1024 },
   );
   const distDir = path.join(appDir, "dist");

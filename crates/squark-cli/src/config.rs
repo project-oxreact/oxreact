@@ -106,6 +106,8 @@ pub struct RawBuildConfig {
     pub dist_dir: Option<String>,
     pub entry_html: Option<String>,
     pub include_sourcemaps: Option<bool>,
+    #[serde(default)]
+    pub developer_hooks: bool,
     pub runtime: Option<String>,
     pub out: Option<String>,
 }

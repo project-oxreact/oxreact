@@ -20,6 +20,7 @@ test("defineConfig returns valid config and rejects malformed inputs", () => {
     build: { env: { NODE_ENV: "production" } },
   });
   assert.equal(cfg.name, "my-app");
+  assert.throws(() => defineConfig({ build: { developerHooks: "false" } }), TypeError);
   assert.throws(() => defineConfig({ window: { width: -10 } }), RangeError);
   assert.throws(() => defineConfig({ name: "" }), TypeError);
 });
@@ -44,6 +45,7 @@ test("resolveConfig infers defaults from package.json when no squark.config exis
     });
     assert.equal(resolved.build.entryHtml, "index.html");
     assert.equal(resolved.build.includeSourcemaps, false);
+    assert.equal(resolved.build.developerHooks, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -59,6 +61,7 @@ test("resolveConfig loads squark.config.ts and load-config.js emits JSON", async
         window: { title: "Excalidraw", width: 1440, height: 900 },
         build: {
           command: "echo custom-build",
+          developerHooks: true,
           distDir: "build",
           env: { VITE_APP_ENABLE_PWA: "false" },
         },
@@ -76,6 +79,7 @@ test("resolveConfig loads squark.config.ts and load-config.js emits JSON", async
     const parsed = JSON.parse(stdout);
     assert.equal(parsed.name, "excalidraw-demo");
     assert.equal(parsed.build.command, "echo custom-build");
+    assert.equal(parsed.build.developerHooks, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

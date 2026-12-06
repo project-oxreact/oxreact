@@ -92,7 +92,7 @@ export function assertSubmoduleClean() {
 }
 
 /** Packs `build/` onto the dist runtime and enforces the shipped ceiling. */
-export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir } = {}) {
+export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir, developerHooks = false } = {}) {
   fs.mkdirSync(outputDir, { recursive: true });
   const binary = path.join(outputDir, name);
   fs.rmSync(binary, { force: true });
@@ -111,6 +111,7 @@ export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir 
     "--out",
     binary,
   ];
+  if (developerHooks) args.push("--developer-hooks");
   // The vendored app declares its missing Assistant weights in this config.
   if (fs.existsSync(config)) args.push("--config", config);
   execFileSync(squarkBin, args, { encoding: "utf8", timeout: 300_000, maxBuffer: 32 * 1024 * 1024 });

@@ -21,7 +21,32 @@ fn repo_root() -> PathBuf {
 }
 
 fn write_placeholder_runtime(path: &Path) {
-    let bytes = b"#!/bin/sh\n# SQUARK-PLACEHOLDER-RUNTIME\n".repeat(4);
+    // A compact ELF64 fixture with a read-only data section and a section
+    // name table. Its contents fit before the pack's first alignment boundary.
+    let mut bytes = vec![0u8; 320];
+    bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    bytes[16] = 2; // ET_EXEC
+    bytes[18] = 62; // EM_X86_64
+    bytes[20] = 1;
+    bytes[40] = 64; // e_shoff
+    bytes[52] = 64;
+    bytes[58] = 64;
+    bytes[60] = 3;
+    bytes[62] = 2; // e_shstrndx
+    let rodata = 128;
+    bytes[rodata] = 1;
+    bytes[rodata + 4] = 1; // SHT_PROGBITS
+    bytes[rodata + 8] = 2; // SHF_ALLOC
+    bytes[rodata + 24..rodata + 32].copy_from_slice(&256u64.to_le_bytes());
+    bytes[rodata + 32] = 32;
+    let strings = 192;
+    let names = b"\0.rodata\0.shstrtab\0";
+    bytes[strings] = 9;
+    bytes[strings + 4] = 3; // SHT_STRTAB
+    bytes[strings + 24..strings + 32].copy_from_slice(&288u64.to_le_bytes());
+    bytes[strings + 32] = names.len() as u8;
+    bytes[256..288].copy_from_slice(&squark_types::pack::runtime_hooks::RUNTIME_HOOK_TEMPLATE);
+    bytes[288..288 + names.len()].copy_from_slice(names);
     fs::write(path, bytes).unwrap();
 }
 
@@ -638,13 +663,13 @@ fn minimal_pe32_plus_runtime() -> Vec<u8> {
     pe[opt + 68..opt + 70].copy_from_slice(&2u16.to_le_bytes());
     pe[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
     let sec = opt + 240;
-    pe[sec..sec + 5].copy_from_slice(b".text");
+    pe[sec..sec + 6].copy_from_slice(b".rdata");
     pe[sec + 8..sec + 12].copy_from_slice(&0x100u32.to_le_bytes());
     pe[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
     pe[sec + 16..sec + 20].copy_from_slice(&0x200u32.to_le_bytes());
     pe[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
-    pe[sec + 36..sec + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
-    pe[0x200] = 0xc3;
+    pe[sec + 36..sec + 40].copy_from_slice(&0x4000_0040u32.to_le_bytes());
+    pe[0x200..0x220].copy_from_slice(&squark_types::pack::runtime_hooks::RUNTIME_HOOK_TEMPLATE);
     pe
 }
 
@@ -693,11 +718,7 @@ fn squark_build_embeds_icons_for_macos_windows_and_linux() {
     // 1. Linux ELF runtime: writes <out>.png and <out>.desktop, packs /__squark/icon.png,
     //    and rebuilding inside dist/ never packs the generated sidecars.
     let elf_rt = tmp.path().join("elf-runtime");
-    fs::write(
-        &elf_rt,
-        [b"\x7fELF\x02\x01\x01\x00".as_slice(), &[0u8; 120]].concat(),
-    )
-    .unwrap();
+    write_placeholder_runtime(&elf_rt);
     for _ in 0..2 {
         let out = Command::new(squark_bin())
             .args([
@@ -733,44 +754,52 @@ fn squark_build_embeds_icons_for_macos_windows_and_linux() {
     assert!(!elf_paths.contains(&"/icon-app.desktop"));
 
     // 2. macOS Mach-O runtime: writes AppIcon.icns and CFBundleIconFile into .app bundle.
-    let macho_rt = tmp.path().join("macho-runtime");
-    fs::write(
-        &macho_rt,
-        [&[0xcf, 0xfa, 0xed, 0xfe][..], b"fake-macho-runtime"].concat(),
-    )
-    .unwrap();
-    let mac_out = tmp.path().join("out/icon-app");
-    let out = Command::new(squark_bin())
-        .args([
-            "build",
-            app.to_str().unwrap(),
-            "--skip-app-build",
-            "--runtime",
-            macho_rt.to_str().unwrap(),
-            "--out",
-            mac_out.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "macOS squark build failed:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let bundle = tmp.path().join("out/icon-app.app");
-    let icns = fs::read(bundle.join("Contents/Resources/AppIcon.icns")).unwrap();
-    assert!(icns.starts_with(b"icns"));
-    let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
-    assert!(plist.contains("<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>"));
-    let mac_pack_info = inspect_path(&bundle.join("Contents/Resources/app.sqpak")).unwrap();
-    assert!(
-        mac_pack_info
-            .pack
-            .unwrap()
-            .entries
-            .iter()
-            .any(|e| e.path == squark_types::pack::ICON_PATH)
-    );
+    #[cfg(target_os = "macos")]
+    {
+        let macho_rt = tmp.path().join("macho-runtime");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/hook_probe.rs");
+        assert!(
+            Command::new("rustc")
+                .arg(source)
+                .args(["--edition=2024", "-O", "-o"])
+                .arg(&macho_rt)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mac_out = tmp.path().join("out/icon-app");
+        let out = Command::new(squark_bin())
+            .args([
+                "build",
+                app.to_str().unwrap(),
+                "--skip-app-build",
+                "--runtime",
+                macho_rt.to_str().unwrap(),
+                "--out",
+                mac_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "macOS squark build failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bundle = tmp.path().join("out/icon-app.app");
+        let icns = fs::read(bundle.join("Contents/Resources/AppIcon.icns")).unwrap();
+        assert!(icns.starts_with(b"icns"));
+        let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>"));
+        let mac_pack_info = inspect_path(&bundle.join("Contents/Resources/app.sqpak")).unwrap();
+        assert!(
+            mac_pack_info
+                .pack
+                .unwrap()
+                .entries
+                .iter()
+                .any(|e| e.path == squark_types::pack::ICON_PATH)
+        );
+    }
 
     // 3. Windows PE32+ runtime: embeds RT_ICON/RT_GROUP_ICON before appending .sqpak.
     let pe_rt = tmp.path().join("win-runtime.exe");
