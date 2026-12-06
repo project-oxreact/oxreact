@@ -19,6 +19,7 @@ use std::{
 use serde::Deserialize;
 use squark_js::document::DocumentTask;
 use squark_types::host::{ClipboardItem, FileHandle, HostError, HostRequest, HostValue};
+use squark_types::pack::runtime_hooks::RuntimeHooks;
 use url::Url;
 
 use crate::{failure, native::WindowSink};
@@ -592,7 +593,9 @@ fn open_external(url: &str) -> Result<HostValue, HostError> {
 /// Opens an http, https or mailto URL with the system's handler.
 pub(crate) fn open_external_url(url: &str) -> Result<(), HostError> {
     let url = parse_external_url(url)?;
-    let command = external_open_command(std::env::var_os("SQUARK_OPEN_EXTERNAL_COMMAND"));
+    let command = external_open_command(RuntimeHooks::current(), || {
+        std::env::var_os("SQUARK_OPEN_EXTERNAL_COMMAND")
+    });
     let child = Command::new(command)
         .arg(url.as_str())
         .spawn()
@@ -606,8 +609,16 @@ pub(crate) fn open_external_url(url: &str) -> Result<(), HostError> {
     Ok(())
 }
 
-fn external_open_command(override_command: Option<OsString>) -> OsString {
-    override_command.unwrap_or_else(|| OsString::from(default_external_command()))
+fn external_open_command(
+    policy: RuntimeHooks,
+    read_override: impl FnOnce() -> Option<OsString>,
+) -> OsString {
+    if policy != RuntimeHooks::Disabled
+        && let Some(command) = read_override()
+    {
+        return command;
+    }
+    OsString::from(default_external_command())
 }
 
 fn default_external_command() -> &'static str {
@@ -671,6 +682,7 @@ fn not_allowed(message: &str) -> HostError {
 
 #[cfg(test)]
 mod tests {
+    use super::RuntimeHooks;
     use std::sync::Arc;
 
     use squark_types::host::{ClipboardItem, HostRequest, HostValue};
@@ -759,7 +771,9 @@ mod tests {
         let expected = "explorer.exe";
 
         assert_eq!(
-            external_open_command(None),
+            external_open_command(RuntimeHooks::Disabled, || panic!(
+                "shipped app read its environment override"
+            )),
             std::ffi::OsString::from(expected)
         );
     }
@@ -768,7 +782,7 @@ mod tests {
     fn external_open_command_honors_override() {
         let override_command = std::ffi::OsString::from("custom-opener");
         assert_eq!(
-            external_open_command(Some(override_command.clone())),
+            external_open_command(RuntimeHooks::Enabled, || Some(override_command.clone())),
             override_command
         );
     }
