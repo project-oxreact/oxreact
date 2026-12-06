@@ -11,7 +11,19 @@
 
 use std::{fmt, path::PathBuf, sync::Arc};
 
-use crate::host::AppWindowId;
+/// A top-level window's stable identity within its app, independent of OS handles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AppWindowId(pub std::num::NonZeroU64);
+
+impl AppWindowId {
+    pub const PRIMARY: Self = Self(std::num::NonZeroU64::MIN);
+}
+
+impl fmt::Display for AppWindowId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// One command call from JavaScript. `args` is a JSON object.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,5 +309,19 @@ impl fmt::Debug for dyn NativeHost {
 impl fmt::Debug for dyn NativeEvents {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("NativeEvents")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_window_reply_accepts_the_host_window_id() {
+        let reply: OpenWindowReply = Box::new(|result| {
+            let id: crate::host::AppWindowId = result.unwrap();
+            assert_eq!(id.to_string(), "1");
+        });
+        reply(Ok(AppWindowId::PRIMARY));
     }
 }
