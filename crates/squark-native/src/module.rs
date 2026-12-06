@@ -18,6 +18,36 @@ use crate::bridge::{
 };
 use serde::Serialize;
 
+#[cfg(feature = "type-export")]
+#[path = "types.rs"]
+pub mod types;
+
+/// A native event name paired with its serializable payload type.
+#[derive(Debug)]
+pub struct Event<P> {
+    name: &'static str,
+    payload: std::marker::PhantomData<fn(P)>,
+}
+
+impl<P> Copy for Event<P> {}
+impl<P> Clone for Event<P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P> Event<P> {
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            payload: std::marker::PhantomData,
+        }
+    }
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
+}
+
 /// How a command runs: on a blocking thread, or as a future.
 pub enum Invocation {
     Blocking(Box<dyn FnOnce() -> NativeResult + Send>),
@@ -36,6 +66,11 @@ impl fmt::Debug for Invocation {
 /// A command `#[export]` generates. Implement it by hand only for commands
 /// whose arguments need custom parsing.
 pub trait Command: Send + Sync + 'static {
+    /// Wire signature for declaration generation. Handwritten commands can supply their own.
+    #[cfg(feature = "type-export")]
+    fn describe(&self, _types: &mut types::TypeCollection) -> Option<types::CommandShape> {
+        None
+    }
     fn name(&self) -> &'static str;
     /// `args` is the JSON object JavaScript passed.
     fn invoke(&self, app: App, args: String) -> Invocation;
@@ -80,6 +115,8 @@ type ExitHandler = Box<dyn FnOnce(&App) + Send>;
 pub struct Module {
     name: String,
     commands: Vec<Box<dyn Command>>,
+    #[cfg(feature = "type-export")]
+    events: Vec<types::EventShape>,
     states: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
     setup: Vec<SetupHandler>,
     on_close: Option<CloseHandler>,
@@ -109,6 +146,8 @@ impl Module {
         Self {
             name: name.into(),
             commands: Vec::new(),
+            #[cfg(feature = "type-export")]
+            events: Vec::new(),
             states: Vec::new(),
             setup: Vec::new(),
             on_close: None,
@@ -121,6 +160,18 @@ impl Module {
     /// Add commands, usually `handlers![...]`.
     pub fn commands(mut self, commands: Vec<Box<dyn Command>>) -> Self {
         self.commands.extend(commands);
+        self
+    }
+
+    /// Register a payload for typed JavaScript listeners.
+    #[cfg(feature = "type-export")]
+    pub fn event<P: Serialize + types::WireType>(mut self, event: Event<P>) -> Self {
+        self.events.push(types::EventShape::new(event));
+        self
+    }
+
+    #[cfg(not(feature = "type-export"))]
+    pub fn event<P: Serialize>(self, _event: Event<P>) -> Self {
         self
     }
 
@@ -239,6 +290,11 @@ impl App {
             id: AppWindowId::PRIMARY,
             host,
         }
+    }
+
+    /// Emit a payload using its registered event descriptor.
+    pub fn emit_typed<P: Serialize>(&self, event: Event<P>, payload: &P) -> Result<(), Error> {
+        self.emit(event.name(), payload)
     }
 
     /// Send `payload`, serialized, to every JavaScript listener of `event`.
@@ -487,6 +543,11 @@ impl Window {
 
     pub fn request_close(&self) {
         self.op(WindowOp::RequestClose);
+    }
+
+    /// Emit a payload using its registered event descriptor.
+    pub fn emit_typed<P: Serialize>(&self, event: Event<P>, payload: &P) -> Result<(), Error> {
+        self.emit(event.name(), payload)
     }
 
     /// Deliver an event only to the document attached to this window.
