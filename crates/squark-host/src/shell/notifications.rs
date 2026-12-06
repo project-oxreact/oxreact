@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Freedesktop desktop notifications. All bus traffic runs on the shared I/O
-//! pool. Only the first notification request connects to the session bus.
+//! pool. Discovery runs concurrently with window startup.
 
 use std::{
     collections::HashMap,
     io::Cursor,
     pin::Pin,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, Weak, mpsc},
     time::Duration,
 };
 
@@ -14,6 +14,7 @@ use futures_util::{FutureExt, StreamExt, future::join_all, stream::Peekable};
 use ordered_stream::{IntoStream, Join, OrderedStreamExt};
 use squark_assets::Pack;
 use squark_types::{
+    host::{DesktopNotificationReceiver, DesktopNotificationUpdate, DesktopNotifications},
     native::{
         NotificationEvent, NotificationEventKind as Kind, NotificationOptions,
         NotificationPermission, NotificationRequest as Request, ShellError, ShellReply, ShellValue,
@@ -79,9 +80,93 @@ impl AppInfo {
     }
 }
 
+#[derive(Default)]
+struct Watchers {
+    permission: Option<NotificationPermission>,
+    receivers: Vec<Weak<DesktopNotificationReceiver>>,
+}
+
+pub(crate) struct Desktop {
+    sender: channel::WeakSender<Command>,
+    watchers: Mutex<Watchers>,
+}
+
+impl Desktop {
+    fn publish(&self, update: DesktopNotificationUpdate, state: Option<NotificationPermission>) {
+        let mut watchers = self.watchers.lock().unwrap();
+        if matches!(update, DesktopNotificationUpdate::PermissionChanged) {
+            if watchers.permission == state {
+                return;
+            }
+            watchers.permission = state;
+        }
+        let receivers: Vec<_> = watchers
+            .receivers
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        watchers.receivers.retain(|r| r.strong_count() > 0);
+        drop(watchers);
+        for receive in receivers {
+            receive(update);
+        }
+    }
+
+    fn available(&self, granted: bool) {
+        self.publish(
+            DesktopNotificationUpdate::PermissionChanged,
+            granted.then_some(NotificationPermission::Granted),
+        );
+    }
+}
+
+impl DesktopNotifications for Desktop {
+    fn permission(&self) -> Option<NotificationPermission> {
+        self.watchers.lock().unwrap().permission
+    }
+    fn watch(&self, receiver: Weak<DesktopNotificationReceiver>) {
+        let mut watchers = self.watchers.lock().unwrap();
+        watchers.receivers.retain(|r| r.strong_count() > 0);
+        watchers.receivers.push(receiver);
+    }
+    fn request(&self, request: Request, reply: ShellReply) {
+        let Some(sender) = self.sender.upgrade() else {
+            reply(Err(ShellError::Unsupported));
+            return;
+        };
+        if let Err(error) = sender.try_send((request, reply)) {
+            let (_, reply) = error.into_inner();
+            reply(Err(failed("notification worker unavailable or busy")));
+        }
+    }
+    fn release(&self, ids: Vec<u64>) {
+        // A closing document may own more objects than the bounded request
+        // queue can hold. Wait for capacity off the document thread.
+        if ids.is_empty() {
+            return;
+        }
+        if let Some(runtime) = squark_native::shared_runtime() {
+            let sender = self.sender.clone();
+            runtime.spawn(async move {
+                for id in ids {
+                    let Some(sender) = sender.upgrade() else {
+                        break;
+                    };
+                    if sender
+                        .send((Request::Close(id), Box::new(|_| {})))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+}
+
 pub(crate) struct Service {
-    app: Arc<AppInfo>,
-    emit: Emit,
+    pub(crate) desktop: Arc<Desktop>,
     worker: Option<(channel::Sender<Command>, mpsc::Receiver<()>)>,
 }
 
@@ -93,42 +178,36 @@ impl Service {
         entry: Url,
         emit: impl Fn(NotificationEvent) + Send + Sync + 'static,
     ) -> Self {
-        Self {
-            app: Arc::new(AppInfo {
+        let (sender, receiver) = channel::channel(64);
+        let desktop = Arc::new(Desktop {
+            sender: sender.downgrade(),
+            watchers: Mutex::default(),
+        });
+        let worker = squark_native::shared_runtime().map(|runtime| {
+            let app = Arc::new(AppInfo {
                 name,
                 desktop_entry,
                 pack,
                 entry,
-            }),
-            emit: Arc::new(emit),
-            worker: None,
-        }
-    }
-
-    pub(crate) fn request(&mut self, request: Request, reply: ShellReply) {
-        if self.worker.is_none() {
-            let Some(runtime) = squark_native::shared_runtime() else {
-                reply(Err(ShellError::Unsupported));
-                return;
-            };
-            let (sender, receiver) = channel::channel(64);
+            });
             let (finished, done) = mpsc::channel();
-            let app = self.app.clone();
-            let emit = self.emit.clone();
+            let pages = desktop.clone();
+            let event_pages = pages.clone();
+            let emit: Emit = Arc::new(move |event| {
+                event_pages.publish(DesktopNotificationUpdate::Event(event), None);
+                emit(event);
+            });
             runtime.spawn(async move {
-                run(receiver, app, emit).await;
+                run(receiver, app, emit, pages).await;
                 let _ = finished.send(());
             });
-            self.worker = Some((sender, done));
-        }
-        if let Some((sender, _)) = &self.worker
-            && let Err(error) = sender.try_send((request, reply))
-        {
-            let (_, reply) = error.into_inner();
-            reply(Err(ShellError::Failed(
-                "notification worker unavailable or busy".into(),
-            )));
-        }
+            (sender, done)
+        });
+        Self { desktop, worker }
+    }
+
+    pub(crate) fn request(&self, request: Request, reply: ShellReply) {
+        self.desktop.request(request, reply);
     }
 }
 
@@ -152,6 +231,7 @@ struct Bus {
     connection: Connection,
     signals: Peekable<IntoStream<Join<MessageStream, MessageStream>>>,
     owner: String,
+    probe_needed: bool,
     active: HashMap<u32, Active>,
 }
 
@@ -199,6 +279,7 @@ impl Bus {
                 .into_stream()
                 .peekable(),
             owner: String::new(),
+            probe_needed: false,
             active: HashMap::new(),
         })
     }
@@ -221,11 +302,11 @@ impl Bus {
                 .member()
                 .is_some_and(|m| m.as_str() == "NameOwnerChanged")
         {
-            if let Ok((NAME, old, _)) = msg.body().deserialize::<(&str, &str, &str)>()
-                && !old.is_empty()
-                && old == self.owner
-            {
-                self.clear(emit);
+            if let Ok((NAME, old, new)) = msg.body().deserialize::<(&str, &str, &str)>() {
+                if !old.is_empty() && old == self.owner {
+                    self.clear(emit);
+                }
+                self.probe_needed = !new.is_empty() && new != self.owner;
             }
             return;
         }
@@ -419,21 +500,40 @@ impl Bus {
     }
 }
 
-async fn run(mut commands: channel::Receiver<Command>, app: Arc<AppInfo>, emit: Emit) {
+async fn run(
+    mut commands: channel::Receiver<Command>,
+    app: Arc<AppInfo>,
+    emit: Emit,
+    desktop: Arc<Desktop>,
+) {
     let mut bus: Option<Bus> = None;
     let mut next_id = 0;
+    let probe = || -> Option<Command> { Some((Request::Permission, Box::new(|_| {}))) };
+    let mut first = true;
     while !commands.is_closed() {
-        let command = if let Some(b) = &mut bus {
-            tokio::select! {
-                cmd = commands.recv() => cmd,
-                msg = b.signals.next() => {
-                    if let Some(Ok(msg)) = msg { b.signal(msg, &emit); }
-                    else { b.clear(&emit); bus = None; }
-                    continue;
+        let command = if first {
+            first = false;
+            probe()
+        } else if let Some(b) = &mut bus {
+            if std::mem::take(&mut b.probe_needed) {
+                probe()
+            } else {
+                tokio::select! {
+                    cmd = commands.recv() => cmd,
+                    msg = b.signals.next() => {
+                        if let Some(Ok(msg)) = msg {
+                            b.signal(msg, &emit);
+                            if b.owner.is_empty() { desktop.available(false); }
+                        } else { b.clear(&emit); desktop.available(false); bus = None; }
+                        continue;
+                    }
                 }
             }
         } else {
-            commands.recv().await
+            tokio::select! {
+                cmd = commands.recv() => cmd,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => probe(),
+            }
         };
         let Some((request, reply)) = command else {
             break;
@@ -455,7 +555,17 @@ async fn run(mut commands: channel::Receiver<Command>, app: Arc<AppInfo>, emit: 
             break;
         }
         let b = bus.as_mut().expect("connected bus");
-        reply(b.handle(request, &app, &emit, &mut next_id).await);
+        let probing = matches!(request, Request::Permission | Request::RequestPermission);
+        let result = b.handle(request, &app, &emit, &mut next_id).await;
+        if probing {
+            desktop.available(matches!(
+                result,
+                Ok(ShellValue::Permission(NotificationPermission::Granted))
+            ));
+        } else if b.owner.is_empty() {
+            desktop.available(false);
+        }
+        reply(result);
     }
     while let Ok((_, reply)) = commands.try_recv() {
         reply(Err(failed("app is closing")));

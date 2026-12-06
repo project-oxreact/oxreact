@@ -156,6 +156,14 @@ fn notification_server_lifecycle_on_private_bus() {
         request(&mut service, Request::Permission),
         Err(ShellError::Unsupported)
     );
+    let desktop = service.desktop.clone();
+    let (send_permission, permissions) = mpsc::channel();
+    let watch: Arc<DesktopNotificationReceiver> = Arc::new(move |event| {
+        if matches!(event, DesktopNotificationUpdate::PermissionChanged) {
+            send_permission.send(desktop.permission()).unwrap();
+        }
+    });
+    service.desktop.watch(Arc::downgrade(&watch));
     let runtime = squark_native::shared_runtime().unwrap();
     let daemon = Daemon::default();
     let calls = daemon.calls.clone();
@@ -170,6 +178,10 @@ fn notification_server_lifecycle_on_private_bus() {
             .await
             .unwrap()
     });
+    assert_eq!(
+        permissions.recv_timeout(LIMIT).unwrap(),
+        Some(NotificationPermission::Granted)
+    );
     assert_eq!(
         request(&mut service, Request::RequestPermission),
         Ok(ShellValue::Permission(NotificationPermission::Granted))
@@ -210,11 +222,16 @@ fn notification_server_lifecycle_on_private_bus() {
     let pending = show(&mut service);
     runtime.block_on(connection.release_name(NAME)).unwrap();
     expect(pending, Kind::Error);
+    assert_eq!(permissions.recv_timeout(LIMIT).unwrap(), None);
     assert_eq!(
         request(&mut service, Request::Permission),
         Err(ShellError::Unsupported)
     );
     runtime.block_on(connection.request_name(NAME)).unwrap();
+    assert_eq!(
+        permissions.recv_timeout(LIMIT).unwrap(),
+        Some(NotificationPermission::Granted)
+    );
     let last = show(&mut service);
     assert_ne!(last, pending);
     request(&mut service, Request::Close(last)).unwrap();

@@ -711,6 +711,10 @@ impl App {
             self.pack.clone(),
             label.clone(),
         );
+        #[cfg(target_os = "linux")]
+        if let Some(service) = &self.notifications {
+            context.notifications = Some(service.desktop.clone());
+        }
         context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial.clone());
         let context = Arc::new(context);
         let address = self
