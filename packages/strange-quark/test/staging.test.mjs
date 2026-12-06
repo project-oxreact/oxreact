@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -21,6 +22,20 @@ const REPO_VERSION = JSON.parse(
   fs.readFileSync(path.join(REPO_ROOT, "packages/strange-quark/package.json"), "utf8"),
 ).version;
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function writeSyntheticSource(target, version) {
+  const dir = path.join(target, "native-source");
+  fs.mkdirSync(dir, { recursive: true });
+  const name = `squark-runtime-source-${version}.tar.gz`;
+  const archive = Buffer.from("release source fixture");
+  const sha256 = createHash("sha256").update(archive).digest("hex");
+  const pin = JSON.stringify({ version, format: 1, size: archive.length, sha256,
+    url: `https://github.com/project-strange-quark/strange-quark/releases/download/v${version}/${name}` });
+  fs.writeFileSync(path.join(dir, name), archive);
+  fs.writeFileSync(path.join(dir, name + ".sha256"), `${sha256}  ${name}\n`);
+  fs.writeFileSync(path.join(dir, "runtime-source.json"), pin);
+  return pin;
+}
 
 function writeSyntheticBinaries(targetDir, targets, { useHostDist = false } = {}) {
   for (const target of targets) {
@@ -188,6 +203,7 @@ test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an
     const stageDir = path.join(tmp, "stage");
     const manifestPath = path.join(tmp, "pack-manifest.json");
 
+    const pin = writeSyntheticSource(fakeTarget, "0.2.0-rc.1");
     writeSyntheticBinaries(fakeTarget, PLATFORM_TARGETS);
 
     const manifest = stagePackages({
@@ -209,6 +225,7 @@ test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an
       fs.readFileSync(path.join(stageDir, "strange-quark/package.json"), "utf8"),
     );
     for (const target of PLATFORM_TARGETS) {
+      assert.equal(fs.readFileSync(path.join(stageDir, `cli-${target.id}/bin/runtime-source.json`), "utf8"), pin);
       assert.equal(stagedMainPkg.optionalDependencies[target.packageName], "0.2.0-rc.1");
     }
 
@@ -259,6 +276,7 @@ test("stagePackages falls back to target/dist/ for the host target and rejects m
     const manifestPath = path.join(tmp, "pack-manifest.json");
 
     const host = PLATFORM_TARGETS.find((t) => t.id === "darwin-arm64");
+    writeSyntheticSource(fakeTarget, REPO_VERSION);
     writeSyntheticBinaries(fakeTarget, [host], { useHostDist: true });
 
     const manifest = stagePackages({
@@ -289,6 +307,8 @@ test("stagePackages falls back to target/dist/ for the host target and rejects m
         }),
       /Missing dist binaries for platform\(s\)/,
     );
+    fs.appendFileSync(path.join(fakeTarget, "native-source", `squark-runtime-source-${REPO_VERSION}.tar.gz`), "corruption");
+    assert.throws(() => stagePackages({ targetDir: fakeTarget, stageDir, manifestPath }), /pin does not match/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
