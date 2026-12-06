@@ -618,6 +618,7 @@ enum Command {
     },
     NextPresented(PresentationProbe),
     Screenshot(Capture),
+    MemorySample(mpsc::Sender<Reply>),
     ReadCanvas(crate::canvas::ReadCanvas),
     Committed,
     Stop,
@@ -2131,6 +2132,10 @@ fn run_render(
                     request_frame = !channel.busy();
                 }
             }
+            Ok(Command::MemorySample(reply)) => gpu
+                .as_mut()
+                .unwrap()
+                .with_scene(|scene| control::memory_sample(scene, channel.sender(), reply)),
             Ok(Command::Screenshot(next)) => {
                 request_frame = current_viewport_frame(pipeline, viewport).is_none();
                 capture = Some(next);

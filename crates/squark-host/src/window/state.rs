@@ -592,6 +592,7 @@ impl WindowState {
             Request::Eval { .. } | Request::QueryRect { .. } => {
                 control::dom_task(request, tasks, reply);
             }
+            Request::MemorySample {} => self.send(Command::MemorySample(reply)),
             Request::WaitIdle { frames } => self.send(Command::WaitIdle { frames, reply }),
             Request::NextPresented(_) => self.send(Command::NextPresented(PresentationProbe {
                 after: received_at,

@@ -64,6 +64,8 @@ pub(crate) enum Request {
     NextPresented(NextPresented),
     #[serde(rename = "frame.screenshot")]
     Screenshot { path: Option<PathBuf> },
+    #[serde(rename = "memory.sample")]
+    MemorySample {},
     #[serde(rename = "dom.eval")]
     Eval { script: String },
     #[serde(rename = "dom.queryRect")]
@@ -317,6 +319,10 @@ pub(crate) struct Call {
 pub(crate) enum Reply {
     Json(Result<Value, HostError>),
     Eval(mpsc::Receiver<Result<String, DocumentError>>),
+    Memory {
+        gpu: Value,
+        heap: mpsc::Receiver<Value>,
+    },
     Rect(mpsc::Receiver<Result<Option<Rect>, DocumentError>>),
     Screenshot {
         size: [u32; 2],
@@ -335,6 +341,7 @@ impl Reply {
                     .map_err(|error| failure("DocumentError", error))?;
                 Ok(json!({ "value": value }))
             }
+            Self::Memory { gpu, heap } => Ok(json!({ "gpu": gpu, "v8": receive(heap)? })),
             Self::Rect(receiver) => {
                 let rect = receive(receiver)?.map_err(|error| failure("DocumentError", error))?;
                 let rect = rect.map(|rect| {
@@ -426,6 +433,33 @@ pub(crate) fn presented(frame: WindowFrameId, at: Instant) -> Value {
         "frameId": frame.frame.0,
         "presentedAtMs": at.saturating_duration_since(crate::process_start()).as_secs_f64() * 1000.0,
     })
+}
+
+/// Called on the render owner. Only the socket worker waits for the document.
+pub(crate) fn memory_sample(
+    renderer: &squark_gpu::StaticRenderer,
+    tasks: &mpsc::Sender<squark_js::document::DocumentTask>,
+    reply: mpsc::Sender<Reply>,
+) {
+    let (sender, heap) = mpsc::channel();
+    if tasks
+        .send(squark_js::document::DocumentTask::HeapSample(sender))
+        .is_err()
+    {
+        send(reply, Err(failure("ControlError", "document closed")));
+        return;
+    }
+    let info = renderer.adapter_info();
+    let report = renderer.device().generate_allocator_report();
+    let gpu = json!({
+        "adapter": info.name,
+        "backend": format!("{:?}", info.backend),
+        "deviceType": format!("{:?}", info.device_type),
+        "allocatedBytes": report.as_ref().map(|r| r.total_allocated_bytes),
+        "reservedBytes": report.as_ref().map(|r| r.total_reserved_bytes),
+        "unavailableReason": report.is_none().then_some("allocator report unavailable on this backend"),
+    });
+    let _ = reply.send(Reply::Memory { gpu, heap });
 }
 
 pub(crate) fn dom_task(
