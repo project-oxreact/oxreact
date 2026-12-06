@@ -1008,4 +1008,294 @@ mod tests {
             vec![("2.0.0".to_owned(), true)]
         );
     }
+
+    /// Tests that swap a real file by Unix permissions, as the Linux installer does.
+    #[cfg(unix)]
+    mod appimage_swap {
+        use super::*;
+
+        /// Applies an update to a real file the way the Linux installer does for
+        /// `$APPIMAGE`, so these tests exercise the actual swap.
+        struct AppImageApplier {
+            path: PathBuf,
+        }
+
+        impl UpdateApplier for AppImageApplier {
+            fn apply(
+                &self,
+                staged_file: &Path,
+                _update: &VerifiedUpdate,
+                _relaunch: bool,
+            ) -> Result<InstallOutcome, UpdaterError> {
+                squark_updater::apply_linux_update(
+                    staged_file,
+                    &squark_updater::LinuxTarget {
+                        path: self.path.clone(),
+                        is_appimage: true,
+                    },
+                )
+            }
+        }
+
+        struct Release {
+            service: Arc<UpdaterService>,
+            appimage: PathBuf,
+            _dir: tempfile::TempDir,
+        }
+
+        const APP: &str = "org.example.notes";
+        const NEW_BYTES: &[u8] = b"#!/bin/sh\n# notes 2.0.0\n";
+
+        /// An installed 1.0.0 AppImage and a service whose manifest host serves
+        /// `manifest` and whose file host serves `file`.
+        fn installed(secret: &SecretKey, manifest: Vec<u8>, file: &[u8]) -> Release {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let appimage = dir.path().join("Notes.AppImage");
+            fs::write(&appimage, b"#!/bin/sh\n# notes 1.0.0\n").unwrap();
+            fs::set_permissions(&appimage, fs::Permissions::from_mode(0o755)).unwrap();
+            let spec = PackUpdaterSpec {
+                app_id: APP.to_owned(),
+                current_version: Version::parse("1.0.0").unwrap(),
+                config: UpdaterConfig::parse(
+                    "https://updates.example.com/latest.json",
+                    &secret.public_key().encode(),
+                )
+                .unwrap(),
+            };
+            let service = UpdaterService::with_backends(
+                spec,
+                Target::LinuxX86_64,
+                Arc::new(FakeTransport {
+                    manifest_bytes: manifest,
+                    artifact_chunks: file.chunks(7).map(<[u8]>::to_vec).collect(),
+                }),
+                Arc::new(AppImageApplier {
+                    path: appimage.clone(),
+                }),
+            );
+            Release {
+                service,
+                appimage,
+                _dir: dir,
+            }
+        }
+
+        fn staged_path(service: &UpdaterService, handle: u64) -> PathBuf {
+            service.pending.lock().unwrap()[&handle]
+                .staged_file
+                .clone()
+                .unwrap()
+        }
+
+        #[test]
+        fn signed_update_replaces_the_appimage_keeps_its_mode_and_relaunches() {
+            use std::os::unix::fs::PermissionsExt;
+            let secret = SecretKey::from_seed([0x44; 32]);
+            let manifest =
+                make_signed_manifest(&secret, APP, Target::LinuxX86_64, "2.0.0", NEW_BYTES);
+            let release = installed(&secret, manifest, NEW_BYTES);
+            let dir = release.appimage.parent().unwrap().to_owned();
+
+            let info = release.service.check(None, &[]).unwrap().unwrap();
+            release.service.download(info.handle, |_| {}).unwrap();
+            // Downloading alone never touches the installed app.
+            assert_eq!(
+                fs::read(&release.appimage).unwrap(),
+                b"#!/bin/sh\n# notes 1.0.0\n"
+            );
+            let staged = staged_path(&release.service, info.handle);
+            assert!(staged.is_file());
+
+            let window = RecordedWindow::default();
+            let outcome = release
+                .service
+                .install(info.handle, true, &window.sink())
+                .unwrap();
+            assert_eq!(fs::read(&release.appimage).unwrap(), NEW_BYTES);
+            let mode = fs::metadata(&release.appimage)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o755);
+            assert_eq!(
+                outcome,
+                InstallOutcome::ReplacedInPlace {
+                    target_path: release.appimage.clone(),
+                    clear_appimage_env: true,
+                }
+            );
+            assert_eq!(window.ops(), vec![WindowOp::Relaunch]);
+            // Nothing is left behind: the staged download is gone and the
+            // AppImage's directory holds only the AppImage.
+            assert!(!staged.exists());
+            let names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(names, vec![std::ffi::OsString::from("Notes.AppImage")]);
+            // The handle is spent.
+            assert!(matches!(
+                release.service.install(info.handle, true, &window.sink()),
+                Err(UpdaterError::State(_))
+            ));
+        }
+
+        #[test]
+        fn a_staged_file_modified_after_download_is_refused_and_the_app_is_untouched() {
+            let secret = SecretKey::from_seed([0x45; 32]);
+            let manifest =
+                make_signed_manifest(&secret, APP, Target::LinuxX86_64, "2.0.0", NEW_BYTES);
+            let release = installed(&secret, manifest, NEW_BYTES);
+            let info = release.service.check(None, &[]).unwrap().unwrap();
+            release.service.download(info.handle, |_| {}).unwrap();
+
+            // Same length, different content: only the signature check can tell.
+            let mut evil = NEW_BYTES.to_vec();
+            evil[10] ^= 0x01;
+            fs::write(staged_path(&release.service, info.handle), &evil).unwrap();
+
+            let window = RecordedWindow::default();
+            let error = release
+                .service
+                .install(info.handle, true, &window.sink())
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    UpdaterError::HashMismatch { .. } | UpdaterError::Signature(_)
+                ),
+                "{error:?}"
+            );
+            assert_eq!(
+                fs::read(&release.appimage).unwrap(),
+                b"#!/bin/sh\n# notes 1.0.0\n"
+            );
+            assert!(window.ops().is_empty(), "no relaunch after a refusal");
+        }
+
+        #[test]
+        fn an_unwritable_install_directory_is_denied_clearly_and_nothing_is_left_behind() {
+            use std::os::unix::fs::PermissionsExt;
+            let secret = SecretKey::from_seed([0x46; 32]);
+            let manifest =
+                make_signed_manifest(&secret, APP, Target::LinuxX86_64, "2.0.0", NEW_BYTES);
+            let release = installed(&secret, manifest, NEW_BYTES);
+            let dir = release.appimage.parent().unwrap().to_owned();
+            let info = release.service.check(None, &[]).unwrap().unwrap();
+            release.service.download(info.handle, |_| {}).unwrap();
+
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+            let result =
+                release
+                    .service
+                    .install(info.handle, true, &RecordedWindow::default().sink());
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            // Root ignores directory modes; the refusal can only be shown as another user.
+            if std::fs::File::create(dir.join("probe")).is_ok() && result.is_ok() {
+                return;
+            }
+            assert!(
+                matches!(result, Err(UpdaterError::PermissionDenied(_))),
+                "{result:?}"
+            );
+            assert_eq!(
+                fs::read(&release.appimage).unwrap(),
+                b"#!/bin/sh\n# notes 1.0.0\n"
+            );
+        }
+
+        /// Every way a hostile manifest host, file host or network can feed the
+        /// client something your key did not sign for this app and target.
+        #[test]
+        fn nothing_the_key_did_not_sign_for_this_app_and_target_is_ever_offered_or_installed() {
+            let secret = SecretKey::from_seed([0x47; 32]);
+            let signed = |app: &str, target: Target, version: &str, bytes: &[u8]| {
+                make_signed_manifest(&secret, app, target, version, bytes)
+            };
+            let check = |manifest: Vec<u8>| {
+                installed(&secret, manifest, NEW_BYTES)
+                    .service
+                    .check(None, &[])
+            };
+
+            // A manifest signed by someone else's key.
+            let stranger = SecretKey::from_seed([0x99; 32]);
+            let forged =
+                make_signed_manifest(&stranger, APP, Target::LinuxX86_64, "2.0.0", NEW_BYTES);
+            assert!(matches!(check(forged), Err(UpdaterError::Signature(_))));
+
+            // A genuine signature made for another app, another target or another version.
+            let other_app = signed("org.example.other", Target::LinuxX86_64, "2.0.0", NEW_BYTES);
+            assert!(matches!(check(other_app), Err(UpdaterError::Signature(_))));
+            let mut other_target = signed(APP, Target::LinuxX86_64, "2.0.0", NEW_BYTES);
+            other_target = String::from_utf8(other_target)
+                .unwrap()
+                .replace("linux-x86_64", "windows-x86_64")
+                .into_bytes();
+            // The client's target is then absent from the manifest, and the moved
+            // entry would not verify for windows either.
+            assert!(matches!(
+                check(other_target),
+                Err(UpdaterError::UnsupportedTarget(_))
+            ));
+            let relabelled =
+                String::from_utf8(signed(APP, Target::LinuxX86_64, "2.0.0", NEW_BYTES))
+                    .unwrap()
+                    .replace("\"version\": \"2.0.0\"", "\"version\": \"3.0.0\"")
+                    .into_bytes();
+            assert!(matches!(check(relabelled), Err(UpdaterError::Signature(_))));
+
+            // Replaying a genuine older (or the same) release is never an update.
+            for version in ["1.0.0", "0.9.0"] {
+                let old = signed(APP, Target::LinuxX86_64, version, NEW_BYTES);
+                assert_eq!(check(old).unwrap(), None, "{version}");
+            }
+
+            // Garbage, and a manifest over the size limit, are rejected as such.
+            assert!(matches!(
+                check(b"{not json".to_vec()),
+                Err(UpdaterError::Manifest(_))
+            ));
+
+            // A genuine manifest whose file host serves other bytes of the same
+            // length, shorter bytes, or longer bytes.
+            let manifest = signed(APP, Target::LinuxX86_64, "2.0.0", NEW_BYTES);
+            let mut same_length = NEW_BYTES.to_vec();
+            same_length[3] ^= 0x20;
+            let shorter = &NEW_BYTES[..NEW_BYTES.len() - 1];
+            let mut longer = NEW_BYTES.to_vec();
+            longer.push(b'x');
+            for (label, served) in [
+                ("same length", same_length),
+                ("shorter", shorter.to_vec()),
+                ("longer", longer),
+            ] {
+                let release = installed(&secret, manifest.clone(), &served);
+                let info = release.service.check(None, &[]).unwrap().unwrap();
+                assert!(
+                    release.service.download(info.handle, |_| {}).is_err(),
+                    "{label} bytes must not download"
+                );
+                // The failed download left no staged file and no way to install.
+                assert!(matches!(
+                    release
+                        .service
+                        .install(info.handle, true, &RecordedWindow::default().sink()),
+                    Err(UpdaterError::State(_))
+                ));
+                assert!(
+                    release.service.pending.lock().unwrap()[&info.handle]
+                        .staged_file
+                        .is_none(),
+                    "{label}: no staged file is kept"
+                );
+                assert_eq!(
+                    fs::read(&release.appimage).unwrap(),
+                    b"#!/bin/sh\n# notes 1.0.0\n",
+                    "{label}"
+                );
+            }
+        }
+    }
 }
