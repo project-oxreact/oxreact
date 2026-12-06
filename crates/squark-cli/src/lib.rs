@@ -16,6 +16,7 @@ pub mod icon;
 pub mod inspect;
 pub mod installer;
 pub mod native;
+mod nsis;
 pub mod pack;
 pub mod pe_icon;
 mod runtime_hooks;

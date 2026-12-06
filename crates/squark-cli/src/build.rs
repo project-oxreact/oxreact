@@ -116,14 +116,27 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
     };
     // Serialize builds sharing an output directory through final publication.
     // Locking the directory avoids leaving a lock file among the web assets.
-    #[cfg(unix)]
     let _output_lock = {
         let dir = out_binary
             .parent()
             .ok_or_else(|| CliError::Usage("missing output directory".into()))?;
         let lock = || -> std::io::Result<std::fs::File> {
             std::fs::create_dir_all(dir)?;
+            #[cfg(unix)]
             let file = std::fs::File::open(dir)?;
+            #[cfg(windows)]
+            let file = {
+                // Windows cannot range-lock a directory handle. Keep the
+                // per-directory lock outside the app's web and output trees.
+                let canonical = std::fs::canonicalize(dir)?;
+                let key = crc32fast::hash(canonical.to_string_lossy().to_lowercase().as_bytes());
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(std::env::temp_dir().join(format!("squark-build-{key:x}.lock")))?
+            };
             file.lock()?;
             Ok(file)
         };
@@ -230,6 +243,12 @@ pub fn plan_output(options: &BuildOptions) -> Result<crate::installer::Installer
                 work,
             ));
         }
+    }
+    if plan.kind == crate::installer::InstallerKind::Nsis {
+        plan.commands = crate::nsis::commands(
+            &distribution.windows_signing.resolved()?,
+            !options.no_installer,
+        );
     }
     Ok(plan)
 }
