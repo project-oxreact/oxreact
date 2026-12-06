@@ -13,18 +13,27 @@ migrating a Tauri 2 app, see [Tauri apps](#tauri-apps) below.
 
 ## What you need
 
-- A **Strange Quark source checkout**. The prebuilt runtime from npm has no
-  room for your code, so `squark build` compiles an app runtime from the
-  checkout, with the toolchain pinned in its `rust-toolchain.toml` and its
-  `Cargo.lock`. Clone it once; [Building from source](../README.md#building-from-source)
-  lists the system requirements (on Windows, the Visual Studio Build Tools'
-  C++ workload; on macOS, the Xcode command line tools; on Linux,
-  `pkg-config` and the fontconfig headers).
-- [rustup](https://rustup.rs). It installs the pinned toolchain on the first
-  build.
+Install the 0.5 CLI in the app project with Node.js 22.18 or later.
+For live reload, also install Vite and the Strange Quark Vite plugin.
 
-The first build of an app runtime compiles the whole engine and takes several
-minutes. Later builds reuse `target/squark-runtime/` in your project.
+```sh
+npm install --save-dev strange-quark@0.5
+npm install --save-dev vite @strange-quark/vite-plugin@0.5
+```
+
+Building an app with Rust modules needs rustup and the native build tools for
+your platform. Install a C/C++ compiler, linker, libclang, `pkg-config` and
+the fontconfig development headers on Linux, the Xcode command line tools on
+macOS, or the Visual Studio Build Tools C++ desktop workload and Windows SDK on
+Windows. Running the app also needs a supported graphics adapter.
+
+The installed CLI fetches its matching runtime source on the first native
+build. It checks the archive's size and SHA-256 against the pin shipped
+beside the CLI, then uses its pinned Rust toolchain and Cargo dependencies.
+The release source includes compiled DOM modules and generated Stylo properties.
+Rustup can install the pinned toolchain on demand. The first build compiles
+the engine and can take several minutes. Later builds reuse
+`target/squark-runtime/` in the app project.
 
 ## Write the module
 
@@ -38,8 +47,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-squark-native = { path = "../../strange-quark/crates/squark-native" }
+squark-native = "0.5"
 tokio = { version = "1", features = ["fs"] }
 ```
 
@@ -134,7 +144,6 @@ export default defineConfig({
   native: {
     crate: "native",                     // the module crate, relative to the app
     modules: ["files"],                  // calls to any other module fail
-    squarkSource: "../strange-quark",    // or set SQUARK_SOURCE_DIR
     // features: ["squark"], defaultFeatures: false,
   },
 });
@@ -142,7 +151,7 @@ export default defineConfig({
 
 `squark build` runs your app's build, writes a small runtime crate under
 `target/squark-runtime/` that links `native` in, builds it with the `dist`
-profile from the checkout, and packs your app onto it. `squark dev` does the
+profile from the selected source, and packs your app onto it. `squark dev` does the
 same with the faster-building `dev` profile before it opens the window, so
 live reload works with modules too.
 
@@ -152,6 +161,96 @@ but the config doesn't list stays unreachable from the page.
 If you build a runtime yourself, `squark pack <web-dir> --runtime <runtime>
 --binary dist/my-app --native-module files` packs onto it and enables the
 module.
+
+## Source cache and offline builds
+
+Projects using the same CLI release share an extracted source directory.
+Its last two components are the exact CLI version and the archive's SHA-256.
+
+| Platform | Cache root |
+| --- | --- |
+| Linux | `$XDG_CACHE_HOME/strange-quark/runtime-source`, or `~/.cache/strange-quark/runtime-source` |
+| macOS | `~/Library/Caches/strange-quark/runtime-source` |
+| Windows | `%LOCALAPPDATA%\strange-quark\Cache\runtime-source` |
+
+For a local mirror or an air-gapped machine, copy the release asset
+`squark-runtime-source-<version>.tar.gz` and install the matching npm
+packages. Point `SQUARK_SOURCE_ARCHIVE` at the compressed file. The CLI
+verifies it against the installed pin before use, including on a cache hit.
+An online source download honors the system trust roots and the standard
+`HTTPS_PROXY` and `NO_PROXY` settings.
+
+An offline machine also needs the pinned rustup toolchain and target, system
+SDKs, npm dependencies, Cargo registry sources for the app and runtime, and
+the rusty_v8 prebuilt library for that OS and architecture. Prepare them on
+a matching build machine. For the V8 library, `RUSTY_V8_ARCHIVE` can point
+to a local copy. The pinned v8 crate includes the usual target bindings.
+From a POSIX shell in the app project, with these inputs in place:
+
+```sh
+export CARGO_NET_OFFLINE=true
+export SQUARK_SOURCE_ARCHIVE=/media/releases/squark-runtime-source-0.5.0.tar.gz
+npx --no-install squark types
+npx --no-install squark build
+unset SQUARK_SOURCE_ARCHIVE
+npx --no-install squark types --check
+```
+
+Use the asset filename for your installed version. In PowerShell set
+`$env:CARGO_NET_OFFLINE = "true"` and `$env:SQUARK_SOURCE_ARCHIVE` to the
+full path, then use `Remove-Item Env:SQUARK_SOURCE_ARCHIVE` for the warm-cache
+check. An offline build with an empty cache reports which source it needs.
+
+To test local engine changes, set `native.squarkSource` to your checkout
+(relative to the app or absolute), or set `SQUARK_SOURCE_DIR` for the shell.
+The config setting takes precedence over the environment. Both select a
+checkout ahead of the release archive and cache. Install the checkout's npm
+dependencies so its host build can compile the DOM.
+
+The generated Cargo workspace patches the public API crates and the engine's
+vendored dependencies to the selected source. Cargo resolves app dependencies
+against the source lockfile, checks package identity and runtime pins, then
+builds with `--locked`. If a module requests an incompatible API version or
+points at a second checkout, use a compatible module or select its matching
+CLI and runtime source. For cleanup, close any active builds and remove
+unneeded version directories under the cache root. Delete an app's
+`target/squark-runtime/` to reclaim its compiled runtime and generated lock.
+
+## Publish a reusable module
+
+Give your library a unique crates.io package name, version, description,
+license, README and repository URL in `Cargo.toml`. Depend on
+`squark-native = "0.5"` from the registry. Its public exports include the
+command and wire-type macros. A public function such as
+`pub fn modules() -> Vec<squark_native::Module>` lets an app register your
+commands and typed events. Document the module name the app must allow,
+the commands it can call and any setup or platform requirements.
+
+From the module crate, inspect exactly what Cargo will package and check
+that Cargo can build the packed library:
+
+```sh
+cargo test
+cargo package --list
+cargo publish --dry-run
+```
+
+In a small consuming app, add the module to the app's native library. For
+example, if your published crate is `acme-file-tools`, add
+`acme-file-tools = "0.1"` to `native/Cargo.toml` and forward its registrations:
+
+```rust
+pub fn modules() -> Vec<squark_native::Module> {
+    acme_file_tools::modules()
+}
+```
+
+List the registered module name in the app's `native.modules`, run
+`npx squark types` and compile a TypeScript caller. Test the calls in
+`npx squark dev` and in the executable produced by `npx squark build`.
+When the dry run and consumer checks pass and you intend to release that
+version, authenticate to crates.io and run `cargo publish` from the module
+crate. Apps using the new version regenerate their declarations.
 
 ## Call it from the page
 
@@ -555,6 +654,10 @@ export default defineConfig({
   },
 });
 ```
+
+This example builds the separate `squark-tauri` compatibility crate by path
+from a matching checkout. The registry instructions above apply to modules
+that use the public `squark-native` API.
 
 Use `tauri({ module: "app", label: "workbench" })` to set the primary
 label. Each window’s Tauri metadata reports its own label.

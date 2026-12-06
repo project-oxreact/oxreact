@@ -43,6 +43,29 @@ manual run of the workflow does everything except publish, ending with
 `scripts/npm/collect-artifacts.mjs` puts each runner's binaries where
 `stage.mjs` looks for them.
 
+The source job builds the release tarball once from the tagged commit and
+checks its generated DOM and Stylo files. Each platform package carries the
+same `bin/runtime-source.json`. Fresh Linux, macOS and Windows runners receive
+the npm tarballs, API crates, source asset and a small app. They build it,
+check its TypeScript declarations and repeat the build offline. Linux also
+drives the packaged app and the dev runtime headlessly.
+
+Before tagging a release, use the pinned Cargo to rehearse the API release:
+
+```sh
+node scripts/native/check-packages.mjs
+```
+
+This packages both public crates, runs Cargo's publication dry run and
+compiles a registry consumer. For the actual release, the maintainer
+publishes `squark-native-macros` first, waits for its exact version on
+crates.io, then publishes `squark-native` at the same version. The tagged
+workflow attaches the source archive and checksum to the GitHub release
+after the consumer checks pass. A retry compares existing asset bytes.
+Actual npm publication, including a manual run with `publish` enabled,
+checks the public release download and availability of both crates first.
+A manual dry run retains the artifacts in Actions.
+
 The repository must be public when the workflow publishes: npm records
 provenance only for public source repositories.
 
@@ -117,8 +140,16 @@ npm run build --workspace packages/strange-quark --workspace packages/@strange-q
 Set the release version across all 9 package templates and internal workspace pins (such as `tests/dev/package.json`), then stage the publish-ready packages and built binaries into `target/npm/stage/`:
 
 ```sh
-node scripts/npm/set-version.mjs 0.2.0
+node scripts/npm/set-version.mjs 0.5.0
 npm install --package-lock-only --ignore-scripts   # the workspaces' versions in package-lock.json
+```
+
+Commit the version updates before assembling the release. With the workspace
+npm dependencies installed, build the source archive and stage the packages:
+
+```sh
+python3 -B scripts/native/runtime_source.py --revision HEAD
+python3 -B scripts/native/runtime_source.py --check target/native-source/*.tar.gz
 node scripts/npm/stage.mjs --require-all
 ```
 
@@ -126,7 +157,7 @@ node scripts/npm/stage.mjs --require-all
 and `tests/dev`'s exact pin on `@strange-quark/vite-plugin` must move with the
 version, or `npm ci` fails, so refresh the lockfile in the same commit.
 
-For local testing, omit the target argument from the build commands above to place the host binaries under `target/dist/`. Stage that platform with the following command.
+For local testing, omit the target argument from the build commands above to place the host binaries under `target/dist/`. Generate the source archive as above, then stage the host platform.
 
 ```sh
 node scripts/npm/stage.mjs

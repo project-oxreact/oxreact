@@ -28,6 +28,23 @@ function sha256File(filePath) {
   return hash.digest("hex");
 }
 
+// The npm artifact pins the exact compressed bytes published with this tag.
+function runtimeSourcePin(targetDir, version) {
+  const dir = path.join(targetDir, "native-source");
+  const file = path.join(dir, "runtime-source.json");
+  const bytes = fs.readFileSync(file);
+  const pin = JSON.parse(bytes);
+  const name = `squark-runtime-source-${version}.tar.gz`;
+  const archive = path.join(dir, name);
+  const url = `https://github.com/project-strange-quark/strange-quark/releases/download/v${version}/${name}`;
+  if (pin.format !== 1 || pin.version !== version || pin.url !== url ||
+      fs.statSync(archive).size !== pin.size || sha256File(archive) !== pin.sha256 ||
+      fs.readFileSync(archive + ".sha256", "utf8").trimEnd() !== `${pin.sha256}  ${name}`) {
+    throw new Error(`Runtime source pin does not match the release archive for ${version}`);
+  }
+  return bytes;
+}
+
 function copyDirRecursive(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
@@ -95,6 +112,7 @@ export function stagePackages({
     ),
   );
 
+  const sourcePin = runtimeSourcePin(targetDir, resolvedVersion);
   const manifestPackages = [];
 
   // 1. JS packages (`strange-quark`, `@strange-quark/vite-plugin` and
@@ -160,6 +178,7 @@ export function stagePackages({
     let binaries = null;
     if (found) {
       fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, "runtime-source.json"), sourcePin);
       binaries = { sourceDir: found.sourceDir };
       for (const [key, name] of Object.entries(found.binaries)) {
         const dest = path.join(binDir, name);

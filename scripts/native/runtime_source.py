@@ -19,8 +19,8 @@ STYLO = Path("vendor/stylo/properties")
 PROPERTIES = ("properties.rs", "css-properties.json", "css-properties.html")
 INPUTS = (
     ".cargo/config.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-    "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", "crates", "vendor/stylo",
-    "vendor/parley_engine", *(str(DOM / f) for f in ("package.json", "tsconfig.json", "src", "linux-menu")),
+    "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", "crates",
+    *(str(DOM / f) for f in ("package.json", "tsconfig.json", "src", "linux-menu")),
     ":(exclude,glob)crates/*/tests/**", ":(exclude,glob)crates/*/tools/**",
 )
 
@@ -86,6 +86,8 @@ def build(revision, destination):
     commit = git("rev-parse", "--verify", revision + "^{commit}").decode().strip()
     version = json.loads(git("show", commit + ":packages/strange-quark/package.json"))["version"]
     lock = json.loads(git("show", commit + ":package-lock.json"))
+    workspace = tomllib.loads(git("show", commit + ":Cargo.toml").decode())
+    vendors = [patch["path"] for patch in workspace["patch"]["crates-io"].values()]
     typescript = lock["packages"]["node_modules/typescript"]["version"]
     name = f"squark-runtime-source-{version}"
     destination.mkdir(parents=True, exist_ok=True)
@@ -93,7 +95,7 @@ def build(revision, destination):
         work = Path(workdir)
         inputs = work / "inputs.tar"
         source = work / name
-        run(["git", "-C", ROOT, "archive", "--format=tar", "-o", inputs, commit, "--", *INPUTS])
+        run(["git", "-C", ROOT, "archive", "--format=tar", "-o", inputs, commit, "--", *INPUTS, *vendors])
         extract(inputs, source)
         # Cargo validates explicitly registered targets when it resolves a
         # path dependency, even when it only builds the library.

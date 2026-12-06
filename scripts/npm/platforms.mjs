@@ -154,6 +154,7 @@ export function expectedFilesForPlatform(target) {
     "LICENSE",
     "README.md",
     "THIRD_PARTY_NOTICES.txt",
+    "bin/runtime-source.json",
     ...Object.values(platformBinaries(target)).map((name) => `bin/${name}`),
     "package.json",
   ].sort();

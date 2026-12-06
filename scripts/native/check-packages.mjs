@@ -65,16 +65,18 @@ replace-with = "packages"
 local-registry = ${JSON.stringify(registry)}
 `);
   fs.copyFileSync(path.join(root, "rust-toolchain.toml"), path.join(consumer, "rust-toolchain.toml"));
-  fs.writeFileSync(path.join(consumer, "Cargo.toml"), `
-[package]
-name = "native-api-consumer"
-version = "0.0.0"
-edition = "2024"
+  const guide = fs.readFileSync(path.join(root, "docs/native-modules.md"), "utf8");
+  const guideModule = guide.split("## Write the module")[1].split("## Build it into the app")[0];
+  const manifest = guideModule.match(/^```toml\r?\n([\s\S]*?)^```/m)[1];
+  const source = guideModule.match(/^```rust\r?\n([\s\S]*?)^```/m)[1];
+  const event = guide.split("## Typed commands and events")[1].match(/^```rust\r?\n([\s\S]*?)^```/m)[1];
+  // The guide targets the release series; test its exact staged artifacts before release.
+  const stagedManifest = manifest.replace(/^squark-native = "[^"]+"$/m,
+    `squark-native = { version = "=${version}", registry = "staged" }`);
+  assert.notEqual(manifest, stagedManifest, "the module guide must use a registry dependency");
+  fs.writeFileSync(path.join(consumer, "Cargo.toml"), stagedManifest + `
 [features]
 bindings = ["squark-native/type-export"]
-[dependencies]
-serde = { version = "1", features = ["derive"] }
-squark-native = { version = "=${version}", registry = "staged" }
 `);
   const readme = fs.readFileSync(path.join(root, "crates/squark-native/README.md"), "utf8");
   const examples = [...readme.matchAll(/^```rust\r?\n([\s\S]*?)^```/gm)].map(match => match[1]);
@@ -82,19 +84,30 @@ squark-native = { version = "=${version}", registry = "staged" }
   fs.mkdirSync(path.join(consumer, "src"));
   fs.writeFileSync(path.join(consumer, "src/main.rs"),
     `${examples[0]}
+mod guide {
+${source}
+}
+#[allow(dead_code)]
+mod guide_event {
+${event}
+    pub(super) fn files() -> Module { register_events(super::guide::modules().pop().unwrap()) }
+}
 mod scan {
 ${examples[1]}
 }
 fn main() {
     let mut registrations = modules();
+    registrations.push(guide_event::files());
     registrations.push(scan::scan_module());
-    assert_eq!(registrations.len(), 2);
+    assert_eq!(registrations.len(), 3);
     #[cfg(feature = "bindings")]
     {
-        let description = squark_native::types::describe(registrations, &["greetings".into(), "scan".into()]).unwrap();
+        let description = squark_native::types::describe(registrations, &["greetings".into(), "scan".into(), "files".into()]).unwrap();
         let greet = &description.modules["greetings"]["greet"];
         assert_eq!(greet.arguments["name"].ty, "string");
         assert_eq!(greet.result, "string");
+        assert_eq!(description.modules["files"]["count"].result, "number");
+        assert!(description.events["changed"].ends_with("Change"));
         assert!(description.events["scan:progress"].ends_with("Progress"));
         assert!(description.definitions.contains("completedSteps: number"));
     }
@@ -102,6 +115,8 @@ fn main() {
 `);
   cargo(["run", "--target-dir", path.join(output, "consumer")], consumer);
   cargo(["run", "--locked", "--features", "bindings", "--target-dir", path.join(output, "consumer")], consumer);
+  // The release workflow retains the exact crate archives that passed verification.
+  if (process.argv[2]) fs.cpSync(registry, path.resolve(process.argv[2]), { recursive: true });
   console.log("Both staged native crates built in an external registry consumer.");
 } finally {
   fs.rmSync(consumer, { recursive: true, force: true });
