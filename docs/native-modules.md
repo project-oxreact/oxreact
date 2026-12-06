@@ -585,6 +585,15 @@ from a button to ask the user through System Settings. A grant or denial is
 shared across the app's windows. macOS controls the sender icon and whether
 a banner appears. A packed image can accompany the message as an attachment.
 
+On Windows, run the app installed by its per-user installer. At startup the
+host checks the installed executable and its Start-menu shortcut, then opens
+the Windows toast notifier with the app's `distribution.identifier`. The
+standalone executable and `squark dev` omit `Notification`. If the shortcut
+is missing, reinstall the app and reopen it. The service reports `"granted"`
+when available. Disabling notifications for the app in Windows Settings
+causes delivery to report an error. Clicking a toast delivers an event while
+the app is running. Toasts cannot launch a closed app.
+
 Linux follows the desktop app permission model. Both `Notification.permission`
 and `await Notification.requestPermission()` return `"granted"` when the service
 accepts requests. Chromium normally requires a per-origin grant. The desktop

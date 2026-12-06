@@ -119,10 +119,10 @@ Use `--no-installer` for an executable-only build. [NSIS 3.11 download](https://
 
 Setup installs into `%LOCALAPPDATA%\Programs\<distribution.identifier>`.
 It creates a Start-menu shortcut for the current user and an entry in
-Installed apps. The shortcut's `System.AppUserModel.ID` is the distribution
-identifier. An unpackaged app can use this identifier with the WinRT toast
-notifier. Declared file types appear in *Open with*. Available URL schemes
-register a quoted command that passes the operand after `--`. Windows keeps
+Installed apps. The installer sets the shortcut's `System.AppUserModel.ID` to
+the distribution identifier. The app uses that shortcut for desktop
+notifications. Declared file types appear in *Open with*. Available URL
+schemes register a quoted command that passes the operand after `--`. Windows keeps
 the user's chosen default handlers. [Microsoft desktop toast guidance](https://learn.microsoft.com/en-us/windows/win32/shell/quickstart-sending-desktop-toast)
 
 Keep the identifier stable across releases. The updater can run the new
