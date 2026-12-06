@@ -170,6 +170,7 @@ fn distinct_names(types: &mut TypeCollection) -> BTreeMap<(String, String), Stri
 /// Describes only the registrations the app allows. Reading a module never invokes its hooks.
 pub fn describe(modules: Vec<Module>, enabled: &[String]) -> Result<Descriptions, String> {
     let mut types = TypeCollection::default();
+    let mut origins = BTreeMap::new();
     let mut commands = BTreeMap::<String, BTreeMap<String, CommandShape>>::new();
     let mut events = BTreeMap::<String, Vec<(String, DataType)>>::new();
     for module in modules.into_iter().filter(|m| enabled.contains(&m.name)) {
@@ -192,18 +193,19 @@ pub fn describe(modules: Vec<Module>, enabled: &[String]) -> Result<Descriptions
                 .or_default()
                 .push((module.name.clone(), (event.payload)(&mut types)));
         }
+        for ty in types.into_unsorted_iter() {
+            origins
+                .entry((ty.module_path.clone(), ty.location))
+                .or_insert_with(|| {
+                    format!(
+                        "{}::{} (native module {:?})",
+                        ty.module_path, ty.name, module.name
+                    )
+                });
+        }
     }
     // The native transport serializes Rust integers as JSON numbers.
     let numbers = Remapper::new().dangerous_bigints_as_number();
-    let rust_names: BTreeMap<_, _> = types
-        .into_sorted_iter()
-        .map(|ty| {
-            (
-                (ty.module_path.clone(), ty.location),
-                format!("{}::{}", ty.module_path, ty.name),
-            )
-        })
-        .collect();
     let mut mapped = numbers.remap_types(types);
     let public_names = distinct_names(&mut mapped);
     let mut types = PhasesFormat
@@ -225,8 +227,8 @@ pub fn describe(modules: Vec<Module>, enabled: &[String]) -> Result<Descriptions
             return Err(format!(
                 "ambiguous wire type {} for {} and {}. Rename one with #[serde(rename = \"...\")] or share one Rust type",
                 ty.name,
-                rust_names[&(other.module_path.clone(), other.location)],
-                rust_names[&(ty.module_path.clone(), ty.location)]
+                origins[&(other.module_path.clone(), other.location)],
+                origins[&(ty.module_path.clone(), ty.location)]
             ));
         }
     }
