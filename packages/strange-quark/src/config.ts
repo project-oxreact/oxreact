@@ -54,7 +54,7 @@ export interface SquarkNativeConfig {
   crate?: string;
   /** Native modules the app may call; calls to any other module fail. */
   modules?: string[];
-  /** Strange Quark source checkout to build the app runtime from (default: SQUARK_SOURCE_DIR). */
+  /** Override the pinned release source with a local checkout, ahead of SQUARK_SOURCE_DIR. */
   squarkSource?: string;
   /** Cargo features of the native crate to enable. */
   features?: string[];
