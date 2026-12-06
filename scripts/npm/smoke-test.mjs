@@ -206,7 +206,7 @@ export function runSmokeTest({
     );
     const outBinary = path.join(projectDir, `smoke-out${host.exeSuffix}`);
     const args = ["--no-install", "squark", "build", "--skip-app-build", "--dist", "web", "--out", outBinary];
-    if (host.os !== "linux") args.push("--no-installer");
+    if (host.os === "win32") args.push("--no-installer");
     const build = () => runChecked(npxBin, args, { cwd: projectDir, env: cleanEnv });
     const buildRes = build();
     if (host.os === "linux") {
@@ -260,6 +260,10 @@ export function runSmokeTest({
         throw new Error(`Expected ${executable} to be a Mach-O executable (magic ${magic})`);
       }
       if (!fs.statSync(pack).isFile()) throw new Error(`Missing bundle pack ${pack}`);
+      const installers = path.join(projectDir, "installers");
+      const images = fs.readdirSync(installers).filter(name => name.endsWith(".dmg"));
+      if (images.length !== 1) throw new Error(`Expected one macOS disk image in ${installers}`);
+      runChecked("hdiutil", ["verify", path.join(installers, images[0])], { cwd: projectDir, env: cleanEnv });
       runChecked("codesign", ["--verify", "--strict", bundle], { cwd: projectDir, env: cleanEnv });
     } else {
       const outSize = fs.statSync(outBinary).size;

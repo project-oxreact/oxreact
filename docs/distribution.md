@@ -116,6 +116,57 @@ run `npx squark inspect --dump-pack MyApp.exe`. The CLI and runtime find the
 pack immediately before the certificate table and check its CRC. Use the
 platform signature verifier to check the signer.
 
+## macOS disk images
+
+On a matching Mac, `npx squark build` writes the runnable `.app` and a
+compressed, read-only DMG. A build named `notes` at version `1.2.0` on
+Apple silicon produces `dist/notes.app` and
+`dist/installers/notes-1.2.0-aarch64.dmg`. Users open the image, drag the
+app to Applications and eject the volume. A universal runtime produces
+one universal DMG for both architectures.
+
+For local testing the CLI signs the app ad hoc. For distribution, set a
+Developer ID Application identity and the name of a Keychain profile
+provisioned with `xcrun notarytool store-credentials`. The signing keys
+and notary credentials stay in the Keychain.
+
+```sh
+export SQUARK_MAC_SIGN_IDENTITY='Developer ID Application: Example Company (TEAMID)'
+export SQUARK_MAC_NOTARY_PROFILE='sq-release'
+npx squark build --dry-run
+npx squark build
+```
+
+The dry run lists the commands and output paths without contacting Apple.
+The build signs the app with hardened runtime and the JIT entitlement
+used by V8. With a notary profile, it submits an archive of the signed
+app, waits for acceptance and staples the app before building the image.
+It then signs the DMG, submits it separately, staples the ticket and
+verifies the final image. The updater can archive the sibling `.app`
+with its own ticket. Each submission waits up to 30 minutes.
+[Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+The arm64 executable has only `com.apple.security.cs.allow-jit`. The
+x86_64 executable also has `com.apple.security.cs.allow-unsigned-executable-memory`.
+With hardened runtime and JIT alone, the Intel V8 runtime trapped under
+Rosetta before it could render a frame. The additional entitlement let
+it render. A universal app carries separate signatures for its two slices.
+The physical Intel CI job tests JIT alone so the release can drop the
+extra entitlement if the native Intel render succeeds.
+
+Verify a publisher release from the terminal with the following commands.
+
+```sh
+app=dist/notes.app
+image=dist/installers/notes-1.2.0-aarch64.dmg
+codesign --verify --deep --strict "$app"
+codesign --verify --strict "$image"
+xcrun stapler validate "$app"
+xcrun stapler validate "$image"
+hdiutil verify "$image"
+spctl --assess --type execute --verbose "$app"
+```
+
 ## Ad-hoc signing a macOS bundle
 
 A macOS build signs the completed bundle with Apple's `codesign` after

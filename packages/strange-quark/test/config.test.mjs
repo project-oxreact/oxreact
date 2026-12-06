@@ -177,3 +177,17 @@ test("distribution resolves app identity and preserves prerelease and build meta
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("macOS signing selectors survive config resolution", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sq-mac-signing-"));
+  try {
+    const signing = {macOS: {identity: "Developer ID Application: Example", notaryProfile: "release"}};
+    fs.writeFileSync(path.join(dir, "squark.config.json"), JSON.stringify({distribution: {signing}}));
+    assert.deepEqual((await resolveConfig(dir)).distribution.signing, signing);
+    for (const macOS of [{identity: "-"}, {identity: null}, {notaryProfile: "\n"}, {password: "invalid"}]) {
+      assert.throws(() => defineConfig({distribution: {signing: {macOS}}}), TypeError);
+    }
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

@@ -76,11 +76,10 @@ The output on each platform:
   and `dist/<name>.desktop` (with `StartupWMClass` matching the distribution identifier)
   beside the binary so Wayland and X11 launchers show the icon; the runtime
   also sets the X11 `_NET_WM_ICON` window icon from `/__squark/icon.png`.
-- **macOS:** an app bundle, `dist/<name>.app`, with the runtime in
-  `Contents/MacOS`, the pack in `Contents/Resources/app.sqpak`,
-  `Contents/Resources/AppIcon.icns` and `CFBundleIconFile` when `icon` is
-  set, and an ad-hoc signature over the whole bundle. See the
-  [distribution guide](distribution.md) for cross-packing.
+- **macOS** writes `dist/<name>.app` and, on a matching Mac, a compressed disk
+  image under `dist/installers/`. The app contains the runtime in `Contents/MacOS`
+  and the pack in `Contents/Resources/app.sqpak`. The installer includes an
+  app icon and an Applications link. See the [distribution guide](distribution.md#macos-disk-images).
 - **Windows:** one executable, `dist\<name>.exe`, with `RT_ICON` and
   `RT_GROUP_ICON` embedded in its PE resource section when `icon` is set,
   plus the runtime window and taskbar icon from `/__squark/icon.png`.
@@ -104,6 +103,8 @@ and the X11 window class. The window title can change independently.
 | `licenseFile` | None | UTF-8 licence file relative to the config file |
 | `categories` | `["Utility"]` | List of desktop category tokens |
 | `macOS.buildNumber` | Numeric major, minor and patch of `version` | One to three numeric components for `CFBundleVersion`. The short version always uses the numeric SemVer core |
+| `signing.macOS.identity` | Ad-hoc app signature | Developer ID Application identity in the macOS Keychain. Override with `SQUARK_MAC_SIGN_IDENTITY` |
+| `signing.macOS.notaryProfile` | Omitted | Keychain profile for `notarytool`. Requires a Developer ID identity. Override with `SQUARK_MAC_NOTARY_PROFILE` |
 
 ### `network`
 
@@ -177,8 +178,8 @@ Runs the app's build, then packs its output into a native app.
 | `--sqpak-out <path>` | Also write the pack as a standalone `.sqpak` |
 | `--runtime <path>` | Pack onto this `squark-runtime` (or set `SQUARK_RUNTIME_BIN`) |
 | `--dist <dir>` | Pack this directory (overrides `build.distDir`) |
-| `--no-installer` | Write the runnable only, including for cross-packed Linux executables |
-| `--dry-run` | Print the planned installer path, kind and target architectures as JSON without running the app build or writing output |
+| `--no-installer` | Write the runnable only, including for cross-packed Linux executables and macOS bundles |
+| `--dry-run` | Print the planned installer path, kind, target architectures and macOS signing commands as JSON without running the app build or writing output |
 | `--skip-app-build` | Don't run the app's build command; pack what is there |
 | `--include-sourcemaps` | Pack `.map` files too |
 | `--developer-hooks` | Enable developer hooks for this build, such as a harness that drives the executable via `--test-control` |

@@ -81,6 +81,7 @@ export interface SquarkDistributionConfig {
   licenseFile?: string;
   categories?: string[];
   macOS?: { buildNumber?: string };
+  signing?: { macOS?: { identity?: string; notaryProfile?: string } };
 }
 
 function validateDistribution(d: SquarkDistributionConfig): void {
@@ -112,6 +113,20 @@ function validateDistribution(d: SquarkDistributionConfig): void {
   }
   if (d.macOS !== undefined && (!d.macOS || typeof d.macOS !== "object" || Array.isArray(d.macOS))) {
     throw new TypeError("distribution.macOS must be an object");
+  }
+  if (d.signing !== undefined) {
+    if (!d.signing || typeof d.signing !== "object" || Array.isArray(d.signing)) {
+      throw new TypeError("distribution.signing must be an object");
+    }
+    const mac = d.signing.macOS;
+    if (mac !== undefined) {
+      if (!mac || typeof mac !== "object" || Array.isArray(mac)) throw new TypeError("distribution.signing.macOS must be an object");
+      for (const [key, value] of Object.entries(mac)) {
+        if (!["identity", "notaryProfile"].includes(key) || typeof value !== "string" || !value.trim() || value.startsWith("-") || /\p{Cc}/u.test(value)) {
+          throw new TypeError(`invalid distribution.signing.macOS.${key}`);
+        }
+      }
+    }
   }
   const build = d.macOS?.buildNumber;
   if (build !== undefined && (typeof build !== "string" || /[^.0-9]/.test(build) || !/^\d+(?:\.\d+){0,2}$/.test(build) ||
@@ -146,6 +161,7 @@ export interface ResolvedSquarkConfig {
     licenseFile: string | null;
     categories: string[];
     macOS: { buildNumber: string };
+    signing?: SquarkDistributionConfig["signing"];
   };
   shell?: ResolvedShellConfig;
   name: string;
@@ -352,6 +368,7 @@ export async function resolveConfig(
   const version = cfg.version ?? pkg.version ?? "1.0.0";
   const author = typeof pkg.author === "string" ? pkg.author : pkg.author?.name;
   const distribution = {
+    ...(cfg.signing !== undefined && { signing: cfg.signing }),
     identifier: cfg.identifier ?? `app.strange-quark.${suffix}`,
     version,
     displayName: cfg.displayName ?? title,
