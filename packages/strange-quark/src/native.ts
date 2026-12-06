@@ -10,6 +10,12 @@ type CommandName<M extends ModuleName> = keyof NativeCommands[M] & string;
 type Arguments<S> = S extends { args: infer A extends unknown[] } ? A : never;
 type Result<S> = S extends { result: infer R } ? R : never;
 
+type NativeCall = {
+  [M in ModuleName]: {
+    [C in CommandName<M>]: [module: M, command: C, ...args: Arguments<NativeCommands[M][C]>]
+  }[CommandName<M>]
+}[ModuleName];
+
 interface Binding {
   invoke(module: string, command: string, args?: unknown): Promise<unknown>;
   listen(event: string, callback: (payload: unknown) => void): () => void;
@@ -23,7 +29,7 @@ function binding(): Binding {
 }
 
 export function invoke<M extends ModuleName, C extends CommandName<M>>(
-  module: M, command: C, ...args: Arguments<NativeCommands[NoInfer<M>][NoInfer<C>]>
+  ...call: [module: M, command: C, ...args: unknown[]] & NativeCall
 ): Promise<Result<NativeCommands[M][C]>>;
 export async function invoke(module: string, command: string, args?: unknown): Promise<unknown> {
   return binding().invoke(module, command, args);

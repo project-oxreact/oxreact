@@ -9,8 +9,10 @@
 //! checkout, and uses the result as the runtime the pack is appended to.
 //! Apps without native modules keep the prebuilt runtime.
 
+mod declarations;
 mod resolution;
 mod source;
+pub use declarations::generate_types;
 
 use std::{
     fs,
@@ -153,6 +155,10 @@ path = "main.rs"
 
 [dependencies]
 squark-host = {{ path = "{host}" }}
+squark-native.workspace = true
+app.workspace = true
+
+[workspace.dependencies]
 squark-native = "={api_version}"
 app = {{ path = "{app}", package = "{package}", features = [{features}], default-features = {default_features} }}
 
@@ -260,14 +266,20 @@ fn runtime_build_dir(project_dir: &Path) -> PathBuf {
     dir
 }
 
-pub fn build_native_runtime(
+/// The project lock is held while the generated workspace is in use.
+struct PreparedWorkspace {
+    dir: PathBuf,
+    channel: Option<String>,
+    package: String,
+    _guard: fs::File,
+}
+
+fn prepare_workspace(
     project_dir: &Path,
     native: &RawNativeConfig,
-    profile: RuntimeProfile,
-) -> Result<Option<PathBuf>, CliError> {
-    let Some(crate_dir) = &native.crate_dir else {
-        return Ok(None);
-    };
+    crate_dir: &str,
+    with_types: bool,
+) -> Result<PreparedWorkspace, CliError> {
     let app_crate = resolve_path(project_dir, Path::new(crate_dir));
     let app_manifest = app_crate.join("Cargo.toml");
     if !app_manifest.is_file() {
@@ -287,29 +299,48 @@ pub fn build_native_runtime(
     let dir = cargo_path(&dir)?;
     let _guard = resolution::project_lock(&dir)?;
     let settings = resolution::Settings::load(&source)?;
-    write_if_changed(
-        &dir.join("Cargo.toml"),
-        runtime_manifest(
-            &source,
-            settings.api_version()?,
-            &app_crate,
-            &package,
-            &native.features,
-            native.default_features.unwrap_or(true),
-        )?
-        .as_bytes(),
+    let mut manifest = runtime_manifest(
+        &source,
+        settings.api_version()?,
+        &app_crate,
+        &package,
+        &native.features,
+        native.default_features.unwrap_or(true),
     )?;
+    if with_types {
+        declarations::prepare_helper(&dir)?;
+        manifest.push_str("members = [\"type-helper\"]\ndefault-members = [\".\"]\n");
+    }
+    write_if_changed(&dir.join("Cargo.toml"), manifest.as_bytes())?;
     write_if_changed(&dir.join("main.rs"), RUNTIME_MAIN.as_bytes())?;
     settings.resolve(&source, &dir, &package)?;
 
+    Ok(PreparedWorkspace {
+        dir,
+        channel: settings.channel(),
+        package,
+        _guard,
+    })
+}
+
+pub fn build_native_runtime(
+    project_dir: &Path,
+    native: &RawNativeConfig,
+    profile: RuntimeProfile,
+) -> Result<Option<PathBuf>, CliError> {
+    let Some(crate_dir) = &native.crate_dir else {
+        return Ok(None);
+    };
+    let workspace = prepare_workspace(project_dir, native, crate_dir, false)?;
+    let dir = &workspace.dir;
     let target_dir = dir.join("target");
     eprintln!(
         "squark: building the app runtime with native crate {} ({} profile)",
-        package,
+        workspace.package,
         profile.cargo_name()
     );
-    let status = nested_cargo(settings.channel().as_deref())
-        .current_dir(&dir)
+    let status = nested_cargo(workspace.channel.as_deref())
+        .current_dir(dir)
         .args([
             "build",
             "--locked",

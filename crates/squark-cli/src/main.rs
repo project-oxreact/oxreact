@@ -33,6 +33,8 @@ enum Command {
     Dev(DevArgs),
     /// Build an app and pack it into a standalone native binary
     Build(BuildArgs),
+    /// Generate TypeScript declarations for the app's enabled native modules
+    Types(TypesArgs),
     /// Render an HTML file, directory, .sqpak, or packed binary headlessly to PNG
     Screenshot(ScreenshotArgs),
 }
@@ -133,6 +135,22 @@ struct BuildArgs {
     /// Include .map sourcemap files in the pack (omitted by default)
     #[arg(long)]
     include_sourcemaps: bool,
+}
+
+#[derive(Debug, Args)]
+struct TypesArgs {
+    /// App directory containing squark.config
+    #[arg(default_value = ".")]
+    dir: PathBuf,
+    /// Path to squark.config.{ts,mjs,js,json}
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Declaration path (default: <dir>/squark-native.d.ts)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Check that the declaration is present and up to date
+    #[arg(long)]
+    check: bool,
 }
 
 #[derive(Debug, Args)]
@@ -283,6 +301,20 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 summary.pack.entry_count,
                 summary.pack.sqpak_bytes,
                 summary.pack.sqpak_crc32
+            );
+            Ok(())
+        }
+        Command::Types(args) => {
+            let path = squark_cli::native::generate_types(
+                &args.dir,
+                args.config.as_deref(),
+                args.out.as_deref(),
+                args.check,
+            )?;
+            println!(
+                "{} {}",
+                if args.check { "checked" } else { "generated" },
+                path.display()
             );
             Ok(())
         }
