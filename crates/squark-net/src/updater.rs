@@ -187,8 +187,8 @@ async fn download_streaming_async<FStart, FChunk>(
     initial_url: &Url,
     options: &DownloadOptions,
     require_https: bool,
-    mut on_start: FStart,
-    mut on_chunk: FChunk,
+    on_start: FStart,
+    on_chunk: FChunk,
 ) -> Result<u64, DownloadError>
 where
     FStart: FnMut(Option<u64>) -> Result<(), String>,
@@ -196,6 +196,30 @@ where
 {
     let client = crate::client()
         .map_err(|()| DownloadError::Transport("HTTP client initialization failed".to_owned()))?;
+    download_with_client(
+        client,
+        initial_url,
+        options,
+        require_https,
+        on_start,
+        on_chunk,
+    )
+    .await
+}
+
+/// The download itself, over a given client so tests can trust a private CA.
+async fn download_with_client<FStart, FChunk>(
+    client: &reqwest::Client,
+    initial_url: &Url,
+    options: &DownloadOptions,
+    require_https: bool,
+    mut on_start: FStart,
+    mut on_chunk: FChunk,
+) -> Result<u64, DownloadError>
+where
+    FStart: FnMut(Option<u64>) -> Result<(), String>,
+    FChunk: FnMut(&[u8]) -> Result<(), String>,
+{
     let mut current = initial_url.clone();
     current.set_fragment(None);
     validate_url(&current, require_https)?;
@@ -476,6 +500,179 @@ mod tests {
             .unwrap_err();
             assert!(matches!(err, DownloadError::Timeout(_)));
             stall_task.abort();
+        });
+    }
+
+    /// A throwaway CA and a TLS server certificate it signed for `host`.
+    struct TestPki {
+        ca_pem: String,
+        server_chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+        server_key: rustls::pki_types::PrivateKeyDer<'static>,
+    }
+
+    fn test_pki(host: &str) -> TestPki {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "squark test ca");
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(ca_params, ca_key);
+        let leaf_key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec![host.to_owned()])
+            .unwrap()
+            .signed_by(&leaf_key, &issuer)
+            .unwrap();
+        TestPki {
+            ca_pem: ca.pem(),
+            server_chain: vec![leaf.der().clone()],
+            server_key: rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into()),
+        }
+    }
+
+    /// An HTTPS server on 127.0.0.1 answering every request with `respond`'s bytes.
+    async fn spawn_tls_server(
+        pki: &TestPki,
+        respond: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+    ) -> (Url, tokio::task::JoinHandle<()>) {
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(pki.server_chain.clone(), pki.server_key.clone_key())
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let respond = Arc::new(respond);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (acceptor, respond) = (acceptor.clone(), Arc::clone(&respond));
+                tokio::spawn(async move {
+                    // A client that rejects the certificate ends the handshake here.
+                    let Ok(mut tls) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let mut buf = vec![0u8; 8192];
+                    let n = tls.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let _ = tls.write_all(&respond(&request)).await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+        (
+            Url::parse(&format!("https://localhost:{port}/")).unwrap(),
+            task,
+        )
+    }
+
+    fn client_trusting(ca_pem: &str) -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).unwrap())
+            .build()
+            .unwrap()
+    }
+
+    const BODY: &[u8] =
+        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nmanifest";
+
+    async fn fetch(client: &reqwest::Client, url: &Url) -> (Result<u64, DownloadError>, Vec<u8>) {
+        let mut got = Vec::new();
+        let result = download_with_client(
+            client,
+            url,
+            &DownloadOptions::new(1024),
+            true,
+            |_| Ok(()),
+            |chunk| {
+                got.extend_from_slice(chunk);
+                Ok(())
+            },
+        )
+        .await;
+        (result, got)
+    }
+
+    #[test]
+    fn https_download_needs_a_certificate_chain_the_client_trusts_for_that_host() {
+        let runtime = crate::shared_runtime().expect("shared runtime");
+        runtime.block_on(async {
+            let pki = test_pki("localhost");
+            let (url, server) = spawn_tls_server(&pki, |_| BODY.to_vec()).await;
+
+            // The client trusts the issuing CA: the body arrives.
+            let (result, got) = fetch(&client_trusting(&pki.ca_pem), &url).await;
+            assert_eq!(result, Ok(8));
+            assert_eq!(got, b"manifest");
+
+            // A network attacker's certificate, from a CA the client was never
+            // given, is refused before any byte reaches the callbacks.
+            let attacker = test_pki("localhost");
+            let (result, got) = fetch(&client_trusting(&attacker.ca_pem), &url).await;
+            assert!(
+                matches!(result, Err(DownloadError::Transport(_))),
+                "{result:?}"
+            );
+            assert!(got.is_empty());
+
+            // A client with no private CA at all (the shipped configuration)
+            // refuses it too.
+            let system_roots = reqwest::Client::builder().no_proxy().build().unwrap();
+            let (result, got) = fetch(&system_roots, &url).await;
+            assert!(
+                matches!(result, Err(DownloadError::Transport(_))),
+                "{result:?}"
+            );
+            assert!(got.is_empty());
+            server.abort();
+
+            // A certificate the trusted CA issued for another host is refused.
+            let other_host = test_pki("not-localhost.example");
+            let (url, server) = spawn_tls_server(&other_host, |_| BODY.to_vec()).await;
+            let (result, got) = fetch(&client_trusting(&other_host.ca_pem), &url).await;
+            assert!(
+                matches!(result, Err(DownloadError::Transport(_))),
+                "{result:?}"
+            );
+            assert!(got.is_empty());
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn an_https_redirect_to_plain_http_is_refused_without_contacting_that_server() {
+        let runtime = crate::shared_runtime().expect("shared runtime");
+        runtime.block_on(async {
+            let contacted = Arc::new(Mutex::new(false));
+            let seen = Arc::clone(&contacted);
+            let (plain, plain_task) = spawn_server(move |_| {
+                *seen.lock().unwrap() = true;
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nevil".to_vec()
+            })
+            .await;
+            let pki = test_pki("localhost");
+            let target = plain.to_string();
+            let (url, server) = spawn_tls_server(&pki, move |_| {
+                format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .into_bytes()
+            })
+            .await;
+            let (result, got) = fetch(&client_trusting(&pki.ca_pem), &url).await;
+            assert!(matches!(result, Err(DownloadError::HttpsRequired(_))), "{result:?}");
+            assert!(got.is_empty());
+            assert!(!*contacted.lock().unwrap(), "the http target must never be requested");
+            server.abort();
+            plain_task.abort();
         });
     }
 }
