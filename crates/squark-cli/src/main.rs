@@ -124,6 +124,9 @@ struct BuildArgs {
     /// Skip running the app's own build command
     #[arg(long)]
     skip_app_build: bool,
+    /// Allow test control, an alternate pack and an external opener override in this build
+    #[arg(long)]
+    developer_hooks: bool,
     /// Include .map sourcemap files in the pack (omitted by default)
     #[arg(long)]
     include_sourcemaps: bool,
@@ -260,6 +263,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 runtime_binary: args.runtime,
                 dist_dir: args.dist,
                 skip_app_build: args.skip_app_build,
+                developer_hooks: args.developer_hooks,
                 include_sourcemaps: args.include_sourcemaps,
             })?;
             println!(

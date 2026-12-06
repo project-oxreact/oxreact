@@ -64,6 +64,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `distDir` | string | `dist/`, else `build/` | The build output to pack, relative to the app |
 | `entryHtml` | string | `index.html` | The entry page, relative to `distDir` |
 | `includeSourcemaps` | boolean | `false` | Pack `.map` files too |
+| `developerHooks` | boolean | `false` | Allow test control, a runtime pack argument, and the `SQUARK_OPEN_EXTERNAL_COMMAND` override in this build |
 | `runtime` | string | The runtime from the `@strange-quark/cli-<os>-<cpu>` package | A `squark-runtime` binary to pack onto instead |
 | `out` | string | `dist/<name>` | Where to write the app, relative to the app's directory |
 
@@ -77,7 +78,8 @@ The output on each platform:
 - **macOS:** an app bundle, `dist/<name>.app`, with the runtime in
   `Contents/MacOS`, the pack in `Contents/Resources/app.sqpak`,
   `Contents/Resources/AppIcon.icns` and `CFBundleIconFile` when `icon` is
-  set, and an ad-hoc signature over the whole bundle.
+  set, and an ad-hoc signature over the whole bundle. See the
+  [distribution guide](distribution.md) for cross-packing.
 - **Windows:** one executable, `dist\<name>.exe`, with `RT_ICON` and
   `RT_GROUP_ICON` embedded in its PE resource section when `icon` is set,
   plus the runtime window and taskbar icon from `/__squark/icon.png`.
@@ -159,6 +161,7 @@ Runs the app's build, then packs its output into a native app.
 | `--dist <dir>` | Pack this directory (overrides `build.distDir`) |
 | `--skip-app-build` | Don't run the app's build command; pack what is there |
 | `--include-sourcemaps` | Pack `.map` files too |
+| `--developer-hooks` | Enable developer hooks for this build, such as a harness that drives the executable via `--test-control` |
 
 ### `squark dev [dir]`
 

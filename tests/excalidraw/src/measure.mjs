@@ -631,7 +631,7 @@ if (isMain) {
 
   // Always pack fresh onto the current stripped dist runtime so startup and pan
   // measure the current build rather than a stale binary.
-  const packed = packExcalidraw();
+  const packed = packExcalidraw({ developerHooks: true });
   const nativeBinary = packed.binary;
 
   let failed = false;

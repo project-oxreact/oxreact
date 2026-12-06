@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use squark_types::native::NativeDispatcher;
+use squark_types::pack::runtime_hooks::RuntimeHooks;
 
 use crate::{
     GpuAdapter, ScreenshotRequest, WindowRequest, render_headless, run_headless_control, run_window,
@@ -23,6 +24,9 @@ struct Args {
     /// executable. An app bundle, or the executable inside one, runs the
     /// bundle's pack.
     input: Option<PathBuf>,
+    /// File or URL operands supplied by the desktop after `--`.
+    #[arg(last = true, value_name = "FILE_OR_URL")]
+    activation: Vec<std::ffi::OsString>,
     /// Render the initial frame offscreen.
     #[arg(long, requires = "out")]
     screenshot: bool,
@@ -54,6 +58,20 @@ struct Args {
     /// in every app built from it, then exit.
     #[arg(long, exclusive = true)]
     third_party_notices: bool,
+}
+
+impl Args {
+    fn validate_hooks(&self, policy: RuntimeHooks) -> Result<(), &'static str> {
+        if policy == RuntimeHooks::Disabled {
+            if self.input.is_some() {
+                return Err("this app was built with the runtime pack argument disabled");
+            }
+            if self.test_control.is_some() {
+                return Err("this app was built with --test-control disabled");
+            }
+        }
+        Ok(())
+    }
 }
 
 /// THIRD_PARTY_NOTICES.txt, which scripts/notices/generate.mjs writes. It
@@ -143,6 +161,10 @@ fn run(
     args: Args,
     native: Option<Arc<dyn NativeDispatcher>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    args.validate_hooks(RuntimeHooks::current())?;
+    if !args.activation.is_empty() {
+        return Err("this app does not handle file or URL activation".into());
+    }
     let input = match args.input {
         Some(path) => path,
         None => env::current_exe()?,
@@ -185,4 +207,34 @@ fn run(
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_policy_is_checked_before_selecting_input_or_starting_control() {
+        for argv in [
+            vec!["app", "another.sqpak"],
+            vec!["app", "--test-control", "endpoint"],
+            vec!["app", "--headless", "--test-control", "endpoint"],
+        ] {
+            let args = Args::try_parse_from(argv).unwrap();
+            assert!(args.validate_hooks(RuntimeHooks::Disabled).is_err());
+            for policy in [RuntimeHooks::Template, RuntimeHooks::Enabled] {
+                assert!(args.validate_hooks(policy).is_ok());
+            }
+        }
+        let normal = Args::try_parse_from(["app"]).unwrap();
+        assert!(normal.validate_hooks(RuntimeHooks::Disabled).is_ok());
+    }
+
+    #[test]
+    fn desktop_operands_cannot_select_a_pack_or_enable_control() {
+        let args =
+            Args::try_parse_from(["app", "--", "foo.sqpak", "--test-control", "file"]).unwrap();
+        assert_eq!(args.activation, ["foo.sqpak", "--test-control", "file"]);
+        assert!(args.input.is_none() && args.test_control.is_none());
+    }
 }

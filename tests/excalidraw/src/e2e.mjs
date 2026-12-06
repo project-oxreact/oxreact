@@ -82,7 +82,7 @@ export async function runE2E({ build = false, skipBuild = false, windowed = proc
   const paths = prepareArtifacts();
   let packaged = null;
   if (!skipBuild) {
-    packaged = packExcalidraw();
+    packaged = packExcalidraw({ developerHooks: true });
   }
 
   const report = {

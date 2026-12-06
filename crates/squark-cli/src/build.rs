@@ -2,8 +2,8 @@
 //! `squark build` orchestration. It packs the app's own build output:
 //! 1. Resolve `squark.config.{ts,mjs,js,json}` (or infer defaults from `package.json`).
 //! 2. Run the app's own build command unless `--skip-app-build`.
-//! 3. Locate `dist/` or `build/` and run `pack_directory` to compile `document.bin`,
-//!    pack `.sqpak`, and append the pack + trailer to the prebuilt `squark-runtime` binary,
+//! 3. Locate `dist/` or `build/` and compile `document.bin`,
+//!    set the runtime hook policy, and append the pack and trailer to the runtime,
 //!    or, for a macOS runtime, write an `.app` bundle around it (see `bundle`).
 
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use crate::config::{
 };
 use crate::error::CliError;
 use crate::native::{RuntimeProfile, build_native_runtime, preludes};
-use crate::pack::{PackOptions, PackSummary, pack_directory_with_shell};
+use crate::pack::{PackOptions, PackSummary, pack_directory_with};
 
 /// Options for `squark build`.
 #[derive(Clone, Debug)]
@@ -27,6 +27,7 @@ pub struct BuildOptions {
     pub dist_dir: Option<PathBuf>,
     pub skip_app_build: bool,
     pub include_sourcemaps: bool,
+    pub developer_hooks: bool,
 }
 
 /// Summary of a completed `squark build` run.
@@ -112,7 +113,11 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         prelude,
         icons: (!icons.is_empty()).then_some(icons),
     };
-    let pack = pack_directory_with_shell(&pack_options, raw_cfg.shell.as_ref())?;
+    let pack = pack_directory_with(
+        &pack_options,
+        raw_cfg.shell.as_ref(),
+        Some(options.developer_hooks || raw_cfg.build.developer_hooks),
+    )?;
     let output = pack
         .output
         .clone()

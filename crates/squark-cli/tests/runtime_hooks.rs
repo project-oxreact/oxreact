@@ -15,19 +15,7 @@ fn checked(output: Output) -> Output {
 #[test]
 fn a_stripped_executable_reads_the_personalized_policy() {
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("probe.rs");
-    let module = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../squark-types/src/pack/runtime_hooks.rs")
-        .canonicalize()
-        .unwrap();
-    fs::write(
-        &source,
-        format!(
-            "#![forbid(unsafe_code)]\n#[path = {module:?}] mod runtime_hooks;\n\
-         fn main() {{ println!(\"{{:?}}\", runtime_hooks::RuntimeHooks::current()); }}"
-        ),
-    )
-    .unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/hook_probe.rs");
     let exe = dir
         .path()
         .join(format!("probe{}", std::env::consts::EXE_SUFFIX));
@@ -46,6 +34,60 @@ fn a_stripped_executable_reads_the_personalized_policy() {
             .output()
             .unwrap(),
     );
+    // Exercise the normal build command as well as the reader in isolation.
+    let web = dir.path().join("web");
+    fs::create_dir(&web).unwrap();
+    fs::write(web.join("index.html"), "<html><body>test</body></html>").unwrap();
+    let config = dir.path().join("squark.config.json");
+    for (enabled, expected) in [(false, "Disabled"), (true, "Enabled")] {
+        fs::write(
+            &config,
+            format!(r#"{{"build":{{"developerHooks":{enabled}}}}}"#),
+        )
+        .unwrap();
+        let out = dir.path().join(format!("sealed-{enabled}"));
+        checked(
+            Command::new(env!("CARGO_BIN_EXE_squark"))
+                .arg("build")
+                .arg(dir.path())
+                .args(["--skip-app-build", "--dist"])
+                .arg(&web)
+                .arg("--runtime")
+                .arg(&exe)
+                .arg("--out")
+                .arg(&out)
+                .output()
+                .unwrap(),
+        );
+        let executable = if cfg!(windows) {
+            out.with_extension("exe")
+        } else if cfg!(target_os = "macos") {
+            out.with_extension("app")
+                .join("Contents/MacOS")
+                .join(out.file_name().unwrap())
+        } else {
+            out
+        };
+        let output = checked(Command::new(&executable).output().unwrap());
+        assert_eq!(
+            std::str::from_utf8(&output.stdout).unwrap().trim(),
+            expected
+        );
+        let rejected = Command::new(env!("CARGO_BIN_EXE_squark"))
+            .arg("build")
+            .arg(dir.path())
+            .args(["--skip-app-build", "--dist"])
+            .arg(&web)
+            .arg("--runtime")
+            .arg(&executable)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("already personalized"),
+            "{rejected:?}"
+        );
+    }
     let template = fs::read(&exe).unwrap();
     let offsets: Vec<_> = template
         .windows(RUNTIME_HOOK_TEMPLATE.len())

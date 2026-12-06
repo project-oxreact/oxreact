@@ -19,7 +19,7 @@ const squark = path.join(root, `target/debug/squark${process.platform === "win32
 const output = path.join(here, "dist/native-fixture");
 
 if (!process.argv.includes("--skip-build")) {
-  execFileSync(squark, ["build"], { cwd: here, stdio: "inherit", timeout: 3_600_000 });
+  execFileSync(squark, ["build", "--developer-hooks"], { cwd: here, stdio: "inherit", timeout: 3_600_000 });
 }
 
 const { bundle, executable } = launchable(output);

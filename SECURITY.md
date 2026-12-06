@@ -28,11 +28,19 @@ it to use. It does not make running untrusted code safe.
 window, goes to the operating system's default handler, and the runtime
 hands over only `http`, `https` and `mailto` URLs.
 
-## Developer and test hooks in every build
+## Developer and test hooks
 
-Every `squark-runtime`, and so every app `squark build` makes, accepts
-these. All of them need a person or program that can already start the
-app as the current user, with the arguments and environment it chooses.
+`squark build` disables three developer hooks in the executable it produces.
+The app loads its own pack, rejects requests for test control, and opens
+external URLs with the platform handler. This applies to the prebuilt
+runtime and to apps with native modules.
+
+To drive a built app from a test harness, build a separate copy with
+`squark build --developer-hooks`, or set `build.developerHooks` to `true`
+in its test configuration. The choice lives in the executable and is
+covered by its code signature when signed. The bare `squark-runtime`,
+`squark dev`, and the low-level pack command using a bare runtime also
+provide the following hooks:
 
 - **`--test-control <path>`** opens a local channel that the test
   harnesses use to drive the app. Through it, a client can evaluate
@@ -48,5 +56,5 @@ app as the current user, with the arguments and environment it chooses.
 - **`SQUARK_OPEN_EXTERNAL_COMMAND`** replaces the program that opens
   external links.
 
-If you find a way to reach any of these without that access, please report
-it as described above.
+Please report unexpected access to these hooks through private vulnerability
+reporting as described above.
