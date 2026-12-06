@@ -4,6 +4,7 @@
 //! send owned messages and never access a V8 isolate.
 
 mod socket;
+pub mod updater;
 
 use std::{
     collections::HashMap,
