@@ -25,13 +25,11 @@ fn single_name(name: &str) -> bool {
 // app section and the two fields used by the installer to name the link.
 fn shortcut_name(bytes: &[u8], identifier: &str) -> Option<String> {
     let bytes = bytes.strip_prefix(&[0xff, 0xfe])?;
-    if !bytes.len().is_multiple_of(2) {
+    let (pairs, trailing) = bytes.as_chunks::<2>();
+    if !trailing.is_empty() {
         return None;
     }
-    let units: Vec<_> = bytes
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .collect();
+    let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     let text = String::from_utf16(&units).ok()?;
     let mut lines = text.lines();
     if lines.next()? != "[app]" {
@@ -145,6 +143,9 @@ mod tests {
             Some("Résumé 手帳.lnk")
         );
         assert_eq!(shortcut_name(&ini(id, "App"), "org.example.app"), None);
+        let mut odd = ini(id, "App");
+        odd.push(0);
+        assert_eq!(shortcut_name(&odd, id), None);
         for name in ["", "..", "A/B", r"..\App", r"C:\Other", "name."] {
             assert_eq!(shortcut_name(&ini(id, name), id), None);
         }
