@@ -11,6 +11,8 @@ import tempfile
 import time
 import uuid
 
+from installer_process import process_list, progress, run_captured, start, wait
+
 cli, probe = (Path(p).resolve() for p in sys.argv[1:])
 wine = os.environ.get("SQ_TEST_WINE")
 prefix = Path(os.environ["WINEPREFIX"]) if wine else None
@@ -27,8 +29,8 @@ def launch(exe, *args):
 
 
 def run(exe, *args, expect=0, **kwargs):
-    res = subprocess.run(launch(exe, *args), capture_output=True, timeout=90, **kwargs)
-    if res.returncode != expect:
+    res = run_captured(launch(exe, *args), **kwargs)
+    if expect is not None and res.returncode != expect:
         raise AssertionError((exe, args, res.returncode, res.stdout[-3000:], res.stderr[-3000:]))
     return res.stdout.decode(errors="replace").strip()
 
@@ -41,28 +43,34 @@ def envdir(key):
     return prefix / "drive_c" / path[3:].replace("\\", "/")
 
 
-def wait_for(test, seconds=12):
+def wait_for(step, test, seconds=12):
+    progress(step)
     end = time.monotonic() + seconds
     while not test():
         if time.monotonic() > end:
-            raise AssertionError("timed out waiting for installer fixture")
+            process_list(step)
+            raise TimeoutError(f"{step} exceeded {seconds}s")
         time.sleep(0.1)
 
 
 @contextmanager
 def hold(executable, ready, milliseconds):
     ready.unlink(missing_ok=True)
-    p = subprocess.Popen(launch(executable, "--hold", ready, str(milliseconds)),
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p = start("Launch the probe that holds the installed executable",
+              launch(executable, "--hold", ready, str(milliseconds)),
+              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        wait_for(lambda: ready.exists() and ready.stat().st_size > 0)
+        wait_for("Wait for the installed probe PID", lambda: ready.exists() and ready.stat().st_size > 0)
         yield ready.read_text()
     finally:
         if p.poll() is None:
             # Under Wine the Unix launcher can differ from the Windows process.
-            subprocess.run(launch("taskkill.exe", "/PID", ready.read_text(), "/F"),
-                           capture_output=True, timeout=10)
-        p.wait(timeout=45)
+            if wine and ready.exists() and ready.read_text().isdigit():
+                run("taskkill.exe", "/PID", ready.read_text(), "/F", expect=None, timeout=10)
+            else:
+                p.kill()
+        progress("Wait for held probe to exit")
+        wait(p, "Wait for held probe to exit", 10)
 
 
 def sha(path):
@@ -70,6 +78,7 @@ def sha(path):
 
 
 def lifecycle(project):
+    progress("Prepare isolated app, registry names and payload")
     token = uuid.uuid4().hex[:12]
     appid = f"org.example.sq{token}"
     scheme, other, ext = "sq" + token, "other" + token, "sq" + token
@@ -96,6 +105,7 @@ def lifecycle(project):
     signed = bool(os.environ.get("SQ_TEST_SIGNTOOL"))
 
     def version(v):
+        progress(f"Build and sign version {v}")
         config["distribution"]["version"] = v
         project_config.write_text(json.dumps(config))
         (web / "index.html").write_text(f"<title>Version {v}</title>")
@@ -113,6 +123,7 @@ def lifecycle(project):
             script = """$sig = Get-AuthenticodeSignature -LiteralPath $env:SQ_TEST_SIGNED_FILE
 if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:SQUARK_WINDOWS_SIGN_THUMBPRINT) { exit 1 }"""
             run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script,
+                step=f"Check Authenticode signer for {path.name}",
                 env=dict(os.environ, SQ_TEST_SIGNED_FILE=str(path)))
 
     def prop():
@@ -120,6 +131,7 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:SQUAR
             script = """$item = (New-Object -ComObject Shell.Application).NameSpace($env:SQ_TEST_LINKDIR).ParseName($env:SQ_TEST_LINK)
 [Console]::Write($item.ExtendedProperty('System.AppUserModel.ID'))"""
             assert run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script,
+                       step="Read Start-menu shortcut AppUserModelID",
                        env=dict(os.environ, SQ_TEST_LINKDIR=str(linkdir), SQ_TEST_LINK=link.name)) == appid
 
     def reg(*args, expect=0):
@@ -134,11 +146,11 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:SQUAR
             missing["WINEPATH"] = "C:\\windows\\system32"
         else:
             missing["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
-        failure = subprocess.run(launch(cli, *cli_args), env=missing, capture_output=True, timeout=30)
+        failure = run_captured(launch(cli, *cli_args), step="Reject missing makensis", env=missing, timeout=30)
         assert failure.returncode == 1 and b"makensis" in failure.stderr and b"--no-installer" in failure.stderr, failure.stderr
         assert (sha(out), sha(v1)) == preserved
         for target in [out, v1]:
-            conflict = subprocess.run(launch(cli, *cli_args, "--sqpak-out", target), capture_output=True, timeout=30)
+            conflict = run_captured(launch(cli, *cli_args, "--sqpak-out", target), timeout=30)
             assert conflict.returncode == 1 and b"standalone sqpak" in conflict.stderr, conflict.stderr
         assert (sha(out), sha(v1)) == preserved
         run(v1, "/S", env=env)
@@ -179,7 +191,7 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:SQUAR
             assert 14 <= time.monotonic() - before < 25
             assert sha(installed) == old and link.exists() and not receipt.exists()
         run(v2, "/S", "/WAITPID=invalid", expect=87)
-        # Fail the Start-menu write after switching payloads and registrations.
+        progress("Force a Start-menu write failure and verify rollback")
         saved_links = linkdir.with_name(appid + ".saved")
         linkdir.rename(saved_links)
         try:
@@ -194,7 +206,7 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:SQUAR
             saved_links.rename(linkdir)
         with hold(installed, ready, 2500) as pid:
             run(v2, "/S", "/WAITPID=" + pid, "/RELAUNCH", env=env)
-        wait_for(receipt.exists)
+        wait_for("Wait for relaunched app receipt", receipt.exists)
         assert receipt.read_text() == "Disabled" and sha(out) == sha(installed) != old
         assert not link.exists()
         link = linkdir / "Second build.lnk"
@@ -214,7 +226,7 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:SQUAR
         run(cli, *dev_args, "--no-installer", "--developer-hooks")
         assert run(project / "dev.exe") == "Enabled"
         run(uninstaller, "/S")
-        wait_for(lambda: not uninstaller.exists() and not link.exists())
+        wait_for("Wait for uninstall and shortcut removal", lambda: not uninstaller.exists() and not link.exists())
         assert not installed.exists() and marker.read_text() == "preserve"
         assert extra.read_text() == "keep in place"
         reg("query", arp, expect=1)
@@ -226,14 +238,15 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:SQUAR
             print("verified three Authenticode signatures, signed pack inspection, tamper rejection and shortcut AUMID")
     finally:
         if uninstaller.exists():
-            subprocess.run(launch(uninstaller, "/S"), capture_output=True, timeout=30)
+            run(uninstaller, "/S", expect=None, timeout=30)
         # Every path and registry name here belongs to this unique fixture.
+        progress("Remove fixture files and registrations")
         import shutil
         shutil.rmtree(root, ignore_errors=True)
         shutil.rmtree(linkdir, ignore_errors=True)
         for key in [arp, classes + scheme, classes + other, classes + "." + ext,
                     classes + f"{appid}.File.{ext}"]:
-            subprocess.run(launch("reg.exe", "delete", key, "/f", "/reg:64"), capture_output=True, timeout=10)
+            run("reg.exe", "delete", key, "/f", "/reg:64", expect=None, timeout=10)
 
 
 with tempfile.TemporaryDirectory(prefix="sq nsis ") as directory:
