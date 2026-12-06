@@ -856,6 +856,8 @@ jobs:
           shared-key: nsis-${{ matrix.runner }}
       - name: Install verified NSIS 3.11
         run: ./scripts/install-nsis.ps1
+      - name: Check NSIS download retries and checksum diagnostics
+        run: ./scripts/install-nsis.test.ps1
       - name: Build CLI
         run: cargo build --locked -p squark-cli
       - name: Verify signed install, shortcut, update and uninstall
