@@ -192,13 +192,7 @@ impl WindowState {
                 crate::request_exit_code(code);
                 events.exit();
             }
-            WindowOp::Relaunch => {
-                if let Err(error) = crate::relaunch() {
-                    eprintln!("squark-runtime: could not relaunch: {error}");
-                    return;
-                }
-                events.exit();
-            }
+            WindowOp::Relaunch => unreachable!("handled by the app"),
             WindowOp::SetMenu(menu) => {
                 if menu.is_some() {
                     self.start_key_decisions();
