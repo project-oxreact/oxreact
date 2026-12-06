@@ -517,12 +517,16 @@ Rust modules use `app.tray().create(TrayOptions)`, the returned handle's
 `update` and `remove` methods, and `Module::on_tray`. A host without a
 system tray returns `ShellError::Unsupported` on creation.
 
-## Global shortcuts on Linux
+## Global shortcuts
 
 A top-level app window can register a shortcut that still works when another
 app has focus. On Wayland, `native.globalShortcut` is available while the
 desktop offers the GlobalShortcuts portal. On X11 it uses the X server's
-passive key grabs. Use the same accelerator syntax as for window menus.
+passive key grabs. On macOS and Windows a windowed app registers the
+combination with the OS. The owning window receives a press and a release
+even while another app has focus. A combination already in use can fail
+to register. Use the same accelerator syntax as for window menus.
+`CmdOrCtrl` selects Command on macOS and Control on Windows and Linux.
 
 ```js
 const native = globalThis[Symbol.for("strange-quark.native")];
