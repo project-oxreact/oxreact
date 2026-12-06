@@ -42,9 +42,15 @@ def wait(process, step, seconds):
         raise TimeoutError(f"{step} exceeded {seconds}s (PID {process.pid})") from None
 
 
-def start(step, command, **kwargs):
+def start(step, command, *, env=None, **kwargs):
     progress(step)
-    return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=os.name != "nt", **kwargs)
+    if os.path.basename(command[0]).lower() == "powershell.exe":
+        # Python inherits pwsh's module paths. Let Windows PowerShell build
+        # its own default search path before it loads the Certificate provider.
+        source = os.environ if env is None else env
+        env = {key: value for key, value in source.items() if key.upper() != "PSMODULEPATH"}
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=os.name != "nt",
+                            env=env, **kwargs)
 
 
 def run_captured(command, *, step=None, timeout=90, env=None):
