@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Turns dist/index.js (an import-free module) into the classic script that
+// Turns dist/index.js into the classic script that
 // `squark build` and `squark dev` run before the app's own scripts.
 
 import fs from "node:fs";

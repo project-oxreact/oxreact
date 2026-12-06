@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: MIT
-// Converts an import-free @strange-quark/tauri ES module into the classic
-// script that `squark build` and `squark dev` run before the app's own scripts.
+import { buildSync } from "esbuild";
+import { fileURLToPath } from "node:url";
 
+// Resolve the same relative imports as the published ES module.
 export function toClassicScript(source) {
-  const normalized = source.replace(/\r\n?/g, "\n");
-  if (/^\s*import\s/m.test(normalized)) throw new Error("src/index.ts must not import anything");
-  const body = normalized
-    .replace(/^export (?=(?:async )?function |const |class |let )/gm, "")
-    .replace(/^export \{[^}]*\};?$/gm, "");
-  return `// SPDX-License-Identifier: MIT\n// Generated from @strange-quark/tauri by scripts/classic.mjs.\n(() => {\n${body}\ninstallTauriFromConfig(globalThis);\n})();\n`;
+  const { outputFiles } = buildSync({
+    stdin: {
+      contents: source + "\ninstallTauriFromConfig(globalThis);",
+      resolveDir: fileURLToPath(new URL("../dist/", import.meta.url)),
+      sourcefile: "index.js",
+    },
+    bundle: true,
+    format: "iife",
+    target: "es2024",
+    write: false,
+    banner: { js: "// SPDX-License-Identifier: MIT" },
+  });
+  return outputFiles[0].text;
 }

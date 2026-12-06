@@ -8,8 +8,7 @@
 // Strange Quark native modules in a real app, or canned replies (a fixture) to
 // run a frontend with no backend at all.
 //
-// The file has no imports, so `scripts/classic.mjs` can turn it into the
-// classic script that `squark build` and `squark dev` run before the app.
+import { deepLinkCommand, listenForUrls, type NativeActivation } from "./deep-link.js";
 
 /** Where app commands and backend events go. */
 export interface TauriTransport {
@@ -47,6 +46,7 @@ function windowStateFlags(value: unknown, full: string): number | undefined {
 }
 
 export interface TauriHost {
+  readonly activation?: NativeActivation;
   label?: string;
   request?(command: WindowCommand): Promise<unknown>;
   listen?(event: string, deliver: (payload: unknown) => void): () => void;
@@ -65,6 +65,7 @@ export interface TauriShimOptions {
 
 /** The private native API squark-dom installs when the pack lists native modules. */
 export interface NativeApi {
+  readonly activation?: NativeActivation;
   readonly modules: readonly string[];
   invoke(module: string, command: string, args: unknown): Promise<unknown>;
   listen(event: string, callback: (payload: unknown) => void): () => void;
@@ -162,12 +163,14 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     entry[1]();
   };
   const subscribe = (event: string, deliver: (payload: unknown) => void) => {
+    const offUrls = event === "deep-link://new-url" ? listenForUrls(host.activation, deliver) : undefined;
     const unsubscribeBackend = transport.listen(event, deliver);
     const unsubscribeHost = host.listen?.(event, deliver);
     let set = local.get(event);
     if (!set) local.set(event, (set = new Set()));
     set.add(deliver);
     return () => {
+      offUrls?.();
       unsubscribeBackend();
       unsubscribeHost?.();
       set.delete(deliver);
@@ -177,12 +180,13 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
   const listen = (event: string, handler: number, target: EventTarget): number => {
     const eventId = nextEvent++;
     const deliver = (payload: unknown) => runCallback(handler, { event, id: eventId, payload });
-    const off = subscribe(event, deliver);
+    let off: () => void;
+    try { off = subscribe(event, deliver); } catch (error) { unregisterCallback(handler); throw error; }
     const offTargeted = subscribe(targetedEvent(event), value => {
       const [destination, payload] = value as [EventTarget, unknown];
       if (accepts(target, destination)) deliver(payload);
     });
-    listeners.set(eventId, [event, () => { off(); offTargeted(); }]);
+    listeners.set(eventId, [event, () => { off(); offTargeted(); unregisterCallback(handler); }]);
     return eventId;
   };
   const emitLocal = (event: string, payload: unknown) => {
@@ -195,6 +199,7 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     const windowAction = (action: WindowAction) => host.request?.({ op: "window", label: targetLabel, action }) ?? unavailable(full);
     const list = async () => host.request ? await host.request({op: "list"}) as string[] : [label];
     switch (name) {
+      case "deep-link": return deepLinkCommand(host.activation, command);
       case "event":
         switch (command) {
           case "listen":
@@ -358,6 +363,7 @@ export function nativeHost(global: object): TauriHost {
   const api = (global as Record<symbol, NativeApi | undefined>)[NATIVE_API];
   if (!api) return {};
   return {
+    get activation() { return api.activation; },
     label: api.window.label,
     request: api.window.request,
     setZoom: factor => api.window.setZoom(factor),

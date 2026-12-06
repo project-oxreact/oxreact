@@ -135,6 +135,8 @@ export const JS_PACKAGES = [
       "README.md",
       "dist/config.d.ts",
       "dist/config.js",
+      "dist/deep-link.d.ts",
+      "dist/deep-link.js",
       "dist/index.d.ts",
       "dist/index.js",
       "dist/tauri.classic.js",

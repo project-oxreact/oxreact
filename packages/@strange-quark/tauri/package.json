@@ -49,6 +49,8 @@
   },
   "devDependencies": {
     "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/plugin-deep-link": "2.6.3",
+    "esbuild": "0.25.12",
     "typescript": "6.0.3"
   }
 }
