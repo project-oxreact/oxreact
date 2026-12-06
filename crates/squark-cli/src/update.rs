@@ -10,6 +10,7 @@ use std::{
 };
 
 use semver::Version;
+use serde::Deserialize;
 use squark_updater::{
     MAX_ARTIFACT_BYTES, PlatformArtifact, ReleaseManifest, SecretKey, SignedFragment,
     SignedPayload, Target, create_app_archive, encode_sha256_hex, extract_app_archive, hash_reader,
@@ -74,6 +75,162 @@ pub struct ManifestOptions {
     pub pub_date: Option<String>,
     pub entries: Vec<ManifestEntryInput>,
     pub out: PathBuf,
+}
+
+/// One installer record that `squark build --artifacts-json` writes, as
+/// `squark update sign --from-artifacts` reads it back.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ArtifactRecord {
+    pub identifier: String,
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub kind: String,
+    pub path: PathBuf,
+    #[serde(default)]
+    pub bundle_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SignArtifactsOptions {
+    /// The JSON file `squark build --artifacts-json` wrote.
+    pub records: PathBuf,
+    pub key_file: Option<PathBuf>,
+}
+
+/// Write a build's final installer records, with absolute paths, for
+/// `squark update sign --from-artifacts`.
+pub fn write_artifact_records(
+    out: &Path,
+    artifacts: &[crate::installer::FinalArtifact],
+) -> Result<(), CliError> {
+    let mut records = artifacts.to_vec();
+    for record in &mut records {
+        record.path = absolutize_path(&record.path)?;
+        if let Some(bundle) = &record.bundle_path {
+            record.bundle_path = Some(absolutize_path(bundle)?);
+        }
+    }
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| CliError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let json = serde_json::to_string_pretty(&records)?;
+    fs::write(out, format!("{json}\n")).map_err(|source| CliError::Io {
+        path: out.to_path_buf(),
+        source,
+    })
+}
+
+/// Sign every update file a build produced. The identifier, version and
+/// target come from the build's own records, so they cannot be mistyped:
+/// AppImages and NSIS setup programs are signed as they are, and a macOS
+/// build's signed `.app` is archived next to its disk image first. A universal
+/// build's two records share one archive and get one signature each.
+pub fn run_sign_from_artifacts(
+    options: &SignArtifactsOptions,
+) -> Result<Vec<SignOutput>, CliError> {
+    let raw = fs::read(&options.records).map_err(|source| CliError::Io {
+        path: options.records.clone(),
+        source,
+    })?;
+    let records: Vec<ArtifactRecord> = serde_json::from_slice(&raw).map_err(|err| {
+        CliError::Usage(format!(
+            "{} is not a squark build artifact list: {err}",
+            options.records.display()
+        ))
+    })?;
+    if records.is_empty() {
+        return Err(CliError::Usage(
+            "the build produced no installers to sign (was it built with --no-installer?)"
+                .to_owned(),
+        ));
+    }
+    /// One update file, with everything that signs it, in record order.
+    struct UpdateFile {
+        file: PathBuf,
+        /// The signed `.app` to archive into `file` first (macOS only).
+        bundle: Option<PathBuf>,
+        app: String,
+        version: String,
+        targets: Vec<Target>,
+    }
+    let mut files: Vec<UpdateFile> = Vec::new();
+    for record in &records {
+        let target = Target::from_os_arch(&record.os, &record.arch)
+            .map_err(|err| CliError::Usage(err.to_string()))?;
+        let (expected_os, archive_of) = match record.kind.as_str() {
+            "AppImage" => ("linux", None),
+            "Nsis" => ("windows", None),
+            "Dmg" => {
+                let bundle = record.bundle_path.clone().ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "record for {} has no signed .app to archive",
+                        record.path.display()
+                    ))
+                })?;
+                ("darwin", Some(bundle))
+            }
+            other => {
+                return Err(CliError::Usage(format!("unknown installer kind {other:?}")));
+            }
+        };
+        if record.os != expected_os {
+            return Err(CliError::Usage(format!(
+                "{} installer {} is recorded for os {:?}",
+                record.kind,
+                record.path.display(),
+                record.os
+            )));
+        }
+        let file = if archive_of.is_some() {
+            record.path.with_extension("app.tar.gz")
+        } else {
+            record.path.clone()
+        };
+        match files.iter_mut().find(|entry| entry.file == file) {
+            Some(entry) => {
+                if entry.app != record.identifier || entry.version != record.version {
+                    return Err(CliError::Usage(format!(
+                        "records for {} disagree on identifier or version",
+                        file.display()
+                    )));
+                }
+                if !entry.targets.contains(&target) {
+                    entry.targets.push(target);
+                }
+            }
+            None => files.push(UpdateFile {
+                file,
+                bundle: archive_of,
+                app: record.identifier.clone(),
+                version: record.version.clone(),
+                targets: vec![target],
+            }),
+        }
+    }
+    let mut outputs = Vec::new();
+    for entry in files {
+        if let Some(bundle) = entry.bundle {
+            run_archive(&ArchiveOptions {
+                bundle,
+                out: entry.file.clone(),
+            })?;
+        }
+        outputs.extend(run_sign(&SignOptions {
+            artifact: entry.file,
+            app: entry.app,
+            version: entry.version,
+            targets: entry.targets,
+            key_file: options.key_file.clone(),
+            out: None,
+        })?);
+    }
+    Ok(outputs)
 }
 
 /// Parse a `<https-url>=<sig-json-path>` CLI entry argument.
@@ -647,5 +804,44 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn build_artifact_records_round_trip_into_the_signer_with_absolute_paths() {
+        use crate::installer::{FinalArtifact, InstallerKind};
+        let dir = tempfile::tempdir().unwrap();
+        let artifact = |kind, os, arch| FinalArtifact {
+            identifier: "org.example.notes".into(),
+            version: "1.1.0".into(),
+            os,
+            arch,
+            kind,
+            path: PathBuf::from("rel/Notes-1.1.0.file"),
+            bytes: 7,
+            signed: true,
+            bundle_path: (kind == InstallerKind::Dmg).then(|| PathBuf::from("rel/Notes.app")),
+        };
+        let out = dir.path().join("records.json");
+        write_artifact_records(
+            &out,
+            &[
+                artifact(InstallerKind::AppImage, "linux", "x86_64"),
+                artifact(InstallerKind::Dmg, "darwin", "aarch64"),
+                artifact(InstallerKind::Nsis, "windows", "aarch64"),
+            ],
+        )
+        .unwrap();
+        let records: Vec<ArtifactRecord> =
+            serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+        let kinds: Vec<_> = records.iter().map(|r| r.kind.as_str()).collect();
+        assert_eq!(kinds, ["AppImage", "Dmg", "Nsis"]);
+        for record in &records {
+            assert!(record.path.is_absolute(), "{:?}", record.path);
+            assert_eq!(record.identifier, "org.example.notes");
+            // The os and arch names are the ones the updater's targets use.
+            Target::from_os_arch(&record.os, &record.arch).unwrap();
+        }
+        assert!(records[1].bundle_path.as_ref().unwrap().is_absolute());
+        assert!(records[0].bundle_path.is_none());
     }
 }

@@ -12,8 +12,9 @@ use squark_cli::inspect::{format_inspection, inspect_path};
 use squark_cli::pack::{PackOptions, pack_directory};
 use squark_cli::screenshot::{ScreenshotOptions, run_screenshot};
 use squark_cli::update::{
-    ArchiveOptions, KeygenOptions, ManifestOptions, SignOptions, parse_manifest_entry, run_archive,
-    run_keygen, run_manifest, run_sign,
+    ArchiveOptions, KeygenOptions, ManifestOptions, SignArtifactsOptions, SignOptions,
+    parse_manifest_entry, run_archive, run_keygen, run_manifest, run_sign, run_sign_from_artifacts,
+    write_artifact_records,
 };
 
 #[derive(Debug, Parser)]
@@ -144,6 +145,9 @@ struct BuildArgs {
     /// Include .map sourcemap files in the pack (omitted by default)
     #[arg(long)]
     include_sourcemaps: bool,
+    /// Write the final installer records as JSON, for `squark update sign --from-artifacts`
+    #[arg(long = "artifacts-json")]
+    artifacts_json: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -230,15 +234,20 @@ enum UpdateCommand {
     /// Sign a release artifact (AppImage, .app.tar.gz, or NSIS setup EXE) with ML-DSA-65
     Sign {
         /// Release artifact file to sign
-        artifact: PathBuf,
+        #[arg(required_unless_present = "from_artifacts")]
+        artifact: Option<PathBuf>,
+        /// Sign every installer a `squark build --artifacts-json` run recorded, taking the
+        /// identifier, version and target from the records (archives macOS apps first)
+        #[arg(long = "from-artifacts", conflicts_with_all = ["artifact", "app", "version", "targets", "out"])]
+        from_artifacts: Option<PathBuf>,
         /// Application identifier (distribution.identifier)
-        #[arg(long)]
-        app: String,
+        #[arg(long, required_unless_present = "from_artifacts")]
+        app: Option<String>,
         /// Full SemVer release version (distribution.version)
-        #[arg(long)]
-        version: String,
+        #[arg(long, required_unless_present = "from_artifacts")]
+        version: Option<String>,
         /// Target triple(s) to sign (repeatable for universal macOS archives)
-        #[arg(long = "target", required = true)]
+        #[arg(long = "target", required_unless_present = "from_artifacts")]
         targets: Vec<squark_updater::Target>,
         /// Path to the private signing key file (or set SQUARK_UPDATER_PRIVATE_KEY)
         #[arg(long)]
@@ -374,6 +383,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 return Ok(());
             }
             let summary = build_app(&options)?;
+            if let Some(out) = &args.artifacts_json {
+                write_artifact_records(out, &summary.artifacts)?;
+            }
             println!(
                 "built {} -> {} ({:.1} MiB; {} entries, {} bytes pack, crc32={:#010x})",
                 summary.app_name,
@@ -465,20 +477,28 @@ fn run(cli: Cli) -> Result<(), CliError> {
             }
             UpdateCommand::Sign {
                 artifact,
+                from_artifacts,
                 app,
                 version,
                 targets,
                 key,
                 out,
             } => {
-                let outputs = run_sign(&SignOptions {
-                    artifact,
-                    app,
-                    version,
-                    targets,
-                    key_file: key,
-                    out,
-                })?;
+                let outputs = if let Some(records) = from_artifacts {
+                    run_sign_from_artifacts(&SignArtifactsOptions {
+                        records,
+                        key_file: key,
+                    })?
+                } else {
+                    run_sign(&SignOptions {
+                        artifact: artifact.expect("clap requires an artifact"),
+                        app: app.expect("clap requires --app"),
+                        version: version.expect("clap requires --version"),
+                        targets,
+                        key_file: key,
+                        out,
+                    })?
+                };
                 for item in outputs {
                     println!(
                         "signed {} ({} bytes, sha256={}) -> {}",
