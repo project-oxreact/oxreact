@@ -125,7 +125,9 @@ impl DesktopLaunches {
             && let Some(dispatcher) = native
         {
             for event in launches.take_modules() {
-                dispatcher.shell_event(&ShellEvent::Activation((*event).clone()));
+                if dispatcher.shell_event(&ShellEvent::Activation((*event).clone())) {
+                    launches.module_handled(event.id);
+                }
             }
         }
     }
