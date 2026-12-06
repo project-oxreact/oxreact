@@ -29,6 +29,8 @@ mod windows;
 use self::windows::run;
 #[cfg(any(target_os = "macos", windows))]
 mod image;
+#[cfg(any(windows, test))]
+mod installed;
 #[cfg(target_os = "macos")]
 use macos::run;
 

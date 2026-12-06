@@ -42,6 +42,7 @@ fn toast_xml(options: &NotificationOptions, image: Option<&Url>) -> String {
 struct Active {
     toast: ToastNotification,
     tag: String,
+    slot: u64,
     activated: Option<i64>,
     dismissed: Option<i64>,
     failed: Option<i64>,
@@ -53,15 +54,23 @@ impl Active {
         options: NotificationOptions,
         image: Option<Attachment>,
         id: u64,
+        slot: u64,
         events: &channel::UnboundedSender<NotificationEvent>,
     ) -> ::windows::core::Result<Self> {
         let url = image.as_ref().and_then(|a| Url::from_file_path(&a.0).ok());
         let doc = XmlDocument::new()?;
         doc.LoadXml(&HSTRING::from(toast_xml(&options, url.as_ref())))?;
         let toast = ToastNotification::CreateToastNotification(&doc)?;
+        if !options.tag.is_empty() {
+            // WinRT limits tag length. Give each logical tag a local slot and reuse
+            // it on replacement, so arbitrary web tags never reach the platform.
+            toast.SetGroup(&HSTRING::from(format!("sq-{:x}", std::process::id())))?;
+            toast.SetTag(&HSTRING::from(format!("{slot:x}")))?;
+        }
         let mut active = Self {
             toast,
             tag: options.tag,
+            slot,
             activated: None,
             dismissed: None,
             failed: None,
@@ -116,9 +125,6 @@ struct Center {
 
 impl Center {
     fn connect(identifier: &str) -> Option<Self> {
-        if !installed(identifier) {
-            return None;
-        }
         let notifier =
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(identifier)).ok()?;
         notifier.Setting().ok()?;
@@ -140,16 +146,21 @@ impl Center {
             return Err(failed("Windows notification delivery is disabled"));
         }
         let old = self.active.iter().find_map(|(id, prior)| {
-            (!prior.tag.is_empty() && prior.tag == options.tag).then_some(*id)
+            (!prior.tag.is_empty() && prior.tag == options.tag).then_some((*id, prior.slot))
         });
         let image = Attachment::from_pack(app, options.icon.as_deref());
-        let note = Active::new(options, image, id, callbacks).map_err(failed)?;
+        let slot = old.map_or(id, |(_, slot)| slot);
+        let note = Active::new(options, image, id, slot, callbacks).map_err(failed)?;
         self.notifier.Show(&note.toast).map_err(failed)?;
-        if let Some(old) = old
-            && let Err(error) = self.close(old, emit)
-        {
-            let _ = self.notifier.Hide(&note.toast);
-            return Err(error);
+        if let Some((old, _)) = old {
+            finish(
+                &mut self.active,
+                NotificationEvent {
+                    id: old,
+                    kind: Kind::Close,
+                },
+                emit,
+            );
         }
         self.active.insert(id, note);
         Ok(ShellValue::NotificationId(id))
@@ -157,7 +168,8 @@ impl Center {
     fn close(&mut self, id: u64, emit: &Emit) -> Result<(), ShellError> {
         if let Some(note) = self.active.get(&id) {
             self.notifier.Hide(&note.toast).map_err(failed)?;
-            self.event(
+            finish(
+                &mut self.active,
                 NotificationEvent {
                     id,
                     kind: Kind::Close,
@@ -167,21 +179,22 @@ impl Center {
         }
         Ok(())
     }
-    fn event(&mut self, event: NotificationEvent, emit: &Emit) {
-        if self.active.remove(&event.id).is_some() {
-            emit(event);
-            if event.kind == Kind::Click {
-                emit(NotificationEvent {
-                    id: event.id,
-                    kind: Kind::Close,
-                });
-            }
-        }
-    }
     fn stop(&mut self, emit: &Emit, kind: Kind) {
         for (id, note) in self.active.drain() {
             let _ = self.notifier.Hide(&note.toast);
             emit(NotificationEvent { id, kind });
+        }
+    }
+}
+
+fn finish(active: &mut HashMap<u64, Active>, event: NotificationEvent, emit: &Emit) {
+    if active.remove(&event.id).is_some() {
+        emit(event);
+        if event.kind == Kind::Click {
+            emit(NotificationEvent {
+                id: event.id,
+                kind: Kind::Close,
+            });
         }
     }
 }
@@ -192,22 +205,44 @@ pub(super) async fn run(
     emit: Emit,
     desktop: Arc<Desktop>,
 ) {
+    // The installed identity belongs to this executable for its lifetime. Folder
+    // redirection can involve network I/O, so resolve it once off the event loop.
+    let check = app.desktop_entry.clone();
+    let installed =
+        tokio::task::spawn_blocking(move || check.filter(|id| super::installed::available(id)))
+            .await
+            .ok()
+            .flatten();
+    let Some(identifier) = installed else {
+        eprintln!(
+            "squark: Windows notifications unavailable: install this app with its per-user installer to register its Start-menu shortcut"
+        );
+        while let Some((_, reply)) = commands.recv().await {
+            reply(Err(ShellError::Unsupported));
+        }
+        return;
+    };
     let (send, mut callbacks) = channel::unbounded_channel();
     let mut next: u64 = 0;
-    let mut center: Option<Center> = None;
+    let mut center = Center::connect(&identifier);
+    desktop.publish(
+        DesktopNotificationUpdate::PermissionChanged,
+        center.as_ref().map(|_| NotificationPermission::Granted),
+    );
     let mut probe = interval(Duration::from_secs(5));
     probe.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    probe.tick().await;
     loop {
         tokio::select! {
             _ = probe.tick() => {
-                if let Some(old) = &mut center && (old.notifier.Setting().is_err() || !app.desktop_entry.as_deref().is_some_and(installed)) {
+                if let Some(old) = &mut center && old.notifier.Setting().is_err() {
                     old.stop(&emit, Kind::Error);
                     center = None;
                 }
-                if center.is_none() { center = app.desktop_entry.as_deref().and_then(Center::connect); }
+                if center.is_none() { center = Center::connect(&identifier); }
                 desktop.publish(DesktopNotificationUpdate::PermissionChanged, center.as_ref().map(|_| NotificationPermission::Granted));
             }
-            Some(event) = callbacks.recv() => if let Some(center) = &mut center { center.event(event, &emit); },
+            Some(event) = callbacks.recv() => if let Some(center) = &mut center { finish(&mut center.active, event, &emit); },
             command = commands.recv() => {
                 let Some((req, reply)) = command else { break };
                 let Some(center) = &mut center else { reply(Err(ShellError::Unsupported)); continue; };
@@ -228,127 +263,69 @@ pub(super) async fn run(
     }
 }
 
-fn installed(identifier: &str) -> bool {
-    use known_folders::{KnownFolder, get_known_folder_path};
-    let (Ok(exe), Some(local), Some(programs)) = (
-        std::env::current_exe(),
-        get_known_folder_path(KnownFolder::LocalAppData),
-        get_known_folder_path(KnownFolder::Programs),
-    ) else {
-        return false;
-    };
-    installed_at(identifier, &exe, &local, &programs)
-}
-
-fn single_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.ends_with(['.', ' '])
-        && !name
-            .chars()
-            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
-}
-
-// metadata.ini stores NSIS strings as UTF-16 LE with a BOM. Read only the
-// app section and the two fields used by the installer to name the link.
-fn shortcut_name(bytes: &[u8], identifier: &str) -> Option<String> {
-    let bytes = bytes.strip_prefix(&[0xff, 0xfe])?;
-    if !bytes.len().is_multiple_of(2) {
-        return None;
-    }
-    let units: Vec<_> = bytes
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .collect();
-    let text = String::from_utf16(&units).ok()?;
-    let mut lines = text.lines();
-    if lines.next()? != "[app]" {
-        return None;
-    }
-    let mut matches_id = false;
-    let mut link = None;
-    for line in lines.take_while(|line| !line.starts_with('[')) {
-        if let Some(value) = line.strip_prefix("identifier=") {
-            matches_id = value == identifier;
-        }
-        if let Some(value) = line.strip_prefix("link=") {
-            let value = value.strip_prefix('"')?.strip_suffix('"')?;
-            if single_name(value) {
-                link = Some(format!("{value}.lnk"));
-            }
-        }
-    }
-    matches_id.then_some(link).flatten()
-}
-
-fn installed_at(
-    identifier: &str,
-    exe: &std::path::Path,
-    local: &std::path::Path,
-    programs: &std::path::Path,
-) -> bool {
-    use std::fs;
-    if !single_name(identifier) {
-        return false;
-    }
-    let dir = local.join("Programs").join(identifier).join("current");
-    let Ok(expected) = fs::canonicalize(dir.join("app.exe")) else {
-        return false;
-    };
-    if fs::canonicalize(exe).ok().as_ref() != Some(&expected) {
-        return false;
-    }
-    let meta = dir.join("metadata.ini");
-    if !fs::metadata(&meta).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024) {
-        return false;
-    }
-    let Some(name) = fs::read(meta)
-        .ok()
-        .and_then(|bytes| shortcut_name(&bytes, identifier))
-    else {
-        return false;
-    };
-    // NSIS stamps its AUMID and target once, then copies those bytes to the Programs folder.
-    // A same-named shortcut from another application must not enable this notifier.
-    let read_link = |file: std::path::PathBuf| {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        std::fs::File::open(file)
-            .ok()?
-            .take(1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (!bytes.is_empty() && bytes.len() <= 1024 * 1024).then_some(bytes)
-    };
-    read_link(dir.join("start.lnk")).is_some_and(|original| {
-        read_link(programs.join(identifier).join(name)).as_ref() == Some(&original)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn ini(id: &str, link: &str) -> Vec<u8> {
-        std::iter::once(0xfeff)
-            .chain(
-                format!(
-                    "[app]\r\nidentifier={id}\r\nlink=\"{link}\"\r\n[schemes]\r\nlink=\"wrong\""
-                )
-                .encode_utf16(),
-            )
-            .flat_map(u16::to_le_bytes)
-            .collect()
-    }
     #[test]
-    fn installer_metadata_uses_the_exact_identifier_and_a_single_link_name() {
-        let id = "org.example.App";
-        assert_eq!(
-            shortcut_name(&ini(id, "Résumé 手帳"), id).as_deref(),
-            Some("Résumé 手帳.lnk")
+    fn standalone_executable_reports_an_unavailable_service() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime.sqpak");
+        let pack = Arc::new(crate::document::open_pack(&path).unwrap());
+        let entry = crate::document::document_location(&pack).unwrap().0;
+        let service = Service::new(
+            "Test".into(),
+            Some("org.example.ToastTest".into()),
+            pack,
+            entry,
+            |_| {},
         );
-        assert_eq!(shortcut_name(&ini(id, "App"), "org.example.app"), None);
-        for name in ["", "..", "A/B", r"..\App", r"C:\Other", "name."] {
-            assert_eq!(shortcut_name(&ini(id, name), id), None);
+        let (send, receive) = mpsc::channel();
+        service.request(
+            Request::RequestPermission,
+            Box::new(move |reply| send.send(reply).unwrap()),
+        );
+        assert_eq!(
+            receive.recv_timeout(LIMIT * 2).unwrap(),
+            Err(ShellError::Unsupported)
+        );
+        assert_eq!(service.desktop.permission(), None);
+    }
+
+    #[test]
+    fn replaced_or_closed_toasts_ignore_late_callbacks() {
+        let (callbacks, _) = channel::unbounded_channel();
+        let mut active = HashMap::new();
+        for id in 1..=3 {
+            let options = NotificationOptions {
+                tag: "long tag 🚀".repeat(20),
+                ..Default::default()
+            };
+            let note = Active::new(options, None, id, 1, &callbacks).unwrap();
+            assert_eq!(note.toast.Tag().unwrap(), "1");
+            active.insert(id, note);
         }
+        let (tx, rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |event| tx.send((event.id, event.kind)).unwrap());
+        for (id, kind) in [
+            (1, Kind::Close),
+            (1, Kind::Click),
+            (2, Kind::Click),
+            (2, Kind::Close),
+            (3, Kind::Error),
+            (3, Kind::Close),
+        ] {
+            finish(&mut active, NotificationEvent { id, kind }, &emit);
+        }
+        assert!(active.is_empty());
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                (1, Kind::Close),
+                (2, Kind::Click),
+                (2, Kind::Close),
+                (3, Kind::Error)
+            ]
+        );
     }
     #[test]
     fn winrt_parses_the_user_text_as_text_and_sets_silent_audio() {

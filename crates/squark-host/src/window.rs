@@ -164,7 +164,7 @@ pub(crate) fn run_window_detailed(
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let icon = crate::icon::load_pack_icon(&pack);
-    let notifications = (request.test_control.is_none() && !(!cfg!(target_os = "linux") && _dev))
+    let notifications = (request.test_control.is_none() && !(cfg!(target_os = "macos") && _dev))
         .then(|| {
             let proxy = events.create_proxy();
             crate::shell::notifications::Service::new(
