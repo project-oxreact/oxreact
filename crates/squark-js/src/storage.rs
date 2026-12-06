@@ -525,6 +525,19 @@ fn database_name(name: &[u16]) -> String {
     format!("idb-{}", hex(hash.finish().as_ref()))
 }
 
+/// The per-app data directory shared by localStorage and window state:
+/// `<platform data dir>/strange-quark/app-<hex(app name)>`.
+pub fn app_data_directory(app: &str) -> Option<PathBuf> {
+    app_data_directory_with(app, |name| env::var_os(name))
+}
+
+fn app_data_directory_with(
+    app: &str,
+    get_env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    data_directory_with(get_env).map(|base| base.join(format!("app-{}", hex(app.as_bytes()))))
+}
+
 fn data_directory() -> Option<PathBuf> {
     data_directory_with(|name| env::var_os(name))
 }
@@ -570,7 +583,7 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use std::env;
 
-    use super::data_directory_with;
+    use super::{app_data_directory_with, data_directory_with, hex};
 
     #[test]
     fn data_directory_uses_xdg_override() {
@@ -600,5 +613,21 @@ mod tests {
         let expected = appdata.join("strange-quark");
 
         assert_eq!(root, Some(expected));
+    }
+
+    #[test]
+    fn app_data_directory_keeps_the_storage_app_key() {
+        let xdg = env::temp_dir().join("strange-quark-app-data");
+        let root = app_data_directory_with("Notes", |name| match name {
+            "XDG_DATA_HOME" => Some(xdg.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(
+            root,
+            Some(
+                xdg.join("strange-quark")
+                    .join(format!("app-{}", hex(b"Notes")))
+            )
+        );
     }
 }

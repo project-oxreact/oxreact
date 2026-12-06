@@ -395,6 +395,8 @@ pub enum ShellRequest {
     Notification(NotificationRequest),
     Tray(TrayRequest),
     Shortcut(ShortcutRequest),
+    WindowStateSave,
+    WindowStateRestore,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

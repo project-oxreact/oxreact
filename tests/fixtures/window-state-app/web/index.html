@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>window state fixture</title>
+    <style>
+      body { font: 16px system-ui, sans-serif; margin: 2em; }
+    </style>
+  </head>
+  <body>
+    <p id="status">loading</p>
+    <p id="path"></p>
+    <script type="module">
+      // SPDX-License-Identifier: MIT
+      // The live window-state check reads these globals through test control.
+      const native = globalThis[Symbol.for("strange-quark.native")];
+      globalThis.windowStateInfo = {
+        label: native?.window?.label ?? null,
+        available: typeof native?.windowState?.save === "function",
+        path: location.pathname,
+        width: innerWidth,
+        height: innerHeight,
+        x: typeof screenX === "number" ? screenX : null,
+        y: typeof screenY === "number" ? screenY : null,
+      };
+      globalThis.saveWindowState = () => native.windowState.save();
+      globalThis.restoreWindowState = () => native.windowState.restore();
+      globalThis.openEditor = () => native.window.request({ op: "create", label: "editor", title: "Editor", url: "/editor" });
+      globalThis.openEphemeral = () => window.open("/editor", "_blank") !== null;
+      document.getElementById("status").textContent = "ready";
+      document.getElementById("path").textContent = location.pathname;
+    </script>
+  </body>
+</html>

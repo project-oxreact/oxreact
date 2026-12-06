@@ -609,6 +609,41 @@ async fn desktop_notifications_use_the_bound_host_and_enabled_handlers() {
 }
 
 #[tokio::test]
+async fn window_state_uses_the_bound_shell_request() {
+    use squark_native::bridge::{ShellError, ShellReply, ShellRequest, ShellValue};
+    struct Host(Arc<Mutex<Vec<&'static str>>>);
+    impl NativeHost for Host {
+        fn window(&self, _: WindowOp) {}
+        fn open_external(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn dialog(&self, _: DialogRequest) -> Option<Vec<PathBuf>> {
+            None
+        }
+        fn shell(&self, request: ShellRequest, reply: ShellReply) {
+            match request {
+                ShellRequest::WindowStateSave => {
+                    self.0.lock().unwrap().push("save");
+                    reply(Ok(ShellValue::Done));
+                }
+                ShellRequest::WindowStateRestore => {
+                    self.0.lock().unwrap().push("restore");
+                    reply(Ok(ShellValue::Done));
+                }
+                _ => reply(Err(ShellError::Unsupported)),
+            }
+        }
+    }
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let owner = dispatcher([]);
+    owner.start(Arc::new(Host(calls.clone())), &[]);
+    let window = owner.app().window();
+    window.save_state().await.unwrap();
+    window.restore_state().await.unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["save", "restore"]);
+}
+
+#[tokio::test]
 async fn tray_handles_use_the_bound_host_and_enabled_handlers() {
     use squark_native::bridge::{
         ShellError, ShellEvent, ShellReply, ShellRequest, ShellValue, TrayRequest,

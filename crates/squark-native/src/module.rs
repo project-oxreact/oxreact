@@ -787,6 +787,25 @@ impl Window {
     pub fn set_zoom(&self, factor: f64) {
         self.op(WindowOp::SetZoom(factor));
     }
+
+    /// Save this window's persistent state, if `shell.windowState` is on.
+    pub async fn save_state(&self) -> Result<(), Error> {
+        self.window_state(ShellRequest::WindowStateSave).await
+    }
+
+    /// Restore this window's persistent state, if `shell.windowState` is on.
+    pub async fn restore_state(&self) -> Result<(), Error> {
+        self.window_state(ShellRequest::WindowStateRestore).await
+    }
+
+    async fn window_state(&self, request: ShellRequest) -> Result<(), Error> {
+        match self.0.shell(request).await {
+            Ok(ShellValue::Done) => Ok(()),
+            Ok(_) => Err(Error("unexpected window state reply".into())),
+            Err(ShellError::Unsupported) => Err(Error("window state is not enabled".into())),
+            Err(ShellError::Failed(message)) => Err(Error(message)),
+        }
+    }
     /// Close this window even if its close handler would prevent the request.
     pub fn close(&self) {
         self.op(WindowOp::Close);

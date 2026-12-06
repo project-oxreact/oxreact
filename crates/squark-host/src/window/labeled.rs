@@ -5,7 +5,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use squark_types::native::NativeReply;
+use squark_types::native::{NativeReply, ShellError, ShellValue};
 
 use super::{ActiveEventLoop, App, AppWindowId, OpenReply, WindowOp, WindowOptions};
 
@@ -30,6 +30,20 @@ pub(super) enum Command {
         label: String,
         action: Action,
     },
+    WindowState {
+        label: String,
+        action: StateAction,
+        #[serde(default)]
+        flags: Option<u8>,
+    },
+    WindowStateSaveAll,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum StateAction {
+    Save,
+    Restore,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +55,13 @@ pub(super) enum Action {
     Focus,
     Close,
     Destroy,
+}
+
+fn shell_error(error: ShellError) -> String {
+    match error {
+        ShellError::Unsupported => "window state is not enabled".into(),
+        ShellError::Failed(message) => message,
+    }
 }
 
 impl App {
@@ -104,6 +125,64 @@ impl App {
                     }
                 }
                 Value::Null
+            }
+            Command::WindowStateSaveAll => {
+                let mut failure = None;
+                let addresses: Vec<_> = self
+                    .windows
+                    .ordered()
+                    .into_iter()
+                    .map(|(address, _)| *address)
+                    .collect();
+                for address in addresses {
+                    if let Some(window) = self.windows.get_mut(address)
+                        && let Err(error) = window.save_state_request()
+                    {
+                        failure = Some(error);
+                    }
+                }
+                match failure {
+                    Some(error) => reply(Err(shell_error(error))),
+                    None => reply(Ok("null".into())),
+                }
+                return;
+            }
+            Command::WindowState {
+                label,
+                action,
+                flags,
+            } => {
+                let Some(address) = self
+                    .windows
+                    .ordered()
+                    .into_iter()
+                    .find(|(_, window)| window.label() == label)
+                    .map(|(address, _)| *address)
+                else {
+                    reply(Err(
+                        json!(format!("unknown window label {label:?}")).to_string()
+                    ));
+                    return;
+                };
+                let Some(window) = self.windows.get_mut(address) else {
+                    reply(Err(json!("calling window closed").to_string()));
+                    return;
+                };
+                let result = match action {
+                    StateAction::Save => window.save_state_request(),
+                    StateAction::Restore => window.restore_state_request(
+                        events,
+                        flags
+                            .map(crate::window_state::RestoreMask::new)
+                            .unwrap_or(crate::window_state::RestoreMask::ALL),
+                    ),
+                };
+                match result {
+                    Ok(ShellValue::Done) => reply(Ok("null".into())),
+                    Ok(_) => reply(Err(json!("unexpected window state reply").to_string())),
+                    Err(error) => reply(Err(shell_error(error))),
+                }
+                return;
             }
             Command::Window { label, action } => {
                 let Some(address) = self
