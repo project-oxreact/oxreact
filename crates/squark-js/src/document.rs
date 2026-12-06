@@ -181,6 +181,7 @@ pub enum DocumentTask {
         coordinates: Option<Arc<dyn squark_types::render::InputCoordinates>>,
         reply: Option<Sender<Result<InputResult, DocumentError>>>,
     },
+    HeapSample(Sender<serde_json::Value>),
     Eval {
         script: String,
         reply: Sender<Result<String, DocumentError>>,
@@ -648,6 +649,9 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::Menu(id) => self.menu(&id)?,
                     DocumentTask::MenuEdit(edit) => self.menu_message("edit", edit.as_str())?,
                     DocumentTask::FontResult { face, result } => self.font_result(face, result)?,
+                    DocumentTask::HeapSample(reply) => {
+                        let _ = reply.send(self.isolate.heap_sample());
+                    }
                     DocumentTask::Eval { script, reply } => {
                         let _ = reply.send(self.eval(&script));
                     }
