@@ -73,22 +73,30 @@ edition = "2024"
 [features]
 bindings = ["squark-native/type-export"]
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 squark-native = { version = "=${version}", registry = "staged" }
 `);
   const readme = fs.readFileSync(path.join(root, "crates/squark-native/README.md"), "utf8");
-  const example = readme.match(/^```rust\r?\n([\s\S]*?)^```/m);
-  assert.ok(example, "native API README has no Rust example");
+  const examples = [...readme.matchAll(/^```rust\r?\n([\s\S]*?)^```/gm)].map(match => match[1]);
+  assert.equal(examples.length, 2, "expected command and typed event README examples");
   fs.mkdirSync(path.join(consumer, "src"));
   fs.writeFileSync(path.join(consumer, "src/main.rs"),
-    `${example[1]}
+    `${examples[0]}
+mod scan {
+${examples[1]}
+}
 fn main() {
-    assert_eq!(modules().len(), 1);
+    let mut registrations = modules();
+    registrations.push(scan::scan_module());
+    assert_eq!(registrations.len(), 2);
     #[cfg(feature = "bindings")]
     {
-        let description = squark_native::types::describe(modules(), &["greetings".into()]).unwrap();
+        let description = squark_native::types::describe(registrations, &["greetings".into(), "scan".into()]).unwrap();
         let greet = &description.modules["greetings"]["greet"];
         assert_eq!(greet.arguments["name"].ty, "string");
         assert_eq!(greet.result, "string");
+        assert!(description.events["scan:progress"].ends_with("Progress"));
+        assert!(description.definitions.contains("completedSteps: number"));
     }
 }
 `);
