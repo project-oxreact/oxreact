@@ -107,7 +107,7 @@ const report = {
     matchesTag: false,
   },
   build: {
-    command: "squark build vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/squark-runtime --config apps/excalidraw/squark.config.ts --out dist/excalidraw",
+    command: "squark build --no-installer vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/squark-runtime --config apps/excalidraw/squark.config.ts --out dist/excalidraw",
     appBuildCommand: skipAppBuild
       ? "skipped (--skip-app-build): packed the existing vendor/excalidraw/excalidraw-app/build"
       : "npx --yes yarn@1.22.22 --ignore-engines --cwd vendor/excalidraw/excalidraw-app vite build",

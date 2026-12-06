@@ -12,7 +12,7 @@ For a test that drives the built executable, give the test copy its own
 output path:
 
 ```sh
-npx squark build --developer-hooks --out target/test-app
+npx squark build --no-installer --developer-hooks --out target/test-app
 ```
 
 The same opt-in is available as `build.developerHooks` in a test-specific
@@ -29,6 +29,84 @@ directory, the packer skips it on subsequent builds. A universal macOS
 runtime has one planned DMG for both architectures. See the
 [distribution settings](configuration.md#distribution) for identity and
 version defaults.
+
+## Linux AppImage
+
+On Linux x86-64 and arm64, `npx squark build` produces the runnable and a
+type-2 AppImage for the matching architecture. For example, an app named
+`notes` at version `1.2.0` on x86-64 produces
+`dist/installers/notes-1.2.0-x86_64.AppImage`. Distribute that one file.
+If a download loses its executable bit, restore it with `chmod +x`.
+
+The Linux npm package includes the launcher. The CLI checks its architecture
+and pinned SHA-256 before assembling the image. From a source checkout, run
+`scripts/build-linux-tools.sh` and use `target/dist/squark`. The CLI writes
+the gzip SquashFS itself. Pass `--no-installer` for a runnable-only build,
+including when cross-packing a Linux executable.
+
+### Launching and updating
+
+The launcher mounts a private, read-only AppDir using the system FUSE helper.
+If mounting is unavailable, it extracts into a fresh private directory in
+`$XDG_RUNTIME_DIR`, or the system temporary directory when unset. To force
+extraction, run `./notes.AppImage --appimage-extract-and-run`. If the
+temporary filesystem prohibits execution, install fuse3 or set `TMPDIR`
+to an executable filesystem. The AppDir is removed after the app exits,
+including after a fatal signal.
+
+The process keeps its PID, standard streams, exit status and argument list,
+including the operand tail after `--`. `ARGV0` holds the original invocation
+name. `APPDIR` points to the temporary AppDir and `APPIMAGE` to the absolute
+outer image path. An updater replaces the file at `APPIMAGE`. Repeated
+launches of a single-instance app use the distribution identifier in its
+manifest, so different temporary mount paths resolve to the same instance.
+
+On an Intel Core Ultra 7 265KF Linux desktop, sealed Excalidraw took a
+median **167 ms** from exec to first presented frame when launched directly,
+**590 ms** mounted and **335 ms** with fresh extraction. The measured
+overheads were **422 ms** and **167 ms** respectively. Each median covers
+five interleaved launches with the artifact's file pages evicted before
+each run. The OS and graphics stack were already running. To repeat the
+measurement on a Linux desktop, run
+`python3 tests/excalidraw/appimage-startup.py <packed-executable> <AppImage>`.
+
+### Optional desktop integration
+
+The image contains a desktop entry, a 256-pixel hicolor icon and the MIME
+definitions declared by the app. Desktop installation is manual. For an
+app with the identifier `org.example.Notes`, place the image at a stable
+path such as `$HOME/Applications/Notes.AppImage`. From an empty working
+directory, run these commands for the current user.
+
+```sh
+image="$HOME/Applications/Notes.AppImage"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+id=org.example.Notes
+"$image" --appimage-extract
+install -Dm644 "squashfs-root/$id.png" "$data/icons/hicolor/256x256/apps/$id.png"
+desktop-file-install --dir="$data/applications" \
+  --set-key=Exec --set-value="\"$image\" -- %U" "squashfs-root/$id.desktop"
+if test -f "squashfs-root/usr/share/mime/packages/$id.xml"; then
+  install -Dm644 "squashfs-root/usr/share/mime/packages/$id.xml" "$data/mime/packages/$id.xml"
+  update-mime-database "$data/mime"
+fi
+update-desktop-database "$data/applications"
+```
+
+The desktop entry advertises the configured file types and URL schemes.
+Users choose their preferred handler in desktop settings. To remove the
+integration, delete the installed `$id.desktop`, `$id.png` and, if present,
+`$id.xml` at the paths above, then refresh the same databases. The extracted
+`squashfs-root` can be discarded after installation.
+
+### Verifying a publisher signature
+
+A publisher can create a detached OpenPGP signature with
+`gpg --local-user "$FINGERPRINT" --armor --detach-sign Notes.AppImage`.
+Distribute the resulting `.asc` alongside the image. Recipients can verify
+the download with `gpg --verify Notes.AppImage.asc Notes.AppImage` and
+compare the signing fingerprint with the publisher's independently obtained
+fingerprint.
 
 ## Signing a packed Windows executable
 
@@ -48,7 +126,7 @@ Info.plist. To cross-pack on Linux or Windows, install the external
 runtime for the target architecture:
 
 ```sh
-npx squark build --runtime /path/to/darwin/squark-runtime --out dist/MyApp
+npx squark build --no-installer --runtime /path/to/darwin/squark-runtime --out dist/MyApp
 ```
 
 This produces `dist/MyApp.app` with an ad-hoc signature. Transfer the

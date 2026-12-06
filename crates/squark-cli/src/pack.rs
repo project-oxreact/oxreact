@@ -391,7 +391,7 @@ struct PackManifest<'a> {
 
 /// Packs a web directory into a `.sqpak` archive and optionally appends it to a runtime binary.
 pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
-    pack_directory_with(options, None, None, None)
+    pack_directory_with(options, None, None, None, false).map(|(pack, _)| pack)
 }
 
 /// Packs with the project's shell settings and, for `squark build`, the
@@ -401,7 +401,8 @@ pub(crate) fn pack_directory_with(
     shell: Option<&crate::config::shell::ShellConfig>,
     developer_hooks: Option<bool>,
     distribution: Option<&crate::distribution::Distribution>,
-) -> Result<PackSummary, CliError> {
+    installer: bool,
+) -> Result<(PackSummary, Vec<crate::installer::FinalArtifact>), CliError> {
     if options.out_binary.is_some() && options.runtime_binary.is_none() {
         return Err(CliError::Usage(
             "--binary requires --runtime <path-to-squark-runtime>".to_owned(),
@@ -583,6 +584,10 @@ pub(crate) fn pack_directory_with(
     let mut sqpak = builder.build()?;
 
     let mut installer_output = None;
+    #[cfg(target_os = "linux")]
+    let mut staged_installer = None;
+    #[cfg(not(target_os = "linux"))]
+    let staged_installer: Option<tempfile::NamedTempFile> = None;
     let mut output = None;
     if let (Some(out_binary), Some(runtime_path)) = (&options.out_binary, &options.runtime_binary) {
         let mut runtime_bytes = fs::read(runtime_path).map_err(|source| CliError::Io {
@@ -646,7 +651,26 @@ pub(crate) fn pack_directory_with(
                 runtime_bytes = crate::pe_icon::embed_pe_icon(&runtime_bytes, &ico)?;
             }
             let out_binary = windows_executable_path(out_binary, &runtime_bytes);
-            let written = write_appended_binary(&out_binary, &runtime_bytes, &sqpak)?;
+            let combined = append_pack_to_binary(&runtime_bytes, &sqpak)?;
+            if installer
+                && let Some(plan) = installer_output.as_ref()
+                && plan.kind == crate::installer::InstallerKind::AppImage
+            {
+                #[cfg(target_os = "linux")]
+                {
+                    staged_installer = Some(crate::appimage::stage(
+                        plan,
+                        name,
+                        &combined,
+                        options.icons.as_ref(),
+                        distribution.expect("installer output requires distribution metadata"),
+                        shell,
+                    )?);
+                }
+                #[cfg(not(target_os = "linux"))]
+                return Err(CliError::Usage("building an AppImage requires Linux; pass --no-installer to cross-pack the runnable".into()));
+            }
+            let written = write_appended_binary(&out_binary, &combined)?;
             if crate::icon::is_elf(&runtime_bytes)
                 && let Some(icons) = &options.icons
                 && let Some(linux_png) = crate::icon::build_linux_png(icons)?
@@ -678,15 +702,22 @@ pub(crate) fn pack_directory_with(
     }
 
     let sqpak_crc32 = crc32fast::hash(&sqpak);
-    Ok(PackSummary {
-        installer_output,
-        output,
-        entry_count,
-        sqpak_bytes: sqpak.len(),
-        sqpak_crc32,
-        entry_html: entry_html_pack_path,
-        document: compiled,
-    })
+    let artifacts = match (staged_installer, &installer_output) {
+        (Some(file), Some(plan)) => plan.publish(file, false)?,
+        _ => Vec::new(),
+    };
+    Ok((
+        PackSummary {
+            installer_output,
+            output,
+            entry_count,
+            sqpak_bytes: sqpak.len(),
+            sqpak_crc32,
+            entry_html: entry_html_pack_path,
+            document: compiled,
+        },
+        artifacts,
+    ))
 }
 
 /// What `squark pack --binary` and `squark build` wrote for the runtime.
@@ -718,42 +749,35 @@ pub fn windows_executable_path(out: &Path, runtime: &[u8]) -> PathBuf {
     }
 }
 
-/// Appends the pack and its trailer to an ELF or PE runtime.
-fn write_appended_binary(
-    out_binary: &Path,
-    runtime_bytes: &[u8],
-    sqpak: &[u8],
-) -> Result<RuntimeOutput, CliError> {
-    {
-        let combined = append_pack_to_binary(runtime_bytes, sqpak)?;
-        if let Some(parent) = out_binary.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|source| CliError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        fs::write(out_binary, &combined).map_err(|source| CliError::Io {
-            path: out_binary.to_path_buf(),
-            source,
-        })?;
+/// Publish the runnable with its complete payload and executable permissions.
+fn write_appended_binary(out_binary: &Path, combined: &[u8]) -> Result<RuntimeOutput, CliError> {
+    let parent = out_binary
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        fs::create_dir_all(parent)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.write_all(combined)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(out_binary, fs::Permissions::from_mode(0o755)).map_err(
-                |source| CliError::Io {
-                    path: out_binary.to_path_buf(),
-                    source,
-                },
-            )?;
+            tmp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o755))?;
         }
-        Ok(RuntimeOutput {
-            path: out_binary.to_path_buf(),
-            executable: out_binary.to_path_buf(),
-            bytes: combined.len() as u64,
-        })
-    }
+        tmp.persist(out_binary)?;
+        Ok(())
+    };
+    write().map_err(|source| CliError::Io {
+        path: out_binary.to_owned(),
+        source,
+    })?;
+    Ok(RuntimeOutput {
+        path: out_binary.to_owned(),
+        executable: out_binary.to_owned(),
+        bytes: combined.len() as u64,
+    })
 }
 
 fn relative_to_pack_path(rel: &Path) -> Result<String, CliError> {

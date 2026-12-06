@@ -414,7 +414,7 @@ jobs:
         run: |
           # No --runtime: squark build must prefer target/dist/squark-runtime over a
           # debug sibling, so shipped binaries carry no debug info.
-          timeout 300 target/debug/squark build apps/counter --out target/dist/counter
+          timeout 300 target/debug/squark build --no-installer apps/counter --out target/dist/counter
           size="$(stat -c%s target/dist/counter)"
           echo "shipped apps/counter binary: ${size} bytes ($((size / 1024 / 1024)) MiB)"
           # Size ceiling that catches a runtime shipped with debug info (a debug

@@ -11,8 +11,8 @@ This directory contains the release tooling for publishing `strange-quark`, `@st
 | `@strange-quark/tauri` | `packages/@strange-quark/tauri` | Optional Tauri 2 frontend shim: the `tauri()` squark.config helper (`dist/config.js`), the shim module (`dist/index.js`) and the classic script `squark build` loads from `node_modules` (`dist/tauri.classic.js`). Not a dependency of the other packages |
 | `@strange-quark/cli-darwin-arm64` | `npm/cli-darwin-arm64` | `bin/squark`, `bin/squark-runtime` (`aarch64-apple-darwin`) |
 | `@strange-quark/cli-darwin-x64` | `npm/cli-darwin-x64` | `bin/squark`, `bin/squark-runtime` (`x86_64-apple-darwin`) |
-| `@strange-quark/cli-linux-x64` | `npm/cli-linux-x64` | `bin/squark`, `bin/squark-runtime` (`x86_64-unknown-linux-gnu`, `libc: ["glibc"]`) |
-| `@strange-quark/cli-linux-arm64` | `npm/cli-linux-arm64` | `bin/squark`, `bin/squark-runtime` (`aarch64-unknown-linux-gnu`, `libc: ["glibc"]`) |
+| `@strange-quark/cli-linux-x64` | `npm/cli-linux-x64` | `bin/squark`, `bin/squark-runtime`, `bin/squark-appimage` (`x86_64-unknown-linux-gnu`, `libc: ["glibc"]`) |
+| `@strange-quark/cli-linux-arm64` | `npm/cli-linux-arm64` | `bin/squark`, `bin/squark-runtime`, `bin/squark-appimage` (`aarch64-unknown-linux-gnu`, `libc: ["glibc"]`) |
 | `@strange-quark/cli-win32-x64` | `npm/cli-win32-x64` | `bin/squark.exe`, `bin/squark-runtime.exe` (`x86_64-pc-windows-msvc`) |
 | `@strange-quark/cli-win32-arm64` | `npm/cli-win32-arm64` | `bin/squark.exe`, `bin/squark-runtime.exe` (`aarch64-pc-windows-msvc`) |
 
@@ -91,11 +91,19 @@ The manual steps, for a local release or to debug the workflow:
 
 ### 1. Build matrix
 
-Build the stripped `dist` binaries for each target triple and collect them under `target/<triple>/dist/`:
+Set `TRIPLE` to the Rust target for the release runner. The stripped binaries go under `target/$TRIPLE/dist/`.
+
+On Linux, build the launcher before the CLI so the CLI can verify its digest.
 
 ```sh
-# On each platform runner (or cross-compiled):
-cargo build --profile dist --target <triple> -p squark-cli --bin squark -p squark-host --bin squark-runtime
+scripts/build-linux-tools.sh "$TRIPLE"
+cargo build --locked --profile dist --target "$TRIPLE" --bin squark-runtime
+```
+
+On macOS and Windows, build the CLI and runtime together.
+
+```sh
+cargo build --locked --profile dist --target "$TRIPLE" -p squark-cli --bin squark -p squark-host --bin squark-runtime
 ```
 
 Build the TypeScript packages:
@@ -118,10 +126,9 @@ node scripts/npm/stage.mjs --require-all
 and `tests/dev`'s exact pin on `@strange-quark/vite-plugin` must move with the
 version, or `npm ci` fails, so refresh the lockfile in the same commit.
 
-For local host-only testing (when only `target/dist/` exists for the current machine), omit `--require-all`:
+For local testing, omit the target argument from the build commands above to place the host binaries under `target/dist/`. Stage that platform with the following command.
 
 ```sh
-cargo build --profile dist -p squark-cli --bin squark -p squark-host --bin squark-runtime
 node scripts/npm/stage.mjs
 ```
 

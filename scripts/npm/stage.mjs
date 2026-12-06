@@ -17,6 +17,7 @@ import {
   PLATFORM_TARGETS,
   REPO_ROOT,
   expectedFilesForPlatform,
+  platformBinaries,
   hostPlatformTarget,
   isValidSemver,
 } from "./platforms.mjs";
@@ -41,8 +42,7 @@ function copyDirRecursive(src, dst) {
 }
 
 export function locatePlatformBinaries(targetDir, target, hostTarget) {
-  const squarkName = `squark${target.exeSuffix}`;
-  const runtimeName = `squark-runtime${target.exeSuffix}`;
+  const binaries = platformBinaries(target);
 
   const candidates = [path.join(targetDir, target.rustTriple, "dist")];
   if (hostTarget && hostTarget.id === target.id) {
@@ -50,10 +50,8 @@ export function locatePlatformBinaries(targetDir, target, hostTarget) {
   }
 
   for (const dir of candidates) {
-    const squarkPath = path.join(dir, squarkName);
-    const runtimePath = path.join(dir, runtimeName);
-    if (fs.existsSync(squarkPath) && fs.existsSync(runtimePath)) {
-      return { sourceDir: dir, squarkPath, runtimePath, squarkName, runtimeName };
+    if (Object.values(binaries).every((name) => fs.existsSync(path.join(dir, name)))) {
+      return { sourceDir: dir, binaries };
     }
   }
   return null;
@@ -162,27 +160,13 @@ export function stagePackages({
     let binaries = null;
     if (found) {
       fs.mkdirSync(binDir, { recursive: true });
-      const dstSquark = path.join(binDir, found.squarkName);
-      const dstRuntime = path.join(binDir, found.runtimeName);
-      fs.copyFileSync(found.squarkPath, dstSquark);
-      fs.copyFileSync(found.runtimePath, dstRuntime);
-      if (target.exeSuffix === "") {
-        fs.chmodSync(dstSquark, 0o755);
-        fs.chmodSync(dstRuntime, 0o755);
+      binaries = { sourceDir: found.sourceDir };
+      for (const [key, name] of Object.entries(found.binaries)) {
+        const dest = path.join(binDir, name);
+        fs.copyFileSync(path.join(found.sourceDir, name), dest);
+        if (!target.exeSuffix) fs.chmodSync(dest, 0o755);
+        binaries[key] = { path: `bin/${name}`, bytes: fs.statSync(dest).size, sha256: sha256File(dest) };
       }
-      binaries = {
-        sourceDir: found.sourceDir,
-        squark: {
-          path: `bin/${found.squarkName}`,
-          bytes: fs.statSync(dstSquark).size,
-          sha256: sha256File(dstSquark),
-        },
-        runtime: {
-          path: `bin/${found.runtimeName}`,
-          bytes: fs.statSync(dstRuntime).size,
-          sha256: sha256File(dstRuntime),
-        },
-      };
     } else {
       missingPlatforms.push(target.id);
     }

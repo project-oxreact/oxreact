@@ -2,6 +2,8 @@
 //! Library interface for `squark-cli`: HTML -> `document.bin` compilation, `.sqpak`
 //! packing, appended-binary assembly, and pack inspection.
 
+#[cfg(target_os = "linux")]
+mod appimage;
 pub mod build;
 pub mod bundle;
 pub mod config;

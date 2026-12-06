@@ -102,6 +102,7 @@ export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir,
   const config = path.join(repoRoot, "apps/excalidraw/squark.config.ts");
   const args = [
     "build",
+    "--no-installer",
     appDir,
     "--skip-app-build",
     "--dist",

@@ -18,7 +18,7 @@ timeout 180s npm install --no-audit --no-fund --silent
 timeout 180s npm run build --workspace=@strange-quark/dom
 timeout 720s cargo build --locked --target-dir target -p squark-cli --bin squark
 timeout 1200s cargo build --locked --target-dir target --release -p squark-host --bin squark-runtime
-timeout 150s target/debug/squark build apps/virtual-list --developer-hooks \
+timeout 150s target/debug/squark build --no-installer apps/virtual-list --developer-hooks \
     --runtime target/release/squark-runtime --out target/virtual-list
 
 timeline=target/measure-fling-timeline.json

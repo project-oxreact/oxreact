@@ -103,6 +103,9 @@ struct DevArgs {
 
 #[derive(Debug, Args)]
 struct BuildArgs {
+    /// Build the runnable app only, skipping installer generation
+    #[arg(long)]
+    no_installer: bool,
     /// Print the planned installer location and target as JSON without building or writing files
     #[arg(long)]
     dry_run: bool,
@@ -259,6 +262,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Command::Build(args) => {
             let options = BuildOptions {
+                no_installer: args.no_installer,
                 project_dir: args.dir,
                 config_path: args.config,
                 out_binary: args.out,
@@ -284,6 +288,15 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 summary.pack.sqpak_bytes,
                 summary.pack.sqpak_crc32
             );
+            for artifact in &summary.artifacts {
+                println!(
+                    "installer {} ({} bytes, {}-{})",
+                    artifact.path.display(),
+                    artifact.bytes,
+                    artifact.os,
+                    artifact.arch
+                );
+            }
             Ok(())
         }
         Command::Screenshot(args) => {

@@ -13,6 +13,7 @@
 //   node scripts/npm/smoke-test.mjs [--manifest <file>] [--keep-temp]
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -204,11 +205,43 @@ export function runSmokeTest({
       "<!doctype html><html><body><h1>Strange Quark smoke</h1></body></html>\n",
     );
     const outBinary = path.join(projectDir, `smoke-out${host.exeSuffix}`);
-    const buildRes = runChecked(
-      npxBin,
-      ["--no-install", "squark", "build", "--skip-app-build", "--dist", "web", "--out", outBinary],
-      { cwd: projectDir, env: cleanEnv },
-    );
+    const args = ["--no-install", "squark", "build", "--skip-app-build", "--dist", "web", "--out", outBinary];
+    if (host.os !== "linux") args.push("--no-installer");
+    const build = () => runChecked(npxBin, args, { cwd: projectDir, env: cleanEnv });
+    const buildRes = build();
+    if (host.os === "linux") {
+      const installers = path.join(projectDir, "installers");
+      const files = fs.readdirSync(installers);
+      if (files.length !== 1 || !files[0].endsWith(".AppImage")) throw new Error("Missing Linux AppImage");
+      const image = path.join(installers, files[0]);
+      const hash = file => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+      const first = hash(image);
+      build();
+      if (hash(image) !== first) throw new Error("AppImage changed across identical squark builds");
+      const launcher = path.join(installedBinDir, "squark-appimage");
+      const original = fs.readFileSync(launcher);
+      try {
+        fs.appendFileSync(launcher, "changed");
+        const mismatch = spawnSync(path.join(installedBinDir, "squark"), args.slice(2), {
+          cwd: projectDir, env: cleanEnv, encoding: "utf8", timeout: 30_000,
+        });
+        if (mismatch.status === 0 || !mismatch.stderr?.includes("SHA-256 mismatch") || hash(image) !== first) {
+          throw new Error(`Failed to preserve the last installer on a launcher mismatch: ${mismatch.stderr}`);
+        }
+      } finally {
+        fs.writeFileSync(launcher, original);
+      }
+      runChecked(image, ["--appimage-extract"], { cwd: projectDir, env: cleanEnv });
+      if (hash(path.join(projectDir, "squashfs-root", "AppRun")) !== hash(outBinary)) {
+        throw new Error("AppImage does not contain the built executable");
+      }
+      const sealed = spawnSync(image, ["--appimage-extract-and-run", "--test-control", "unused"], {
+        cwd: projectDir, env: cleanEnv, encoding: "utf8", timeout: 20_000,
+      });
+      if (sealed.status !== 1 || !sealed.stderr.includes("--test-control disabled")) {
+        throw new Error(`AppImage hook policy failed: ${sealed.error ?? sealed.stderr}`);
+      }
+    }
     if (buildRes.stderr.includes("debug build")) {
       throw new Error(
         `Unexpected debug-build fallback warning from installed squark build:\n${buildRes.stderr}`,
@@ -258,7 +291,8 @@ export function runSmokeTest({
         "-e",
         `
         import assert from "node:assert/strict";
-        import fs from "node:fs";
+        import { createHash } from "node:crypto";
+import fs from "node:fs";
         import path from "node:path";
         import { defineConfig } from "strange-quark";
         import vitePkg from "@strange-quark/vite-plugin/package.json" with { type: "json" };
