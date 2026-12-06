@@ -1024,3 +1024,171 @@ fn text_decoder_streams_rejects_unknown_labels_and_honours_fatal() {
         r#""[[\"\",\"é\",\"€\",\"a�\",\"TypeError\",\"b\",\"RangeError\",\"RangeError\"],[\"windows-1252\",\"utf-8\",\"shift_jis\",\"utf-16le\"],2,\"😀\",false,true,false]""#
     );
 }
+
+const NATIVE: &str = "globalThis[Symbol.for('strange-quark.native')]";
+
+impl Harness {
+    fn request_when_ready_updater(&mut self) -> (u32, squark_types::host::UpdaterRequest) {
+        match self.request_when_ready() {
+            HostRequest::Updater { id, request } => (id, request),
+            other => panic!("expected an updater request, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn updater_is_absent_unless_the_pack_configures_one() {
+    let mut h = Harness::new();
+    assert_eq!(h.eval(&format!("typeof {NATIVE}")), r#""object""#);
+    assert_eq!(h.eval(&format!("'updater' in {NATIVE}")), "false");
+    assert_eq!(
+        h.eval("typeof __squark.updaterCheck + typeof __squark.updaterInstall"),
+        r#""undefinedundefined""#
+    );
+}
+
+#[test]
+fn updater_check_download_install_and_close_cross_the_host_bridge() {
+    use squark_types::host::{
+        UpdateInfo, UpdateProgress, UpdaterEvent, UpdaterRequest, UpdaterValue,
+    };
+    let mut h = Harness::with_sources(sources(|_| None).with_updater());
+    assert_eq!(
+        h.eval(&format!("typeof {NATIVE}.updater.check")),
+        r#""function""#
+    );
+    h.eval(&format!(
+        r#"
+        globalThis.log = [];
+        {NATIVE}.updater.check({{ timeoutMs: 2500.9, headers: {{ "X-Channel": "beta" }} }})
+          .then(update => {{ globalThis.update = update; log.push("checked"); }},
+                error => log.push(`check:${{error.name}}:${{error.message}}`));
+    "#
+    ));
+    let (id, request) = h.request_when_ready_updater();
+    assert_eq!(
+        request,
+        UpdaterRequest::Check {
+            timeout_ms: Some(2500),
+            headers: vec![("X-Channel".to_owned(), "beta".to_owned())].into(),
+        }
+    );
+    h.reply(
+        id,
+        HostValue::Updater(UpdaterValue::Available(Some(UpdateInfo {
+            handle: 41,
+            current_version: "1.0.0".into(),
+            version: "1.1.0".into(),
+            pub_date: Some("2026-12-06T00:00:00Z".into()),
+            notes: Some("<b>notes</b>".into()),
+            size: 4096,
+        }))),
+    );
+    assert_eq!(h.take_log(1), r#"["checked"]"#);
+    assert_eq!(
+        h.eval("[update.handle, update.currentVersion, update.version, update.pubDate, update.notes, update.size, Object.isFrozen(update)]"),
+        r#"[41,"1.0.0","1.1.0","2026-12-06T00:00:00Z","<b>notes</b>",4096,true]"#
+    );
+
+    h.eval(
+        r#"
+        globalThis.events = [];
+        update.downloadAndInstall(event => events.push(`${event.event}:${event.contentLength}:${event.chunkLength}:${event.downloaded}:${event.total}`), { relaunch: false })
+          .then(() => log.push("done"), error => log.push(`failed:${error.name}:${error.message}`));
+    "#,
+    );
+    let (download, request) = h.request_when_ready_updater();
+    assert_eq!(request, UpdaterRequest::Download { handle: 41 });
+    for event in [
+        UpdateProgress::Started {
+            content_length: Some(4096),
+        },
+        UpdateProgress::Progress {
+            chunk_length: 4096,
+            downloaded: 4096,
+            total: Some(4096),
+        },
+        UpdateProgress::Finished,
+    ] {
+        h.runner
+            .updater_event(&UpdaterEvent {
+                request: download,
+                event,
+            })
+            .unwrap();
+    }
+    h.reply(download, HostValue::Updater(UpdaterValue::Done));
+    let (install, request) = h.request_when_ready_updater();
+    assert_eq!(
+        request,
+        UpdaterRequest::Install {
+            handle: 41,
+            relaunch: false
+        }
+    );
+    h.reply(install, HostValue::Updater(UpdaterValue::Done));
+    assert_eq!(h.take_log(1), r#"["done"]"#);
+    assert_eq!(
+        h.eval("events.join('|')"),
+        r#""started:4096:undefined:undefined:undefined|progress:undefined:4096:4096:4096|finished:undefined:undefined:undefined:undefined""#
+    );
+
+    h.eval(
+        r#"update.close().then(() => log.push("closed"));
+           update.install().catch(error => log.push(`${error.name}:${error.message}`));"#,
+    );
+    let (close, request) = h.request_when_ready_updater();
+    assert_eq!(request, UpdaterRequest::Close { handle: 41 });
+    h.reply(close, HostValue::Updater(UpdaterValue::Done));
+    // `install()` defaults to relaunching.
+    let (install, request) = h.request_when_ready_updater();
+    assert_eq!(
+        request,
+        UpdaterRequest::Install {
+            handle: 41,
+            relaunch: true
+        }
+    );
+    h.runner
+        .host_reply(
+            install,
+            Err(HostError {
+                name: "UnknownHandle".into(),
+                message: "no such update".into(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        h.take_log(2),
+        r#"["closed","UnknownHandle:no such update"]"#
+    );
+}
+
+#[test]
+fn updater_check_reports_up_to_date_as_null_and_rejects_bad_arguments() {
+    use squark_types::host::UpdaterValue;
+    let mut h = Harness::with_sources(sources(|_| None).with_updater());
+    h.eval(&format!(
+        r#"
+        globalThis.log = [];
+        {NATIVE}.updater.check().then(update => log.push(String(update)));
+        {NATIVE}.updater.check({{ timeoutMs: -1 }}).catch(error => log.push(error.name));
+        {NATIVE}.updater.download().catch(error => log.push(error.name));
+    "#
+    ));
+    let (id, request) = h.request_when_ready_updater();
+    assert_eq!(
+        request,
+        squark_types::host::UpdaterRequest::Check {
+            timeout_ms: None,
+            headers: Box::new([]),
+        }
+    );
+    h.reply(id, HostValue::Updater(UpdaterValue::Available(None)));
+    // Argument errors reject locally and never reach the host.
+    assert_eq!(
+        h.take_log(3),
+        r#"["RangeError","InvalidStateError","null"]"#
+    );
+    assert!(h.host.try_recv().is_err());
+}

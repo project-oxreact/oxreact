@@ -9,7 +9,7 @@ use std::process::Command;
 
 pub mod shell;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::CliError;
 
@@ -50,7 +50,34 @@ pub struct RawSquarkConfig {
     #[serde(default)]
     pub native: RawNativeConfig,
     #[serde(default)]
+    pub updater: Option<RawUpdaterConfig>,
+    #[serde(default)]
     pub preludes: Vec<RawPrelude>,
+}
+
+/// `updater`: application self-update endpoint and ML-DSA-65 public key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawUpdaterConfig {
+    pub endpoint: String,
+    /// One public key. Give this or `public_keys`, not both.
+    #[serde(default)]
+    pub public_key: Option<String>,
+    /// One to four public keys; a signature from any one is accepted.
+    #[serde(default)]
+    pub public_keys: Option<Vec<String>>,
+}
+
+impl RawUpdaterConfig {
+    /// Check the section as the runtime will read it.
+    pub fn validate(&self) -> Result<squark_updater::UpdaterConfig, CliError> {
+        squark_updater::UpdaterConfig::parse(
+            &self.endpoint,
+            self.public_key.as_deref(),
+            self.public_keys.as_deref(),
+        )
+        .map_err(|err| CliError::Usage(format!("invalid updater config: {err}")))
+    }
 }
 
 /// `native`: the app's native modules (architecture §13).
@@ -147,6 +174,9 @@ impl ProjectConfig {
             Some(path) => load_config_file(path)?,
             None => RawSquarkConfig::default(),
         };
+        if let Some(updater) = &raw.updater {
+            updater.validate()?;
+        }
         let app_name = raw
             .name
             .as_deref()

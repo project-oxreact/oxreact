@@ -85,7 +85,7 @@ test("plugin commands map to the platform or reject plainly", async () => {
   assert.deepEqual(opened, ["https://example.com"]);
   await webview.getCurrentWebview().setZoom(1.25);
   assert.deepEqual(zooms, [1.25]);
-  await assert.rejects(core.invoke("plugin:updater|check", {}), error => error === "plugin:updater|check is not available in Strange Quark");
+  await assert.rejects(core.invoke("plugin:dialog|open", {}), error => error === "plugin:dialog|open is not available in Strange Quark");
   assert.equal(webview.getCurrentWebview().label, "main");
 });
 

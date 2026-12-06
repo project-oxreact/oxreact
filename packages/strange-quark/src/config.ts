@@ -151,9 +151,84 @@ function validateDistribution(d: SquarkDistributionConfig): void {
   }
 }
 
+/** The most public keys an app can accept. */
+export const MAX_UPDATER_PUBLIC_KEYS = 4;
+
+export interface SquarkUpdaterConfig {
+  /** HTTPS URL of the release manifest JSON (`latest.json`). */
+  endpoint: string;
+  /** One prefixed ML-DSA-65 public key (`ml-dsa-65:<base64>`). Give this or `publicKeys`, not both. */
+  publicKey?: string;
+  /**
+   * One to four prefixed ML-DSA-65 public keys. A release signed by any one of
+   * them is accepted, so a backup key can take over from the primary.
+   */
+  publicKeys?: string[];
+}
+
+function validateUpdaterKey(value: unknown, name: string): string {
+  if (typeof value !== "string" || !value.trim().startsWith("ml-dsa-65:")) {
+    throw new TypeError(`squark.config.updater.${name} must start with 'ml-dsa-65:'`);
+  }
+  const key = value.trim();
+  const raw = key.slice("ml-dsa-65:".length);
+  const decoded = Buffer.from(raw, "base64");
+  if (decoded.length !== 1952 || decoded.toString("base64").replace(/=+$/, "") !== raw.replace(/=+$/, "")) {
+    throw new TypeError(`squark.config.updater.${name} must be a valid 1952-byte base64 ML-DSA-65 public key`);
+  }
+  return key;
+}
+
+/** The accepted keys of an `updater` section, checked and in order. */
+function updaterKeys(u: SquarkUpdaterConfig): string[] {
+  if (u.publicKey !== undefined && u.publicKeys !== undefined) {
+    throw new TypeError("squark.config.updater takes publicKey or publicKeys, not both");
+  }
+  if (u.publicKeys === undefined) {
+    if (u.publicKey === undefined) throw new TypeError("squark.config.updater needs publicKey or publicKeys");
+    return [validateUpdaterKey(u.publicKey, "publicKey")];
+  }
+  if (!Array.isArray(u.publicKeys) || u.publicKeys.length === 0) {
+    throw new TypeError("squark.config.updater.publicKeys must list at least one key");
+  }
+  if (u.publicKeys.length > MAX_UPDATER_PUBLIC_KEYS) {
+    throw new TypeError(`squark.config.updater.publicKeys lists at most ${MAX_UPDATER_PUBLIC_KEYS} keys`);
+  }
+  const keys = u.publicKeys.map((key, index) => validateUpdaterKey(key, `publicKeys[${index}]`));
+  keys.forEach((key, index) => {
+    if (keys.indexOf(key) !== index) {
+      throw new TypeError(`squark.config.updater.publicKeys[${index}] repeats an earlier key`);
+    }
+  });
+  return keys;
+}
+
+function validateUpdater(u: SquarkUpdaterConfig): void {
+  if (!u || typeof u !== "object" || Array.isArray(u)) {
+    throw new TypeError("squark.config.updater must be an object");
+  }
+  if (typeof u.endpoint !== "string" || !u.endpoint.trim()) {
+    throw new TypeError("squark.config.updater.endpoint must be a non-empty https:// URL");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(u.endpoint.trim());
+  } catch {
+    throw new TypeError("squark.config.updater.endpoint must be a valid https:// URL");
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname) {
+    throw new TypeError("squark.config.updater.endpoint must use https://");
+  }
+  if (parsed.username || parsed.password) {
+    throw new TypeError("squark.config.updater.endpoint must not contain credentials");
+  }
+  updaterKeys(u);
+}
+
 export interface SquarkConfig {
   distribution?: SquarkDistributionConfig;
   shell?: SquarkShellConfig;
+  updater?: SquarkUpdaterConfig;
   primaryWindowLabel?: string;
   name?: string;
   /** App icon file relative to the config file (PNG recommended; `.icns` and `.ico` pass through). */
@@ -180,6 +255,7 @@ export interface ResolvedSquarkConfig {
     signing?: SquarkDistributionConfig["signing"];
   };
   shell?: ResolvedShellConfig;
+  updater?: SquarkUpdaterConfig;
   name: string;
   icon: string | null;
   configPath: string | null;
@@ -230,6 +306,7 @@ export function validateConfig(config: unknown): asserts config is SquarkConfig 
   const c = config as SquarkConfig;
   if (c.distribution !== undefined) validateDistribution(c.distribution);
   if (c.shell !== undefined) resolveShellConfig(c.shell);
+  if (c.updater !== undefined) validateUpdater(c.updater);
   if (c.name !== undefined && (typeof c.name !== "string" || c.name.trim() === "")) {
     throw new TypeError("squark.config.name must be a non-empty string");
   }
@@ -400,6 +477,14 @@ export async function resolveConfig(
     name,
     distribution,
     ...(raw.shell !== undefined && {shell: resolveShellConfig(raw.shell)}),
+    ...(raw.updater !== undefined && {
+      updater: {
+        endpoint: raw.updater.endpoint.trim(),
+        ...(raw.updater.publicKeys === undefined
+          ? { publicKey: raw.updater.publicKey!.trim() }
+          : { publicKeys: raw.updater.publicKeys.map(key => key.trim()) }),
+      },
+    }),
     icon: raw.icon ?? null,
     configPath,
     window: {

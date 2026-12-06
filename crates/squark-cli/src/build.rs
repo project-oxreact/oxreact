@@ -151,6 +151,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         Some(options.developer_hooks || raw_cfg.build.developer_hooks),
         Some(&distribution),
         !options.no_installer,
+        raw_cfg.updater.as_ref(),
     )?;
     let output = pack
         .output

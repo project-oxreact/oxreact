@@ -205,3 +205,61 @@ test("Windows signing selects a certificate and HTTPS timestamp service", async 
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test("defineConfig validates updater endpoint and ml-dsa-65 public key", () => {
+  const validKey = "ml-dsa-65:" + Buffer.alloc(1952, 7).toString("base64");
+  const cfg = defineConfig({
+    updater: { endpoint: "https://updates.example.com/latest.json", publicKey: validKey },
+  });
+  assert.equal(cfg.updater?.endpoint, "https://updates.example.com/latest.json");
+  assert.throws(
+    () => defineConfig({ updater: { endpoint: "http://updates.example.com/latest.json", publicKey: validKey } }),
+    TypeError,
+  );
+  assert.throws(
+    () => defineConfig({ updater: { endpoint: "https://user:pass@updates.example.com/latest.json", publicKey: validKey } }),
+    TypeError,
+  );
+  assert.throws(
+    () => defineConfig({ updater: { endpoint: "https://updates.example.com/latest.json", publicKey: "ed25519:AAAA" } }),
+    TypeError,
+  );
+  assert.throws(
+    () => defineConfig({ updater: { endpoint: "https://updates.example.com/latest.json", publicKey: "ml-dsa-65:AAAA" } }),
+    TypeError,
+  );
+});
+
+test("updater accepts one to four distinct public keys, as publicKey or publicKeys", async () => {
+  const key = seed => "ml-dsa-65:" + Buffer.alloc(1952, seed).toString("base64");
+  const endpoint = "https://updates.example.com/latest.json";
+  for (const count of [1, 2, 3, 4]) {
+    const publicKeys = Array.from({length: count}, (_, i) => key(i + 1));
+    assert.deepEqual(defineConfig({updater: {endpoint, publicKeys}}).updater.publicKeys, publicKeys);
+  }
+  const invalid = {
+    "both spellings": {endpoint, publicKey: key(1), publicKeys: [key(2)]},
+    "neither": {endpoint},
+    "empty list": {endpoint, publicKeys: []},
+    "not a list": {endpoint, publicKeys: key(1)},
+    "five keys": {endpoint, publicKeys: [1, 2, 3, 4, 5].map(key)},
+    "duplicate": {endpoint, publicKeys: [key(1), key(2), key(1)]},
+    "malformed entry": {endpoint, publicKeys: [key(1), "ml-dsa-65:AAAA"]},
+    "other scheme": {endpoint, publicKeys: ["ed25519:AAAA"]},
+    "non-string entry": {endpoint, publicKeys: [key(1), 7]},
+  };
+  for (const [name, updater] of Object.entries(invalid)) {
+    assert.throws(() => defineConfig({updater}), TypeError, name);
+  }
+
+  // The resolved config keeps the spelling it was given, trimmed.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sq-updater-keys-"));
+  try {
+    fs.writeFileSync(path.join(dir, "squark.config.json"), JSON.stringify({updater: {endpoint, publicKeys: [` ${key(1)} `, key(2)]}}));
+    assert.deepEqual((await resolveConfig(dir)).updater, {endpoint, publicKeys: [key(1), key(2)]});
+    fs.writeFileSync(path.join(dir, "squark.config.json"), JSON.stringify({updater: {endpoint, publicKey: ` ${key(3)} `}}));
+    assert.deepEqual((await resolveConfig(dir)).updater, {endpoint, publicKey: key(3)});
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

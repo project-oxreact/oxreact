@@ -117,6 +117,8 @@ pub(crate) struct DocumentChannels {
     pub(crate) host_requests: mpsc::Sender<HostRequest>,
     pub(crate) canvas: Option<crate::canvas::Backend>,
     pub(crate) native: Option<Arc<dyn NativeDispatcher>>,
+    /// The pack configures an updater, so the page gets `updater`.
+    pub(crate) updater: bool,
 }
 
 pub(crate) struct DocumentControl {
@@ -139,6 +141,8 @@ pub(crate) struct HostRuntime {
     pub(crate) window: WindowSink,
     /// The app runtime's native modules, if it has any.
     pub(crate) native: Option<NativeRuntime>,
+    /// Shared process updater service (constructed from pack manifest when `None`).
+    pub(crate) updater: Option<Arc<crate::updater::UpdaterService>>,
 }
 
 pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
@@ -238,6 +242,7 @@ pub(crate) fn runner<'pack>(
         host_requests,
         canvas,
         native,
+        updater,
     } = channels;
     let InitialViewport {
         tick: initial_tick,
@@ -297,6 +302,11 @@ pub(crate) fn runner<'pack>(
     };
     let sources = if let Some(native) = native {
         sources.with_native(native)
+    } else {
+        sources
+    };
+    let sources = if updater {
+        sources.with_updater()
     } else {
         sources
     };
@@ -395,24 +405,34 @@ pub(crate) fn run_packed(
         return Ok(());
     };
     let startup = squark_gpu::StartupSpan::new("document-bootstrap-and-first-commit");
+    let pack_manifest = manifest(&pack).ok().flatten();
+    let updater = runtime
+        .updater
+        .or_else(|| crate::updater::UpdaterService::from_manifest(pack_manifest.as_ref()));
     if let Some(native) = &runtime.native {
         let dialogs = match &runtime.file_dialogs {
             FileDialogMode::Queued(queue) => ModuleDialogs::Queued(queue.clone()),
             FileDialogMode::System => ModuleDialogs::System,
         };
-        let manifest = manifest(&pack).ok().flatten();
-        native.start(runtime.window.clone(), dialogs, manifest.as_ref());
+        native.start(
+            runtime.window.clone(),
+            dialogs,
+            pack_manifest.as_ref(),
+            updater.clone(),
+        );
     }
     let dispatcher = runtime
         .native
         .as_ref()
         .map(|native| Arc::clone(&native.dispatcher));
-    let host_service = match HostService::start(
+    let has_updater = updater.is_some();
+    let host_service = match HostService::start_with_updater(
         wake_tasks.clone(),
         runtime.clipboard,
         runtime.file_dialogs,
         runtime.fullscreen,
         runtime.window,
+        updater,
     ) {
         Ok(service) => service,
         Err(error) => {
@@ -438,6 +458,7 @@ pub(crate) fn run_packed(
             host_requests: host_service.sender(),
             canvas: pipeline.canvas,
             native: dispatcher,
+            updater: has_updater,
         },
         initial,
         runtime.test_control,
@@ -573,6 +594,7 @@ mod tests {
                 host_requests: host_service.sender(),
                 canvas: None,
                 native: None,
+                updater: false,
             },
             first,
             true,

@@ -26,6 +26,7 @@ impl<'engine> DocumentRunner<'engine> {
         sources.session = self.session.clone();
         sources.native = None;
         sources.host_requests = None;
+        sources.updater = false;
         sources.shutdown = self.shutdown.clone();
         let mut child = self.isolate.bootstrap_child(RealmInit {
             options: super::DocumentOptions {

@@ -40,7 +40,8 @@ pub use bridge::{
     AboutInfo, Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu,
     MenuItem, MenuRole, NotificationEvent, NotificationEventKind, NotificationOptions,
     NotificationPermission, OpenTarget, ShellError, ShortcutEvent, ShortcutRegistration,
-    ShortcutState, TrayEvent, TrayEventKind, TrayOptions, TrayUpdate, WindowOp, WindowOptions,
+    ShortcutState, TrayEvent, TrayEventKind, TrayOptions, TrayUpdate, UpdateInfo, UpdateProgress,
+    UpdaterCheckOptions, UpdaterError, WindowOp, WindowOptions,
 };
 
 #[cfg(feature = "io-runtime")]

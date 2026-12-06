@@ -4,6 +4,7 @@
     { "source": "README.md", "slug": "", "nav": "Overview" },
     { "source": "docs/configuration.md", "slug": "configuration", "nav": "Configuration and CLI" },
     { "source": "docs/distribution.md", "slug": "distribution", "nav": "Desktop distribution" },
+    { "source": "docs/updater.md", "slug": "updater", "nav": "Application updates" },
     { "source": "docs/native-modules.md", "slug": "native-modules", "nav": "Native modules" },
     { "source": "docs/migrating.md", "slug": "migrating", "nav": "Migrating an app" },
     { "source": "docs/support.md", "slug": "support", "nav": "Support table" },

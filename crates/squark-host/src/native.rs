@@ -12,7 +12,8 @@ use std::{
 use squark_types::host::AppWindowId;
 use squark_types::native::{
     Activation, DialogRequest, NativeDispatcher, NativeHost, NotificationRequest, OpenWindowReply,
-    ShellError, ShellReply, ShellRequest, ShellValue, WindowOp, WindowOptions,
+    ShellError, ShellReply, ShellRequest, ShellValue, UpdaterReply, UpdaterRequest, WindowOp,
+    WindowOptions,
 };
 
 use crate::services::{FileDialogKind, FileDialogQueue, open_external_url};
@@ -97,10 +98,12 @@ impl NativeRuntime {
         window: WindowSink,
         dialogs: ModuleDialogs,
         opener: WindowOpener,
+        updater: Option<Arc<crate::updater::UpdaterService>>,
     ) -> Result<Self, crate::HostError> {
         let host = Arc::new(HostBridge {
             window,
             dialogs,
+            updater,
             label: opener.label.clone(),
             opener: Some(opener),
         });
@@ -126,6 +129,7 @@ impl NativeRuntime {
         window: WindowSink,
         dialogs: ModuleDialogs,
         manifest: Option<&serde_json::Value>,
+        updater: Option<Arc<crate::updater::UpdaterService>>,
     ) {
         if self.id != AppWindowId::PRIMARY {
             return;
@@ -135,6 +139,7 @@ impl NativeRuntime {
             Arc::new(HostBridge {
                 window,
                 dialogs,
+                updater,
                 label: primary_label(manifest).into(),
                 opener: None,
             })
@@ -164,6 +169,7 @@ struct HostBridge {
     opener: Option<WindowOpener>,
     window: WindowSink,
     dialogs: ModuleDialogs,
+    updater: Option<Arc<crate::updater::UpdaterService>>,
 }
 
 impl NativeHost for HostBridge {
@@ -238,6 +244,10 @@ impl NativeHost for HostBridge {
 
     fn open_external(&self, url: &str) -> Result<(), String> {
         open_external_url(url).map_err(|error| error.message)
+    }
+
+    fn updater(&self, request: UpdaterRequest, reply: UpdaterReply) {
+        crate::updater::dispatch_native(self.updater.clone(), request, reply, self.window.clone());
     }
 }
 
@@ -327,6 +337,7 @@ mod tests {
             opener: None,
             window: RecordedWindow::default().sink(),
             dialogs: ModuleDialogs::Queued(queue),
+            updater: None,
         };
         let folder = bridge.dialog(DialogRequest::PickFolder {
             title: None,

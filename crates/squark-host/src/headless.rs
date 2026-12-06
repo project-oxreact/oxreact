@@ -123,6 +123,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
                         fullscreen: FullscreenMode::Recorded(service_fullscreen),
                         window: window_sink,
                         native: native.map(NativeRuntime::primary),
+                        updater: None,
                     },
                     crate::document::DocumentControl {
                         frame_demand: demand,

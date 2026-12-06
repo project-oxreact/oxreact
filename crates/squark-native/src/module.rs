@@ -16,7 +16,8 @@ use crate::bridge::{
     NativeDispatcher, NativeEvents, NativeHost, NativeReply, NativeResult, NotificationEvent,
     NotificationOptions, NotificationPermission, NotificationRequest, OpenWindowReply, ShellError,
     ShellEvent, ShellRequest, ShellValue, ShortcutEvent, ShortcutRegistration, ShortcutRequest,
-    TrayEvent, TrayOptions, TrayRequest, TrayUpdate, WindowOp, WindowOptions,
+    TrayEvent, TrayOptions, TrayRequest, TrayUpdate, UpdateInfo, UpdateProgress,
+    UpdaterCheckOptions, UpdaterError, UpdaterRequest, UpdaterValue, WindowOp, WindowOptions,
 };
 use serde::Serialize;
 
@@ -392,6 +393,23 @@ impl App {
         Notifications(self)
     }
 
+    /// Access the application updater when configured in `squark.config.ts`.
+    pub fn updater(&self) -> Updater<'_> {
+        Updater(self)
+    }
+
+    async fn updater_call(&self, request: UpdaterRequest) -> Result<UpdaterValue, UpdaterError> {
+        let host = self.host.get().ok_or(UpdaterError::Unsupported)?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        host.updater(
+            request,
+            Box::new(move |value| {
+                let _ = send.send(value);
+            }),
+        );
+        receive.await.map_err(|_| UpdaterError::Unsupported)?
+    }
+
     async fn shell(&self, request: ShellRequest) -> Result<ShellValue, ShellError> {
         let host = self.host.get().ok_or(ShellError::Unsupported)?;
         let (send, receive) = tokio::sync::oneshot::channel();
@@ -711,6 +729,135 @@ pub struct SingleInstance<'a>(&'a App);
 impl SingleInstance<'_> {
     pub async fn enabled(&self) -> bool {
         matches!(self.0.activation().initial().await, Ok(Some(_)))
+    }
+}
+
+/// Application updater client, backed by the host updater service.
+#[derive(Debug)]
+pub struct Updater<'a>(&'a App);
+
+impl Updater<'_> {
+    /// Check the configured manifest endpoint for an update newer than this build.
+    pub async fn check(&self) -> Result<Option<Update>, UpdaterError> {
+        self.check_with(UpdaterCheckOptions::default()).await
+    }
+
+    /// Check the configured manifest endpoint with custom headers or timeout.
+    pub async fn check_with(
+        &self,
+        options: UpdaterCheckOptions,
+    ) -> Result<Option<Update>, UpdaterError> {
+        match self.0.updater_call(UpdaterRequest::Check(options)).await? {
+            UpdaterValue::Check(info) => Ok(info.map(|info| Update {
+                app: self.0.clone(),
+                info,
+            })),
+            _ => Err(unexpected_updater_reply()),
+        }
+    }
+}
+
+fn unexpected_updater_reply() -> UpdaterError {
+    UpdaterError::Failed {
+        name: "UpdaterError".into(),
+        message: "unexpected updater reply".into(),
+    }
+}
+
+/// A verified update handle returned by [`Updater::check`].
+#[derive(Clone, Debug)]
+pub struct Update {
+    app: App,
+    info: UpdateInfo,
+}
+
+impl Update {
+    pub fn handle(&self) -> u64 {
+        self.info.handle
+    }
+
+    pub fn current_version(&self) -> &str {
+        &self.info.current_version
+    }
+
+    pub fn version(&self) -> &str {
+        &self.info.version
+    }
+
+    /// Unsigned publication date from the manifest; display as plain text only.
+    pub fn pub_date(&self) -> Option<&str> {
+        self.info.pub_date.as_deref()
+    }
+
+    /// Unsigned release notes from the manifest; display as plain text only.
+    pub fn notes(&self) -> Option<&str> {
+        self.info.notes.as_deref()
+    }
+
+    pub fn size(&self) -> u64 {
+        self.info.size
+    }
+
+    pub fn info(&self) -> &UpdateInfo {
+        &self.info
+    }
+
+    /// Download and cryptographically verify the update artifact, reporting
+    /// progress to `on_progress`.
+    pub async fn download(
+        &self,
+        on_progress: impl Fn(UpdateProgress) + Send + Sync + 'static,
+    ) -> Result<(), UpdaterError> {
+        match self
+            .app
+            .updater_call(UpdaterRequest::Download {
+                handle: self.info.handle,
+                on_progress: Some(Arc::new(on_progress)),
+            })
+            .await?
+        {
+            UpdaterValue::Done => Ok(()),
+            _ => Err(unexpected_updater_reply()),
+        }
+    }
+
+    /// Atomically install a previously downloaded update, optionally relaunching.
+    pub async fn install(&self, relaunch: bool) -> Result<(), UpdaterError> {
+        match self
+            .app
+            .updater_call(UpdaterRequest::Install {
+                handle: self.info.handle,
+                relaunch,
+            })
+            .await?
+        {
+            UpdaterValue::Done => Ok(()),
+            _ => Err(unexpected_updater_reply()),
+        }
+    }
+
+    /// Download, verify, and atomically install the update in one step.
+    pub async fn download_and_install(
+        &self,
+        on_progress: impl Fn(UpdateProgress) + Send + Sync + 'static,
+        relaunch: bool,
+    ) -> Result<(), UpdaterError> {
+        self.download(on_progress).await?;
+        self.install(relaunch).await
+    }
+
+    /// Release the handle and delete any staged temporary file.
+    pub async fn close(&self) -> Result<(), UpdaterError> {
+        match self
+            .app
+            .updater_call(UpdaterRequest::Close {
+                handle: self.info.handle,
+            })
+            .await?
+        {
+            UpdaterValue::Done => Ok(()),
+            _ => Err(unexpected_updater_reply()),
+        }
     }
 }
 

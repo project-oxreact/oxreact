@@ -270,7 +270,8 @@ Full playbook: [`references/remix-react-router.md`](../skills/strange-quark-migr
   addons, `Tray`, `globalShortcut`, `autoUpdater`, notifications, deep
   links. If the app's real work needs one of
   these, write it as a [native module](native-modules.md) instead, or
-  expect *partially viable* or *blocked*.
+  expect *partially viable* or *blocked*. An app that updates itself with
+  `autoUpdater` moves to the [updater](updater.md), which has its own API.
 - **Watch for:** an app whose main job is file-system or process work in
   the main process (an IDE's language servers, a git client), or a UI built
   on `<webview>`, `BrowserView` or external sites in iframes, is a sign of *blocked*.
@@ -297,12 +298,18 @@ optional compatibility module:
     `squark-tauri` crate;
   - `plugin:window-state` saves size, position, maximized and fullscreen and
     restores them by flag. Visibility and decorations are not persisted, and
-    a mask that selects only those is rejected.
+    a mask that selects only those is rejected;
+  - `@tauri-apps/plugin-updater` runs on the [updater](updater.md), once
+    `squark.config` has an `updater` section and releases are signed with
+    `squark update`. The shim refuses `allowDowngrades`, `target` and
+    `proxy`, which Tauri lets a page set but the signed manifest decides here.
+    Tauri's minisign `pubkey` is not read: list ML-DSA-65 keys in
+    `updater.publicKeys` instead.
 - **Changed:** `src-tauri/Cargo.toml` gets a `squark` feature next to the
   Tauri one, so the same core builds for both shells. `tauri::Builder`
   setup moves into a Tauri-only module. Close and exit hooks become the
   native module's `on_close_requested` and `on_exit`.
-- **Stubbed:** the updater, tray, global shortcuts, deep links,
+- **Stubbed:** tray, global shortcuts, deep links,
   custom URI schemes and `convertFileSrc` in iframes. The
   shim rejects those calls, so the app's error path runs.
 - **Watch for:** menus work through their accelerators, but Linux doesn't

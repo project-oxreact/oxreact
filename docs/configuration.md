@@ -42,6 +42,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `build` | object | | [How the app is built and packed](#build) |
 | `distribution` | object | | [App identity and release metadata](#distribution) |
 | `shell` | object | | [Desktop integration](#shell) |
+| `updater` | object | | [Application updates](#updater) |
 | `network` | object | | [What `fetch` and `WebSocket` may reach](#network) |
 | `assets` | array | `[]` | [Extra files to pack](#assets) |
 | `native` | object | | [Native modules](#native) |
@@ -123,6 +124,22 @@ geometry is written after 500 ms without changes and flushed when a window
 closes or the app quits. Apps can also call `native.windowState.save()` and
 `native.windowState.restore()`; both are absent unless `windowState` is `true`.
 
+### `updater`
+
+Turns on [application updates](updater.md). Without it the app has no
+updater.
+
+| Option | Meaning |
+| --- | --- |
+| `endpoint` | The `https://` URL of the update manifest, without embedded credentials |
+| `publicKeys` | One to four public keys, `ml-dsa-65:<base64>`, from `squark update keygen`. A release signed by any one is accepted. Keep a backup key offline and list both from the first release |
+| `publicKey` | A single key, as a shorthand for a list of one. Give `publicKey` or `publicKeys`, not both |
+
+The endpoint and keys are checked when the config loads and baked into the
+pack with the app's identifier and version. An empty list, a repeated key,
+more than four keys, or a malformed key is an error. The private key is never
+accepted here. See [rotating keys](updater.md#rotating-keys).
+
 ### `network`
 
 | Option | Type | Default | What it does |
@@ -196,6 +213,7 @@ Runs the app's build, then packs its output into a native app.
 | `--runtime <path>` | Pack onto this `squark-runtime` (or set `SQUARK_RUNTIME_BIN`) |
 | `--dist <dir>` | Pack this directory (overrides `build.distDir`) |
 | `--no-installer` | Write the runnable only, including for cross-packed Linux executables and macOS bundles |
+| `--artifacts-json <file>` | Write the final installer records as JSON, for [`squark update sign --from-artifacts`](updater.md#3-build-sign-and-publish-a-release) |
 | `--dry-run` | Print the planned installer path, kind, target architectures and macOS signing commands as JSON without running the app build or writing output |
 | `--skip-app-build` | Don't run the app's build command; pack what is there |
 | `--include-sourcemaps` | Pack `.map` files too |
@@ -265,6 +283,21 @@ Packs a built directory without running a build.
 | `--native-module <name>` | Enable a native module the runtime provides (repeatable) |
 | `--include-sourcemaps` | Pack `.map` files too |
 
+### `squark update`
+
+Signs and publishes [application updates](updater.md).
+
+| Command | What it does |
+| --- | --- |
+| `keygen --out <file> [--pub-out <file>] [--force]` | Make an ML-DSA-65 signing key. The private seed is written with mode `0600`, and not inside a project or git work tree without `--force` |
+| `archive <app.app> --out <file>` | Make the deterministic `.app.tar.gz` a macOS update ships as, and check that it unpacks |
+| `sign --from-artifacts <file> [--key <file>]` | Sign every installer a `squark build --artifacts-json` run recorded, making the macOS archive first |
+| `sign <file> --app <id> --version <semver> --target <target> [--key <file>] [--out <file>]` | Sign one file by hand. Repeat `--target` for a universal macOS archive |
+| `manifest --version <semver> --entry <https-url>=<sig.json> --out <file>` | Merge signed fragments into the manifest. Also `--notes`, `--notes-file` and `--pub-date` |
+
+`sign` reads the private key from `--key` or from `SQUARK_UPDATER_PRIVATE_KEY`,
+never from a command-line value.
+
 ### `squark screenshot <input> --out <png>`
 
 Renders an HTML file, a directory, a `.sqpak` or a packed app headlessly to a
@@ -282,6 +315,7 @@ Lists and validates what is in a `.sqpak`, a packed app or a `document.bin`.
 
 | Variable | Read by | What it does |
 | --- | --- | --- |
+| `SQUARK_UPDATER_PRIVATE_KEY` | `squark update sign` | The ML-DSA-65 private seed (`ml-dsa-65-seed:<base64>`), for CI, instead of `--key` |
 | `SQUARK_BIN` | the `strange-quark` package | A `squark` binary to run instead of the installed one |
 | `SQUARK_RUNTIME_BIN` | `squark` | A `squark-runtime` to pack onto or run, like `--runtime` |
 | `SQUARK_SOURCE_DIR` | `squark` | Use a source checkout when `native.squarkSource` is unset |

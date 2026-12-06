@@ -653,6 +653,30 @@ room, the launching process receives an error and exits unsuccessfully.
 `getInitial()` remains available even if the initial launch has left the
 queue.
 
+## Application updates
+
+When `squark.config` has an `updater` section, `app.updater()` checks for a
+signed release, downloads and verifies it, and installs it. The
+[updater guide](updater.md) covers signing and publishing releases; this is
+the module's side:
+
+```rust
+if let Some(update) = app.updater().check().await? {
+    update
+        .download_and_install(|progress| eprintln!("{progress:?}"), true)
+        .await?;
+}
+```
+
+`check()` resolves to `None` when the app is current. `check_with` takes
+`UpdaterCheckOptions { headers, timeout_ms }`. `download(on_progress)` and
+`install(relaunch)` run the two steps separately, and `close()` discards a
+download. `UpdateProgress` is `Started`, `Progress` or `Finished`. Without an
+`updater` section every call fails with `UpdaterError::Unsupported`; other
+failures are `UpdaterError::Failed { name, message }`, where `name` is one of
+the error names in the [guide](updater.md#javascript). `notes` and `pub_date`
+come from the unsigned part of the manifest: show them as plain text.
+
 ## Tauri apps
 
 A Tauri 2 app can keep both halves through the optional Tauri compatibility

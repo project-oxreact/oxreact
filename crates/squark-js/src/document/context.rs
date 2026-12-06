@@ -238,7 +238,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         clone_value::install(scope, host)
             .ok_or_else(|| setup("failed to install clone bindings"))?;
         fonts::install(scope, host).ok_or_else(|| setup("failed to install font bindings"))?;
-        platform::install(scope, host, sources.host_requests.take())
+        platform::install(scope, host, sources.host_requests.take(), sources.updater)
             .ok_or_else(|| setup("failed to install host services"))?;
         let dev = sources.dev;
         native::install(
@@ -440,6 +440,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         let fullscreen_change = function(scope, api, "dispatchFullscreenChange")?;
         let focused_document = function(scope, api, "focusedFrameDocument")?;
         let window_state = function(scope, api, "dispatchWindowState")?;
+        let updater_event = function(scope, api, "dispatchUpdaterEvent")?;
         clone_value::prepare(scope).ok_or_else(|| setup("failed to stash clone prototypes"))?;
         let install_fonts = function(scope, api, "installFonts")?;
         let font_resource = call(
@@ -495,6 +496,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             fullscreen_change: Global::new(scope, fullscreen_change),
             focused_document: Global::new(scope, focused_document),
             window_state: Global::new(scope, window_state),
+            updater_event: Global::new(scope, updater_event),
             drain_indexed_db: Global::new(scope, drain_indexed_db),
             flush_local_storage: Global::new(scope, flush_local_storage),
             network_queued: Arc::default(),

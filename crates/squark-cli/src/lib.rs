@@ -21,3 +21,4 @@ pub mod pack;
 pub mod pe_icon;
 mod runtime_hooks;
 pub mod screenshot;
+pub mod update;

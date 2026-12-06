@@ -15,6 +15,7 @@ import { dispatchTrustedEvent, DOMException, EventTarget } from "./events.js";
 import { FileList } from "./file-list.js";
 import { installFullscreen } from "./fullscreen.js";
 import { registerWindowRequests } from "./native.js";
+import { registerUpdater } from "./updater.js";
 import { DragEvent } from "./drag.js";
 import { navigatorIdentity } from "./navigator-identity.js";
 import type { HostArch, HostOS } from "./navigator-identity.js";
@@ -36,6 +37,10 @@ type Host = {
   openExternal?(request: number, url: string): void;
   fullscreen?(request: number, enter: boolean): void;
   windowOp?(request: number, op: string, value?: unknown): void;
+  updaterCheck?(request: number, timeoutMs: number | null, headers: [string, string][]): void;
+  updaterDownload?(request: number, handle: number): void;
+  updaterInstall?(request: number, handle: number, relaunch: boolean): void;
+  updaterClose?(request: number, handle: number): void;
   utf8Encode(text: string): Bytes;
   utf8Decode(bytes: Bytes): string;
   postTask(callback: () => void): void;
@@ -224,6 +229,24 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
   }
   if (host.windowOp !== undefined) {
     registerWindowRequests(global, (op, value) => request(id => host.windowOp!(id, op, value)));
+  }
+  if (
+    host.updaterCheck !== undefined &&
+    host.updaterDownload !== undefined &&
+    host.updaterInstall !== undefined &&
+    host.updaterClose !== undefined
+  ) {
+    registerUpdater(
+      global,
+      request,
+      {
+        updaterCheck: host.updaterCheck,
+        updaterDownload: host.updaterDownload,
+        updaterInstall: host.updaterInstall,
+        updaterClose: host.updaterClose,
+      },
+      report,
+    );
   }
   return (id: number, ok: boolean, payload: unknown): void => {
     const resolve = pending.get(id);

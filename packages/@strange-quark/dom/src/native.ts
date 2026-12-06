@@ -11,6 +11,7 @@ import { installNotifications } from "./notification.js";
 import { installActivation } from "./desktop-activation.js";
 import { Document, editFocusedDocument } from "./document.js";
 import { DOMException } from "./events.js";
+import { getRegisteredUpdater } from "./updater.js";
 
 type NativeHost = {
   shortcutAvailable?: () => boolean;
@@ -77,7 +78,8 @@ function menuTemplate(items: unknown, clicks: Map<string, [MenuClick, Record<str
 export function installNative(global: Record<PropertyKey, unknown>, host: NativeHost): ((message: unknown[]) => void) | undefined {
   const windowRequest = windowRequests.get(global);
   const invokeBinding = host.nativeInvoke;
-  if (windowRequest === undefined && invokeBinding === undefined) return undefined;
+  const updater = getRegisteredUpdater(global);
+  if (windowRequest === undefined && invokeBinding === undefined && updater === undefined) return undefined;
   const report = (error: unknown) => {
     const reportError = global.reportError as ((error: unknown) => void) | undefined;
     if (reportError !== undefined) reportError(error);
@@ -140,6 +142,7 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
         ).then(() => undefined),
       }),
     }),
+    ...(updater !== undefined ? { updater } : {}),
     modules,
     invoke(module: string, command: string, args: unknown = {}): Promise<unknown> {
       module = String(module);
