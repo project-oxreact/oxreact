@@ -8,8 +8,7 @@
 // Strange Quark native modules in a real app, or canned replies (a fixture) to
 // run a frontend with no backend at all.
 //
-// The file has no imports, so `scripts/classic.mjs` can turn it into the
-// classic script that `squark build` and `squark dev` run before the app.
+import { notificationCommand, validateNotificationOptions, type DesktopNotification } from "./notification.js";
 
 /** Where app commands and backend events go. */
 export interface TauriTransport {
@@ -94,6 +93,7 @@ type Clipboard = { readText(): Promise<string>; writeText(text: string): Promise
 type ShimGlobal = typeof globalThis & {
   __TAURI_INTERNALS__?: Record<string, unknown>;
   __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
+  Notification?: DesktopNotification;
   isTauri?: boolean;
   navigator?: { clipboard?: Clipboard; platform?: string; userAgent?: string };
   open?: (url: string, target?: string) => unknown;
@@ -195,6 +195,7 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     const windowAction = (action: WindowAction) => host.request?.({ op: "window", label: targetLabel, action }) ?? unavailable(full);
     const list = async () => host.request ? await host.request({op: "list"}) as string[] : [label];
     switch (name) {
+      case "notification": return notificationCommand(global.Notification, command, args, runCallback);
       case "event":
         switch (command) {
           case "listen":
@@ -332,6 +333,7 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
       currentWindow: { label },
       currentWebview: { windowLabel: label, label },
     },
+    validateNotificationOptions,
     plugins: { path: { sep: windows ? "\\" : "/", delimiter: windows ? ";" : ":" } },
   };
   global.__TAURI_EVENT_PLUGIN_INTERNALS__ = {

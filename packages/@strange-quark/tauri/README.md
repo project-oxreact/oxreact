@@ -36,10 +36,11 @@ use this prelude.
 | `listen` / `once` / `emit` / `emitTo` | App-wide and target-filtered events across native windows |
 | `plugin:clipboard-manager` text | `navigator.clipboard` |
 | `plugin:window-state\|save_window_state`, `restore_state` | persisted window geometry, with the supported `StateFlags` mask below |
+| `@tauri-apps/plugin-notification` | `sendNotification`, `isPermissionGranted` and `requestPermission` use the desktop notification service. Scheduled, actionable and mobile-specific notification options are rejected |
 | `plugin:opener\|open_url` | the system browser |
 | `plugin:webview\|set_webview_zoom` | page zoom |
 | `plugin:process\|restart`, `exit` | relaunch, exit |
-| everything else under `plugin:` | rejects with "… is not available in Strange Quark" |
+| other unsupported plugin operations | reject with an error |
 
 `tauri({ fixture: "./fixture.js" })` runs the frontend on canned replies
 with no backend, which is how such an app is compared with Chromium.

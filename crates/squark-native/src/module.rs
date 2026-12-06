@@ -462,13 +462,16 @@ impl App {
         )
     }
 
-    /// Synchronous counterpart for blocking module commands.
-    pub fn create_window_blocking(&self, options: WindowOptions) -> Result<Window, String> {
-        if self
-            .host
+    /// Whether blocking for a desktop reply would prevent the host from delivering it.
+    pub fn is_event_loop_thread(&self) -> bool {
+        self.host
             .get()
             .is_some_and(|host| host.is_event_loop_thread())
-        {
+    }
+
+    /// Synchronous counterpart for blocking module commands.
+    pub fn create_window_blocking(&self, options: WindowOptions) -> Result<Window, String> {
+        if self.is_event_loop_thread() {
             return Err("open a window asynchronously from an event-loop callback".into());
         }
         let (send, receive) = std::sync::mpsc::channel();
