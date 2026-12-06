@@ -1,0 +1,6 @@
+{
+  "name": "sq-shortcut-probe",
+  "distribution": { "identifier": "org.strangequark.ShortcutProbe" },
+  "window": { "title": "Global shortcut probe" },
+  "build": { "distDir": "web" }
+}
