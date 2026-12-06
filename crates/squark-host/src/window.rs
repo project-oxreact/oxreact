@@ -119,6 +119,7 @@ pub(crate) fn run_window_detailed(
     let setup_start = squark_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(open_pack(&request.input)?);
     let manifest = manifest(&pack)?;
+    let updater = crate::updater::UpdaterService::from_manifest(manifest.as_ref());
     let Some(mut desktop) = activation::DesktopLaunches::start(
         manifest.as_ref(),
         argv,
@@ -256,6 +257,7 @@ pub(crate) fn run_window_detailed(
         show_error_dialog,
         dialog_shown: false,
         native,
+        updater,
         windows: WindowRegistry::new(),
         retiring: HashMap::new(),
         opening: HashMap::new(),
@@ -513,6 +515,7 @@ enum Event {
 #[derive(Clone)]
 struct WindowProxy {
     document: crate::document::WindowDocument,
+    updater: Option<Arc<crate::updater::UpdaterService>>,
     events: EventLoopProxy<Event>,
     address: WindowAddress,
 }
@@ -681,6 +684,7 @@ struct App {
     window_state_store: Option<window_state::Store>,
     entry: url::Url,
     native: Option<NativeRuntime>,
+    updater: Option<Arc<crate::updater::UpdaterService>>,
     windows: WindowRegistry<WindowState>,
     retiring: HashMap<WindowAddress, WindowState>,
     opening: HashMap<WindowAddress, OpenReply>,
@@ -912,6 +916,7 @@ impl App {
                         location,
                         origins: self.origins.clone(),
                     },
+                    updater: self.updater.clone(),
                     events: self.proxy.clone(),
                     address,
                 };
@@ -934,6 +939,7 @@ impl App {
                             proxy.window_sink(),
                             dialogs,
                             proxy.opener(label.clone()),
+                            self.updater.clone(),
                         )
                     })
                     .transpose()?;
@@ -1702,6 +1708,7 @@ impl Threads {
             })
         };
         let root_document = proxy.document.clone();
+        let updater = proxy.updater.clone();
         let replies = commands.clone();
         let wake_tasks = tasks.clone();
         let document_shutdown = shutdown.clone();
@@ -1720,6 +1727,7 @@ impl Threads {
                     fullscreen,
                     window: window_sink,
                     native,
+                    updater,
                 },
                 DocumentControl {
                     frame_demand: demand,

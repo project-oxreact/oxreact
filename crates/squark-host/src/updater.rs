@@ -557,6 +557,98 @@ pub(crate) fn dispatch(
     }
 }
 
+fn to_native_info(info: UpdateInfo) -> squark_types::native::UpdateInfo {
+    squark_types::native::UpdateInfo {
+        handle: info.handle,
+        current_version: info.current_version,
+        version: info.version,
+        pub_date: info.pub_date,
+        notes: info.notes,
+        size: info.size,
+    }
+}
+
+fn to_native_progress(progress: UpdateProgress) -> squark_types::native::UpdateProgress {
+    match progress {
+        UpdateProgress::Started { content_length } => {
+            squark_types::native::UpdateProgress::Started { content_length }
+        }
+        UpdateProgress::Progress { chunk_length, .. } => {
+            squark_types::native::UpdateProgress::Progress { chunk_length }
+        }
+        UpdateProgress::Finished => squark_types::native::UpdateProgress::Finished,
+    }
+}
+
+fn to_native_error(error: UpdaterError) -> squark_types::native::UpdaterError {
+    squark_types::native::UpdaterError::Failed {
+        name: error.code().to_owned(),
+        message: error.to_string(),
+    }
+}
+
+/// Dispatch one native-module updater request on a background thread.
+pub(crate) fn dispatch_native(
+    service: Option<Arc<UpdaterService>>,
+    request: squark_types::native::UpdaterRequest,
+    reply: squark_types::native::UpdaterReply,
+    window: WindowSink,
+) {
+    use squark_types::native::{
+        UpdaterError as NativeUpdaterError, UpdaterRequest as NativeUpdaterRequest,
+        UpdaterValue as NativeUpdaterValue,
+    };
+
+    let Some(service) = service else {
+        reply(Err(NativeUpdaterError::Unsupported));
+        return;
+    };
+
+    let reply = Arc::new(Mutex::new(Some(reply)));
+    let worker_reply = Arc::clone(&reply);
+    let spawn = thread::Builder::new()
+        .name("squark-updater".into())
+        .spawn(move || {
+            let result = match request {
+                NativeUpdaterRequest::Check(options) => service
+                    .check(options.timeout_ms, &options.headers)
+                    .map(|info| NativeUpdaterValue::Check(info.map(to_native_info)))
+                    .map_err(to_native_error),
+                NativeUpdaterRequest::Download {
+                    handle,
+                    on_progress,
+                } => service
+                    .download(handle, move |event| {
+                        if let Some(callback) = &on_progress {
+                            callback(to_native_progress(event));
+                        }
+                    })
+                    .map(|()| NativeUpdaterValue::Done)
+                    .map_err(to_native_error),
+                NativeUpdaterRequest::Install { handle, relaunch } => service
+                    .install(handle, relaunch, &window)
+                    .map(|_| NativeUpdaterValue::Done)
+                    .map_err(to_native_error),
+                NativeUpdaterRequest::Close { handle } => {
+                    service.close(handle);
+                    Ok(NativeUpdaterValue::Done)
+                }
+            };
+            if let Some(send) = worker_reply.lock().unwrap().take() {
+                send(result);
+            }
+        });
+
+    if let Err(error) = spawn
+        && let Some(send) = reply.lock().unwrap().take()
+    {
+        send(Err(NativeUpdaterError::Failed {
+            name: "ThreadError".into(),
+            message: error.to_string(),
+        }));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -794,5 +886,126 @@ mod tests {
             }
             other => panic!("unexpected task: {other:?}"),
         }
+    }
+
+    #[test]
+    fn native_dispatch_bridges_check_download_progress_and_install() {
+        use squark_types::native::{
+            UpdateProgress as NativeProgress, UpdaterCheckOptions,
+            UpdaterError as NativeUpdaterError, UpdaterRequest as NativeRequest,
+            UpdaterValue as NativeValue,
+        };
+
+        let recorded = RecordedWindow::default();
+        let (tx, rx) = mpsc::channel();
+        dispatch_native(
+            None,
+            NativeRequest::Check(UpdaterCheckOptions::default()),
+            Box::new(move |res| {
+                let _ = tx.send(res);
+            }),
+            recorded.sink(),
+        );
+        assert_eq!(
+            rx.recv().unwrap().unwrap_err(),
+            NativeUpdaterError::Unsupported
+        );
+
+        let secret = SecretKey::generate().unwrap();
+        let app_id = "com.example.notes";
+        let target = Target::LinuxX86_64;
+        let payload = b"native-bridge-v2-binary";
+        let manifest_bytes = make_signed_manifest(&secret, app_id, target, "2.0.0", payload);
+        let spec = PackUpdaterSpec {
+            app_id: app_id.to_owned(),
+            current_version: Version::parse("1.0.0").unwrap(),
+            config: UpdaterConfig::parse(
+                "https://updates.example.com/latest.json",
+                &secret.public_key().encode(),
+            )
+            .unwrap(),
+        };
+        let transport = Arc::new(FakeTransport {
+            manifest_bytes,
+            artifact_chunks: vec![payload[..10].to_vec(), payload[10..].to_vec()],
+        });
+        let applier = Arc::new(RecordingApplier {
+            outcome: InstallOutcome::ReplacedInPlace {
+                target_path: PathBuf::from("/tmp/Notes.AppImage"),
+                clear_appimage_env: true,
+            },
+            applied_versions: Mutex::new(Vec::new()),
+        });
+        let service = Arc::new(UpdaterService::with_backends(
+            spec,
+            target,
+            transport,
+            applier.clone(),
+        ));
+
+        let (tx, rx) = mpsc::channel();
+        dispatch_native(
+            Some(Arc::clone(&service)),
+            NativeRequest::Check(UpdaterCheckOptions::default()),
+            Box::new(move |res| {
+                let _ = tx.send(res);
+            }),
+            recorded.sink(),
+        );
+        let info = match rx.recv().unwrap().unwrap() {
+            NativeValue::Check(Some(info)) => info,
+            other => panic!("unexpected check value: {other:?}"),
+        };
+        assert_eq!(info.version, "2.0.0");
+
+        let progress = Arc::new(Mutex::new(Vec::new()));
+        let progress_sink = Arc::clone(&progress);
+        let (tx, rx) = mpsc::channel();
+        dispatch_native(
+            Some(Arc::clone(&service)),
+            NativeRequest::Download {
+                handle: info.handle,
+                on_progress: Some(Arc::new(move |event| {
+                    progress_sink.lock().unwrap().push(event);
+                })),
+            },
+            Box::new(move |res| {
+                let _ = tx.send(res);
+            }),
+            recorded.sink(),
+        );
+        assert_eq!(rx.recv().unwrap().unwrap(), NativeValue::Done);
+        assert_eq!(
+            *progress.lock().unwrap(),
+            vec![
+                NativeProgress::Started {
+                    content_length: Some(payload.len() as u64)
+                },
+                NativeProgress::Progress { chunk_length: 10 },
+                NativeProgress::Progress {
+                    chunk_length: (payload.len() - 10) as u64
+                },
+                NativeProgress::Finished,
+            ]
+        );
+
+        let (tx, rx) = mpsc::channel();
+        dispatch_native(
+            Some(Arc::clone(&service)),
+            NativeRequest::Install {
+                handle: info.handle,
+                relaunch: true,
+            },
+            Box::new(move |res| {
+                let _ = tx.send(res);
+            }),
+            recorded.sink(),
+        );
+        assert_eq!(rx.recv().unwrap().unwrap(), NativeValue::Done);
+        assert_eq!(recorded.ops(), vec![WindowOp::Relaunch]);
+        assert_eq!(
+            *applier.applied_versions.lock().unwrap(),
+            vec![("2.0.0".to_owned(), true)]
+        );
     }
 }

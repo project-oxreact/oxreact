@@ -139,6 +139,8 @@ pub(crate) struct HostRuntime {
     pub(crate) window: WindowSink,
     /// The app runtime's native modules, if it has any.
     pub(crate) native: Option<NativeRuntime>,
+    /// Shared process updater service (constructed from pack manifest when `None`).
+    pub(crate) updater: Option<Arc<crate::updater::UpdaterService>>,
 }
 
 pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
@@ -396,14 +398,21 @@ pub(crate) fn run_packed(
     };
     let startup = squark_gpu::StartupSpan::new("document-bootstrap-and-first-commit");
     let pack_manifest = manifest(&pack).ok().flatten();
+    let updater = runtime
+        .updater
+        .or_else(|| crate::updater::UpdaterService::from_manifest(pack_manifest.as_ref()));
     if let Some(native) = &runtime.native {
         let dialogs = match &runtime.file_dialogs {
             FileDialogMode::Queued(queue) => ModuleDialogs::Queued(queue.clone()),
             FileDialogMode::System => ModuleDialogs::System,
         };
-        native.start(runtime.window.clone(), dialogs, pack_manifest.as_ref());
+        native.start(
+            runtime.window.clone(),
+            dialogs,
+            pack_manifest.as_ref(),
+            updater.clone(),
+        );
     }
-    let updater = crate::updater::UpdaterService::from_manifest(pack_manifest.as_ref());
     let dispatcher = runtime
         .native
         .as_ref()
