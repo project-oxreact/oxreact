@@ -260,11 +260,23 @@ fn colliding_explicit_phase_names_report_both_module_paths() {
             pub y: bool,
         }
     }
-    let module = squark_native::Module::new("both")
-        .event(squark_native::Event::<left::First>::new("first"))
-        .event(squark_native::Event::<right::Second>::new("second"));
-    let error = squark_native::types::describe(vec![module], &["both".into()]).unwrap_err();
-    for part in ["Document_", "::left", "::right"] {
+    let modules = vec![
+        squark_native::Module::new("writer")
+            .event(squark_native::Event::<left::First>::new("first")),
+        squark_native::Module::new("reader")
+            .event(squark_native::Event::<right::Second>::new("second")),
+    ];
+    let error =
+        squark_native::types::describe(modules, &["writer".into(), "reader".into()]).unwrap_err();
+    for part in [
+        "Document_",
+        "::left::First",
+        "::right::Second",
+        "writer",
+        "reader",
+        "#[serde(rename",
+        "share one Rust type",
+    ] {
         assert!(error.contains(part), "{error}");
     }
 }

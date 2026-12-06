@@ -113,7 +113,8 @@ fn registry_dependency_uses_the_selected_api_and_concurrent_builds_share_the_loc
     assert_eq!(read(&saved_path).unwrap(), saved);
 
     // Direct path to the canonical API works too.
-    let path = serde_json::to_string(&source.join("crates/squark-native")).unwrap();
+    let api = crate::native::cargo_path(&source.join("crates/squark-native")).unwrap();
+    let path = serde_json::to_string(&api).unwrap();
     let facade = app.join("facade/Cargo.toml");
     fs::write(
         &facade,

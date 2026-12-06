@@ -74,6 +74,10 @@ function validateManifestMetadata(pkg, entry, expectedVersion) {
     if (!pkg.exports?.["."]?.types || !pkg.exports?.["./config"]?.types) {
       errors.push(`${label}: exports must include types for "." and "./config"`);
     }
+    if (pkg.exports?.["./native"]?.types !== "./dist/native.d.ts" ||
+        pkg.exports?.["./native"]?.default !== "./dist/native.js") {
+      errors.push(`${label}: missing typed ./native entry point`);
+    }
     const optDeps = pkg.optionalDependencies ?? {};
     for (const target of PLATFORM_TARGETS) {
       if (optDeps[target.packageName] !== expectedVersion) {

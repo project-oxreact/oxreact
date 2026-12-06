@@ -170,6 +170,7 @@ fn distinct_names(types: &mut TypeCollection) -> BTreeMap<(String, String), Stri
 /// Describes only the registrations the app allows. Reading a module never invokes its hooks.
 pub fn describe(modules: Vec<Module>, enabled: &[String]) -> Result<Descriptions, String> {
     let mut types = TypeCollection::default();
+    let mut origins = BTreeMap::new();
     let mut commands = BTreeMap::<String, BTreeMap<String, CommandShape>>::new();
     let mut events = BTreeMap::<String, Vec<(String, DataType)>>::new();
     for module in modules.into_iter().filter(|m| enabled.contains(&m.name)) {
@@ -192,6 +193,16 @@ pub fn describe(modules: Vec<Module>, enabled: &[String]) -> Result<Descriptions
                 .or_default()
                 .push((module.name.clone(), (event.payload)(&mut types)));
         }
+        for ty in types.into_unsorted_iter() {
+            origins
+                .entry((ty.module_path.clone(), ty.location))
+                .or_insert_with(|| {
+                    format!(
+                        "{}::{} (native module {:?})",
+                        ty.module_path, ty.name, module.name
+                    )
+                });
+        }
     }
     // The native transport serializes Rust integers as JSON numbers.
     let numbers = Remapper::new().dangerous_bigints_as_number();
@@ -210,12 +221,14 @@ pub fn describe(modules: Vec<Module>, enabled: &[String]) -> Result<Descriptions
             unreachable!()
         };
         let generated = mapped.get(&reference).is_none();
-        if let Some((other, was_generated)) = names.insert(&ty.name, (&ty.module_path, generated))
-            && (was_generated || generated || other == &ty.module_path)
+        if let Some((other, was_generated)) = names.insert(&ty.name, (ty, generated))
+            && (was_generated || generated || other.module_path == ty.module_path)
         {
             return Err(format!(
-                "ambiguous wire type {} in {} and {}. Give the wire types distinct names",
-                ty.name, other, ty.module_path
+                "ambiguous wire type {} for {} and {}. Rename one with #[serde(rename = \"...\")] or share one Rust type",
+                ty.name,
+                origins[&(other.module_path.clone(), other.location)],
+                origins[&(ty.module_path.clone(), ty.location)]
             ));
         }
     }
