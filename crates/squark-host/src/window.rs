@@ -6,7 +6,7 @@ mod labeled;
 #[cfg(target_os = "macos")]
 mod macos_menu;
 #[cfg(any(target_os = "macos", windows))]
-mod native_menu;
+pub(crate) mod native_menu;
 mod registry;
 mod state;
 #[cfg(windows)]
@@ -209,11 +209,23 @@ pub(crate) fn run_window_detailed(
     } else {
         None
     };
+    #[cfg(any(target_os = "macos", windows))]
+    let tray = request.test_control.is_none().then(|| {
+        let proxy = events.create_proxy();
+        crate::shell::tray::Service::new(move |command| {
+            if let Err(winit::event_loop::EventLoopClosed(Event::DesktopTray(command))) =
+                proxy.send_event(Event::DesktopTray(command))
+            {
+                command.closed();
+            }
+        })
+    });
     let mut app = App {
         #[cfg(target_os = "linux")]
         shortcuts,
-        #[cfg(target_os = "linux")]
         tray,
+        #[cfg(any(target_os = "macos", windows))]
+        tray_items: Default::default(),
         #[cfg(target_os = "linux")]
         notifications,
         desktop,
@@ -280,8 +292,10 @@ pub(crate) fn run_window_detailed(
     {
         drop(app.notifications.take());
         drop(app.shortcuts.take());
-        drop(app.tray.take());
     }
+    #[cfg(any(target_os = "macos", windows))]
+    drop(app.tray_items);
+    drop(app.tray.take());
     drop(app.desktop);
     if app.relaunch {
         crate::relaunch().map_err(|e| failure("LaunchError", e))?;
@@ -436,7 +450,8 @@ impl OpenReply {
 enum Event {
     #[cfg(target_os = "linux")]
     Shortcut(AppWindowId, squark_types::native::ShortcutEvent),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "macos", windows))]
+    DesktopTray(crate::shell::tray::Command),
     Tray(AppWindowId, crate::shell::tray::Delivery),
     #[cfg(target_os = "linux")]
     Notification(
@@ -641,7 +656,8 @@ type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 struct App {
     #[cfg(target_os = "linux")]
     shortcuts: Option<Arc<crate::shell::shortcuts::Service>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "macos", windows))]
+    tray_items: crate::shell::tray::Items,
     tray: Option<Arc<crate::shell::tray::Service>>,
     #[cfg(target_os = "linux")]
     notifications: Option<crate::shell::notifications::Service>,
@@ -875,8 +891,8 @@ impl App {
         #[cfg(target_os = "linux")]
         {
             context.shortcuts = self.shortcuts.as_ref().map(Arc::downgrade);
-            context.tray = self.tray.as_ref().map(Arc::downgrade);
         }
+        context.tray = self.tray.as_ref().map(Arc::downgrade);
         context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial.clone());
         let context = Arc::new(context);
         let address = self
@@ -975,6 +991,8 @@ impl App {
             if let Some(tray) = &self.tray {
                 tray.retire(address.id());
             }
+            #[cfg(any(target_os = "macos", windows))]
+            self.tray_items.retire(address.id());
             self.control_renderers.lock().unwrap().remove(&address.id());
             if let Some(reply) = self.opening.remove(&address) {
                 reply.finish(Err(failure(
@@ -1214,7 +1232,17 @@ impl ApplicationHandler<Event> for App {
                     window.shell_event(squark_types::native::ShellEvent::Shortcut(event));
                 }
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "macos", windows))]
+            Event::DesktopTray(cmd) => {
+                let proxy = self.proxy.clone();
+                self.tray_items.command(
+                    cmd,
+                    &self.pack,
+                    Arc::new(move |owner, action| {
+                        let _ = proxy.send_event(Event::Tray(owner, action));
+                    }),
+                );
+            }
             Event::Tray(owner, action) => {
                 if let Ok(address) = self.windows.lookup(Some(owner))
                     && let Some(window) = self.windows.get_mut(address)
@@ -1256,6 +1284,9 @@ impl ApplicationHandler<Event> for App {
             }
             #[cfg(windows)]
             Event::WinMenu(id) => {
+                if self.tray_items.menu_event(&id) {
+                    return;
+                }
                 let selected = self
                     .windows
                     .ordered()
@@ -1275,6 +1306,9 @@ impl ApplicationHandler<Event> for App {
             }
             #[cfg(target_os = "macos")]
             Event::MacMenu(id) => {
+                if self.tray_items.menu_event(&id) {
+                    return;
+                }
                 if let Some(action) = self.menu.action(&id) {
                     self.menu_action(events, action);
                 }

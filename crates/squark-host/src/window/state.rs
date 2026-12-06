@@ -276,13 +276,11 @@ impl WindowState {
         }
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn shell_event(&self, event: squark_types::native::ShellEvent) {
         if let Some(native) = &self.native {
             native.dispatcher.shell_event(&event);
         }
     }
-    #[cfg(target_os = "linux")]
     pub(super) fn tray_action(&mut self, action: crate::shell::tray::Delivery) {
         match action {
             crate::shell::tray::Delivery::Role(action) => self.activate(action),

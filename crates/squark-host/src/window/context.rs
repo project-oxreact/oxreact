@@ -141,7 +141,6 @@ impl AuxiliaryWindow for Handle {
 pub(super) struct Context {
     #[cfg(target_os = "linux")]
     pub(super) shortcuts: Option<std::sync::Weak<crate::shell::shortcuts::Service>>,
-    #[cfg(target_os = "linux")]
     pub(super) tray: Option<std::sync::Weak<crate::shell::tray::Service>>,
     pub(super) notifications: Option<Arc<dyn squark_types::host::DesktopNotifications>>,
     pub(super) window_state: bool,
@@ -164,7 +163,6 @@ impl Context {
             window_state: false,
             #[cfg(target_os = "linux")]
             shortcuts: None,
-            #[cfg(target_os = "linux")]
             tray: None,
             current: lease.handle.clone(),
             opener: lease.opener.clone(),
@@ -187,7 +185,6 @@ impl WindowContext for Context {
                 }),
         )
     }
-    #[cfg(target_os = "linux")]
     fn tray_client(&self) -> Option<Arc<dyn squark_types::native::TrayClient>> {
         let handle = Arc::downgrade(&self.current);
         Some(

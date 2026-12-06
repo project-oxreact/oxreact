@@ -1,0 +1,54 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<title>Desktop tray check</title>
+<button id="create">Create</button> <button id="update">Replace menu</button>
+<button id="remove">Remove</button>
+<pre id="log"></pre>
+<script>
+const api = globalThis[Symbol.for("strange-quark.native")];
+const log = document.getElementById("log");
+function write(line) {
+  log.textContent += line + "\n";
+  console.log(line);
+}
+const menu = label => [{label: "Actions", submenu: [
+  {id: "shared", label, checked: false},
+  {id: "disabled", label: "Disabled", enabled: false}
+]}];
+let item;
+async function create() {
+  item = await api.tray.create({id: "sq-tray-test", tooltip: "SQ original", icon: "/icon.png", menu: menu("Original")});
+  item.onClick(kind => write("Tray " + kind));
+  item.onMenu(command => write("Tray " + command));
+}
+async function update() {
+  await item.update({tooltip: "SQ updated", menu: menu("Replacement")});
+  write("Menu replaced");
+}
+async function remove() {
+  await item.remove();
+  item = undefined;
+  write("Removed");
+}
+for (const [id, action] of [["create", create], ["update", update], ["remove", remove]]) {
+  document.getElementById(id).onclick = () => action().catch(e => write("Error " + e));
+}
+async function run() {
+  for (let i = 0; !api?.tray && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  await create();
+  try {
+    await item.update({icon: "/absent.png", tooltip: "Must not appear"});
+  } catch {
+    await update();
+    await remove();
+    await create();
+    await remove();
+    api.window.setMenu([{label: "Document", submenu: [{id: "shared", label: "Document command"}]}]);
+    api.onMenu(id => write("Document " + id));
+    write("Desktop tray lifecycle passed");
+    return;
+  }
+  throw Error("missing pack icon accepted");
+}
+run().catch(e => write("Desktop tray lifecycle failed: " + e));
+</script>
