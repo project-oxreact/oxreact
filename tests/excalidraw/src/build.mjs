@@ -92,7 +92,7 @@ export function assertSubmoduleClean() {
 }
 
 /** Packs `build/` onto the dist runtime and enforces the shipped ceiling. */
-export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir, developerHooks = false } = {}) {
+export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir, developerHooks = false, installer = false } = {}) {
   fs.mkdirSync(outputDir, { recursive: true });
   const binary = path.join(outputDir, name);
   fs.rmSync(binary, { force: true });
@@ -102,7 +102,7 @@ export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir,
   const config = path.join(repoRoot, "apps/excalidraw/squark.config.ts");
   const args = [
     "build",
-    "--no-installer",
+    ...(installer ? [] : ["--no-installer"]),
     appDir,
     "--skip-app-build",
     "--dist",
@@ -115,14 +115,16 @@ export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir,
   if (developerHooks) args.push("--developer-hooks");
   // The vendored app declares its missing Assistant weights in this config.
   if (fs.existsSync(config)) args.push("--config", config);
-  execFileSync(squarkBin, args, { encoding: "utf8", timeout: 300_000, maxBuffer: 32 * 1024 * 1024 });
+  const options = { encoding: "utf8", timeout: 300_000, maxBuffer: 32 * 1024 * 1024 };
+  const plan = installer ? JSON.parse(execFileSync(squarkBin, [...args, "--dry-run"], options)) : null;
+  execFileSync(squarkBin, args, options);
   const { executable, bundle, bytes } = launchable(binary, name);
   assert.ok(
     bytes <= MAX_BINARY_BYTES,
     `the packed Excalidraw binary is ${(bytes / 1024 / 1024).toFixed(1)} MiB, over the ` +
       `${MAX_BINARY_BYTES / 1024 / 1024} MiB shipped ceiling`,
   );
-  return { binary: executable, bundle, runtime, bytes };
+  return { binary: executable, bundle, runtime, bytes, installer: plan };
 }
 
 /**

@@ -19,6 +19,7 @@ import {
   resolveRuntime,
   submoduleStatus,
 } from "./build.mjs";
+import { measureInstaller } from "./installer-size.mjs";
 import { readPe, readPeImports } from "./pe.mjs";
 import { platformSuffix, repoRelative, scratchTempDir } from "./platform.mjs";
 import { checkImports } from "./windows-dlls.mjs";
@@ -29,11 +30,13 @@ const isWindows = process.platform === "win32";
 // instead of rebuilding it with yarn, for machines with the built web output
 // but no installed submodule.
 const skipAppBuild = process.argv.includes("--skip-app-build");
+const windowsInstall = process.argv.includes("--windows-install");
+const withInstaller = process.argv.includes("--installer") || windowsInstall;
 const exe = isWindows ? ".exe" : "";
 const resultPath = path.join(
   repoRoot,
   "tests/results/excalidraw",
-  `packaging${platformSuffix()}.json`,
+  withInstaller ? `packaging-${process.platform}-${process.arch}-installer.json` : `packaging${platformSuffix()}.json`,
 );
 const distDir = path.join(repoRoot, "dist");
 const binaryPath = path.join(distDir, "excalidraw");
@@ -107,7 +110,7 @@ const report = {
     matchesTag: false,
   },
   build: {
-    command: "squark build --no-installer vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/squark-runtime --config apps/excalidraw/squark.config.ts --out dist/excalidraw",
+    command: `squark build${withInstaller ? "" : " --no-installer"} vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/squark-runtime --config apps/excalidraw/squark.config.ts --out dist/excalidraw`,
     appBuildCommand: skipAppBuild
       ? "skipped (--skip-app-build): packed the existing vendor/excalidraw/excalidraw-app/build"
       : "npx --yes yarn@1.22.22 --ignore-engines --cwd vendor/excalidraw/excalidraw-app vite build",
@@ -373,7 +376,7 @@ await check("stripped runtime build and Excalidraw pack", async () => {
       } else {
         buildWithYarn();
       }
-      const packed = packExcalidraw({ name: "excalidraw", outputDir: distDir });
+      const packed = packExcalidraw({ name: "excalidraw", outputDir: distDir, installer: withInstaller });
       artifact = packed;
       assert.equal(packed.binary, launchable(binaryPath, "excalidraw").executable);
       if (isMac) {
@@ -394,6 +397,13 @@ await check("stripped runtime build and Excalidraw pack", async () => {
     report.build.totalDurationMs = Number((performance.now() - totalStarted).toFixed(2));
   }
 });
+
+if (withInstaller) {
+  await check("native installer footprint", async () => {
+    report.installer = await measureInstaller(artifact, { windowsInstall });
+    return { kind: report.installer.kind, downloadBytes: report.installer.downloadBytes };
+  });
+}
 
 await check(
   isMac
