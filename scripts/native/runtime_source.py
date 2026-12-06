@@ -182,7 +182,7 @@ def build_app(cli, source, app):
     for key in ("SQUARK_SOURCE_DIR", "SQUARK_RUNTIME_BIN", "SQUARK_BIN"):
         env.pop(key, None)
     env["PYTHON3"] = str(app / "no-stylo-python")
-    subprocess.run([cli, "build", "--skip-app-build"], cwd=app, env=env, check=True, timeout=5400)
+    subprocess.run([cli, "build", "--no-installer", "--skip-app-build"], cwd=app, env=env, check=True, timeout=5400)
     print("Built the native-module app using the extracted runtime source.")
 
 

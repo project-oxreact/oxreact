@@ -31,7 +31,7 @@ fn project(dir: &Path, native: serde_json::Value) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_squark"));
     command
         .current_dir(dir)
-        .args(["build", "--skip-app-build"])
+        .args(["build", "--no-installer", "--skip-app-build"])
         .env_remove("SQUARK_RUNTIME_BIN")
         .env_remove("SQUARK_SOURCE_DIR")
         .env_remove("SQUARK_SOURCE_ARCHIVE")

@@ -146,6 +146,7 @@ export function runCounterBuildSmoke({
   const buildStart = performance.now();
   execOrThrow(squarkBin, [
     "build",
+    "--no-installer",
     counterDir,
     "--runtime",
     runtimeBin,

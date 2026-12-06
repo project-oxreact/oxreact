@@ -44,7 +44,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 app="$work/todomvc"
-timeout 150s target/debug/squark build apps/todomvc --developer-hooks --runtime target/debug/squark-runtime --out "$app"
+timeout 150s target/debug/squark build --no-installer apps/todomvc --developer-hooks --runtime target/debug/squark-runtime --out "$app"
 cat > "$work/hyprland.lua" <<'LUA'
 hl.monitor({ output = "WAYLAND-1", mode = "1280x800@60", position = "0x0", scale = 1 })
 hl.config({

@@ -96,6 +96,7 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
     let out = Command::new(squark_bin())
         .args([
             "build",
+            "--no-installer",
             app_dir.to_str().unwrap(),
             "--runtime",
             runtime.to_str().unwrap(),
@@ -153,6 +154,7 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
     let skip_out = Command::new(squark_bin())
         .args([
             "build",
+            "--no-installer",
             app_dir.to_str().unwrap(),
             "--skip-app-build",
             "--runtime",
@@ -204,6 +206,7 @@ const timer = setInterval(() => {
 
     let mut cli = Command::new(squark_bin())
         .arg("build")
+        .arg("--no-installer")
         .arg(app.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -263,6 +266,7 @@ fs.writeFileSync("build/index.html", `<!DOCTYPE html><p>${process.argv[2]}</p>`)
     let out = Command::new(squark_bin())
         .args([
             "build",
+            "--no-installer",
             app_dir.to_str().unwrap(),
             "--runtime",
             runtime.to_str().unwrap(),
@@ -296,6 +300,7 @@ fn squark_build_packages_real_vite_counter_app_with_placeholder_runtime() {
     let out = Command::new(squark_bin())
         .args([
             "build",
+            "--no-installer",
             counter_dir.to_str().unwrap(),
             "--runtime",
             runtime.to_str().unwrap(),
@@ -373,6 +378,7 @@ fn squark_build_resolves_cli_path_flags_against_cwd_and_writes_network_allow_man
         .current_dir(&tmp)
         .args([
             "build",
+            "--no-installer",
             "apps/nested",
             "--skip-app-build",
             "--config",
@@ -474,6 +480,7 @@ fn squark_build_writes_the_window_block_from_squark_config() {
         .current_dir(&tmp)
         .args([
             "build",
+            "--no-installer",
             "app",
             "--skip-app-build",
             "--runtime",
@@ -523,6 +530,7 @@ fn squark_build_skip_app_build_never_packs_a_previous_appended_runtime() {
     let first = Command::new(squark_bin())
         .args([
             "build",
+            "--no-installer",
             tmp.join("app").to_str().unwrap(),
             "--skip-app-build",
             "--dist",
@@ -552,6 +560,7 @@ fn squark_build_skip_app_build_never_packs_a_previous_appended_runtime() {
     let second = Command::new(squark_bin())
         .args([
             "build",
+            "--no-installer",
             tmp.join("app").to_str().unwrap(),
             "--skip-app-build",
             "--dist",
@@ -626,6 +635,7 @@ fn squark_build_packs_declared_assets_at_their_exact_paths() {
         .current_dir(&tmp)
         .args([
             "build",
+            "--no-installer",
             "app",
             "--skip-app-build",
             "--dist",
@@ -752,6 +762,7 @@ fn squark_build_embeds_icons_for_macos_windows_and_linux() {
         let out = Command::new(squark_bin())
             .args([
                 "build",
+                "--no-installer",
                 app.to_str().unwrap(),
                 "--skip-app-build",
                 "--runtime",
@@ -800,6 +811,7 @@ fn squark_build_embeds_icons_for_macos_windows_and_linux() {
         let out = Command::new(squark_bin())
             .args([
                 "build",
+                "--no-installer",
                 app.to_str().unwrap(),
                 "--skip-app-build",
                 "--runtime",
@@ -837,6 +849,7 @@ fn squark_build_embeds_icons_for_macos_windows_and_linux() {
     let out = Command::new(squark_bin())
         .args([
             "build",
+            "--no-installer",
             app.to_str().unwrap(),
             "--skip-app-build",
             "--runtime",

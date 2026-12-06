@@ -334,6 +334,27 @@ pub fn build_linux_png(icons: &ResolvedIcons) -> Result<Option<Vec<u8>>, CliErro
     Ok(icons.window_png.clone())
 }
 
+/// A square hicolor icon. The built-in icon is a small three-dot quark mark.
+#[cfg(target_os = "linux")]
+pub(crate) fn appimage_png(icons: Option<&ResolvedIcons>) -> Result<Vec<u8>, CliError> {
+    if let Some(png) = icons.map(build_linux_png).transpose()?.flatten() {
+        let img = image::load_from_memory_with_format(&png, ImageFormat::Png)
+            .map_err(|e| CliError::Usage(format!("invalid AppImage icon: {e}")))?;
+        return encode_png(&square_fit(&img, 256));
+    }
+    let mark = RgbaImage::from_fn(256, 256, |x, y| {
+        let dot = [(128, 70), (80, 160), (176, 160)]
+            .into_iter()
+            .any(|(cx, cy)| (x as i32 - cx).pow(2) + (y as i32 - cy).pow(2) <= 30 * 30);
+        image::Rgba(if dot {
+            [244, 236, 255, 255]
+        } else {
+            [60, 42, 101, 255]
+        })
+    });
+    encode_png(&mark)
+}
+
 /// Returns true when `runtime` starts with the ELF magic (`\x7fELF`).
 pub fn is_elf(runtime: &[u8]) -> bool {
     runtime.starts_with(b"\x7fELF")

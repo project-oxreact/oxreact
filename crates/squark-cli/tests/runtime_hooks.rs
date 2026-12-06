@@ -49,6 +49,7 @@ fn a_stripped_executable_reads_the_personalized_policy() {
         checked(
             Command::new(env!("CARGO_BIN_EXE_squark"))
                 .arg("build")
+                .arg("--no-installer")
                 .arg(dir.path())
                 .args(["--skip-app-build", "--dist"])
                 .arg(&web)
@@ -75,6 +76,7 @@ fn a_stripped_executable_reads_the_personalized_policy() {
         );
         let rejected = Command::new(env!("CARGO_BIN_EXE_squark"))
             .arg("build")
+            .arg("--no-installer")
             .arg(dir.path())
             .args(["--skip-app-build", "--dist"])
             .arg(&web)

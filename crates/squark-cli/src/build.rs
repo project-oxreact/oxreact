@@ -28,6 +28,7 @@ pub struct BuildOptions {
     pub skip_app_build: bool,
     pub include_sourcemaps: bool,
     pub developer_hooks: bool,
+    pub no_installer: bool,
 }
 
 /// Summary of a completed `squark build` run.
@@ -113,11 +114,30 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         prelude,
         icons: (!icons.is_empty()).then_some(icons),
     };
-    let pack = pack_directory_with(
+    // Serialize builds sharing an output directory through final publication.
+    // Locking the directory avoids leaving a lock file among the web assets.
+    #[cfg(target_os = "linux")]
+    let _output_lock = {
+        let dir = out_binary
+            .parent()
+            .ok_or_else(|| CliError::Usage("missing output directory".into()))?;
+        let lock = || -> std::io::Result<std::fs::File> {
+            std::fs::create_dir_all(dir)?;
+            let file = std::fs::File::open(dir)?;
+            file.lock()?;
+            Ok(file)
+        };
+        lock().map_err(|source| CliError::Io {
+            path: dir.to_owned(),
+            source,
+        })?
+    };
+    let (pack, artifacts) = pack_directory_with(
         &pack_options,
         raw_cfg.shell.as_ref(),
         Some(options.developer_hooks || raw_cfg.build.developer_hooks),
         Some(&distribution),
+        !options.no_installer,
     )?;
     let output = pack
         .output
@@ -130,7 +150,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         .expect("a build has a distribution target");
     Ok(BuildSummary {
         installer_output,
-        artifacts: Vec::new(),
+        artifacts,
         distribution,
         app_name,
         config_path: project.config_path,

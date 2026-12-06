@@ -13,5 +13,5 @@ elif [[ $# -ne 0 ]]; then
   exit 2
 fi
 cargo build "${args[@]}" -p squark-appimage
-digest=$(sha256sum "$dir/dist/squark-appimage")
+digest=$(sha256sum < "$dir/dist/squark-appimage")
 SQUARK_APPIMAGE_LAUNCHER_SHA256="${digest%% *}" cargo build "${args[@]}" -p squark-cli --bin squark
