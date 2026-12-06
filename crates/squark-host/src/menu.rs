@@ -44,8 +44,8 @@ pub(crate) enum Activation {
 /// (`KeyboardEvent.code`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Accelerator {
-    modifiers: Modifiers,
-    code: String,
+    pub(crate) modifiers: Modifiers,
+    pub(crate) code: String,
 }
 
 impl Accelerator {
