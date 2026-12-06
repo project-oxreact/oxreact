@@ -6,6 +6,7 @@ pub mod build;
 pub mod bundle;
 pub mod config;
 pub mod dev;
+pub mod distribution;
 pub mod error;
 pub mod html;
 pub mod icon;

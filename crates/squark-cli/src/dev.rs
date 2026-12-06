@@ -106,6 +106,7 @@ struct DevNativeManifest {
 
 #[derive(Debug, Serialize)]
 struct DevPackManifest<'a> {
+    distribution: crate::distribution::AppIdentity,
     version: u32,
     app_name: &'a str,
     entry_html: &'a str,
@@ -128,6 +129,7 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         source,
     })?;
     let project = ProjectConfig::load(&cwd, &options.project_dir, options.config_path.as_deref())?;
+    let distribution = crate::distribution::Distribution::resolve(&project)?;
     let (cfg_width, cfg_height) = project.window_size();
     let width = options.width.unwrap_or(cfg_width);
     let height = options.height.unwrap_or(cfg_height);
@@ -185,6 +187,7 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         &pack_path,
         &html,
         DevPackInput {
+            distribution: distribution.identity,
             app_name: report.app_name.as_deref().unwrap_or(&project.app_name),
             origin: &report.origin,
             hmr: &report.hmr,
@@ -498,6 +501,7 @@ fn read_launcher_report(work_dir: &Path) -> Result<LauncherReport, CliError> {
 }
 
 struct DevPackInput<'a> {
+    distribution: crate::distribution::AppIdentity,
     app_name: &'a str,
     origin: &'a str,
     hmr: &'a str,
@@ -536,6 +540,7 @@ fn write_dev_pack(
     }
 
     let manifest = DevPackManifest {
+        distribution: input.distribution,
         version: 1,
         app_name: input.app_name,
         entry_html: PACK_ENTRY_HTML,
@@ -624,6 +629,10 @@ mod tests {
 
     fn input<'a>(origin: &'a str, allow: Vec<String>) -> DevPackInput<'a> {
         DevPackInput {
+            distribution: crate::distribution::AppIdentity {
+                identifier: "org.example.counter".into(),
+                version: "1.2.3".into(),
+            },
             app_name: "counter",
             origin,
             hmr: "ws://127.0.0.1:5173/",
@@ -729,6 +738,10 @@ mod tests {
 
         let manifest = read_manifest(&pack).unwrap();
         assert_eq!(manifest["app_name"], "counter");
+        assert_eq!(
+            manifest["distribution"]["identifier"],
+            "org.example.counter"
+        );
         assert_eq!(manifest["entry_html"], PACK_ENTRY_HTML);
         assert_eq!(manifest["dev"]["origin"], "http://127.0.0.1:5173");
         assert_eq!(manifest["dev"]["hmr"], "ws://127.0.0.1:5173/");

@@ -72,7 +72,55 @@ export interface SquarkPrelude {
   globals?: Record<string, unknown>;
 }
 
+export interface SquarkDistributionConfig {
+  identifier?: string;
+  version?: string;
+  displayName?: string;
+  publisher?: string;
+  licenseFile?: string;
+  categories?: string[];
+  macOS?: { buildNumber?: string };
+}
+
+function validateDistribution(d: SquarkDistributionConfig): void {
+  if (!d || typeof d !== "object" || Array.isArray(d)) {
+    throw new TypeError("squark.config.distribution must be an object");
+  }
+  const id = d.identifier;
+  if (id !== undefined && (typeof id !== "string" || id.length > 128 || /[^A-Za-z0-9.-]/.test(id) || !id.includes(".") ||
+      !id.split(".").every(s => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(s)))) {
+    throw new TypeError("distribution.identifier must be a dotted ASCII app ID of at most 128 characters");
+  }
+  if (d.version !== undefined) {
+    const match = typeof d.version === "string" &&
+      /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(d.version);
+    if (!match || match[0] !== d.version || match.slice(1, 4).some(n => BigInt(n) > 0xffffffffffffffffn) ||
+        match[4]?.split(".").some(n => /^0\d+$/.test(n))) {
+      throw new TypeError("distribution.version must be a full SemVer version");
+    }
+  }
+  for (const key of ["displayName", "publisher", "licenseFile"] as const) {
+    const value = d[key];
+    if (value !== undefined && (typeof value !== "string" || !value.trim() || /\p{Cc}/u.test(value))) {
+      throw new TypeError(`distribution.${key} must contain nonempty single-line text`);
+    }
+  }
+  if (d.categories !== undefined && (!Array.isArray(d.categories) || !d.categories.length ||
+      !d.categories.every(token => typeof token === "string" && token.length > 0 && !/[^A-Za-z0-9-]/.test(token)))) {
+    throw new TypeError("distribution.categories must be a nonempty list of desktop category tokens");
+  }
+  if (d.macOS !== undefined && (!d.macOS || typeof d.macOS !== "object" || Array.isArray(d.macOS))) {
+    throw new TypeError("distribution.macOS must be an object");
+  }
+  const build = d.macOS?.buildNumber;
+  if (build !== undefined && (typeof build !== "string" || /[^.0-9]/.test(build) || !/^\d+(?:\.\d+){0,2}$/.test(build) ||
+      build.split(".").some(n => BigInt(n) > 0xffffffffffffffffn))) {
+    throw new TypeError("distribution.macOS.buildNumber must have one to three numeric components");
+  }
+}
+
 export interface SquarkConfig {
+  distribution?: SquarkDistributionConfig;
   primaryWindowLabel?: string;
   name?: string;
   /** App icon file relative to the config file (PNG recommended; `.icns` and `.ico` pass through). */
@@ -88,6 +136,15 @@ export interface SquarkConfig {
 }
 
 export interface ResolvedSquarkConfig {
+  distribution: {
+    identifier: string;
+    version: string;
+    displayName: string;
+    publisher: string | null;
+    licenseFile: string | null;
+    categories: string[];
+    macOS: { buildNumber: string };
+  };
   name: string;
   icon: string | null;
   configPath: string | null;
@@ -136,6 +193,7 @@ export function validateConfig(config: unknown): asserts config is SquarkConfig 
     throw new TypeError("squark.config must export a plain object");
   }
   const c = config as SquarkConfig;
+  if (c.distribution !== undefined) validateDistribution(c.distribution);
   if (c.name !== undefined && (typeof c.name !== "string" || c.name.trim() === "")) {
     throw new TypeError("squark.config.name must be a non-empty string");
   }
@@ -232,19 +290,9 @@ function sanitizeBinaryName(raw: string): string {
   return cleaned || "squark-app";
 }
 
-function inferProjectName(projectDir: string): string {
-  const pkgPath = path.join(projectDir, "package.json");
-  if (fs.existsSync(pkgPath)) {
-    try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { name?: unknown };
-      if (typeof pkg.name === "string" && pkg.name.trim() !== "") {
-        return sanitizeBinaryName(pkg.name.trim());
-      }
-    } catch {
-      // Fall back to directory name.
-    }
-  }
-  return sanitizeBinaryName(path.basename(projectDir));
+function packageMetadata(dir: string): { name?: string; version?: string; author?: string | { name?: string } } {
+  const filename = path.join(dir, "package.json");
+  return fs.existsSync(filename) ? JSON.parse(fs.readFileSync(filename, "utf8")) : {};
 }
 
 export function findConfigFile(projectDir: string, explicitPath?: string | null): string | null {
@@ -291,11 +339,29 @@ export async function resolveConfig(
   const configPath = findConfigFile(absDir, options.configPath);
   const raw: SquarkConfig = configPath ? await loadRawConfig(configPath) : {};
 
-  const name = raw.name ? sanitizeBinaryName(raw.name) : inferProjectName(absDir);
+  const pkg = packageMetadata(absDir);
+  const name = sanitizeBinaryName(raw.name ?? (typeof pkg.name === "string" && pkg.name.trim() || path.basename(absDir)));
+  if (name === "." || name === "..") throw new TypeError("app name must name an executable file");
   const title = raw.window?.title ?? name;
+  const cfg = raw.distribution ?? {};
+  const suffix = name.replace(/[^a-zA-Z0-9-]/g, "-").replace(/^-+|-+$/g, "") || "app";
+  const version = cfg.version ?? pkg.version ?? "1.0.0";
+  const author = typeof pkg.author === "string" ? pkg.author : pkg.author?.name;
+  const distribution = {
+    identifier: cfg.identifier ?? `app.strange-quark.${suffix}`,
+    version,
+    displayName: cfg.displayName ?? title,
+    publisher: cfg.publisher ?? (author?.split(/[<(]/)[0].trim() || null),
+    categories: cfg.categories ?? ["Utility"],
+    licenseFile: cfg.licenseFile === undefined ? null : path.resolve(configPath ? path.dirname(configPath) : absDir, cfg.licenseFile),
+    macOS: { buildNumber: cfg.macOS?.buildNumber ?? (typeof version === "string" ? version.split(/[+-]/)[0] : "") },
+  };
+  validateDistribution({ ...distribution, publisher: distribution.publisher ?? undefined, licenseFile: distribution.licenseFile ?? undefined });
+  if (distribution.licenseFile) new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(distribution.licenseFile));
 
   return {
     name,
+    distribution,
     icon: raw.icon ?? null,
     configPath,
     window: {

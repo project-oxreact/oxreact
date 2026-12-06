@@ -81,6 +81,7 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
         app_dir.join("squark.config.ts"),
         r#"export default {
   name: "sample-native",
+  distribution: { identifier: "org.example.Sample", version: "2.5.1-rc.2+ci.19" },
   window: { resizable: false },
   build: {
     command: "node build.mjs",
@@ -141,6 +142,9 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
     assert!(paths.contains(&"/assets/main.js"));
     let manifest = read_manifest_from_binary(&out_exe);
     assert_eq!(manifest["window"]["resizable"], false);
+    assert_eq!(manifest["version"], 1);
+    assert_eq!(manifest["distribution"]["identifier"], "org.example.Sample");
+    assert_eq!(manifest["distribution"]["version"], "2.5.1-rc.2+ci.19");
     let doc = info.document.unwrap();
     assert_eq!(doc.scripts.len(), 2);
 
@@ -744,7 +748,7 @@ fn squark_build_embeds_icons_for_macos_windows_and_linux() {
     assert!(linux_desktop.is_file());
     let desktop_text = fs::read_to_string(&linux_desktop).unwrap();
     assert!(desktop_text.contains("Name=Icon App\n"));
-    assert!(desktop_text.contains("StartupWMClass=icon-app\n"));
+    assert!(desktop_text.contains("StartupWMClass=app.strange-quark.icon-app\n"));
     assert!(desktop_text.contains("icon-app.png\n"));
     let elf_info = inspect_path(&elf_out).unwrap();
     let elf_pack = elf_info.pack.unwrap();

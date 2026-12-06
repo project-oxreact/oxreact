@@ -34,6 +34,7 @@ pub struct BuildOptions {
 #[derive(Clone, Debug)]
 pub struct BuildSummary {
     pub app_name: String,
+    pub distribution: crate::distribution::Distribution,
     pub config_path: Option<PathBuf>,
     pub web_dir: PathBuf,
     /// The app as shipped: a single binary, or a `.app` bundle on macOS.
@@ -52,6 +53,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
     })?;
     let project = ProjectConfig::load(&cwd, &options.project_dir, options.config_path.as_deref())?;
     let project_dir = project.dir.clone();
+    let distribution = crate::distribution::Distribution::resolve(&project)?;
     let raw_cfg = &project.raw;
     let app_name = project.app_name.clone();
 
@@ -115,6 +117,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
             icons: (!icons.is_empty()).then_some(icons),
         },
         Some(options.developer_hooks || raw_cfg.build.developer_hooks),
+        Some(&distribution),
     )?;
     let output = pack
         .output
@@ -122,6 +125,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         .expect("pack_directory writes a runtime output when given out_binary and a runtime");
 
     Ok(BuildSummary {
+        distribution,
         app_name,
         config_path: project.config_path,
         web_dir,

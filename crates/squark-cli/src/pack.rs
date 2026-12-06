@@ -361,6 +361,8 @@ struct PackNativeManifest<'a> {
 
 #[derive(Serialize)]
 struct PackManifest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    distribution: Option<&'a crate::distribution::AppIdentity>,
     version: u32,
     app_name: &'a str,
     entry_html: &'a str,
@@ -374,12 +376,13 @@ struct PackManifest<'a> {
 
 /// Packs a web directory into a `.sqpak` archive and optionally appends it to a runtime binary.
 pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
-    pack_with_policy(options, None)
+    pack_with_policy(options, None, None)
 }
 
 pub(crate) fn pack_with_policy(
     options: &PackOptions,
     developer_hooks: Option<bool>,
+    distribution: Option<&crate::distribution::Distribution>,
 ) -> Result<PackSummary, CliError> {
     if options.out_binary.is_some() && options.runtime_binary.is_none() {
         return Err(CliError::Usage(
@@ -429,6 +432,7 @@ pub(crate) fn pack_with_policy(
         allow: &options.network_allow,
     });
     let manifest_bytes = serde_json::to_vec_pretty(&PackManifest {
+        distribution: distribution.map(|d| &d.identity),
         version: 1,
         app_name: &app_name,
         entry_html: &entry_html_pack_path,
@@ -596,7 +600,8 @@ pub(crate) fn pack_with_policy(
                 &sqpak,
                 &crate::bundle::BundleInfo {
                     name,
-                    display_name,
+                    display_name: distribution.map_or(display_name, |d| &d.display_name),
+                    distribution,
                     icon_icns: icon_icns.as_deref(),
                 },
                 if developer_hooks.is_some() {
@@ -628,8 +633,8 @@ pub(crate) fn pack_with_policy(
             {
                 crate::icon::write_linux_desktop_files(
                     &written.executable,
-                    name,
-                    display_name,
+                    distribution.map_or(name, |d| &d.identity.identifier),
+                    distribution.map_or(display_name, |d| &d.display_name),
                     &linux_png,
                 )?;
             }

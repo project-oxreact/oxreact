@@ -145,3 +145,23 @@ test("defineConfig and resolveConfig handle icon and window.icon", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("distribution resolves app identity and preserves prerelease and build metadata", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sq-distribution-"));
+  try {
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({
+      name: "@acme/notes_ui", version: "2.4.0-rc.1+build.7", author: { name: "Acme" },
+    }));
+    assert.deepEqual((await resolveConfig(dir)).distribution, {
+      identifier: "app.strange-quark.notes-ui", displayName: "notes_ui", publisher: "Acme",
+      version: "2.4.0-rc.1+build.7", macOS: { buildNumber: "2.4.0" }, categories: ["Utility"], licenseFile: null,
+    });
+    for (const distribution of [
+      { identifier: "org..app" }, { identifier: "org." + "x".repeat(125) },
+      { version: "01.0.0" }, { version: "1.0.0-01" }, { categories: ["Utility;Game"] },
+      { macOS: { buildNumber: "2.4.0-rc" } }, { displayName: "two\nlines" },
+    ]) assert.throws(() => defineConfig({ distribution }), TypeError);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

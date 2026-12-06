@@ -30,6 +30,8 @@ pub struct RawAssetConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawSquarkConfig {
+    #[serde(default)]
+    pub distribution: crate::distribution::DistributionConfig,
     pub primary_window_label: Option<String>,
     pub name: Option<String>,
     pub icon: Option<String>,
@@ -177,7 +179,7 @@ impl ProjectConfig {
             .unwrap_or_else(|| self.app_name.clone())
     }
 
-    fn config_base_dir(&self) -> &Path {
+    pub(crate) fn config_base_dir(&self) -> &Path {
         self.config_path
             .as_deref()
             .and_then(Path::parent)
