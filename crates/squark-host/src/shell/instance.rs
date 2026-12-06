@@ -26,8 +26,8 @@ use super::activation::Launch;
 #[cfg(windows)]
 #[path = "instance/windows.rs"]
 mod platform;
-#[cfg(target_os = "linux")]
-#[path = "instance/linux.rs"]
+#[cfg(unix)]
+#[path = "instance/unix.rs"]
 mod platform;
 
 const DEADLINE: Duration = Duration::from_secs(4);
@@ -317,7 +317,12 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(key(format!("{:?}", nonce().unwrap())));
+            // Darwin's per-user TMPDIR can exceed sockaddr_un.sun_path.
+            #[cfg(target_os = "macos")]
+            let root = Path::new("/tmp").to_owned();
+            #[cfg(not(target_os = "macos"))]
+            let root = std::env::temp_dir();
+            let dir = root.join(key(format!("{:?}", nonce().unwrap())));
             platform::private_dir(&dir).unwrap();
             Self(dir)
         }

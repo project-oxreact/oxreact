@@ -66,7 +66,9 @@ issue that says exactly what you need.
   at the crate root. `squark-mirror` opts in only in the module that
   implements Stylo's DOM traits. In `squark-host`, narrow `unsafe` opt-ins are
   limited to: the Windows named-pipe transport (`control/pipe.rs`) for Win32
-  calls std does not wrap; Windows `window/win32_menu.rs` to attach and detach
+  calls std does not wrap; the macOS Launch Services receiver
+  (`window/apple_events.rs`) to initialize its Objective-C subclass and register
+  its URL and document selectors with `NSAppleEventManager`; Windows `window/win32_menu.rs` to attach and detach
   a muda menu on the live winit HWND on its owning thread; Linux
   `drop_wayland.rs` to attach a private `wl_data_device` queue to winit's
   `wl_display` and read `wl_surface` object IDs; and Windows/macOS

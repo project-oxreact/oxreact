@@ -72,6 +72,24 @@ impl Associations {
             .collect()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn apple_event_types(&self) -> (bool, bool) {
+        (
+            !self.url_schemes.is_empty(),
+            !self.file_associations.is_empty(),
+        )
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn accepts_desktop(&self, target: &Target) -> bool {
+        match target {
+            Target::Url(text) => {
+                Url::parse(text).is_ok_and(|url| self.url_schemes.iter().any(|s| s == url.scheme()))
+            }
+            Target::File(path) => self.accepts_file(path),
+        }
+    }
+
     fn classify(&self, operand: &Path, cwd: &Path) -> Option<Target> {
         if operand.as_os_str().is_empty() {
             return None;
@@ -103,17 +121,19 @@ impl Associations {
     }
 
     fn file(&self, path: PathBuf) -> Option<Target> {
-        let ext = path.extension()?.to_str()?;
-        if !path.is_absolute()
-            || !self
+        self.accepts_file(&path).then_some(Target::File(path))
+    }
+
+    fn accepts_file(&self, path: &Path) -> bool {
+        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+            return false;
+        };
+        path.is_absolute()
+            && self
                 .file_associations
                 .iter()
                 .flat_map(|ty| &ty.extensions)
                 .any(|expected| expected.eq_ignore_ascii_case(ext))
-        {
-            return None;
-        }
-        Some(Target::File(path))
     }
 }
 
