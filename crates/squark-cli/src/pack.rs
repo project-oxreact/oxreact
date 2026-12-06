@@ -613,6 +613,14 @@ pub(crate) fn pack_directory_with(
             .as_ref()
             .map_or(name, |window| window.title.as_str());
         if crate::bundle::is_mach_o(&runtime_bytes) {
+            if let Some(auxiliary) = &options.out_sqpak {
+                let bundle = crate::bundle::bundle_path(out_binary);
+                let disk = installer_output
+                    .as_ref()
+                    .filter(|_| installer)
+                    .map(|plan| plan.path.as_path());
+                check_bundle_outputs(auxiliary, &bundle, disk)?;
+            }
             let icon_icns = options
                 .icons
                 .as_ref()
@@ -825,6 +833,44 @@ fn has_pack_trailer(path: &Path) -> Result<bool, CliError> {
             path: path.to_owned(),
             source,
         })
+}
+
+// Resolve symlinked parents even when the rest of the output path is new.
+fn check_bundle_outputs(
+    auxiliary: &Path,
+    bundle: &Path,
+    disk: Option<&Path>,
+) -> Result<(), CliError> {
+    fn resolve(path: &Path) -> Result<PathBuf, CliError> {
+        let absolute = std::path::absolute(path).map_err(|source| CliError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+        let mut resolved = PathBuf::new();
+        for component in absolute.components() {
+            if component == std::path::Component::ParentDir {
+                resolved.pop();
+            } else {
+                resolved.push(component);
+                match fs::canonicalize(&resolved) {
+                    Ok(path) => resolved = path,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(source) => {
+                        return Err(CliError::Io {
+                            path: resolved,
+                            source,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(resolved)
+    }
+    let aux = resolve(auxiliary)?;
+    if aux.starts_with(resolve(bundle)?) || disk.map(resolve).transpose()?.as_ref() == Some(&aux) {
+        return Err(CliError::Usage("the standalone sqpak output must be outside the signed bundle and separate from the disk image".into()));
+    }
+    Ok(())
 }
 
 fn normalize_output_path(path: &Path) -> Result<PathBuf, std::io::Error> {

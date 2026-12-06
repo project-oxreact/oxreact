@@ -85,6 +85,10 @@ with tempfile.TemporaryDirectory(prefix="sq dmg ") as temp:
         run("hdiutil", "detach", mount)
     saved = (digest(disk), digest(bundle / "Contents/Resources/app.sqpak"))
     (web / "index.html").write_text("<title>New version</title>")
+    for conflict in [bundle / "Contents/Resources/app.sqpak", disk]:
+        result = run(*build, "--sqpak-out", conflict, env=clean, check=False)
+        assert result.returncode and b"standalone sqpak output" in result.stderr, result.stderr
+        assert saved == (digest(disk), digest(bundle / "Contents/Resources/app.sqpak"))
     # Exercise the configured Developer ID and notary branches offline. Sign
     # with a real ad-hoc identity locally and simulate the service response.
     tools = root / "tools"

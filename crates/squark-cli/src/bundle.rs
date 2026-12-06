@@ -42,9 +42,10 @@ pub struct BundleInfo<'a> {
     pub name: &'a str,
     /// The name Finder, the Dock and the menu bar show.
     pub display_name: &'a str,
+    /// Platform registrations from the resolved shell config.
+    pub shell: Option<&'a crate::config::shell::ShellConfig>,
     /// Optional `.icns` bytes written to `Contents/Resources/AppIcon.icns` and
     /// referenced by `CFBundleIconFile` before signing.
-    pub shell: Option<&'a crate::config::shell::ShellConfig>,
     pub icon_icns: Option<&'a [u8]>,
     pub distribution: Option<&'a crate::distribution::Distribution>,
 }
