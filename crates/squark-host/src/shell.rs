@@ -7,6 +7,9 @@ pub(crate) mod launches;
 pub(crate) mod notifications;
 #[cfg(target_os = "linux")]
 pub(crate) mod shortcuts;
+#[cfg(any(target_os = "macos", windows))]
+#[path = "shell/shortcuts/desktop.rs"]
+pub(crate) mod shortcuts;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
 #[cfg(any(target_os = "macos", windows))]

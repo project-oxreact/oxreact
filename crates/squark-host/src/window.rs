@@ -199,6 +199,22 @@ pub(crate) fn run_window_detailed(
     } else {
         None
     };
+    #[cfg(any(target_os = "macos", windows))]
+    let shortcuts = if request.test_control.is_none() {
+        let proxy = events.create_proxy();
+        crate::shell::shortcuts::Controller::new(move |message| {
+            proxy
+                .send_event(Event::DesktopShortcut(message))
+                .map_err(|closed| {
+                    let Event::DesktopShortcut(message) = closed.0 else {
+                        unreachable!()
+                    };
+                    message
+                })
+        })
+    } else {
+        None
+    };
     #[cfg(target_os = "linux")]
     let tray = if request.test_control.is_none() {
         let proxy = events.create_proxy();
@@ -224,7 +240,6 @@ pub(crate) fn run_window_detailed(
         })
     });
     let mut app = App {
-        #[cfg(target_os = "linux")]
         shortcuts,
         tray,
         #[cfg(any(target_os = "macos", windows))]
@@ -293,10 +308,7 @@ pub(crate) fn run_window_detailed(
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     drop(app.notifications.take());
-    #[cfg(target_os = "linux")]
-    {
-        drop(app.shortcuts.take());
-    }
+    drop(app.shortcuts.take());
     #[cfg(any(target_os = "macos", windows))]
     drop(app.tray_items);
     drop(app.tray.take());
@@ -452,10 +464,11 @@ impl OpenReply {
 }
 
 enum Event {
-    #[cfg(target_os = "linux")]
     Shortcut(AppWindowId, squark_types::native::ShortcutEvent),
     #[cfg(any(target_os = "macos", windows))]
     DesktopTray(crate::shell::tray::Command),
+    #[cfg(any(target_os = "macos", windows))]
+    DesktopShortcut(crate::shell::shortcuts::Message),
     Tray(AppWindowId, crate::shell::tray::Delivery),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Notification(
@@ -662,6 +675,8 @@ struct App {
     shortcuts: Option<Arc<crate::shell::shortcuts::Service>>,
     #[cfg(any(target_os = "macos", windows))]
     tray_items: crate::shell::tray::Items,
+    #[cfg(any(target_os = "macos", windows))]
+    shortcuts: Option<crate::shell::shortcuts::Controller>,
     tray: Option<Arc<crate::shell::tray::Service>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     notifications: Option<crate::shell::notifications::Service>,
@@ -897,6 +912,13 @@ impl App {
             context.shortcuts = self.shortcuts.as_ref().map(Arc::downgrade);
         }
         context.tray = self.tray.as_ref().map(Arc::downgrade);
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            context.shortcuts = self
+                .shortcuts
+                .as_ref()
+                .map(|ctrl| Arc::downgrade(&ctrl.service));
+        }
         context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial());
         let context = Arc::new(context);
         let address = self
@@ -987,8 +1009,7 @@ impl App {
             drops.unregister_window(address);
         }
         if let Some(mut window) = self.windows.remove(address) {
-            #[cfg(target_os = "linux")]
-            if let Some(shortcuts) = &self.shortcuts {
+            if let Some(shortcuts) = &mut self.shortcuts {
                 shortcuts.retire(address.id());
             }
             #[cfg(target_os = "linux")]
@@ -1228,7 +1249,15 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "macos", windows))]
+            Event::DesktopShortcut(message) => {
+                if let Some(controller) = &mut self.shortcuts {
+                    let events = &self.proxy;
+                    controller.handle(message, |window, event| {
+                        let _ = events.send_event(Event::Shortcut(window, event));
+                    });
+                }
+            }
             Event::Shortcut(owner, event) => {
                 if let Ok(address) = self.windows.lookup(Some(owner))
                     && let Some(window) = self.windows.get_mut(address)
