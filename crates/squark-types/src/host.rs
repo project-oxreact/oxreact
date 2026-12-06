@@ -10,9 +10,7 @@ use crate::{
 
 pub use crate::journal::ListenerFlags;
 
-/// A top-level window's stable identity within its app, independent of OS handles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AppWindowId(pub std::num::NonZeroU64);
+pub use crate::native::AppWindowId;
 
 /// A message-only window proxy's host handle. Closing goes through the
 /// owning window's close handlers and respects script-close eligibility.
@@ -79,16 +77,6 @@ pub trait WindowContext: Send + Sync {
         target: &str,
         noopener: bool,
     ) -> Result<Arc<dyn AuxiliaryWindow>, HostError>;
-}
-
-impl AppWindowId {
-    pub const PRIMARY: Self = Self(std::num::NonZeroU64::MIN);
-}
-
-impl fmt::Display for AppWindowId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

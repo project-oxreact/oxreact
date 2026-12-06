@@ -4040,8 +4040,6 @@ dependencies = [
  "serde",
  "serde_json",
  "squark-native-macros",
- "squark-net",
- "squark-types",
  "tokio",
 ]
 
@@ -4063,6 +4061,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-native-certs",
+ "squark-native",
  "tokio",
  "tokio-tungstenite",
  "url",
@@ -4137,6 +4136,9 @@ dependencies = [
 [[package]]
 name = "squark-types"
 version = "0.4.0"
+dependencies = [
+ "squark-native",
+]
 
 [[package]]
 name = "stable_deref_trait"

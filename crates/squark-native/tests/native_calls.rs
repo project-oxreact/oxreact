@@ -11,10 +11,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use squark_native::bridge::{NativeCall, NativeDispatcher, NativeEvents, NativeHost};
 use squark_native::{
     App, CloseRequest, DialogRequest, Module, State, WindowOp, dispatcher, export, handlers,
 };
-use squark_types::native::{NativeCall, NativeDispatcher, NativeEvents, NativeHost};
 
 #[derive(Default)]
 struct Counter(AtomicUsize);
@@ -157,6 +157,10 @@ fn commands_run_with_camel_case_args_state_events_and_errors() {
     let host = Arc::new(Host::default());
     dispatcher.start(host.clone(), &["demo".into(), "missing".into()]);
     assert_eq!(setups.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        dispatcher.app().runtime().id(),
+        squark_native::shared_runtime().unwrap().id()
+    );
     assert_eq!(dispatcher.modules(), ["demo"]);
     let events = Arc::new(Events::default());
     dispatcher.attach(events.clone());
@@ -381,8 +385,8 @@ fn native_commands_menus_and_events_keep_their_window() {
 
 #[tokio::test]
 async fn named_windows_resolve_after_presentation_and_leave_lookup_on_close() {
+    use squark_native::bridge::OpenWindowReply;
     use squark_native::{AppWindowId, WindowOptions};
-    use squark_types::native::OpenWindowReply;
     struct HostWindow(&'static str, mpsc::Sender<(WindowOptions, OpenWindowReply)>);
     impl NativeHost for HostWindow {
         fn label(&self) -> Option<&str> {

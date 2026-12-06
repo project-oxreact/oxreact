@@ -7,18 +7,28 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+readme = "README.md"
+keywords = ["desktop", "native", "javascript"]
+categories = ["api-bindings"]
+
+[features]
+default = ["modules"]
+modules = ["dep:serde", "dep:serde_json", "dep:squark-native-macros", "io-runtime", "tokio/sync"]
+io-runtime = ["dep:tokio", "tokio/rt-multi-thread", "tokio/net", "tokio/time"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-squark-native-macros = { version = "=0.4.0", path = "../squark-native-macros" }
-squark-net = { version = "=0.4.0", path = "../squark-net" }
-squark-types.workspace = true
-tokio = { version = "1", features = ["rt", "sync"] }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+squark-native-macros = { version = "=0.4.0", path = "../squark-native-macros", optional = true }
+tokio = { version = "1", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }
+
+[[test]]
+name = "native_calls"
+required-features = ["modules"]
 
 [lints]
 workspace = true
