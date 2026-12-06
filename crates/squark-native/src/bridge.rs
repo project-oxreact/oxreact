@@ -342,8 +342,11 @@ pub trait NativeDispatcher: Send + Sync {
     /// loop).
     fn menu(&self, _id: &str) {}
     /// Deliver a process shell event to enabled modules. The callback runs on
-    /// the host event loop and must return promptly.
-    fn shell_event(&self, _event: &ShellEvent) {}
+    /// the host event loop and must return promptly. Return true only if a
+    /// matching handler in an enabled module completed successfully.
+    fn shell_event(&self, _event: &ShellEvent) -> bool {
+        false
+    }
     /// The app is ending: the window closed or the app exited. Called once,
     /// after the page has stopped, so modules can stop child processes.
     fn exit(&self) {}
