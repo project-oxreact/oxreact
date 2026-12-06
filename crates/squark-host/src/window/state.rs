@@ -356,7 +356,7 @@ impl WindowState {
 
     /// Flush this window's state before it retires or the app exits.
     pub(super) fn save_state_now(&mut self) {
-        let _ = self.window_state.save_now();
+        let _ = self.window_state.save_now(&self.window);
     }
 
     pub(super) fn save_state_request(&mut self) -> Result<ShellValue, ShellError> {
@@ -364,7 +364,7 @@ impl WindowState {
             return Err(ShellError::Unsupported);
         }
         self.window_state
-            .save_now()
+            .save_now(&self.window)
             .map(|()| ShellValue::Done)
             .map_err(|error| ShellError::Failed(error.to_string()))
     }
@@ -867,7 +867,7 @@ impl WindowState {
         }
         // The tracker reports the first storage error without blocking the
         // window.
-        let _ = self.window_state.flush_due(now);
+        let _ = self.window_state.flush_due(&self.window, now);
         let next = self.redraw_at;
         #[cfg(windows)]
         let next = next.into_iter().chain(self.commit_deadline).min();

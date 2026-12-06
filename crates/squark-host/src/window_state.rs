@@ -262,17 +262,19 @@ impl Tracker {
     }
 
     /// Write a due debounced snapshot. `None` means no write was due.
-    pub(crate) fn flush_due(&mut self, now: Instant) -> Option<io::Result<()>> {
+    pub(crate) fn flush_due(&mut self, window: &Window, now: Instant) -> Option<io::Result<()>> {
         if self.dirty.is_some_and(|deadline| deadline <= now) {
             self.dirty = None;
+            self.observe(window, now, false);
             Some(self.save())
         } else {
             None
         }
     }
 
-    pub(crate) fn save_now(&mut self) -> io::Result<()> {
+    pub(crate) fn save_now(&mut self, window: &Window) -> io::Result<()> {
         self.dirty = None;
+        self.observe(window, Instant::now(), false);
         self.save()
     }
 
@@ -376,7 +378,7 @@ fn normal_bounds(window: &Window) -> Option<NormalBounds> {
         return None;
     }
     let position = window.outer_position().ok();
-    let monitor = window.current_monitor();
+    let monitor = window_monitor(window, position);
     let relative = position.zip(monitor.as_ref()).map(|(position, monitor)| {
         let origin = monitor.position();
         [
@@ -394,7 +396,7 @@ fn normal_bounds(window: &Window) -> Option<NormalBounds> {
 }
 
 fn monitor_hint(window: &Window) -> Option<MonitorHint> {
-    let monitor = window.current_monitor()?;
+    let monitor = window_monitor(window, window.outer_position().ok())?;
     let position = monitor.position();
     let size = monitor.size();
     Some(MonitorHint {
@@ -405,6 +407,48 @@ fn monitor_hint(window: &Window) -> Option<MonitorHint> {
         height: size.height,
         scale: monitor.scale_factor(),
     })
+}
+
+/// `current_monitor` can be empty before the compositor reports the output
+/// (Wayland), so fall back to the monitor under the window's outer position.
+fn window_monitor(
+    window: &Window,
+    position: Option<winit::dpi::PhysicalPosition<i32>>,
+) -> Option<MonitorHandle> {
+    if let Some(monitor) = window.current_monitor() {
+        return Some(monitor);
+    }
+    let monitors: Vec<_> = window.available_monitors().collect();
+    let Some(position) = position else {
+        return monitors.first().cloned();
+    };
+    let contains = |monitor: &MonitorHandle| {
+        let origin = monitor.position();
+        let size = monitor.size();
+        let x = i64::from(position.x);
+        let y = i64::from(position.y);
+        x >= i64::from(origin.x)
+            && y >= i64::from(origin.y)
+            && x < i64::from(origin.x) + i64::from(size.width)
+            && y < i64::from(origin.y) + i64::from(size.height)
+    };
+    monitors
+        .iter()
+        .find(|monitor| contains(monitor))
+        .or_else(|| {
+            monitors.iter().min_by_key(|monitor| {
+                let origin = monitor.position();
+                let size = monitor.size();
+                let center = [
+                    i64::from(origin.x) + i64::from(size.width) / 2,
+                    i64::from(origin.y) + i64::from(size.height) / 2,
+                ];
+                let dx = center[0] - i64::from(position.x);
+                let dy = center[1] - i64::from(position.y);
+                dx * dx + dy * dy
+            })
+        })
+        .cloned()
 }
 
 /// Tauri window-state flags. The values deliberately match
