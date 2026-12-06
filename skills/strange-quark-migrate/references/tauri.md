@@ -68,13 +68,18 @@ its optional Tauri compatibility module:
 | `tauri_plugin_dialog` from Rust | `squark-tauri`'s `DialogExt` (`"*"` filters mean "any file") | mechanical |
 | `tauri_plugin_opener` `open_url` from Rust | `squark-tauri`'s `OpenerExt` (http, https and mailto only; `open_path` errors) | mechanical |
 | `plugin-clipboard-manager` text, `plugin-opener` `open_url`, `webview.setZoom`, `plugin-process` `restart`/`exit` | Handled by `@strange-quark/tauri` | mechanical |
-| `plugin-window-state` `save_window_state` and `restore_state` | Persisted size, position, maximized and fullscreen. `StateFlags` visibility and decorations are ignored, and a mask selecting only those is rejected | mechanical |
+| `plugin-window-state` `save_window_state` and `restore_state` | Enable `shell.windowState`. Restore size, position, maximized and fullscreen by flag; Wayland controls placement. `StateFlags` visibility and decorations are ignored, and a mask selecting only those is rejected | mechanical |
 | `plugin-http` `fetch` | Global `fetch` with `network.allow`, or the core's own client | mechanical |
 | `on_window_event` close interception | `Module::on_close_requested` + `window.destroy()` / `app.window().close()` | mechanical |
 | `RunEvent::Exit` cleanup | `Module::on_exit` | mechanical |
-| `plugin-updater`, tray, global shortcuts, deep links | Not available; the shim rejects them, so the app's error path runs | stub |
-| Native menus (`tauri::menu` builders, `set_menu`, `on_menu_event`) | `squark-tauri`'s `menu`, `AppHandle::set_menu`, `Module::on_menu`. Accelerators run when the page leaves the key alone, as in Chromium. No bar is drawn on Linux yet, so the menu's items are reachable only by their accelerators | behavioural |
-| Custom URI schemes, `convertFileSrc` loads in iframes | Custom-scheme documents load as empty opaque content | stub |
+| `@tauri-apps/plugin-deep-link` | Keep `getCurrent()` for startup URLs and `onOpenUrl(fn)` for later opens. Declare schemes in `shell.urlSchemes`. Dynamic registration and registration queries reject | mechanical for declared schemes |
+| `@tauri-apps/api/tray` | Keep `TrayIcon.new({id, icon, tooltip, action})`, `setIcon`, `setTooltip` and `close`. Use the app icon or an absolute packed PNG path. JS menu resources and visibility controls are unsupported. Rust cores can pass a menu to `tauri::tray::TrayIconBuilder` | behavioural |
+| `@tauri-apps/plugin-notification` | Keep `isPermissionGranted`, `requestPermission` and `sendNotification` (title, body, icon, silent). Test with the target desktop's notification service and installation identity | mechanical for this subset |
+| `@tauri-apps/plugin-global-shortcut` | Keep `register`, `unregister`, `unregisterAll` and `isRegistered`. The handler receives press and release events. Wayland needs the GlobalShortcuts portal | mechanical for this subset |
+| Single-instance startup plugin | Set `shell.singleInstance: true`, or declare URL or file associations, and register the Rust module callback with `tauri::single_instance::on_second_launch` | behavioural |
+| `@tauri-apps/plugin-updater` | Keep `check`, `download`, `install` and `downloadAndInstall`. Configure `updater.endpoint` and `updater.publicKeys` and publish ML-DSA-65 signed releases. Tauri minisign keys and feeds need replacing. Overrides for target, proxy and downgrades reject | behavioural |
+| Native menus (`tauri::menu` builders, `set_menu`, `on_menu_event`) | Use `squark-tauri`'s `menu`, `AppHandle::set_menu` and `Module::on_menu`. Linux draws a menu bar inside the window. Accelerators run when the page leaves the key unhandled | mechanical |
+| Custom protocols that serve content, `convertFileSrc` asset loads | Return file data from a native command or use packed assets for images. Custom-scheme frame documents remain opaque | stub |
 | `tauri.conf.json` window size and title | `squark.config.ts` `window` | mechanical |
 
 4. **Configure the build.** Add `@strange-quark/tauri` to the frontend's

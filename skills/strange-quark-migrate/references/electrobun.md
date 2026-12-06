@@ -10,12 +10,15 @@ views, often React (`src/mainview/` or similar). They talk through typed RPC
 2. **Build the view alone** with Vite. Electrobun's config points at the
    view's entry, so reuse that entry. Check that `index.html` does not
    depend on Electrobun's `views://` protocol for asset paths.
-3. **Replace each RPC call** with a web equivalent from the Electron table
-   in `electron.md` (file dialogs, the clipboard, storage, `fetch`), or
-   **stub** it. Bun-side file-system access, `Bun.spawn`, SQLite through
-   `bun:sqlite`, tray, menus and `Updater` have no equivalent. Stubs go in
-   `src/strange-quark-stubs/electrobun-rpc.ts`, with the RPC schema's types,
-   and each starts with `// STRANGE-QUARK STUB:`.
+3. **Replace each RPC call** using the [Electron mappings](electron.md).
+   Move tray items to `native.tray.create()`, window menus to
+   `native.window.setMenu()`, and `Updater` to `native.updater.check()`
+   with a configured manifest and signed releases. Verify these flows on
+   the destination desktop. File dialogs, clipboard, storage and `fetch`
+   have web equivalents. Port arbitrary Bun-side file access, `Bun.spawn`
+   and `bun:sqlite` to a backend or mark the unported RPCs as stubs in
+   `src/strange-quark-stubs/electrobun-rpc.ts`. Keep the schema's types and
+   the `// STRANGE-QUARK STUB:` marker.
 4. **Several windows.** Open each top-level app route with `window.open`
    and exchange data through `postMessage`. Inventory embedded
    `BrowserView`s and separate HTML entries independently.

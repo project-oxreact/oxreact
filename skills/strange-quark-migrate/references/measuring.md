@@ -63,10 +63,15 @@ and reported, but never counted as passing.
 
 ## Running
 
+Build a separate copy with developer hooks. Pass the emitted executable
+or macOS app bundle to the script. Test desktop integrations separately in a window of
+the normal packaged app.
+
 ```sh
+squark build --developer-hooks --no-installer --out target/migration-test
 node <skill-dir>/scripts/measure.mjs \
   --dist dist \
-  --squark-binary dist/my-app \
+  --squark-binary target/migration-test \
   --flows strange-quark-migration/flows.json \
   --out strange-quark-migration/results
 ```
