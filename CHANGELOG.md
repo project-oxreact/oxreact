@@ -12,6 +12,8 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-06
+
 This release is about distribution: what `squark build` produces can go
 straight to end users. Each platform gets an installer with a documented
 signing path, and apps can update themselves from signed releases. Native
@@ -20,6 +22,12 @@ features they usually need when migrating from Tauri or Electron: tray
 items, notifications, global shortcuts, deep links and file associations,
 single-instance locking and saved window state. When no GPU backend works,
 the app explains why instead of failing silently.
+
+Signing with an Apple Developer ID (including notarization) and with a
+CA-issued Authenticode certificate follows the documented path, but was
+tested only with ad-hoc signatures and a self-signed test certificate.
+Updates ran end to end on Linux; on macOS and Windows the install steps are
+covered by tests, not by an end-to-end update.
 
 ### Added
 
@@ -641,7 +649,8 @@ Windows (x64, arm64).
 - `--third-party-notices` on every runtime and app, and
   `THIRD_PARTY_NOTICES.txt` in every binary package.
 
-[Unreleased]: https://github.com/project-strange-quark/strange-quark/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/project-strange-quark/strange-quark/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.1.0...v0.2.0

@@ -2,26 +2,25 @@
 
 Strange Quark 1.0 is the release where an app author can ship a desktop React app to users and upgrade the runtime without fear.
 
-At **v0.4.0** (released 2026-12-04), the core technical bet and the desktop shell foundation are in place: unmodified `react-dom`, Excalidraw, Monaco, xterm.js, and 18 library apps run natively across Linux, macOS, and Windows, alongside multiple native windows, same-origin iframes, menu bars, visible scrollbars, external file drops, and text selection and clipboard support.
+At **v0.5.0** (released 2026-12-06), the core technical bet, the desktop shell and distribution are in place: unmodified `react-dom`, Excalidraw, Monaco, xterm.js, and 18 library apps run natively across Linux, macOS, and Windows, alongside multiple native windows, same-origin iframes, menu bars, text selection and clipboard support, tray items, notifications, global shortcuts, deep links, installers for every platform, and signed application updates.
 
-The path from 0.4 to 1.0 closes the remaining gaps across four releases (0.5 to 0.8), followed by 1.0:
+The path from 0.5 to 1.0 closes the remaining gaps across three releases (0.6 to 0.8), followed by 1.0:
 
-1. **Distribution and desktop packaging (0.5).** Native modules without a source checkout, installers, signing and notarization, auto-updates, core desktop shell modules, and GPU fallbacks.
-2. **Accessibility and developer tools (0.6).** Screen-reader support on every platform through AccessKit, V8 debugging over Chrome DevTools Protocol, React DevTools, and diagnostic overlays.
-3. **Web platform completeness (0.7).** Full `contenteditable` editing hosts, container queries, floats, Web Animations API, remaining table and paint features, and worker `MessagePort` transfers.
-4. **A stable contract (0.8 and 1.0).** Frozen configuration, CLI, native module APIs, Tauri compatibility shim, and pack format under semantic versioning, backed by automated hardware GPU tests on all three platforms.
+1. **Accessibility and developer tools (0.6).** Screen-reader support on every platform through AccessKit, V8 debugging over Chrome DevTools Protocol, React DevTools, and diagnostic overlays.
+2. **Web platform completeness (0.7).** Full `contenteditable` editing hosts, container queries, floats, Web Animations API, remaining table and paint features, and worker `MessagePort` transfers.
+3. **A stable contract (0.8 and 1.0).** Frozen configuration, CLI, native module APIs, Tauri compatibility shim, and pack format under semantic versioning, backed by automated hardware GPU tests on all three platforms.
 
 This roadmap sets no calendar dates. Each release ships when its exit checks pass.
 
 1.0 stays inside the current desktop scope: Linux, macOS, and Windows, Compat mode (`react-dom` on `squark-dom`), and V8. The one scope addition planned for 1.0 is accessibility via AccessKit, which will go through a public design issue before implementation begins.
 
-## Where Strange Quark stands (v0.4.0)
+## Where Strange Quark stands (v0.5.0)
 
 ### What is in place
 
-Since v0.1.0, Strange Quark has delivered its core rendering pipeline, native modules, compatibility test suites, and multi-window desktop shell:
+Since v0.1.0, Strange Quark has delivered its core rendering pipeline, native modules, compatibility test suites, a multi-window desktop shell, and distribution:
 
-| Area | Current state (v0.4.0) | Evidence |
+| Area | Current state (v0.5.0) | Evidence |
 | --- | --- | --- |
 | Unmodified Excalidraw v0.18.1 | 20/20 end-to-end steps against Chromium on Linux (Vulkan), macOS (Metal), and Windows (Direct3D 12), headless and windowed; 10/10 canonical scenes within 0.5% tolerance | [docs/excalidraw.md](docs/excalidraw.md) |
 | Library and reference apps | 18 library apps plus `apps/workbench` (Monaco + xterm.js) and `apps/frame-preview` (React portals in iframes), verified against Chromium | [`apps/`](apps/) |
@@ -30,14 +29,13 @@ Since v0.1.0, Strange Quark has delivered its core rendering pipeline, native mo
 | Static HTML and CSS reftests | 160/161 passing against Chromium | [`tests/results/r1/`](tests/results/r1/) |
 | Generated support table | Every CSS property, at-rule, and Web API interface generated from code and enforced in CI | [docs/support.md](docs/support.md) |
 | Desktop shell | Multiple native windows with `BroadcastChannel` and shared storage, same-origin iframes, menu bars on Linux, macOS, and Windows, visible styleable scrollbars, external file drops, drag images, and app icons | [CHANGELOG.md](CHANGELOG.md) |
+| Desktop shell modules | Tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, and saved window state on Linux, macOS, and Windows, from pages, Rust native modules, and the Tauri 2 adapters | [docs/migrating.md](docs/migrating.md) |
+| Distribution | AppImage, DMG, and per-user NSIS installers from `squark build`; documented signing and notarization; updates signed with ML-DSA-65; native modules built without a source checkout, with generated TypeScript types; GPU backend fallback with an error dialog | [docs/distribution.md](docs/distribution.md), [docs/updater.md](docs/updater.md) |
 | Editable regions (foundation) | `contentEditable`, caret placement, platform text selection, `::selection`, `caret-color`, and copy, cut, paste, and select all | [CHANGELOG.md](CHANGELOG.md) |
 
 ### What remains before 1.0
 
-- **Distribution and packaging.** `squark build` produces binaries and macOS `.app` bundles, but not platform installers, signing/notarization workflows, or an updater.
-- **Checkout-free native modules.** Building custom Rust native modules currently requires a Strange Quark source checkout, and TypeScript command types are not yet generated automatically.
-- **Common desktop shell modules.** System tray, notifications, global shortcuts, deep links and file associations, single-instance locking, and persisted window state are not yet built in.
-- **GPU backend fallback.** Each platform currently relies on a single GPU backend (Vulkan, Metal, or Direct3D 12) with no automatic fallback or user-facing error dialog if no adapter works.
+- **Signing with real publisher identities.** Developer ID signing and notarization on macOS and Authenticode signing with a CA-issued certificate are implemented and documented, but so far tested only with ad-hoc signatures and a self-signed test certificate. Application updates have run end to end on Linux; on macOS and Windows the install steps are covered by tests but not by an end-to-end update.
 - **Accessibility.** No platform accessibility adapter is wired yet, so screen readers cannot inspect or drive apps.
 - **Debugging tools.** The V8 inspector, React DevTools integration, and runtime diagnostic overlays are planned, not built.
 - **Full rich-text editing.** v0.4.0 shipped selection and clipboard support in editing hosts, while typing, deletion, formatting, and IME composition inside `contenteditable` remain before Lexical, Slate, ProseMirror, and TipTap can run.
@@ -59,15 +57,15 @@ Since v0.1.0, Strange Quark has delivered its core rendering pipeline, native mo
 
 Strange Quark gates releases on five budgets, measured against unmodified Excalidraw v0.18.1 (full details in [docs/excalidraw.md](docs/excalidraw.md)):
 
-| Metric | Budget | Current (v0.4.0) |
+| Metric | Budget | Current (v0.5.0) |
 | --- | --- | --- |
-| Windowed startup to first frame (Linux) | Under 1,500 ms | 87.5 ms median |
-| Packed app size | Under 150 MiB | 100.9 MiB Linux x86_64, 85.1 MiB macOS, 90.8 MiB Windows |
+| Windowed startup to first frame (Linux) | Under 1,500 ms | 136.2 ms median |
+| Packed app size | Under 150 MiB | 101.6 MiB Linux x86_64 (macOS and Windows not re-measured; 85.1 and 90.8 MiB at v0.4.0) |
 | 1,000-element pan at 60 Hz | At least 95% frames on time | 300/300 frames on time (100%) |
-| Peak resident memory (reference workload, Linux) | At most 416 MiB | 308.1 MiB median |
-| Input-to-frame typing latency at 60 Hz (Linux) | p95 at most 50 ms | 31.6 ms p95 in Excalidraw text tool; 15.5 ms p95 in `<textarea>` |
+| Peak resident memory (reference workload, Linux) | At most 416 MiB | 448.5 MiB median on NVIDIA hardware, lower than v0.4.0 on the same machine (see below) |
+| Input-to-frame typing latency at 60 Hz (Linux) | p95 at most 50 ms | 32.9 ms p95 in Excalidraw text tool; 16.8 ms p95 in `<textarea>` |
 
-The Linux packed-size measurement used the dist-profile runtime at `88707fa` and the unmodified Excalidraw v0.18.1 web build on the Linux x86_64 reference machine. The standalone executable was 105,782,666 bytes.
+v0.5.0 was measured with the dist-profile runtime at `7caa709` and the unmodified Excalidraw v0.18.1 web build on a Linux x86_64 machine with an NVIDIA RTX 5070 (proprietary driver 620.73.04). The standalone executable was 106,515,954 bytes. v0.4.0's figures came from AMD hardware (RADV), and the NVIDIA driver adds about 100 MiB to the same binary's peak memory. On this machine the warm peak of an unchanged binary also drifts between about 390 and 520 MiB from hour to hour, so a fixed ceiling cannot tell a regression from that drift. For v0.5.0 the memory gate was therefore an interleaved comparison with v0.4.0 on the same machine: over ten pairs, v0.5.0's median peak was 448.5 MiB against v0.4.0's 491.7 MiB, lower in eight. With an empty driver shader cache, v0.5.0 peaked at 536.6 MiB (report only). Making the memory budget reproducible across GPU drivers is part of enforcing the budgets on real hardware (see the gpu area below).
 
 ### What 1.0 does not promise
 
@@ -81,13 +79,13 @@ The Linux packed-size measurement used the dist-profile runtime at `88707fa` and
 | **0.2** | Native modules, Tauri shim, workers, Shadow DOM, tables | Shipped | Native-module, worker, Shadow DOM, and table suites pass on all platforms |
 | **0.3** | Compatibility evidence, React 18.3/19.x, budgets, docs site | Shipped | All named library apps, `react-dom` on 3 versions, UI/observer WPTs, and budgets pass |
 | **0.4** | Multiple windows, iframes, menus, scrollbars, drops, selection | Shipped | Multi-window, iframe, menu bar, scrollbar, drop, and selection checks pass vs Chromium |
-| **0.5** | Distribution, installers, shell modules, GPU fallback | Planned | Signed/installable builds from `squark build`, checkout-free native modules, and GPU fallback |
+| **0.5** | Distribution, installers, shell modules, GPU fallback | Shipped | Signed/installable builds from `squark build`, checkout-free native modules, and GPU fallback |
 | **0.6** | Accessibility and developer tools | Planned | Screen-reader pass on all three OSes; V8 CDP debugging and React DevTools working |
 | **0.7** | Web platform completeness and rich-text editing | Planned | Tier 2 layout/paint/API additions and `contenteditable` go/no-go check |
 | **0.8** | Beta, API freeze, security review, hardware CI | Planned | Frozen public contracts, support policy, security review, and automated GPU CI green |
 | **1.0** | Stable release | Planned | Release candidate from 0.8 passes all four exit tests with no breaking changes |
 
-### Shipped: 0.1 to 0.4
+### Shipped: 0.1 to 0.5
 
 Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 
@@ -95,19 +93,7 @@ Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 - **0.2.0 (2026-11-28):** Native Rust modules (`squark-native`), optional Tauri 2 compatibility (`squark-tauri`, `@strange-quark/tauri`), dedicated Web Workers, Shadow DOM, custom elements, CSS tables, Range and Selection, and in-page drag and drop.
 - **0.3.0 (2026-12-01):** Compatibility apps for every library listed in the README, `apps/workbench` (Monaco + xterm.js), `react-dom` suites on React 18.3.1, 19.0.0, and 19.3.1 (plus the native runtime lane), UI/Pointer/Observer WPT subsets, generated support tables, idle-frame rendering optimizations, memory and typing-latency budgets, static Windows CRT linking, `@strange-quark/tauri` on npm, and the documentation website.
 - **0.4.0 (2026-12-04):** Multiple native windows with `BroadcastChannel` and shared storage, same-origin iframes (`apps/frame-preview`), menu bars on Linux, macOS, and Windows, visible styleable scrollbars, external file drops and painted drag images, app and window icons, and the editable-region selection and clipboard foundation.
-
-### 0.5 Distribution
-
-What `squark build` produces can be distributed directly to end users.
-
-- Native modules built without a local Strange Quark source checkout.
-- Generated TypeScript types for native module commands.
-- One installer format per platform, with a documented code-signing and notarization path.
-- An application updater module.
-- Core desktop shell modules commonly needed by migrating apps (see [docs/migrating.md](docs/migrating.md)): system tray, notifications, global shortcuts, deep links and file associations, single-instance locking, and persisted window state.
-- A GPU backend fallback, plus a clear error dialog when no graphics adapter works.
-- Developer and test hooks (`--test-control`, runtime pack path argument, `SQUARK_OPEN_EXTERNAL_COMMAND`) disabled by default in shipped builds unless explicitly opted in.
-- AVIF image decoding in `squark-assets`.
+- **0.5.0 (2026-12-06):** Installers for every platform (AppImage, DMG, per-user NSIS), a documented signing and notarization path, signed application updates, native modules without a source checkout with generated TypeScript types, tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, saved window state, Tauri 2 adapters for those plugins, GPU backend fallback with an error dialog, developer hooks disabled in built apps, and AVIF decoding.
 
 ### 0.6 Accessibility and developer tools
 

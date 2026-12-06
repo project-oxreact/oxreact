@@ -138,9 +138,9 @@ for the full Linux, macOS, and Windows tables and raw JSON evidence under
 
 | Platform | GPU | `squark build` output | Status |
 | --- | --- | --- | --- |
-| Linux x64 and arm64, glibc 2.35+ (Wayland and X11) | Vulkan | `dist/<name>` | Excalidraw and GPU/library suites pass on x64; CI runs GPU tests on Mesa lavapipe on every push. arm64 binaries are built for release (not yet hardware-tested) |
-| macOS 12+ (Apple Silicon and Intel) | Metal | `dist/<name>.app`, signed ad hoc | Excalidraw, GPU, window, native-module, and library DOM checks pass on Apple Silicon |
-| Windows 10+ (x64 and arm64) | Direct3D 12 | `dist\<name>.exe` | Excalidraw passes on x64 (RTX 4060 Ti). Static CRT linking (no Visual C++ redistributable required); tests, native modules, and `squark dev` also pass on arm64 |
+| Linux x64 and arm64, glibc 2.35+ (Wayland and X11) | Vulkan, falling back to OpenGL ES, then lavapipe | `dist/<name>` and an AppImage | Excalidraw and GPU/library suites pass on x64; CI runs GPU tests on Mesa lavapipe on every push. arm64 binaries are built for release (not yet hardware-tested) |
+| macOS 12+ (Apple Silicon and Intel) | Metal | `dist/<name>.app`, signed ad hoc, and a DMG | Excalidraw, GPU, window, native-module, and library DOM checks pass on Apple Silicon |
+| Windows 10+ (x64 and arm64) | Direct3D 12, falling back to Vulkan, then WARP | `dist\<name>.exe` and a per-user installer | Excalidraw passes on x64 (RTX 4060 Ti). Static CRT linking (no Visual C++ redistributable required); tests, native modules, and `squark dev` also pass on arm64 |
 | Android, iOS, embedded Linux | | | Planned |
 
 On Linux, glibc 2.35+ means Ubuntu 22.04, Debian 12, Fedora 36, or newer. On
@@ -205,20 +205,29 @@ dist/my-app.app/Contents/MacOS/my-app --third-party-notices > THIRD_PARTY_NOTICE
 The same file is in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) and in
 each `@strange-quark/cli-<os>-<cpu>` package.
 
+`squark build` also writes an installer for the platform it runs on to
+`dist/installers/`, and apps can update themselves from releases you sign. See
+[Distribution](docs/distribution.md) and [Application updates](docs/updater.md).
+
 ## What works
 
 - **Client-rendered React 18.3 and 19 apps** on real `react-dom` (tested
   against `react-dom`'s own suite on 18.3.1, 19.0.0, and 19.3.1).
 - **Modern styling and interaction:** CSS layout, Flexbox, Grid, tables, CSS
   animations/transitions, CSS-in-JS, custom elements and Shadow DOM,
-  constructable stylesheets, `@font-face`, text editing and IME, wheel/keyboard
+  constructable stylesheets, `@font-face`, AVIF images, text editing and IME, wheel/keyboard
   scrolling, visible scrollbars styled with `scrollbar-color` or
   `::-webkit-scrollbar`, mouse and keyboard text selection with copy, cut,
   paste and select all, HTML drag and drop with painted drag images, and
   `squark dev` HMR.
 - **Desktop integration:** several windows that message each other and share
   storage, same-origin iframes, menu bars on every platform, files dropped from
-  other apps, and app and window icons from `squark.config`.
+  other apps, app and window icons from `squark.config`, tray items,
+  notifications, global shortcuts, deep links and file associations,
+  single-instance apps and saved window state.
+- **Distribution:** an installer for each platform (AppImage, DMG, per-user
+  NSIS installer), a documented signing and notarization path, and updates
+  from releases signed with the app's own keys.
 - **Web platform APIs:** `fetch`, `WebSocket`, `EventSource`, dedicated Web
   Workers, Canvas 2D, `localStorage`, `indexedDB`, `crypto` / `SubtleCrypto`,
   clipboard, file dialogs, `Range`/`Selection`, `ResizeObserver`,
