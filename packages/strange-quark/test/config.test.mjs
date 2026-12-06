@@ -141,3 +141,15 @@ test("defineConfig and resolveConfig handle icon and window.icon", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("shell options resolve identically for the npm and Rust CLI entry points", async t => {
+  const cases = JSON.parse(fs.readFileSync(new URL("../../../tests/fixtures/shell/config-cases.json", import.meta.url), "utf8"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-shell-config-"));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  assert.equal((await resolveConfig(dir)).shell, undefined);
+  for (const [config, expected] of cases.valid) {
+    fs.writeFileSync(path.join(dir, "squark.config.json"), JSON.stringify(config));
+    assert.deepEqual((await resolveConfig(dir)).shell, expected);
+  }
+  for (const shell of cases.invalid) assert.throws(() => defineConfig({shell}), TypeError);
+});

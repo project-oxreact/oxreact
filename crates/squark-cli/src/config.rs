@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub mod shell;
+
 use serde::Deserialize;
 
 use crate::error::CliError;
@@ -30,6 +32,8 @@ pub struct RawAssetConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawSquarkConfig {
+    #[serde(default, deserialize_with = "shell::present")]
+    pub shell: Option<shell::ShellConfig>,
     pub primary_window_label: Option<String>,
     pub name: Option<String>,
     pub icon: Option<String>,

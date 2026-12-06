@@ -1,0 +1,22 @@
+{
+  "valid": [
+    [{"shell": {}}, {"urlSchemes": [], "fileAssociations": [], "singleInstance": false, "windowState": false}],
+    [{"shell": {"windowState": true, "singleInstance": true}}, {"urlSchemes": [], "fileAssociations": [], "singleInstance": true, "windowState": true}],
+    [{"shell": {"urlSchemes": ["SQ+Notes"]}}, {"urlSchemes": ["sq+notes"], "fileAssociations": [], "singleInstance": true, "windowState": false}],
+    [{"shell": {"fileAssociations": [{"name": "Notes", "extensions": ["NOTE"], "mimeType": "Application/Vnd.Note", "uti": "org.example.note"}]}}, {"urlSchemes": [], "fileAssociations": [{"name": "Notes", "extensions": ["note"], "mimeType": "application/vnd.note", "uti": "org.example.note", "role": "Viewer"}], "singleInstance": true, "windowState": false}]
+  ],
+  "invalid": [
+    null, [], {"singleInstance": null}, {"windowState": "true"}, {"urlScheme": ["notes"]},
+    {"urlSchemes": ["HTTP"]}, {"urlSchemes": ["n", "N"]}, {"urlSchemes": ["bad\n"]}, {"urlSchemes": ["x:y"]},
+    {"urlSchemes": ["notes"], "singleInstance": false},
+    {"fileAssociations": [{"name": "Notes", "extensions": ["note"], "mimeType": "text/plain"}], "singleInstance": false},
+    {"fileAssociations": [{"name": " ", "extensions": ["note"], "mimeType": "text/plain"}]},
+    {"fileAssociations": [{"name": "Notes", "extensions": [], "mimeType": "text/plain"}]},
+    {"fileAssociations": [{"name": "Notes", "extensions": ["note", "NOTE"], "mimeType": "text/plain"}]},
+    {"fileAssociations": [{"name": "Notes", "extensions": ["note"], "mimeType": "text/plain"}, {"name": "Other", "extensions": ["NOTE"], "mimeType": "text/custom"}]},
+    {"fileAssociations": [{"name": "Notes", "extensions": ["../n"], "mimeType": "text/plain"}]},
+    {"fileAssociations": [{"name": "Notes", "extensions": ["n"], "mimeType": "text/*"}]},
+    {"fileAssociations": [{"name": "Notes", "extensions": ["n"], "mimeType": "text/plain", "role": "Shell"}]},
+    {"fileAssociations": [{"name": "Notes", "extensions": ["n"], "mimeType": "text/plain", "uti": "org..notes"}]}
+  ]
+}
