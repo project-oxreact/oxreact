@@ -81,6 +81,7 @@ export function stubHost() {
     },
     storageEntries: () => [],
     nativeModules: [],
+    notificationPermission: () => "granted",
     now: () => 0,
   };
   return new Proxy(bindings, {

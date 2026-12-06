@@ -530,3 +530,75 @@ fn receipt_requires_a_matching_enabled_callback_to_return() {
     activation.source = ActivationSource::SecondLaunch;
     assert!(owner.shell_event(&ShellEvent::Activation(activation)));
 }
+
+#[tokio::test]
+async fn desktop_notifications_use_the_bound_host_and_enabled_handlers() {
+    use squark_native::bridge::{
+        NotificationRequest as Request, ShellReply, ShellRequest, ShellValue,
+    };
+    use squark_native::{
+        NotificationEvent, NotificationEventKind, NotificationOptions, NotificationPermission,
+    };
+    struct Desktop;
+    impl NativeHost for Desktop {
+        fn window(&self, _: WindowOp) {}
+        fn dialog(&self, _: DialogRequest) -> Option<Vec<PathBuf>> {
+            None
+        }
+        fn open_external(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn shell(&self, request: ShellRequest, reply: ShellReply) {
+            let ShellRequest::Notification(request) = request else {
+                panic!("expected notification")
+            };
+            reply(Ok(match request {
+                Request::Permission | Request::RequestPermission => {
+                    ShellValue::Permission(NotificationPermission::Granted)
+                }
+                Request::Show(options) => {
+                    assert_eq!(options.title, "Saved");
+                    ShellValue::NotificationId(9)
+                }
+                Request::Close(id) => {
+                    assert_eq!(id, 9);
+                    ShellValue::Done
+                }
+            }));
+        }
+    }
+    let (send, receive) = mpsc::channel();
+    let enabled = Module::new("demo").on_notification(move |_, e| send.send(e).unwrap());
+    let disabled_calls = Arc::new(AtomicUsize::new(0));
+    let calls = disabled_calls.clone();
+    let disabled = Module::new("other").on_notification(move |_, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+    });
+    let dispatcher = dispatcher([enabled, disabled]);
+    dispatcher.start(Arc::new(Desktop), &["demo".into()]);
+    let service = dispatcher.app().notifications();
+    assert_eq!(
+        service.permission().await.unwrap(),
+        NotificationPermission::Granted
+    );
+    assert_eq!(
+        service.request_permission().await.unwrap(),
+        NotificationPermission::Granted
+    );
+    let n = service
+        .show(NotificationOptions {
+            title: "Saved".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(n.id(), 9);
+    n.close().await.unwrap();
+    let event = NotificationEvent {
+        id: 9,
+        kind: NotificationEventKind::Close,
+    };
+    assert!(dispatcher.shell_event(&squark_native::bridge::ShellEvent::Notification(event)));
+    assert_eq!(receive.try_recv().unwrap(), event);
+    assert_eq!(disabled_calls.load(Ordering::SeqCst), 0);
+}

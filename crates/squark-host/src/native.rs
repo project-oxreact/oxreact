@@ -11,8 +11,8 @@ use std::{
 
 use squark_types::host::AppWindowId;
 use squark_types::native::{
-    Activation, DialogRequest, NativeDispatcher, NativeHost, OpenWindowReply, ShellError,
-    ShellReply, ShellRequest, ShellValue, WindowOp, WindowOptions,
+    Activation, DialogRequest, NativeDispatcher, NativeHost, NotificationRequest, OpenWindowReply,
+    ShellError, ShellReply, ShellRequest, ShellValue, WindowOp, WindowOptions,
 };
 
 use crate::services::{FileDialogKind, FileDialogQueue, open_external_url};
@@ -149,6 +149,7 @@ impl NativeRuntime {
 
 pub(crate) struct WindowOpener {
     pub(crate) initial: Option<Arc<Activation>>,
+    pub(crate) notification: Box<dyn Fn(NotificationRequest, ShellReply) + Send + Sync>,
     pub(crate) modules_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) thread: std::thread::ThreadId,
     pub(crate) label: String,
@@ -182,6 +183,10 @@ impl NativeHost for HostBridge {
 
     fn shell(&self, request: ShellRequest, reply: ShellReply) {
         match request {
+            ShellRequest::Notification(request) => match &self.opener {
+                Some(opener) => (opener.notification)(request, reply),
+                None => reply(Err(ShellError::Unsupported)),
+            },
             ShellRequest::InitialActivation => reply(
                 self.opener
                     .as_ref()

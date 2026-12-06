@@ -139,6 +139,7 @@ impl AuxiliaryWindow for Handle {
 }
 
 pub(super) struct Context {
+    pub(super) notifications: Option<Arc<dyn squark_types::host::DesktopNotifications>>,
     pub(super) initial_activation: Option<Arc<squark_types::native::Activation>>,
     label: String,
     ids: Ids,
@@ -154,6 +155,7 @@ impl Context {
             ids,
             label,
             initial_activation: None,
+            notifications: None,
             current: lease.handle.clone(),
             opener: lease.opener.clone(),
             entry,
@@ -163,6 +165,9 @@ impl Context {
 }
 
 impl WindowContext for Context {
+    fn notifications(&self) -> Option<Arc<dyn squark_types::host::DesktopNotifications>> {
+        self.notifications.clone()
+    }
     fn label(&self) -> &str {
         &self.label
     }
@@ -427,16 +432,97 @@ mod tests {
             panic!("page did not register for desktop launches");
         };
         assert_eq!(id, AppWindowId::PRIMARY);
-        for a in queue.take_page() {
-            observer.upgrade().unwrap()(a);
+        let launches = queue.take_page();
+        for a in &launches {
+            observer.upgrade().unwrap()(a.clone());
         }
-        runner.run_ready().unwrap();
+        // A busy document can exhaust its per-turn time budget after one task.
+        for _ in launches {
+            runner.run_ready().unwrap();
+        }
         assert_eq!(
             runner.eval("received").unwrap(),
             r#"[["initial","1"],["1","notes://open"],["2","notes://open"]]"#
         );
         runner.eval("off()").unwrap();
         assert!(observer.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_stock_document_owns_only_its_notifications_and_releases_them_on_exit() {
+        use squark_types::{
+            host::{DesktopNotificationReceiver, DesktopNotificationUpdate, DesktopNotifications},
+            native::{
+                NotificationEvent, NotificationEventKind, NotificationPermission,
+                NotificationRequest, ShellReply, ShellValue,
+            },
+        };
+        struct Desktop {
+            calls: mpsc::Sender<(NotificationRequest, ShellReply)>,
+            watcher: Mutex<Option<Weak<DesktopNotificationReceiver>>>,
+            available: AtomicBool,
+        }
+        impl DesktopNotifications for Desktop {
+            fn permission(&self) -> Option<NotificationPermission> {
+                self.available
+                    .load(Ordering::Relaxed)
+                    .then_some(NotificationPermission::Granted)
+            }
+            fn watch(&self, receiver: Weak<DesktopNotificationReceiver>) {
+                *self.watcher.lock().unwrap() = Some(receiver);
+            }
+            fn request(&self, req: NotificationRequest, reply: ShellReply) {
+                self.calls.send((req, reply)).unwrap();
+            }
+        }
+        let pack = fixture_pack();
+        let url = crate::document::document_location(&pack).unwrap().0;
+        let ids = Ids::default();
+        let lease = Lease::new(ids.reserve(), Arc::new(|_| true), None, false);
+        let (calls, requests) = mpsc::channel();
+        let desktop = Arc::new(Desktop {
+            calls,
+            watcher: Mutex::default(),
+            available: false.into(),
+        });
+        let mut context = Context::new(ids, &lease, url, pack.clone(), "main".into());
+        context.notifications = Some(desktop.clone());
+        let (mut runner, _, _updates) = start_document(&pack, &Default::default(), context);
+        assert_eq!(runner.eval("'Notification' in window").unwrap(), "false");
+        let watcher = desktop.watcher.lock().unwrap().clone().unwrap();
+        desktop.available.store(true, Ordering::Relaxed);
+        watcher.upgrade().unwrap()(DesktopNotificationUpdate::PermissionChanged);
+        runner.run_ready().unwrap();
+        runner
+            .eval(
+                r#"
+            const observed = [Notification.permission];
+            const n = new Notification("Done", { body: "saved", silent: true });
+            n.onshow = n.onclick = n.onclose = e => { observed.push(e.type); e.preventDefault(); };
+        "#,
+            )
+            .unwrap();
+        let (NotificationRequest::Show(options), reply) = requests.try_recv().unwrap() else {
+            panic!("expected show")
+        };
+        assert!(options.silent);
+        assert_eq!(options.body, "saved");
+        reply(Ok(ShellValue::NotificationId(55)));
+        for id in [77, 55] {
+            watcher.upgrade().unwrap()(DesktopNotificationUpdate::Event(NotificationEvent {
+                id,
+                kind: NotificationEventKind::Click,
+            }));
+            runner.run_ready().unwrap();
+        }
+        assert_eq!(
+            runner.eval("observed").unwrap(),
+            r#"["granted","show","click"]"#
+        );
+        drop(runner);
+        let (request, _) = requests.try_recv().unwrap();
+        assert_eq!(request, NotificationRequest::Close(55));
+        assert!(watcher.upgrade().is_none());
     }
 
     #[test]

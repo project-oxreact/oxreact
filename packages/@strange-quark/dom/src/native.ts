@@ -5,11 +5,15 @@
 // under `Symbol.for("strange-quark.native")`, where `@strange-quark/native` and
 // `@strange-quark/tauri` find it. It exists only in the native runtime.
 
+import { installNotifications } from "./notification.js";
 import { installActivation } from "./desktop-activation.js";
 import { Document, editFocusedDocument } from "./document.js";
 import { DOMException } from "./events.js";
 
 type NativeHost = {
+  notificationPermission?: () => "granted" | "denied" | "default" | null;
+  requestNotificationPermission?: (id: number) => void;
+  pageNotification?: (token: number, options: string | null) => void;
   windowLabel?: string;
   initialActivation?: () => string;
   watchActivations?: (active: boolean) => void;
@@ -103,6 +107,10 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
     });
   };
 
+  const notifications = host.notificationPermission && host.requestNotificationPermission && host.pageNotification
+    ? installNotifications(global, host.notificationPermission,
+      () => call(null, host.requestNotificationPermission!) as Promise<"granted" | "denied" | "default">,
+      host.pageNotification, () => { void windowOp("focus").catch(report); }, report) : undefined;
   const activation = host.initialActivation && host.watchActivations
     ? installActivation(host.initialActivation, host.watchActivations, report) : undefined;
   const api = Object.freeze({
@@ -167,7 +175,11 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
 
   return (message: unknown[]) => {
     const [kind, first, second, third] = message;
-    if (kind === "activation") {
+    if (kind === "notificationPermission") {
+      notifications?.refresh();
+    } else if (kind === "notification") {
+      notifications?.deliver(first as number, second as string);
+    } else if (kind === "activation") {
       activation?.deliver(first as string);
     } else if (kind === "activationError") {
       report(new TypeError(String(first)));

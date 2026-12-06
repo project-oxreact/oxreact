@@ -254,24 +254,69 @@ pub enum OpenTarget {
     File(PathBuf),
 }
 
+/// A desktop notification. An icon names an image in the application pack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotificationOptions {
+    pub title: String,
+    pub body: String,
+    pub tag: String,
+    pub icon: Option<String>,
+    pub silent: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationPermission {
+    Default,
+    Granted,
+    Denied,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationRequest {
+    Permission,
+    RequestPermission,
+    Show(NotificationOptions),
+    Close(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationEventKind {
+    Click,
+    Close,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotificationEvent {
+    /// Host-issued, process-local ID. Replacements have distinct IDs.
+    pub id: u64,
+    pub kind: NotificationEventKind,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellRequest {
     InitialActivation,
+    Notification(NotificationRequest),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellValue {
     InitialActivation(Option<Activation>),
+    Permission(NotificationPermission),
+    NotificationId(u64),
+    Done,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellError {
     Unsupported,
+    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellEvent {
     Activation(Activation),
+    Notification(NotificationEvent),
 }
 
 pub type ShellReply = Box<dyn FnOnce(Result<ShellValue, ShellError>) + Send>;
