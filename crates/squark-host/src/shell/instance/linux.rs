@@ -18,8 +18,11 @@ use std::{
 
 pub(super) use crate::control::transport::Listener;
 
-pub(super) fn runtime_dir() -> PathBuf {
-    PathBuf::from("/tmp").join(format!("strange-quark-{}", geteuid().as_raw()))
+#[cfg(test)]
+pub(super) const ENDPOINT_EXTENSION: &str = "sock";
+
+pub(super) fn runtime_dir() -> io::Result<PathBuf> {
+    Ok(PathBuf::from("/tmp").join(format!("strange-quark-{}", geteuid().as_raw())))
 }
 
 pub(super) fn private_dir(dir: &Path) -> io::Result<()> {
@@ -52,7 +55,7 @@ pub(super) fn open_lock(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn listen(base: &Path) -> io::Result<Listener> {
+pub(super) fn listen(base: &Path, _: &super::Nonce) -> io::Result<Listener> {
     let socket = base.with_extension("sock");
     // Called only while holding this identity's kernel lock.
     match fs::symlink_metadata(&socket) {
@@ -69,7 +72,10 @@ pub(super) fn listen(base: &Path) -> io::Result<Listener> {
     Listener::bind(&socket)
 }
 
-pub(super) fn client(base: &Path, timeout: Duration) -> io::Result<UnixStream> {
+pub(super) fn client(
+    base: &Path,
+    timeout: Duration,
+) -> io::Result<(UnixStream, Option<super::Nonce>)> {
     let address = SocketAddrUnix::new(base.with_extension("sock"))?;
     let fd = socket_with(
         AddressFamily::UNIX,
@@ -82,5 +88,5 @@ pub(super) fn client(base: &Path, timeout: Duration) -> io::Result<UnixStream> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    Ok(stream)
+    Ok((stream, None))
 }

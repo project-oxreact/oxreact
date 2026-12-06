@@ -69,7 +69,7 @@ const FLUSH_LIMIT: Duration = Duration::from_secs(2);
 /// How often a write retries while the pipe's buffer is full.
 const WRITE_RETRY: Duration = Duration::from_millis(5);
 
-pub(super) struct Listener {
+pub(crate) struct Listener {
     pipe: File,
     write_timeout: Duration,
     flush_limit: Duration,
@@ -77,7 +77,7 @@ pub(super) struct Listener {
 
 impl Listener {
     /// Creates the pipe. `path` must be a local pipe name, `\\.\pipe\…`.
-    pub(super) fn bind(path: &Path) -> io::Result<Self> {
+    pub(crate) fn bind(path: &Path) -> io::Result<Self> {
         let name = path.as_os_str();
         if !name
             .to_str()
@@ -125,7 +125,7 @@ impl Listener {
     }
 
     /// Returns the connected client, or `WouldBlock` while there is none.
-    pub(super) fn accept(&self) -> io::Result<Option<Stream<'_>>> {
+    pub(crate) fn accept(&self) -> io::Result<Option<Stream<'_>>> {
         match self.listen() {
             Ok(()) => {}
             Err(error) => match error.raw_os_error().map(|code| code as u32) {
@@ -200,7 +200,7 @@ impl Listener {
 }
 
 /// The connected end of the pipe. Dropping it disconnects the client.
-pub(super) struct Stream<'a> {
+pub(crate) struct Stream<'a> {
     listener: &'a Listener,
 }
 
