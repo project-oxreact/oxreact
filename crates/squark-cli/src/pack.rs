@@ -373,6 +373,12 @@ struct PackNativeManifest<'a> {
 }
 
 #[derive(Serialize)]
+struct PackUpdaterManifest<'a> {
+    endpoint: &'a str,
+    public_key: &'a str,
+}
+
+#[derive(Serialize)]
 struct PackManifest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     distribution: Option<&'a crate::distribution::AppIdentity>,
@@ -387,21 +393,25 @@ struct PackManifest<'a> {
     network: Option<PackNetworkManifest<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native: Option<PackNativeManifest<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updater: Option<PackUpdaterManifest<'a>>,
 }
 
 /// Packs a web directory into a `.sqpak` archive and optionally appends it to a runtime binary.
 pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
-    pack_directory_with(options, None, None, None, false).map(|(pack, _)| pack)
+    pack_directory_with(options, None, None, None, false, None).map(|(pack, _)| pack)
 }
 
 /// Packs with the project's shell settings and, for `squark build`, the
-/// developer-hook policy sealed into the runtime and the distribution identity.
+/// developer-hook policy sealed into the runtime, distribution identity, and
+/// updater configuration.
 pub(crate) fn pack_directory_with(
     options: &PackOptions,
     shell: Option<&crate::config::shell::ShellConfig>,
     developer_hooks: Option<bool>,
     distribution: Option<&crate::distribution::Distribution>,
     installer: bool,
+    updater: Option<&crate::config::RawUpdaterConfig>,
 ) -> Result<(PackSummary, Vec<crate::installer::FinalArtifact>), CliError> {
     if options.out_binary.is_some() && options.runtime_binary.is_none() {
         return Err(CliError::Usage(
@@ -450,6 +460,17 @@ pub(crate) fn pack_directory_with(
     let network = (!options.network_allow.is_empty()).then_some(PackNetworkManifest {
         allow: &options.network_allow,
     });
+    let updater = match updater {
+        Some(cfg) => {
+            squark_updater::UpdaterConfig::parse(&cfg.endpoint, &cfg.public_key)
+                .map_err(|err| CliError::Usage(format!("invalid updater config: {err}")))?;
+            Some(PackUpdaterManifest {
+                endpoint: &cfg.endpoint,
+                public_key: &cfg.public_key,
+            })
+        }
+        None => None,
+    };
     let manifest_bytes = serde_json::to_vec_pretty(&PackManifest {
         distribution: distribution.map(|d| &d.identity),
         version: 1,
@@ -461,6 +482,7 @@ pub(crate) fn pack_directory_with(
         native: (!options.native_modules.is_empty()).then_some(PackNativeManifest {
             modules: &options.native_modules,
         }),
+        updater,
     })?;
 
     // Avoid accidentally packing the output file (or Linux desktop icon sidecars)

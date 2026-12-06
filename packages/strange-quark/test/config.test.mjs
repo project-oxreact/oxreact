@@ -205,3 +205,27 @@ test("Windows signing selects a certificate and HTTPS timestamp service", async 
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test("defineConfig validates updater endpoint and ml-dsa-65 public key", () => {
+  const validKey = "ml-dsa-65:" + Buffer.alloc(1952, 7).toString("base64");
+  const cfg = defineConfig({
+    updater: { endpoint: "https://updates.example.com/latest.json", publicKey: validKey },
+  });
+  assert.equal(cfg.updater?.endpoint, "https://updates.example.com/latest.json");
+  assert.throws(
+    () => defineConfig({ updater: { endpoint: "http://updates.example.com/latest.json", publicKey: validKey } }),
+    TypeError,
+  );
+  assert.throws(
+    () => defineConfig({ updater: { endpoint: "https://user:pass@updates.example.com/latest.json", publicKey: validKey } }),
+    TypeError,
+  );
+  assert.throws(
+    () => defineConfig({ updater: { endpoint: "https://updates.example.com/latest.json", publicKey: "ed25519:AAAA" } }),
+    TypeError,
+  );
+  assert.throws(
+    () => defineConfig({ updater: { endpoint: "https://updates.example.com/latest.json", publicKey: "ml-dsa-65:AAAA" } }),
+    TypeError,
+  );
+});

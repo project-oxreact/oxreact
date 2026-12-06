@@ -151,9 +151,46 @@ function validateDistribution(d: SquarkDistributionConfig): void {
   }
 }
 
+export interface SquarkUpdaterConfig {
+  /** HTTPS URL of the release manifest JSON (`latest.json`). */
+  endpoint: string;
+  /** Prefixed ML-DSA-65 public key (`ml-dsa-65:<base64>`). */
+  publicKey: string;
+}
+
+function validateUpdater(u: SquarkUpdaterConfig): void {
+  if (!u || typeof u !== "object" || Array.isArray(u)) {
+    throw new TypeError("squark.config.updater must be an object");
+  }
+  if (typeof u.endpoint !== "string" || !u.endpoint.trim()) {
+    throw new TypeError("squark.config.updater.endpoint must be a non-empty https:// URL");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(u.endpoint.trim());
+  } catch {
+    throw new TypeError("squark.config.updater.endpoint must be a valid https:// URL");
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname) {
+    throw new TypeError("squark.config.updater.endpoint must use https://");
+  }
+  if (parsed.username || parsed.password) {
+    throw new TypeError("squark.config.updater.endpoint must not contain credentials");
+  }
+  if (typeof u.publicKey !== "string" || !u.publicKey.trim().startsWith("ml-dsa-65:")) {
+    throw new TypeError("squark.config.updater.publicKey must start with 'ml-dsa-65:'");
+  }
+  const raw = u.publicKey.trim().slice("ml-dsa-65:".length);
+  const decoded = Buffer.from(raw, "base64");
+  if (decoded.length !== 1952 || decoded.toString("base64").replace(/=+$/, "") !== raw.replace(/=+$/, "")) {
+    throw new TypeError("squark.config.updater.publicKey must be a valid 1952-byte base64 ML-DSA-65 public key");
+  }
+}
+
 export interface SquarkConfig {
   distribution?: SquarkDistributionConfig;
   shell?: SquarkShellConfig;
+  updater?: SquarkUpdaterConfig;
   primaryWindowLabel?: string;
   name?: string;
   /** App icon file relative to the config file (PNG recommended; `.icns` and `.ico` pass through). */
@@ -180,6 +217,7 @@ export interface ResolvedSquarkConfig {
     signing?: SquarkDistributionConfig["signing"];
   };
   shell?: ResolvedShellConfig;
+  updater?: SquarkUpdaterConfig;
   name: string;
   icon: string | null;
   configPath: string | null;
@@ -230,6 +268,7 @@ export function validateConfig(config: unknown): asserts config is SquarkConfig 
   const c = config as SquarkConfig;
   if (c.distribution !== undefined) validateDistribution(c.distribution);
   if (c.shell !== undefined) resolveShellConfig(c.shell);
+  if (c.updater !== undefined) validateUpdater(c.updater);
   if (c.name !== undefined && (typeof c.name !== "string" || c.name.trim() === "")) {
     throw new TypeError("squark.config.name must be a non-empty string");
   }
@@ -400,6 +439,9 @@ export async function resolveConfig(
     name,
     distribution,
     ...(raw.shell !== undefined && {shell: resolveShellConfig(raw.shell)}),
+    ...(raw.updater !== undefined && {
+      updater: { endpoint: raw.updater.endpoint.trim(), publicKey: raw.updater.publicKey.trim() },
+    }),
     icon: raw.icon ?? null,
     configPath,
     window: {

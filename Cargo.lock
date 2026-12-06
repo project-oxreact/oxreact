@@ -4760,6 +4760,7 @@ dependencies = [
  "serde_json",
  "squark-journal",
  "squark-types",
+ "squark-updater",
  "tar",
  "tempfile",
  "tendril",
@@ -4767,6 +4768,7 @@ dependencies = [
  "toml",
  "url",
  "walkdir",
+ "zeroize",
 ]
 
 [[package]]

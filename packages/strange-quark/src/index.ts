@@ -10,6 +10,7 @@ export type {
   SquarkDistributionConfig,
   SquarkConfig,
   SquarkNetworkConfig,
+  SquarkUpdaterConfig,
   SquarkWindowConfig,
   ResolvedSquarkConfig,
 } from "./config.js";

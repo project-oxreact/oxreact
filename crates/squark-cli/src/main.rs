@@ -11,6 +11,10 @@ use squark_cli::error::CliError;
 use squark_cli::inspect::{format_inspection, inspect_path};
 use squark_cli::pack::{PackOptions, pack_directory};
 use squark_cli::screenshot::{ScreenshotOptions, run_screenshot};
+use squark_cli::update::{
+    ArchiveOptions, KeygenOptions, ManifestOptions, SignOptions, parse_manifest_entry, run_archive,
+    run_keygen, run_manifest, run_sign,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -37,6 +41,8 @@ enum Command {
     Types(TypesArgs),
     /// Render an HTML file, directory, .sqpak, or packed binary headlessly to PNG
     Screenshot(ScreenshotArgs),
+    /// Generate keys, archive macOS bundles, sign release artifacts, and build update manifests
+    Update(UpdateArgs),
 }
 
 #[derive(Debug, Args)]
@@ -191,6 +197,77 @@ struct InspectArgs {
     /// Emit JSON instead of human-readable text
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Debug, Args)]
+struct UpdateArgs {
+    #[command(subcommand)]
+    command: UpdateCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdateCommand {
+    /// Generate an ML-DSA-65 signing keypair (refuses git worktrees/project dirs unless --force)
+    Keygen {
+        /// Output path for the private signing seed file (0600 on Unix)
+        #[arg(long)]
+        out: PathBuf,
+        /// Optional path to also write the public key string
+        #[arg(long = "pub-out")]
+        pub_out: Option<PathBuf>,
+        /// Allow overwriting an existing file or writing inside a git worktree / project directory
+        #[arg(long)]
+        force: bool,
+    },
+    /// Package a signed macOS .app bundle into a deterministic .app.tar.gz update archive
+    Archive {
+        /// Path to the signed .app bundle directory
+        bundle: PathBuf,
+        /// Output .app.tar.gz path
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Sign a release artifact (AppImage, .app.tar.gz, or NSIS setup EXE) with ML-DSA-65
+    Sign {
+        /// Release artifact file to sign
+        artifact: PathBuf,
+        /// Application identifier (distribution.identifier)
+        #[arg(long)]
+        app: String,
+        /// Full SemVer release version (distribution.version)
+        #[arg(long)]
+        version: String,
+        /// Target triple(s) to sign (repeatable for universal macOS archives)
+        #[arg(long = "target", required = true)]
+        targets: Vec<squark_updater::Target>,
+        /// Path to the private signing key file (or set SQUARK_UPDATER_PRIVATE_KEY)
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// Output .sig.json path (single-target invocations only)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Merge signed target fragments into a validated latest.json update manifest
+    Manifest {
+        /// Full SemVer release version shared by all entries
+        #[arg(long)]
+        version: String,
+        /// Optional plain-text release notes (unsigned)
+        #[arg(long, conflicts_with = "notes_file")]
+        notes: Option<String>,
+        /// Optional file containing plain-text release notes (unsigned)
+        #[arg(long = "notes-file", conflicts_with = "notes")]
+        notes_file: Option<PathBuf>,
+        /// Optional ISO-8601 publication timestamp (unsigned)
+        #[arg(long = "pub-date")]
+        pub_date: Option<String>,
+        /// Platform entry as <https-url>=<path-to-sig.json> (repeatable)
+        #[arg(long = "entry", required = true)]
+        entries: Vec<String>,
+        /// Output manifest JSON path (e.g. latest.json)
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -355,5 +432,92 @@ fn run(cli: Cli) -> Result<(), CliError> {
             println!("wrote screenshot {}", args.out.display());
             Ok(())
         }
+        Command::Update(args) => match args.command {
+            UpdateCommand::Keygen {
+                out,
+                pub_out,
+                force,
+            } => {
+                let summary = run_keygen(&KeygenOptions {
+                    out,
+                    pub_out,
+                    force,
+                })?;
+                println!(
+                    "wrote private signing key to {}",
+                    summary.private_key_path.display()
+                );
+                if let Some(pub_path) = &summary.public_key_path {
+                    println!("wrote public key to {}", pub_path.display());
+                }
+                println!("public key (add to squark.config updater.publicKey):");
+                println!("{}", summary.public_key);
+                eprintln!("Keep the private key file out of version control and out of app packs.");
+                Ok(())
+            }
+            UpdateCommand::Archive { bundle, out } => {
+                let bytes = run_archive(&ArchiveOptions {
+                    bundle,
+                    out: out.clone(),
+                })?;
+                println!("wrote verified archive {} ({bytes} bytes)", out.display());
+                Ok(())
+            }
+            UpdateCommand::Sign {
+                artifact,
+                app,
+                version,
+                targets,
+                key,
+                out,
+            } => {
+                let outputs = run_sign(&SignOptions {
+                    artifact,
+                    app,
+                    version,
+                    targets,
+                    key_file: key,
+                    out,
+                })?;
+                for item in outputs {
+                    println!(
+                        "signed {} ({} bytes, sha256={}) -> {}",
+                        item.target,
+                        item.fragment.size,
+                        item.fragment.sha256,
+                        item.fragment_path.display()
+                    );
+                }
+                Ok(())
+            }
+            UpdateCommand::Manifest {
+                version,
+                notes,
+                notes_file,
+                pub_date,
+                entries,
+                out,
+            } => {
+                let parsed_entries = entries
+                    .iter()
+                    .map(|raw| parse_manifest_entry(raw))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let manifest = run_manifest(&ManifestOptions {
+                    version,
+                    notes,
+                    notes_file,
+                    pub_date,
+                    entries: parsed_entries,
+                    out: out.clone(),
+                })?;
+                println!(
+                    "wrote update manifest {} (version {}, {} target(s))",
+                    out.display(),
+                    manifest.version,
+                    manifest.platforms.len()
+                );
+                Ok(())
+            }
+        },
     }
 }
