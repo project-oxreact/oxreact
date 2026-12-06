@@ -3,7 +3,7 @@ use squark_native::bridge::{
     DialogRequest, NativeDispatcher, NativeHost, NotificationOptions, NotificationPermission,
     NotificationRequest, ShellError, ShellReply, ShellRequest, ShellValue, WindowOp,
 };
-use squark_tauri::{AppHandle, NotificationExt, plugin::PermissionState};
+use squark_tauri::{AppHandle, GlobalShortcutExt, NotificationExt, plugin::PermissionState};
 use std::sync::Arc;
 
 struct Host {
@@ -41,6 +41,30 @@ impl NativeHost for Host {
                     }
                 );
                 Ok(ShellValue::NotificationId(42))
+            }
+            ShellRequest::Shortcut(request) => {
+                use squark_native::bridge::{ShortcutRegistration, ShortcutRequest};
+                Ok(match request {
+                    ShortcutRequest::Register {
+                        accelerator,
+                        description,
+                    } => {
+                        assert_eq!(accelerator, "Ctrl+F9");
+                        assert!(description.is_empty());
+                        ShellValue::Shortcut(ShortcutRegistration {
+                            id: 7,
+                            accelerator,
+                            trigger_description: None,
+                        })
+                    }
+                    ShortcutRequest::IsRegistered(key) => {
+                        ShellValue::ShortcutRegistered(key == "Ctrl+F9")
+                    }
+                    ShortcutRequest::Unregister(key) => {
+                        assert_eq!(key, "Ctrl+F9");
+                        ShellValue::Done
+                    }
+                })
             }
             _ => Err(ShellError::Unsupported),
         };
@@ -85,4 +109,14 @@ fn synchronous_notification_cannot_block_the_window_event_loop() {
             .to_string()
             .contains("event-loop")
     );
+}
+
+#[test]
+fn shortcut_extension_delegates_registration_and_lookup() {
+    let app = app(false);
+    let keys = app.global_shortcut();
+    keys.register("Ctrl+F9").unwrap();
+    assert!(keys.is_registered("Ctrl+F9"));
+    assert!(!keys.is_registered("Ctrl+F10"));
+    keys.unregister("Ctrl+F9").unwrap();
 }

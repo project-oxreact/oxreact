@@ -8,6 +8,7 @@
 // Strange Quark native modules in a real app, or canned replies (a fixture) to
 // run a frontend with no backend at all.
 //
+import { shortcutPlugin, type DesktopShortcuts } from "./global-shortcut.js";
 import { notificationCommand, validateNotificationOptions, type DesktopNotification } from "./notification.js";
 
 /** Where app commands and backend events go. */
@@ -46,6 +47,7 @@ function windowStateFlags(value: unknown, full: string): number | undefined {
 }
 
 export interface TauriHost {
+  readonly globalShortcut?: DesktopShortcuts;
   label?: string;
   request?(command: WindowCommand): Promise<unknown>;
   listen?(event: string, deliver: (payload: unknown) => void): () => void;
@@ -64,6 +66,7 @@ export interface TauriShimOptions {
 
 /** The private native API squark-dom installs when the pack lists native modules. */
 export interface NativeApi {
+  readonly globalShortcut?: DesktopShortcuts;
   readonly modules: readonly string[];
   invoke(module: string, command: string, args: unknown): Promise<unknown>;
   listen(event: string, callback: (payload: unknown) => void): () => void;
@@ -93,6 +96,7 @@ type Clipboard = { readText(): Promise<string>; writeText(text: string): Promise
 type ShimGlobal = typeof globalThis & {
   __TAURI_INTERNALS__?: Record<string, unknown>;
   __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
+  addEventListener?(type: "pagehide", listener: (event: {persisted?: boolean}) => void): void;
   Notification?: DesktopNotification;
   isTauri?: boolean;
   navigator?: { clipboard?: Clipboard; platform?: string; userAgent?: string };
@@ -155,6 +159,10 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     if (callback) callback(data);
   };
 
+  const shortcuts = shortcutPlugin(() => host.globalShortcut, runCallback, exit => {
+    global.addEventListener?.("pagehide", event => { if (!event.persisted) exit(); });
+  });
+
   const unlisten = (eventId: number) => {
     const entry = listeners.get(eventId);
     if (!entry) return;
@@ -195,6 +203,7 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     const windowAction = (action: WindowAction) => host.request?.({ op: "window", label: targetLabel, action }) ?? unavailable(full);
     const list = async () => host.request ? await host.request({op: "list"}) as string[] : [label];
     switch (name) {
+      case "global-shortcut": return shortcuts(command, args);
       case "notification": return notificationCommand(global.Notification, command, args, runCallback);
       case "event":
         switch (command) {
@@ -360,6 +369,7 @@ export function nativeHost(global: object): TauriHost {
   const api = (global as Record<symbol, NativeApi | undefined>)[NATIVE_API];
   if (!api) return {};
   return {
+    get globalShortcut() { return api.globalShortcut; },
     label: api.window.label,
     request: api.window.request,
     setZoom: factor => api.window.setZoom(factor),

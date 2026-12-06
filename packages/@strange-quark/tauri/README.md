@@ -37,6 +37,7 @@ use this prelude.
 | `plugin:clipboard-manager` text | `navigator.clipboard` |
 | `plugin:window-state\|save_window_state`, `restore_state` | persisted window geometry, with the supported `StateFlags` mask below |
 | `@tauri-apps/plugin-notification` | `sendNotification`, `isPermissionGranted` and `requestPermission` use the desktop notification service. Scheduled, actionable and mobile-specific notification options are rejected |
+| `@tauri-apps/plugin-global-shortcut` | `register`, `unregister`, `unregisterAll` and `isRegistered` for the current document. Each Channel delivers `Pressed` and `Released` with a numeric registration ID |
 | `plugin:opener\|open_url` | the system browser |
 | `plugin:webview\|set_webview_zoom` | page zoom |
 | `plugin:process\|restart`, `exit` | relaunch, exit |

@@ -48,6 +48,9 @@ use std::{fmt, marker::PhantomData, ops::Deref, path::PathBuf};
 use serde::Serialize;
 pub use squark_tauri_macros::{command, generate_handler};
 
+mod global_shortcut;
+pub use global_shortcut::{GlobalShortcut, GlobalShortcutExt};
+
 pub mod menu;
 mod notification;
 pub use notification::{Notification, NotificationBuilder, NotificationExt};

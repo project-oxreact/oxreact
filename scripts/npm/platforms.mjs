@@ -137,6 +137,8 @@ export const JS_PACKAGES = [
       "dist/channel.js",
       "dist/config.d.ts",
       "dist/config.js",
+      "dist/global-shortcut.d.ts",
+      "dist/global-shortcut.js",
       "dist/index.d.ts",
       "dist/index.js",
       "dist/notification.d.ts",
