@@ -33,6 +33,10 @@ pub(super) fn install(
                 let payload = json!({
                     "handle": event.handle.to_string(),
                     "kind": kind,
+                    "position": event.geometry.position.map(|(x,y)| json!({"x":x,"y":y})),
+                    "rect": event.geometry.rect.map(|(x,y,width,height)| json!({
+                        "position":{"x":x,"y":y}, "size":{"width":width,"height":height}
+                    })),
                     "command": command,
                     "revision": revision,
                 });

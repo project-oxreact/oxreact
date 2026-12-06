@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT
 
 type Options = { icon?: string | null; tooltip?: string; menu?: unknown };
+type Point = { x: number; y: number };
+type Geometry = { position: Point | null; rect: { position: Point; size: { width: number; height: number } } | null };
 type Listener = (event: string) => void;
+type ClickListener = (event: string, geometry: Geometry) => void;
 type Click = (item: Record<string, unknown>) => void;
 type Callbacks = Map<string, [Click, Record<string, unknown>]>;
 type PrepareMenu = (items: unknown, clicks: Callbacks) => unknown[];
 type Command = (command: Record<string, unknown>) => Promise<unknown>;
 
-function subscribe(listeners: Set<Listener>, callback: Listener) {
+function subscribe<T extends unknown[]>(listeners: Set<(...args: T) => void>, callback: (...args: T) => void) {
   if (typeof callback !== "function") throw new TypeError("Expected a tray listener");
-  const listener: Listener = value => callback(value);
+  const listener = (...args: T) => callback(...args);
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
@@ -23,7 +26,7 @@ function options(input: Options, callbacks: Callbacks, menu: PrepareMenu) {
 }
 
 export function installTray(available: () => boolean, request: Command, menu: PrepareMenu, report: (error: unknown) => void) {
-  type State = { clicks: Set<Listener>; commands: Set<Listener>; menus: Map<number, Callbacks> };
+  type State = { clicks: Set<ClickListener>; commands: Set<Listener>; menus: Map<number, Callbacks> };
   const items = new Map<string, State>();
   // Keep previously obtained native API and item handles valid across panel restarts.
   const prototype = Object.create(Object.prototype);
@@ -44,7 +47,7 @@ export function installTray(available: () => boolean, request: Command, menu: Pr
       };
       return Object.freeze({
         id,
-        onClick: (callback: Listener) => subscribe(state.clicks, callback),
+        onClick: (callback: ClickListener) => subscribe(state.clicks, callback),
         onMenu: (callback: Listener) => subscribe(state.commands, callback),
         async update(patch: Options) {
           const next: Callbacks = new Map();
@@ -81,7 +84,7 @@ export function installTray(available: () => boolean, request: Command, menu: Pr
   }
   refresh();
   function deliver(json: string) {
-    const event = JSON.parse(json) as {handle: string; kind: string; command: string; revision: number};
+    const event = JSON.parse(json) as Geometry & {handle: string; kind: string; command: string; revision: number};
     const state = items.get(event.handle);
     if (!state) return;
     if (event.kind === "menu") {
@@ -91,10 +94,13 @@ export function installTray(available: () => boolean, request: Command, menu: Pr
       if (entry) {
         try { entry[0](entry[1]); } catch (error) { report(error); }
       }
-    }
-    const listeners = event.kind === "menu" ? state.commands : state.clicks;
-    for (const listener of [...listeners]) {
-      try { listener(event.kind === "menu" ? event.command : event.kind); } catch (error) { report(error); }
+      for (const listener of [...state.commands]) {
+        try { listener(event.command); } catch (error) { report(error); }
+      }
+    } else {
+      for (const listener of [...state.clicks]) {
+        try { listener(event.kind, { position: event.position, rect: event.rect }); } catch (error) { report(error); }
+      }
     }
   }
   return { prototype, refresh, deliver };

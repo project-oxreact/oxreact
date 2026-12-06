@@ -317,11 +317,20 @@ pub enum TrayRequest {
     Remove(u64),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrayGeometry {
+    /// Screen position reported by the panel or OS, rounded to physical pixels.
+    pub position: Option<(i32, i32)>,
+    /// Icon rectangle (x, y, width, height) when the desktop exposes it.
+    pub rect: Option<(i32, i32, u32, u32)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayEvent {
     pub handle: u64,
     pub id: String,
     pub kind: TrayEventKind,
+    pub geometry: TrayGeometry,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

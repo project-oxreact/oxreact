@@ -2,7 +2,7 @@
 //! Tray ownership and delivery shared by the session bus and native event loop.
 use squark_assets::Pack;
 use squark_types::{
-    native::{AppWindowId, ShellError, TrayChange, TrayEvent, TrayEventKind},
+    native::{AppWindowId, ShellError, TrayChange, TrayEvent, TrayEventKind, TrayGeometry},
     pack::{ICON_PATH, is_valid_pack_path},
 };
 use std::{
@@ -14,7 +14,7 @@ use std::{
 };
 
 pub(crate) enum Action {
-    Event(TrayEventKind),
+    Event(TrayEventKind, TrayGeometry),
     Role(crate::menu::Activation),
 }
 pub(crate) enum Delivery {
@@ -60,11 +60,12 @@ impl Owner {
             };
             let delivery = match action {
                 Action::Role(role) => Delivery::Role(role),
-                Action::Event(kind) => {
+                Action::Event(kind, geometry) => {
                     let event = TrayEvent {
                         handle,
                         id: id.clone(),
                         kind,
+                        geometry,
                     };
                     owner.notify(TrayChange::Event(event.clone()));
                     Delivery::Event(event)

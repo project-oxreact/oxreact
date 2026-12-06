@@ -698,6 +698,7 @@ async fn tray_handles_use_the_bound_host_and_enabled_handlers() {
         handle: item.handle(),
         id: "save".into(),
         kind: TrayEventKind::Primary,
+        geometry: Default::default(),
     };
     assert!(d.shell_event(&ShellEvent::Tray(e.clone())));
     assert_eq!(rx.try_recv().unwrap(), e);

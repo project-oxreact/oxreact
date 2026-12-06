@@ -10,6 +10,9 @@
 //
 import { shortcutPlugin, type DesktopShortcuts } from "./global-shortcut.js";
 import { notificationCommand, validateNotificationOptions, type DesktopNotification } from "./notification.js";
+import { Resources } from "./resources.js";
+import { trayPlugin, type NativeTray } from "./tray.js";
+import { deepLinkCommand, listenForUrls, type NativeActivation } from "./deep-link.js";
 
 /** Where app commands and backend events go. */
 export interface TauriTransport {
@@ -69,6 +72,8 @@ export interface NativeUpdater {
 
 export interface TauriHost {
   readonly globalShortcut?: DesktopShortcuts;
+  readonly tray?: NativeTray;
+  readonly activation?: NativeActivation;
   label?: string;
   /** Backs `plugin:updater|*`; without it those commands reject. */
   updater?: NativeUpdater;
@@ -90,6 +95,8 @@ export interface TauriShimOptions {
 /** The private native API squark-dom installs when the pack lists native modules. */
 export interface NativeApi {
   readonly globalShortcut?: DesktopShortcuts;
+  readonly tray?: NativeTray;
+  readonly activation?: NativeActivation;
   readonly modules: readonly string[];
   readonly updater?: NativeUpdater;
   invoke(module: string, command: string, args: unknown): Promise<unknown>;
@@ -183,11 +190,13 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     if (callback) callback(data);
   };
 
+  // Every plugin's resource ids come from one table, as in Tauri, so an id
+  // names one thing across plugins and `plugin:resources|close` reaches it.
+  const resources = new Resources();
   // Tauri's updater plugin addresses an update, and the bytes it downloaded,
   // by resource id. Both ids map to the native update's handle object.
-  const resources = new Map<number, { update: NativeUpdate; bytesOf?: number }>();
-  const bytesResources = new Map<number, number>();
-  let nextResource = 1;
+  const updates = new Map<number, { update: NativeUpdate; bytesOf?: number }>();
+  const downloads = new Map<number, number>();
   const channelId = (value: unknown): number | undefined => {
     if (typeof value === "string") {
       const match = /^__CHANNEL__:(\d+)$/.exec(value);
@@ -219,7 +228,7 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
   const failure = (error: unknown): Promise<never> =>
     Promise.reject(typeof error === "object" && error !== null && "message" in error ? String(error.message) : error);
   const resource = (rid: unknown) => {
-    const entry = resources.get(Number(rid));
+    const entry = updates.get(Number(rid));
     if (!entry) throw `resource id ${String(rid)} is invalid`;
     return entry;
   };
@@ -246,8 +255,8 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
           headers,
         }).catch(failure);
         if (!update) return null;
-        const rid = nextResource++;
-        resources.set(rid, { update });
+        const rid: number = resources.add(() => closeUpdate(rid));
+        updates.set(rid, { update });
         return {
           rid,
           currentVersion: update.currentVersion,
@@ -274,40 +283,39 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
           await entry.update.install({ relaunch: false }).catch(failure);
           return undefined;
         }
-        if (entry.bytesOf !== undefined) bytesResources.delete(entry.bytesOf);
-        const bytes = nextResource++;
+        if (entry.bytesOf !== undefined) await resources.close(entry.bytesOf);
+        const bytes: number = resources.add(async () => closeDownload(bytes));
         entry.bytesOf = bytes;
-        bytesResources.set(bytes, Number(args.rid));
+        downloads.set(bytes, Number(args.rid));
         return bytes;
       }
       case "install": {
         const entry = resource(args.updateRid);
         if (entry.bytesOf === undefined || entry.bytesOf !== Number(args.bytesRid)) throw `resource id ${String(args.bytesRid)} is invalid`;
         await entry.update.install({ relaunch: false }).catch(failure);
-        bytesResources.delete(entry.bytesOf);
-        entry.bytesOf = undefined;
+        await resources.close(entry.bytesOf);
         return undefined;
       }
     }
     return unavailable(`plugin:updater|${command}`);
   };
-  const closeResource = async (rid: unknown): Promise<void> => {
-    const id = Number(rid);
-    const owner = bytesResources.get(id);
-    if (owner !== undefined) {
-      bytesResources.delete(id);
-      const entry = resources.get(owner);
-      if (entry) entry.bytesOf = undefined;
-      return;
-    }
-    const entry = resource(id);
-    resources.delete(id);
-    if (entry.bytesOf !== undefined) bytesResources.delete(entry.bytesOf);
+  const closeDownload = (bytes: number): void => {
+    const owner = downloads.get(bytes);
+    downloads.delete(bytes);
+    const entry = owner === undefined ? undefined : updates.get(owner);
+    if (entry?.bytesOf === bytes) entry.bytesOf = undefined;
+  };
+  const closeUpdate = async (rid: number): Promise<void> => {
+    const entry = updates.get(rid);
+    if (!entry) return;
+    updates.delete(rid);
+    if (entry.bytesOf !== undefined) await resources.close(entry.bytesOf);
     await entry.update.close().catch(failure);
   };
   const shortcuts = shortcutPlugin(() => host.globalShortcut, runCallback, exit => {
     global.addEventListener?.("pagehide", event => { if (!event.persisted) exit(); });
   });
+  const tray = trayPlugin(host, resources, runCallback, randomId);
 
   const unlisten = (eventId: number) => {
     const entry = listeners.get(eventId);
@@ -316,12 +324,14 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     entry[1]();
   };
   const subscribe = (event: string, deliver: (payload: unknown) => void) => {
+    const offUrls = event === "deep-link://new-url" ? listenForUrls(host.activation, deliver) : undefined;
     const unsubscribeBackend = transport.listen(event, deliver);
     const unsubscribeHost = host.listen?.(event, deliver);
     let set = local.get(event);
     if (!set) local.set(event, (set = new Set()));
     set.add(deliver);
     return () => {
+      offUrls?.();
       unsubscribeBackend();
       unsubscribeHost?.();
       set.delete(deliver);
@@ -331,12 +341,13 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
   const listen = (event: string, handler: number, target: EventTarget): number => {
     const eventId = nextEvent++;
     const deliver = (payload: unknown) => runCallback(handler, { event, id: eventId, payload });
-    const off = subscribe(event, deliver);
+    let off: () => void;
+    try { off = subscribe(event, deliver); } catch (error) { unregisterCallback(handler); throw error; }
     const offTargeted = subscribe(targetedEvent(event), value => {
       const [destination, payload] = value as [EventTarget, unknown];
       if (accepts(target, destination)) deliver(payload);
     });
-    listeners.set(eventId, [event, () => { off(); offTargeted(); }]);
+    listeners.set(eventId, [event, () => { off(); offTargeted(); unregisterCallback(handler); }]);
     return eventId;
   };
   const emitLocal = (event: string, payload: unknown) => {
@@ -351,6 +362,9 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
     switch (name) {
       case "global-shortcut": return shortcuts(command, args);
       case "notification": return notificationCommand(global.Notification, command, args, runCallback);
+      case "resources": if (command === "close") return resources.close(Number(args.rid)); break;
+      case "tray": return tray(command, args);
+      case "deep-link": return deepLinkCommand(host.activation, command);
       case "event":
         switch (command) {
           case "listen":
@@ -448,9 +462,6 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
         break;
       case "updater":
         return updaterPlugin(command, args);
-      case "resources":
-        if (command === "close") return closeResource(args.rid);
-        break;
       case "process":
         if (command === "restart" && host.relaunch) {
           host.relaunch();
@@ -521,6 +532,8 @@ export function nativeHost(global: object): TauriHost {
   if (!api) return {};
   return {
     get globalShortcut() { return api.globalShortcut; },
+    get tray() { return api.tray; },
+    get activation() { return api.activation; },
     label: api.window.label,
     request: api.window.request,
     updater: api.updater,

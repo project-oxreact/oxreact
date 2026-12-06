@@ -465,3 +465,105 @@ squark_native::__with_types! {
         }
     ) ()
 }
+
+#[test]
+fn single_instance_gives_the_enabled_tauri_core_the_forwarded_operands() {
+    use squark_native::{Activation, ActivationSource, OpenTarget, bridge::ShellEvent};
+
+    let (sender, receiver) = mpsc::channel();
+    let module =
+        tauri::single_instance::on_second_launch(Module::new("app"), move |app, launch| {
+            app.main_window().set_focus().unwrap();
+            sender.send(launch.clone()).unwrap();
+        });
+    let dispatcher = dispatcher([module]);
+    let host = Arc::new(Host::default());
+    let mut launch = Activation {
+        id: 1,
+        source: ActivationSource::Initial,
+        argv: vec!["demo://open".into()],
+        targets: vec![OpenTarget::Url("demo://open".into())],
+        cwd: Some(std::env::temp_dir()),
+    };
+    dispatcher.start(host.clone(), &["app".into()]);
+    assert!(!dispatcher.shell_event(&ShellEvent::Activation(launch.clone())));
+    launch.source = ActivationSource::Desktop;
+    assert!(!dispatcher.shell_event(&ShellEvent::Activation(launch.clone())));
+    launch.source = ActivationSource::SecondLaunch;
+    for id in [2, 3] {
+        launch.id = id;
+        assert!(dispatcher.shell_event(&ShellEvent::Activation(launch.clone())));
+        assert_eq!(receiver.try_recv().unwrap(), launch);
+        launch.argv.clear();
+        launch.targets.clear();
+    }
+    assert!(receiver.try_recv().is_err());
+    assert!(matches!(
+        host.ops.lock().unwrap().as_slice(),
+        [WindowOp::Focus, WindowOp::Focus]
+    ));
+}
+
+#[test]
+fn tauri_tray_builder_uses_the_window_menu_and_refuses_to_block_the_event_loop() {
+    use squark_native::bridge::{ShellReply, ShellRequest, ShellValue, TrayRequest};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct TrayHost {
+        on_loop: AtomicBool,
+    }
+    impl NativeHost for TrayHost {
+        fn dialog(&self, _: DialogRequest) -> Option<Vec<PathBuf>> {
+            None
+        }
+        fn window(&self, _: WindowOp) {}
+        fn open_external(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn is_event_loop_thread(&self) -> bool {
+            self.on_loop.load(Ordering::Relaxed)
+        }
+        fn shell(&self, request: ShellRequest, reply: ShellReply) {
+            let ShellRequest::Tray(TrayRequest::Create(options)) = request else {
+                panic!("expected tray create")
+            };
+            assert_eq!(options.id, "sync");
+            assert_eq!(options.tooltip, "Sync");
+            assert_eq!(options.menu.items.len(), 1);
+            reply(Ok(ShellValue::TrayHandle(37)));
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let dispatcher = dispatcher([Module::new("app").setup(move |app| {
+        tx.send(tauri::AppHandle::from_native(app.clone())).unwrap();
+    })]);
+    let host = Arc::new(TrayHost {
+        on_loop: AtomicBool::new(false),
+    });
+    dispatcher.start(host.clone(), &["app".into()]);
+    let app = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let make = || {
+        let menu = tauri::menu::MenuBuilder::new(&app)
+            .text("open", "Open")
+            .build()
+            .unwrap();
+        tauri::tray::TrayIconBuilder::with_id("sync")
+            .tooltip("Sync")
+            .menu(&menu)
+    };
+    assert_eq!(make().build(&app).unwrap().handle(), 37);
+    host.on_loop.store(true, Ordering::Relaxed);
+    assert!(
+        make()
+            .build(&app)
+            .unwrap_err()
+            .to_string()
+            .contains("event-loop callback")
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    assert_eq!(
+        runtime.block_on(make().build_async(&app)).unwrap().handle(),
+        37
+    );
+}

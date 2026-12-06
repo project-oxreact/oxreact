@@ -6,7 +6,7 @@ use super::{
 };
 use crate::menu::Activation;
 use squark_assets::Pack;
-use squark_types::native::{TrayEventKind, TrayOptions, TrayUpdate};
+use squark_types::native::{TrayEventKind, TrayGeometry, TrayOptions, TrayUpdate};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -62,9 +62,15 @@ impl Item {
             })),
         })
     }
-    fn click(&self, kind: TrayEventKind) {
+    fn click(&self, kind: TrayEventKind, x: i32, y: i32) {
         if self.active.load(Ordering::Acquire) {
-            (self.dispatch)(super::Action::Event(kind));
+            (self.dispatch)(super::Action::Event(
+                kind,
+                TrayGeometry {
+                    position: Some((x, y)),
+                    rect: None,
+                },
+            ));
         }
     }
     pub fn activate_menu(&self, id: i32) -> fdo::Result<Option<bool>> {
@@ -77,10 +83,13 @@ impl Item {
             .activate(id)
             .ok_or_else(|| fdo::Error::InvalidArgs("unknown or disabled tray command".into()))?;
         let event = match action {
-            Activation::Command(id) => super::Action::Event(TrayEventKind::Menu {
-                command: id,
-                revision: data.menu.revision,
-            }),
+            Activation::Command(id) => super::Action::Event(
+                TrayEventKind::Menu {
+                    command: id,
+                    revision: data.menu.revision,
+                },
+                TrayGeometry::default(),
+            ),
             role => super::Action::Role(role),
         };
         drop(data);
@@ -216,14 +225,14 @@ macro_rules! notifier_interface {
             fn menu(&self) -> ObjectPath<'static> {
                 ObjectPath::from_static_str(MENU).unwrap()
             }
-            fn activate(&self, _x: i32, _y: i32) {
-                self.0.click(TrayEventKind::Primary);
+            fn activate(&self, x: i32, y: i32) {
+                self.0.click(TrayEventKind::Primary, x, y);
             }
-            fn secondary_activate(&self, _x: i32, _y: i32) {
-                self.0.click(TrayEventKind::Secondary);
+            fn secondary_activate(&self, x: i32, y: i32) {
+                self.0.click(TrayEventKind::Secondary, x, y);
             }
-            fn context_menu(&self, _x: i32, _y: i32) {
-                self.0.click(TrayEventKind::Context);
+            fn context_menu(&self, x: i32, y: i32) {
+                self.0.click(TrayEventKind::Context, x, y);
             }
             fn scroll(&self, _delta: i32, _orientation: &str) {}
             #[zbus(signal)]

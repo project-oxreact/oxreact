@@ -53,6 +53,8 @@ pub use global_shortcut::{GlobalShortcut, GlobalShortcutExt};
 
 pub mod menu;
 mod notification;
+pub mod single_instance;
+pub mod tray;
 pub use notification::{Notification, NotificationBuilder, NotificationExt};
 
 pub mod plugin {
@@ -395,6 +397,11 @@ impl<R: Runtime> Window<R> {
             return Err(Error("zoom must be positive and finite".into()));
         }
         self.native.set_zoom(factor);
+        Ok(())
+    }
+
+    pub fn set_focus(&self) -> Result<()> {
+        self.native.focus();
         Ok(())
     }
 

@@ -511,6 +511,10 @@ to receive command IDs from that item. Both `onMenu` and `onClick` return
 unsubscribe functions. The panel decides which gestures produce a
 `primary`, `secondary`, or `context` click and can open the menu itself.
 
+The optional second argument to `onClick` listeners contains `position` and
+`rect`. macOS and Windows supply both in screen pixels. On Linux the position
+comes from the panel and `rect` is null.
+
 Live items register again when the panel returns. Closing the owning document
 releases its page items. Closing the window removes its remaining items.
 Rust modules use `app.tray().create(TrayOptions)`, the returned handle's
