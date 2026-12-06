@@ -46,8 +46,31 @@ function windowStateFlags(value: unknown, full: string): number | undefined {
   return flags & WINDOW_STATE_SUPPORTED;
 }
 
+/** One available update, as the native updater (`NATIVE_API.updater`) returns it. */
+export interface NativeUpdate {
+  readonly currentVersion: string;
+  readonly version: string;
+  readonly pubDate?: string;
+  readonly notes?: string;
+  download(onProgress?: (event: NativeUpdateProgress) => void): Promise<void>;
+  install(options?: { relaunch?: boolean }): Promise<void>;
+  close(): Promise<void>;
+}
+
+export type NativeUpdateProgress =
+  | { readonly event: "started"; readonly contentLength?: number }
+  | { readonly event: "progress"; readonly chunkLength: number }
+  | { readonly event: "finished" };
+
+/** The native updater; present only when the app's `squark.config` configures one. */
+export interface NativeUpdater {
+  check(options?: { timeoutMs?: number; headers?: readonly (readonly [string, string])[] }): Promise<NativeUpdate | null>;
+}
+
 export interface TauriHost {
   label?: string;
+  /** Backs `plugin:updater|*`; without it those commands reject. */
+  updater?: NativeUpdater;
   request?(command: WindowCommand): Promise<unknown>;
   listen?(event: string, deliver: (payload: unknown) => void): () => void;
   setZoom?(factor: number): void;
@@ -66,6 +89,7 @@ export interface TauriShimOptions {
 /** The private native API squark-dom installs when the pack lists native modules. */
 export interface NativeApi {
   readonly modules: readonly string[];
+  readonly updater?: NativeUpdater;
   invoke(module: string, command: string, args: unknown): Promise<unknown>;
   listen(event: string, callback: (payload: unknown) => void): () => void;
   readonly window: {
@@ -153,6 +177,129 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
   const runCallback = (id: number, data: unknown) => {
     const callback = callbacks.get(id);
     if (callback) callback(data);
+  };
+
+  // Tauri's updater plugin addresses an update, and the bytes it downloaded,
+  // by resource id. Both ids map to the native update's handle object.
+  const resources = new Map<number, { update: NativeUpdate; bytesOf?: number }>();
+  const bytesResources = new Map<number, number>();
+  let nextResource = 1;
+  const channelId = (value: unknown): number | undefined => {
+    if (typeof value === "string") {
+      const match = /^__CHANNEL__:(\d+)$/.exec(value);
+      return match ? Number(match[1]) : undefined;
+    }
+    const id = (value as { id?: unknown } | null)?.id;
+    return typeof id === "number" ? id : undefined;
+  };
+  // Tauri's Channel orders messages by index and unregisters its callback on
+  // the `end` message, so each download numbers its own messages.
+  const progressChannel = (value: unknown) => {
+    const id = channelId(value);
+    if (id === undefined) return { send(_: NativeUpdateProgress) {}, end() {} };
+    let index = 0;
+    return {
+      send(event: NativeUpdateProgress) {
+        const data = event.event === "started"
+          ? { event: "Started", data: event.contentLength === undefined ? {} : { contentLength: event.contentLength } }
+          : event.event === "progress"
+            ? { event: "Progress", data: { chunkLength: event.chunkLength } }
+            : { event: "Finished" };
+        runCallback(id, { index: index++, message: data });
+      },
+      end() {
+        runCallback(id, { end: true, index });
+      },
+    };
+  };
+  const failure = (error: unknown): Promise<never> =>
+    Promise.reject(typeof error === "object" && error !== null && "message" in error ? String(error.message) : error);
+  const resource = (rid: unknown) => {
+    const entry = resources.get(Number(rid));
+    if (!entry) throw `resource id ${String(rid)} is invalid`;
+    return entry;
+  };
+  const refuse = (args: Record<string, unknown>, ...names: string[]) => {
+    for (const name of names) {
+      const value = args[name];
+      if (Array.isArray(value) ? value.length > 0 : Boolean(value)) {
+        throw `plugin:updater option "${name}" is not supported in Strange Quark`;
+      }
+    }
+  };
+  const updaterPlugin = async (command: string, args: Record<string, unknown>): Promise<unknown> => {
+    const updater = host.updater;
+    if (!updater) throw "the updater is not configured: set `updater` in squark.config";
+    switch (command) {
+      case "check": {
+        // The signed manifest alone decides the target and the direction of
+        // an update; a page cannot override either.
+        refuse(args, "allowDowngrades", "target", "proxy");
+        const timeout = Number(args.timeout);
+        const headers = (args.headers ?? []) as [string, string][];
+        const update = await updater.check({
+          ...(timeout > 0 ? { timeoutMs: timeout } : {}),
+          headers,
+        }).catch(failure);
+        if (!update) return null;
+        const rid = nextResource++;
+        resources.set(rid, { update });
+        return {
+          rid,
+          currentVersion: update.currentVersion,
+          version: update.version,
+          date: update.pubDate,
+          body: update.notes,
+          rawJson: { version: update.version, pub_date: update.pubDate, notes: update.notes },
+        };
+      }
+      case "download":
+      case "download_and_install": {
+        refuse(args, "headers");
+        const entry = resource(args.rid);
+        const channel = progressChannel(args.onEvent);
+        try {
+          await entry.update.download(channel.send);
+        } catch (error) {
+          return failure(error);
+        } finally {
+          channel.end();
+        }
+        if (command === "download_and_install") {
+          // Tauri leaves the restart to the app (`plugin-process`).
+          await entry.update.install({ relaunch: false }).catch(failure);
+          return undefined;
+        }
+        if (entry.bytesOf !== undefined) bytesResources.delete(entry.bytesOf);
+        const bytes = nextResource++;
+        entry.bytesOf = bytes;
+        bytesResources.set(bytes, Number(args.rid));
+        return bytes;
+      }
+      case "install": {
+        const entry = resource(args.updateRid);
+        if (entry.bytesOf === undefined || entry.bytesOf !== Number(args.bytesRid)) throw `resource id ${String(args.bytesRid)} is invalid`;
+        await entry.update.install({ relaunch: false }).catch(failure);
+        bytesResources.delete(entry.bytesOf);
+        entry.bytesOf = undefined;
+        return undefined;
+      }
+    }
+    return unavailable(`plugin:updater|${command}`);
+  };
+  const closeResource = async (rid: unknown): Promise<void> => {
+    const id = Number(rid);
+    const owner = bytesResources.get(id);
+    if (owner !== undefined) {
+      bytesResources.delete(id);
+      const entry = resources.get(owner);
+      if (entry) entry.bytesOf = undefined;
+      return;
+    }
+    const entry = resource(id);
+    resources.delete(id);
+    if (entry.bytesOf !== undefined) bytesResources.delete(entry.bytesOf);
+    await entry.update.close().catch(failure);
   };
 
   const unlisten = (eventId: number) => {
@@ -290,6 +437,11 @@ export function installTauri(global: ShimGlobal, options: TauriShimOptions): voi
           return Promise.resolve();
         }
         break;
+      case "updater":
+        return updaterPlugin(command, args);
+      case "resources":
+        if (command === "close") return closeResource(args.rid);
+        break;
       case "process":
         if (command === "restart" && host.relaunch) {
           host.relaunch();
@@ -360,6 +512,7 @@ export function nativeHost(global: object): TauriHost {
   return {
     label: api.window.label,
     request: api.window.request,
+    updater: api.updater,
     setZoom: factor => api.window.setZoom(factor),
     relaunch: () => api.window.relaunch(),
     exit: code => api.window.exit(code),

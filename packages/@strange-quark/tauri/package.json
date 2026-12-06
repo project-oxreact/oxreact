@@ -49,6 +49,7 @@
   },
   "devDependencies": {
     "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/plugin-updater": "2.14.1",
     "typescript": "6.0.3"
   }
 }
