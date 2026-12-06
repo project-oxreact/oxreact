@@ -5,6 +5,7 @@
 // under `Symbol.for("strange-quark.native")`, where `@strange-quark/native` and
 // `@strange-quark/tauri` find it. It exists only in the native runtime.
 
+import { installGlobalShortcut } from "./global-shortcut.js";
 import { installTray } from "./tray.js";
 import { installNotifications } from "./notification.js";
 import { installActivation } from "./desktop-activation.js";
@@ -12,6 +13,8 @@ import { Document, editFocusedDocument } from "./document.js";
 import { DOMException } from "./events.js";
 
 type NativeHost = {
+  shortcutAvailable?: () => boolean;
+  shortcutRequest?: (id: number, json: string) => void;
   trayAvailable?: () => boolean;
   trayRequest?: (id: number, json: string) => void;
   notificationPermission?: () => "granted" | "denied" | "default" | null;
@@ -118,8 +121,11 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
     ? installActivation(host.initialActivation, host.watchActivations, report) : undefined;
   const tray = host.trayAvailable && host.trayRequest
     ? installTray(host.trayAvailable, command => call(command, host.trayRequest!), menuTemplate, report) : undefined;
+  const capabilities = tray?.prototype ?? Object.create(Object.prototype);
+  const shortcuts = host.shortcutAvailable && host.shortcutRequest
+    ? installGlobalShortcut(capabilities, host.shortcutAvailable, command => call(command, host.shortcutRequest!), report) : undefined;
   const api = Object.freeze({
-    __proto__: tray?.prototype ?? Object.prototype,
+    __proto__: capabilities,
     ...activation?.api,
     modules,
     invoke(module: string, command: string, args: unknown = {}): Promise<unknown> {
@@ -181,7 +187,11 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
 
   return (message: unknown[]) => {
     const [kind, first, second, third] = message;
-    if (kind === "trayAvailability") {
+    if (kind === "shortcutAvailability") {
+      shortcuts?.refresh();
+    } else if (kind === "shortcut") {
+      shortcuts?.deliver(first as string);
+    } else if (kind === "trayAvailability") {
       tray?.refresh();
     } else if (kind === "tray") {
       tray?.deliver(first as string);
