@@ -12,8 +12,9 @@ use std::{
 };
 
 use crate::bridge::{
-    AppWindowId, CloseRequest, DialogRequest, Menu, NativeCall, NativeDispatcher, NativeEvents,
-    NativeHost, NativeReply, NativeResult, OpenWindowReply, WindowOp, WindowOptions,
+    Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu, NativeCall,
+    NativeDispatcher, NativeEvents, NativeHost, NativeReply, NativeResult, OpenWindowReply,
+    ShellError, ShellEvent, ShellRequest, ShellValue, WindowOp, WindowOptions,
 };
 use serde::Serialize;
 
@@ -70,6 +71,7 @@ impl<T: ?Sized> State<T> {
 }
 
 type CloseHandler = Arc<dyn Fn(&App) -> CloseRequest + Send + Sync>;
+type ActivationHandler = Arc<dyn Fn(&App, &Activation) + Send + Sync>;
 type MenuHandler = Arc<dyn Fn(&App, &str) + Send + Sync>;
 type SetupHandler = Box<dyn FnOnce(&App) + Send>;
 type ExitHandler = Box<dyn FnOnce(&App) + Send>;
@@ -82,6 +84,7 @@ pub struct Module {
     setup: Vec<SetupHandler>,
     on_close: Option<CloseHandler>,
     on_menu: Option<MenuHandler>,
+    activation_handlers: Vec<ActivationHandler>,
     on_exit: Vec<ExitHandler>,
 }
 
@@ -110,6 +113,7 @@ impl Module {
             setup: Vec::new(),
             on_close: None,
             on_menu: None,
+            activation_handlers: Vec::new(),
             on_exit: Vec::new(),
         }
     }
@@ -148,6 +152,32 @@ impl Module {
     /// thread; the page's native API hears the same id.
     pub fn on_menu(mut self, handler: impl Fn(&App, &str) + Send + Sync + 'static) -> Self {
         self.on_menu = Some(Arc::new(handler));
+        self
+    }
+
+    /// Handle a launch with associated URLs or files. Shell callbacks run in
+    /// delivery order on the host thread. Move blocking work to a worker.
+    pub fn on_open(mut self, handler: impl Fn(&App, &Activation) + Send + Sync + 'static) -> Self {
+        self.activation_handlers
+            .push(Arc::new(move |app, activation| {
+                if !activation.targets.is_empty() {
+                    handler(app, activation);
+                }
+            }));
+        self
+    }
+
+    /// Handle every forwarded launch, including one with no file or URL.
+    pub fn on_second_launch(
+        mut self,
+        handler: impl Fn(&App, &Activation) + Send + Sync + 'static,
+    ) -> Self {
+        self.activation_handlers
+            .push(Arc::new(move |app, activation| {
+                if activation.source == ActivationSource::SecondLaunch {
+                    handler(app, activation);
+                }
+            }));
         self
     }
 
@@ -254,6 +284,16 @@ impl App {
     /// The runtime async commands run on, for spawning background work.
     pub fn runtime(&self) -> tokio::runtime::Handle {
         self.shared.runtime.get_or_init(runtime).clone()
+    }
+
+    /// Desktop launch information supplied by the host.
+    pub fn activation(&self) -> Activations<'_> {
+        Activations(self)
+    }
+
+    /// Query whether this app receives launches from other processes.
+    pub fn single_instance(&self) -> SingleInstance<'_> {
+        SingleInstance(self)
     }
 
     pub fn window(&self) -> Window {
@@ -379,6 +419,36 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Read the first launch even when the module attaches later.
+#[derive(Debug)]
+pub struct Activations<'a>(&'a App);
+
+impl Activations<'_> {
+    pub async fn initial(&self) -> Result<Option<Activation>, ShellError> {
+        let host = self.0.host.get().ok_or(ShellError::Unsupported)?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        host.shell(
+            ShellRequest::InitialActivation,
+            Box::new(move |value| {
+                let _ = send.send(value);
+            }),
+        );
+        let ShellValue::InitialActivation(activation) =
+            receive.await.map_err(|_| ShellError::Unsupported)??;
+        Ok(activation)
+    }
+}
+
+/// Single-instance registration for this app.
+#[derive(Debug)]
+pub struct SingleInstance<'a>(&'a App);
+
+impl SingleInstance<'_> {
+    pub async fn enabled(&self) -> bool {
+        matches!(self.0.activation().initial().await, Ok(Some(_)))
+    }
+}
+
 /// The app window, for module code.
 #[derive(Clone)]
 pub struct Window(App);
@@ -437,6 +507,10 @@ impl Window {
             host.window(op);
         }
     }
+    pub fn focus(&self) {
+        self.op(WindowOp::Focus);
+    }
+
     pub fn set_title(&self, title: impl Into<String>) {
         self.op(WindowOp::SetTitle(title.into()));
     }
@@ -478,6 +552,7 @@ struct Modules {
     setup: Mutex<Vec<SetupHandler>>,
     on_close: Vec<CloseHandler>,
     on_menu: Vec<MenuHandler>,
+    activation_handlers: Vec<(String, ActivationHandler)>,
     on_exit: Mutex<Vec<ExitHandler>>,
 }
 
@@ -497,6 +572,7 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
     let mut setup = Vec::new();
     let mut on_close = Vec::new();
     let mut on_menu = Vec::new();
+    let mut activation_handlers = Vec::new();
     let mut on_exit = Vec::new();
     for module in modules {
         for (id, state) in module.states {
@@ -519,6 +595,12 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
         setup.extend(module.setup);
         on_close.extend(module.on_close);
         on_menu.extend(module.on_menu);
+        activation_handlers.extend(
+            module
+                .activation_handlers
+                .into_iter()
+                .map(|handler| (module.name.clone(), handler)),
+        );
         on_exit.extend(module.on_exit);
         names.push(module.name);
     }
@@ -531,6 +613,7 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
             setup: Mutex::new(setup),
             on_close,
             on_menu,
+            activation_handlers,
             on_exit: Mutex::new(on_exit),
         }),
     })
@@ -715,6 +798,24 @@ impl NativeDispatcher for Dispatcher {
             CloseRequest::Prevent
         } else {
             CloseRequest::Allow
+        }
+    }
+
+    fn shell_event(&self, event: &ShellEvent) {
+        let ShellEvent::Activation(activation) = event;
+        let enabled = self.modules();
+        for (name, handler) in &self.modules.activation_handlers {
+            if enabled.contains(name)
+                && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handler(&self.app, activation)
+                }))
+                .is_err()
+            {
+                eprintln!(
+                    "squark-native: module {name:?} panicked while handling activation {}",
+                    activation.id
+                );
+            }
         }
     }
 
