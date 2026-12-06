@@ -8,21 +8,29 @@ use squark_types::native::{MenuItem as ModelItem, MenuRole};
 use std::collections::HashMap;
 
 #[derive(Default)]
-pub(super) struct MenuBindings {
+pub(crate) struct MenuBindings {
+    route_about_to_window: bool,
     actions: HashMap<MenuId, MenuSelection>,
     checks: HashMap<MenuSelection, CheckMenuItem>,
 }
 
 impl MenuBindings {
-    pub(super) fn action(&self, id: &MenuId) -> Option<MenuSelection> {
+    pub(crate) fn for_tray() -> Self {
+        Self {
+            route_about_to_window: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn action(&self, id: &MenuId) -> Option<MenuSelection> {
         self.actions.get(id).cloned()
     }
-    pub(super) fn set_checked(&self, selection: &MenuSelection, value: bool) {
+    pub(crate) fn set_checked(&self, selection: &MenuSelection, value: bool) {
         if let Some(item) = self.checks.get(selection) {
             item.set_checked(value);
         }
     }
-    pub(super) fn build(
+    pub(crate) fn build(
         &mut self,
         item: &ModelItem,
         state: &MenuState,
@@ -40,7 +48,7 @@ impl MenuBindings {
                 role: MenuRole::About(info),
                 label,
                 ..
-            } => {
+            } if !self.route_about_to_window => {
                 let metadata = AboutMetadata {
                     name: info.name.clone(),
                     version: info.version.clone(),

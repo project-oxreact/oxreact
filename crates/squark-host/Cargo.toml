@@ -44,6 +44,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # Native menu bars on AppKit and Win32. Linux draws the document menu.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 muda = { version = "=0.20.0", default-features = false }
+tray-icon = { version = "=0.25.1", default-features = false }
 
 # The control socket checks its peer's uid with SO_PEERCRED; Wayland file drops
 # attach a non-blocking wl_data_device queue and X11 queries pointer coordinates.

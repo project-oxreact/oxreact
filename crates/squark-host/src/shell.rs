@@ -10,6 +10,10 @@ pub(crate) mod notifications;
 pub(crate) mod shortcuts;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
+#[cfg(any(target_os = "macos", windows))]
+#[path = "shell/tray/desktop.rs"]
+pub(crate) mod tray;
+mod tray_common;
 
 /// Re-run one protocol test on an isolated session bus without service activation.
 #[cfg(all(test, target_os = "linux"))]

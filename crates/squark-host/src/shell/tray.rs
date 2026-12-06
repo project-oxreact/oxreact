@@ -8,14 +8,13 @@ mod watcher;
 use item::Item;
 use squark_assets::Pack;
 use squark_types::native::{
-    AppWindowId, ShellError, ShellReply, ShellValue, TrayChange, TrayClient, TrayEvent,
-    TrayEventKind, TrayRequest,
+    AppWindowId, ShellError, ShellReply, ShellValue, TrayChange, TrayClient, TrayRequest,
 };
 use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -27,17 +26,8 @@ use watcher::Watcher;
 use zbus::Connection;
 
 const LIMIT: Duration = Duration::from_secs(3);
-pub(crate) enum Action {
-    Event(TrayEventKind),
-    Role(crate::menu::Activation),
-}
-pub(crate) enum Delivery {
-    Event(TrayEvent),
-    Role(crate::menu::Activation),
-}
-type Emit = Arc<dyn Fn(AppWindowId, Delivery) + Send + Sync>;
-type Dispatch = Arc<dyn Fn(Action) + Send + Sync>;
-type Listener = dyn Fn(TrayChange) + Send + Sync;
+pub(crate) use super::tray_common::Delivery;
+use super::tray_common::{Action, Dispatch, Emit, Listener, Owner, failed};
 type Request = (Arc<Owner>, TrayRequest, ShellReply);
 enum Retire {
     Client(u64),
@@ -61,21 +51,6 @@ impl Availability {
         };
         for owner in receivers {
             owner.notify(TrayChange::Availability);
-        }
-    }
-}
-struct Owner {
-    id: u64,
-    window: AppWindowId,
-    alive: AtomicBool,
-    open: Box<dyn Fn() -> bool + Send + Sync>,
-    listener: Mutex<Option<Arc<Listener>>>,
-}
-impl Owner {
-    fn notify(&self, change: TrayChange) {
-        let listener = self.listener.lock().unwrap().clone();
-        if let Some(listener) = listener {
-            listener(change);
         }
     }
 }
@@ -165,15 +140,8 @@ impl Service {
         window: AppWindowId,
         open: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Arc<dyn TrayClient> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         Arc::new(Client {
-            owner: Arc::new(Owner {
-                id: NEXT.fetch_add(1, Ordering::Relaxed),
-                window,
-                alive: true.into(),
-                open: Box::new(open),
-                listener: Mutex::default(),
-            }),
+            owner: Owner::new(window, open),
             requests: self.requests.downgrade(),
             retire: self.retire.clone(),
             available: self.available.clone(),
@@ -190,9 +158,6 @@ impl Drop for Service {
         }
         let _ = self.done.get_mut().unwrap().recv_timeout(LIMIT);
     }
-}
-fn failed(e: impl ToString) -> ShellError {
-    ShellError::Failed(e.to_string())
 }
 
 struct Export {
@@ -291,30 +256,7 @@ impl Worker {
                     .checked_add(1)
                     .ok_or_else(|| failed("tray handles exhausted"))?;
                 let handle = self.next;
-                let id = options.id.clone();
-                let weak = Arc::downgrade(owner);
-                let emit = self.emit.clone();
-                let dispatch: Dispatch = Arc::new(move |action| {
-                    let Some(owner) = weak
-                        .upgrade()
-                        .filter(|o| o.alive.load(Ordering::Acquire) && (o.open)())
-                    else {
-                        return;
-                    };
-                    let delivery = match action {
-                        Action::Role(role) => Delivery::Role(role),
-                        Action::Event(kind) => {
-                            let event = TrayEvent {
-                                handle,
-                                id: id.clone(),
-                                kind,
-                            };
-                            owner.notify(TrayChange::Event(event.clone()));
-                            Delivery::Event(event)
-                        }
-                    };
-                    emit(owner.window, delivery);
-                });
+                let dispatch = owner.dispatch(handle, options.id.clone(), self.emit.clone());
                 let item = Item::new(&self.pack, &self.title, options, dispatch).map_err(failed)?;
                 let mut export = Export {
                     owner: Arc::downgrade(owner),
