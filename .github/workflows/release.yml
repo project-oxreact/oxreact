@@ -26,7 +26,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  source:
+    name: Assemble runtime source and verify public crates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.98.1"
+      - run: |
+          npm ci
+          python3 -B scripts/native/runtime_source.py
+          python3 -B scripts/native/runtime_source.py --check target/native-source/*.tar.gz
+          node scripts/native/check-packages.mjs target/native-source/registry
+          scripts/native/test-release-assets.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-source
+          path: target/native-source/
+          if-no-files-found: error
+
   build:
+    needs: source
     name: Build ${{ matrix.id }}
     strategy:
       fail-fast: false
@@ -89,6 +115,12 @@ jobs:
             printf '%s\n' "${need#GLIBC_}" 2.35 | sort -V -C || { echo "::error::$bin needs $need, newer than the documented 2.35"; exit 1; }
           done
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.smoke
+        with:
+          name: native-source
+          path: target/native-source
+
       - name: Smoke-test the npm install
         if: matrix.smoke
         shell: bash
@@ -97,6 +129,16 @@ jobs:
           node scripts/npm/stage.mjs --platform ${{ matrix.id }}
           node scripts/npm/verify.mjs
           node scripts/npm/smoke-test.mjs
+
+      - name: Pack checkout-free test inputs
+        if: contains(fromJSON('["linux-x64","darwin-arm64","win32-x64"]'), matrix.id)
+        run: node scripts/native/stage-consumer.mjs target/native-consumer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: contains(fromJSON('["linux-x64","darwin-arm64","win32-x64"]'), matrix.id)
+        with:
+          name: consumer-${{ matrix.id }}
+          path: target/native-consumer/
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -109,9 +151,75 @@ jobs:
             target/${{ matrix.triple }}/dist/squark-runtime.exe
           if-no-files-found: error
 
+  native-consumer:
+    name: Build a native app without a checkout (${{ matrix.id }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: linux-x64, runner: ubuntu-24.04 }
+          - { id: darwin-arm64, runner: macos-15 }
+          - { id: win32-x64, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: consumer-${{ matrix.id }}
+          path: inputs
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.98.1"
+      - name: Install Linux build dependencies and the software GPU adapter
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libclang-dev mesa-vulkan-drivers
+          echo "VK_ICD_FILENAMES=$(find /usr/share/vulkan/icd.d -name '*lvp*.json' -print -quit)" >> "$GITHUB_ENV"
+          echo "SQUARK_GPU_ADAPTER=software" >> "$GITHUB_ENV"
+      - name: Compile the app, check the declarations and reuse the warm cache
+        shell: bash
+        run: |
+          node inputs/run-consumer.mjs build "app with spaces"
+          node inputs/run-consumer.mjs offline "app with spaces"
+      - name: Drive the dev runtime headlessly and rehearse module publication
+        if: runner.os == 'Linux'
+        run: |
+          node inputs/run-consumer.mjs dev "app with spaces"
+          node inputs/check-module-publish.mjs "published module"
+
+  source-assets:
+    name: Attach verified source to the release tag
+    needs: native-consumer
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-source
+          path: target/native-source
+      - run: scripts/native/release-assets.sh target/native-source "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   publish:
     name: Stage, verify and publish
-    needs: build
+    needs: [native-consumer, source-assets]
+    if: >-
+      ${{ !cancelled() && needs.native-consumer.result == 'success' &&
+          (needs.source-assets.result == 'success' || needs.source-assets.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -155,6 +263,11 @@ jobs:
           cargo install cargo-about --locked --features cli --version 0.9.3
           node scripts/notices/generate.mjs --check
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-source
+          path: target/native-source
+
       - name: Stage and verify all packages
         run: |
           node scripts/npm/stage.mjs --require-all
@@ -167,12 +280,25 @@ jobs:
       # for a package's first publish, before npm lets it have a trusted
       # publisher; all nine packages have been published since 0.3.0
       # (scripts/npm/README.md).
+      - name: Verify public source and API availability before publishing npm packages
+        if: github.event_name == 'push' || inputs.publish
+        working-directory: target/native-source
+        run: |
+          version=$(node -p "require('./runtime-source.json').version")
+          url=$(node -p "require('./runtime-source.json').url")
+          curl --fail --location --retry 3 "$url" -o "$RUNNER_TEMP/public-source.tar.gz"
+          cmp "squark-runtime-source-$version.tar.gz" "$RUNNER_TEMP/public-source.tar.gz"
+          curl --fail --location --retry 3 "$url.sha256" | cmp "squark-runtime-source-$version.tar.gz.sha256" -
+          for crate in squark-native-macros squark-native; do
+            curl --fail --location --retry 3 "https://static.crates.io/crates/$crate/$crate-$version.crate" -o /dev/null
+          done
+
       - name: Publish
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+        if: github.event_name == 'push' || inputs.publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/npm/publish.mjs
 
       - name: Dry-run the publish
-        if: ${{ !(startsWith(github.ref, 'refs/tags/v') || inputs.publish) }}
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish
         run: node scripts/npm/publish.mjs --dry-run --no-provenance
