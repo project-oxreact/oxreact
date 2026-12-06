@@ -37,6 +37,9 @@ v8.workspace = true
 winit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+squark-native = { version = "=0.4.0", path = "../squark-native", default-features = false, features = ["io-runtime"] }
+tokio = { version = "1", features = ["macros", "sync", "time"] }
+mac-usernotifications = { version = "=0.3.1", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSControl", "NSEvent", "NSResponder", "NSScroller", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSUserDefaults"] }

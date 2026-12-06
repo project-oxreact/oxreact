@@ -30,6 +30,12 @@ Commit 32a137efbb228ad0b1c6a46b979dfb55d4584eae. The original MIT and
 Apache-2.0 licence texts remain with the source. See
 vendor/parley_engine/PATCHES.md for the local macOS font metrics change.
 
+mac-usernotifications 0.3.1 by Hendrik Sollich, MIT OR Apache-2.0, in
+vendor/mac-usernotifications. From github.com/hoodie/mac-usernotifications
+commit 5f63a95e317262761242efdde8abe1c1c4b0e819. The crates.io archive's
+SHA-256 is 08adbb1b9e11709f9ce628dd7471208e5dd3ad35a245dbc81e59a36dce3f3780.
+See vendor/mac-usernotifications/PATCHES.md for response lifetime and removal changes.
+
 rav1d 1.1.0, used under BSD-2-Clause, in vendor/rav1d. Published on crates.io
 with checksum
 1932f060d5e7bd49dc9f8b272c1dc5e9ce0ffe141c28be900265d3989b36c9ed; upstream

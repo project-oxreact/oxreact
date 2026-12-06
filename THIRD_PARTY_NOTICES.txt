@@ -6080,6 +6080,7 @@ MIT License
 Used by:
   cfg-if 1.0.5 <https://github.com/rust-lang/cfg-if>
   filetime 0.2.30 <https://github.com/alexcrichton/filetime>
+  futures-timer 3.0.4 <https://github.com/async-rs/futures-timer>
   openssl-probe 0.2.2 <https://github.com/rustls/openssl-probe>
   scoped-tls 1.0.1 <https://github.com/alexcrichton/scoped-tls>
   socket2 0.6.5 <https://github.com/rust-lang/socket2>
@@ -10749,6 +10750,7 @@ SOFTWARE.
 ================================================================================
 MIT License
 Used by:
+  mac-usernotifications 0.3.1 <https://github.com/hoodie/mac-usernotifications>
   atomig-macro 0.4.0 <https://github.com/LukasKalbertodt/atomig/>
   backhand 0.25.5 <https://github.com/wcampbell0x2a/backhand>
   block2 0.5.1 <https://github.com/madsmtm/objc2>
@@ -10763,6 +10765,7 @@ Used by:
   objc2-app-kit 0.3.2 <https://github.com/madsmtm/objc2>
   objc2-core-foundation 0.3.2 <https://github.com/madsmtm/objc2>
   objc2-core-graphics 0.3.2 <https://github.com/madsmtm/objc2>
+  objc2-core-location 0.3.2 <https://github.com/madsmtm/objc2>
   objc2-core-text 0.3.2 <https://github.com/madsmtm/objc2>
   objc2-encode 4.1.0 <https://github.com/madsmtm/objc2>
   objc2-foundation 0.2.2 <https://github.com/madsmtm/objc2>
@@ -10770,6 +10773,7 @@ Used by:
   objc2-metal 0.3.2 <https://github.com/madsmtm/objc2>
   objc2-quartz-core 0.3.2 <https://github.com/madsmtm/objc2>
   objc2-uniform-type-identifiers 0.3.2 <https://github.com/madsmtm/objc2>
+  objc2-user-notifications 0.3.2 <https://github.com/madsmtm/objc2>
   objc2 0.5.3 <https://github.com/madsmtm/objc2>
   objc2 0.6.5 <https://github.com/madsmtm/objc2>
   profiling 1.0.18 <https://github.com/aclysma/profiling>

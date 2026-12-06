@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<meta charset="utf-8">
+<title>Notification probe</title>
+<button id="permission">Request permission</button>
+<button id="show">Show or replace</button>
+<button id="close">Close latest</button>
+<pre id="log"></pre>
+<script>
+  const log = message => { document.querySelector("#log").textContent += message + "\n"; };
+  let latest;
+  let sequence = 0;
+  let previous;
+  function permission() {
+    const state = window.Notification?.permission ?? "unavailable";
+    if (state !== previous) { previous = state; log(state); }
+  }
+  permission();
+  setInterval(permission, 500);
+  document.querySelector("#permission").onclick = async () => {
+    if (window.Notification) log("requested " + await Notification.requestPermission());
+  };
+  document.querySelector("#show").onclick = () => {
+    if (!window.Notification) return;
+    const n = ++sequence;
+    latest = new Notification("Notification " + n, { body: "Click or dismiss this banner", tag: "probe", silent: true });
+    for (const event of ["show", "click", "close", "error"]) latest.addEventListener(event, () => log(n + " " + event));
+  };
+  document.querySelector("#close").onclick = () => latest?.close();
+</script>

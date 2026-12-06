@@ -1,0 +1,6 @@
+{
+  "name": "sq-notification-probe",
+  "distribution": { "identifier": "org.strangequark.NotificationProbe" },
+  "window": { "title": "Notification probe" },
+  "build": { "distDir": "web" }
+}
