@@ -668,3 +668,70 @@ async fn tray_handles_use_the_bound_host_and_enabled_handlers() {
     assert_eq!(rx.try_recv().unwrap(), e);
     item.remove().await.unwrap();
 }
+
+#[tokio::test]
+async fn global_shortcuts_use_the_bound_host_and_only_enabled_handlers() {
+    use squark_native::bridge::{
+        ShellEvent, ShellReply, ShellRequest, ShellValue, ShortcutRequest,
+    };
+    use squark_native::{ShortcutEvent, ShortcutRegistration, ShortcutState};
+
+    struct Host;
+    impl NativeHost for Host {
+        fn window(&self, _: WindowOp) {}
+        fn open_external(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn dialog(&self, _: DialogRequest) -> Option<Vec<PathBuf>> {
+            unreachable!()
+        }
+        fn shell(&self, request: ShellRequest, reply: ShellReply) {
+            let ShellRequest::Shortcut(request) = request else {
+                unreachable!()
+            };
+            reply(Ok(match request {
+                ShortcutRequest::Register {
+                    accelerator,
+                    description,
+                } => {
+                    assert_eq!(description, "Open palette");
+                    ShellValue::Shortcut(ShortcutRegistration {
+                        id: 42,
+                        accelerator,
+                        trigger_description: Some("Alt+F9".into()),
+                    })
+                }
+                ShortcutRequest::IsRegistered(key) => {
+                    ShellValue::ShortcutRegistered(key == "Ctrl+F9")
+                }
+                ShortcutRequest::Unregister(key) => {
+                    assert_eq!(key, "Ctrl+F9");
+                    ShellValue::Done
+                }
+            }));
+        }
+    }
+    let (send, rx) = mpsc::channel();
+    let count = Arc::new(AtomicUsize::default());
+    let disabled = count.clone();
+    let dispatcher = dispatcher([
+        Module::new("enabled").on_global_shortcut(move |_, e| send.send(e.clone()).unwrap()),
+        Module::new("disabled").on_global_shortcut(move |_, _| {
+            disabled.fetch_add(1, Ordering::SeqCst);
+        }),
+    ]);
+    dispatcher.start(Arc::new(Host), &["enabled".into()]);
+    let app = dispatcher.app();
+    let shortcuts = app.global_shortcuts();
+    let registration = shortcuts.register("Ctrl+F9", "Open palette").await.unwrap();
+    assert_eq!(registration.trigger_description.as_deref(), Some("Alt+F9"));
+    assert!(shortcuts.is_registered("Ctrl+F9").await.unwrap());
+    let event = ShortcutEvent {
+        registration,
+        state: ShortcutState::Pressed,
+    };
+    assert!(dispatcher.shell_event(&ShellEvent::Shortcut(event.clone())));
+    assert_eq!(rx.try_recv().unwrap(), event);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    shortcuts.unregister("Ctrl+F9").await.unwrap();
+}

@@ -15,8 +15,8 @@ use crate::bridge::{
     Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu, NativeCall,
     NativeDispatcher, NativeEvents, NativeHost, NativeReply, NativeResult, NotificationEvent,
     NotificationOptions, NotificationPermission, NotificationRequest, OpenWindowReply, ShellError,
-    ShellEvent, ShellRequest, ShellValue, TrayEvent, TrayOptions, TrayRequest, TrayUpdate,
-    WindowOp, WindowOptions,
+    ShellEvent, ShellRequest, ShellValue, ShortcutEvent, ShortcutRegistration, ShortcutRequest,
+    TrayEvent, TrayOptions, TrayRequest, TrayUpdate, WindowOp, WindowOptions,
 };
 use serde::Serialize;
 
@@ -109,6 +109,7 @@ impl<T: ?Sized> State<T> {
 
 type CloseHandler = Arc<dyn Fn(&App) -> CloseRequest + Send + Sync>;
 type ActivationHandler = Arc<dyn Fn(&App, &Activation) -> bool + Send + Sync>;
+type ShortcutHandler = Arc<dyn Fn(&App, &ShortcutEvent) + Send + Sync>;
 type TrayHandler = Arc<dyn Fn(&App, &TrayEvent) + Send + Sync>;
 type NotificationHandler = Arc<dyn Fn(&App, NotificationEvent) + Send + Sync>;
 type MenuHandler = Arc<dyn Fn(&App, &str) + Send + Sync>;
@@ -127,6 +128,7 @@ pub struct Module {
     on_menu: Option<MenuHandler>,
     activation_handlers: Vec<ActivationHandler>,
     notification_handlers: Vec<NotificationHandler>,
+    shortcut_handlers: Vec<ShortcutHandler>,
     tray_handlers: Vec<TrayHandler>,
     on_exit: Vec<ExitHandler>,
 }
@@ -160,6 +162,7 @@ impl Module {
             on_menu: None,
             activation_handlers: Vec::new(),
             notification_handlers: Vec::new(),
+            shortcut_handlers: Vec::new(),
             tray_handlers: Vec::new(),
             on_exit: Vec::new(),
         }
@@ -228,6 +231,14 @@ impl Module {
         self
     }
 
+    /// Receive changes and activation for this window’s global shortcuts.
+    pub fn on_global_shortcut(
+        mut self,
+        handler: impl Fn(&App, &ShortcutEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.shortcut_handlers.push(Arc::new(handler));
+        self
+    }
     /// Handle clicks and menu commands from items belonging to this window.
     pub fn on_tray(mut self, handler: impl Fn(&App, &TrayEvent) + Send + Sync + 'static) -> Self {
         self.tray_handlers.push(Arc::new(handler));
@@ -369,6 +380,9 @@ impl App {
         self.shared.runtime.get_or_init(runtime).clone()
     }
 
+    pub fn global_shortcuts(&self) -> GlobalShortcuts<'_> {
+        GlobalShortcuts(self)
+    }
     pub fn tray(&self) -> SystemTray<'_> {
         SystemTray(self)
     }
@@ -538,6 +552,50 @@ impl Activations<'_> {
 
 fn unexpected_reply() -> ShellError {
     ShellError::Failed("unexpected desktop shell reply".into())
+}
+
+#[derive(Debug)]
+pub struct GlobalShortcuts<'a>(&'a App);
+
+impl GlobalShortcuts<'_> {
+    pub async fn register(
+        &self,
+        accelerator: &str,
+        description: &str,
+    ) -> Result<ShortcutRegistration, ShellError> {
+        let request = ShortcutRequest::Register {
+            accelerator: accelerator.into(),
+            description: description.into(),
+        };
+        match self.0.shell(ShellRequest::Shortcut(request)).await? {
+            ShellValue::Shortcut(registration) => Ok(registration),
+            _ => Err(unexpected_reply()),
+        }
+    }
+    pub async fn unregister(&self, accelerator: &str) -> Result<(), ShellError> {
+        match self
+            .0
+            .shell(ShellRequest::Shortcut(ShortcutRequest::Unregister(
+                accelerator.into(),
+            )))
+            .await?
+        {
+            ShellValue::Done => Ok(()),
+            _ => Err(unexpected_reply()),
+        }
+    }
+    pub async fn is_registered(&self, accelerator: &str) -> Result<bool, ShellError> {
+        match self
+            .0
+            .shell(ShellRequest::Shortcut(ShortcutRequest::IsRegistered(
+                accelerator.into(),
+            )))
+            .await?
+        {
+            ShellValue::ShortcutRegistered(value) => Ok(value),
+            _ => Err(unexpected_reply()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -766,6 +824,7 @@ struct Modules {
     on_menu: Vec<MenuHandler>,
     activation_handlers: Vec<(String, ActivationHandler)>,
     notification_handlers: Vec<(String, NotificationHandler)>,
+    shortcut_handlers: Vec<(String, ShortcutHandler)>,
     tray_handlers: Vec<(String, TrayHandler)>,
     on_exit: Mutex<Vec<ExitHandler>>,
 }
@@ -788,6 +847,7 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
     let mut on_menu = Vec::new();
     let mut activation_handlers = Vec::new();
     let mut notification_handlers = Vec::new();
+    let mut shortcut_handlers = Vec::new();
     let mut tray_handlers = Vec::new();
     let mut on_exit = Vec::new();
     for module in modules {
@@ -811,6 +871,12 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
         setup.extend(module.setup);
         on_close.extend(module.on_close);
         on_menu.extend(module.on_menu);
+        shortcut_handlers.extend(
+            module
+                .shortcut_handlers
+                .into_iter()
+                .map(|h| (module.name.clone(), h)),
+        );
         tray_handlers.extend(
             module
                 .tray_handlers
@@ -843,6 +909,7 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
             on_menu,
             activation_handlers,
             notification_handlers,
+            shortcut_handlers,
             tray_handlers,
             on_exit: Mutex::new(on_exit),
         }),
@@ -1035,6 +1102,25 @@ impl NativeDispatcher for Dispatcher {
         let enabled = self.modules();
         let activation = match event {
             ShellEvent::Activation(a) => a,
+            ShellEvent::Shortcut(event) => {
+                let mut handled = false;
+                for (name, handler) in &self.modules.shortcut_handlers {
+                    if enabled.contains(name) {
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            handler(&self.app, event)
+                        }))
+                        .is_ok()
+                        {
+                            handled = true;
+                        } else {
+                            eprintln!(
+                                "squark-native: module {name:?} panicked handling a global shortcut"
+                            );
+                        }
+                    }
+                }
+                return handled;
+            }
             ShellEvent::Tray(event) => {
                 let mut handled = false;
                 for (name, handler) in &self.modules.tray_handlers {

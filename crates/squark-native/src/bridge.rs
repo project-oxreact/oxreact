@@ -346,10 +346,55 @@ pub trait TrayClient: Send + Sync {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutRequest {
+    Register {
+        accelerator: String,
+        description: String,
+    },
+    Unregister(String),
+    IsRegistered(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutRegistration {
+    pub id: u64,
+    pub accelerator: String,
+    /// The desktop's display label. None when the action has no assigned trigger.
+    pub trigger_description: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutState {
+    Pressed,
+    Released,
+    Changed,
+    Closed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutEvent {
+    pub registration: ShortcutRegistration,
+    pub state: ShortcutState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutChange {
+    Availability,
+    Event(ShortcutEvent),
+}
+
+pub trait ShortcutClient: Send + Sync {
+    fn available(&self) -> bool;
+    fn request(&self, request: ShortcutRequest, reply: ShellReply);
+    fn listen(&self, receiver: Box<dyn Fn(ShortcutChange) + Send + Sync>);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellRequest {
     InitialActivation,
     Notification(NotificationRequest),
     Tray(TrayRequest),
+    Shortcut(ShortcutRequest),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,6 +403,8 @@ pub enum ShellValue {
     Permission(NotificationPermission),
     NotificationId(u64),
     TrayHandle(u64),
+    Shortcut(ShortcutRegistration),
+    ShortcutRegistered(bool),
     Done,
 }
 
@@ -372,6 +419,7 @@ pub enum ShellEvent {
     Activation(Activation),
     Notification(NotificationEvent),
     Tray(TrayEvent),
+    Shortcut(ShortcutEvent),
 }
 
 pub type ShellReply = Box<dyn FnOnce(Result<ShellValue, ShellError>) + Send>;

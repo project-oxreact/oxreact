@@ -457,6 +457,7 @@ impl WindowProxy {
         #[cfg(target_os = "linux")]
         let notifications = self.events.clone();
         WindowOpener {
+            shortcuts: self.document.context.shortcut_client(),
             tray: self.document.context.tray_client(),
             notification: Box::new(move |request, reply| {
                 #[cfg(target_os = "linux")]

@@ -94,6 +94,9 @@ pub trait DesktopNotifications: Send + Sync {
 }
 
 pub trait WindowContext: Send + Sync {
+    fn shortcut_client(&self) -> Option<Arc<dyn crate::native::ShortcutClient>> {
+        None
+    }
     fn tray_client(&self) -> Option<Arc<dyn crate::native::TrayClient>> {
         None
     }
