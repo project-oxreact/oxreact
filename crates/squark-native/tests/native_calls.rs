@@ -11,10 +11,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use squark_native::bridge::{NativeCall, NativeDispatcher, NativeEvents, NativeHost};
 use squark_native::{
     App, CloseRequest, DialogRequest, Module, State, WindowOp, dispatcher, export, handlers,
 };
-use squark_types::native::{NativeCall, NativeDispatcher, NativeEvents, NativeHost};
 
 #[derive(Default)]
 struct Counter(AtomicUsize);
@@ -381,8 +381,8 @@ fn native_commands_menus_and_events_keep_their_window() {
 
 #[tokio::test]
 async fn named_windows_resolve_after_presentation_and_leave_lookup_on_close() {
+    use squark_native::bridge::OpenWindowReply;
     use squark_native::{AppWindowId, WindowOptions};
-    use squark_types::native::OpenWindowReply;
     struct HostWindow(&'static str, mpsc::Sender<(WindowOptions, OpenWindowReply)>);
     impl NativeHost for HostWindow {
         fn label(&self) -> Option<&str> {
