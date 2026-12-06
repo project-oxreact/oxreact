@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":360,"height":200,"dpr":1,"maxChannelDelta":2,"maxDiffRatio":0.005} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Monochrome and 12-bit AVIF</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #ffffff; }
+    body { display: flex; gap: 20px; padding: 24px; }
+    img { display: block; image-rendering: pixelated; border: 2px solid #334155; }
+  </style>
+</head>
+<body>
+  <img src="../_assets/images/avif-gray.avif" alt="monochrome">
+  <img src="../_assets/images/avif-12bit-444.avif" alt="twelve bit">
+</body>
+</html>

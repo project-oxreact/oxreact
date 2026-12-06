@@ -1,0 +1,21 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":360,"height":160,"dpr":1,"maxChannelDelta":2,"maxDiffRatio":0.005} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AVIF as a data URI in an img and a background</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #ffffff; }
+    body { display: flex; gap: 20px; padding: 24px; }
+    img { display: block; image-rendering: pixelated; border: 2px solid #334155; }
+    .bg { width: 64px; height: 48px; border: 2px solid #334155;
+          background-size: 100% 100%; }
+  </style>
+</head>
+<body>
+  <img src="data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAA4gAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAQAAAADAAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBIAAAAAAAE2NvbHJuY2x4AAEAAQAAgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAA6m1kYXQSAAoJOBV/vYQEBAJAMtIBRAAA2Yo+tzsGEMs/suVAjf0ZvRfZQXXkx4TOYsUjEJBMc6Ed17xYk/+SDan1sFY4jRbWsY8ZIjViWUNCNBVKEYxOPJNIMXm3Vhdx1IzsvZv3aUUyEV5J1/AdS/217sBD1IprjjxgN1ZLbtEaoB2658UNSmUOmDFggLTaFTLwj+DV+TNyI7M4xUeUSat6hkUL1ekhokASEu8tEjHQoc/2KCXvmSt/4Od/QdTs9IpQnjghwsDmKM3WVY7MwFwN9k8Y9z5pmKNSmpQfTEB6jyeYk8hQ" alt="data uri">
+  <div class="bg" style="background-image: url('data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAA4gAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAQAAAADAAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBIAAAAAAAE2NvbHJuY2x4AAEAAQAAgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAA6m1kYXQSAAoJOBV/vYQEBAJAMtIBRAAA2Yo+tzsGEMs/suVAjf0ZvRfZQXXkx4TOYsUjEJBMc6Ed17xYk/+SDan1sFY4jRbWsY8ZIjViWUNCNBVKEYxOPJNIMXm3Vhdx1IzsvZv3aUUyEV5J1/AdS/217sBD1IprjjxgN1ZLbtEaoB2658UNSmUOmDFggLTaFTLwj+DV+TNyI7M4xUeUSat6hkUL1ekhokASEu8tEjHQoc/2KCXvmSt/4Od/QdTs9IpQnjghwsDmKM3WVY7MwFwN9k8Y9z5pmKNSmpQfTEB6jyeYk8hQ')"></div>
+</body>
+</html>
