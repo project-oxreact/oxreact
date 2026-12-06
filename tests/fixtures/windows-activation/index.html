@@ -1,0 +1,38 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<meta charset="utf-8">
+<title>Windows activation probe</title>
+<body><p>Waiting for a desktop open.</p><script src="inputs.js"></script><script>
+const native = globalThis[Symbol.for("strange-quark.native")];
+const state = { initial: null, opens: [], seconds: [], focused: [] };
+// Captions have platform-specific length limits. Compare the full inputs in
+// the page and put only the result of each comparison in the caption.
+function summarize(event) {
+  const target = event.targets[0];
+  const operand = target?.kind === "file" ? target.path : target?.url;
+  const matches = event.targets.length === 1 && event.argv.length === 1 &&
+    event.argv[0] === operand && operand === inputs[target.kind];
+  const cwd = [inputs.primaryDir, inputs.secondaryDir].findIndex(
+    path => path.toLowerCase() === event.cwd?.toLowerCase());
+  return { id: event.id, source: event.source, kind: matches ? target.kind : "unexpected", cwd };
+}
+function publish() {
+  native.window.setTitle("SQ activation " + JSON.stringify(state));
+}
+native.activation.onOpen(event => {
+  state.opens.push(summarize(event));
+  document.querySelector("p").append(" | " + event.source + " " + event.argv.join(" "));
+  publish();
+  if (event.targets.some(target => target.url?.endsWith("://finish"))) native.window.exit(0);
+});
+native.singleInstance.onSecondLaunch(async event => {
+  state.seconds.push(summarize(event));
+  await native.window.focus();
+  state.focused.push(event.id);
+  publish();
+});
+native.activation.getInitial().then(event => {
+  state.initial = summarize(event);
+  publish();
+});
+</script></body>

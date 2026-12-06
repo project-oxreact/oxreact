@@ -229,7 +229,7 @@ mod tests {
         assert!(queue.desktop_open(vec![url.clone()], || true));
         let initial = queue.initial();
         assert_eq!(initial.source, ActivationSource::Initial);
-        assert_eq!(initial.targets, [url.clone()]);
+        assert_eq!(initial.targets, std::slice::from_ref(&url));
         assert_eq!(initial.id, 1);
         assert!(queue.desktop_open(vec![url], || true));
         assert!(queue.submit(empty, || true));
