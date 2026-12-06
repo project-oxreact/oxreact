@@ -51,6 +51,7 @@ pub use squark_tauri_macros::{command, generate_handler};
 pub mod menu;
 
 /// Tauri's error type, for `tauri::Result`.
+#[squark_native::wire_type(as_type = String)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(String);
 

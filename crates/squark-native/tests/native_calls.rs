@@ -19,6 +19,7 @@ use squark_native::{
 #[derive(Default)]
 struct Counter(AtomicUsize);
 
+#[squark_native::wire_type]
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct Entry {
     name: String,
@@ -312,7 +313,11 @@ fn menu_items_build_with_accelerators() {
 fn native_commands_menus_and_events_keep_their_window() {
     use squark_native::{AppWindowId, Menu, MenuItem};
     let (sent, received) = mpsc::channel();
+    const ALL: squark_native::Event<u32> = squark_native::Event::new("all");
+    const SAVE: squark_native::Event<String> = squark_native::Event::new("save");
     let dispatcher = dispatcher([Module::new("demo")
+        .event(ALL)
+        .event(SAVE)
         .manage(Counter::default())
         .commands(handlers![bump, quit])
         .on_close_requested(|app| {
@@ -327,7 +332,7 @@ fn native_commands_menus_and_events_keep_their_window() {
             window.set_menu(Some(Menu {
                 items: vec![MenuItem::command(command, window.id().to_string())],
             }));
-            window.emit(command, window.id().to_string()).unwrap();
+            window.emit_typed(SAVE, &window.id().to_string()).unwrap();
             sent.send(window).unwrap();
         })]);
     let main_host = Arc::new(Host::default());
@@ -360,7 +365,7 @@ fn native_commands_menus_and_events_keep_their_window() {
             }))]
         );
     }
-    dispatcher.app().emit("all", 3).unwrap();
+    dispatcher.app().emit_typed(ALL, &3).unwrap();
     for (owner, events) in [(&main, &main_events), (&other, &child_events)] {
         assert_eq!(
             events.0.lock().unwrap().as_slice(),

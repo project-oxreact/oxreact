@@ -178,6 +178,7 @@ fn expand(attr: TokenStream2, function: ItemFn) -> syn::Result<TokenStream2> {
         .collect::<syn::Result<Vec<_>>>()?;
 
     let mut fields = Vec::new();
+    let mut arguments = Vec::new();
     let mut bindings = Vec::new();
     let mut call_args = Vec::new();
     for (index, param) in params.iter().enumerate() {
@@ -198,6 +199,7 @@ fn expand(attr: TokenStream2, function: ItemFn) -> syn::Result<TokenStream2> {
                     RenameAll::Snake => name.to_string(),
                 };
                 let key = LitStr::new(&key, name.span());
+                arguments.push(quote!(::squark_native::types::Argument::of::<#ty>(#key, types)));
                 fields.push(quote! {
                     #[serde(rename = #key)]
                     #name: #ty
@@ -212,6 +214,15 @@ fn expand(attr: TokenStream2, function: ItemFn) -> syn::Result<TokenStream2> {
         quote!(::squark_native::__private::result(__value))
     } else {
         quote!(::squark_native::__private::ok(&__value))
+    };
+    let output = match &function.sig.output {
+        ReturnType::Default => quote!(()),
+        ReturnType::Type(_, ty) => quote!(#ty),
+    };
+    let constructor = if returns_result(&function.sig.output) {
+        quote!(fallible)
+    } else {
+        quote!(infallible)
     };
     let parse = quote! {
         #[derive(::squark_native::__private::serde::Deserialize)]
@@ -251,6 +262,13 @@ fn expand(attr: TokenStream2, function: ItemFn) -> syn::Result<TokenStream2> {
                 #command
             }
 
+            ::squark_native::__with_types! {
+                (fn describe(&self, types: &mut ::squark_native::types::TypeCollection)
+                    -> Option<::squark_native::types::CommandShape> {
+                    let args = ::std::vec![#(#arguments),*];
+                    Some(::squark_native::types::CommandShape::#constructor::<#output>(args, types))
+                }) ()
+            }
             #[allow(unused_variables)]
             fn invoke(&self, app: ::squark_native::App, args: ::std::string::String) -> ::squark_native::Invocation {
                 #body
@@ -286,6 +304,70 @@ pub fn handlers(input: TokenStream) -> TokenStream {
         quote!(::std::boxed::Box::new(#path) as ::std::boxed::Box<dyn ::squark_native::Command>)
     });
     quote!(::std::vec![#(#markers),*]).into()
+}
+
+/// Describe a Serde struct or enum when generating native bindings. A field with a
+/// custom serializer can declare its wire representation with `#[wire(as_type = T)]`.
+#[proc_macro_attribute]
+pub fn wire_type(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let mut ordinary = parse_macro_input!(item as syn::DeriveInput);
+    let mut typed = ordinary.clone();
+    fn attributes(item: &mut syn::DeriveInput) -> Vec<&mut Vec<syn::Attribute>> {
+        let mut all = vec![&mut item.attrs];
+        match &mut item.data {
+            syn::Data::Struct(s) => all.extend(s.fields.iter_mut().map(|f| &mut f.attrs)),
+            syn::Data::Enum(e) => {
+                for v in &mut e.variants {
+                    all.push(&mut v.attrs);
+                    all.extend(v.fields.iter_mut().map(|f| &mut f.attrs));
+                }
+            }
+            syn::Data::Union(_) => {}
+        }
+        all
+    }
+    fn override_attr(tokens: TokenStream2) -> syn::Result<syn::Attribute> {
+        let p = |input: syn::parse::ParseStream| {
+            let name: Ident = input.parse()?;
+            if name != "as_type" {
+                return Err(syn::Error::new(name.span(), "expected as_type = WireType"));
+            }
+            input.parse::<Token![=]>()?;
+            input.parse::<Type>()
+        };
+        let ty = p.parse2(tokens)?;
+        Ok(syn::parse_quote!(#[specta(type = #ty)]))
+    }
+    for attrs in attributes(&mut ordinary) {
+        attrs.retain(|a| !a.path().is_ident("wire"));
+    }
+    for attrs in attributes(&mut typed) {
+        for a in attrs.iter_mut().filter(|a| a.path().is_ident("wire")) {
+            match a
+                .meta
+                .require_list()
+                .and_then(|m| override_attr(m.tokens.clone()))
+            {
+                Ok(replacement) => *a = replacement,
+                Err(e) => return e.into_compile_error().into(),
+            }
+        }
+    }
+    if !attr.is_empty() {
+        match override_attr(attr.into()) {
+            Ok(a) => typed.attrs.push(a),
+            Err(e) => return e.into_compile_error().into(),
+        }
+    }
+    quote! {
+        ::squark_native::__with_types! {
+            (#[derive(::squark_native::Type)]
+             #[specta(crate = ::squark_native::__reflection)]
+             #typed)
+            (#ordinary)
+        }
+    }
+    .into()
 }
 
 #[cfg(test)]

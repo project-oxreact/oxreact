@@ -54,3 +54,27 @@ mod module;
 pub use module::*;
 #[cfg(feature = "modules")]
 pub use squark_native_macros::{export, handlers};
+
+#[cfg(feature = "modules")]
+pub use squark_native_macros::wire_type;
+
+#[cfg(feature = "type-export")]
+#[doc(hidden)]
+pub use specta as __reflection;
+#[cfg(feature = "type-export")]
+pub use specta::Type;
+
+// Select at the API dependency, where Cargo unifies the helper's feature.
+// A module author does not need a corresponding feature in their crate.
+#[cfg(feature = "type-export")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __with_types {
+    (($($typed:tt)*) ($($ordinary:tt)*)) => { $($typed)* };
+}
+#[cfg(all(feature = "modules", not(feature = "type-export")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __with_types {
+    (($($typed:tt)*) ($($ordinary:tt)*)) => { $($ordinary)* };
+}

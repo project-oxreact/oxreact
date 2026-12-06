@@ -1,0 +1,7 @@
+{
+  "input": { "oldName": "paper", "choice": { "kind": "page", "data": [1, "a"] } },
+  "output": { "newName": "paper", "choice": { "kind": "page", "data": [1, "a"] }, "count": 0 },
+  "error": { "kind": "failed", "reason": "missing" },
+  "event": ["paper", 9007199254740991],
+  "unit": null
+}
