@@ -16,7 +16,7 @@ const mode = process.argv[2];
 const windows = process.platform === "win32";
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
-  if (/^SQUARK_(BIN|RUNTIME_BIN|SOURCE_DIR|SOURCE_ARCHIVE|RUNTIME_SOURCE_MANIFEST|DEV_LAUNCHER)$/i.test(key)) delete env[key];
+  if (/^SQUARK_(BIN|RUNTIME_BIN|SOURCE_DIR|SOURCE_ARCHIVE|RUNTIME_SOURCE_MANIFEST|VITE_PLUGIN)$/i.test(key)) delete env[key];
 }
 const cacheHome = path.join(app, "cache");
 if (windows) env.LOCALAPPDATA = cacheHome;
@@ -75,8 +75,8 @@ squark-native = "=${spec.version}"
   squark("types");
   squark("types", "--check");
   run(process.execPath, [path.join(app, "node_modules/typescript/bin/tsc"), "--strict", "--noEmit",
-    "--skipLibCheck", "--module", "NodeNext", "main.ts", "squark-native.d.ts"]);
-  squark("build", "--developer-hooks");
+    "--module", "NodeNext", "main.ts", "squark-native.d.ts"]);
+  squark("build", "--developer-hooks", "--no-installer");
   const graph = JSON.parse(run("cargo", ["metadata", "--format-version=1", "--locked",
     "--filter-platform", "host-tuple"], generated, true));
   for (const name of ["squark-host", "squark-native", "squark-native-macros"]) {
@@ -99,9 +99,10 @@ squark-native = "=${spec.version}"
 } else if (mode === "offline") {
   env.CARGO_NET_OFFLINE = "true";
   squark("types", "--check");
-  squark("build", "--skip-app-build", "--developer-hooks");
+  squark("build", "--skip-app-build", "--developer-hooks", "--no-installer");
 } else if (mode === "dev" && process.platform === "linux") {
   env.CARGO_NET_OFFLINE = "true";
+  env.RUSTY_V8_ARCHIVE ??= path.join(generated, "target/dist/gn_out/obj/librusty_v8.a");
   const socketPath = controlSocketPath("native-dev");
   const child = spawn(path.join(platformBin, "squark"),
     ["dev", "--headless", "--port", "0", "--test-control", socketPath], {
