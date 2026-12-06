@@ -48,7 +48,25 @@ use std::{fmt, marker::PhantomData, ops::Deref, path::PathBuf};
 use serde::Serialize;
 pub use squark_tauri_macros::{command, generate_handler};
 
+mod global_shortcut;
+pub use global_shortcut::{GlobalShortcut, GlobalShortcutExt};
+
 pub mod menu;
+mod notification;
+pub use notification::{Notification, NotificationBuilder, NotificationExt};
+
+pub mod plugin {
+    /// Desktop permission state returned by a Tauri plugin.
+    #[squark_native::wire_type(as_type = String)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum PermissionState {
+        Granted,
+        Denied,
+        Prompt,
+        PromptWithRationale,
+    }
+}
 
 /// Tauri's error type, for `tauri::Result`.
 #[squark_native::wire_type(as_type = String)]
@@ -74,6 +92,35 @@ impl Serialize for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+// The Tauri desktop APIs are synchronous. The host services these requests on
+// its event loop, and async commands share a small multi-thread Tokio runtime.
+fn desktop_reply<T>(
+    app: &squark_native::App,
+    reply: impl Future<Output = std::result::Result<T, squark_native::ShellError>>,
+) -> Result<T> {
+    if app.is_event_loop_thread() {
+        return Err(Error(
+            "use a blocking task for desktop operations from an event-loop callback".into(),
+        ));
+    }
+    let wait = || app.runtime().block_on(reply);
+    let response = match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(wait)
+        }
+        Ok(_) => {
+            return Err(Error(
+                "use a blocking task for desktop operations on a single-thread runtime".into(),
+            ));
+        }
+        Err(_) => wait(),
+    };
+    response.map_err(|error| match error {
+        squark_native::ShellError::Unsupported => Error("desktop service unavailable".into()),
+        squark_native::ShellError::Failed(message) => Error(message),
+    })
+}
 
 /// Tauri's runtime parameter (`AppHandle<R>`, `Menu<R>`). Strange Quark
 /// has one runtime, which [`Wry`] names, so generic Tauri code compiles.

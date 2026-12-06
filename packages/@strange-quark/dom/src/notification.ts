@@ -31,6 +31,8 @@ export function installNotifications(global: Global, permission: () => Permissio
       if (options != null && typeof options !== "object" && typeof options !== "function") {
         throw new TypeError("Expected Notification options");
       }
+      const shim = global.__TAURI_INTERNALS__ as { validateNotificationOptions?(options: Options): void } | undefined;
+      if (options) shim?.validateNotificationOptions?.(options);
       const actions = options?.actions;
       if (actions !== undefined && [...actions].length) {
         throw new TypeError("Notification actions require a service worker");
