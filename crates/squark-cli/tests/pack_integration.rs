@@ -626,7 +626,7 @@ fn all_r1_reftest_cases_compile_and_validate_through_squark_journal() {
             }
         }
     }
-    assert_eq!(count, 161, "expected all 161 R1 reftest cases");
+    assert_eq!(count, 169, "expected all 169 R1 reftest cases");
 }
 
 #[test]
@@ -718,4 +718,49 @@ fn a_previous_macos_bundle_in_the_web_dir_is_never_packed_again() {
     let json = serde_json::to_string(&inspection).unwrap();
     assert!(json.contains("/notes.app/readme.txt"));
     assert!(!json.contains("/app.app/"));
+}
+
+#[test]
+fn packs_avif_assets_with_the_builtin_image_mime() {
+    let tmp = std::env::temp_dir().join(format!("squark-cli-avif-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    fs::write(
+        tmp.join("index.html"),
+        "<!doctype html><img src=\"/image.avif\">",
+    )
+    .unwrap();
+    // The packer only maps the extension; the bytes are not decoded here.
+    fs::write(tmp.join("image.avif"), b"\0\0\0\x1cftypavif").unwrap();
+    let out = tmp.join("avif.sqpak");
+    let summary = pack_directory(&PackOptions {
+        web_dir: tmp.clone(),
+        html_path: None,
+        out_sqpak: Some(out.clone()),
+        out_binary: None,
+        runtime_binary: None,
+        include_sourcemaps: false,
+        app_name: Some("avif-site".to_owned()),
+        skip_other_html: false,
+        window: None,
+        network_allow: Vec::new(),
+        extra_assets: Vec::new(),
+        native_modules: Vec::new(),
+        prelude: None,
+        icons: None,
+    })
+    .unwrap();
+    assert!(summary.entry_count >= 3);
+    let inspection = inspect_path(&out).unwrap();
+    let entry = inspection
+        .pack
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .find(|entry| entry.path == "/image.avif")
+        .expect("the AVIF asset is packed");
+    assert_eq!(entry.mime, "image/avif");
+    assert_eq!(entry.mime_id, 15);
+    fs::remove_dir_all(&tmp).unwrap();
 }

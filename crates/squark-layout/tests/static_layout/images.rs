@@ -10,7 +10,7 @@ use squark_layout::StaticDocument;
 use squark_types::{
     NodeId, Size,
     engine::{DecodedBatch, DocumentEngine, FrameInput},
-    fragment::FragmentContent,
+    fragment::{BackgroundImage, FragmentContent},
     journal::{Opcode, Record},
     render::{FrameDemand, FrameTick, ResourceUpdate, Viewport, resource_channel},
 };
@@ -59,6 +59,16 @@ fn frame() -> FrameInput<'static> {
         media: Default::default(),
         scroll: Default::default(),
     }
+}
+
+fn frame_at(scale: f64) -> FrameInput<'static> {
+    let mut input = frame();
+    input.tick.viewport.scale = scale;
+    input.tick.viewport.device = [
+        (f64::from(VIEWPORT.width) * scale) as u32,
+        (f64::from(VIEWPORT.height) * scale) as u32,
+    ];
+    input
 }
 
 #[test]
@@ -445,4 +455,111 @@ fn drag_image_fallback_resolves_detached_img_and_canvas() {
         engine.drag_image_fallback(DocumentId::ROOT.node(NodeId::from_raw(detached_div))),
         None
     );
+}
+
+const IMAGE_SET_SMALL: &str =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='12'/%3E";
+const IMAGE_SET_LARGE: &str =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='32'/%3E";
+
+fn uploaded_background_size(
+    updates: &mpsc::Receiver<squark_types::render::ResourceMessage>,
+    key: squark_types::render::ImageKey,
+) -> Option<[u32; 2]> {
+    updates.try_iter().find_map(|message| match message.update {
+        ResourceUpdate::PutImage {
+            key: uploaded,
+            bitmap,
+        } if uploaded == key => Some(bitmap.size),
+        _ => None,
+    })
+}
+
+fn background_image(engine: &StaticDocument<'_>, owner: u32) -> Option<BackgroundImage> {
+    find(engine.snapshot().0, owner)
+        .style
+        .box_paint
+        .backgrounds
+        .first()
+        .map(|layer| layer.image.clone())
+}
+
+#[test]
+fn image_set_paints_the_candidate_chosen_for_the_device_pixel_ratio() {
+    let css = format!(
+        "#bg {{ width: 64px; height: 40px; background-image: image-set(url(\"{IMAGE_SET_SMALL}\") 1x, url(\"{IMAGE_SET_LARGE}\") type(\"image/svg+xml\") 2x); }}"
+    );
+    let mut fixture = Fixture::new(&css);
+    let background = fixture.element(BODY, "div", &[("id", "bg")]);
+    let pack = fixture.pack();
+    let (publisher, updates) = resource_channel();
+    let mut engine = StaticDocument::from_pack(
+        &pack,
+        url::Url::parse("https://example.test/").unwrap(),
+        publisher,
+    )
+    .unwrap();
+
+    engine.update_layout(&frame()).unwrap();
+    let Some(BackgroundImage::Image(key)) = background_image(&engine, background) else {
+        panic!("the 1x image-set candidate is painted");
+    };
+    assert_eq!(uploaded_background_size(&updates, key), Some([20, 12]));
+
+    engine.update_layout(&frame_at(2.0)).unwrap();
+    let Some(BackgroundImage::Image(key)) = background_image(&engine, background) else {
+        panic!("the 2x image-set candidate is painted");
+    };
+    assert_eq!(uploaded_background_size(&updates, key), Some([48, 32]));
+}
+
+#[test]
+fn image_set_accepts_avif_type_hints_and_skips_unsupported_ones() {
+    let css = format!(
+        "#avif {{ width: 32px; height: 24px; background-image: image-set(url(\"{IMAGE_SET_SMALL}\") type(\"image/avif\") 1x); }} \
+         #unknown {{ width: 32px; height: 24px; background-image: image-set(url(\"{IMAGE_SET_SMALL}\") type(\"image/unknown\") 1x); }}"
+    );
+    let mut fixture = Fixture::new(&css);
+    let avif = fixture.element(BODY, "div", &[("id", "avif")]);
+    let unknown = fixture.element(BODY, "div", &[("id", "unknown")]);
+    let pack = fixture.pack();
+    let (publisher, _updates) = resource_channel();
+    let mut engine = StaticDocument::from_pack(
+        &pack,
+        url::Url::parse("https://example.test/").unwrap(),
+        publisher,
+    )
+    .unwrap();
+    engine.update_layout(&frame()).unwrap();
+
+    assert!(
+        matches!(
+            background_image(&engine, avif),
+            Some(BackgroundImage::Image(_))
+        ),
+        "image/avif must survive image-set's supported-MIME filter"
+    );
+    assert_eq!(background_image(&engine, unknown), None);
+}
+
+#[test]
+fn image_set_projects_a_gradient_candidate() {
+    let mut fixture = Fixture::new(
+        "#bg { width: 32px; height: 24px; background-image: image-set(linear-gradient(red, blue) 1x); }",
+    );
+    let background = fixture.element(BODY, "div", &[("id", "bg")]);
+    let pack = fixture.pack();
+    let (publisher, _updates) = resource_channel();
+    let mut engine = StaticDocument::from_pack(
+        &pack,
+        url::Url::parse("https://example.test/").unwrap(),
+        publisher,
+    )
+    .unwrap();
+    engine.update_layout(&frame()).unwrap();
+
+    assert!(matches!(
+        background_image(&engine, background),
+        Some(BackgroundImage::Gradient(_))
+    ));
 }

@@ -1,0 +1,22 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":420,"height":300,"dpr":1,"maxChannelDelta":2,"maxDiffRatio":0.005} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AVIF in an img and as a CSS background</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #ffffff; color: #111827; }
+    body { display: flex; gap: 20px; padding: 24px; align-items: center; }
+    img { display: block; image-rendering: pixelated; border: 2px solid #334155; }
+    .bg { width: 64px; height: 48px; border: 2px solid #334155; background-color: #e2e8f0;
+          background-image: url("../_assets/images/avif-lossy-420.avif"); background-size: 100% 100%; }
+  </style>
+</head>
+<body>
+  <img src="../_assets/images/avif-lossless-8bit.avif" alt="lossless">
+  <img src="../_assets/images/avif-lossless-8bit.avif" width="64" height="48" alt="natural">
+  <div class="bg"></div>
+</body>
+</html>

@@ -71,9 +71,11 @@ issue that says exactly what you need.
   `drop_wayland.rs` to attach a private `wl_data_device` queue to winit's
   `wl_display` and read `wl_surface` object IDs; and Windows/macOS
   `drop_cursor.rs` to query the live cursor position on an OS file drop (X11
-  uses safe `x11rb`). Every `unsafe` block or `unsafe fn` impl carries a
-  `// SAFETY:` comment. Prefer a maintained safe crate, `bytemuck` and safe
-  wgpu APIs; a new opt-in needs agreement in an issue first.
+  uses safe `x11rb`). In `squark-assets`, the only opt-in is the `ffi` module
+  in `src/avif.rs`, which calls rav1d's C ABI (`dav1d_*`); the crate root stays
+  denied. Every `unsafe` block or `unsafe fn` impl carries a `// SAFETY:`
+  comment. Prefer a maintained safe crate, `bytemuck` and safe wgpu APIs; a
+  new opt-in needs agreement in an issue first.
 - **TypeScript** (strict) for packages, shipped as ESM. squark-dom must run
   unbundled both in Node, for its own tests, and in squark-js.
 - **No new C or C++** beyond what a crate's build already pulls in, such as

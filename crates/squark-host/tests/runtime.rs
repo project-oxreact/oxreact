@@ -420,6 +420,27 @@ fn headless_canvas_readback_runs_between_commits() {
 }
 
 #[test]
+fn headless_avif_create_image_bitmap_draws() {
+    if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let pack = pack().with_file_name("runtime-avif.sqpak");
+    let output = timeout::output(
+        Command::new("node")
+            .arg(pack.with_file_name("avif-canvas-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_squark-runtime"))
+            .arg(pack),
+        Duration::from_secs(35),
+    )
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn windowed_canvas_readback_runs_between_commits() {
     if std::env::var("SQUARK_WINDOW_TESTS").as_deref() == Ok("1") {
         canvas_readback_driver("windowed");

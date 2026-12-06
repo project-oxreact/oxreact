@@ -194,7 +194,7 @@ squark-assets
 
 Loads and decodes everything that is not code.
 
-- **Does:** Memory-maps the asset pack in release builds and fetches from the dev server in development. Decodes PNG, JPEG, WebP, AVIF and GIF frames on the pool, loads fonts, reports intrinsic sizes to layout and pixels to the renderer as resource updates, and evicts least-recently-used textures over budget. AVIF decoding is not built yet.
+- **Does:** Memory-maps the asset pack in release builds and fetches from the dev server in development. Decodes PNG, JPEG, WebP, AVIF and GIF frames on the pool, loads fonts, reports intrinsic sizes to layout and pixels to the renderer as resource updates, and evicts least-recently-used textures over budget. AVIF covers 8-, 10- and 12-bit 4:0:0 to 4:4:4, alpha, limited and full range, BT.601/709/2020 and PQ/HLG tone-mapped to SDR, and `irot`/`imir`; it ignores `clap` the way Chromium does and rejects premultiplied alpha. Pack assets decode before the frame on the document thread, including AVIF, so a very large packed image delays that frame; network images decode on the asset thread.
 
 ### Network & IO
 

@@ -1,0 +1,23 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":300,"height":220,"dpr":2,"maxChannelDelta":2,"maxDiffRatio":0.005} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>image-set() selects the AVIF candidate at 2x</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #ffffff; }
+    body { padding: 24px; }
+    .bg { width: 64px; height: 48px; border: 2px solid #334155;
+          background-image: image-set(
+            url("../_assets/images/photo-64x48.png") 1x,
+            url("../_assets/images/avif-10bit-444-2x.avif") type("image/avif") 2x
+          );
+          background-size: 100% 100%; }
+  </style>
+</head>
+<body>
+  <div class="bg"></div>
+</body>
+</html>

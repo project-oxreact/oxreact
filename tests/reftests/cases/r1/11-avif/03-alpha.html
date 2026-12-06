@@ -1,0 +1,23 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":340,"height":180,"dpr":1,"maxChannelDelta":2,"maxDiffRatio":0.005} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AVIF alpha over dark and light backgrounds</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #ffffff; }
+    body { display: flex; gap: 20px; padding: 24px; }
+    .tile { width: 64px; height: 48px; border: 2px solid #334155;
+            background-image: url("../_assets/images/avif-alpha.avif");
+            background-size: 100% 100%; }
+    .dark { background-color: #000000; }
+    .light { background-color: #f8fafc; }
+  </style>
+</head>
+<body>
+  <div class="tile dark"></div>
+  <div class="tile light"></div>
+</body>
+</html>

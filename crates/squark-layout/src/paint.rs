@@ -37,6 +37,31 @@ use style::{
     },
 };
 
+/// Project one specified/computed background image. `image-set()` stores the
+/// candidate Stylo chose for the current device pixel ratio and supported MIME
+/// types; project that candidate as if it were written directly.
+fn project_background_image(
+    image: &Image,
+    current: &AbsoluteColor,
+    resources: Resources<'_>,
+    images: &mut ImageCatalog,
+) -> Option<BackgroundImage> {
+    match image {
+        Image::Url(url) => url
+            .url()
+            .and_then(|url| images.find(resources, url))
+            .map(|image| BackgroundImage::Image(image.key)),
+        Image::Gradient(gradient) => Some(BackgroundImage::Gradient(Arc::new(project_gradient(
+            gradient, current,
+        )))),
+        Image::ImageSet(set) => set
+            .items
+            .get(set.selected_index)
+            .and_then(|item| project_background_image(&item.image, current, resources, images)),
+        _ => None,
+    }
+}
+
 pub(crate) fn project(
     css: &ComputedValues,
     resources: Resources<'_>,
@@ -49,17 +74,9 @@ pub(crate) fn project(
     let current = css.get_color();
     let mut backgrounds = Vec::new();
     for (index, image) in background.background_image.0.iter().enumerate() {
-        let image = match image {
-            Image::Url(url) => url
-                .url()
-                .and_then(|url| images.find(resources, url))
-                .map(|image| BackgroundImage::Image(image.key)),
-            Image::Gradient(gradient) => Some(BackgroundImage::Gradient(Arc::new(
-                project_gradient(gradient, current),
-            ))),
-            _ => None,
+        let Some(image) = project_background_image(image, current, resources, images) else {
+            continue;
         };
-        let Some(image) = image else { continue };
         let origin =
             match background.background_origin.0[index % background.background_origin.0.len()] {
                 BackgroundOrigin::BorderBox => GeometryBox::Border,

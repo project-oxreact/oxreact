@@ -1,0 +1,23 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>AVIF createImageBitmap</title></head>
+<body>
+<canvas id="c" width="64" height="48"></canvas>
+<img id="source" src="/image.avif" alt="" style="display:none">
+<script>
+  const canvas = document.getElementById("c");
+  const context = canvas.getContext("2d");
+  const image = document.getElementById("source");
+
+  image.decode().then(async () => {
+    context.drawImage(image, 0, 0);
+    const bitmap = await createImageBitmap(image);
+    context.drawImage(bitmap, 0, 0);
+    window.avifCanvasReady = true;
+  }).catch(() => {
+    window.avifCanvasFailed = true;
+  });
+</script>
+</body>
+</html>

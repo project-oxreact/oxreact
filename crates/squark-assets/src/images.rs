@@ -111,6 +111,11 @@ impl Resource<'_> {
                 &mut image.as_mut(),
             );
             ([size.width(), size.height()], image.take())
+        } else if crate::avif::is_avif(&self.mime, &self.bytes) {
+            let decoded = crate::avif::decode(&self.bytes)?;
+            let mut pixels = decoded.pixels;
+            premultiply_rgba(&mut pixels);
+            ([decoded.width, decoded.height], pixels)
         } else {
             let image = image::ImageReader::new(Cursor::new(self.bytes.as_ref()))
                 .with_guessed_format()
@@ -263,6 +268,9 @@ impl ImageCatalog {
         let image = resources.get(url).and_then(|resource| {
             let intrinsic = if is_svg(&resource.mime) {
                 svg_metadata(&resource.bytes)?
+            } else if crate::avif::is_avif(&resource.mime, &resource.bytes) {
+                let [width, height] = crate::avif::dimensions(&resource.bytes)?;
+                IntrinsicSize::dimensions(width as f32, height as f32)
             } else {
                 let reader = image::ImageReader::new(Cursor::new(resource.bytes))
                     .with_guessed_format()
@@ -443,6 +451,116 @@ mod bitmap_tests {
         assert_eq!(image.stride, 4);
         assert_eq!(image.format, BitmapFormat::Rgba8SrgbPremultiplied);
         assert_eq!(image.pixels.as_ref(), &[64, 32, 0, 128]);
+    }
+}
+
+#[cfg(test)]
+mod avif_tests {
+    use super::*;
+
+    const LOSSLESS: &[u8] = include_bytes!("../tests/fixtures/avif/lossless444.avif");
+    const ORIENTED: &[u8] = include_bytes!("../tests/fixtures/avif/oriented.avif");
+    const ALPHA: &[u8] = include_bytes!("../tests/fixtures/avif/alpha.avif");
+    const PREMULTIPLIED: &[u8] = include_bytes!("../tests/fixtures/avif/premultiplied.avif");
+    const ANIMATED: &[u8] = include_bytes!("../tests/fixtures/avif/anim.avif");
+
+    fn data_uri(bytes: &[u8]) -> Url {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Url::parse(&format!("data:image/avif;base64,{encoded}")).unwrap()
+    }
+
+    fn resources(url: &Url) -> Resources<'_> {
+        Resources {
+            pack: None,
+            document_url: url,
+            blob_resolver: None,
+        }
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Bitmap> {
+        let url = data_uri(bytes);
+        resources(&url).get(&url)?.decode_image()
+    }
+
+    #[test]
+    fn decodes_avif_data_uris_to_premultiplied_srgb() {
+        let bitmap = decode(LOSSLESS).expect("decode the lossless AVIF");
+        assert_eq!(bitmap.size, [64, 48]);
+        assert_eq!(bitmap.stride, 64 * 4);
+        assert_eq!(bitmap.format, BitmapFormat::Rgba8SrgbPremultiplied);
+        assert_eq!(&bitmap.pixels[..4], &[225, 29, 72, 255]);
+    }
+
+    #[test]
+    fn reports_the_displayed_size_of_an_oriented_avif() {
+        let url = data_uri(ORIENTED);
+        let mut catalog = ImageCatalog::default();
+        let image = catalog.find(resources(&url), &url).expect("intrinsic size");
+        assert_eq!(image.intrinsic.width, Some(48.0));
+        assert_eq!(image.intrinsic.height, Some(64.0));
+        assert_eq!(image.intrinsic.ratio, Some(0.75));
+
+        let bitmap = decode(ORIENTED).expect("decode the oriented AVIF");
+        assert_eq!(bitmap.size, [48, 64]);
+        assert_eq!(&bitmap.pixels[..4], &[248, 250, 252, 255]);
+    }
+
+    #[test]
+    fn decodes_alpha_and_rejects_premultiplied_alpha() {
+        let bitmap = decode(ALPHA).expect("decode the alpha AVIF");
+        assert_eq!(&bitmap.pixels[..4], &[113, 15, 36, 128]);
+        assert!(decode(PREMULTIPLIED).is_none());
+    }
+
+    #[test]
+    fn decodes_the_first_frame_of_an_animated_avif() {
+        let bitmap = decode(ANIMATED).expect("decode the first animation frame");
+        assert_eq!(bitmap.size, [64, 48]);
+        assert_eq!(&bitmap.pixels[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn detects_avif_by_compatible_brand_without_a_mime() {
+        let mut bytes = LOSSLESS.to_vec();
+        bytes[8..12].copy_from_slice(b"mif1");
+        assert!(crate::avif::is_avif("application/octet-stream", &bytes));
+        assert!(crate::avif::is_avif("image/avif;charset=binary", LOSSLESS));
+        assert!(!crate::avif::is_avif("image/png", b"not an avif"));
+    }
+
+    #[test]
+    fn rejects_truncated_and_mutated_avif_without_panicking() {
+        let start = std::time::Instant::now();
+        for length in (0..LOSSLESS.len()).step_by(5) {
+            let _ = decode(&LOSSLESS[..length]);
+        }
+        let mut state = 0x9e37_79b9_u32;
+        for _ in 0..256 {
+            let mut bytes = LOSSLESS.to_vec();
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let index = (state as usize) % bytes.len();
+            bytes[index] ^= (state >> 16) as u8 | 1;
+            let _ = decode(&bytes);
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "corrupt AVIF inputs must fail fast"
+        );
+    }
+
+    #[test]
+    fn rejects_a_huge_ispe_fast_and_without_a_panic() {
+        let mut bytes = LOSSLESS.to_vec();
+        let marker = bytes
+            .windows(4)
+            .position(|window| window == b"ispe")
+            .expect("fixture has ispe");
+        bytes[marker + 8..marker + 12].fill(0xff);
+        bytes[marker + 12..marker + 16].fill(0xff);
+        let start = std::time::Instant::now();
+        assert!(crate::avif::dimensions(&bytes).is_none());
+        assert!(crate::avif::decode(&bytes).is_none());
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 }
 

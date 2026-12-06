@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Reftest Suite R1 (Static HTML/CSS)
 
-161 static HTML/CSS cases (zero JavaScript, zero external network URLs) rendered
+169 static HTML/CSS cases (zero JavaScript, zero external network URLs) rendered
 against headless Chromium (`/usr/bin/chromium`) with bundled fonts under
 `_assets/fonts/` and deterministic images under `_assets/images/`.
 
@@ -17,6 +17,7 @@ against headless Chromium (`/usr/bin/chromium`) with bundled fonts under
 | `08-effects/` | 15 | Group vs per-child `opacity`, `visibility`, `filter` (`invert` + `hue-rotate`, `blur`, `brightness`, `contrast`, `drop-shadow`, `grayscale`, `sepia`), `mix-blend-mode`, 2D/3D `transform` & `transform-origin`, `overflow: hidden` rect & rounded, `clip-path`, layered alpha compositing, `backdrop-filter` |
 | `09-content/` | 16 | Inline SVG shapes/paths/dashes/`viewBox`, `data:image/png;base64` & `data:image/svg+xml` URLs, `<img>` intrinsic sizing & `object-fit`, `@font-face` WOFF2 + TTF, `@font-face` faces matched by weight, style and `local()` and split by `unicode-range`, `::before`/`::after`, `:nth-child`/`:not`/`:is`/`:where`/`:has`, `@media`, `<link rel="stylesheet">` cascade, `appearance: none` controls, root full-height layout |
 | `10-excalidraw/` | 16 | Excalidraw v0.18.1 CSS patterns found by auditing its stylesheets: `:root`/`.theme--dark` CSS vars, dark-mode `invert(93%) hue-rotate(180deg)`, `.visually-hidden` legacy `clip: rect(1px,1px,1px,1px)`, `env(safe-area-inset-*)`, `.Island` floating toolbar, swatch grid, data-PNG checkerboard, data-SVG select chevron, modal backdrop, tooltip `::before` arrow, `[data-state]`/`[aria-selected]` selectors, `[dir="rtl"]`, SVG `stroke: currentColor`, Assistant WOFF2 UI typography, clipped sidebar, full workspace shell |
+| `11-avif/` | 8 | AVIF in `<img>` and `background-image`, `image-set()` selecting an AVIF at 2x, alpha over dark and light backdrops, `irot`/`imir` orientation, data-URI AVIF, an animated AVIF's first frame, monochrome and 12-bit AVIF, and 10-bit 4:2:2 |
 
 ## Running
 
