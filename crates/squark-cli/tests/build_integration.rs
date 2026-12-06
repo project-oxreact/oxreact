@@ -81,6 +81,7 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
         app_dir.join("squark.config.ts"),
         r#"export default {
   name: "sample-native",
+  distribution: { identifier: "org.example.Sample", version: "2.5.1-rc.2+ci.19" },
   window: { resizable: false },
   build: {
     command: "node build.mjs",
@@ -141,6 +142,9 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
     assert!(paths.contains(&"/assets/main.js"));
     let manifest = read_manifest_from_binary(&out_exe);
     assert_eq!(manifest["window"]["resizable"], false);
+    assert_eq!(manifest["version"], 1);
+    assert_eq!(manifest["distribution"]["identifier"], "org.example.Sample");
+    assert_eq!(manifest["distribution"]["version"], "2.5.1-rc.2+ci.19");
     let doc = info.document.unwrap();
     assert_eq!(doc.scripts.len(), 2);
 
@@ -536,6 +540,14 @@ fn squark_build_skip_app_build_never_packs_a_previous_appended_runtime() {
         String::from_utf8_lossy(&first.stderr)
     );
 
+    fs::create_dir(tmp.join("app/dist/installers")).unwrap();
+    fs::write(
+        tmp.join("app/dist/installers/previous.AppImage"),
+        b"older release",
+    )
+    .unwrap();
+    fs::create_dir_all(tmp.join("app/dist/assets/installers")).unwrap();
+    fs::write(tmp.join("app/dist/assets/installers/help.txt"), b"help").unwrap();
     // The second build must not pack `app-v1` (a 229 MB runtime would triple the output).
     let second = Command::new(squark_bin())
         .args([
@@ -568,6 +580,16 @@ fn squark_build_skip_app_build_never_packs_a_previous_appended_runtime() {
     assert!(
         !paths.iter().any(|path| path == "/app-v1"),
         "previous build output was packed: {paths:?}"
+    );
+    assert!(
+        !paths
+            .iter()
+            .any(|path| path == "/installers/previous.AppImage")
+    );
+    assert!(
+        paths
+            .iter()
+            .any(|path| path == "/assets/installers/help.txt")
     );
     assert!(paths.iter().any(|path| path == "/main.js"));
     assert!(paths.iter().any(|path| path == "/index.html"));
@@ -751,7 +773,7 @@ fn squark_build_embeds_icons_for_macos_windows_and_linux() {
     assert!(linux_desktop.is_file());
     let desktop_text = fs::read_to_string(&linux_desktop).unwrap();
     assert!(desktop_text.contains("Name=Icon App\n"));
-    assert!(desktop_text.contains("StartupWMClass=icon-app\n"));
+    assert!(desktop_text.contains("StartupWMClass=app.strange-quark.icon-app\n"));
     assert!(desktop_text.contains("icon-app.png\n"));
     let elf_info = inspect_path(&elf_out).unwrap();
     let elf_pack = elf_info.pack.unwrap();
@@ -851,4 +873,28 @@ fn squark_build_embeds_icons_for_macos_windows_and_linux() {
         rsrc.get_main_icon().unwrap().is_some(),
         "PE binary must contain embedded RT_GROUP_ICON/RT_ICON"
     );
+}
+
+#[test]
+fn dry_run_resolves_installer_from_the_runtime_without_writing_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let rt = app.join("windows-template");
+    fs::write(&rt, minimal_pe32_plus_runtime()).unwrap();
+    fs::write(app.join("squark.config.json"),r#"{"name":"notes","build":{"command":"does-not-exist"},"distribution":{"identifier":"org.example.Notes","version":"1.2.3-rc.4+main"}}"#).unwrap();
+    let out = Command::new(squark_bin())
+        .arg("build")
+        .arg(app)
+        .arg("--runtime")
+        .arg(&rt)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let plan: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(plan["os"], "windows");
+    assert_eq!(plan["architectures"], serde_json::json!(["x86_64"]));
+    assert_eq!(plan["kind"], "Nsis");
+    assert_eq!(plan["version"], "1.2.3-rc.4+main");
+    assert!(!app.join("dist").exists());
 }

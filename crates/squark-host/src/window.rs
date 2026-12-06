@@ -182,8 +182,15 @@ pub(crate) fn run_window_with_operands(
 
 #[derive(Debug, Default, Deserialize)]
 struct WindowManifest {
+    #[serde(default)]
+    distribution: WindowDistribution,
     app_name: Option<String>,
     window: Option<WindowDefaults>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WindowDistribution {
+    identifier: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -212,16 +219,20 @@ impl WindowSettings {
             .map_err(|error| failure("PackError", error))?
             .unwrap_or_default();
         let window = manifest.window.unwrap_or_default();
-        let app_id = manifest
+        let app_name = manifest
             .app_name
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "squark-runtime".into());
         Ok(Self {
             primary_label: window.label,
-            title: window.title.unwrap_or_else(|| app_id.clone()),
+            title: window.title.unwrap_or_else(|| app_name.clone()),
             size: LogicalSize::new(window.width.unwrap_or(800), window.height.unwrap_or(600)),
             resizable: window.resizable.unwrap_or(true),
-            app_id,
+            app_id: manifest
+                .distribution
+                .identifier
+                .filter(|id| !id.is_empty())
+                .unwrap_or(app_name),
         })
     }
 
@@ -1990,6 +2001,13 @@ mod tests {
         assert_eq!(defaults.primary_label.as_deref(), Some("notes"));
         assert_eq!(defaults.size, LogicalSize::new(1200, 700));
         assert!(!defaults.resizable);
+
+        let distributed = WindowSettings::load(Some(json!({
+            "app_name": "workbench", "distribution": {"identifier": "org.example.Workbench"}
+        })))
+        .unwrap();
+        assert_eq!(distributed.app_id, "org.example.Workbench");
+        assert_eq!(distributed.title, "workbench");
 
         let options = WindowOptions {
             width: Some(500),

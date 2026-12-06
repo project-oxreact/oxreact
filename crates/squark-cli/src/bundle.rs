@@ -42,6 +42,7 @@ pub struct BundleInfo<'a> {
     /// Optional `.icns` bytes written to `Contents/Resources/AppIcon.icns` and
     /// referenced by `CFBundleIconFile` before signing.
     pub icon_icns: Option<&'a [u8]>,
+    pub distribution: Option<&'a crate::distribution::Distribution>,
 }
 
 /// A written bundle.
@@ -180,7 +181,7 @@ fn executable_name(bundle: &Path) -> Result<String, CliError> {
 }
 
 /// `CFBundleIdentifier` allows only letters, digits, `-` and `.`.
-fn bundle_identifier(name: &str) -> String {
+pub(crate) fn bundle_identifier(name: &str) -> String {
     let id: String = name
         .chars()
         .map(|c| {
@@ -200,16 +201,25 @@ fn bundle_identifier(name: &str) -> String {
 
 fn info_plist(info: &BundleInfo<'_>, executable: &str) -> String {
     let bundle_id = bundle_identifier(info.name);
+    let id = info
+        .distribution
+        .map_or(bundle_id.as_str(), |d| d.identity.identifier.as_str());
     let mut pairs: Vec<(&str, Value<'_>)> = vec![
         ("CFBundleDevelopmentRegion", Value::Str("en")),
         ("CFBundleDisplayName", Value::Str(info.display_name)),
         ("CFBundleExecutable", Value::Str(executable)),
-        ("CFBundleIdentifier", Value::Str(&bundle_id)),
+        ("CFBundleIdentifier", Value::Str(id)),
         ("CFBundleInfoDictionaryVersion", Value::Str("6.0")),
         ("CFBundleName", Value::Str(info.name)),
         ("CFBundlePackageType", Value::Str("APPL")),
-        ("CFBundleShortVersionString", Value::Str("1.0")),
-        ("CFBundleVersion", Value::Str("1")),
+        (
+            "CFBundleShortVersionString",
+            Value::Str(info.distribution.map_or("1.0", |d| &d.short_version)),
+        ),
+        (
+            "CFBundleVersion",
+            Value::Str(info.distribution.map_or("1", |d| &d.build_number)),
+        ),
         // docs/architecture.md §14: macOS 12+.
         ("LSMinimumSystemVersion", Value::Str("12.0")),
         ("NSHighResolutionCapable", Value::Bool(true)),
@@ -338,6 +348,7 @@ mod tests {
             &BundleInfo {
                 name: "my app_1",
                 display_name: "Tom & Jerry <beta>",
+                distribution: None,
                 icon_icns: Some(b"icns\0\0\0\x08"),
             },
             "my app_1",
@@ -357,6 +368,7 @@ mod tests {
         let info = BundleInfo {
             name: "counter",
             display_name: "Counter",
+            distribution: None,
             icon_icns: Some(b"icns\0\0\0\x08"),
         };
         let written = write_app_bundle(&out, &runtime, b"SQPK", &info, Signing::Skip).unwrap();

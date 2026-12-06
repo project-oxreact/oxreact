@@ -40,6 +40,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `primaryWindowLabel` | string | `"main"` | Label of the initial native window. The Tauri config helper sets this from its `label` option |
 | `window` | object | | [The window](#window) |
 | `build` | object | | [How the app is built and packed](#build) |
+| `distribution` | object | | [App identity and release metadata](#distribution) |
 | `network` | object | | [What `fetch` and `WebSocket` may reach](#network) |
 | `assets` | array | `[]` | [Extra files to pack](#assets) |
 | `native` | object | | [Native modules](#native) |
@@ -72,7 +73,7 @@ The output on each platform:
 
 - **Linux:** one executable, `dist/<name>`, with the pack appended to the
   runtime. When `icon` is set, `squark build` also writes `dist/<name>.png`
-  and `dist/<name>.desktop` (with `StartupWMClass` matching the app's name)
+  and `dist/<name>.desktop` (with `StartupWMClass` matching the distribution identifier)
   beside the binary so Wayland and X11 launchers show the icon; the runtime
   also sets the X11 `_NET_WM_ICON` window icon from `/__squark/icon.png`.
 - **macOS:** an app bundle, `dist/<name>.app`, with the runtime in
@@ -86,6 +87,23 @@ The output on each platform:
 
 Window icons are configured at build time (`icon` and `window.icon`); changing
 the icon dynamically at run time is not supported.
+
+### `distribution`
+
+Set a stable identifier before distributing an app. Build and dev packs carry
+the identifier and full version in `/__squark/manifest.json` under
+`distribution`. The identifier is the macOS bundle ID, the Wayland app ID
+and the X11 window class. The window title can change independently.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `identifier` | `app.strange-quark.<normalized-name>` | Dotted app ID of at most 128 ASCII characters. Each label uses letters, digits or hyphens and begins and ends with a letter or digit |
+| `version` | `package.json` version, then `1.0.0` | Full SemVer, including any prerelease and build metadata |
+| `displayName` | Window title | Name shown in the macOS bundle and Linux desktop entry |
+| `publisher` | Name from the package author, when present | Publisher's display name |
+| `licenseFile` | None | UTF-8 licence file relative to the config file |
+| `categories` | `["Utility"]` | List of desktop category tokens |
+| `macOS.buildNumber` | Numeric major, minor and patch of `version` | One to three numeric components for `CFBundleVersion`. The short version always uses the numeric SemVer core |
 
 ### `network`
 
@@ -159,6 +177,7 @@ Runs the app's build, then packs its output into a native app.
 | `--sqpak-out <path>` | Also write the pack as a standalone `.sqpak` |
 | `--runtime <path>` | Pack onto this `squark-runtime` (or set `SQUARK_RUNTIME_BIN`) |
 | `--dist <dir>` | Pack this directory (overrides `build.distDir`) |
+| `--dry-run` | Print the planned installer path, kind and target architectures as JSON without running the app build or writing output |
 | `--skip-app-build` | Don't run the app's build command; pack what is there |
 | `--include-sourcemaps` | Pack `.map` files too |
 | `--developer-hooks` | Enable developer hooks for this build, such as a harness that drives the executable via `--test-control` |

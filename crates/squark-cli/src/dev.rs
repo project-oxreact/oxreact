@@ -108,6 +108,7 @@ struct DevNativeManifest {
 
 #[derive(Debug, Serialize)]
 struct DevPackManifest<'a> {
+    distribution: crate::distribution::AppIdentity,
     #[serde(skip_serializing_if = "Option::is_none")]
     shell: Option<&'a crate::config::shell::ShellConfig>,
     version: u32,
@@ -132,6 +133,7 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         source,
     })?;
     let project = ProjectConfig::load(&cwd, &options.project_dir, options.config_path.as_deref())?;
+    let distribution = crate::distribution::Distribution::resolve(&project)?;
     // The Vite port and temporary pack path may change across dev launches.
     // A canonical project URL identifies this checkout even for non-UTF-8 Unix paths.
     let project_url = if project.raw.shell.is_some() {
@@ -201,6 +203,7 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         &pack_path,
         &html,
         DevPackInput {
+            distribution: distribution.identity,
             shell: project.raw.shell.as_ref(),
             project: project_url.as_ref().map(url::Url::as_str),
             app_name: report.app_name.as_deref().unwrap_or(&project.app_name),
@@ -516,6 +519,7 @@ fn read_launcher_report(work_dir: &Path) -> Result<LauncherReport, CliError> {
 }
 
 struct DevPackInput<'a> {
+    distribution: crate::distribution::AppIdentity,
     shell: Option<&'a crate::config::shell::ShellConfig>,
     project: Option<&'a str>,
     app_name: &'a str,
@@ -556,6 +560,7 @@ fn write_dev_pack(
     }
 
     let manifest = DevPackManifest {
+        distribution: input.distribution,
         shell: input.shell,
         version: 1,
         app_name: input.app_name,
@@ -646,6 +651,10 @@ mod tests {
 
     fn input<'a>(origin: &'a str, allow: Vec<String>) -> DevPackInput<'a> {
         DevPackInput {
+            distribution: crate::distribution::AppIdentity {
+                identifier: "org.example.counter".into(),
+                version: "1.2.3".into(),
+            },
             shell: None,
             project: None,
             app_name: "counter",
@@ -771,6 +780,10 @@ mod tests {
 
         let manifest = read_manifest(&pack).unwrap();
         assert_eq!(manifest["app_name"], "counter");
+        assert_eq!(
+            manifest["distribution"]["identifier"],
+            "org.example.counter"
+        );
         assert_eq!(manifest["entry_html"], PACK_ENTRY_HTML);
         assert!(manifest.get("shell").is_none());
         assert!(manifest["dev"].get("project").is_none());

@@ -3918,6 +3918,7 @@ dependencies = [
  "object",
  "reqwest",
  "ring",
+ "semver",
  "serde",
  "serde_json",
  "squark-journal",

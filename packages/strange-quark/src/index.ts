@@ -7,6 +7,7 @@ export {
 } from "./config.js";
 export type {
   SquarkBuildConfig,
+  SquarkDistributionConfig,
   SquarkConfig,
   SquarkNetworkConfig,
   SquarkWindowConfig,

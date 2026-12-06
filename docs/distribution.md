@@ -20,6 +20,24 @@ config. A normal `squark dev` session already accepts the development
 options. The [configuration reference](configuration.md#build) lists the
 build settings.
 
+## Planning release outputs
+
+Run `npx squark build --dry-run` to see the installer destination for the
+resolved app name, version and runtime. The `installers/` directory beside
+the app output is reserved for installers. When it lies in the web build
+directory, the packer skips it on subsequent builds. A universal macOS
+runtime has one planned DMG for both architectures. See the
+[distribution settings](configuration.md#distribution) for identity and
+version defaults.
+
+## Signing a packed Windows executable
+
+Apply Authenticode after building the executable so the signature covers
+the sealed runtime and the pack. To check the embedded assets after signing,
+run `npx squark inspect --dump-pack MyApp.exe`. The CLI and runtime find the
+pack immediately before the certificate table and check its CRC. Use the
+platform signature verifier to check the signer.
+
 ## Ad-hoc signing a macOS bundle
 
 A macOS build signs the completed bundle with Apple's `codesign` after

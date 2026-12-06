@@ -6,12 +6,12 @@
 //! `.html` file (which is packed into a temporary `.sqpak` with its surrounding assets).
 
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use squark_types::pack::{SQPK_MAGIC, TRAILER_MAGIC, TRAILER_SIZE};
+use squark_types::pack::SQPK_MAGIC;
 
 use crate::error::CliError;
 use crate::pack::{PackOptions, pack_directory};
@@ -216,23 +216,12 @@ fn is_packed_file(path: &Path) -> Result<bool, CliError> {
             return Ok(true);
         }
     }
-    if len >= TRAILER_SIZE as u64 {
-        file.seek(SeekFrom::End(-(TRAILER_SIZE as i64)))
-            .map_err(|source| CliError::Io {
-                path: path.to_path_buf(),
-                source,
-            })?;
-        let mut tail_magic = [0u8; 8];
-        file.read_exact(&mut tail_magic)
-            .map_err(|source| CliError::Io {
-                path: path.to_path_buf(),
-                source,
-            })?;
-        if tail_magic == TRAILER_MAGIC {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    squark_types::pack::locator::locate(&mut file, len)
+        .map(|trailer| trailer.is_some())
+        .map_err(|source| CliError::Io {
+            path: path.to_owned(),
+            source,
+        })
 }
 
 fn resolve_runtime_binary(cli_runtime: Option<&Path>) -> Result<PathBuf, CliError> {

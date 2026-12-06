@@ -50,6 +50,33 @@ fn check_or_update_golden(path: &Path, actual: &[u8]) {
 }
 
 #[test]
+fn pe_payload_is_aligned_and_remains_inspectable_after_signing() {
+    let pack = fs::read(fixtures_dir().join("basic.sqpak")).unwrap();
+    let mut runtime = vec![0u8; 512];
+    runtime[..2].copy_from_slice(b"MZ");
+    runtime[60] = 64;
+    runtime[64..68].copy_from_slice(b"PE\0\0");
+    runtime[70] = 1;
+    runtime[84] = 224;
+    let optional = 88;
+    runtime[optional..optional + 2].copy_from_slice(&0x10bu16.to_le_bytes()); // PE32
+    runtime[optional + 92] = 16;
+    let mut image = append_pack_to_binary(&runtime, &pack).unwrap();
+    let cert = image.len();
+    assert_eq!(cert % 8, 0);
+    let security = optional + 96 + 4 * 8;
+    image[security..security + 4].copy_from_slice(&(cert as u32).to_le_bytes());
+    image[security + 4] = 16;
+    image.extend([16, 0, 0, 0, 0, 2, 2, 0]);
+    image.extend([1; 8]);
+    let trailer = inspect_bytes(&image).unwrap().trailer.unwrap();
+    assert_eq!(trailer.pack_len as usize, pack.len().next_multiple_of(8));
+    assert!(trailer.crc_valid);
+    image[trailer.pack_offset as usize + pack.len() - 1] ^= 1;
+    assert!(inspect_bytes(&image).is_err());
+}
+
+#[test]
 fn golden_basic_pack_and_appended_binary_match_byte_for_byte() {
     let dir = fixtures_dir();
     let basic_site = dir.join("basic-site");

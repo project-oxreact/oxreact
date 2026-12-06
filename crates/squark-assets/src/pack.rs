@@ -10,7 +10,7 @@ use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 
 use squark_types::pack::{
     DOCUMENT_PATH, MIME_CUSTOM, PACK_ENTRY_SIZE, PACK_HEADER_SIZE, PackEntry, PackHeader,
-    PackTrailer, SQPK_MAGIC, TRAILER_SIZE, fnv1a_64, is_valid_pack_path, mime_from_id,
+    SQPK_MAGIC, fnv1a_64, is_valid_pack_path, mime_from_id,
 };
 
 use crate::{InitialDocument, PackError, range};
@@ -67,18 +67,17 @@ impl Pack {
             }
             (0, file_len, None)
         } else {
-            let end = file_len
-                .checked_sub(TRAILER_SIZE as u64)
-                .ok_or(PackError::Invalid("trailer length"))?;
-            let mut bytes = [0; TRAILER_SIZE];
-            read_exact_at(runtime, &mut bytes, end)?;
-            let trailer = PackTrailer::decode(&bytes)?;
-            let offset = trailer.pack_offset;
-            let len = u64::from(trailer.pack_len);
-            if offset.checked_add(len) != Some(end) {
-                return Err(PackError::Invalid("trailer pack range"));
-            }
-            (offset, len, Some(trailer.pack_crc32))
+            let trailer = squark_types::pack::locator::locate_at(file_len, |offset, bytes| {
+                read_exact_at(runtime, bytes, offset)
+            })?
+            .ok_or(PackError::Invalid(
+                "missing or invalid runtime pack trailer",
+            ))?;
+            (
+                trailer.pack_offset,
+                u64::from(trailer.pack_len),
+                Some(trailer.pack_crc32),
+            )
         };
         if len < PACK_HEADER_SIZE as u64 {
             return Err(PackError::Invalid("pack length"));
@@ -349,6 +348,39 @@ mod tests {
         executable[4096 + 130] ^= 1;
         assert!(matches!(
             Pack::open(&source(&executable)),
+            Err(PackError::Invalid("pack CRC32"))
+        ));
+    }
+
+    #[test]
+    fn opens_a_signed_pe_with_signer_padding_and_validates_the_payload_crc() {
+        let payload = fixture();
+        let trailer = squark_types::pack::PackTrailer {
+            pack_offset: 4096,
+            pack_len: payload.len() as u32,
+            pack_crc32: crc32fast::hash(&payload),
+        };
+        let mut image = vec![0; 4096];
+        image[..2].copy_from_slice(b"MZ");
+        image[60] = 64;
+        image[64..68].copy_from_slice(b"PE\0\0");
+        image[70] = 1;
+        image[84] = 240;
+        image[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
+        image[88 + 108] = 16;
+        image.extend(payload);
+        image.extend(trailer.encode());
+        image.resize(image.len().next_multiple_of(8), 0);
+        let cert = image.len() as u32;
+        image[88 + 144..88 + 148].copy_from_slice(&cert.to_le_bytes());
+        image[88 + 148] = 16;
+        image.extend([16, 0, 0, 0, 0, 2, 2, 0]);
+        image.extend([42; 8]);
+        let pack = Pack::open(&source(&image)).unwrap();
+        assert_eq!(pack.entry("/Case/Site.css").unwrap().bytes, b"a{}");
+        image[4096 + 130] ^= 1;
+        assert!(matches!(
+            Pack::open(&source(&image)),
             Err(PackError::Invalid("pack CRC32"))
         ));
     }
