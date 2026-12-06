@@ -50,3 +50,11 @@ the Servo generator outputs into Cargo's output directory. The release archive
 supplies the Rust properties and their HTML and JSON descriptions so that
 compiling an app runtime does not require a Python interpreter. A checkout
 generates the same files with the upstream Python script.
+
+## Accept AVIF and SVG in `image-set()` type hints
+
+In `device/servo.rs`, `is_supported_mime_type` reports `image/avif` and
+`image/svg+xml` as supported. The embedding's image decoder handles both, so
+an `image-set()` item guarded by `type("image/avif")` or
+`type("image/svg+xml")` must not be discarded during computed-value
+selection.

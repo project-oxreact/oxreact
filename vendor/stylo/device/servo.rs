@@ -530,6 +530,8 @@ impl Device {
                     || m == mime::IMAGE_JPEG
                     || m == "image/x-icon"
                     || m == "image/webp"
+                    || m == "image/avif"
+                    || m == "image/svg+xml"
             },
             _ => false,
         }
