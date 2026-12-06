@@ -37,8 +37,8 @@
 pub mod bridge;
 
 pub use bridge::{
-    AboutInfo, AppWindowId, CloseRequest, DialogRequest, Menu, MenuItem, MenuRole, WindowOp,
-    WindowOptions,
+    AboutInfo, Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu,
+    MenuItem, MenuRole, OpenTarget, ShellError, WindowOp, WindowOptions,
 };
 
 #[cfg(feature = "io-runtime")]

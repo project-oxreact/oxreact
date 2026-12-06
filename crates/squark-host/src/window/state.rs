@@ -177,6 +177,7 @@ impl WindowState {
     /// A page or module window operation, on the event-loop thread.
     pub(super) fn window_op(&mut self, events: &ActiveEventLoop, op: WindowOp) {
         match op {
+            WindowOp::Focus => self.focus(),
             WindowOp::SetTitle(title) => {
                 self.window.set_title(&title);
                 self.title = title;
@@ -191,13 +192,7 @@ impl WindowState {
                 crate::request_exit_code(code);
                 events.exit();
             }
-            WindowOp::Relaunch => {
-                if let Err(error) = crate::relaunch() {
-                    eprintln!("squark-runtime: could not relaunch: {error}");
-                    return;
-                }
-                events.exit();
-            }
+            WindowOp::Relaunch => unreachable!("handled by the app"),
             WindowOp::SetMenu(menu) => {
                 if menu.is_some() {
                     self.start_key_decisions();

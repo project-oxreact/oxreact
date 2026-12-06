@@ -155,6 +155,7 @@ fn window_op(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, 
         let op = string(scope, args.get(1))?;
         let value = args.get(2);
         let op = match op.as_str() {
+            "focus" => WindowOp::Focus,
             "title" => WindowOp::SetTitle(string(scope, value)?),
             "zoom" => {
                 let factor = value.number_value(scope)?;

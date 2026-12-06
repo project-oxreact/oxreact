@@ -11,7 +11,8 @@ use std::{
 
 use squark_types::host::AppWindowId;
 use squark_types::native::{
-    DialogRequest, NativeDispatcher, NativeHost, OpenWindowReply, WindowOp, WindowOptions,
+    Activation, DialogRequest, NativeDispatcher, NativeHost, OpenWindowReply, ShellError,
+    ShellReply, ShellRequest, ShellValue, WindowOp, WindowOptions,
 };
 
 use crate::services::{FileDialogKind, FileDialogQueue, open_external_url};
@@ -138,11 +139,17 @@ impl NativeRuntime {
                 opener: None,
             })
         });
+        let ready = host.opener.as_ref().and_then(|o| o.modules_ready.clone());
         self.dispatcher.start(host, &enabled);
+        if let Some(ready) = ready {
+            ready();
+        }
     }
 }
 
 pub(crate) struct WindowOpener {
+    pub(crate) initial: Option<Arc<Activation>>,
+    pub(crate) modules_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) thread: std::thread::ThreadId,
     pub(crate) label: String,
     pub(crate) open: Box<dyn Fn(WindowOptions, OpenWindowReply) + Send + Sync>,
@@ -170,6 +177,18 @@ impl NativeHost for HostBridge {
         match &self.opener {
             Some(opener) => (opener.open)(options, reply),
             None => reply(Err("headless mode supports only the primary window".into())),
+        }
+    }
+
+    fn shell(&self, request: ShellRequest, reply: ShellReply) {
+        match request {
+            ShellRequest::InitialActivation => reply(
+                self.opener
+                    .as_ref()
+                    .and_then(|o| o.initial.as_deref())
+                    .map(|a| ShellValue::InitialActivation(Some(a.clone())))
+                    .ok_or(ShellError::Unsupported),
+            ),
         }
     }
 

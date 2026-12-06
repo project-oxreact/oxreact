@@ -139,6 +139,7 @@ impl AuxiliaryWindow for Handle {
 }
 
 pub(super) struct Context {
+    pub(super) initial_activation: Option<Arc<squark_types::native::Activation>>,
     label: String,
     ids: Ids,
     current: Arc<Handle>,
@@ -152,6 +153,7 @@ impl Context {
         Self {
             ids,
             label,
+            initial_activation: None,
             current: lease.handle.clone(),
             opener: lease.opener.clone(),
             entry,
@@ -163,6 +165,12 @@ impl Context {
 impl WindowContext for Context {
     fn label(&self) -> &str {
         &self.label
+    }
+    fn initial_activation(&self) -> Option<Arc<squark_types::native::Activation>> {
+        self.initial_activation.clone()
+    }
+    fn watch_activations(&self, receiver: Weak<squark_types::host::ActivationReceiver>) {
+        (self.current.events)(Event::WatchActivations(self.current.id, receiver));
     }
     fn attach_events(&self, sink: Arc<dyn squark_types::native::NativeEvents>) {
         *self.current.events_sink.lock().unwrap() = Some(Arc::downgrade(&sink));
@@ -267,28 +275,25 @@ mod tests {
     use super::*;
     use std::{path::Path, sync::mpsc};
 
-    #[test]
-    fn packed_window_runner_shares_storage_with_its_frames_only() {
-        use crate::document::{DocumentChannels, DocumentControl, WindowDocument};
-        use squark_compositor::{FrameMailbox, Painter};
-        use squark_types::{
-            Size,
-            render::{Viewport, resource_channel},
-        };
-        use std::time::Instant;
+    use crate::document::{DocumentChannels, DocumentControl, WindowDocument};
+    use squark_compositor::{FrameMailbox, Painter};
+    use squark_types::{
+        Size,
+        render::{FrameTick, ResourceMessage, Viewport, resource_channel},
+    };
 
+    fn fixture_pack() -> Arc<Pack> {
         crate::document::initialize_v8();
-        let pack = Arc::new(
+        Arc::new(
             crate::document::open_pack(
                 &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime.sqpak"),
             )
             .unwrap(),
-        );
-        let url = crate::document::document_location(&pack).unwrap().0;
-        let ids = Ids::default();
-        let primary = Lease::new(ids.reserve(), Arc::new(|_| true), None, false);
-        let origins = squark_js::AppOrigins::default();
-        let tick = crate::static_tick(Viewport {
+        )
+    }
+
+    fn tick() -> FrameTick {
+        crate::static_tick(Viewport {
             css: Size {
                 width: 320.,
                 height: 240.,
@@ -296,42 +301,59 @@ mod tests {
             device: [320, 240],
             scale: 1.,
             epoch: 1,
-        });
-        let (host_requests, _requests) = mpsc::channel();
+        })
+    }
+
+    fn start_document<'pack>(
+        pack: &'pack Arc<Pack>,
+        origins: &squark_js::AppOrigins,
+        context: Context,
+    ) -> (
+        squark_js::document::DocumentRunner<'pack>,
+        Arc<FrameMailbox>,
+        mpsc::Receiver<ResourceMessage>,
+    ) {
+        let mailbox = Arc::<FrameMailbox>::default();
+        let (resources, updates) = resource_channel();
+        let runner = crate::document::runner(
+            pack,
+            Painter::new(mailbox.clone(), resources.clone()),
+            DocumentChannels {
+                document: Some(WindowDocument {
+                    origins: origins.clone(),
+                    location: context.entry.clone(),
+                    context: Arc::new(context),
+                }),
+                resources,
+                host_requests: mpsc::channel().0,
+                canvas: None,
+                native: None,
+            },
+            tick(),
+            true,
+            DocumentControl {
+                shutdown: Default::default(),
+                frame_demand: Default::default(),
+            },
+            std::time::Instant::now,
+        )
+        .unwrap();
+        (runner, mailbox, updates)
+    }
+
+    #[test]
+    fn packed_window_runner_shares_storage_with_its_frames_only() {
+        let pack = fixture_pack();
+        let url = crate::document::document_location(&pack).unwrap().0;
+        let ids = Ids::default();
+        let primary = Lease::new(ids.reserve(), Arc::new(|_| true), None, false);
+        let origins = squark_js::AppOrigins::default();
         let start = |lease: &Lease| {
-            let context = Arc::new(Context::new(
-                ids.clone(),
-                lease,
-                url.clone(),
-                pack.clone(),
-                "main".into(),
-            ));
-            let mailbox = Arc::<FrameMailbox>::default();
-            let (resources, updates) = resource_channel();
-            let runner = crate::document::runner(
+            start_document(
                 &pack,
-                Painter::new(mailbox.clone(), resources.clone()),
-                DocumentChannels {
-                    document: Some(WindowDocument {
-                        origins: origins.clone(),
-                        location: url.clone(),
-                        context,
-                    }),
-                    resources,
-                    host_requests: host_requests.clone(),
-                    canvas: None,
-                    native: None,
-                },
-                tick,
-                true,
-                DocumentControl {
-                    shutdown: Default::default(),
-                    frame_demand: Default::default(),
-                },
-                Instant::now,
+                &origins,
+                Context::new(ids.clone(), lease, url.clone(), pack.clone(), "main".into()),
             )
-            .unwrap();
-            (runner, mailbox, updates)
         };
         let (mut first, mailbox, _updates) = start(&primary);
         assert_eq!(first.eval(r#"
@@ -339,7 +361,7 @@ mod tests {
             frame.contentWindow.sessionStorage.setItem('preview', 'first');
             [sessionStorage.preview, frame.contentDocument.URL, frame.contentDocument.body.childElementCount]
         "#).unwrap(), r#"["first","about:blank",0]"#);
-        first.frame(tick).unwrap();
+        first.frame(tick()).unwrap();
         assert_eq!(mailbox.take_latest().unwrap().id.0, 1);
         // An opened window starts with a copy of its opener's session.
         let secondary = Lease::new(
@@ -365,6 +387,56 @@ mod tests {
                 .unwrap(),
             r#""first""#
         );
+    }
+
+    #[test]
+    fn a_stock_document_receives_pending_launches_on_subscription() {
+        use crate::shell::{activation::Launch, launches::Launches};
+        let pack = fixture_pack();
+        let url = crate::document::document_location(&pack).unwrap().0;
+        let ids = Ids::default();
+        let (send, events) = mpsc::channel();
+        let lease = Lease::new(
+            ids.reserve(),
+            Arc::new(move |event| send.send(event).is_ok()),
+            None,
+            false,
+        );
+        let mut context = Context::new(ids, &lease, url, pack.clone(), "main".into());
+        let launch = Launch {
+            argv: vec!["notes://open".into()],
+            cwd: std::env::temp_dir(),
+        };
+        let associations =
+            serde_json::from_value(serde_json::json!({"urlSchemes":["notes"]})).unwrap();
+        let queue = Launches::new(associations, launch.clone(), false);
+        context.initial_activation = Some(queue.initial.clone());
+        assert!(queue.submit(launch, || true));
+        let (mut runner, _, _updates) = start_document(&pack, &Default::default(), context);
+        runner
+            .eval(
+                r#"
+            const api = globalThis[Symbol.for("strange-quark.native")];
+            const received = [];
+            api.activation.getInitial().then(a => received.push(["initial", a.id]));
+            const off = api.activation.onOpen(a => received.push([a.id, a.targets[0].url]));
+        "#,
+            )
+            .unwrap();
+        let Event::WatchActivations(id, observer) = events.try_recv().unwrap() else {
+            panic!("page did not register for desktop launches");
+        };
+        assert_eq!(id, AppWindowId::PRIMARY);
+        for a in queue.take_page() {
+            observer.upgrade().unwrap()(a);
+        }
+        runner.run_ready().unwrap();
+        assert_eq!(
+            runner.eval("received").unwrap(),
+            r#"[["initial","1"],["1","notes://open"],["2","notes://open"]]"#
+        );
+        runner.eval("off()").unwrap();
+        assert!(observer.upgrade().is_none());
     }
 
     #[test]

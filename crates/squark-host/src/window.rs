@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod activation;
 mod context;
 mod labeled;
 #[cfg(target_os = "macos")]
@@ -80,10 +81,27 @@ pub struct WindowRequest {
 }
 
 pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
+    run_window_with_operands(request, Vec::new())
+}
+
+pub(crate) fn run_window_with_operands(
+    request: WindowRequest,
+    argv: Vec<std::ffi::OsString>,
+) -> Result<(), HostError> {
     crate::process_start();
     let setup_start = squark_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(open_pack(&request.input)?);
-    let settings = WindowSettings::load(manifest(&pack)?)?;
+    let manifest = manifest(&pack)?;
+    let Some(mut desktop) = activation::DesktopLaunches::start(
+        manifest.as_ref(),
+        argv,
+        request.native.is_some(),
+        request.test_control.is_some(),
+    )?
+    else {
+        return Ok(());
+    };
+    let settings = WindowSettings::load(manifest)?;
     let entry = crate::document::document_location(&pack)?.0;
     initialize_v8();
     let mut builder = EventLoop::<Event>::with_user_event();
@@ -104,10 +122,13 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
             let _ = proxy.send_event(Event::WinMenu(event.id));
         }));
     }
+    desktop.listen(events.create_proxy())?;
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let icon = crate::icon::load_pack_icon(&pack);
     let mut app = App {
+        desktop,
+        relaunch: false,
         origins: Default::default(),
         #[cfg(target_os = "macos")]
         menu: macos_menu::AppMenu::new(events.create_proxy()),
@@ -149,7 +170,14 @@ pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
     }
     result?;
     shutdown?;
-    app.error.map_or(Ok(()), Err)
+    if let Some(error) = app.error {
+        return Err(error);
+    }
+    drop(app.desktop);
+    if app.relaunch {
+        crate::relaunch().map_err(|e| failure("LaunchError", e))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -271,6 +299,12 @@ impl OpenReply {
 }
 
 enum Event {
+    ModulesReady,
+    DeliverActivations,
+    WatchActivations(
+        AppWindowId,
+        std::sync::Weak<squark_types::host::ActivationReceiver>,
+    ),
     #[cfg(windows)]
     WinMenu(muda::MenuId),
     #[cfg(target_os = "macos")]
@@ -310,7 +344,15 @@ struct WindowProxy {
 impl WindowProxy {
     fn opener(&self, label: String) -> WindowOpener {
         let events = self.events.clone();
+        let initial = self.document.context.initial_activation();
+        let ready_proxy = events.clone();
         WindowOpener {
+            modules_ready: initial.as_ref().map(|_| {
+                Arc::new(move || {
+                    let _ = ready_proxy.send_event(Event::ModulesReady);
+                }) as Arc<dyn Fn() + Send + Sync>
+            }),
+            initial,
             thread: thread::current().id(),
             label,
             open: Box::new(move |options, reply| {
@@ -418,6 +460,8 @@ impl ViewportState {
 type ControlRenderers = Arc<Mutex<HashMap<AppWindowId, mpsc::Sender<Command>>>>;
 
 struct App {
+    desktop: activation::DesktopLaunches,
+    relaunch: bool,
     origins: squark_js::AppOrigins,
     #[cfg(target_os = "macos")]
     menu: macos_menu::AppMenu,
@@ -442,6 +486,15 @@ struct App {
 }
 
 impl App {
+    fn deliver_activations(&mut self) {
+        self.desktop.deliver(
+            &self.windows,
+            self.native
+                .as_ref()
+                .map(|runtime| runtime.dispatcher.as_ref()),
+        );
+    }
+
     #[cfg(target_os = "macos")]
     fn install_menu(&mut self, owner: Option<WindowAddress>) {
         let empty = self.windows.is_empty();
@@ -541,13 +594,15 @@ impl App {
                 false,
             )
         });
-        let context = Arc::new(context::Context::new(
+        let mut context = context::Context::new(
             self.windows.ids.clone(),
             &lease,
             self.entry.clone(),
             self.pack.clone(),
             label.clone(),
-        ));
+        );
+        context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial.clone());
+        let context = Arc::new(context);
         let address = self
             .windows
             .insert_reserved(window.id(), lease.handle.id, |address| {
@@ -856,6 +911,21 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
+            Event::WatchActivations(id, observer) => {
+                self.desktop.watch(id, observer);
+                self.deliver_activations();
+            }
+            Event::ModulesReady => {
+                self.desktop.modules_ready = true;
+                self.deliver_activations();
+            }
+            Event::DeliverActivations => self.deliver_activations(),
+            Event::Update(address, WindowUpdate::WindowOp(WindowOp::Relaunch)) => {
+                if self.windows.get_mut(address).is_some() {
+                    self.relaunch = true;
+                    events.exit();
+                }
+            }
             #[cfg(windows)]
             Event::WinMenu(id) => {
                 let selected = self

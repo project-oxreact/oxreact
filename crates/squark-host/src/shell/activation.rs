@@ -3,6 +3,7 @@
 //! its working directory, since the primary instance may have a different one.
 
 use serde::{Deserialize, Serialize};
+use squark_types::native::{Activation, ActivationSource, OpenTarget as Target};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -46,13 +47,23 @@ mod native_path {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) enum Target {
-    Url(String),
-    File(PathBuf),
-}
-
 impl Associations {
+    pub(crate) fn activation(
+        &self,
+        id: u64,
+        source: ActivationSource,
+        launch: Launch,
+    ) -> Activation {
+        let targets = self.targets(&launch);
+        Activation {
+            id,
+            source,
+            targets,
+            argv: launch.argv,
+            cwd: Some(launch.cwd),
+        }
+    }
+
     pub(crate) fn targets(&self, launch: &Launch) -> Vec<Target> {
         launch
             .argv

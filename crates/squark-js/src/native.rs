@@ -16,7 +16,11 @@ use std::{
     time::Duration,
 };
 
-use squark_types::native::{NativeCall, NativeDispatcher, NativeEvents, NativeResult};
+use squark_types::host::ActivationReceiver;
+use squark_types::native::{
+    Activation, ActivationSource, NativeCall, NativeDispatcher, NativeEvents, NativeResult,
+    OpenTarget,
+};
 use v8::{FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 
 use crate::{
@@ -25,6 +29,7 @@ use crate::{
 };
 
 enum Message {
+    Activation(Arc<Activation>),
     Reply { id: u32, result: NativeResult },
     Event { name: String, payload: String },
 }
@@ -82,6 +87,7 @@ impl NativeEvents for Inbox {
 }
 
 struct Native {
+    activation_receiver: Option<Arc<ActivationReceiver>>,
     dispatcher: Option<Arc<dyn NativeDispatcher>>,
     window: Option<Arc<dyn squark_types::host::WindowContext>>,
     inbox: Arc<Inbox>,
@@ -98,6 +104,12 @@ pub(crate) fn install(
     }
     let inbox = Arc::new(Inbox::default());
     if let Some(window) = &window {
+        if window.initial_activation().is_some() {
+            let initial = v8::Function::new(scope, initial_activation)?;
+            set(scope, host, "initialActivation", initial.into())?;
+            let watch = v8::Function::new(scope, watch_activations)?;
+            set(scope, host, "watchActivations", watch.into())?;
+        }
         window.attach_events(inbox.clone());
         let label = v8::String::new(scope, window.label())?;
         set(scope, host, "windowLabel", label.into())?;
@@ -117,11 +129,85 @@ pub(crate) fn install(
         set(scope, host, "nativeInvoke", invoke.into())?;
     }
     scope.set_context_slot(Native {
+        activation_receiver: None,
         dispatcher,
         window,
         inbox,
     });
     Some(())
+}
+
+fn activation_json(activation: &Activation) -> Result<String, &'static str> {
+    use serde_json::json;
+    fn text(value: &std::ffi::OsStr) -> Result<&str, &'static str> {
+        value
+            .to_str()
+            .ok_or("desktop launch contains a non-Unicode argument or path")
+    }
+    let argv = activation
+        .argv
+        .iter()
+        .map(|s| text(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let cwd = activation
+        .cwd
+        .as_ref()
+        .map(|p| text(p.as_os_str()))
+        .transpose()?;
+    let mut targets = Vec::with_capacity(activation.targets.len());
+    for target in &activation.targets {
+        targets.push(match target {
+            OpenTarget::File(path) => json!({"kind":"file", "path":text(path.as_os_str())?}),
+            OpenTarget::Url(url) => json!({"kind":"url", "url":url}),
+        });
+    }
+    let source = match activation.source {
+        ActivationSource::Initial => "initial",
+        ActivationSource::SecondLaunch => "secondLaunch",
+        ActivationSource::Desktop => "desktop",
+    };
+    Ok(json!({"id":activation.id.to_string(), "source":source, "argv":argv, "cwd":cwd, "targets":targets}).to_string())
+}
+
+fn initial_activation(
+    scope: &mut PinScope<'_, '_>,
+    _: FunctionCallbackArguments<'_>,
+    mut rv: ReturnValue<'_>,
+) {
+    let Some(activation) = scope
+        .context_slot::<Native>()
+        .and_then(|n| n.window.as_ref()?.initial_activation())
+    else {
+        return;
+    };
+    match activation_json(&activation) {
+        Ok(json) => {
+            if let Some(s) = v8::String::new(scope, &json) {
+                rv.set(s.into());
+            }
+        }
+        Err(error) => throw(scope, error, false),
+    }
+}
+
+fn watch_activations(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue<'_>,
+) {
+    let Some(native) = scope.context_slot_mut::<Native>() else {
+        return;
+    };
+    native.activation_receiver = None;
+    if args.get(0).is_true()
+        && let Some(window) = &native.window
+    {
+        let inbox = native.inbox.clone();
+        let receive: Arc<ActivationReceiver> =
+            Arc::new(move |a| inbox.push(Message::Activation(a)));
+        window.watch_activations(Arc::downgrade(&receive));
+        native.activation_receiver = Some(receive);
+    }
 }
 
 fn window_command(
@@ -191,7 +277,8 @@ pub(crate) fn wakeup(scope: &mut PinScope<'_, '_>) -> Option<Duration> {
 
 /// Drop events and replies that arrive after the document stops.
 pub(crate) fn close(scope: &mut PinScope<'_, '_>) {
-    if let Some(native) = scope.context_slot::<Native>() {
+    if let Some(native) = scope.context_slot_mut::<Native>() {
+        native.activation_receiver = None;
         native.inbox.closed.store(true, Ordering::Release);
     }
 }
@@ -201,6 +288,16 @@ pub(crate) fn close(scope: &mut PinScope<'_, '_>) {
 pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
     let message = scope.context_slot::<Native>()?.inbox.pop()?;
     let values: Vec<Local<Value>> = match message {
+        Message::Activation(activation) => {
+            let (kind, text) = match activation_json(&activation) {
+                Ok(json) => ("activation", json),
+                Err(e) => ("activationError", e.into()),
+            };
+            vec![
+                v8::String::new(scope, kind)?.into(),
+                v8::String::new(scope, &text)?.into(),
+            ]
+        }
         Message::Reply { id, result } => {
             let (ok, json) = match result {
                 Ok(json) => (true, json),

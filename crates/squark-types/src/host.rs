@@ -49,6 +49,10 @@ pub enum WindowDelivery {
     Navigate(String),
 }
 
+/// A document inbox receives launches from the host event loop. A weak
+/// registration lets the realm stop listening without keeping its window alive.
+pub type ActivationReceiver = dyn Fn(Arc<crate::native::Activation>) + Send + Sync;
+
 pub type WindowReceiver = Box<dyn Fn(WindowDelivery) + Send + Sync>;
 
 /// Host capabilities bound to one top-level document. Resolve relative URLs
@@ -64,6 +68,10 @@ pub trait WindowContext: Send + Sync {
     fn label(&self) -> &str;
     /// App window commands and replies are JSON, like native module calls.
     fn window_command(&self, json: &str, reply: crate::native::NativeReply);
+    fn initial_activation(&self) -> Option<Arc<crate::native::Activation>> {
+        None
+    }
+    fn watch_activations(&self, _receiver: std::sync::Weak<ActivationReceiver>) {}
     fn attach_events(&self, sink: Arc<dyn crate::native::NativeEvents>);
     fn session(&self) -> Arc<WindowSession>;
     fn current(&self) -> Arc<dyn AuxiliaryWindow>;

@@ -436,3 +436,70 @@ async fn named_windows_resolve_after_presentation_and_leave_lookup_on_close() {
         AppWindowId::PRIMARY
     );
 }
+
+#[test]
+fn existing_hosts_report_unavailable_shell_requests() {
+    use squark_native::bridge::{ShellError, ShellRequest};
+
+    let (send, recv) = mpsc::channel();
+    Host::default().shell(
+        ShellRequest::InitialActivation,
+        Box::new(move |result| {
+            send.send(result).unwrap();
+        }),
+    );
+    assert_eq!(
+        recv.recv_timeout(Duration::from_secs(1)).unwrap(),
+        Err(ShellError::Unsupported)
+    );
+}
+
+#[test]
+fn only_enabled_modules_receive_the_applicable_launches_in_order() {
+    use squark_native::{Activation, ActivationSource, OpenTarget, bridge::ShellEvent};
+    let (send, receive) = mpsc::channel();
+    let opens = send.clone();
+    let unexpected = send.clone();
+    let enabled = Module::new("notes")
+        .on_open(move |_, a| opens.send(("open", a.id)).unwrap())
+        .on_second_launch(move |app, a| {
+            send.send(("second", a.id)).unwrap();
+            app.window().focus();
+        });
+    let disabled =
+        Module::new("unused").on_open(move |_, a| unexpected.send(("disabled", a.id)).unwrap());
+    let dispatcher = dispatcher([enabled, disabled]);
+    let host = Arc::new(Host::default());
+    dispatcher.start(host.clone(), &["notes".into()]);
+    let mut activation = Activation {
+        id: 1,
+        source: ActivationSource::Initial,
+        argv: vec![],
+        cwd: None,
+        targets: vec![OpenTarget::Url("notes://open/1".into())],
+    };
+    dispatcher.shell_event(&ShellEvent::Activation(activation.clone()));
+    activation.id = 2;
+    activation.source = ActivationSource::SecondLaunch;
+    dispatcher.shell_event(&ShellEvent::Activation(activation.clone()));
+    activation.id = 3;
+    activation.targets.clear();
+    dispatcher.shell_event(&ShellEvent::Activation(activation));
+    assert_eq!(
+        receive.try_iter().collect::<Vec<_>>(),
+        [("open", 1), ("open", 2), ("second", 2), ("second", 3)]
+    );
+    assert_eq!(*host.0.lock().unwrap(), [WindowOp::Focus, WindowOp::Focus]);
+}
+
+#[tokio::test]
+async fn an_unconfigured_host_exposes_no_initial_activation_or_instance() {
+    let dispatcher = dispatcher([]);
+    dispatcher.start(Arc::new(Host::default()), &[]);
+    let app = dispatcher.app();
+    assert_eq!(
+        app.activation().initial().await,
+        Err(squark_native::ShellError::Unsupported)
+    );
+    assert!(!app.single_instance().enabled().await);
+}
