@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Read-only views of version 1 packs and their initial documents.
 
+mod avif;
 mod document;
 mod pack;
 
