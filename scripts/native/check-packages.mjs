@@ -11,8 +11,10 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const crates = ["squark-native-macros", "squark-native"];
 const packages = crates.flatMap(name => ["-p", name]);
-const output = path.join(root, "target", "native-package-check");
 const consumer = fs.mkdtempSync(path.join(os.tmpdir(), "squark-native-consumer-"));
+// Cargo caches registry packages by source and version. Each rehearsal stages
+// new bytes at the same version, so its temporary registry needs a fresh path.
+const output = path.join(consumer, "target");
 const timeout = 600_000;
 function cargo(args, cwd = root, capture = false) {
   return execFileSync("cargo", args, {
@@ -21,6 +23,8 @@ function cargo(args, cwd = root, capture = false) {
 }
 
 try {
+  const runtimeTree = cargo(["tree", "--locked", "--target", "all", "--edges", "normal,build", "-p", "squark-host", "-p", "squark-native"], root, true);
+  assert.doesNotMatch(runtimeTree, /\bspecta(?:-[-\w]+)? v/, "type exporters entered the runtime build");
   for (const name of crates) {
     const files = cargo(["package", "--locked", "--list", "-p", name], root, true).trim().split(/\r?\n/);
     for (const file of ["Cargo.toml", "README.md", "LICENSE", "src/lib.rs"]) {
@@ -66,6 +70,8 @@ local-registry = ${JSON.stringify(registry)}
 name = "native-api-consumer"
 version = "0.0.0"
 edition = "2024"
+[features]
+bindings = ["squark-native/type-export"]
 [dependencies]
 squark-native = { version = "=${version}", registry = "staged" }
 `);
@@ -74,8 +80,20 @@ squark-native = { version = "=${version}", registry = "staged" }
   assert.ok(example, "native API README has no Rust example");
   fs.mkdirSync(path.join(consumer, "src"));
   fs.writeFileSync(path.join(consumer, "src/main.rs"),
-    `${example[1]}\nfn main() { assert_eq!(modules().len(), 1); }\n`);
+    `${example[1]}
+fn main() {
+    assert_eq!(modules().len(), 1);
+    #[cfg(feature = "bindings")]
+    {
+        let description = squark_native::types::describe(modules(), &["greetings".into()]).unwrap();
+        let greet = &description.modules["greetings"]["greet"];
+        assert_eq!(greet.arguments["name"].ty, "string");
+        assert_eq!(greet.result, "string");
+    }
+}
+`);
   cargo(["run", "--target-dir", path.join(output, "consumer")], consumer);
+  cargo(["run", "--locked", "--features", "bindings", "--target-dir", path.join(output, "consumer")], consumer);
   console.log("Both staged native crates built in an external registry consumer.");
 } finally {
   fs.rmSync(consumer, { recursive: true, force: true });
