@@ -770,3 +770,131 @@ async fn global_shortcuts_use_the_bound_host_and_only_enabled_handlers() {
     assert_eq!(count.load(Ordering::SeqCst), 0);
     shortcuts.unregister("Ctrl+F9").await.unwrap();
 }
+
+#[tokio::test]
+async fn updater_handle_streams_progress_and_respects_default_unsupported() {
+    use squark_native::bridge::{
+        UpdateInfo, UpdateProgress, UpdaterError, UpdaterReply, UpdaterRequest, UpdaterValue,
+    };
+
+    struct DefaultHost;
+    impl NativeHost for DefaultHost {
+        fn window(&self, _: WindowOp) {}
+        fn open_external(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn dialog(&self, _: DialogRequest) -> Option<Vec<PathBuf>> {
+            unreachable!()
+        }
+    }
+    let unconfigured = dispatcher([Module::new("demo")]);
+    unconfigured.start(Arc::new(DefaultHost), &["demo".into()]);
+    assert_eq!(
+        unconfigured.app().updater().check().await.unwrap_err(),
+        UpdaterError::Unsupported
+    );
+
+    struct FakeUpdaterHost {
+        installed: Arc<Mutex<Vec<(u64, bool)>>>,
+        closed: Arc<Mutex<Vec<u64>>>,
+    }
+    impl NativeHost for FakeUpdaterHost {
+        fn window(&self, _: WindowOp) {}
+        fn open_external(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn dialog(&self, _: DialogRequest) -> Option<Vec<PathBuf>> {
+            unreachable!()
+        }
+        fn updater(&self, request: UpdaterRequest, reply: UpdaterReply) {
+            match request {
+                UpdaterRequest::Check(options) => {
+                    assert_eq!(options.timeout_ms, Some(5000));
+                    reply(Ok(UpdaterValue::Check(Some(UpdateInfo {
+                        handle: 42,
+                        current_version: "1.0.0".into(),
+                        version: "1.1.0".into(),
+                        pub_date: Some("2026-12-06T00:00:00Z".into()),
+                        notes: Some("Plain release notes".into()),
+                        size: 256,
+                    }))));
+                }
+                UpdaterRequest::Download {
+                    handle,
+                    on_progress,
+                } => {
+                    assert_eq!(handle, 42);
+                    if let Some(cb) = on_progress {
+                        cb(UpdateProgress::Started {
+                            content_length: Some(256),
+                        });
+                        cb(UpdateProgress::Progress { chunk_length: 100 });
+                        cb(UpdateProgress::Progress { chunk_length: 156 });
+                        cb(UpdateProgress::Finished);
+                    }
+                    reply(Ok(UpdaterValue::Done));
+                }
+                UpdaterRequest::Install { handle, relaunch } => {
+                    self.installed.lock().unwrap().push((handle, relaunch));
+                    reply(Ok(UpdaterValue::Done));
+                }
+                UpdaterRequest::Close { handle } => {
+                    self.closed.lock().unwrap().push(handle);
+                    reply(Ok(UpdaterValue::Done));
+                }
+            }
+        }
+    }
+
+    let installed = Arc::new(Mutex::new(Vec::new()));
+    let closed = Arc::new(Mutex::new(Vec::new()));
+    let host = FakeUpdaterHost {
+        installed: Arc::clone(&installed),
+        closed: Arc::clone(&closed),
+    };
+    let d = dispatcher([Module::new("demo")]);
+    d.start(Arc::new(host), &["demo".into()]);
+
+    let update = d
+        .app()
+        .updater()
+        .check_with(squark_native::UpdaterCheckOptions {
+            headers: vec![("X-Channel".into(), "beta".into())],
+            timeout_ms: Some(5000),
+        })
+        .await
+        .unwrap()
+        .expect("update should be available");
+    assert_eq!(update.handle(), 42);
+    assert_eq!(update.current_version(), "1.0.0");
+    assert_eq!(update.version(), "1.1.0");
+    assert_eq!(update.notes(), Some("Plain release notes"));
+    assert_eq!(update.size(), 256);
+
+    let progress = Arc::new(Mutex::new(Vec::new()));
+    let progress_sink = Arc::clone(&progress);
+    update
+        .download_and_install(
+            move |event| {
+                progress_sink.lock().unwrap().push(event);
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *progress.lock().unwrap(),
+        vec![
+            UpdateProgress::Started {
+                content_length: Some(256)
+            },
+            UpdateProgress::Progress { chunk_length: 100 },
+            UpdateProgress::Progress { chunk_length: 156 },
+            UpdateProgress::Finished,
+        ]
+    );
+    assert_eq!(*installed.lock().unwrap(), vec![(42, true)]);
+
+    update.close().await.unwrap();
+    assert_eq!(*closed.lock().unwrap(), vec![42]);
+}

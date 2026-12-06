@@ -426,6 +426,107 @@ pub enum ShellEvent {
 
 pub type ShellReply = Box<dyn FnOnce(Result<ShellValue, ShellError>) + Send>;
 
+/// Options for checking whether an application update is available.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdaterCheckOptions {
+    /// Additional HTTP headers sent on the initial manifest request only
+    /// (cleared across cross-origin redirects).
+    pub headers: Vec<(String, String)>,
+    /// Optional timeout override in milliseconds for the manifest request.
+    pub timeout_ms: Option<u64>,
+}
+
+/// Metadata describing an available application update.
+///
+/// `notes` and `pub_date` are unsigned metadata from the manifest; treat them
+/// as plain text and never render them as HTML.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateInfo {
+    pub handle: u64,
+    pub current_version: String,
+    pub version: String,
+    pub pub_date: Option<String>,
+    pub notes: Option<String>,
+    pub size: u64,
+}
+
+/// Progress update emitted while downloading an application update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateProgress {
+    Started { content_length: Option<u64> },
+    Progress { chunk_length: u64 },
+    Finished,
+}
+
+/// Callback invoked on download progress updates from a worker thread.
+pub type UpdaterProgressCallback = Arc<dyn Fn(UpdateProgress) + Send + Sync>;
+
+/// Requests sent by native module code to the host application updater.
+pub enum UpdaterRequest {
+    Check(UpdaterCheckOptions),
+    Download {
+        handle: u64,
+        on_progress: Option<UpdaterProgressCallback>,
+    },
+    Install {
+        handle: u64,
+        relaunch: bool,
+    },
+    Close {
+        handle: u64,
+    },
+}
+
+impl fmt::Debug for UpdaterRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Check(options) => f.debug_tuple("Check").field(options).finish(),
+            Self::Download {
+                handle,
+                on_progress,
+            } => f
+                .debug_struct("Download")
+                .field("handle", handle)
+                .field("has_progress_callback", &on_progress.is_some())
+                .finish(),
+            Self::Install { handle, relaunch } => f
+                .debug_struct("Install")
+                .field("handle", handle)
+                .field("relaunch", relaunch)
+                .finish(),
+            Self::Close { handle } => f.debug_struct("Close").field("handle", handle).finish(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdaterValue {
+    Check(Option<UpdateInfo>),
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdaterError {
+    /// The pack does not configure an updater (`updater` missing in `squark.config.ts`)
+    /// or the host does not support application updates.
+    Unsupported,
+    /// Check, verification, download, or installation failed.
+    Failed { name: String, message: String },
+}
+
+impl fmt::Display for UpdaterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported => f.write_str("application updater is not configured"),
+            Self::Failed { name, message } => write!(f, "{name}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for UpdaterError {}
+
+pub type UpdaterReply = Box<dyn FnOnce(Result<UpdaterValue, UpdaterError>) + Send>;
+
 /// The host side: what a module may ask of the window system.
 pub trait NativeHost: Send + Sync {
     /// The live window label assigned by the host, when available.
@@ -442,6 +543,10 @@ pub trait NativeHost: Send + Sync {
     /// Complete a shell operation once. The reply may run on any thread.
     fn shell(&self, _request: ShellRequest, reply: ShellReply) {
         reply(Err(ShellError::Unsupported));
+    }
+    /// Complete an application updater operation once. The reply may run on any thread.
+    fn updater(&self, _request: UpdaterRequest, reply: UpdaterReply) {
+        reply(Err(UpdaterError::Unsupported));
     }
     fn window(&self, op: WindowOp);
     /// Blocks the calling (module worker) thread until the user answers.
