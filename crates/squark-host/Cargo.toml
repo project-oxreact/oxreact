@@ -42,8 +42,8 @@ tokio = { version = "1", features = ["macros", "sync", "time"] }
 mac-usernotifications = { version = "=0.3.1", default-features = false }
 rustix = { version = "1.1", features = ["fs", "process", "net", "event"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSControl", "NSEvent", "NSResponder", "NSScroller", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSControl", "NSEvent", "NSResponder", "NSScroller", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSUserDefaults", "NSAppleEventManager", "NSAppleEventDescriptor", "NSNotification", "NSURL", "objc2-core-services"] }
 
 # Native menu bars on AppKit and Win32. Linux draws the document menu.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]

@@ -28,6 +28,8 @@ pub(super) struct DesktopLaunches {
     pub(super) launches: Option<Arc<Launches>>,
     observers: BTreeMap<AppWindowId, Weak<ActivationReceiver>>,
     pub(super) modules_ready: bool,
+    #[cfg(target_os = "macos")]
+    apple_events: Option<super::apple_events::Handlers>,
     owner: Option<Primary>,
     server: Option<instance::Server>,
 }
@@ -76,6 +78,18 @@ impl DesktopLaunches {
     pub(super) fn listen(&mut self, proxy: EventLoopProxy<Event>) -> Result<(), HostError> {
         if let Some(owner) = self.owner.take() {
             let launches = self.launches.as_ref().unwrap().clone();
+            #[cfg(target_os = "macos")]
+            {
+                let (urls, documents) = launches.apple_event_types();
+                let queue = launches.clone();
+                let events = proxy.clone();
+                self.apple_events =
+                    super::apple_events::Handlers::install(urls, documents, move |targets| {
+                        queue.desktop_open(targets, || {
+                            events.send_event(Event::DeliverActivations).is_ok()
+                        })
+                    });
+            }
             self.server = Some(
                 owner
                     .serve(move |launch| {

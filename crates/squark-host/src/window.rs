@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 mod activation;
+#[cfg(target_os = "macos")]
+mod apple_events;
 mod context;
 mod labeled;
 #[cfg(target_os = "macos")]
@@ -895,7 +897,7 @@ impl App {
             context.shortcuts = self.shortcuts.as_ref().map(Arc::downgrade);
         }
         context.tray = self.tray.as_ref().map(Arc::downgrade);
-        context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial.clone());
+        context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial());
         let context = Arc::new(context);
         let address = self
             .windows

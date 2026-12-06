@@ -61,6 +61,17 @@ impl NativeDispatcher for Fixture {
         eprintln!("native-fixture attach {}", self.id);
     }
 
+    #[cfg(target_os = "macos")]
+    fn shell_event(&self, event: &squark_types::native::ShellEvent) -> bool {
+        if env::var_os("SQUARK_APPKIT_ACTIVATION_PROBE").is_some()
+            && let squark_types::native::ShellEvent::Activation(open) = event
+        {
+            eprintln!("native-fixture activation {}", open.id);
+            return true;
+        }
+        false
+    }
+
     fn detach(&self) {
         eprintln!("native-fixture detach {}", self.id);
     }

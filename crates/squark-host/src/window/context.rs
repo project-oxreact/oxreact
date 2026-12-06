@@ -449,7 +449,7 @@ mod tests {
         let associations =
             serde_json::from_value(serde_json::json!({"urlSchemes":["notes"]})).unwrap();
         let queue = Launches::new(associations, launch.clone(), false);
-        context.initial_activation = Some(queue.initial.clone());
+        context.initial_activation = Some(queue.initial());
         assert!(queue.submit(launch, || true));
         let (mut runner, _, _updates) = start_document(&pack, &Default::default(), context);
         runner
