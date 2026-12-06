@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The system validates the app bundle and owns the authorization prompt.
 //! Keep delivery and response waits off the AppKit event loop.
+use super::image::Attachment;
 use super::*;
 use mac_usernotifications::{AuthorizationStatus, Notification};
-use std::{
-    collections::HashMap,
-    fs::{File, OpenOptions},
-    io::Cursor,
-    os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
-};
+use std::collections::HashMap;
 use tokio::{
     task::{AbortHandle, JoinSet},
     time::{interval, timeout},
@@ -38,46 +33,6 @@ async fn settings(desktop: &Desktop) -> Result<NotificationPermission, ShellErro
         value.as_ref().ok().copied(),
     );
     value
-}
-
-// The native attachment API requires a file URL. Only decode bounded images
-// from the app pack, then hand the OS a private PNG until it accepts the request.
-struct Attachment(PathBuf);
-impl Drop for Attachment {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-impl Attachment {
-    fn from_pack(app: &AppInfo, icon: Option<&str>) -> Option<Self> {
-        use ring::rand::{SecureRandom, SystemRandom};
-        let path = app.icon_path(icon)?;
-        let asset = app.pack.entry(&path)?;
-        let mut reader = image::ImageReader::new(Cursor::new(asset.bytes))
-            .with_guessed_format()
-            .ok()?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(1024);
-        limits.max_image_height = Some(1024);
-        limits.max_alloc = Some(16 * 1024 * 1024);
-        reader.limits(limits);
-        let image = reader.decode().ok()?;
-        let mut nonce = [0; 16];
-        SystemRandom::new().fill(&mut nonce).ok()?;
-        let path = std::env::temp_dir().join(format!(
-            "squark-notification-{:032x}.png",
-            u128::from_ne_bytes(nonce)
-        ));
-        let mut file: File = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .ok()?;
-        let attachment = Self(path);
-        image.write_to(&mut file, image::ImageFormat::Png).ok()?;
-        Some(attachment)
-    }
 }
 
 struct Live {

@@ -12,6 +12,7 @@ publish.workspace = true
 squark-cli = { version = "=0.4.0", path = "../squark-cli" }
 
 [dependencies]
+squark-native = { version = "=0.4.0", path = "../squark-native", default-features = false, features = ["io-runtime"] }
 arboard.workspace = true
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
@@ -37,7 +38,6 @@ v8.workspace = true
 winit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-squark-native = { version = "=0.4.0", path = "../squark-native", default-features = false, features = ["io-runtime"] }
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 mac-usernotifications = { version = "=0.3.1", default-features = false }
 rustix = { version = "1.1", features = ["fs", "process", "net", "event"] }
@@ -47,6 +47,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 # Native menu bars on AppKit and Win32. Linux draws the document menu.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
+global-hotkey = { version = "=0.11.0", default-features = false }
 muda = { version = "=0.20.0", default-features = false }
 tray-icon = { version = "=0.25.1", default-features = false }
 
@@ -59,7 +60,6 @@ fontique.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 ordered-stream = "0.2"
 parley.workspace = true
-squark-native = { version = "=0.4.0", path = "../squark-native", default-features = false, features = ["io-runtime"] }
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 rustix = { version = "1.1", features = ["event", "fs", "net", "pipe", "process"] }
@@ -73,7 +73,9 @@ x11rb = { version = "0.13", features = ["xkb"] }
 # The test-control channel is a named pipe that only the current user may open,
 # and OS file drops query the cursor position on the live HWND.
 [target.'cfg(windows)'.dependencies]
-tokio = { version = "1", features = ["rt", "net", "io-util", "time"] }
+known-folders = { version = "=1.4.2", default-features = false }
+windows = { version = "=0.62.2", default-features = false, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "macros", "sync"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

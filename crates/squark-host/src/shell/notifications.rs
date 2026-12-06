@@ -23,6 +23,14 @@ mod linux;
 use linux::run;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows::run;
+#[cfg(any(target_os = "macos", windows))]
+mod image;
+#[cfg(any(windows, test))]
+mod installed;
 #[cfg(target_os = "macos")]
 use macos::run;
 
@@ -33,7 +41,7 @@ type Emit = Arc<dyn Fn(NotificationEvent) + Send + Sync>;
 struct AppInfo {
     #[cfg(target_os = "linux")]
     name: String,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     desktop_entry: Option<String>,
     pack: Arc<Pack>,
     entry: Url,
@@ -154,7 +162,9 @@ impl Service {
         emit: impl Fn(NotificationEvent) + Send + Sync + 'static,
     ) -> Self {
         #[cfg(target_os = "macos")]
-        let _ = (name, desktop_entry);
+        let _ = desktop_entry;
+        #[cfg(not(target_os = "linux"))]
+        let _ = name;
         let (sender, receiver) = channel::channel(64);
         let desktop = Arc::new(Desktop {
             sender: sender.downgrade(),
@@ -164,7 +174,7 @@ impl Service {
             let app = Arc::new(AppInfo {
                 #[cfg(target_os = "linux")]
                 name,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 desktop_entry,
                 pack,
                 entry,

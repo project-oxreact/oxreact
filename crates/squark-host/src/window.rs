@@ -164,7 +164,6 @@ pub(crate) fn run_window_detailed(
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
     let icon = crate::icon::load_pack_icon(&pack);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let notifications = (request.test_control.is_none() && !(cfg!(target_os = "macos") && _dev))
         .then(|| {
             let proxy = events.create_proxy();
@@ -199,6 +198,22 @@ pub(crate) fn run_window_detailed(
     } else {
         None
     };
+    #[cfg(any(target_os = "macos", windows))]
+    let shortcuts = if request.test_control.is_none() {
+        let proxy = events.create_proxy();
+        crate::shell::shortcuts::Controller::new(move |message| {
+            proxy
+                .send_event(Event::DesktopShortcut(message))
+                .map_err(|closed| {
+                    let Event::DesktopShortcut(message) = closed.0 else {
+                        unreachable!()
+                    };
+                    message
+                })
+        })
+    } else {
+        None
+    };
     #[cfg(target_os = "linux")]
     let tray = if request.test_control.is_none() {
         let proxy = events.create_proxy();
@@ -224,12 +239,10 @@ pub(crate) fn run_window_detailed(
         })
     });
     let mut app = App {
-        #[cfg(target_os = "linux")]
         shortcuts,
         tray,
         #[cfg(any(target_os = "macos", windows))]
         tray_items: Default::default(),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         notifications,
         desktop,
         relaunch: false,
@@ -291,12 +304,8 @@ pub(crate) fn run_window_detailed(
     if let Some(error) = app.error {
         return Err(WindowRunError::Host(error));
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     drop(app.notifications.take());
-    #[cfg(target_os = "linux")]
-    {
-        drop(app.shortcuts.take());
-    }
+    drop(app.shortcuts.take());
     #[cfg(any(target_os = "macos", windows))]
     drop(app.tray_items);
     drop(app.tray.take());
@@ -339,9 +348,7 @@ struct WindowDefaults {
 
 #[derive(Debug)]
 struct WindowSettings {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     app_name: String,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     desktop_entry: Option<String>,
     primary_label: Option<String>,
     app_id: String,
@@ -371,9 +378,7 @@ impl WindowSettings {
             size: LogicalSize::new(window.width.unwrap_or(800), window.height.unwrap_or(600)),
             resizable: window.resizable.unwrap_or(true),
             app_id: identifier.clone().unwrap_or_else(|| app_name.clone()),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             app_name,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             desktop_entry: identifier,
         })
     }
@@ -452,17 +457,16 @@ impl OpenReply {
 }
 
 enum Event {
-    #[cfg(target_os = "linux")]
     Shortcut(AppWindowId, squark_types::native::ShortcutEvent),
     #[cfg(any(target_os = "macos", windows))]
     DesktopTray(crate::shell::tray::Command),
+    #[cfg(any(target_os = "macos", windows))]
+    DesktopShortcut(crate::shell::shortcuts::Message),
     Tray(AppWindowId, crate::shell::tray::Delivery),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Notification(
         squark_types::native::NotificationRequest,
         squark_types::native::ShellReply,
     ),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     NotificationEvent(squark_types::native::NotificationEvent),
     ModulesReady,
     DeliverActivations,
@@ -520,21 +524,14 @@ impl WindowProxy {
         let ready_proxy = events.clone();
         let state_events = self.events.clone();
         let state_address = self.address;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let notifications = self.events.clone();
         WindowOpener {
             shortcuts: self.document.context.shortcut_client(),
             tray: self.document.context.tray_client(),
             notification: Box::new(move |request, reply| {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Err(winit::event_loop::EventLoopClosed(Event::Notification(_, reply))) =
                     notifications.send_event(Event::Notification(request, reply))
                 {
-                    reply(Err(squark_types::native::ShellError::Unsupported));
-                }
-                #[cfg(windows)]
-                {
-                    let _ = request;
                     reply(Err(squark_types::native::ShellError::Unsupported));
                 }
             }),
@@ -662,8 +659,9 @@ struct App {
     shortcuts: Option<Arc<crate::shell::shortcuts::Service>>,
     #[cfg(any(target_os = "macos", windows))]
     tray_items: crate::shell::tray::Items,
+    #[cfg(any(target_os = "macos", windows))]
+    shortcuts: Option<crate::shell::shortcuts::Controller>,
     tray: Option<Arc<crate::shell::tray::Service>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     notifications: Option<crate::shell::notifications::Service>,
     desktop: activation::DesktopLaunches,
     relaunch: bool,
@@ -888,7 +886,6 @@ impl App {
             label.clone(),
         );
         context.window_state = self.settings.window_state;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(service) = &self.notifications {
             context.notifications = Some(service.desktop.clone());
         }
@@ -897,6 +894,13 @@ impl App {
             context.shortcuts = self.shortcuts.as_ref().map(Arc::downgrade);
         }
         context.tray = self.tray.as_ref().map(Arc::downgrade);
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            context.shortcuts = self
+                .shortcuts
+                .as_ref()
+                .map(|ctrl| Arc::downgrade(&ctrl.service));
+        }
         context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial());
         let context = Arc::new(context);
         let address = self
@@ -987,8 +991,7 @@ impl App {
             drops.unregister_window(address);
         }
         if let Some(mut window) = self.windows.remove(address) {
-            #[cfg(target_os = "linux")]
-            if let Some(shortcuts) = &self.shortcuts {
+            if let Some(shortcuts) = &mut self.shortcuts {
                 shortcuts.retire(address.id());
             }
             #[cfg(target_os = "linux")]
@@ -1228,7 +1231,15 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "macos", windows))]
+            Event::DesktopShortcut(message) => {
+                if let Some(controller) = &mut self.shortcuts {
+                    let events = &self.proxy;
+                    controller.handle(message, |window, event| {
+                        let _ = events.send_event(Event::Shortcut(window, event));
+                    });
+                }
+            }
             Event::Shortcut(owner, event) => {
                 if let Ok(address) = self.windows.lookup(Some(owner))
                     && let Some(window) = self.windows.get_mut(address)
@@ -1254,7 +1265,6 @@ impl ApplicationHandler<Event> for App {
                     window.tray_action(action);
                 }
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Event::Notification(request, reply) => {
                 if let Some(service) = &mut self.notifications {
                     service.request(request, reply);
@@ -1262,7 +1272,6 @@ impl ApplicationHandler<Event> for App {
                     reply(Err(squark_types::native::ShellError::Unsupported));
                 }
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Event::NotificationEvent(event) => {
                 if let Some(native) = &self.native {
                     native

@@ -138,7 +138,7 @@ objects that the reference Chromium has on `window` (see
 **Not defined means absent.** `'Name' in window` is `false` for each name listed as not defined, so
 an app that detects the feature behaves as it does in a browser without it, and takes its fallback.
 
-The table includes desktop services when available. Top-level Linux app windows and signed macOS app bundles expose
+Top-level windows in Linux apps, signed macOS app bundles, and Windows apps installed with their per-user installer expose
 [`Notification`](native-modules.md#desktop-notifications) while their notification service is available.
 
 ECMAScript's built-ins (`Promise`, `Intl`, `WebAssembly`, …) come from V8 and are not counted, nor
@@ -164,7 +164,7 @@ The runtime also leaves `__squark`, its internal host bindings, on the global, a
 of [native modules](native-modules.md) under a symbol rather than a name.
 On Linux, that API exposes [`tray`](native-modules.md#system-tray-on-linux) while the session has
 both a StatusNotifier watcher and a tray host. It exposes
-[`globalShortcut`](native-modules.md#global-shortcuts-on-linux) on X11 and on Wayland desktops
+[`globalShortcut`](native-modules.md#global-shortcuts) on macOS, Windows and X11, and on Wayland desktops
 with the GlobalShortcuts portal.
 
 ### DOM

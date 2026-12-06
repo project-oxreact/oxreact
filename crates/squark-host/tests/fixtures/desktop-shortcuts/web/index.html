@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<meta charset="utf-8">
+<title>Global shortcut probe</title>
+<button id="register">Register</button>
+<button id="query">Is registered?</button>
+<button id="remove">Unregister</button>
+<button id="child">Open second window</button>
+<pre id="log"></pre>
+<script>
+  const key = "Ctrl+Alt+Shift+F9";
+  const log = message => { document.querySelector("#log").textContent += message + "\n"; };
+  function action(id, callback) {
+    document.querySelector(id).onclick = async () => {
+      const service = globalThis[Symbol.for("strange-quark.native")]?.globalShortcut;
+      if (!service) { log("unavailable"); return; }
+      try { await callback(service); } catch (error) { log(String(error)); }
+    };
+  }
+  action("#register", async service => {
+    const binding = await service.register(key, e => log(e.state), {description:"SQ desktop shortcut test"});
+    log("registered " + binding.triggerDescription);
+  });
+  action("#query", async service => log(String(await service.isRegistered(key))));
+  action("#remove", async service => { await service.unregister(key); log("unregistered"); });
+  document.querySelector("#child").onclick = () => window.open("/", "shortcut-child");
+  log(key);
+</script>
