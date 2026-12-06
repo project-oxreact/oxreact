@@ -14,13 +14,13 @@ use std::{
 
 use super::{IO_POLL, REQUEST_TIMEOUT};
 
-pub(super) struct Listener {
+pub(crate) struct Listener {
     listener: UnixListener,
     _socket: SocketPath,
 }
 
 impl Listener {
-    pub(super) fn bind(path: &Path) -> io::Result<Self> {
+    pub(crate) fn bind(path: &Path) -> io::Result<Self> {
         let listener = bind_private(path)?;
         let metadata = fs::symlink_metadata(path)?;
         let socket = SocketPath {
@@ -37,7 +37,7 @@ impl Listener {
     /// Returns the next client of the host's own user, or `WouldBlock`.
     /// Reads on the stream time out after [`IO_POLL`] so the server can
     /// notice a stop request.
-    pub(super) fn accept(&self) -> io::Result<Option<UnixStream>> {
+    pub(crate) fn accept(&self) -> io::Result<Option<UnixStream>> {
         let (stream, _) = self.listener.accept()?;
         if !same_user(&stream) {
             return Ok(None);
