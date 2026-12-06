@@ -58,8 +58,8 @@ pub const MANIFEST_PATH: &str = "/__squark/manifest.json";
 /// Reserved canonical pack path for the normalized PNG window icon.
 pub const ICON_PATH: &str = "/__squark/icon.png";
 
-/// Built-in MIME table indexed by `PackEntry::mime_id` (`0..=14`).
-pub const BUILTIN_MIMES: [&str; 15] = [
+/// Built-in MIME table indexed by `PackEntry::mime_id` (`0..=15`).
+pub const BUILTIN_MIMES: [&str; 16] = [
     "application/octet-stream",
     "text/html; charset=utf-8",
     "text/javascript; charset=utf-8",
@@ -75,6 +75,7 @@ pub const BUILTIN_MIMES: [&str; 15] = [
     "image/x-icon",
     "application/wasm",
     "text/plain; charset=utf-8",
+    "image/avif",
 ];
 
 /// Looks up a built-in MIME string by its `mime_id`.
@@ -125,6 +126,8 @@ pub fn mime_id_for_extension(ext: &str) -> u16 {
         13
     } else if ext.eq_ignore_ascii_case("txt") {
         14
+    } else if ext.eq_ignore_ascii_case("avif") || ext.eq_ignore_ascii_case("avis") {
+        15
     } else {
         0
     }
@@ -936,6 +939,15 @@ mod tests {
             mime_from_id(mime_id_for_extension("mjs")),
             Some("text/javascript; charset=utf-8")
         );
+        assert_eq!(
+            mime_from_id(mime_id_for_extension("avif")),
+            Some("image/avif")
+        );
+        assert_eq!(
+            mime_from_id(mime_id_for_extension("AVIS")),
+            Some("image/avif")
+        );
+        assert_eq!(mime_id_from_str("image/avif"), Some(15));
         assert_eq!(mime_id_from_str("image/svg+xml"), Some(11));
         assert_eq!(fnv1a_64(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(fnv1a_64(b"foobar"), 0x8594_4171_f739_67e8);
