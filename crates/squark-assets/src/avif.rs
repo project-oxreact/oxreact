@@ -1386,6 +1386,24 @@ mod tests {
             for length in (0..data.len()).step_by(13) {
                 check!(&data[..length]);
             }
+            // Corrupt the first OBU's length bytes directly.
+            if let Some(mdat) = data.windows(4).position(|window| window == b"mdat") {
+                let payload = mdat + 4;
+                for shift in 1..=8 {
+                    if payload + shift < data.len() {
+                        let mut bytes = data.to_vec();
+                        bytes[payload + shift] ^= 0xff;
+                        check!(&bytes);
+                    }
+                }
+                for value in [0x00, 0x7f, 0x80, 0xff] {
+                    if payload + 1 < data.len() {
+                        let mut bytes = data.to_vec();
+                        bytes[payload + 1] = value;
+                        check!(&bytes);
+                    }
+                }
+            }
             for _ in 0..iterations {
                 let mut bytes = data.to_vec();
                 let flips = 1 + (next() as usize % 4);
