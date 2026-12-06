@@ -51,8 +51,10 @@ fn ftyp_has_avif_brand(bytes: &[u8]) -> bool {
         return false;
     };
     bytes[8..end]
-        .chunks_exact(4)
-        .any(|brand| brand == b"avif".as_slice() || brand == b"avis".as_slice())
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|brand| brand == b"avif" || brand == b"avis")
 }
 
 /// `avif-parse` asserts on some malformed box layouts instead of returning an
@@ -622,7 +624,7 @@ fn rotate_rgba(pixels: &[u8], width: u32, height: u32, angle: u8) -> Option<(u32
     let width = usize::try_from(width).ok()?;
     let height = usize::try_from(height).ok()?;
     let rotation = angle & 3;
-    let (new_width, new_height) = if rotation % 2 == 0 {
+    let (new_width, new_height) = if rotation.is_multiple_of(2) {
         (width, height)
     } else {
         (height, width)
@@ -981,9 +983,7 @@ mod ffi {
                 return None;
             }
             let colour = container.unwrap_or(self.colour);
-            let Some(len) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
-                return None;
-            };
+            let len = width.checked_mul(height).and_then(|n| n.checked_mul(4))?;
             let mut out = vec![0u8; len];
             let (ss_hor, ss_ver) = match self.layout {
                 x if x == Rav1dPixelLayout::I400 as c_uint => (0, 0),
@@ -1140,10 +1140,10 @@ mod ffi {
     }
 
     fn pq_eotf(value: f32) -> f32 {
-        let m1 = 0.1593017578125;
+        let m1 = 0.159_301_76;
         let m2 = 78.84375;
         let c1 = 0.8359375;
-        let c2 = 18.8515625;
+        let c2 = 18.851_563;
         let c3 = 18.6875;
         let value = value.powf(1.0 / m2);
         let numerator = (value - c1).max(0.0);
@@ -1176,7 +1176,7 @@ mod ffi {
             // BT.2020 -> sRGB (linear).
             9 => (
                 1.660_491 * r - 0.587_641 * g - 0.072_849 * b,
-                -0.124_550 * r + 1.132_900 * g - 0.008_349 * b,
+                -0.124_550 * r + 1.132_9 * g - 0.008_349 * b,
                 -0.018_150 * r - 0.100_579 * g + 1.118_729 * b,
             ),
             _ => (r, g, b),
