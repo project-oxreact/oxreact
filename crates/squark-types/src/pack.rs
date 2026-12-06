@@ -11,6 +11,8 @@ use std::fmt;
 
 use crate::NodeId;
 
+pub mod runtime_hooks;
+
 /// Magic bytes for the 32-byte EOF trailer appended to a packed runtime binary.
 pub const TRAILER_MAGIC: [u8; 8] = *b"SQPACK\0\0";
 /// Byte size of [`PackTrailer`].
