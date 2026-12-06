@@ -3,7 +3,10 @@
 use std::sync::mpsc::Sender;
 
 use squark_types::{
-    host::{ClipboardItem, FileHandle, HostError, HostRequest, HostValue},
+    host::{
+        ClipboardItem, FileHandle, HostError, HostRequest, HostValue, UpdateInfo, UpdateProgress,
+        UpdaterEvent, UpdaterRequest, UpdaterValue,
+    },
     native::WindowOp,
 };
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
@@ -19,6 +22,7 @@ pub(crate) fn install(
     scope: &mut PinScope<'_, '_>,
     host: Local<'_, Object>,
     sender: Option<Sender<HostRequest>>,
+    updater: bool,
 ) -> Option<()> {
     if let Some(sender) = sender {
         scope.set_context_slot(sender);
@@ -32,6 +36,17 @@ pub(crate) fn install(
             ("windowOp", Function::new(scope, window_op)),
         ] {
             set(scope, host, name, callback?.into())?;
+        }
+        // Without these bindings the page's `updater` stays undefined.
+        if updater {
+            for (name, callback) in [
+                ("updaterCheck", Function::new(scope, updater_check)),
+                ("updaterDownload", Function::new(scope, updater_download)),
+                ("updaterInstall", Function::new(scope, updater_install)),
+                ("updaterClose", Function::new(scope, updater_close)),
+            ] {
+                set(scope, host, name, callback?.into())?;
+            }
         }
     }
     Some(())
@@ -182,6 +197,157 @@ fn window_op(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, 
     send(scope, request);
 }
 
+/// A handle the host issued: a positive integer a JS number represents exactly.
+fn handle(value: Local<'_, Value>) -> Option<u64> {
+    let number = Local::<v8::Number>::try_from(value).ok()?.value();
+    (number.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(&number))
+        .then_some(number as u64)
+}
+
+fn updater_check(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue,
+) {
+    let request = (|| {
+        let id = unsigned(args.get(0))?;
+        let timeout = args.get(1);
+        let timeout_ms = if timeout.is_null() {
+            None
+        } else {
+            let value = timeout.number_value(scope)?;
+            (value.is_finite() && value >= 1.0)
+                .then_some(value as u64)?
+                .into()
+        };
+        let list = Local::<v8::Array>::try_from(args.get(2)).ok()?;
+        let headers = (0..list.length())
+            .map(|index| {
+                let pair = Local::<v8::Array>::try_from(list.get_index(scope, index)?).ok()?;
+                let name = pair.get_index(scope, 0)?;
+                let value = pair.get_index(scope, 1)?;
+                Some((string(scope, name)?, string(scope, value)?))
+            })
+            .collect::<Option<Box<[_]>>>()?;
+        Some(HostRequest::Updater {
+            id,
+            request: UpdaterRequest::Check {
+                timeout_ms,
+                headers,
+            },
+        })
+    })();
+    send(scope, request);
+}
+
+fn updater_download(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue,
+) {
+    let request = (|| {
+        Some(HostRequest::Updater {
+            id: unsigned(args.get(0))?,
+            request: UpdaterRequest::Download {
+                handle: handle(args.get(1))?,
+            },
+        })
+    })();
+    send(scope, request);
+}
+
+fn updater_install(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue,
+) {
+    let request = (|| {
+        Some(HostRequest::Updater {
+            id: unsigned(args.get(0))?,
+            request: UpdaterRequest::Install {
+                handle: handle(args.get(1))?,
+                relaunch: Local::<v8::Boolean>::try_from(args.get(2)).ok()?.is_true(),
+            },
+        })
+    })();
+    send(scope, request);
+}
+
+fn updater_close(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue,
+) {
+    let request = (|| {
+        Some(HostRequest::Updater {
+            id: unsigned(args.get(0))?,
+            request: UpdaterRequest::Close {
+                handle: handle(args.get(1))?,
+            },
+        })
+    })();
+    send(scope, request);
+}
+
+fn update_info<'s>(scope: &mut PinScope<'s, '_>, info: &UpdateInfo) -> Option<Local<'s, Value>> {
+    let object = v8::Object::new(scope);
+    let handle = v8::Number::new(scope, info.handle as f64);
+    set(scope, object, "handle", handle.into())?;
+    for (key, text) in [
+        ("currentVersion", Some(&info.current_version)),
+        ("version", Some(&info.version)),
+        ("pubDate", info.pub_date.as_ref()),
+        ("notes", info.notes.as_ref()),
+    ] {
+        if let Some(text) = text {
+            let text = v8::String::new(scope, text)?;
+            set(scope, object, key, text.into())?;
+        }
+    }
+    let size = v8::Number::new(scope, info.size as f64);
+    set(scope, object, "size", size.into())?;
+    Some(object.into())
+}
+
+/// Encode a download progress event as `(request id, event object)`.
+pub(crate) fn updater_event<'s>(
+    scope: &mut PinScope<'s, '_>,
+    event: &UpdaterEvent,
+) -> Option<(Local<'s, Value>, Local<'s, Value>)> {
+    let request = v8::Integer::new_from_unsigned(scope, event.request);
+    let object = v8::Object::new(scope);
+    let kind = |scope: &mut PinScope<'s, '_>, name: &str| {
+        let name = v8::String::new(scope, name)?;
+        set(scope, object, "event", name.into())
+    };
+    let number = |scope: &mut PinScope<'s, '_>, key: &str, value: u64| {
+        let value = v8::Number::new(scope, value as f64);
+        set(scope, object, key, value.into())
+    };
+    match &event.event {
+        UpdateProgress::Started { content_length } => {
+            kind(scope, "started")?;
+            if let Some(length) = content_length {
+                number(scope, "contentLength", *length)?;
+            }
+        }
+        UpdateProgress::Progress {
+            chunk_length,
+            downloaded,
+            total,
+        } => {
+            kind(scope, "progress")?;
+            number(scope, "chunkLength", *chunk_length)?;
+            number(scope, "downloaded", *downloaded)?;
+            if let Some(total) = total {
+                number(scope, "total", *total)?;
+            }
+        }
+        UpdateProgress::Finished => kind(scope, "finished")?,
+    }
+    Some((request.into(), object.into()))
+}
+
 pub(crate) fn reply<'s>(
     scope: &mut PinScope<'s, '_>,
     id: u32,
@@ -201,7 +367,9 @@ pub(crate) fn reply<'s>(
         }
         Ok(HostValue::Done) => v8::undefined(scope).into(),
         Ok(HostValue::Cancelled) => v8::null(scope).into(),
-        Ok(HostValue::Updater(_)) => v8::undefined(scope).into(),
+        Ok(HostValue::Updater(UpdaterValue::Available(Some(info)))) => update_info(scope, &info)?,
+        Ok(HostValue::Updater(UpdaterValue::Available(None))) => v8::null(scope).into(),
+        Ok(HostValue::Updater(UpdaterValue::Done)) => v8::undefined(scope).into(),
         Err(error) => {
             let name = v8::String::new(scope, &error.name)?;
             let message = v8::String::new(scope, &error.message)?;

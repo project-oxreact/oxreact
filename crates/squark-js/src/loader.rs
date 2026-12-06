@@ -37,6 +37,8 @@ pub struct ScriptSources {
     pub(crate) blobs: crate::BlobRegistry,
     pub(crate) canvas: Option<Box<dyn crate::CanvasBackend>>,
     pub(crate) host_requests: Option<std::sync::mpsc::Sender<squark_types::host::HostRequest>>,
+    /// Whether the pack configures an application updater, so the page may see `updater`.
+    pub(crate) updater: bool,
     pub(crate) storage_root: Option<std::path::PathBuf>,
     pub(crate) shutdown: crate::DocumentShutdown,
     pub(crate) native: Option<std::sync::Arc<dyn squark_types::native::NativeDispatcher>>,
@@ -58,6 +60,7 @@ impl ScriptSources {
             blobs: Default::default(),
             canvas: None,
             host_requests: None,
+            updater: false,
             storage_root: None,
             shutdown: Default::default(),
             native: None,
@@ -85,6 +88,13 @@ impl ScriptSources {
         sender: std::sync::mpsc::Sender<squark_types::host::HostRequest>,
     ) -> Self {
         self.host_requests = Some(sender);
+        self
+    }
+
+    /// Expose the application updater to the page. Call this only when the
+    /// pack configures one: its absence is how apps detect the feature.
+    pub fn with_updater(mut self) -> Self {
+        self.updater = true;
         self
     }
 
@@ -153,6 +163,7 @@ impl From<SharedSources> for ScriptSources {
             blobs: shared.blobs,
             canvas: None,
             host_requests: None,
+            updater: false,
             storage_root: None,
             shutdown: Default::default(),
             native: None,

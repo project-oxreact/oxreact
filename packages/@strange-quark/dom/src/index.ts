@@ -44,6 +44,15 @@ export { installCrypto } from "./web-crypto.js";
 export { installFonts } from "./fonts.js";
 export { installIndexedDB } from "./indexed-db.js";
 export { installPlatform } from "./platform.js";
+export { dispatchUpdaterEvent } from "./updater.js";
+export type {
+  UpdateCheckOptions,
+  UpdateHandle,
+  UpdateInfo,
+  UpdateInstallOptions,
+  UpdateProgress,
+  UpdaterApi,
+} from "./updater.js";
 export { installNative, NATIVE_API } from "./native.js";
 export { DragController, DragEvent, DRAG_THRESHOLD, dragSource } from "./drag.js";
 export { dispatchFullscreenChange } from "./fullscreen.js";

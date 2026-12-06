@@ -256,6 +256,7 @@ struct Realm {
     fullscreen_change: Global<Function>,
     focused_document: Global<Function>,
     window_state: Global<Function>,
+    updater_event: Global<Function>,
     drain_indexed_db: Global<Function>,
     flush_local_storage: Global<Function>,
     network_queued: Arc<AtomicBool>,
@@ -627,7 +628,7 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::HostReply { request, result } => {
                         self.host_reply(request, result)?
                     }
-                    DocumentTask::UpdaterEvent(_event) => {}
+                    DocumentTask::UpdaterEvent(event) => self.updater_event(&event)?,
                     DocumentTask::FullscreenChanged { fullscreen } => {
                         self.fullscreen_changed(fullscreen)?
                     }
@@ -783,6 +784,24 @@ impl<'engine> DocumentRunner<'engine> {
             let args = platform::reply(scope, request, result)
                 .ok_or_else(|| setup("cannot encode host service reply"))?;
             call(scope, dispatch, &args).map_err(js_error)?;
+            realm.tasks.checkpoint_after_startup(scope);
+            realm.request_frame_if_needed(scope);
+            Ok(())
+        })
+    }
+
+    /// Deliver a download progress event to the callback of the request that
+    /// started the download.
+    pub fn updater_event(
+        &mut self,
+        event: &squark_types::host::UpdaterEvent,
+    ) -> Result<(), DocumentError> {
+        self.enter(|scope, realm| {
+            let dispatch = Local::new(scope, &realm.updater_event);
+            let (request, event) = platform::updater_event(scope, event)
+                .ok_or_else(|| setup("cannot encode updater event"))?;
+            let global = scope.get_current_context().global(scope);
+            call(scope, dispatch, &[global.into(), request, event]).map_err(js_error)?;
             realm.tasks.checkpoint_after_startup(scope);
             realm.request_frame_if_needed(scope);
             Ok(())
