@@ -444,6 +444,7 @@ enum Event {
         labeled::Command,
         squark_types::native::NativeReply,
     ),
+    WindowState(WindowAddress, bool, squark_types::native::ShellReply),
     FirstPresent(WindowAddress),
     CreateSurface(
         WindowAddress,
@@ -472,6 +473,8 @@ impl WindowProxy {
         let events = self.events.clone();
         let initial = self.document.context.initial_activation();
         let ready_proxy = events.clone();
+        let state_events = self.events.clone();
+        let state_address = self.address;
         #[cfg(target_os = "linux")]
         let notifications = self.events.clone();
         WindowOpener {
@@ -486,6 +489,13 @@ impl WindowProxy {
                 #[cfg(not(target_os = "linux"))]
                 {
                     let _ = request;
+                    reply(Err(squark_types::native::ShellError::Unsupported));
+                }
+            }),
+            window_state: Box::new(move |save, reply| {
+                if let Err(winit::event_loop::EventLoopClosed(Event::WindowState(_, _, reply))) =
+                    state_events.send_event(Event::WindowState(state_address, save, reply))
+                {
                     reply(Err(squark_types::native::ShellError::Unsupported));
                 }
             }),
@@ -808,6 +818,7 @@ impl App {
             self.window_state_store.clone(),
             label.clone(),
             persistent,
+            can_place,
             saved,
         );
         window_state.observe(&window, Instant::now(), false);
@@ -827,6 +838,7 @@ impl App {
             self.pack.clone(),
             label.clone(),
         );
+        context.window_state = self.settings.window_state;
         #[cfg(target_os = "linux")]
         if let Some(service) = &self.notifications {
             context.notifications = Some(service.desktop.clone());
@@ -1257,6 +1269,16 @@ impl ApplicationHandler<Event> for App {
             }
             Event::LabeledWindow(source, command, reply) => {
                 self.labeled_window(events, source, command, reply);
+            }
+            Event::WindowState(address, save, reply) => {
+                let result = match self.windows.get_mut(address) {
+                    Some(window) if save => window.save_state_request(),
+                    Some(window) => {
+                        window.restore_state_request(events, crate::window_state::RestoreMask::ALL)
+                    }
+                    None => Err(squark_types::native::ShellError::Unsupported),
+                };
+                reply(result);
             }
             Event::OpenWindow(options, reply) => {
                 self.open(events, options, OpenReply::Native(reply))

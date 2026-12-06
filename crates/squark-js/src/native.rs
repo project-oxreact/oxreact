@@ -135,6 +135,8 @@ pub(crate) fn install(
         window.attach_events(inbox.clone());
         let label = v8::String::new(scope, window.label())?;
         set(scope, host, "windowLabel", label.into())?;
+        let window_state = v8::Boolean::new(scope, window.window_state_enabled());
+        set(scope, host, "windowState", window_state.into())?;
         let command = v8::Function::new(scope, window_command)?;
         set(scope, host, "labeledWindow", command.into())?;
     }

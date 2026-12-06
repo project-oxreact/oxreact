@@ -151,6 +151,7 @@ pub(crate) struct WindowOpener {
     pub(crate) tray: Option<Arc<dyn squark_types::native::TrayClient>>,
     pub(crate) initial: Option<Arc<Activation>>,
     pub(crate) notification: Box<dyn Fn(NotificationRequest, ShellReply) + Send + Sync>,
+    pub(crate) window_state: Box<dyn Fn(bool, ShellReply) + Send + Sync>,
     pub(crate) modules_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) thread: std::thread::ThreadId,
     pub(crate) label: String,
@@ -191,6 +192,14 @@ impl NativeHost for HostBridge {
             },
             ShellRequest::Notification(request) => match &self.opener {
                 Some(opener) => (opener.notification)(request, reply),
+                None => reply(Err(ShellError::Unsupported)),
+            },
+            ShellRequest::WindowStateSave => match &self.opener {
+                Some(opener) => (opener.window_state)(true, reply),
+                None => reply(Err(ShellError::Unsupported)),
+            },
+            ShellRequest::WindowStateRestore => match &self.opener {
+                Some(opener) => (opener.window_state)(false, reply),
                 None => reply(Err(ShellError::Unsupported)),
             },
             ShellRequest::InitialActivation => reply(

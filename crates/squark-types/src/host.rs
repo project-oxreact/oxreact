@@ -102,6 +102,11 @@ pub trait WindowContext: Send + Sync {
         None
     }
 
+    /// Whether the app opted in to persisted window state.
+    fn window_state_enabled(&self) -> bool {
+        false
+    }
+
     /// Native label, independent of the document's mutable browsing-context name.
     fn label(&self) -> &str;
     /// App window commands and replies are JSON, like native module calls.

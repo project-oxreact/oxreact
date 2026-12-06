@@ -186,6 +186,7 @@ pub(crate) struct Tracker {
     store: Option<Store>,
     label: String,
     persistent: bool,
+    can_place: bool,
     normal: Option<NormalBounds>,
     monitor: Option<MonitorHint>,
     maximized: bool,
@@ -199,6 +200,7 @@ impl Tracker {
         store: Option<Store>,
         label: String,
         persistent: bool,
+        can_place: bool,
         saved: Option<SavedWindow>,
     ) -> Self {
         let (normal, monitor, maximized, fullscreen) = saved.map_or_else(
@@ -216,6 +218,7 @@ impl Tracker {
             store,
             label,
             persistent,
+            can_place,
             normal,
             monitor,
             maximized,
@@ -259,7 +262,7 @@ impl Tracker {
     }
 
     /// Write a due debounced snapshot. `None` means no write was due.
-    pub(crate) fn flush_due(&mut self, _window: &Window, now: Instant) -> Option<io::Result<()>> {
+    pub(crate) fn flush_due(&mut self, now: Instant) -> Option<io::Result<()>> {
         if self.dirty.is_some_and(|deadline| deadline <= now) {
             self.dirty = None;
             Some(self.save())
@@ -268,9 +271,77 @@ impl Tracker {
         }
     }
 
-    pub(crate) fn save_now(&mut self, _window: &Window) -> io::Result<()> {
+    pub(crate) fn save_now(&mut self) -> io::Result<()> {
         self.dirty = None;
         self.save()
+    }
+
+    /// Apply a saved snapshot to this live window. `mask` selects the fields
+    /// restored for the Tauri plugin; the Rust and JS native APIs use `ALL`.
+    pub(crate) fn restore(
+        &mut self,
+        window: &Window,
+        events: &winit::event_loop::ActiveEventLoop,
+        mask: RestoreMask,
+    ) -> io::Result<()> {
+        if !self.enabled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "window state is not enabled",
+            ));
+        }
+        let Some(saved) = self.store.as_ref().unwrap().load(&self.label)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no saved window state",
+            ));
+        };
+        let monitors: Vec<_> = events
+            .available_monitors()
+            .map(|monitor| Monitor::from_handle(&monitor))
+            .collect();
+        let primary = events
+            .primary_monitor()
+            .map(|monitor| Monitor::from_handle(&monitor));
+        let current = window.inner_size();
+        let placement = place(
+            &saved,
+            &monitors,
+            primary.as_ref(),
+            mask,
+            Some([current.width, current.height]),
+        )
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid window state"))?;
+        if let Some([width, height]) = placement.size {
+            let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        }
+        // Wayland leaves placement to the compositor, so only size and state
+        // are restored there.
+        if let Some([x, y]) = placement.position.filter(|_| self.can_place) {
+            window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+        }
+        if mask.has(MAXIMIZED) {
+            window.set_maximized(placement.maximized);
+        }
+        if mask.has(FULLSCREEN) {
+            window.set_fullscreen(
+                placement
+                    .fullscreen
+                    .then_some(winit::window::Fullscreen::Borderless(None)),
+            );
+        }
+        if mask.has(SIZE) {
+            self.normal = Some(saved.normal);
+        }
+        self.monitor = saved.monitor;
+        if mask.has(MAXIMIZED) {
+            self.maximized = placement.maximized;
+        }
+        if mask.has(FULLSCREEN) {
+            self.fullscreen = placement.fullscreen;
+        }
+        self.dirty = None;
+        Ok(())
     }
 
     fn save(&mut self) -> io::Result<()> {

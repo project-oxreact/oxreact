@@ -142,6 +142,7 @@ pub(super) struct Context {
     #[cfg(target_os = "linux")]
     pub(super) tray: Option<std::sync::Weak<crate::shell::tray::Service>>,
     pub(super) notifications: Option<Arc<dyn squark_types::host::DesktopNotifications>>,
+    pub(super) window_state: bool,
     pub(super) initial_activation: Option<Arc<squark_types::native::Activation>>,
     label: String,
     ids: Ids,
@@ -158,6 +159,7 @@ impl Context {
             label,
             initial_activation: None,
             notifications: None,
+            window_state: false,
             #[cfg(target_os = "linux")]
             tray: None,
             current: lease.handle.clone(),
@@ -183,6 +185,9 @@ impl WindowContext for Context {
     }
     fn notifications(&self) -> Option<Arc<dyn squark_types::host::DesktopNotifications>> {
         self.notifications.clone()
+    }
+    fn window_state_enabled(&self) -> bool {
+        self.window_state
     }
     fn label(&self) -> &str {
         &self.label

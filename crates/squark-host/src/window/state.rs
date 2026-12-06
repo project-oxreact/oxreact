@@ -10,7 +10,7 @@ use squark_js::document::{DocumentError, DocumentTask, InputResult};
 use squark_types::{
     Point,
     host::{DropInput, HostValue, Input, InputTask},
-    native::{CloseRequest, WindowOp},
+    native::{CloseRequest, ShellError, ShellValue, WindowOp},
 };
 use winit::{
     dpi::PhysicalSize,
@@ -356,7 +356,34 @@ impl WindowState {
 
     /// Flush this window's state before it retires or the app exits.
     pub(super) fn save_state_now(&mut self) {
-        let _ = self.window_state.save_now(&self.window);
+        let _ = self.window_state.save_now();
+    }
+
+    pub(super) fn save_state_request(&mut self) -> Result<ShellValue, ShellError> {
+        if !self.window_state.enabled() {
+            return Err(ShellError::Unsupported);
+        }
+        self.window_state
+            .save_now()
+            .map(|()| ShellValue::Done)
+            .map_err(|error| ShellError::Failed(error.to_string()))
+    }
+
+    pub(super) fn restore_state_request(
+        &mut self,
+        events: &ActiveEventLoop,
+        mask: crate::window_state::RestoreMask,
+    ) -> Result<ShellValue, ShellError> {
+        self.window_state
+            .restore(&self.window, events, mask)
+            .map(|()| ShellValue::Done)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::Unsupported {
+                    ShellError::Unsupported
+                } else {
+                    ShellError::Failed(error.to_string())
+                }
+            })
     }
 
     pub(super) fn retire(&mut self) {
@@ -840,7 +867,7 @@ impl WindowState {
         }
         // The tracker reports the first storage error without blocking the
         // window.
-        let _ = self.window_state.flush_due(&self.window, now);
+        let _ = self.window_state.flush_due(now);
         let next = self.redraw_at;
         #[cfg(windows)]
         let next = next.into_iter().chain(self.commit_deadline).min();

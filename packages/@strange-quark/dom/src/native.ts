@@ -18,6 +18,7 @@ type NativeHost = {
   requestNotificationPermission?: (id: number) => void;
   pageNotification?: (token: number, options: string | null) => void;
   windowLabel?: string;
+  windowState?: boolean;
   initialActivation?: () => string;
   watchActivations?: (active: boolean) => void;
   labeledWindow?: (id: number, json: string) => void;
@@ -121,6 +122,18 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
   const api = Object.freeze({
     __proto__: tray?.prototype ?? Object.prototype,
     ...activation?.api,
+    ...(host.windowState && host.labeledWindow && {
+      windowState: Object.freeze({
+        save: (): Promise<void> => call(
+          { op: "windowState", label: host.windowLabel, action: "save" },
+          host.labeledWindow!,
+        ).then(() => undefined),
+        restore: (): Promise<void> => call(
+          { op: "windowState", label: host.windowLabel, action: "restore" },
+          host.labeledWindow!,
+        ).then(() => undefined),
+      }),
+    }),
     modules,
     invoke(module: string, command: string, args: unknown = {}): Promise<unknown> {
       module = String(module);

@@ -350,6 +350,8 @@ pub enum ShellRequest {
     InitialActivation,
     Notification(NotificationRequest),
     Tray(TrayRequest),
+    WindowStateSave,
+    WindowStateRestore,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
