@@ -189,6 +189,8 @@ test("--memory-cold is opt-in: alone it selects only itself, beside others it ad
   assert.deepEqual([...selectedMeasurements(["--memory-cold"])], ["memory-cold"]);
   assert.deepEqual([...selectedMeasurements(["--memory", "--memory-cold"])], ["memory", "memory-cold"]);
   assert.equal(selectedMeasurements([]).has("memory-cold"), false);
+  assert.deepEqual([...selectedMeasurements(["--memory-lavapipe"])], ["memory-lavapipe"]);
+  assert.deepEqual([...selectedMeasurements(["--memory-samples"])], ["memory"]);
 });
 
 test("runCount reads a positive run count or falls back", () => {

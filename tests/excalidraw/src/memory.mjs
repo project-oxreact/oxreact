@@ -158,7 +158,29 @@ export function formatMemoryRun(summary) {
   if (Array.isArray(summary.childProcesses) && summary.childProcesses.length > 0) {
     reasons.push(`the runtime had child processes ${summary.childProcesses.join(", ")}, which VmHWM does not count`);
   }
+  if (summary.sampleMemory) {
+    for (const phase of phases) {
+      const { gpu, v8 } = phase.memory ?? {};
+      if (!gpu?.adapter || !Number.isFinite(v8?.usedBytes)) reasons.push(`${phase.id}: missing memory sample`);
+      if (summary.lavapipe && !(gpu?.backend === "Vulkan" && gpu.deviceType === "Cpu" && /llvmpipe|lavapipe/i.test(gpu.adapter))) {
+        reasons.push(`${phase.id}: expected the lavapipe CPU Vulkan adapter`);
+      } else if (!summary.lavapipe && gpu?.deviceType === "Cpu") {
+        reasons.push(`${phase.id}: expected a hardware adapter`);
+      }
+    }
+  }
+  const sampledMaxBytes = {};
+  for (const [owner, fields] of Object.entries({
+    gpu: ["allocatedBytes", "reservedBytes"],
+    v8: ["usedBytes", "totalBytes", "physicalBytes", "externalBytes"],
+  })) {
+    sampledMaxBytes[owner] = Object.fromEntries(fields.map((field) => {
+      const values = phases.map((phase) => phase.memory?.[owner]?.[field]).filter(Number.isFinite);
+      return [field, values.length ? Math.max(...values) : null];
+    }));
+  }
   return {
+    ...(summary.sampleMemory ? { sampledMaxBytes, afterTenScenes: phases.find((phase) => phase.id === "scenes")?.memory ?? null } : {}),
     valid: reasons.length === 0,
     invalidReasons: reasons,
     peakBytes: summary.peakBytes ?? null,
@@ -169,6 +191,7 @@ export function formatMemoryRun(summary) {
     final: summary.final ?? null,
     phases: phases.map((phase) => ({
       id: phase.id,
+      ...(phase.memory ? { memory: phase.memory } : {}),
       vmHwmBytes: phase.vmHwmBytes ?? null,
       vmRssBytes: phase.vmRssBytes ?? null,
       atMs: phase.atMs ?? null,
@@ -186,7 +209,7 @@ export function formatMemoryRun(summary) {
  */
 export function formatMemorySeries(
   runs,
-  { limitBytes = MEMORY_LIMIT_BYTES, binary = null, runtime = null, cpuWeight = null, reportOnly = false } = {},
+  { limitBytes = MEMORY_LIMIT_BYTES, binary = null, runtime = null, cpuWeight = null, reportOnly = false, cold = reportOnly, headless = false } = {},
 ) {
   if (runs.length === 0) {
     return { status: "not-run", reason: "no memory runs finished" };
@@ -199,12 +222,12 @@ export function formatMemorySeries(
   const passed = reportOnly ? null : valid && medianPeakBytes !== null && medianPeakBytes <= limitBytes;
   return {
     status: "measured",
-    cacheState: reportOnly ? "cold" : "warm",
+    cacheState: cold ? "cold" : "warm",
     reportOnly,
     platform: process.platform,
     method: `${PEAK_METHOD}, from /proc/<pid>/status of the runtime process`,
     workload: [...MEMORY_WORKLOAD],
-    window: { width: 1280, height: 800, nested: "Hyprland headless output" },
+    window: { width: 1280, height: 800, headless, nested: headless ? null : "Hyprland headless output" },
     adapter: runs.find((run) => run.adapter)?.adapter ?? null,
     binary,
     runtime,
@@ -218,7 +241,7 @@ export function formatMemorySeries(
     maxPeakBytes: sorted.at(-1) ?? null,
     limitBytes: reportOnly ? null : limitBytes,
     limitMiB: reportOnly ? null : mib(limitBytes),
-    ...(reportOnly ? { cacheEnv: { ...COLD_CACHE_ENV } } : {}),
+    ...(cold ? { cacheEnv: { ...COLD_CACHE_ENV } } : {}),
     passed,
     samples: runs.map((run, index) => ({ run: index + 1, ...run })),
   };
