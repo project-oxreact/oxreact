@@ -80,7 +80,7 @@ The output on each platform:
   image under `dist/installers/`. The app contains the runtime in `Contents/MacOS`
   and the pack in `Contents/Resources/app.sqpak`. The installer includes an
   app icon and an Applications link. See the [distribution guide](distribution.md#macos-disk-images).
-- **Windows:** one executable, `dist\<name>.exe`, with `RT_ICON` and
+- **Windows:** a [per-user NSIS installer](distribution.md#windows-per-user-installer) and the runnable, `dist\<name>.exe`, with `RT_ICON` and
   `RT_GROUP_ICON` embedded in its PE resource section when `icon` is set,
   plus the runtime window and taskbar icon from `/__squark/icon.png`.
 
@@ -105,6 +105,8 @@ and the X11 window class. The window title can change independently.
 | `macOS.buildNumber` | Numeric major, minor and patch of `version` | One to three numeric components for `CFBundleVersion`. The short version always uses the numeric SemVer core |
 | `signing.macOS.identity` | Ad-hoc app signature | Developer ID Application identity in the macOS Keychain. Override with `SQUARK_MAC_SIGN_IDENTITY` |
 | `signing.macOS.notaryProfile` | Omitted | Keychain profile for `notarytool`. Requires a Developer ID identity. Override with `SQUARK_MAC_NOTARY_PROFILE` |
+| `signing.windows.thumbprint` | Unsigned | 40 hexadecimal digits selecting a Windows code-signing certificate. Override with `SQUARK_WINDOWS_SIGN_THUMBPRINT` |
+| `signing.windows.timestampUrl` | None | HTTPS RFC 3161 service required when signing. Override with `SQUARK_WINDOWS_TIMESTAMP_URL` |
 
 ### `network`
 
