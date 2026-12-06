@@ -16,4 +16,15 @@ module of `crates/squark-assets/src/avif.rs`.
 ## Local patches
 
 Each patch below turns a panic reachable from corrupt input into an error
-return, and names the upstream commit it is ported from when one exists.
+return, and names the upstream commit it is ported from.
+
+### `frame_hdr` may be `None` after `rav1d_decode_frame_exit`
+
+Ported from upstream `6c6f4637` ("frame_hdr may be None after
+rav1d_decode_frame_exit"). In `src/decode.rs`, `on_error` unwrapped
+`f.frame_hdr` while handling a decode error; a corrupt frame can reach that
+path with no frame header, and the panic crossed the `extern "C"` entry point
+and aborted the process. Use `is_some_and` so the same condition is skipped
+instead.
+
+
