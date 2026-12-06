@@ -62,10 +62,12 @@ Strange Quark gates releases on five budgets, measured against unmodified Excali
 | Metric | Budget | Current (v0.4.0) |
 | --- | --- | --- |
 | Windowed startup to first frame (Linux) | Under 1,500 ms | 87.5 ms median |
-| Packed app size | Under 150 MiB | 95.8 MiB Linux, 85.1 MiB macOS, 90.8 MiB Windows |
+| Packed app size | Under 150 MiB | 100.9 MiB Linux x86_64, 85.1 MiB macOS, 90.8 MiB Windows |
 | 1,000-element pan at 60 Hz | At least 95% frames on time | 300/300 frames on time (100%) |
 | Peak resident memory (reference workload, Linux) | At most 416 MiB | 308.1 MiB median |
 | Input-to-frame typing latency at 60 Hz (Linux) | p95 at most 50 ms | 31.6 ms p95 in Excalidraw text tool; 15.5 ms p95 in `<textarea>` |
+
+The Linux packed-size measurement used the dist-profile runtime at `88707fa` and the unmodified Excalidraw v0.18.1 web build on the Linux x86_64 reference machine. The standalone executable was 105,782,666 bytes.
 
 ### What 1.0 does not promise
 
@@ -190,7 +192,7 @@ Two risks carry the highest schedule impact: full `contenteditable` and accessib
 | Retrofitting accessibility onto a custom renderer | High | Open a design issue covering mirror dirty-tracking and platform adapters before writing code |
 | Hosted CI runners lack real GPUs | Medium | Keep per-push CI on software rendering (lavapipe/WARP) and add dedicated Linux, macOS, and Windows hardware runners (including arm64) for nightly and release gates |
 | Exact-pinned upstreams churn (`stylo 0.24.0` with 5 local patches, `parley 0.13.0` with vendored `parley_engine`, `wgpu 30.0.2`, `vello 0.12.0`, `winit 0.30.13`, `v8 158.0.0`) | Medium | Update one dependency at a time in dedicated commits, upstream local patches where accepted, and publish a V8 security-update policy by 0.8 |
-| Packed app size (85 to 96 MiB) is larger than a system-WebView app | Medium | Hold the 150 MiB limit and trim V8's ICU data where practical; substantially smaller binaries wait for QuickJS-ng |
+| Packed app size (85 to 101 MiB) is larger than a system-WebView app | Medium | Hold the 150 MiB limit and trim V8's ICU data where practical; substantially smaller binaries wait for QuickJS-ng |
 | Desktop shell API scope grows without bound | Medium | Keep the 0.5 module list tight; everything outside it lives in app or community native modules |
 | Memory or latency regresses as multi-window, accessibility, and rich text land | Medium | Enforce the 416 MiB peak memory and 50 ms p95 typing-latency budgets on every release |
 
