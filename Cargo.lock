@@ -6223,5 +6223,9 @@ dependencies = [
 ]
 
 [[patch.unused]]
+name = "avif-parse"
+version = "2.1.0"
+
+[[patch.unused]]
 name = "rav1d"
 version = "1.1.0"

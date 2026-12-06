@@ -33,9 +33,16 @@ vendor/parley_engine/PATCHES.md for the local macOS font metrics change.
 rav1d 1.1.0, used under BSD-2-Clause, in vendor/rav1d. Published on crates.io
 with checksum
 1932f060d5e7bd49dc9f8b272c1dc5e9ce0ffe141c28be900265d3989b36c9ed; upstream
-commit 782dab2135ea64a057c097088a13eb8ed3cc3320. The unmodified source and its
-COPYING licence remain in the directory. See vendor/rav1d/PATCHES.md for the
-local panic-to-error fixes.
+commit 782dab2135ea64a057c097088a13eb8ed3cc3320. The source and its COPYING
+licence remain in the directory. See vendor/rav1d/PATCHES.md for the local
+panic-to-error fixes.
+
+avif-parse 2.1.0, used under MPL-2.0, in vendor/avif-parse. Published on
+crates.io with checksum
+048e72663e14be27bfd8a9e01e8a0bf27610511ffd5f74c7955f4e4847ce2530; upstream
+commit 73f524130ff0664ab5ab3e0714acec25e6a07059. The source and its LICENSE
+remain in the directory, under MPL-2.0. See vendor/avif-parse/PATCHES.md for
+the local panic-to-error fixes.
 
 Bundled reftest fonts under tests/reftests/cases/r1/_assets/fonts/, with
 copies of LiberationSans-Regular and Assistant-Regular under
