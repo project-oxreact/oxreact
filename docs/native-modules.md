@@ -307,6 +307,35 @@ press outside dismisses the popup and consumes that gesture. Keyboard input
 then resumes in the previously focused field, including inside an iframe.
 Editing roles act on that field. Selecting a checkbox toggles it once.
 
+## Desktop notifications on Linux
+
+A top-level app window exposes `Notification` when the Linux desktop notification
+service is available. Discovery runs during startup and updates as the service
+starts or stops. Check availability at the point of use. Headless and
+test-control runs omit the constructor.
+
+```js
+if ("Notification" in window && Notification.permission === "granted") {
+  const saved = new Notification("File saved", {
+    body: "notes.txt", tag: "save", icon: "./icons/saved.png", silent: true,
+  });
+  saved.onclick = () => openSavedFile();
+}
+```
+
+Linux follows the desktop app permission model. Both `Notification.permission`
+and `await Notification.requestPermission()` return `"granted"` when the service
+accepts requests. Chromium normally requires a per-origin grant. The desktop
+controls whether a banner appears. The icon URL resolves against the document
+base. The host can display a packed image and falls back to the app icon.
+
+Listen for `show`, `click`, `close` and `error` on the returned object. An
+uncanceled click asks the host to focus its window. Reusing a nonempty tag
+replaces the previous notification across the app's windows. Call `close()`
+to dismiss an individual notification. Closing the document releases its
+remaining notifications. Rust modules use `app.notifications()` and
+`Module::on_notification` with the same desktop service.
+
 ## Desktop launches on Linux
 
 Set `shell.singleInstance` to `true` to forward a second process's launch to
