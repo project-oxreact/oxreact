@@ -13,8 +13,9 @@ use std::{
 
 use crate::bridge::{
     Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu, NativeCall,
-    NativeDispatcher, NativeEvents, NativeHost, NativeReply, NativeResult, OpenWindowReply,
-    ShellError, ShellEvent, ShellRequest, ShellValue, WindowOp, WindowOptions,
+    NativeDispatcher, NativeEvents, NativeHost, NativeReply, NativeResult, NotificationEvent,
+    NotificationOptions, NotificationPermission, NotificationRequest, OpenWindowReply, ShellError,
+    ShellEvent, ShellRequest, ShellValue, WindowOp, WindowOptions,
 };
 use serde::Serialize;
 
@@ -72,6 +73,7 @@ impl<T: ?Sized> State<T> {
 
 type CloseHandler = Arc<dyn Fn(&App) -> CloseRequest + Send + Sync>;
 type ActivationHandler = Arc<dyn Fn(&App, &Activation) -> bool + Send + Sync>;
+type NotificationHandler = Arc<dyn Fn(&App, NotificationEvent) + Send + Sync>;
 type MenuHandler = Arc<dyn Fn(&App, &str) + Send + Sync>;
 type SetupHandler = Box<dyn FnOnce(&App) + Send>;
 type ExitHandler = Box<dyn FnOnce(&App) + Send>;
@@ -85,6 +87,7 @@ pub struct Module {
     on_close: Option<CloseHandler>,
     on_menu: Option<MenuHandler>,
     activation_handlers: Vec<ActivationHandler>,
+    notification_handlers: Vec<NotificationHandler>,
     on_exit: Vec<ExitHandler>,
 }
 
@@ -114,6 +117,7 @@ impl Module {
             on_close: None,
             on_menu: None,
             activation_handlers: Vec::new(),
+            notification_handlers: Vec::new(),
             on_exit: Vec::new(),
         }
     }
@@ -166,6 +170,15 @@ impl Module {
                 handler(app, activation);
                 true
             }));
+        self
+    }
+
+    /// Observe desktop notification clicks, closures and service loss on the host thread.
+    pub fn on_notification(
+        mut self,
+        handler: impl Fn(&App, NotificationEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.notification_handlers.push(Arc::new(handler));
         self
     }
 
@@ -288,6 +301,23 @@ impl App {
     /// The runtime async commands run on, for spawning background work.
     pub fn runtime(&self) -> tokio::runtime::Handle {
         self.shared.runtime.get_or_init(runtime).clone()
+    }
+
+    /// Access notifications offered by the current desktop.
+    pub fn notifications(&self) -> Notifications<'_> {
+        Notifications(self)
+    }
+
+    async fn shell(&self, request: ShellRequest) -> Result<ShellValue, ShellError> {
+        let host = self.host.get().ok_or(ShellError::Unsupported)?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        host.shell(
+            request,
+            Box::new(move |value| {
+                let _ = send.send(value);
+            }),
+        );
+        receive.await.map_err(|_| ShellError::Unsupported)?
     }
 
     /// Desktop launch information supplied by the host.
@@ -429,17 +459,77 @@ pub struct Activations<'a>(&'a App);
 
 impl Activations<'_> {
     pub async fn initial(&self) -> Result<Option<Activation>, ShellError> {
-        let host = self.0.host.get().ok_or(ShellError::Unsupported)?;
-        let (send, receive) = tokio::sync::oneshot::channel();
-        host.shell(
-            ShellRequest::InitialActivation,
-            Box::new(move |value| {
-                let _ = send.send(value);
+        match self.0.shell(ShellRequest::InitialActivation).await? {
+            ShellValue::InitialActivation(a) => Ok(a),
+            _ => Err(unexpected_reply()),
+        }
+    }
+}
+
+fn unexpected_reply() -> ShellError {
+    ShellError::Failed("unexpected desktop shell reply".into())
+}
+
+/// The process notification service, shared by the app's windows.
+#[derive(Debug)]
+pub struct Notifications<'a>(&'a App);
+
+impl Notifications<'_> {
+    async fn permission_for(
+        &self,
+        request: NotificationRequest,
+    ) -> Result<NotificationPermission, ShellError> {
+        match self.0.shell(ShellRequest::Notification(request)).await? {
+            ShellValue::Permission(p) => Ok(p),
+            _ => Err(unexpected_reply()),
+        }
+    }
+    pub async fn permission(&self) -> Result<NotificationPermission, ShellError> {
+        self.permission_for(NotificationRequest::Permission).await
+    }
+    pub async fn request_permission(&self) -> Result<NotificationPermission, ShellError> {
+        self.permission_for(NotificationRequest::RequestPermission)
+            .await
+    }
+    pub async fn show(&self, options: NotificationOptions) -> Result<Notification, ShellError> {
+        match self
+            .0
+            .shell(ShellRequest::Notification(NotificationRequest::Show(
+                options,
+            )))
+            .await?
+        {
+            ShellValue::NotificationId(id) => Ok(Notification {
+                app: self.0.clone(),
+                id,
             }),
-        );
-        let ShellValue::InitialActivation(activation) =
-            receive.await.map_err(|_| ShellError::Unsupported)??;
-        Ok(activation)
+            _ => Err(unexpected_reply()),
+        }
+    }
+}
+
+/// A shown notification. Closing an already retired notification succeeds.
+#[derive(Clone, Debug)]
+pub struct Notification {
+    app: App,
+    id: u64,
+}
+
+impl Notification {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    pub async fn close(&self) -> Result<(), ShellError> {
+        match self
+            .app
+            .shell(ShellRequest::Notification(NotificationRequest::Close(
+                self.id,
+            )))
+            .await?
+        {
+            ShellValue::Done => Ok(()),
+            _ => Err(unexpected_reply()),
+        }
     }
 }
 
@@ -557,6 +647,7 @@ struct Modules {
     on_close: Vec<CloseHandler>,
     on_menu: Vec<MenuHandler>,
     activation_handlers: Vec<(String, ActivationHandler)>,
+    notification_handlers: Vec<(String, NotificationHandler)>,
     on_exit: Mutex<Vec<ExitHandler>>,
 }
 
@@ -577,6 +668,7 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
     let mut on_close = Vec::new();
     let mut on_menu = Vec::new();
     let mut activation_handlers = Vec::new();
+    let mut notification_handlers = Vec::new();
     let mut on_exit = Vec::new();
     for module in modules {
         for (id, state) in module.states {
@@ -599,6 +691,12 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
         setup.extend(module.setup);
         on_close.extend(module.on_close);
         on_menu.extend(module.on_menu);
+        notification_handlers.extend(
+            module
+                .notification_handlers
+                .into_iter()
+                .map(|handler| (module.name.clone(), handler)),
+        );
         activation_handlers.extend(
             module
                 .activation_handlers
@@ -618,6 +716,7 @@ pub fn dispatcher(modules: impl IntoIterator<Item = Module>) -> Arc<Dispatcher> 
             on_close,
             on_menu,
             activation_handlers,
+            notification_handlers,
             on_exit: Mutex::new(on_exit),
         }),
     })
@@ -806,8 +905,30 @@ impl NativeDispatcher for Dispatcher {
     }
 
     fn shell_event(&self, event: &ShellEvent) -> bool {
-        let ShellEvent::Activation(activation) = event;
         let enabled = self.modules();
+        let activation = match event {
+            ShellEvent::Activation(a) => a,
+            ShellEvent::Notification(event) => {
+                let mut handled = false;
+                for (name, handler) in &self.modules.notification_handlers {
+                    if enabled.contains(name) {
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            handler(&self.app, *event)
+                        }))
+                        .is_ok()
+                        {
+                            handled = true;
+                        } else {
+                            eprintln!(
+                                "squark-native: module {name:?} panicked while handling notification {}",
+                                event.id
+                            );
+                        }
+                    }
+                }
+                return handled;
+            }
+        };
         let mut handled = false;
         for (name, handler) in &self.modules.activation_handlers {
             if enabled.contains(name) {
