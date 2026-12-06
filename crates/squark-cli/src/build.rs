@@ -116,7 +116,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
     };
     // Serialize builds sharing an output directory through final publication.
     // Locking the directory avoids leaving a lock file among the web assets.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let _output_lock = {
         let dir = out_binary
             .parent()
@@ -180,30 +180,58 @@ pub fn plan_output(options: &BuildOptions) -> Result<crate::installer::Installer
     let project = ProjectConfig::load(&cwd, &options.project_dir, options.config_path.as_deref())?;
     let distribution = crate::distribution::Distribution::resolve(&project)?;
     let out = output_path(options, &project, &cwd);
-    if project.raw.native.crate_dir.is_some()
+    let mut plan = if project.raw.native.crate_dir.is_some()
         && options.runtime_binary.is_none()
         && project.raw.build.runtime.is_none()
     {
-        return crate::installer::InstallerOutput::for_host(
+        crate::installer::InstallerOutput::for_host(
             &out,
             &project.app_name,
             &distribution.identity,
-        );
+        )?
+    } else {
+        let path = resolve_runtime_binary(
+            &cwd,
+            &project.dir,
+            options.runtime_binary.as_deref(),
+            project.raw.build.runtime.as_deref(),
+            RuntimePreference::Dist,
+        )?;
+        let bytes = std::fs::read(&path).map_err(|source| CliError::Io { path, source })?;
+        crate::installer::InstallerOutput::for_runtime(
+            &bytes,
+            &out,
+            &project.app_name,
+            &distribution.identity,
+        )?
+    };
+    if let Some(bundle) = &plan.bundle_path {
+        let settings = distribution.macos_signing.resolved()?;
+        if options.no_installer && !cfg!(target_os = "macos") {
+            if settings.identity.is_some() {
+                return Err(CliError::Usage(
+                    "Developer ID signing requires macOS".into(),
+                ));
+            }
+            plan.commands = vec![vec![
+                "rcodesign".into(),
+                "sign".into(),
+                bundle.display().to_string(),
+            ]];
+        } else {
+            let work = Path::new("<staging>");
+            let staged_bundle = work.join("image").join(bundle.file_name().unwrap());
+            plan.commands = crate::dmg::describe(crate::dmg::commands(
+                &settings,
+                &plan.identifier,
+                &plan.architectures,
+                &staged_bundle,
+                (!options.no_installer).then_some(plan.path.as_path()),
+                work,
+            ));
+        }
     }
-    let path = resolve_runtime_binary(
-        &cwd,
-        &project.dir,
-        options.runtime_binary.as_deref(),
-        project.raw.build.runtime.as_deref(),
-        RuntimePreference::Dist,
-    )?;
-    let bytes = std::fs::read(&path).map_err(|source| CliError::Io { path, source })?;
-    crate::installer::InstallerOutput::for_runtime(
-        &bytes,
-        &out,
-        &project.app_name,
-        &distribution.identity,
-    )
+    Ok(plan)
 }
 
 fn resolve_web_dir(

@@ -28,6 +28,8 @@ pub struct InstallerOutput {
     pub kind: InstallerKind,
     pub path: PathBuf,
     pub bundle_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<Vec<String>>,
 }
 
 /// One record per updater target, created only after the installer is finalized.
@@ -84,6 +86,29 @@ fn fat(bytes: &[u8], arches: &[impl FatArch]) -> Result<Vec<&'static str>, CliEr
     Ok(targets)
 }
 
+pub(crate) fn runtime_targets(bytes: &[u8]) -> Result<(&'static str, Vec<&'static str>), CliError> {
+    Ok(match FileKind::parse(bytes).map_err(invalid)? {
+        FileKind::MachOFat32 => (
+            "darwin",
+            fat(
+                bytes,
+                MachOFatFile32::parse(bytes).map_err(invalid)?.arches(),
+            )?,
+        ),
+        FileKind::MachOFat64 => (
+            "darwin",
+            fat(
+                bytes,
+                MachOFatFile64::parse(bytes).map_err(invalid)?.arches(),
+            )?,
+        ),
+        _ => {
+            let (os, arch) = thin(bytes)?;
+            (os, vec![arch])
+        }
+    })
+}
+
 impl InstallerOutput {
     pub fn for_runtime(
         bytes: &[u8],
@@ -91,26 +116,7 @@ impl InstallerOutput {
         name: &str,
         id: &AppIdentity,
     ) -> Result<Self, CliError> {
-        let (os, arches) = match FileKind::parse(bytes).map_err(invalid)? {
-            FileKind::MachOFat32 => (
-                "darwin",
-                fat(
-                    bytes,
-                    MachOFatFile32::parse(bytes).map_err(invalid)?.arches(),
-                )?,
-            ),
-            FileKind::MachOFat64 => (
-                "darwin",
-                fat(
-                    bytes,
-                    MachOFatFile64::parse(bytes).map_err(invalid)?.arches(),
-                )?,
-            ),
-            _ => {
-                let (os, arch) = thin(bytes)?;
-                (os, vec![arch])
-            }
-        };
+        let (os, arches) = runtime_targets(bytes)?;
         Self::new(os, arches, out, name, id)
     }
 
@@ -151,6 +157,7 @@ impl InstallerOutput {
             architectures,
             kind,
             path,
+            commands: Vec::new(),
             bundle_path: (os == "darwin").then(|| crate::bundle::bundle_path(out)),
         })
     }
@@ -174,7 +181,15 @@ impl InstallerOutput {
         }
         let dir = self.path.parent().unwrap();
         fs::create_dir_all(dir)
-            .and_then(|()| tempfile::NamedTempFile::new_in(dir))
+            .and_then(|()| {
+                tempfile::Builder::new()
+                    .suffix(if self.kind == InstallerKind::Dmg {
+                        ".dmg"
+                    } else {
+                        ""
+                    })
+                    .tempfile_in(dir)
+            })
             .map_err(|source| CliError::Io {
                 path: dir.to_owned(),
                 source,

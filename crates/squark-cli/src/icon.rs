@@ -342,6 +342,10 @@ pub(crate) fn appimage_png(icons: Option<&ResolvedIcons>) -> Result<Vec<u8>, Cli
             .map_err(|e| CliError::Usage(format!("invalid AppImage icon: {e}")))?;
         return encode_png(&square_fit(&img, 256));
     }
+    default_icon_png()
+}
+
+pub(crate) fn default_icon_png() -> Result<Vec<u8>, CliError> {
     let mark = RgbaImage::from_fn(256, 256, |x, y| {
         let dot = [(128, 70), (80, 160), (176, 160)]
             .into_iter()

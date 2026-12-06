@@ -9,6 +9,7 @@ pub mod bundle;
 pub mod config;
 pub mod dev;
 pub mod distribution;
+mod dmg;
 pub mod error;
 pub mod html;
 pub mod icon;

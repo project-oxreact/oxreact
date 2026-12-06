@@ -19,12 +19,70 @@ pub struct DistributionConfig {
     pub categories: Option<Vec<String>>,
     #[serde(default, rename = "macOS")]
     pub macos: MacConfig,
+    #[serde(default)]
+    pub signing: SigningConfig,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MacConfig {
     pub build_number: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SigningConfig {
+    #[serde(default, rename = "macOS")]
+    pub macos: MacSigning,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MacSigning {
+    #[serde(default, deserialize_with = "read_selector")]
+    pub identity: Option<String>,
+    #[serde(default, deserialize_with = "read_selector")]
+    pub notary_profile: Option<String>,
+}
+
+fn valid_selector(s: &str) -> bool {
+    !s.trim().is_empty() && !s.starts_with('-') && !s.chars().any(char::is_control)
+}
+
+fn read_selector<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(de)?;
+    if !valid_selector(&value) {
+        return Err(serde::de::Error::custom("invalid macOS signing selector"));
+    }
+    Ok(Some(value))
+}
+
+impl MacSigning {
+    pub(crate) fn resolved(&self) -> Result<Self, CliError> {
+        fn selector(key: &str, configured: &Option<String>) -> Result<Option<String>, CliError> {
+            let value = match std::env::var(key) {
+                Ok(value) => Some(value),
+                Err(std::env::VarError::NotPresent) => configured.clone(),
+                Err(_) => return Err(CliError::Usage(format!("{key} must be UTF-8"))),
+            };
+            if value.as_deref().is_some_and(|s| !valid_selector(s)) {
+                return Err(CliError::Usage(format!(
+                    "invalid signing selector for {key}"
+                )));
+            }
+            Ok(value)
+        }
+        let identity = selector("SQUARK_MAC_SIGN_IDENTITY", &self.identity)?;
+        let notary_profile = selector("SQUARK_MAC_NOTARY_PROFILE", &self.notary_profile)?;
+        if notary_profile.is_some() && identity.is_none() {
+            return Err(CliError::Usage(
+                "macOS notarization requires a Developer ID signing identity".into(),
+            ));
+        }
+        Ok(Self {
+            identity,
+            notary_profile,
+        })
+    }
 }
 
 /// Public fields consumed by the updater and shell in both build and dev packs.
@@ -41,6 +99,7 @@ pub struct Distribution {
     pub publisher: Option<String>,
     pub license_file: Option<PathBuf>,
     pub categories: Vec<String>,
+    pub macos_signing: MacSigning,
     pub short_version: String,
     pub build_number: String,
 }
@@ -159,6 +218,7 @@ impl Distribution {
                 identifier,
                 version,
             },
+            macos_signing: config.signing.macos.clone(),
             short_version,
             build_number,
             display_name,

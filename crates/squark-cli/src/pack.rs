@@ -588,6 +588,7 @@ pub(crate) fn pack_directory_with(
     let mut staged_installer = None;
     #[cfg(not(target_os = "linux"))]
     let staged_installer: Option<tempfile::NamedTempFile> = None;
+    let mut artifacts = Vec::new();
     let mut output = None;
     if let (Some(out_binary), Some(runtime_path)) = (&options.out_binary, &options.runtime_binary) {
         let mut runtime_bytes = fs::read(runtime_path).map_err(|source| CliError::Io {
@@ -619,7 +620,14 @@ pub(crate) fn pack_directory_with(
                 .map(crate::icon::build_icns)
                 .transpose()?
                 .flatten();
-            let bundle = crate::bundle::write_app_bundle(
+            let icon_icns = if icon_icns.is_none() && installer {
+                crate::icon::build_icns(&crate::icon::IconSource::Png(
+                    crate::icon::default_icon_png()?,
+                ))?
+            } else {
+                icon_icns
+            };
+            let (bundle, records) = crate::bundle::write_distribution_bundle(
                 out_binary,
                 &runtime_bytes,
                 &sqpak,
@@ -627,6 +635,7 @@ pub(crate) fn pack_directory_with(
                     name,
                     display_name: distribution.map_or(display_name, |d| &d.display_name),
                     distribution,
+                    shell,
                     icon_icns: icon_icns.as_deref(),
                 },
                 if developer_hooks.is_some() {
@@ -634,7 +643,9 @@ pub(crate) fn pack_directory_with(
                 } else {
                     crate::bundle::Signing::AdHocIfAvailable
                 },
+                installer_output.as_ref().filter(|_| installer),
             )?;
+            artifacts = records;
             output = Some(RuntimeOutput {
                 path: bundle.bundle,
                 executable: bundle.executable,
@@ -702,10 +713,9 @@ pub(crate) fn pack_directory_with(
     }
 
     let sqpak_crc32 = crc32fast::hash(&sqpak);
-    let artifacts = match (staged_installer, &installer_output) {
-        (Some(file), Some(plan)) => plan.publish(file, false)?,
-        _ => Vec::new(),
-    };
+    if let (Some(file), Some(plan)) = (staged_installer, &installer_output) {
+        artifacts = plan.publish(file, false)?;
+    }
     Ok((
         PackSummary {
             installer_output,
