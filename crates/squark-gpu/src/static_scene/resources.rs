@@ -48,7 +48,7 @@ pub(super) struct Resources {
     canvases: HashMap<(DocumentId, NodeId), Vec<Resource>>,
     canvas_states: HashMap<(DocumentId, NodeId), squark_canvas::Context>,
     canvas_renderers: HashMap<DocumentId, squark_canvas::Renderer>,
-    pages: Vec<Page>,
+    pages: Vec<Option<Page>>,
     belt: StagingBelt,
 }
 
@@ -75,6 +75,7 @@ impl Resources {
         let atlases: u64 = self
             .pages
             .iter()
+            .flatten()
             .map(|page| {
                 let bytes = if page.format == wgpu::TextureFormat::R8Unorm {
                     1
@@ -308,11 +309,11 @@ impl Resources {
         if !bitmap.size.contains(&0) {
             let encoder =
                 encoder.get_or_insert_with(|| device.create_command_encoder(&Default::default()));
-            let page = if glyph { 2048 } else { 4096 };
+            let max_page = if glyph { 2048 } else { 4096 };
             let mut bitmap = bitmap;
             loop {
                 let atlas = glyph || gradient || bitmap.size.iter().all(|&n| n <= 512);
-                match self.upload(device, encoder, &bitmap, atlas.then_some(page)) {
+                match self.upload(device, encoder, &bitmap, atlas.then_some(max_page)) {
                     Ok(place) => levels.push(place),
                     Err(err) => {
                         self.release(levels);
@@ -501,41 +502,75 @@ impl Resources {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         [width, height]: [u32; 2],
-        side: u32,
+        max_side: u32,
     ) -> Result<(wgpu::Texture, Placement), Error> {
         let size = size2(width as i32, height as i32);
-        let found = self
+        let mut candidates: Vec<(u32, usize)> = self
             .pages
-            .iter_mut()
+            .iter()
             .enumerate()
-            .filter(|(_, page)| page.format == format && page.side == side)
-            .find_map(|(index, page)| page.allocator.allocate(size).map(|slot| (index, slot)));
-        let (index, allocation) = if let Some(found) = found {
-            found
-        } else {
-            let texture = texture(device, [side, side], format);
-            let view = texture.create_view(&Default::default());
-            let mut allocator = AtlasAllocator::new(size2(side as i32, side as i32));
-            let allocation = allocator
-                .allocate(size)
-                .ok_or("atlas entry exceeds its page")?;
-            let index = self.pages.len();
-            self.pages.push(Page {
-                texture,
-                view,
-                allocator,
-                format,
-                side,
-            });
-            (index, allocation)
-        };
-        let page = &self.pages[index];
+            .filter_map(|(index, page)| {
+                page.as_ref().and_then(|page| {
+                    (page.format == format && page.side >= width && page.side >= height)
+                        .then_some((page.side, index))
+                })
+            })
+            .collect();
+        candidates.sort_unstable_by_key(|(side, _)| *side);
+        for (_, index) in candidates {
+            let Some(page) = self.pages[index].as_mut() else {
+                continue;
+            };
+            let Some(allocation) = page.allocator.allocate(size) else {
+                continue;
+            };
+            let origin = allocation.rectangle.min;
+            return Ok((
+                page.texture.clone(),
+                Placement {
+                    texture: page.texture.clone(),
+                    view: page.view.clone(),
+                    rect: [origin.x as u32, origin.y as u32, width, height],
+                    slot: Some((index, allocation.id)),
+                },
+            ));
+        }
+
+        let side = page_side(width, height, max_side);
+        if side < width || side < height {
+            return Err("atlas entry exceeds its page".into());
+        }
+        let texture = texture(device, [side, side], format);
+        let view = texture.create_view(&Default::default());
+        let mut allocator = AtlasAllocator::new(size2(side as i32, side as i32));
+        let allocation = allocator
+            .allocate(size)
+            .ok_or("atlas entry exceeds its page")?;
         let origin = allocation.rectangle.min;
+        let index = self
+            .pages
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.pages.len());
+        let page_texture = texture.clone();
+        let page_view = view.clone();
+        let page = Page {
+            texture,
+            view,
+            allocator,
+            format,
+            side,
+        };
+        if index == self.pages.len() {
+            self.pages.push(Some(page));
+        } else {
+            self.pages[index] = Some(page);
+        }
         Ok((
-            page.texture.clone(),
+            page_texture.clone(),
             Placement {
-                texture: page.texture.clone(),
-                view: page.view.clone(),
+                texture: page_texture,
+                view: page_view,
                 rect: [origin.x as u32, origin.y as u32, width, height],
                 slot: Some((index, allocation.id)),
             },
@@ -544,8 +579,18 @@ impl Resources {
 
     fn release(&mut self, placements: impl IntoIterator<Item = Placement>) {
         for placement in placements {
-            if let Some((page, slot)) = placement.slot {
-                self.pages[page].allocator.deallocate(slot);
+            if let Some((page, slot)) = placement.slot
+                && let Some(Some(page)) = self.pages.get_mut(page)
+            {
+                page.allocator.deallocate(slot);
+            }
+        }
+    }
+
+    fn drop_empty_pages(&mut self) {
+        for page in &mut self.pages {
+            if page.as_ref().is_some_and(|page| page.allocator.is_empty()) {
+                *page = None;
             }
         }
     }
@@ -577,8 +622,20 @@ impl Resources {
             !versions.is_empty()
         });
         self.floor = watermark;
+        self.drop_empty_pages();
         Ok(())
     }
+}
+
+/// The smallest power-of-two page side that can hold `width`×`height`,
+/// never below 1024 or above `max_side`.
+fn page_side(width: u32, height: u32, max_side: u32) -> u32 {
+    width
+        .max(height)
+        .max(1024)
+        .checked_next_power_of_two()
+        .unwrap_or(max_side)
+        .min(max_side)
 }
 
 struct CanvasInputs<'a> {
@@ -744,6 +801,57 @@ mod tests {
         stream.extend(8.0f64.to_le_bytes());
         stream.extend(32.0f64.to_le_bytes());
         stream.into()
+    }
+
+    #[test]
+    fn page_sides_start_at_1024_and_stay_within_the_maximum() {
+        assert_eq!(page_side(1, 1, 4096), 1024);
+        assert_eq!(page_side(512, 512, 4096), 1024);
+        assert_eq!(page_side(1024, 1024, 4096), 1024);
+        assert_eq!(page_side(1025, 1, 4096), 2048);
+        assert_eq!(page_side(2048, 2048, 2048), 2048);
+        assert_eq!(page_side(3000, 1, 2048), 2048);
+    }
+
+    #[test]
+    fn atlas_pages_start_at_1024_and_drop_empty_pages() {
+        if std::env::var("SQUARK_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let mut gpu = pollster::block_on(StaticRenderer::headless()).unwrap();
+        let (sender, receiver) = squark_types::render::resource_channel();
+        let key = ImageKey(91);
+        let side = 512;
+        sender
+            .send(ResourceUpdate::PutImage {
+                key,
+                bitmap: Bitmap {
+                    size: [side, side],
+                    stride: side * 4,
+                    format: BitmapFormat::Rgba8SrgbPremultiplied,
+                    pixels: vec![0u8; (side * side * 4) as usize].into(),
+                },
+            })
+            .unwrap();
+        gpu.drain_resources(&receiver).unwrap();
+        assert_eq!(gpu.resources.texture_bytes(), 4 * 1024 * 1024);
+        assert!(
+            gpu.resources
+                .pages
+                .iter()
+                .flatten()
+                .all(|page| page.side == 1024)
+        );
+
+        sender
+            .send(ResourceUpdate::Free {
+                key: ResourceKey::Image(key),
+            })
+            .unwrap();
+        let prefix = gpu.drain_resources(&receiver).unwrap();
+        gpu.retire_resources(prefix).unwrap();
+        assert_eq!(gpu.resources.texture_bytes(), 0);
+        assert!(gpu.resources.pages.iter().all(Option::is_none));
     }
 
     #[test]
