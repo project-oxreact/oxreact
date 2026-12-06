@@ -267,6 +267,19 @@ impl WindowState {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn tray_action(&mut self, action: crate::shell::tray::Delivery) {
+        match action {
+            crate::shell::tray::Delivery::Role(action) => self.activate(action),
+            crate::shell::tray::Delivery::Event(event) => {
+                if let Some(native) = &self.native {
+                    native
+                        .dispatcher
+                        .shell_event(&squark_types::native::ShellEvent::Tray(event));
+                }
+            }
+        }
+    }
     /// Run a menu item: commands go to the modules and the page.
     fn activate(&mut self, activation: Activation) {
         match activation {

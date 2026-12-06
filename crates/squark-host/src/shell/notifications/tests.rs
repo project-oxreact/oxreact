@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use std::{path::Path, process::Command, sync::Mutex};
+use std::{path::Path, sync::Mutex};
 use zbus::{object_server::SignalEmitter, zvariant::OwnedValue};
 
 #[derive(Debug)]
@@ -118,37 +118,9 @@ fn show(service: &mut Service) -> u64 {
 
 #[test]
 fn notification_server_lifecycle_on_private_bus() {
-    const CHILD: &str = "SQUARK_TEST_PRIVATE_NOTIFICATION_BUS";
-    if std::env::var_os(CHILD).is_none() {
-        if Command::new("dbus-run-session")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            eprintln!("private notification bus test requires dbus-run-session");
-            return;
-        }
-        let output = Command::new("timeout")
-            .args(["25s", "dbus-run-session", "--config-file"])
-            .arg(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/notifications-bus.conf"),
-            )
-            .arg("--")
-            .arg(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "shell::notifications::tests::notification_server_lifecycle_on_private_bus",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !crate::shell::private_bus(
+        "shell::notifications::tests::notification_server_lifecycle_on_private_bus",
+    ) {
         return;
     }
     let (mut service, events) = service();
