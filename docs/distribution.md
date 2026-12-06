@@ -70,7 +70,8 @@ including after a fatal signal.
 The process keeps its PID, standard streams, exit status and argument list,
 including the operand tail after `--`. `ARGV0` holds the original invocation
 name. `APPDIR` points to the temporary AppDir and `APPIMAGE` to the absolute
-outer image path. An updater replaces the file at `APPIMAGE`. Repeated
+outer image path. The [updater](updater.md) replaces the file at
+`APPIMAGE`. Repeated
 launches of a single-instance app use the distribution identifier in its
 manifest, so different temporary mount paths resolve to the same instance.
 
@@ -138,7 +139,7 @@ notifications. Declared file types appear in *Open with*. Available URL
 schemes register a quoted command that passes the operand after `--`. Windows keeps
 the user's chosen default handlers. [Microsoft desktop toast guidance](https://learn.microsoft.com/en-us/windows/win32/shell/quickstart-sending-desktop-toast)
 
-Keep the identifier stable across releases. The updater can run the new
+Keep the identifier stable across releases. The [updater](updater.md) can run the new
 installer with `/S /WAITPID=<decimal-pid> /RELAUNCH`. Setup waits up to
 15 seconds for the specified process to exit. A successful silent upgrade
 starts the installed app only when requested with `/RELAUNCH`. Exit code
