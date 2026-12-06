@@ -43,6 +43,10 @@ at the dry run's `path` after the build succeeds.
 | macOS | Install the Xcode command-line tools. For a publisher build, provision the signing identity and notary profile described below. | Run `hdiutil verify` on the DMG and `codesign --verify --deep --strict` on the app. Validate both tickets for a notarized build. |
 | Windows x64 or arm64 | Put NSIS 3.11 on PATH. For a publisher build, provision the SDK, certificate and timestamp service described below. | In a disposable current-user profile, run setup with `/S`, verify the installed app and uninstaller with SignTool, and uninstall with `/S`. |
 
+The project's signed installer check (`scripts/check-windows-installer.ps1`)
+runs only on disposable GitHub Actions runners. It temporarily adds a test
+certificate to the machine trust store and removes it during cleanup.
+
 ## Linux AppImage
 
 On Linux x86-64 and arm64, `npx squark build` produces the runnable and a
