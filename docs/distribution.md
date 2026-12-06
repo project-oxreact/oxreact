@@ -205,13 +205,11 @@ verifies the final image. The updater can archive the sibling `.app`
 with its own ticket. Each submission waits up to 30 minutes.
 [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
-The arm64 executable has only `com.apple.security.cs.allow-jit`. The
-x86_64 executable also has `com.apple.security.cs.allow-unsigned-executable-memory`.
-With hardened runtime and JIT alone, the Intel V8 runtime trapped under
-Rosetta before it could render a frame. The additional entitlement let
-it render. A universal app carries separate signatures for its two slices.
-The physical Intel CI job tests JIT alone so the release can drop the
-extra entitlement if the native Intel render succeeds.
+On Intel and Apple silicon the signed executable has one entitlement,
+`com.apple.security.cs.allow-jit`. A universal app uses it on both slices.
+Use an arm64 or universal build for Apple silicon. In testing, the Intel
+runtime trapped under Rosetta with this entitlement, while the native
+Intel and arm64 runtimes rendered successfully.
 
 Verify a publisher release from the terminal with the following commands.
 

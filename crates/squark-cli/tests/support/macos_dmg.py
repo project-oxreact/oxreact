@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import plistlib
-import platform
 import subprocess
 import sys
 import tempfile
@@ -52,9 +51,8 @@ with tempfile.TemporaryDirectory(prefix="sq dmg ") as temp:
     run("hdiutil", "verify", disk)
     run("codesign", "--verify", "--deep", "--strict", bundle)
     ent = run("codesign", "-d", "--xml", "--entitlements", "-", bundle).stdout
-    arm_entitlements = {"com.apple.security.cs.allow-jit": True}
-    intel_entitlements = dict(arm_entitlements, **{"com.apple.security.cs.allow-unsigned-executable-memory": True})
-    assert plistlib.loads(ent) == (intel_entitlements if platform.machine() == "x86_64" else arm_entitlements)
+    jit_entitlements = {"com.apple.security.cs.allow-jit": True}
+    assert plistlib.loads(ent) == jit_entitlements
     publisher = dict(clean, SQUARK_MAC_SIGN_IDENTITY="Fixture", LC_ALL="C")
     steps = json.loads(run(*build, "--dry-run", env=publisher).stdout)["commands"]
     verify = next(step for step in steps if step[:2] == ["codesign", "--verify"])
@@ -141,11 +139,11 @@ esac
     try:
         app = mount / bundle.name
         run("codesign", "--verify", "--all-architectures", "--strict", "--deep", app)
-        for arch, expected in [("x86_64", intel_entitlements), ("arm64", arm_entitlements)]:
+        for arch in ("x86_64", "arm64"):
             ent = run("codesign", "-d", "--arch", arch, "--entitlements", "-", "--xml", app).stdout
-            assert plistlib.loads(ent) == expected
+            assert plistlib.loads(ent) == jit_entitlements
         assert run(app / "Contents/MacOS/Notes").stdout.strip() == b"StrangeQuark.RuntimeHooks/0001=0"
     finally:
         run("hdiutil", "detach", mount)
-    print("verified universal update records and architecture-specific entitlements")
+    print("verified universal update records and JIT-only entitlements on both slices")
     print("verified sealed app, signature, handlers, read-only DMG, Applications link and failed-upgrade rollback")

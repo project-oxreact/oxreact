@@ -184,10 +184,10 @@ pub(crate) fn write_distribution_bundle(
                 std::os::unix::fs::symlink("/Applications", &link)
                     .map_err(|source| io(&link, source))?;
             }
+            crate::installer::runtime_targets(runtime)?;
             crate::dmg::finalize(
                 &settings,
                 &distribution.identity.identifier,
-                &crate::installer::runtime_targets(runtime)?.1,
                 &staged_bundle,
                 disk.as_ref().map(|d| d.path()),
                 staging.path(),

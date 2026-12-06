@@ -12,10 +12,6 @@ const ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>
 "#;
 
-const INTEL_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/><key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/></dict></plist>
-"#;
-
 fn command(tool: &str, args: &[&str], path: &Path) -> Command {
     let mut cmd = Command::new(tool);
     cmd.args(args).arg(path);
@@ -44,58 +40,23 @@ fn notarize(commands: &mut Vec<Command>, submission: &Path, staple: &Path, profi
 pub(crate) fn commands(
     signing: &MacSigning,
     id: &str,
-    architectures: &[&str],
     bundle: &Path,
     disk: Option<&Path>,
     work: &Path,
 ) -> Vec<Command> {
-    let sign_app = |entitlements: &str| {
-        let mut cmd = Command::new("codesign");
-        cmd.args([
-            "--force",
-            "--sign",
-            signing.identity.as_deref().unwrap_or("-"),
-        ]);
-        if signing.identity.is_some() {
-            cmd.arg("--timestamp");
-        }
-        cmd.args(["--options", "runtime", "--entitlements"])
-            .arg(work.join(entitlements))
-            .arg(bundle);
-        cmd
-    };
-    let mut steps = Vec::new();
-    if architectures.len() == 2 {
-        // Both signatures seal the same Info.plist and resources. Preserve the
-        // signed arm64 slice before replacing the executable with thin Intel.
-        let executable = bundle
-            .join("Contents/MacOS")
-            .join(bundle.file_stem().expect("bundle name"));
-        let arm = work.join("signed-arm64");
-        steps.push(sign_app("jit.plist"));
-        for (arch, output) in [("arm64", &arm), ("x86_64", &executable)] {
-            let mut thin = Command::new("lipo");
-            thin.arg(&executable)
-                .args(["-thin", arch, "-output"])
-                .arg(output);
-            steps.push(thin);
-        }
-        steps.push(sign_app("intel.plist"));
-        let mut combine = Command::new("lipo");
-        combine
-            .arg("-create")
-            .arg(&arm)
-            .arg(&executable)
-            .arg("-output")
-            .arg(&executable);
-        steps.push(combine);
-    } else {
-        steps.push(sign_app(if architectures == ["x86_64"] {
-            "intel.plist"
-        } else {
-            "jit.plist"
-        }));
+    let mut sign = Command::new("codesign");
+    sign.args([
+        "--force",
+        "--sign",
+        signing.identity.as_deref().unwrap_or("-"),
+    ]);
+    if signing.identity.is_some() {
+        sign.arg("--timestamp");
     }
+    sign.args(["--options", "runtime", "--entitlements"])
+        .arg(work.join("jit.plist"))
+        .arg(bundle);
+    let mut steps = vec![sign];
     let mut verify = Command::new("codesign");
     verify.args(["--verify", "--deep", "--strict", "--all-architectures"]);
     if signing.identity.is_some() {
@@ -158,19 +119,13 @@ pub(crate) fn describe(steps: Vec<Command>) -> Vec<Vec<String>> {
 pub(crate) fn finalize(
     signing: &MacSigning,
     id: &str,
-    architectures: &[&str],
     bundle: &Path,
     disk: Option<&Path>,
     work: &Path,
 ) -> Result<(), CliError> {
-    for (name, contents) in [
-        ("jit.plist", ENTITLEMENTS),
-        ("intel.plist", INTEL_ENTITLEMENTS),
-    ] {
-        let path = work.join(name);
-        fs::write(&path, contents).map_err(|source| CliError::Io { path, source })?;
-    }
-    for mut cmd in commands(signing, id, architectures, bundle, disk, work) {
+    let path = work.join("jit.plist");
+    fs::write(&path, ENTITLEMENTS).map_err(|source| CliError::Io { path, source })?;
+    for mut cmd in commands(signing, id, bundle, disk, work) {
         let tool = cmd.get_program().to_string_lossy().into_owned();
         let result = cmd.output().map_err(|source| CliError::Io {
             path: tool.clone().into(),
@@ -242,7 +197,6 @@ mod tests {
         let commands = describe(commands(
             &signing,
             "org.example.notes",
-            &["aarch64"],
             &bundle,
             Some(&disk),
             work,
