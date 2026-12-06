@@ -41,6 +41,12 @@ pub use bridge::{
     WindowOptions,
 };
 
+#[cfg(feature = "io-runtime")]
+mod io;
+#[cfg(feature = "io-runtime")]
+#[doc(hidden)]
+pub use io::shared_runtime;
+
 #[cfg(feature = "modules")]
 mod module;
 #[cfg(feature = "modules")]

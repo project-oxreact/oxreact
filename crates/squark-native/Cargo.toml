@@ -11,14 +11,14 @@ publish.workspace = true
 
 [features]
 default = ["modules"]
-modules = ["dep:serde", "dep:serde_json", "dep:squark-native-macros", "dep:squark-net", "dep:tokio"]
+modules = ["dep:serde", "dep:serde_json", "dep:squark-native-macros", "io-runtime", "tokio/sync"]
+io-runtime = ["dep:tokio", "tokio/rt-multi-thread", "tokio/net", "tokio/time"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 squark-native-macros = { version = "=0.4.0", path = "../squark-native-macros", optional = true }
-squark-net = { version = "=0.4.0", path = "../squark-net", optional = true }
-tokio = { version = "1", features = ["rt", "sync"], optional = true }
+tokio = { version = "1", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }

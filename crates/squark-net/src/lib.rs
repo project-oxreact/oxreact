@@ -12,7 +12,7 @@ use std::{
 };
 
 use reqwest::{Client, Method, header};
-use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
+use tokio::{sync::mpsc, task::JoinHandle};
 use url::Url;
 
 const MAX_REDIRECTS: usize = 20;
@@ -239,7 +239,7 @@ impl Transport {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        if let Ok(runtime) = runtime() {
+        if let Some(runtime) = shared_runtime() {
             let (commands, receiver) = mpsc::unbounded_channel();
             let worker = runtime.spawn(run(self.events.clone(), receiver));
             self.transfers.insert(id, Transfer { commands, worker });
@@ -281,24 +281,9 @@ impl Drop for Transport {
     }
 }
 
-/// The I/O runtime squark-net drives, shared with native modules so an app
-/// runtime runs one set of worker threads. Created on first use.
+/// The I/O runtime shared by the network transport and native modules.
 pub fn shared_runtime() -> Option<tokio::runtime::Handle> {
-    runtime().ok().map(|runtime| runtime.handle().clone())
-}
-
-fn runtime() -> Result<&'static Runtime, ()> {
-    static IO: OnceLock<Option<Runtime>> = OnceLock::new();
-    IO.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("squark-net")
-            .enable_all()
-            .build()
-            .ok()
-    })
-    .as_ref()
-    .ok_or(())
+    squark_native::shared_runtime()
 }
 
 fn client() -> Result<&'static Client, ()> {
@@ -473,6 +458,19 @@ async fn send_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfers_run_on_the_native_io_runtime() {
+        let (events, _receiver) = std::sync::mpsc::channel();
+        let mut transport = Transport::new(Allowlist::default(), events);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        transport.start(1, move |_, _| async move {
+            sender.send(tokio::runtime::Handle::current().id()).unwrap();
+        });
+        let worker = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(worker, squark_native::shared_runtime().unwrap().id());
+        assert_eq!(worker, shared_runtime().unwrap().id());
+    }
 
     #[test]
     fn egress_policy_requires_exact_hosts_and_respects_explicit_origins() {

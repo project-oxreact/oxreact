@@ -157,6 +157,10 @@ fn commands_run_with_camel_case_args_state_events_and_errors() {
     let host = Arc::new(Host::default());
     dispatcher.start(host.clone(), &["demo".into(), "missing".into()]);
     assert_eq!(setups.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        dispatcher.app().runtime().id(),
+        squark_native::shared_runtime().unwrap().id()
+    );
     assert_eq!(dispatcher.modules(), ["demo"]);
     let events = Arc::new(Events::default());
     dispatcher.attach(events.clone());

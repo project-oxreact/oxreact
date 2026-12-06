@@ -360,10 +360,9 @@ impl App {
     }
 }
 
-/// The runtime async commands run on: the one squark-net already owns, so a
-/// module adds no threads of its own.
+/// The I/O runtime shared by async commands and the network transport.
 pub fn runtime() -> tokio::runtime::Handle {
-    squark_net::shared_runtime()
+    crate::shared_runtime()
         .or_else(|| tokio::runtime::Handle::try_current().ok())
         .expect("squark-native: no async runtime")
 }

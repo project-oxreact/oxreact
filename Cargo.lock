@@ -4040,7 +4040,6 @@ dependencies = [
  "serde",
  "serde_json",
  "squark-native-macros",
- "squark-net",
  "tokio",
 ]
 
@@ -4062,6 +4061,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-native-certs",
+ "squark-native",
  "tokio",
  "tokio-tungstenite",
  "url",
