@@ -44,7 +44,7 @@ pub(super) enum Update {
 }
 
 impl TileCache {
-    pub fn new(device: &wgpu::Device, viewport: Viewport) -> Self {
+    pub fn new(device: &wgpu::Device, viewport: Viewport, supports_view_formats: bool) -> Self {
         let [width, height] = viewport.device;
         let tiles = (0..height)
             .step_by(TILE_SIZE as usize)
@@ -60,7 +60,7 @@ impl TileCache {
             })
             .collect();
         Self {
-            scene: Target::new(device, viewport.device),
+            scene: Target::scene(device, viewport.device, supports_view_formats),
             tiles,
             previous: None,
             viewport,

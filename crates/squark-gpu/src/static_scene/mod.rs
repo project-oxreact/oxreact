@@ -38,6 +38,7 @@ pub struct StaticRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
+    supports_view_formats: bool,
     raster: Raster,
     effects: Effects,
     resources: Resources,
@@ -105,6 +106,7 @@ impl StaticRenderer {
         let effects = Effects::new(&device);
         drop(pipelines);
         let _atlas = crate::StartupSpan::new("atlas-init");
+        let supports_view_formats = crate::adapter_supports_view_formats(adapter);
         Self {
             raster,
             effects,
@@ -112,6 +114,7 @@ impl StaticRenderer {
             device,
             queue,
             adapter_info: adapter.get_info(),
+            supports_view_formats,
             placeholder,
             vello: None,
             warned_3d: HashSet::new(),
@@ -230,7 +233,7 @@ impl StaticRenderer {
         let data = self.prepare(frame)?;
         let overlay = self.prepare_drag_overlay(frame)?;
         let size = [width, height];
-        let target = Target::new(&self.device, size);
+        let target = Target::scene(&self.device, size, self.supports_view_formats);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         drop(target.pass(&mut encoder, wgpu::LoadOp::Clear(wgpu::Color::WHITE)));
         if !data.instances.is_empty() {
@@ -422,7 +425,7 @@ impl StaticRenderer {
             .tiles
             .take()
             .filter(|cache| cache.viewport == viewport)
-            .unwrap_or_else(|| TileCache::new(&self.device, viewport));
+            .unwrap_or_else(|| TileCache::new(&self.device, viewport, self.supports_view_formats));
         let updates = cache.updates(frame);
         let areas: Vec<_> = cache
             .tiles
@@ -495,7 +498,7 @@ impl StaticRenderer {
         let Some((drag_target, origin, area)) = self.prepare_drag_overlay(frame)? else {
             return Ok(cached_scene.texture);
         };
-        let output = Target::new(&self.device, viewport.device);
+        let output = Target::scene(&self.device, viewport.device, self.supports_view_formats);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         tiles::copy(
             &mut encoder,
@@ -565,7 +568,23 @@ struct Target {
 }
 
 impl Target {
-    fn new(device: &wgpu::Device, [width, height]: [u32; 2]) -> Self {
+    fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
+        Self::with_view_formats(device, size, &[])
+    }
+
+    fn scene(device: &wgpu::Device, size: [u32; 2], supports_view_formats: bool) -> Self {
+        Self::with_view_formats(
+            device,
+            size,
+            crate::scene_view_formats(supports_view_formats),
+        )
+    }
+
+    fn with_view_formats(
+        device: &wgpu::Device,
+        [width, height]: [u32; 2],
+        view_formats: &[wgpu::TextureFormat],
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("squark static render target"),
             size: extent(width, height),
@@ -577,7 +596,7 @@ impl Target {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            view_formats,
         });
         Self {
             view: texture.create_view(&Default::default()),

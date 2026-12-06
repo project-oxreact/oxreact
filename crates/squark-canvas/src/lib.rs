@@ -152,17 +152,34 @@ impl fmt::Debug for Renderer {
 /// address while executing Vello's `flatten` compute shader, with either the
 /// FXC or the DXC shader compiler. On WARP, Vello therefore runs the stages
 /// before fine rasterization on the CPU, which is where WARP runs them anyway.
+///
+/// On OpenGL/GLES, `wgpu-hal` serializes context activation behind a single
+/// EGL context lock; initializing Vello shaders on one thread avoids cross-
+/// thread `eglMakeCurrent` contention across drivers.
 pub fn vello_options(device: &wgpu::Device) -> vello::RendererOptions {
     let info = device.adapter_info();
+    let defaults = vello::RendererOptions::default();
     vello::RendererOptions {
         antialiasing_support: vello::AaSupport::area_only(),
         use_cpu: vello_stages_on_cpu(info.backend, info.device_type),
-        ..Default::default()
+        num_init_threads: vello_init_threads(info.backend, defaults.num_init_threads),
+        ..defaults
     }
 }
 
 fn vello_stages_on_cpu(backend: wgpu::Backend, device_type: wgpu::DeviceType) -> bool {
     backend == wgpu::Backend::Dx12 && device_type == wgpu::DeviceType::Cpu
+}
+
+fn vello_init_threads(
+    backend: wgpu::Backend,
+    default: Option<std::num::NonZeroUsize>,
+) -> Option<std::num::NonZeroUsize> {
+    if backend == wgpu::Backend::Gl {
+        std::num::NonZeroUsize::new(1)
+    } else {
+        default
+    }
 }
 
 impl Renderer {
@@ -742,5 +759,21 @@ mod tests {
             assert!(!vello_stages_on_cpu(backend, DeviceType::Cpu));
             assert!(!vello_stages_on_cpu(backend, DeviceType::DiscreteGpu));
         }
+    }
+
+    #[test]
+    fn vello_uses_single_init_thread_on_gl() {
+        use std::num::NonZeroUsize;
+        use wgpu::Backend;
+        assert_eq!(vello_init_threads(Backend::Gl, None), NonZeroUsize::new(1));
+        assert_eq!(
+            vello_init_threads(Backend::Gl, NonZeroUsize::new(4)),
+            NonZeroUsize::new(1)
+        );
+        assert_eq!(vello_init_threads(Backend::Vulkan, None), None);
+        assert_eq!(
+            vello_init_threads(Backend::Dx12, NonZeroUsize::new(4)),
+            NonZeroUsize::new(4)
+        );
     }
 }

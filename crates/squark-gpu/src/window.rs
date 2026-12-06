@@ -314,6 +314,12 @@ impl SurfacePresenter {
         }) {
             config.format = *format;
         }
+        if config.format.is_srgb() && !crate::adapter_supports_view_formats(adapter) {
+            return Err(
+                "surface only offers sRGB formats, which require DownlevelFlags::VIEW_FORMATS"
+                    .into(),
+            );
+        }
         config.present_mode = wgpu::PresentMode::Fifo;
         let blitter = wgpu::util::TextureBlitterBuilder::new(device, config.format)
             .sample_type(wgpu::FilterMode::Linear)
