@@ -45,7 +45,7 @@ pub(super) struct WindowState {
     pub(super) native_menu: Option<super::win32_menu::AttachedMenu>,
     lease: Option<super::context::Lease>,
     title: String,
-    window: Arc<Window>,
+    pub(super) window: Arc<Window>,
     pub(super) threads: Threads,
     proxy: WindowProxy,
     native: Option<NativeRuntime>,
