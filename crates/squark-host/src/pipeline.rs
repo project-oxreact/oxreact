@@ -20,7 +20,14 @@ use winit::dpi::PhysicalPosition;
 use crate::canvas::{Backend, PendingCanvasRequests, ReadCanvas};
 use crate::{HostError, failure, input::PresentedMouse, wheel::InputQueue};
 
-pub(crate) fn connect() -> (DocumentPipeline, RenderPipeline, Arc<HitSnapshots>) {
+pub(crate) enum StartupReplay {
+    Disabled,
+    UntilFirstPresent,
+}
+
+pub(crate) fn connect(
+    startup: StartupReplay,
+) -> (DocumentPipeline, RenderPipeline, Arc<HitSnapshots>) {
     let mailbox = Arc::new(FrameMailbox::default());
     let (sender, receiver) = resource_channel();
     let hits = Arc::new(HitSnapshots::default());
@@ -42,7 +49,10 @@ pub(crate) fn connect() -> (DocumentPipeline, RenderPipeline, Arc<HitSnapshots>)
         hits: Arc::clone(&hits),
         mouse: PresentedMouse::default(),
         receiver,
-        startup_resources: Some(Vec::new()),
+        startup_resources: match startup {
+            StartupReplay::Disabled => None,
+            StartupReplay::UntilFirstPresent => Some(Vec::new()),
+        },
         bars: crate::scrollbar_input::ScrollbarInput::new(Arc::clone(&scroll)),
         input: InputQueue::new(scroll),
     };
@@ -305,8 +315,18 @@ mod tests {
     use crate::{control, input::InputRouter};
 
     #[test]
+    fn only_window_startup_keeps_a_resource_replay_log() {
+        let (_, headless, _) = connect(StartupReplay::Disabled);
+        assert!(headless.startup_resources.is_none());
+        let (_, mut window, _) = connect(StartupReplay::UntilFirstPresent);
+        assert!(window.startup_resources.is_some());
+        window.clear_startup_resources();
+        assert!(window.startup_resources.is_none());
+    }
+
+    #[test]
     fn an_unchanged_commit_shows_the_scene_already_rendered() {
-        let (mut document, mut render, _) = connect();
+        let (mut document, mut render, _) = connect(StartupReplay::Disabled);
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-control.sqpak");
         let pack = crate::document::open_pack(&fixture).unwrap();
@@ -396,7 +416,7 @@ mod tests {
     fn held_button_repeats_on_the_frame_clock_and_blur_releases_capture() {
         use squark_types::{engine::ScrollbarTheme, fragment::FragmentKind};
         use std::time::Duration;
-        let (mut document, mut render, hits) = connect();
+        let (mut document, mut render, hits) = connect(StartupReplay::Disabled);
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-control.sqpak");
         let pack = crate::document::open_pack(&fixture).unwrap();
@@ -555,7 +575,7 @@ mod tests {
 
     #[test]
     fn scroll_presentation_reports_one_boundary_change_at_the_stationary_mouse() {
-        let (mut document, mut render, hits) = connect();
+        let (mut document, mut render, hits) = connect(StartupReplay::Disabled);
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-control.sqpak");
         let pack = crate::document::open_pack(&fixture).unwrap();

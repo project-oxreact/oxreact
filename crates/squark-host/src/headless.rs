@@ -50,7 +50,7 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
     let pack = Arc::new(open_pack(&request.input)?);
     let label = crate::native::primary_label(crate::document::manifest(&pack)?.as_ref()).to_owned();
     initialize_v8();
-    let (document, render, hits) = pipeline::connect();
+    let (document, render, hits) = pipeline::connect(pipeline::StartupReplay::Disabled);
     let pending_canvas = document.pending_canvas();
     let shutdown = DocumentShutdown::default();
     let (tasks, document_tasks) = mpsc::channel();

@@ -153,7 +153,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
     let pack = Arc::new(document::open_pack(&request.input)?);
     document::initialize_v8();
     let shutdown = DocumentShutdown::default();
-    let (document, mut render, _) = pipeline::connect();
+    let (document, mut render, _) = pipeline::connect(pipeline::StartupReplay::Disabled);
     let (send, readbacks) = mpsc::channel();
     let document = document.with_canvas(move |request| send.send(request).is_ok());
     let mut renderer = pollster::block_on(StaticRenderer::headless_on(request.gpu_adapter))
