@@ -400,7 +400,7 @@ impl Spawn {
             inbox,
             commands,
         } = self;
-        let mut isolate = v8::Isolate::new(Default::default());
+        let mut isolate = v8::Isolate::new(crate::isolate_params());
         if control.attach(isolate.thread_safe_handle()) {
             let setup = Setup {
                 url,
