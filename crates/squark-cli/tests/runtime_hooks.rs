@@ -3,6 +3,7 @@
 //! Exercise the host's actual reader in a stripped executable on this target.
 
 use squark_types::pack::runtime_hooks::{RUNTIME_HOOK_TEMPLATE, RuntimeHooks};
+use squark_types::pack::v2::CAPABILITY;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -98,6 +99,11 @@ fn a_stripped_executable_reads_the_personalized_policy() {
         .collect();
     assert_eq!(offsets.len(), 1, "ambiguous template marker");
     let offset = offsets[0];
+    let capability = &template[offset + RUNTIME_HOOK_TEMPLATE.len()..][..CAPABILITY.len()];
+    assert_eq!(
+        capability, CAPABILITY,
+        "the probe must advertise the real v2 capability"
+    );
     let mut unknown_version = RUNTIME_HOOK_TEMPLATE;
     unknown_version[29] = b'2';
     let mut unknown_policy = RUNTIME_HOOK_TEMPLATE;
