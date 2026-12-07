@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { findLavapipeIcd } from "../../../scripts/lavapipe.mjs";
 import { findChromiumPath, chromiumVersion, pinnedChromium } from "../../../scripts/chromium-path.mjs";
 import { runReftests } from "../../reftests/src/runner.mjs";
 import { WPT_REVISION, runCanvasWpt } from "../../wpt/canvas/run.mjs";
@@ -33,18 +34,6 @@ function submoduleCommit() {
   } catch {
     return null;
   }
-}
-
-function findLavapipeIcd() {
-  for (const dir of ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"]) {
-    if (!fs.existsSync(dir)) continue;
-    const match = fs
-      .readdirSync(dir)
-      .sort()
-      .find((entry) => entry.includes("lvp") && entry.endsWith(".json"));
-    if (match) return path.join(dir, match);
-  }
-  return null;
 }
 
 /** Reads an Excalidraw native smoke report, when the harness has run. */

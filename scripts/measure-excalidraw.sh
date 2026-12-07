@@ -15,6 +15,9 @@
 #   --memory measures peak resident memory (Linux /proc VmHWM) over the workload in
 #   tests/excalidraw/src/memory.mjs, 3 runs in a nested Hyprland (median gates;
 #   --memory-runs N), into tests/results/excalidraw/memory.json.
+#   --memory-lavapipe runs that workload on headless software Vulkan and reports
+#   per-phase wgpu allocator and document V8 statistics into memory-lavapipe.json.
+#   --memory-samples includes those statistics in the windowed hardware run.
 #   --memory-cold repeats the memory workload with the drivers' shader caches
 #   off (__GL_SHADER_DISK_CACHE=0, MESA_SHADER_CACHE_DISABLE=true), the state of
 #   a first launch, into tests/results/excalidraw/memory-cold.json. It is

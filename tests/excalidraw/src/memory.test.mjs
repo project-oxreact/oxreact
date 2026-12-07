@@ -196,3 +196,36 @@ test("a report-only series carries no limit and no verdict, and names the cache 
 test("the memory driver exists", () => {
   assert.equal(fs.existsSync(memoryDriverPath), true);
 });
+
+test("lavapipe samples keep process, allocator and isolate counters separate", () => {
+  const phases = ["startup", "draw", "scenes", "large-scene"].map((id, i) => ({
+    id,
+    memory: {
+      gpu: { adapter: "llvmpipe", deviceType: "Cpu", backend: "Vulkan", allocatedBytes: 40 - i, reservedBytes: 80 },
+      v8: { usedBytes: 10 + i, totalBytes: 30, physicalBytes: 25, externalBytes: 2, spaces: [] },
+    },
+  }));
+  const summary = driverSummary({ sampleMemory: true, lavapipe: true, phases });
+  const run = formatMemoryRun(summary);
+  assert.equal(run.valid, true);
+  assert.equal(run.sampledMaxBytes.gpu.allocatedBytes, 40);
+  assert.equal(run.sampledMaxBytes.v8.usedBytes, 13);
+  assert.deepEqual(run.afterTenScenes, phases[2].memory);
+  const report = formatMemorySeries([run], { reportOnly: true, cold: false, headless: true });
+  assert.equal(report.cacheState, "warm");
+  assert.equal(report.passed, null);
+  assert.equal(report.window.headless, true);
+  assert.equal(report.limitBytes, null);
+  assert.equal(report.cacheEnv, undefined);
+  assert.equal(formatMemoryRun({ ...summary, lavapipe: false }).valid, false);
+  phases[0].memory.gpu.adapter = "other software adapter";
+  assert.equal(formatMemoryRun(summary).valid, false);
+  for (const phase of phases) {
+    phase.memory.gpu = { adapter: "Apple", backend: "Metal", deviceType: "IntegratedGpu",
+      allocatedBytes: null, reservedBytes: null, unavailableReason: "allocator report unavailable on this backend" };
+  }
+  const unsupported = formatMemoryRun({ ...summary, lavapipe: false });
+  assert.equal(unsupported.valid, true);
+  assert.equal(unsupported.sampledMaxBytes.gpu.allocatedBytes, null);
+  assert.ok(unsupported.phases[0].memory.gpu.unavailableReason);
+});
