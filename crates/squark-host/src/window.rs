@@ -2070,7 +2070,17 @@ fn run_render(
                     break;
                 }
             }
-            Ok(Command::WindowVisibility(update)) => memory_visibility.receive(update),
+            Ok(Command::WindowVisibility(update)) => {
+                let before = memory_visibility.visibility;
+                memory_visibility.receive(update);
+                if memory_visibility.visibility != before
+                    && let Some(level) =
+                        idle_trim.visibility(Instant::now(), memory_visibility.visibility)
+                    && let Some(gpu) = gpu.as_mut()
+                {
+                    gpu.with_scene(|scene| scene.trim(level));
+                }
+            }
             Ok(Command::Occluded) => {
                 on_screen = false;
                 retry_start = None;
