@@ -1263,6 +1263,10 @@ impl Document {
             }
         }
         drop(tree);
+        // The traversal has joined, so no other thread uses the rule tree. Without
+        // this, rule nodes whose styles are gone sit on Stylo's free list for the
+        // whole session and keep their declaration blocks alive.
+        stylist.rule_tree().maybe_gc();
         for &id in self.snapshots.keys() {
             if let Some(node) = self.node(id) {
                 node.handled_snapshot.set(false);

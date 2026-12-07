@@ -500,6 +500,52 @@ fn inline_set_style_priority_can_override_and_be_lowered() {
 }
 
 #[test]
+fn restyling_inline_styles_lets_the_rule_tree_release_dead_declarations() {
+    // Stylo parks a rule node whose last style is gone on a free list, where it
+    // still holds its declaration block, until `maybe_gc` runs. Nothing in the
+    // engine used to call it, so every distinct inline style stayed alive.
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+    doc.apply_journal(
+        &mut decoder,
+        &batch_bytes(&[record(Opcode::DefineAtom, 31, 0, 3)], &["width"]),
+    )
+    .unwrap();
+    fn set_width(
+        doc: &mut Document,
+        decoder: &mut BatchDecoder,
+        cascade: &mut Cascade<'_>,
+        px: usize,
+    ) {
+        let write = record(Opcode::SetStyle, CHILD, 31, 0);
+        let value = format!("{px}px");
+        doc.apply_journal(decoder, &batch_bytes(&[write], &[value.as_str()]))
+            .unwrap();
+        cascade.update(doc, screen(800.0, 600.0, 1.0)).unwrap();
+    }
+    set_width(&mut doc, &mut decoder, &mut cascade, 1);
+    // The leaf of the child's rule path is its inline declaration block.
+    let first = doc
+        .computed_style(id(CHILD))
+        .unwrap()
+        .rules()
+        .style_source()
+        .expect("the inline style is a rule node")
+        .get()
+        .clone();
+    assert!(!first.is_unique(), "the element and the rule tree hold it");
+    for px in 2..=400 {
+        set_width(&mut doc, &mut decoder, &mut cascade, px);
+    }
+    assert_eq!(width(&doc, CHILD), 400.0);
+    assert!(
+        first.is_unique(),
+        "400 restyles later the rule tree must have released the first inline block"
+    );
+}
+
+#[test]
 fn scrollbar_parts_cascade_against_the_owner_and_the_part_state() {
     use style::properties::{LonghandId, PropertyDeclarationId};
     use style::selector_parser::{PseudoElement as P, ScrollbarState as S};
