@@ -15,6 +15,7 @@ alignment, CRC32, MIME table, UTF-16 string table, and journal batch agreement.
 | --- | --- |
 | `basic-site/` | Source web directory (HTML5 standards mode, inline `<style>`, `<link rel="stylesheet">`, inline & external classic/module `<script>`s, non-executable JSON script, comment, non-BMP UTF-16 text, inline `<svg>` with `xlink:href`, `.css`, `.js`, `.js.map` omitted by default, `.png`, `.woff2`, `.json`). |
 | `lazy-v2.sqpak` | V2 archive with three entries (including an empty payload), SHA-256 digests, metadata and aligned data CRCs. |
+| `worker-v2.sqpak` | V2 archive with one classic worker script (`/worker.js`, `close();`) used to test payload damage after opening the pack. |
 | `basic.sqpak` | Standalone `.sqpak` archive produced from `basic-site/` with `app_name = "basic-site"`. |
 | `basic.document.bin` | Exact `/__squark/document.bin` entry from `basic.sqpak`. |
 | `basic.appended.bin` | Synthetic 128-byte runtime prefix (`SQUARK-FAKE-RUNTIME` repeated) padded to 4096 bytes + `basic.sqpak` + 32-byte `SQPACK\0` trailer with valid IEEE CRC32. |

@@ -40,7 +40,6 @@ impl Harness {
     /// Also counts the reads of `/tick.js`, which a worker's JavaScript makes
     /// with importScripts, so a test sees when that JavaScript stops.
     fn with_ticks(files: &[(&str, &str, &str)]) -> (Self, Arc<AtomicUsize>) {
-        support::initialize_v8();
         let mut files: HashMap<String, (String, Vec<u8>)> = files
             .iter()
             .map(|(path, mime, source)| {
@@ -56,11 +55,16 @@ impl Harness {
             }
             files.get(path).cloned()
         };
+        (Self::with_sources(sources(pack)), ticks)
+    }
+
+    fn with_sources(source: ScriptSources) -> Self {
+        support::initialize_v8();
         let trace = Trace::default();
         let mut runner = DocumentRunner::new(
             options(Instant::now(), true),
             &fixture(&[]),
-            sources(pack),
+            source,
             Box::new(Engine::new(trace.clone())),
             Box::new(Paint(trace)),
             Instant::now,
@@ -68,7 +72,7 @@ impl Harness {
         .unwrap();
         let (sender, wake) = mpsc::channel();
         runner.set_network_wakeup(sender);
-        (Self { runner, wake }, ticks)
+        Self { runner, wake }
     }
 
     fn eval(&mut self, script: &str) -> String {
@@ -212,6 +216,72 @@ fn import_scripts_runs_classic_scripts_in_order_and_throws_network_errors() {
         h.eval("log"),
         r#"[[42,43],["NetworkError","Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at 'http://squark.invalid/missing.js' failed to load.",19],["NetworkError","Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at 'http://squark.invalid/style.css' failed to load.",19],["SyntaxError","Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL 'http://[bad' is invalid.",12]]"#
     );
+}
+
+#[test]
+fn classic_worker_loads_distinguish_pack_damage_from_a_missing_script() {
+    // Failed startup fires a plain Event. Its detailed diagnostic goes to stderr.
+    const CHILD: &str = "SQUARK_TEST_WORKER_PACK_ERRORS";
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "worker_tests::classic_worker_loads_distinguish_pack_damage_from_a_missing_script",
+                "--nocapture",
+            ])
+            .env(CHILD, "1");
+        let output = timeout::output(&mut child, Duration::from_secs(60)).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        for cause in ["entry SHA-256", "truncated pack"] {
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line.contains("/worker.js") && line.contains(cause)),
+                "{stderr}"
+            );
+        }
+        return;
+    }
+
+    for damage in [PackDamage::Checksum, PackDamage::ShortRead] {
+        let expected = match damage {
+            PackDamage::Checksum => "entry SHA-256",
+            PackDamage::ShortRead => "truncated pack",
+        };
+        let mut h = Harness::with_sources(damaged_worker_pack(damage));
+        h.eval(r#"
+            globalThis.log = {};
+            for (const path of ["/missing.js", "/worker.js"]) {
+              new Worker(path).onerror = event => { log[path] = [event.constructor.name, event.type]; };
+            }
+            const importer = URL.createObjectURL(new Blob([`
+              for (const path of ["/missing.js", "/worker.js"]) {
+                try { importScripts("http://squark.invalid" + path); }
+                catch (error) { postMessage([path, error.name, error.code, error.message]); }
+              }
+            `], { type: "text/javascript" }));
+            new Worker(importer).onmessage = ({data: [path, ...error]}) => { log["import" + path] = error; };
+        "#);
+        h.wait_for("Object.keys(log).length === 4");
+        for path in ["/missing.js", "/worker.js"] {
+            assert_eq!(h.eval(&format!("log['{path}']")), r#"["Event","error"]"#);
+            assert_eq!(
+                h.eval(&format!("log['import{path}'].slice(0, 2)")),
+                r#"["NetworkError",19]"#
+            );
+        }
+        assert!(
+            h.eval("log['import/missing.js'][2]")
+                .contains("missing.js' failed to load.")
+        );
+        let message = h.eval("log['import/worker.js'][2]");
+        assert!(
+            message.contains("/worker.js") && message.contains(expected),
+            "{message}"
+        );
+    }
 }
 
 #[test]

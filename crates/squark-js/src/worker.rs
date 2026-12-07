@@ -561,11 +561,16 @@ impl Realm {
             }
         } else {
             match fetch_script(scope, &url, false) {
-                Some((name, source)) => {
+                Ok((name, source)) => {
                     run_classic(scope, &source, &name);
                     self.accepting = true;
                 }
-                None => fail(scope),
+                Err(error) => {
+                    if let ScriptLoadError::Pack(message) = error {
+                        eprintln!("squark-js: {message}");
+                    }
+                    fail(scope);
+                }
             }
         }
     }
@@ -918,37 +923,69 @@ fn load_script(
     let Some(url) = string(scope, args.get(0)).and_then(|url| Url::parse(&url).ok()) else {
         return;
     };
-    if let Some((name, source)) = fetch_script(scope, &url, true)
-        && let Some(name) = v8::String::new(scope, &name)
-        && let Some(source) = v8::String::new(scope, &source)
-    {
-        result.set(v8::Array::new_with_elements(scope, &[name.into(), source.into()]).into());
+    match fetch_script(scope, &url, true) {
+        Ok((name, source)) => {
+            if let Some(name) = v8::String::new(scope, &name)
+                && let Some(source) = v8::String::new(scope, &source)
+            {
+                result
+                    .set(v8::Array::new_with_elements(scope, &[name.into(), source.into()]).into());
+            }
+        }
+        Err(ScriptLoadError::Pack(message)) => {
+            if let Some(message) = v8::String::new(scope, &message) {
+                result.set(message.into());
+            }
+        }
+        Err(ScriptLoadError::Unavailable) => {}
     }
+}
+
+enum ScriptLoadError {
+    Unavailable,
+    Pack(String),
 }
 
 /// Reads a classic script synchronously: an object URL, a data: URL, a
 /// packed file, or an HTTP response. Returns its final URL and source.
-fn fetch_script(scope: &mut PinScope<'_, '_>, url: &Url, import: bool) -> Option<(String, String)> {
+fn fetch_script(
+    scope: &mut PinScope<'_, '_>,
+    url: &Url,
+    import: bool,
+) -> Result<(String, String), ScriptLoadError> {
+    use ScriptLoadError::Unavailable;
+
     let (name, mime, bytes) = match url.scheme() {
         "blob" => {
-            let blob = data::registry(scope).resolve(url.as_str())?;
+            let blob = data::registry(scope)
+                .resolve(url.as_str())
+                .ok_or(Unavailable)?;
             (url.to_string(), None, blob.bytes.to_vec())
         }
         "data" => {
-            let data = data_url::DataUrl::process(url.as_str()).ok()?;
-            (url.to_string(), None, data.decode_to_vec().ok()?.0)
+            let data = data_url::DataUrl::process(url.as_str()).map_err(|_| Unavailable)?;
+            (
+                url.to_string(),
+                None,
+                data.decode_to_vec().map_err(|_| Unavailable)?.0,
+            )
         }
         "http" | "https" if network::is_packed(scope, url) => {
-            let path = loader::pack_path(url).ok()?;
-            let (mime, bytes) = loader::pack_entry(scope, &path).ok()??;
+            let path = loader::pack_path(url).map_err(|_| Unavailable)?;
+            let (mime, bytes) = loader::pack_entry(scope, &path)
+                .map_err(|error| {
+                    ScriptLoadError::Pack(format!("Failed to read packed script {path}: {error}"))
+                })?
+                .ok_or(Unavailable)?;
             (url.to_string(), Some(mime), bytes.into())
         }
         "http" | "https" => {
             let control = Arc::clone(&state(scope).control);
             let (response, body) =
-                network::fetch_blocking(scope, url.clone(), &|| control.is_terminated())?;
+                network::fetch_blocking(scope, url.clone(), &|| control.is_terminated())
+                    .ok_or(Unavailable)?;
             if !(200..300).contains(&response.status) {
-                return None;
+                return Err(Unavailable);
             }
             let mime = response
                 .headers
@@ -958,15 +995,15 @@ fn fetch_script(scope: &mut PinScope<'_, '_>, url: &Url, import: bool) -> Option
                 .unwrap_or_default();
             (response.url, Some(mime), body)
         }
-        _ => return None,
+        _ => return Err(Unavailable),
     };
     if let Some(mime) = mime
         && !script_mime(&mime, import)
     {
-        return None;
+        return Err(Unavailable);
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-    Some((name, String::from_utf8_lossy(bytes).into_owned()))
+    Ok((name, String::from_utf8_lossy(bytes).into_owned()))
 }
 
 /// importScripts needs a JavaScript MIME type. A classic worker script may

@@ -31,7 +31,7 @@ type WorkerHost = TransportHost & URLHost & Parameters<typeof installTiming>[1] 
     workerPost(message: unknown, transfer: ArrayBuffer[]): void;
     workerClose(): void;
     workerReport(error: unknown): void;
-    loadScript(url: string): [url: string, source: string] | undefined;
+    loadScript(url: string): [url: string, source: string] | string | undefined;
     runClassicScript(source: string, url: string): void;
   };
 
@@ -141,6 +141,7 @@ export function installWorkerGlobal(global: Record<PropertyKey, unknown>, host: 
     for (const url of resolved) {
       const script = host.loadScript(url);
       if (script === undefined) throw failure(`The script at '${url}' failed to load.`, "NetworkError");
+      if (typeof script === "string") throw failure(script, "NetworkError");
       host.runClassicScript(script[1], script[0]);
     }
   }

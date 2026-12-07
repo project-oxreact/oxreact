@@ -798,3 +798,15 @@ fn v2_writer_matches_shared_golden_and_inspector_checks_every_digest() {
             .contains("SHA-256")
     );
 }
+
+#[test]
+fn v2_worker_fixture_matches_the_writer() {
+    let mut builder = PackBuilder::new();
+    builder
+        .add_entry("/worker.js", MimeSpec::Builtin(2), b"close();".to_vec())
+        .unwrap();
+    check_or_update_golden(
+        &fixtures_dir().join("worker-v2.sqpak"),
+        &builder.build_v2().unwrap(),
+    );
+}
