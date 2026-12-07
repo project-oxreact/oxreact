@@ -43,6 +43,18 @@ impl<'a> Resources<'a> {
         self.blob_resolver?(url.as_str())
     }
 
+    pub fn contains_packed(self, url: &Url) -> bool {
+        url.origin() == self.document_url.origin()
+            && url.scheme() == self.document_url.scheme()
+            && percent_decode_str(url.path())
+                .decode_utf8()
+                .ok()
+                .is_some_and(|path| {
+                    self.pack
+                        .is_some_and(|pack| pack.entry_mime(&path).is_some())
+                })
+    }
+
     pub fn get(self, url: &Url) -> Option<Resource<'a>> {
         if url.scheme() == "blob" {
             let (bytes, mime) = self.resolve_blob(url)?;
@@ -82,7 +94,7 @@ impl<'a> Resources<'a> {
         let asset = self.pack?.entry(&path)?;
         Some(Resource {
             mime: Cow::Borrowed(asset.mime),
-            bytes: Cow::Borrowed(asset.bytes),
+            bytes: Cow::Owned(asset.bytes.into()),
         })
     }
 }

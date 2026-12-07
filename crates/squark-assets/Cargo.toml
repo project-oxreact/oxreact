@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 avif-parse = "=2.1.0"
 base64 = "0.22"
+bytes = "1"
+ring = "0.17"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 percent-encoding = "2.3"

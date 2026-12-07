@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! Read-only views of version 1 packs and their initial documents.
+//! Read-only views of asset packs and their initial documents.
 
 mod avif;
 mod document;
 mod pack;
 
+pub use bytes::Bytes as AssetBytes;
 pub use document::{InitialDocument, Script};
 pub use pack::{Asset, Pack};
 pub use squark_types::pack::{QuirksMode, ScriptKind};
