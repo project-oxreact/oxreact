@@ -1411,3 +1411,100 @@ fn blank_engines_load_equal_face_ids_against_their_own_base() {
     assert!(events[0].result.is_err());
     await_font(&mut available, 1);
 }
+
+#[test]
+fn frees_only_allocated_canvases_after_their_final_batch() {
+    use squark_types::render::ResourceKey;
+
+    let mut fixture = Fixture::new("");
+    let canvas = fixture.element(BODY, "canvas", &[]);
+    let unused = fixture.element(BODY, "canvas", &[]);
+    let tag = fixture
+        .journal
+        .intern(squark_types::journal::AtomKind::Tag, &units("canvas"))
+        .unwrap();
+    let ns = fixture.ns;
+    let pack = fixture.pack();
+    let (sender, updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), sender).unwrap();
+    let draws = canvas_stream(&[]);
+    let record = |op, a, b, c| Record {
+        op,
+        flags: 0,
+        a,
+        b,
+        c,
+    };
+    let mut flush = |records: &[Record]| {
+        engine.flush(DecodedBatch {
+            records,
+            strings: &[],
+            staged_bytes: &[(1, &draws)],
+        })
+    };
+    let resize = |raw, size| ResourceUpdate::ResizeCanvas {
+        id: NodeId::from_raw(raw),
+        size,
+    };
+    let free = |raw| ResourceUpdate::Free {
+        key: ResourceKey::Canvas(NodeId::from_raw(raw)),
+    };
+    let received = || {
+        updates
+            .try_iter()
+            .map(|message| message.update)
+            .collect::<Vec<_>>()
+    };
+
+    flush(&[
+        record(Opcode::CanvasSize, canvas, 8, 4),
+        record(Opcode::Remove, BODY, canvas, 0),
+    ])
+    .unwrap();
+    assert_eq!(received(), [resize(canvas, [8, 4])]);
+    // The final release is invalid while the second canvas is attached.
+    assert!(
+        flush(&[
+            record(Opcode::Release, canvas, 0, 0),
+            record(Opcode::Release, unused, 0, 0)
+        ])
+        .is_err()
+    );
+    assert!(received().is_empty());
+    flush(&[
+        record(Opcode::Insert, BODY, canvas, 0),
+        record(Opcode::Remove, BODY, canvas, 0),
+    ])
+    .unwrap();
+    assert!(received().is_empty());
+    flush(&[
+        record(Opcode::CanvasSize, canvas, 6, 3),
+        record(Opcode::CanvasSubmit, canvas, 1, draws.len() as u32),
+        record(Opcode::Release, canvas, 0, 0),
+        record(Opcode::Remove, BODY, unused, 0),
+        record(Opcode::Release, unused, 0, 0),
+    ])
+    .unwrap();
+    assert_eq!(
+        received(),
+        [
+            resize(canvas, [6, 3]),
+            ResourceUpdate::SubmitCanvas {
+                id: NodeId::from_raw(canvas),
+                stream: draws.clone().into()
+            },
+            free(canvas)
+        ]
+    );
+    for generation in 1..=32 {
+        let id = NodeId::new(canvas, generation).unwrap().raw();
+        flush(&[
+            record(Opcode::CreateElement, id, tag, ns),
+            record(Opcode::CanvasSize, id, 0, 0),
+            record(Opcode::Release, id, 0, 0),
+        ])
+        .unwrap();
+        assert_eq!(received(), [resize(id, [0, 0]), free(id)]);
+    }
+}
