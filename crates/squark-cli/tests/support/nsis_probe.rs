@@ -3,6 +3,8 @@
 #[allow(dead_code)]
 #[path = "../../../squark-types/src/pack/runtime_hooks.rs"]
 mod runtime_hooks;
+#[path = "v2_capability.rs"]
+mod v2;
 
 fn main() {
     let policy = format!("{:?}", runtime_hooks::RuntimeHooks::current());
