@@ -28,13 +28,15 @@ const [binary, output = path.join(repoRoot, "target/excalidraw/memory")] = proce
 assert.ok(binary, "pass the path to the packed Excalidraw binary");
 assert.equal(process.platform, "linux", "the peak-memory run reads /proc and runs on Linux");
 
+const lavapipe = process.argv.includes("--lavapipe");
+const sampleMemory = lavapipe || process.argv.includes("--samples");
 const work = path.resolve(output);
 fs.mkdirSync(work, { recursive: true });
 const timeline = path.join(work, "timeline.json");
 fs.rmSync(timeline, { force: true });
 // The frame timeline names the adapter the runtime picked. It holds at most
 // 8,192 small samples per kind, well under 1% of the peak measured.
-process.env.SQUARK_FRAME_TIMELINE = timeline;
+if (!lavapipe) process.env.SQUARK_FRAME_TIMELINE = timeline;
 const xdg = fs.mkdtempSync(path.join(work, "xdg-"));
 
 const elements = thousandElements();
@@ -62,10 +64,11 @@ let final = null;
 let children = [];
 const loadStart = loadAverage();
 
-function phase(id) {
+async function phase(id) {
   const status = readProcStatus(pid);
   phases.push({
     id,
+    ...(sampleMemory ? { memory: await driver.driver.request("memory.sample") } : {}),
     vmHwmBytes: status?.vmHwmBytes ?? null,
     vmRssBytes: status?.vmRssBytes ?? null,
     atMs: Number((performance.now() - started).toFixed(1)),
@@ -78,14 +81,19 @@ try {
     binaryPath: path.resolve(binary),
     workDir: work,
     xdgDataHome: xdg,
-    headless: false,
-    gpuAdapter: "hardware",
+    headless: lavapipe,
+    gpuAdapter: lavapipe ? "software" : "hardware",
     timeoutMs: 20_000,
   });
   pid = driver.driver._child?.pid;
   assert.ok(pid, "the runtime has no pid");
   sampler = startSampler(pid);
-  phase("startup");
+  if (lavapipe) {
+    await driver.driver.waitForSelector('[data-testid="main-menu-trigger"]', 60_000);
+    await driver.driver.nextPresented();
+    await sleep(500);
+  }
+  await phase("startup");
 
   const ctx = {
     fs,
@@ -102,7 +110,7 @@ try {
     });
     await step.check(state, ctx);
   }
-  phase("draw");
+  await phase("draw");
 
   // Opening a file over a non-empty scene asks to replace it, so delete
   // everything first, as the e2e flow's open-file step does. Select-all
@@ -131,7 +139,7 @@ try {
     });
     await sleep(300);
   }
-  phase("scenes");
+  await phase("scenes");
 
   await openIntoEmptyScene(largeScene);
   await waitForScene(driver, (state) => elementTypes(state).length === elements.length, {
@@ -147,7 +155,7 @@ try {
     await driver.wheel(640, 400, 0, (Math.floor(index / 30) % 2 === 0 ? 1 : -1) * 38);
   }
   await sleep(500);
-  phase("large-scene");
+  await phase("large-scene");
 
   children = childProcesses(pid);
   final = readProcStatus(pid);
@@ -167,15 +175,19 @@ try {
 // peak is the larger of the two.
 if (final) peak = Math.max(final.vmHwmBytes, sampler?.maxRssBytes ?? 0);
 
-let adapter = null;
-try {
-  adapter = JSON.parse(fs.readFileSync(timeline, "utf8")).adapter ?? null;
-} catch {
-  reasons.push("the runtime wrote no frame timeline");
+let adapter = phases[0]?.memory?.gpu?.adapter ?? null;
+if (!lavapipe) {
+  try {
+    adapter = JSON.parse(fs.readFileSync(timeline, "utf8")).adapter ?? null;
+  } catch {
+    reasons.push("the runtime wrote no frame timeline");
+  }
 }
 
 const summary = {
   peakBytes: peak,
+  sampleMemory,
+  lavapipe,
   method: peak === null ? null : PEAK_METHOD,
   vmHwmBytes: final?.vmHwmBytes ?? null,
   sampledMaxRssBytes: sampler?.maxRssBytes ?? null,

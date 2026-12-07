@@ -917,6 +917,8 @@ fn channel_coalesces_ticks_and_dispatches_test_control() {
     let (send, receive) = mpsc::channel();
     let (eval_tx, eval_rx) = mpsc::channel();
     let (rect_tx, rect_rx) = mpsc::channel();
+    let (heap_tx, heap_rx) = mpsc::channel();
+    send.send(DocumentTask::HeapSample(heap_tx)).unwrap();
     send.send(tick(origin, 1, 1).into()).unwrap();
     send.send(tick(origin, 2, 2).into()).unwrap();
     send.send(DocumentTask::Eval {
@@ -936,6 +938,10 @@ fn channel_coalesces_ticks_and_dispatches_test_control() {
             send.send(DocumentTask::Shutdown).unwrap();
         })
         .unwrap();
+    let heap = heap_rx.try_recv().unwrap();
+    assert!(heap["usedBytes"].as_u64().unwrap() > 0);
+    assert!(heap["totalBytes"].as_u64() >= heap["usedBytes"].as_u64());
+    assert!(!heap["spaces"].as_array().unwrap().is_empty());
     assert_eq!(frames, [FrameId(2)]);
     assert_eq!(eval_rx.try_recv().unwrap().unwrap(), "\"complete\"");
     assert_eq!(rect_rx.try_recv().unwrap().unwrap(), Some(RECT));

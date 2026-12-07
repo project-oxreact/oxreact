@@ -35,6 +35,7 @@ import {
   resolveRuntime,
   squarkBin,
 } from "./build.mjs";
+import { findLavapipeIcd } from "../../../scripts/lavapipe.mjs";
 import { COLD_CACHE_ENV, MEMORY_LIMIT_BYTES, MEMORY_RUNS, formatMemoryRun, formatMemorySeries } from "./memory.mjs";
 import { repoRelative } from "./platform.mjs";
 import {
@@ -476,15 +477,17 @@ export async function measurePan({ binary, runs = 3, reportOnly = false, timeout
  * Runs one driver command in a nested Hyprland and returns the summary.json
  * it wrote into `runDir`, or throws with the tail of its output.
  */
-async function runNested(command, { runDir, hz = 60, timeoutMs = 240_000, label, env = {} }) {
+async function runDriver(command, { runDir, hz = 60, timeoutMs = 240_000, label, env = {}, headless = false }) {
   fs.mkdirSync(runDir, { recursive: true });
   const summaryPath = path.join(runDir, "summary.json");
   fs.rmSync(summaryPath, { force: true });
-  const childEnv = { ...process.env, ...env };
+  const childEnv = { ...process.env };
   // Never inherit a lavapipe ICD when measuring on the hardware adapter.
   delete childEnv.VK_ICD_FILENAMES;
   delete childEnv.VK_DRIVER_FILES;
-  const args = [
+  Object.assign(childEnv, env);
+  const seconds = String(Math.floor(timeoutMs / 1000) - 30);
+  const args = headless ? ["--kill-after=5", seconds, ...command] : [
     "--hz", String(hz),
     "--size", "1280x800",
     "--timeout", String(Math.floor(timeoutMs / 1000) - 30),
@@ -493,7 +496,7 @@ async function runNested(command, { runDir, hz = 60, timeoutMs = 240_000, label,
   ];
   const { code, text } = await new Promise((resolve, reject) => {
     let output = "";
-    const child = spawn(nestedScriptPath, args, { cwd: repoRoot, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(headless ? "timeout" : nestedScriptPath, args, { cwd: repoRoot, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       reject(new Error(`${label} timed out after ${timeoutMs} ms:\n${output.slice(-1500)}`));
@@ -535,8 +538,8 @@ function assertMeasureScope() {
  * With `cold`, the drivers' shader disk caches are off and the series is
  * report-only: it carries no limit and no verdict.
  */
-export async function measureMemory({ binary, runs = MEMORY_RUNS, limitBytes = MEMORY_LIMIT_BYTES, cold = false } = {}) {
-  if (!windowed) {
+export async function measureMemory({ binary, runs = MEMORY_RUNS, limitBytes = MEMORY_LIMIT_BYTES, cold = false, lavapipe = false, samples = false } = {}) {
+  if (!windowed && !lavapipe) {
     return { status: "not-run", reason: "set SQUARK_WINDOW_TESTS=1 to open windows for the measurement" };
   }
   if (process.platform !== "linux") {
@@ -546,17 +549,33 @@ export async function measureMemory({ binary, runs = MEMORY_RUNS, limitBytes = M
   const runtime = resolveRuntime();
   const formatted = [];
   for (let run = 1; run <= runs; run += 1) {
-    const runDir = path.join(workDir, cold ? "memory-cold" : "memory", `run-${run}`);
-    const summary = await runNested(["node", memoryDriverPath, binary, runDir], {
-      runDir,
-      label: `${cold ? "cold-cache memory" : "memory"} run ${run}`,
-      env: cold ? COLD_CACHE_ENV : {},
-    });
-    formatted.push(formatMemoryRun(summary));
+    const runDir = path.join(workDir, lavapipe ? "memory-lavapipe" : cold ? "memory-cold" : "memory", `run-${run}`);
+    const env = cold ? { ...COLD_CACHE_ENV } : {};
+    const command = ["node", memoryDriverPath, binary, runDir];
+    if (lavapipe) {
+      const icd = findLavapipeIcd();
+      if (!icd) {
+        formatted.push(formatMemoryRun({ invalidReasons: ["lavapipe ICD unavailable"] }));
+        continue;
+      }
+      env.VK_DRIVER_FILES = env.VK_ICD_FILENAMES = icd;
+      command.push("--lavapipe");
+    }
+    if (samples) command.push("--samples");
+    try {
+      const summary = await runDriver(command, {
+        runDir, label: `memory run ${run}`, headless: lavapipe, env,
+      });
+      formatted.push(formatMemoryRun(summary));
+    } catch (error) {
+      formatted.push(formatMemoryRun({ invalidReasons: [error.message] }));
+    }
   }
   return formatMemorySeries(formatted, {
     limitBytes,
-    reportOnly: cold,
+    reportOnly: cold || lavapipe,
+    cold,
+    headless: lavapipe,
     cpuWeight,
     binary: { path: repoRelative(repoRoot, binary), bytes: fs.statSync(binary).size },
     runtime: { path: repoRelative(repoRoot, runtime.path), profile: runtime.profile, bytes: runtime.bytes },
@@ -594,7 +613,7 @@ export async function measureTyping({ binary, runs = TYPING_RUNS, limitMs = TYPI
     runsByTarget[target] = [];
     for (let run = 1; run <= runs; run += 1) {
       const runDir = path.join(workDir, "typing", target, `run-${run}`);
-      const summary = await runNested(commands[target](runDir), {
+      const summary = await runDriver(commands[target](runDir), {
         runDir,
         hz: TYPING_REFRESH_HZ,
         timeoutMs: 180_000,
@@ -614,7 +633,8 @@ export async function measureTyping({ binary, runs = TYPING_RUNS, limitMs = TYPI
 /** Which measurements a command line selects: the flags named, or all four. */
 export function selectedMeasurements(args) {
   const named = ["startup", "pan", "memory", "typing"].filter((name) => args.includes(`--${name}`));
-  const cold = args.includes("--memory-cold") ? ["memory-cold"] : [];
+  if (!named.includes("memory") && args.includes("--memory-samples")) named.push("memory");
+  const cold = ["memory-cold", "memory-lavapipe"].filter((name) => args.includes(`--${name}`));
   // --memory-cold alone selects only itself; with no flag at all, the four.
   if (named.length === 0 && cold.length === 0) return new Set(["startup", "pan", "memory", "typing"]);
   return new Set([...named, ...cold]);
@@ -684,7 +704,7 @@ if (isMain) {
   }
 
   if (selected.has("memory")) {
-    const memory = await measureMemory({ binary: nativeBinary, runs: runCount(args, "--memory-runs", MEMORY_RUNS) });
+    const memory = await measureMemory({ binary: nativeBinary, samples: args.includes("--memory-samples"), runs: runCount(args, "--memory-runs", MEMORY_RUNS) });
     fs.writeFileSync(path.join(resultsDir, "memory.json"), `${JSON.stringify(memory, null, 2)}\n`);
     if (memory.status === "measured") {
       for (const run of memory.samples) {
@@ -702,6 +722,13 @@ if (isMain) {
     } else {
       console.log(`memory: ${memory.reason}`);
     }
+  }
+
+  if (selected.has("memory-lavapipe")) {
+    const report = await measureMemory({ binary: nativeBinary, runs: runCount(args, "--memory-runs", MEMORY_RUNS), lavapipe: true });
+    fs.writeFileSync(path.join(resultsDir, "memory-lavapipe.json"), `${JSON.stringify(report, null, 2)}\n`);
+    console.log("memory-lavapipe:", report.valid ? `${report.medianPeakMiB} MiB (report only)` : report.invalidReasons ?? report.reason);
+    if (report.status === "measured" && !report.valid) failed = true;
   }
 
   if (selected.has("memory-cold")) {

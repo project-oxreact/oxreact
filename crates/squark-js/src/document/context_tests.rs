@@ -353,3 +353,27 @@ fn window_turns_drive_live_children_and_discard_retired_work() {
     runner.run_ready().unwrap();
     assert_eq!(redraws.lock().unwrap().len(), 3);
 }
+
+#[test]
+fn heap_observations_only_return_real_work_or_the_original_timeout() {
+    use super::{DocumentTask, receive_work};
+    use std::{sync::mpsc, time::Duration};
+    let (tx, rx) = mpsc::channel();
+    let (samples, replies) = mpsc::channel();
+    for _ in 0..2 {
+        tx.send(DocumentTask::HeapSample(samples.clone())).unwrap();
+    }
+    tx.send(DocumentTask::WorkerReady).unwrap();
+    let work = receive_work(&rx, None, || serde_json::json!(17)).unwrap();
+    assert!(matches!(work, DocumentTask::WorkerReady));
+    assert_eq!(replies.try_iter().collect::<Vec<_>>(), [17, 17]);
+
+    tx.send(DocumentTask::HeapSample(samples)).unwrap();
+    tx.send(DocumentTask::WorkerReady).unwrap();
+    assert!(matches!(
+        receive_work(&rx, Some(Duration::ZERO), || serde_json::json!(18)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert_eq!(replies.try_recv().unwrap(), 18);
+    assert!(matches!(rx.try_recv().unwrap(), DocumentTask::WorkerReady));
+}

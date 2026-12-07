@@ -32,7 +32,7 @@ use squark_types::{
         DocumentEngine, FaceId, IntersectionEntry, MediaState, Query, QueryValue, ResizeDelivery,
         SelectMode,
     },
-    host::{HostError, HostValue, InputTask},
+    host::{HostError, HostValue, InputTask, WindowVisibilityUpdate},
     pack::{DOCUMENT_HEADER_SIZE, DocumentHeader, ScriptKind},
     render::{FrameDemand, FrameFocus, FrameId, FramePainter, FrameRequest, FrameTick, Viewport},
 };
@@ -167,6 +167,8 @@ pub enum DocumentTask {
         focused: bool,
         visible: bool,
     },
+    /// Native visibility for isolate memory management.
+    WindowVisibility(WindowVisibilityUpdate),
     /// The user activated a menu command (`MenuItem::Command`'s id), by its
     /// item or its accelerator.
     Menu(String),
@@ -181,6 +183,7 @@ pub enum DocumentTask {
         coordinates: Option<Arc<dyn squark_types::render::InputCoordinates>>,
         reply: Option<Sender<Result<InputResult, DocumentError>>>,
     },
+    HeapSample(Sender<serde_json::Value>),
     Eval {
         script: String,
         reply: Sender<Result<String, DocumentError>>,
@@ -190,6 +193,32 @@ pub enum DocumentTask {
         reply: Sender<Result<Option<Rect>, DocumentError>>,
     },
     Shutdown,
+}
+
+/// Heap observations do not wake the document or move its next deadline.
+fn receive_work(
+    receiver: &Receiver<DocumentTask>,
+    wait: Option<Duration>,
+    mut sample: impl FnMut() -> serde_json::Value,
+) -> Result<DocumentTask, RecvTimeoutError> {
+    let start = Instant::now();
+    loop {
+        let message = match wait {
+            Some(wait) => receiver.recv_timeout(wait.saturating_sub(start.elapsed()))?,
+            None => receiver
+                .recv()
+                .map_err(|_| RecvTimeoutError::Disconnected)?,
+        };
+        match message {
+            DocumentTask::HeapSample(reply) => {
+                let _ = reply.send(sample());
+                if wait.is_some_and(|wait| start.elapsed() >= wait) {
+                    return Err(RecvTimeoutError::Timeout);
+                }
+            }
+            work => return Ok(work),
+        }
+    }
 }
 
 impl From<FrameTick> for DocumentTask {
@@ -291,6 +320,7 @@ pub struct DocumentRunner<'engine> {
     drop_document: Option<squark_types::DocumentId>,
     window_active: bool,
     window_visible: bool,
+    memory_visibility: WindowVisibilityUpdate,
     next_caret_blink: Option<Instant>,
     next_turn: usize,
     wake_sender: Option<Sender<DocumentTask>>,
@@ -426,6 +456,7 @@ impl<'engine> DocumentRunner<'engine> {
             drop_document: None,
             window_active: true,
             window_visible: true,
+            memory_visibility: WindowVisibilityUpdate::default(),
             next_caret_blink: None,
             next_turn: 0,
             wake_sender: None,
@@ -529,10 +560,7 @@ impl<'engine> DocumentRunner<'engine> {
         loop {
             self.shutdown.check()?;
             let wait = self.next_wakeup();
-            let first = match wait {
-                Some(wait) => receiver.recv_timeout(wait),
-                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            };
+            let first = receive_work(receiver, wait, || self.isolate.heap_sample());
             match first {
                 Ok(message) => {
                     messages.push_back(message);
@@ -566,9 +594,19 @@ impl<'engine> DocumentRunner<'engine> {
             if tick.is_some() || media.is_some() {
                 self.update_viewport(tick, media)?;
             }
+            let mut only_visibility = !messages.is_empty();
             while !messages.is_empty() {
                 self.shutdown.check()?;
                 let message = messages.pop_front().unwrap();
+                if let DocumentTask::HeapSample(reply) = message {
+                    let _ = reply.send(self.isolate.heap_sample());
+                    continue;
+                }
+                if let DocumentTask::WindowVisibility(update) = message {
+                    self.memory_visibility.receive(update);
+                    continue;
+                }
+                only_visibility = false;
                 if let DocumentTask::Input {
                     task,
                     reply,
@@ -654,7 +692,10 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::QueryRect { selector, reply } => {
                         let _ = reply.send(self.query_rect(&selector));
                     }
-                    DocumentTask::Shutdown | DocumentTask::Input { .. } => unreachable!(),
+                    DocumentTask::Shutdown
+                    | DocumentTask::Input { .. }
+                    | DocumentTask::HeapSample(_)
+                    | DocumentTask::WindowVisibility(_) => unreachable!(),
                 }
             }
             if let Some(tick) = tick {
@@ -666,7 +707,9 @@ impl<'engine> DocumentRunner<'engine> {
                     self.with_realm(|scope, _| loader::persist_startup_cache(scope));
                 }
                 last_sequence = Some(tick.sequence);
-            } else {
+            } else if !only_visibility || self.next_wakeup() == Some(Duration::ZERO) {
+                // A visibility hint alone creates no JS turn. Timers that
+                // came due while receiving it still get their normal turn.
                 if pending.is_some() {
                     self.realm.demand.request_frame();
                 }

@@ -58,6 +58,28 @@ impl<'engine> DocumentIsolate<'engine> {
         }
     }
 
+    pub(super) fn heap_sample(&mut self) -> serde_json::Value {
+        let heap = self.v8.get_heap_statistics();
+        let spaces: Vec<_> = (0..self.v8.number_of_heap_spaces())
+            .filter_map(|index| self.v8.get_heap_space_statistics(index))
+            .map(|space| {
+                serde_json::json!({
+                    "name": space.space_name().to_string_lossy(),
+                    "usedBytes": space.space_used_size(),
+                    "totalBytes": space.space_size(),
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "scope": "document isolate",
+            "usedBytes": heap.used_heap_size(),
+            "totalBytes": heap.total_heap_size(),
+            "physicalBytes": heap.total_physical_size(),
+            "externalBytes": heap.external_memory(),
+            "spaces": spaces,
+        })
+    }
+
     pub(super) fn handle(&self) -> v8::IsolateHandle {
         self.v8.thread_safe_handle()
     }

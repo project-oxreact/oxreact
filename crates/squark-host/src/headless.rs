@@ -381,6 +381,7 @@ impl Session {
                     });
                     control::send(reply, result);
                 }
+                Request::MemorySample {} => control::memory_sample(&self.gpu, &self.tasks, reply),
                 Request::WindowList {} => control::send(
                     reply,
                     Ok(json!({"windows": [{

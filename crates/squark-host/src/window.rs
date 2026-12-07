@@ -37,7 +37,7 @@ use squark_js::{
 use squark_paint::HitSnapshot;
 use squark_types::{
     Size,
-    host::{AppWindowId, Input, InputTask},
+    host::{AppWindowId, Input, InputTask, WindowVisibilityUpdate},
     native::{NativeDispatcher, OpenWindowReply, WindowOp, WindowOptions},
     render::{FrameTick, Viewport, WindowFrameId},
 };
@@ -603,6 +603,7 @@ enum Command {
     #[cfg(windows)]
     WakeRender,
     Occluded,
+    WindowVisibility(WindowVisibilityUpdate),
     Demand,
     Input {
         task: InputTask,
@@ -618,6 +619,7 @@ enum Command {
     },
     NextPresented(PresentationProbe),
     Screenshot(Capture),
+    MemorySample(mpsc::Sender<Reply>),
     ReadCanvas(crate::canvas::ReadCanvas),
     Committed,
     Stop,
@@ -2007,6 +2009,7 @@ fn run_render(
     let mut presented = false;
     let mut retry_start = None;
     let mut document_redraw = false;
+    let mut memory_visibility = WindowVisibilityUpdate::default();
     let mut wake_after_latch = false;
     let mut idle = None;
     let mut presentations: VecDeque<PresentedFrame> = VecDeque::new();
@@ -2067,6 +2070,7 @@ fn run_render(
                     break;
                 }
             }
+            Ok(Command::WindowVisibility(update)) => memory_visibility.receive(update),
             Ok(Command::Occluded) => {
                 on_screen = false;
                 retry_start = None;
@@ -2138,6 +2142,10 @@ fn run_render(
                     request_frame = !channel.busy();
                 }
             }
+            Ok(Command::MemorySample(reply)) => gpu
+                .as_mut()
+                .unwrap()
+                .with_scene(|scene| control::memory_sample(scene, channel.sender(), reply)),
             Ok(Command::Screenshot(next)) => {
                 request_frame = current_viewport_frame(pipeline, viewport).is_none();
                 capture = Some(next);
