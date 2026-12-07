@@ -3,8 +3,9 @@ name: Release
 
 # Builds the stripped squark and squark-runtime for every npm platform package,
 # stages and verifies all nine packages (scripts/npm/README.md), and
-# publishes them on a version tag. A manual run builds, stages and verifies
-# without publishing unless `publish` is ticked.
+# publishes them on a version tag, after publishing the native API crates to
+# crates.io. A manual run builds, stages and verifies without publishing
+# unless `publish` is ticked.
 on:
   push:
     tags: ["v*"]
@@ -219,12 +220,47 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  crates:
+    name: Publish the native API crates to crates.io
+    needs: native-consumer
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.98.1"
+      # squark-native requires squark-native-macros at its exact version, so
+      # the macros go first; cargo publish returns once the version is in the
+      # index. A version crates.io already has is skipped, so a failed release
+      # can run again. The token needs the publish-new scope for a crate's
+      # first release and publish-update after that (scripts/npm/README.md).
+      - name: Publish squark-native-macros, then squark-native
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          version="$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "squark-native") | .version')"
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME does not match crate version $version"; exit 1; }
+          for crate in squark-native-macros squark-native; do
+            if curl --silent --fail --head --location --retry 3 \
+                "https://static.crates.io/crates/$crate/$crate-$version.crate" > /dev/null; then
+              echo "$crate $version is already on crates.io"
+              continue
+            fi
+            cargo publish --locked -p "$crate"
+          done
+
   publish:
     name: Stage, verify and publish
-    needs: [native-consumer, source-assets]
+    needs: [native-consumer, source-assets, crates]
     if: >-
       ${{ !cancelled() && needs.native-consumer.result == 'success' &&
-          (needs.source-assets.result == 'success' || needs.source-assets.result == 'skipped') }}
+          (needs.source-assets.result == 'success' || needs.source-assets.result == 'skipped') &&
+          (needs.crates.result == 'success' || needs.crates.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

@@ -57,17 +57,27 @@ node scripts/native/check-packages.mjs
 ```
 
 This packages both public crates, runs Cargo's publication dry run and
-compiles a registry consumer. For the actual release, the maintainer
-publishes `squark-native-macros` first, waits for its exact version on
-crates.io, then publishes `squark-native` at the same version. The tagged
-workflow attaches the source archive and checksum to the GitHub release
-after the consumer checks pass. A retry compares existing asset bytes.
+compiles a registry consumer. For the actual release, once the consumer
+checks pass, the tagged workflow publishes `squark-native-macros` and then
+`squark-native` at the same version, skipping a version crates.io already
+has (see [crates.io credentials](#cratesio-credentials)), and attaches the
+source archive and checksum to the GitHub release. A retry compares
+existing asset bytes.
 Actual npm publication, including a manual run with `publish` enabled,
 checks the public release download and availability of both crates first.
 A manual dry run retains the artifacts in Actions.
 
 The repository must be public when the workflow publishes: npm records
 provenance only for public source repositories.
+
+### crates.io credentials
+
+The `crates` job publishes with the `CARGO_REGISTRY_TOKEN` repository
+secret, an API token from crates.io scoped to `squark-native` and
+`squark-native-macros`. The first release of a crate needs the
+`publish-new` scope, which makes the token's owner the crate's owner; later
+releases need only `publish-update`, so replace the token after the first
+one. Give it a short expiry and renew it before each release.
 
 ### npm credentials
 
