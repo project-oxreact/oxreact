@@ -200,6 +200,10 @@ impl<'engine> DocumentIsolate<'engine> {
         Ok((id, painter.next_caret_blink()))
     }
 
+    pub(super) fn memory_pressure(&mut self, level: v8::MemoryPressureLevel) {
+        self.v8.memory_pressure_notification(level);
+    }
+
     pub(super) fn retire(&mut self, mut realm: Realm) {
         let key = realm.key;
         self.enter(&mut realm, |scope, _| {
@@ -213,6 +217,10 @@ impl<'engine> DocumentIsolate<'engine> {
             scope.clear_context_slots();
         });
         self.bridges.remove(&key);
+        drop(realm);
+        // A surviving cross-realm reference can still refer to this context.
+        self.v8
+            .context_disposed_notification(v8::ContextDependants::SomeDependants);
     }
 }
 

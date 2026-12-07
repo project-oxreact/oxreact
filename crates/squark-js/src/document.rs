@@ -8,6 +8,7 @@ mod context_tests;
 mod frame_messages;
 mod frame_viewport;
 mod frames;
+mod memory;
 mod menu;
 pub use menu::MenuDocument;
 mod scheduling;
@@ -555,18 +556,28 @@ impl<'engine> DocumentRunner<'engine> {
         messages: &mut VecDeque<DocumentTask>,
         committed: &mut impl FnMut(FrameResult),
     ) -> Result<(), DocumentError> {
+        let mut idle_pumps = memory::IdlePumps::after(Instant::now());
         let mut last_sequence = None;
         let mut pending: Option<QueuedInput> = None;
         loop {
             self.shutdown.check()?;
-            let wait = self.next_wakeup();
+            let app_wait = self.next_wakeup();
+            let before_wait = Instant::now();
+            let wait = app_wait
+                .into_iter()
+                .chain(idle_pumps.wait(before_wait))
+                .min();
             let first = receive_work(receiver, wait, || self.isolate.heap_sample());
             match first {
                 Ok(message) => {
                     messages.push_back(message);
                     messages.extend(receiver.try_iter().take(MAX_TASKS - 1));
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                // A sample may have arrived just as the deadline expired.
+                // Deliver queued input and shutdown ahead of maintenance.
+                Err(RecvTimeoutError::Timeout) => {
+                    messages.extend(receiver.try_iter().take(MAX_TASKS))
+                }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
             if messages
@@ -594,7 +605,7 @@ impl<'engine> DocumentRunner<'engine> {
             if tick.is_some() || media.is_some() {
                 self.update_viewport(tick, media)?;
             }
-            let mut only_visibility = !messages.is_empty();
+            let mut only_hints = true;
             while !messages.is_empty() {
                 self.shutdown.check()?;
                 let message = messages.pop_front().unwrap();
@@ -603,10 +614,16 @@ impl<'engine> DocumentRunner<'engine> {
                     continue;
                 }
                 if let DocumentTask::WindowVisibility(update) = message {
-                    self.memory_visibility.receive(update);
+                    if let Some(level) =
+                        memory::visibility_pressure(&mut self.memory_visibility, update)
+                    {
+                        self.isolate.memory_pressure(level);
+                        // A pressure change can post marking work on a previously quiet window.
+                        idle_pumps = memory::IdlePumps::after(Instant::now());
+                    }
                     continue;
                 }
-                only_visibility = false;
+                only_hints = false;
                 if let DocumentTask::Input {
                     task,
                     reply,
@@ -707,14 +724,18 @@ impl<'engine> DocumentRunner<'engine> {
                     self.with_realm(|scope, _| loader::persist_startup_cache(scope));
                 }
                 last_sequence = Some(tick.sequence);
-            } else if !only_visibility || self.next_wakeup() == Some(Duration::ZERO) {
-                // A visibility hint alone creates no JS turn. Timers that
-                // came due while receiving it still get their normal turn.
+            } else if only_hints && app_wait.is_none_or(|wait| before_wait.elapsed() < wait) {
+                if idle_pumps.take_due(Instant::now()) {
+                    self.pump_idle_v8()?;
+                }
+                continue;
+            } else {
                 if pending.is_some() {
                     self.realm.demand.request_frame();
                 }
                 self.run_ready()?;
             }
+            idle_pumps = memory::IdlePumps::after(Instant::now());
         }
     }
 

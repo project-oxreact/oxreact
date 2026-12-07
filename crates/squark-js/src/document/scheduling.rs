@@ -84,21 +84,41 @@ impl<'engine> DocumentRunner<'engine> {
         true
     }
 
-    pub(super) fn run_tasks(&mut self, deadline: Instant) -> Result<(), DocumentError> {
-        self.shutdown.check()?;
+    fn pump_v8(&mut self, deadline: Instant) -> bool {
         self.with_realm(|scope, realm| {
             let platform = v8::V8::get_current_platform();
+            let mut ran_task = false;
             for _ in 0..MAX_TASKS {
                 if !v8::Platform::pump_message_loop(&platform, scope, false) {
                     break;
                 }
+                ran_task = true;
                 scope.perform_microtask_checkpoint();
                 if (realm.clock)() >= deadline {
                     break;
                 }
             }
-        });
-        self.sync_frame_tree();
+            ran_task
+        })
+    }
+
+    pub(super) fn pump_idle_v8(&mut self) -> Result<(), DocumentError> {
+        self.shutdown.check()?;
+        if self.pump_v8((self.realm.clock)() + TASK_BUDGET) {
+            // A finalizer or microtask may have journalled a DOM mutation.
+            // Only request a frame for an actual change.
+            for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+                self.isolate.enter(realm, |scope, realm| {
+                    realm.request_frame_if_needed(scope);
+                });
+            }
+        }
+        self.shutdown.check()
+    }
+
+    pub(super) fn run_tasks(&mut self, deadline: Instant) -> Result<(), DocumentError> {
+        self.shutdown.check()?;
+        self.pump_v8(deadline);
         let count = 1 + self.children.len();
         let limit = (MAX_TASKS / count).max(1);
         let first = self.next_turn % count;
