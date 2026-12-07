@@ -52,7 +52,7 @@ pub(super) struct DocumentIsolate<'engine> {
 impl<'engine> DocumentIsolate<'engine> {
     pub(super) fn new() -> Self {
         Self {
-            v8: v8::Isolate::new(Default::default()),
+            v8: v8::Isolate::new(crate::isolate_params()),
             bridges: BTreeMap::new(),
             frames: None,
         }
