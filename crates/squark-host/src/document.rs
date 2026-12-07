@@ -168,11 +168,18 @@ pub(crate) fn open_pack(path: &Path) -> Result<Pack, HostError> {
         .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))
 }
 
+fn v8_worker_count(available_cpus: usize) -> u32 {
+    available_cpus.saturating_sub(1).clamp(1, 2) as u32
+}
+
 pub(crate) fn initialize_v8() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
+        let cpus = thread::available_parallelism().map_or(1, |n| n.get());
+        let platform = v8::new_default_platform(v8_worker_count(cpus), false);
+        v8::V8::initialize_platform(platform.make_shared());
         v8::V8::initialize();
+        squark_layout::configure_worker_pool(cpus);
     });
 }
 
@@ -508,6 +515,11 @@ mod tests {
         Size,
         render::{FrameTick, Viewport, resource_channel},
     };
+
+    #[test]
+    fn v8_workers_leave_room_for_foreground_threads() {
+        assert_eq!([1, 2, 3, 4, 32].map(v8_worker_count), [1, 1, 2, 2, 2]);
+    }
 
     #[test]
     fn resolves_pack_entries_against_the_declared_dev_origin() {
