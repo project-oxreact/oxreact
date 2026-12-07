@@ -221,19 +221,26 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:SQUAR
         receipt.unlink()
         run(v2, "/S", env=env)
         assert not receipt.exists()
+        # A hold that ends within the idle check's retries does not refuse the
+        # install, even with no /WAITPID.
+        with hold(installed, ready, 3000):
+            run(v2, "/S", env=env)
+        assert not receipt.exists()
         dev_args = list(cli_args)
         dev_args[dev_args.index("--out") + 1] = project / "dev.exe"
         run(cli, *dev_args, "--no-installer", "--developer-hooks")
         assert run(project / "dev.exe") == "Enabled"
-        run(uninstaller, "/S")
-        wait_for("Wait for uninstall and shortcut removal", lambda: not uninstaller.exists() and not link.exists())
+        # The uninstaller's own idle check outlasts a brief hold too.
+        with hold(installed, ready, 3000):
+            run(uninstaller, "/S")
+            wait_for("Wait for uninstall and shortcut removal", lambda: not uninstaller.exists() and not link.exists())
         assert not installed.exists() and marker.read_text() == "preserve"
         assert extra.read_text() == "keep in place"
         reg("query", arp, expect=1)
         reg("query", classes + scheme + r"\shell\open\command", expect=1)
         assert "preserve" in reg("query", classes + scheme, "/v", "ThirdParty")
         assert "other.exe" in reg("query", classes + other + r"\shell\open\command", "/ve")
-        print("verified install, hook modes, locked upgrade, bounded PID wait, relaunch, ownership and uninstall")
+        print("verified install, hook modes, locked upgrade, brief holds, bounded PID wait, relaunch, ownership and uninstall")
         if signed:
             print("verified three Authenticode signatures, signed pack inspection, tamper rejection and shortcut AUMID")
     finally:
