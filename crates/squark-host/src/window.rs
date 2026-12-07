@@ -1698,7 +1698,8 @@ impl Threads {
         } else {
             None
         };
-        let (document, render, hits) = pipeline::connect();
+        let (document, render, hits) =
+            pipeline::connect(pipeline::StartupReplay::UntilFirstPresent);
         let pending_canvas = document.pending_canvas();
         let shutdown = DocumentShutdown::default();
         let document_thread = Arc::new(Mutex::new(None));
