@@ -2215,7 +2215,6 @@ fn run_render(
         if let Some(sample) = &mut trace {
             sample.deadline_wake = deadline_wake;
         }
-        idle_trim.activity(Instant::now());
         let adopt_result = {
             let _startup = (!presented)
                 .then(|| squark_gpu::StartupSpan::new("first-resource-drain-and-latch"));
@@ -2300,6 +2299,9 @@ fn run_render(
         }
         let encode = start.elapsed();
         timeline.encoded(&mut trace, encoded);
+        // Ticks alone do not count: an app's rAF loop keeps them coming while
+        // nothing on screen changes.
+        idle_trim.frame(Instant::now(), encoded);
         // A frame whose pixels are already on screen presents nothing, so an
         // idle rAF loop does not make the compositor redraw the window.
         // Test control still sees presentations while it waits for them.
