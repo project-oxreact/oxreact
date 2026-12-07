@@ -113,13 +113,26 @@ invalid:
 finished:
 FunctionEnd
 
+; A process that has just exited can hold its executable a moment longer, so
+; retry the exclusive open every 100 ms for 5 s before refusing.
 !macro CheckIdle PREFIX
 Function ${PREFIX}CheckIdle
+  Push $0
+  Push $1
   IfFileExists "${APP}" 0 idle
+  StrCpy $1 50
+retry:
   System::Call 'kernel32::CreateFileW(w "${APP}",i 0x40000000,i0,p0,i3,i0,p0)p.r0'
-  StrCmp $0 -1 locked
+  StrCmp $0 -1 0 opened
+  IntCmp $1 0 locked
+  IntOp $1 $1 - 1
+  Sleep 100
+  Goto retry
+opened:
   System::Call 'kernel32::CloseHandle(p r0)'
 idle:
+  Pop $1
+  Pop $0
   Return
 locked:
   SetErrorLevel 32

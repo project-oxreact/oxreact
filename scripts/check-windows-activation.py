@@ -39,6 +39,9 @@ user.EnumWindows.argtypes = [enum_proc, W.LPARAM]
 user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
 user.GetWindowTextLengthW.argtypes = [W.HWND]
 user.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, C.c_int]
+files = C.WinDLL("kernel32", use_last_error=True)
+files.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, W.LPVOID, W.DWORD, W.DWORD, W.HANDLE]
+files.CreateFileW.restype = W.HANDLE
 
 
 @contextmanager
@@ -167,6 +170,50 @@ class FinishReceipt(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+def exclusive_open_error(path):
+    """Open a file as the uninstaller's idle check does. Return 0 or the Windows error."""
+    handle = files.CreateFileW(str(path), 0x40000000, 0, None, 3, 0, None)
+    if handle == W.HANDLE(-1).value:
+        return C.get_last_error()
+    _winapi.CloseHandle(handle)
+    return 0
+
+
+def report_failed_uninstall(installed, scheme):
+    """Print what could have stopped the silent uninstaller, which reports no exit code."""
+    command = """
+$found = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and (
+    $_.ExecutablePath.StartsWith($env:SQ_TEST_ROOT, [StringComparison]::OrdinalIgnoreCase) -or
+    $_.ExecutablePath -like '*\\~nsu*') })
+"Processes from the install directory or an NSIS uninstaller copy: $($found.Count)"
+$found | ForEach-Object {
+    "  PID $($_.ProcessId) parent $($_.ParentProcessId): $($_.ExecutablePath) | $($_.CommandLine)" }
+"""
+    try:
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                       env=dict(os.environ, SQ_TEST_ROOT=str(installed.parent) + os.sep), timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"Could not list processes: {error}", flush=True)
+    left = sorted(str(path.relative_to(installed.parent)) for path in installed.parent.rglob("*"))
+    print(f"Files left in the install directory: {left!a}", flush=True)
+    # The uninstaller removes registrations only after its idle check passes.
+    try:
+        registry_value(scheme + r"\shell\open\command")
+        print("The URL scheme is still registered.", flush=True)
+    except FileNotFoundError:
+        print("The URL scheme was unregistered.", flush=True)
+    app = installed / "app.exe"
+    start = time.monotonic()
+    while True:
+        error = exclusive_open_error(app)
+        waited = time.monotonic() - start
+        if error in (0, 2, 3) or waited >= 30:
+            break
+        time.sleep(0.1)
+    result = {0: "opens exclusively", 2: "is gone", 3: "is gone"}.get(error, f"is held (error {error})")
+    print(f"app.exe {result} after {waited:.1f}s of polling.", flush=True)
+
+
 def exercise(root, receipts):
     token = uuid.uuid4().hex[:12]
     scheme, ext, app_id = "sq-open-" + token, "sq" + token, "org.strangequark.open" + token
@@ -253,10 +300,18 @@ def exercise(root, receipts):
                 assert not endpoint.exists(), "clean exit retained the pipe endpoint"
     finally:
         if uninstaller.exists():
+            # One probe, without waiting: a delay here would hide a race with the
+            # uninstaller's own check.
+            held = exclusive_open_error(installed / "app.exe")
+            if held:
+                print(f"Before uninstall, app.exe could not be opened exclusively (error {held}).",
+                      flush=True)
             subprocess.run([uninstaller, "/S"], check=True, timeout=120)
             end = time.monotonic() + 30
             while uninstaller.exists() and time.monotonic() < end:
                 time.sleep(0.1)
+            if uninstaller.exists():
+                report_failed_uninstall(installed, scheme)
             assert not uninstaller.exists(), "uninstall did not finish"
         endpoint.unlink(missing_ok=True)
         endpoint.with_suffix(".lock").unlink(missing_ok=True)
