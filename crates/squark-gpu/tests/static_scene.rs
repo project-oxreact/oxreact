@@ -532,6 +532,69 @@ fn freed_images_retire_without_disturbing_frames_at_older_prefixes_or_later_uplo
 }
 
 #[test]
+fn large_and_small_uploads_in_one_batch_read_back_intact() {
+    let Some(mut gpu) = gpu() else { return };
+    let (sender, receiver) = resource_channel();
+    // 640×480 is 1.2 MiB staged, over the staging belt's chunk, so it takes
+    // the direct path; the 4×4 image takes the belt into an atlas page. The
+    // large one has a padded stride and a distinct pixel per row start.
+    let large = ImageKey(1);
+    let small = ImageKey(2);
+    let (width, height, stride) = (640u32, 480u32, 640 * 4 + 16);
+    let mut pixels = vec![0u8; (stride * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y * stride + x * 4) as usize;
+            let tint = if x < 320 { [255, 0, 0] } else { [0, 0, 255] };
+            pixels[at..at + 4].copy_from_slice(&[tint[0], tint[1], tint[2], 255]);
+        }
+    }
+    sender
+        .send(ResourceUpdate::PutImage {
+            key: small,
+            bitmap: solid_bitmap([4, 4], [0, 255, 0, 255]),
+        })
+        .unwrap();
+    let put = sender
+        .send(ResourceUpdate::PutImage {
+            key: large,
+            bitmap: Bitmap {
+                size: [width, height],
+                stride,
+                format: BitmapFormat::Rgba8SrgbPremultiplied,
+                pixels: pixels.into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&receiver).unwrap(), put);
+    assert_eq!(
+        image_scene(small, 4.0)
+            .render(&mut gpu, put)
+            .unwrap()
+            .at(1, 1),
+        GREEN
+    );
+    // Drawn into a 20×20 box the large image's halves are red and blue.
+    let mut scene = Scene::new([20, 20], 1.0, PaintValues::default());
+    scene
+        .add(
+            ROOT,
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+            PaintValues::default(),
+        )
+        .content = FragmentContent::Image {
+        key: large,
+        intrinsic_size: Size {
+            width: 20.0,
+            height: 20.0,
+        },
+    };
+    let rgba = scene.render(&mut gpu, put).unwrap();
+    rgba.near(3, 10, RED, 8);
+    rgba.near(16, 10, BLUE, 8);
+}
+
+#[test]
 fn glyph_coverage_correction_depends_on_text_color() {
     let Some(mut gpu) = gpu() else { return };
     let black = color(0.0, 0.0, 0.0);

@@ -48,6 +48,14 @@ impl Resource {
     }
 }
 
+/// Size of the staging belt's chunks, and the largest upload that goes through
+/// it. A staging belt keeps every chunk it ever grew for the life of the
+/// window, and a chunk is as large as the biggest upload it served, so one
+/// large image would leave its full size mapped. Larger uploads go through
+/// `Queue::write_texture`, whose staging memory wgpu frees after the
+/// submission.
+const BELT_CHUNK: u64 = 1024 * 1024;
+
 pub(super) struct Resources {
     watermark: ResourceSeq,
     floor: ResourceSeq,
@@ -69,7 +77,7 @@ impl Resources {
             canvases: HashMap::new(),
             canvas_states: HashMap::new(),
             pages: Vec::new(),
-            belt: StagingBelt::new(device.clone(), 1024 * 1024),
+            belt: StagingBelt::new(device.clone(), BELT_CHUNK),
         }
     }
 
@@ -318,7 +326,7 @@ impl Resources {
             let mut bitmap = bitmap;
             loop {
                 let atlas = glyph || gradient || bitmap.size.iter().all(|&n| n <= 512);
-                match self.upload(device, encoder, &bitmap, atlas.then_some(page)) {
+                match self.upload(device, queue, encoder, &bitmap, atlas.then_some(page)) {
                     Ok(place) => levels.push(place),
                     Err(err) => {
                         self.release(levels);
@@ -428,6 +436,7 @@ impl Resources {
     fn upload(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         bitmap: &Bitmap,
         page: Option<u32>,
@@ -463,6 +472,27 @@ impl Resources {
             self.release([placement]);
             return Err("bitmap exceeds the GPU staging buffer limit".into());
         }
+        let [x, y, ..] = placement.rect;
+        if !fits_belt(length) {
+            // The data is queued ahead of the next submission, which is also
+            // where the encoder's own copies run; no placement overlaps another.
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &bitmap.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bitmap.stride),
+                    rows_per_image: Some(height),
+                },
+                extent(width, height),
+            );
+            return Ok(placement);
+        }
         let slice = self.belt.allocate(
             wgpu::BufferSize::new(length).expect("non-empty bitmap"),
             wgpu::BufferSize::new(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)).unwrap(),
@@ -477,7 +507,6 @@ impl Resources {
                     .copy_from_slice(&bitmap.pixels[src..src + bytes as usize]);
             }
         }
-        let [x, y, ..] = placement.rect;
         encoder.copy_buffer_to_texture(
             wgpu::TexelCopyBufferInfo {
                 buffer: slice.buffer(),
@@ -591,6 +620,11 @@ impl Resources {
         self.floor = watermark;
         Ok(())
     }
+}
+
+/// Whether an upload of `length` staged bytes goes through the staging belt.
+fn fits_belt(length: u64) -> bool {
+    length <= BELT_CHUNK
 }
 
 /// Whether retiring resources must wait for the GPU, given for each whether
@@ -762,6 +796,13 @@ mod tests {
         stream.extend(8.0f64.to_le_bytes());
         stream.extend(32.0f64.to_le_bytes());
         stream.into()
+    }
+
+    #[test]
+    fn only_uploads_that_fit_one_chunk_use_the_staging_belt() {
+        assert!(fits_belt(1));
+        assert!(fits_belt(BELT_CHUNK));
+        assert!(!fits_belt(BELT_CHUNK + 1));
     }
 
     #[test]
