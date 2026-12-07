@@ -275,7 +275,8 @@ impl StaticRenderer {
     /// Drop resources freed by the oldest prefix that can still be presented.
     /// The caller supplies that prefix after retiring earlier frame references.
     pub fn retire_resources(&mut self, oldest_frame: ResourceSeq) -> Result<(), Error> {
-        self.resources.retire_before(&self.device, oldest_frame)
+        self.resources
+            .retire_before(&self.device, oldest_frame, self.in_flight.as_ref())
     }
 
     /// Render into an sRGB-encoded, premultiplied RGBA8 target.

@@ -40,6 +40,14 @@ pub(super) struct Resource {
     freed: Option<ResourceSeq>,
 }
 
+impl Resource {
+    /// Whether any level lives in a shared atlas page rather than its own
+    /// texture.
+    fn owns_slot(&self) -> bool {
+        self.levels.iter().any(|level| level.slot.is_some())
+    }
+}
+
 pub(super) struct Resources {
     watermark: ResourceSeq,
     floor: ResourceSeq,
@@ -550,10 +558,18 @@ impl Resources {
         }
     }
 
+    /// Drop the resources freed at or before `watermark`.
+    ///
+    /// Only an atlas slot can be reused while the GPU still reads it, so the
+    /// call waits, and only for `last_submission` (the newest frame, which
+    /// every earlier one precedes), when a freed resource owns a slot. A freed
+    /// stand-alone texture needs no wait: wgpu keeps it alive until the work
+    /// that uses it has finished.
     pub fn retire_before(
         &mut self,
         device: &wgpu::Device,
         watermark: ResourceSeq,
+        last_submission: Option<&wgpu::SubmissionIndex>,
     ) -> Result<(), Error> {
         self.verify_prefix(watermark)?;
         let keys: Vec<_> = self
@@ -562,15 +578,17 @@ impl Resources {
             .filter(|(_, value)| value.freed.is_some_and(|seq| seq <= watermark))
             .map(|(key, _)| *key)
             .collect();
-        if !keys.is_empty() {
+        if needs_wait(keys.iter().map(|key| self.entries[key].owns_slot()))
+            && let Some(submission) = last_submission
+        {
             device.poll(wgpu::PollType::Wait {
-                submission_index: None,
+                submission_index: Some(submission.clone()),
                 timeout: Some(crate::submission_timeout(device.adapter_info().device_type)),
             })?;
-            for key in keys {
-                let resource = self.entries.remove(&key).expect("retired key is present");
-                self.release(resource.levels);
-            }
+        }
+        for key in keys {
+            let resource = self.entries.remove(&key).expect("retired key is present");
+            self.release(resource.levels);
         }
         self.canvases.retain(|_, versions| {
             versions.retain(|version| version.freed.is_none_or(|seq| watermark < seq));
@@ -579,6 +597,12 @@ impl Resources {
         self.floor = watermark;
         Ok(())
     }
+}
+
+/// Whether retiring resources must wait for the GPU, given for each whether
+/// it owns an atlas slot.
+fn needs_wait(owns_slot: impl IntoIterator<Item = bool>) -> bool {
+    owns_slot.into_iter().any(|owns| owns)
 }
 
 struct CanvasInputs<'a> {
@@ -744,6 +768,13 @@ mod tests {
         stream.extend(8.0f64.to_le_bytes());
         stream.extend(32.0f64.to_le_bytes());
         stream.into()
+    }
+
+    #[test]
+    fn retiring_waits_only_when_a_freed_resource_owns_an_atlas_slot() {
+        assert!(!needs_wait([]));
+        assert!(!needs_wait([false, false]));
+        assert!(needs_wait([false, true]));
     }
 
     #[test]

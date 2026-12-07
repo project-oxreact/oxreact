@@ -25,6 +25,7 @@ const ROOT: FragmentId = FragmentId(1);
 const WHITE: [u8; 4] = [255; 4];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
 
 fn point(x: f32, y: f32) -> Point {
     Point { x, y }
@@ -422,6 +423,112 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
         .is_err()
     );
     assert_eq!(gpu.applied_resources(), freed);
+}
+
+fn solid_bitmap(size: [u32; 2], pixel: [u8; 4]) -> Bitmap {
+    Bitmap {
+        size,
+        stride: size[0] * 4,
+        format: BitmapFormat::Rgba8SrgbPremultiplied,
+        pixels: pixel.repeat((size[0] * size[1]) as usize).into(),
+    }
+}
+
+fn image_scene(key: ImageKey, side: f32) -> Scene {
+    let mut scene = Scene::new([20, 20], 1.0, PaintValues::default());
+    scene
+        .add(
+            ROOT,
+            Rect::new(0.0, 0.0, side, side),
+            PaintValues::default(),
+        )
+        .content = FragmentContent::Image {
+        key,
+        intrinsic_size: Size {
+            width: side,
+            height: side,
+        },
+    };
+    scene
+}
+
+#[test]
+fn freed_images_retire_without_disturbing_frames_at_older_prefixes_or_later_uploads() {
+    let Some(mut gpu) = gpu() else { return };
+    let (sender, receiver) = resource_channel();
+    // A small image lives in a shared atlas page; one over 512 pixels gets
+    // its own texture.
+    let small = ImageKey(1);
+    let large = ImageKey(2);
+    sender
+        .send(ResourceUpdate::PutImage {
+            key: small,
+            bitmap: solid_bitmap([4, 4], [255, 0, 0, 255]),
+        })
+        .unwrap();
+    let put = sender
+        .send(ResourceUpdate::PutImage {
+            key: large,
+            bitmap: solid_bitmap([600, 2], [0, 0, 255, 255]),
+        })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&receiver).unwrap(), put);
+    let small_scene = image_scene(small, 4.0);
+    let large_scene = image_scene(large, 4.0);
+    assert_eq!(small_scene.render(&mut gpu, put).unwrap().at(1, 1), RED);
+    assert_eq!(large_scene.render(&mut gpu, put).unwrap().at(1, 1), BLUE);
+
+    sender
+        .send(ResourceUpdate::Free {
+            key: ResourceKey::Image(small),
+        })
+        .unwrap();
+    let freed = sender
+        .send(ResourceUpdate::Free {
+            key: ResourceKey::Image(large),
+        })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&receiver).unwrap(), freed);
+    // Frames at the earlier prefix still draw both; the newer one does not.
+    assert_eq!(small_scene.render(&mut gpu, put).unwrap().at(1, 1), RED);
+    assert_eq!(large_scene.render(&mut gpu, put).unwrap().at(1, 1), BLUE);
+    assert!(small_scene.render(&mut gpu, freed).is_err());
+    assert!(large_scene.render(&mut gpu, freed).is_err());
+
+    // Retiring waits only for the last submitted frame, and the atlas slot
+    // it releases is reusable by an image that arrives afterwards.
+    gpu.retire_resources(freed).unwrap();
+    let replacement = ImageKey(3);
+    let uploaded = sender
+        .send(ResourceUpdate::PutImage {
+            key: replacement,
+            bitmap: solid_bitmap([4, 4], [0, 255, 0, 255]),
+        })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&receiver).unwrap(), uploaded);
+    assert_eq!(
+        image_scene(replacement, 4.0)
+            .render(&mut gpu, uploaded)
+            .unwrap()
+            .at(1, 1),
+        GREEN
+    );
+
+    // Freeing is strict: a second free of the same key, or of one never put,
+    // fails instead of being ignored.
+    for key in [small, ImageKey(99)] {
+        let seq = ResourceSeq(gpu.applied_resources().0 + 1);
+        assert!(
+            gpu.apply_resources([ResourceMessage {
+                document: squark_types::DocumentId::ROOT,
+                seq,
+                update: ResourceUpdate::Free {
+                    key: ResourceKey::Image(key)
+                },
+            }])
+            .is_err()
+        );
+    }
 }
 
 #[test]
