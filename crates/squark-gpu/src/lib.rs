@@ -19,7 +19,7 @@ pub use selection::{
 };
 use squark_paint::display_items::Frame;
 pub use startup::StartupSpan;
-pub use static_scene::{CanvasPixels, StaticRenderer, TileStats};
+pub use static_scene::{CanvasPixels, StaticRenderer, TileStats, Trim};
 pub use window::{
     SharedWindowRenderer, StaticWindowRenderer, WindowGraphics, WindowRenderer, WindowSurface,
 };

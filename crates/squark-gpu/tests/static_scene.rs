@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use squark_gpu::{Error, StaticRenderer, TileStats};
+use squark_gpu::{Error, StaticRenderer, TileStats, Trim};
 use squark_paint::{CommittedFrame, Damage, build_frame, frame_damage};
 use squark_types::{
     NodeId, Point, Rect, Size,
@@ -17,7 +17,7 @@ use squark_types::{
     },
     render::{
         Bitmap, BitmapFormat, FontInstanceId, FrameId, GlyphKey, ImageKey, ResourceKey,
-        ResourceMessage, ResourceSeq, ResourceUpdate, Viewport, resource_channel,
+        ResourceMessage, ResourceSender, ResourceSeq, ResourceUpdate, Viewport, resource_channel,
     },
 };
 
@@ -529,6 +529,71 @@ fn freed_images_retire_without_disturbing_frames_at_older_prefixes_or_later_uplo
             .is_err()
         );
     }
+}
+
+#[test]
+fn large_and_small_uploads_in_one_batch_read_back_intact() {
+    let Some(mut gpu) = gpu() else { return };
+    let (sender, receiver) = resource_channel();
+    // 640×480 is 1.2 MiB staged, over the staging belt's chunk, so it takes
+    // the direct path; the 4×4 image takes the belt into an atlas page. The
+    // large one has a padded stride and a distinct pixel per row start.
+    let large = ImageKey(1);
+    let small = ImageKey(2);
+    let (width, height, stride) = (640u32, 480u32, 640 * 4 + 16);
+    let mut pixels = vec![0u8; (stride * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y * stride + x * 4) as usize;
+            let tint = if x < 320 { [255, 0, 0] } else { [0, 0, 255] };
+            pixels[at..at + 4].copy_from_slice(&[tint[0], tint[1], tint[2], 255]);
+        }
+    }
+    sender
+        .send(ResourceUpdate::PutImage {
+            key: small,
+            bitmap: solid_bitmap([4, 4], [0, 255, 0, 255]),
+        })
+        .unwrap();
+    let put = sender
+        .send(ResourceUpdate::PutImage {
+            key: large,
+            bitmap: Bitmap {
+                size: [width, height],
+                stride,
+                format: BitmapFormat::Rgba8SrgbPremultiplied,
+                pixels: pixels.into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&receiver).unwrap(), put);
+    assert_eq!(
+        image_scene(small, 4.0)
+            .render(&mut gpu, put)
+            .unwrap()
+            .at(1, 1),
+        GREEN
+    );
+    // Drawn at its own size into a 20×20 box, the image's halves are red and
+    // blue; the 1.2 MiB base level took the direct path and the smaller
+    // levels the belt.
+    let mut scene = Scene::new([20, 20], 1.0, PaintValues::default());
+    scene
+        .add(
+            ROOT,
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+            PaintValues::default(),
+        )
+        .content = FragmentContent::Image {
+        key: large,
+        intrinsic_size: Size {
+            width: 640.0,
+            height: 480.0,
+        },
+    };
+    let rgba = scene.render(&mut gpu, put).unwrap();
+    rgba.near(3, 10, RED, 8);
+    rgba.near(16, 10, BLUE, 8);
 }
 
 #[test]
@@ -1470,6 +1535,167 @@ fn retained_canvas_images_survive_intervening_patchless_canvas_renders() {
         let pixels = gpu.read_canvas(destination, prefix, None).unwrap();
         assert_eq!(pixels.rgba, color.repeat(16), "prefix {prefix:?}");
     }
+}
+
+#[test]
+fn documents_share_one_vello_renderer_and_a_patchless_draw_in_one_keeps_the_others_images() {
+    let Some(mut gpu) = gpu() else { return };
+    let (root, updates) = resource_channel();
+    let first = root.child_document().unwrap();
+    let second = root.child_document().unwrap();
+    let source = NodeId::new(2, 0).unwrap();
+    let other = NodeId::new(3, 0).unwrap();
+    let destination = NodeId::new(4, 0).unwrap();
+    for id in [source, destination] {
+        first
+            .send(ResourceUpdate::ResizeCanvas { id, size: [4, 4] })
+            .unwrap();
+    }
+    second
+        .send(ResourceUpdate::ResizeCanvas {
+            id: other,
+            size: [4, 4],
+        })
+        .unwrap();
+    let full = [0.0, 0.0, 4.0, 4.0];
+    let paint = |sender: &ResourceSender, id, color| {
+        let [definition, select] = canvas_paint(color);
+        sender
+            .send(ResourceUpdate::SubmitCanvas {
+                id,
+                stream: canvas_stream(&[definition, select, (14, canvas_rect(full))]),
+            })
+            .unwrap()
+    };
+    let copy = || {
+        first
+            .send(ResourceUpdate::SubmitCanvas {
+                id: destination,
+                stream: canvas_stream(&[
+                    (16, canvas_rect(full)),
+                    canvas_draw_image(1, source.raw(), full, full),
+                ]),
+            })
+            .unwrap()
+    };
+    paint(&first, source, RED);
+    let registered = copy();
+    // The second document's solid fill has no image patches and resets
+    // Vello's image atlas, which both documents now share. The first
+    // document's cached source must be copied back without being redrawn.
+    paint(&second, other, BLUE);
+    let retained = copy();
+    assert_eq!(gpu.drain_resources(&updates).unwrap(), retained);
+    assert!(gpu.has_vello());
+    for prefix in [registered, retained] {
+        let pixels = gpu
+            .read_document_canvas(first.document(), destination, prefix, None)
+            .unwrap();
+        assert_eq!(pixels.rgba, RED.repeat(16), "prefix {prefix:?}");
+    }
+    let pixels = gpu
+        .read_document_canvas(second.document(), other, retained, None)
+        .unwrap();
+    assert_eq!(pixels.rgba, BLUE.repeat(16));
+}
+
+#[test]
+fn releasing_vello_keeps_canvas_pixels_and_the_next_draw_rebuilds_it() {
+    let Some(mut gpu) = gpu() else { return };
+    let source = NodeId::new(2, 0).unwrap();
+    let destination = NodeId::new(3, 0).unwrap();
+    let (send, updates) = resource_channel();
+    for id in [source, destination] {
+        send.send(ResourceUpdate::ResizeCanvas { id, size: [4, 4] })
+            .unwrap();
+    }
+    let full = [0.0, 0.0, 4.0, 4.0];
+    let paint = |color| {
+        let [definition, select] = canvas_paint(color);
+        send.send(ResourceUpdate::SubmitCanvas {
+            id: source,
+            stream: canvas_stream(&[definition, select, (14, canvas_rect(full))]),
+        })
+        .unwrap()
+    };
+    let copy = || {
+        send.send(ResourceUpdate::SubmitCanvas {
+            id: destination,
+            stream: canvas_stream(&[
+                (16, canvas_rect(full)),
+                canvas_draw_image(1, source.raw(), full, full),
+            ]),
+        })
+        .unwrap()
+    };
+    paint(RED);
+    let before = copy();
+    assert_eq!(gpu.drain_resources(&updates).unwrap(), before);
+    assert!(gpu.has_vello());
+
+    gpu.release_vello();
+    assert!(!gpu.has_vello());
+    // Bitmaps are plain textures, so releasing loses nothing.
+    for id in [source, destination] {
+        let pixels = gpu.read_canvas(id, before, None).unwrap();
+        assert_eq!(pixels.rgba, RED.repeat(16));
+    }
+
+    // The next draw rebuilds Vello and re-registers the source image, which
+    // the released renderer's cache had pointed at.
+    paint(BLUE);
+    let after = copy();
+    assert_eq!(gpu.drain_resources(&updates).unwrap(), after);
+    assert!(gpu.has_vello());
+    let pixels = gpu.read_canvas(destination, after, None).unwrap();
+    assert_eq!(pixels.rgba, BLUE.repeat(16));
+}
+
+#[test]
+fn trimming_gives_memory_back_and_the_next_frame_draws_the_same() {
+    let Some(mut gpu) = gpu() else { return };
+    let id = NodeId::new(2, 0).unwrap();
+    let mut scene = Scene::new([16, 16], 1.0, PaintValues::default());
+    canvas_fragment(&mut scene, id, Rect::new(0.0, 0.0, 8.0, 8.0), [8, 8]);
+    let (resources, inbox) = resource_channel();
+    resources
+        .send(ResourceUpdate::ResizeCanvas { id, size: [8, 8] })
+        .unwrap();
+    let [paint, select] = canvas_paint(RED);
+    let drawn = resources
+        .send(ResourceUpdate::SubmitCanvas {
+            id,
+            stream: canvas_stream(&[paint, select, (14, canvas_rect([0.0, 0.0, 8.0, 8.0]))]),
+        })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&inbox).unwrap(), drawn);
+    assert!(gpu.has_vello());
+    let before = scene.render(&mut gpu, drawn).unwrap();
+    assert_eq!(before.at(4, 4), RED);
+
+    // Tiles go, Vello stays: a frame after the trim rebuilds the tile cache.
+    gpu.trim(Trim::Tiles);
+    assert!(gpu.has_vello());
+    let after_tiles = scene.render(&mut gpu, drawn).unwrap();
+    assert_eq!(after_tiles.at(4, 4), RED);
+    assert_eq!(after_tiles.at(12, 12), before.at(12, 12));
+
+    // Everything goes. The canvas bitmap is a plain texture, so it survives,
+    // and a later draw builds Vello again.
+    gpu.trim(Trim::All);
+    assert!(!gpu.has_vello());
+    let after_all = scene.render(&mut gpu, drawn).unwrap();
+    assert_eq!(after_all.at(4, 4), RED);
+    let [paint, select] = canvas_paint(BLUE);
+    let redrawn = resources
+        .send(ResourceUpdate::SubmitCanvas {
+            id,
+            stream: canvas_stream(&[paint, select, (14, canvas_rect([0.0, 0.0, 8.0, 8.0]))]),
+        })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&inbox).unwrap(), redrawn);
+    assert!(gpu.has_vello());
+    assert_eq!(scene.render(&mut gpu, redrawn).unwrap().at(4, 4), BLUE);
 }
 
 #[test]

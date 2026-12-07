@@ -11,7 +11,7 @@ use std::{
 };
 
 use skrifa::raw::{FileRef, TableProvider};
-use squark_types::{NodeId, fragment::Filter, render::FontInstanceId};
+use squark_types::{DocumentId, NodeId, fragment::Filter, render::FontInstanceId};
 use vello::{
     Glyph, Scene,
     kurbo::{Affine, BezPath, Cap, Join, Rect, Shape, Stroke, Vec2},
@@ -131,10 +131,22 @@ impl Default for State {
     }
 }
 
+/// The canvas renderer of one window. It owns the window's only Vello
+/// renderer, which also draws the document's vector paths (see
+/// [`Renderer::vello_mut`]): Vello keeps about 165 MiB of working buffers per
+/// renderer for as long as it lives, so every document and every route shares
+/// this one and it is dropped while nothing draws ([`Renderer::release_vello`]).
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    vello: vello::Renderer,
+    vello: Option<vello::Renderer>,
+    documents: HashMap<DocumentId, DocumentState>,
+}
+
+/// What the renderer keeps for one document: its source images registered
+/// with Vello, and the fonts already reported missing.
+#[derive(Default)]
+struct DocumentState {
     missing_fonts: HashSet<FontInstanceId>,
     cached_images: HashMap<Source, (Image, ImageData)>,
 }
@@ -183,21 +195,70 @@ fn vello_init_threads(
 }
 
 impl Renderer {
+    /// A renderer with its Vello renderer already built.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, Error> {
-        let vello = vello::Renderer::new(device, vello_options(device))?;
-        Ok(Self {
+        let mut renderer = Self::lazy(device, queue);
+        renderer.vello_mut()?;
+        Ok(renderer)
+    }
+
+    /// A renderer that builds its Vello renderer when first needed.
+    pub fn lazy(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self {
             device: device.clone(),
             queue: queue.clone(),
-            vello,
-            missing_fonts: HashSet::new(),
-            cached_images: HashMap::new(),
-        })
+            vello: None,
+            documents: HashMap::new(),
+        }
+    }
+
+    /// Use an already built Vello renderer, such as the one startup validated.
+    pub fn install_vello(&mut self, vello: vello::Renderer) {
+        self.vello = Some(vello);
+    }
+
+    /// The window's Vello renderer, built on first use.
+    pub fn vello_mut(&mut self) -> Result<&mut vello::Renderer, Error> {
+        if self.vello.is_none() {
+            self.vello = Some(vello::Renderer::new(
+                &self.device,
+                vello_options(&self.device),
+            )?);
+        }
+        Ok(self.vello.as_mut().expect("Vello is initialized"))
+    }
+
+    /// Whether a Vello renderer, and the buffers it pools, currently exists.
+    pub fn has_vello(&self) -> bool {
+        self.vello.is_some()
+    }
+
+    /// Drop the Vello renderer and everything registered with it. The next
+    /// draw builds a new one; bitmaps live in the caller's textures, so no
+    /// pixels are lost.
+    pub fn release_vello(&mut self) {
+        for document in self.documents.values_mut() {
+            document.cached_images.clear();
+        }
+        self.vello = None;
+    }
+
+    /// Forget everything the renderer holds for a retired document.
+    pub fn retire_document(&mut self, document: DocumentId) {
+        if let Some(state) = self.documents.remove(&document)
+            && let Some(vello) = &mut self.vello
+        {
+            for (_, image) in state.cached_images.into_values() {
+                vello.unregister_texture(image);
+            }
+        }
     }
 
     /// Replay the stream into a fresh bitmap version. State-only submits
     /// return no replacement and keep the last bitmap version visible.
     pub fn submit(
         &mut self,
+        document: DocumentId,
         id: NodeId,
         context: &mut Context,
         bitmap: &wgpu::Texture,
@@ -205,9 +266,11 @@ impl Renderer {
         inputs: &impl Inputs,
     ) -> Result<Option<wgpu::Texture>, Error> {
         let commands = wire::decode(stream)?;
+        self.vello_mut()?;
         let mut next = context.clone();
         let mut playback = Playback {
             renderer: self,
+            document,
             inputs,
             id,
             bitmap: bitmap.clone(),
@@ -224,22 +287,40 @@ impl Renderer {
     }
 
     /// Forget a source whose bitmap was replaced or freed by the queue.
-    pub fn forget(&mut self, source: Source) {
-        if let Some((_, image)) = self.cached_images.remove(&source) {
-            self.vello.unregister_texture(image);
+    pub fn forget(&mut self, document: DocumentId, source: Source) {
+        let cached = self
+            .documents
+            .get_mut(&document)
+            .and_then(|state| state.cached_images.remove(&source));
+        if let Some((_, image)) = cached
+            && let Some(vello) = &mut self.vello
+        {
+            vello.unregister_texture(image);
         }
     }
 
-    fn cached_image(&mut self, source: Source, pixels: Image) -> ImageData {
-        if let Some((current, image)) = self.cached_images.get(&source)
+    fn cached_image(&mut self, document: DocumentId, source: Source, pixels: Image) -> ImageData {
+        if let Some((current, image)) = self
+            .documents
+            .get(&document)
+            .and_then(|state| state.cached_images.get(&source))
             && *current == pixels
         {
             return image.clone();
         }
-        self.forget(source);
+        self.forget(document, source);
         let image = self.register(&pixels);
-        self.cached_images.insert(source, (pixels, image.clone()));
+        self.documents
+            .entry(document)
+            .or_default()
+            .cached_images
+            .insert(source, (pixels, image.clone()));
         image
+    }
+
+    /// The Vello renderer for a submit in progress, which built it first.
+    fn vello(&mut self) -> &mut vello::Renderer {
+        self.vello.as_mut().expect("a submit builds Vello first")
     }
 
     fn register(&mut self, image: &Image) -> ImageData {
@@ -255,7 +336,7 @@ impl Renderer {
             width,
             height,
         };
-        self.vello.override_image(
+        self.vello().override_image(
             &image_data,
             Some(wgpu::TexelCopyTextureInfoBase {
                 texture: image.texture.clone(),
@@ -289,9 +370,16 @@ impl Renderer {
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        self.vello.render_to_texture(
-            &self.device,
-            &self.queue,
+        let Self {
+            device,
+            queue,
+            vello,
+            documents,
+        } = self;
+        let vello = vello.as_mut().expect("a submit builds Vello first");
+        vello.render_to_texture(
+            device,
+            queue,
             scene,
             &texture.create_view(&Default::default()),
             &vello::RenderParams {
@@ -307,8 +395,12 @@ impl Renderer {
         // invalidating ImageCache residency. Re-mark cached overrides dirty so
         // the next scene that samples them copies them back into the new atlas.
         if scene.encoding().resources.patches.is_empty() {
-            for (_, image) in self.cached_images.values() {
-                self.vello.mark_override_image_dirty(image);
+            // The atlas is the window's, so every document's overrides need
+            // copying back, not only the document being drawn.
+            for state in documents.values() {
+                for (_, image) in state.cached_images.values() {
+                    vello.mark_override_image_dirty(image);
+                }
             }
         }
         Ok(texture)
@@ -317,6 +409,7 @@ impl Renderer {
 
 struct Playback<'a, I> {
     renderer: &'a mut Renderer,
+    document: DocumentId,
     inputs: &'a I,
     id: NodeId,
     bitmap: wgpu::Texture,
@@ -576,7 +669,7 @@ impl<I: Inputs> Playback<'_, I> {
         } else if let Some(image) = self.images.get(&source) {
             image.clone()
         } else if let Some(data) = self.inputs.image(source) {
-            let image = self.renderer.cached_image(source, data);
+            let image = self.renderer.cached_image(self.document, source, data);
             self.images.insert(source, image.clone());
             image
         } else {
@@ -609,7 +702,14 @@ impl<I: Inputs> Playback<'_, I> {
                 if let Some(font) = self.inputs.font(run.font) {
                     Some((font, run.glyphs))
                 } else {
-                    if self.renderer.missing_fonts.insert(run.font) {
+                    if self
+                        .renderer
+                        .documents
+                        .entry(self.document)
+                        .or_default()
+                        .missing_fonts
+                        .insert(run.font)
+                    {
                         eprintln!(
                             "squark-canvas: unavailable shaped font instance {}",
                             run.font.0
@@ -678,7 +778,9 @@ impl<I: Inputs> Playback<'_, I> {
 impl<I> Drop for Playback<'_, I> {
     fn drop(&mut self) {
         for override_image in self.overrides.drain(..) {
-            self.renderer.vello.unregister_texture(override_image);
+            if let Some(vello) = &mut self.renderer.vello {
+                vello.unregister_texture(override_image);
+            }
         }
     }
 }

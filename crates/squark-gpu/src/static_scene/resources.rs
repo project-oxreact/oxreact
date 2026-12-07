@@ -48,6 +48,14 @@ impl Resource {
     }
 }
 
+/// Size of the staging belt's chunks, and the largest upload that goes through
+/// it. A staging belt keeps every chunk it ever grew for the life of the
+/// window, and a chunk is as large as the biggest upload it served, so one
+/// large image would leave its full size mapped. Larger uploads go through
+/// `Queue::write_texture`, whose staging memory wgpu frees after the
+/// submission.
+const BELT_CHUNK: u64 = 1024 * 1024;
+
 pub(super) struct Resources {
     watermark: ResourceSeq,
     floor: ResourceSeq,
@@ -55,7 +63,6 @@ pub(super) struct Resources {
     fonts: HashMap<(DocumentId, FontInstanceId), squark_canvas::Font>,
     canvases: HashMap<(DocumentId, NodeId), Vec<Resource>>,
     canvas_states: HashMap<(DocumentId, NodeId), squark_canvas::Context>,
-    canvas_renderers: HashMap<DocumentId, squark_canvas::Renderer>,
     pages: Vec<Option<Page>>,
     belt: StagingBelt,
 }
@@ -69,9 +76,8 @@ impl Resources {
             fonts: HashMap::new(),
             canvases: HashMap::new(),
             canvas_states: HashMap::new(),
-            canvas_renderers: HashMap::new(),
             pages: Vec::new(),
-            belt: StagingBelt::new(device.clone(), 1024 * 1024),
+            belt: StagingBelt::new(device.clone(), BELT_CHUNK),
         }
     }
 
@@ -163,9 +169,10 @@ impl Resources {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         effects: &Effects,
+        canvas: &mut squark_canvas::Renderer,
         receiver: &mpsc::Receiver<ResourceMessage>,
     ) -> Result<ResourceSeq, Error> {
-        self.apply(device, queue, effects, receiver.try_iter())
+        self.apply(device, queue, effects, canvas, receiver.try_iter())
     }
 
     pub fn apply(
@@ -173,12 +180,13 @@ impl Resources {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         effects: &Effects,
+        canvas: &mut squark_canvas::Renderer,
         messages: impl IntoIterator<Item = ResourceMessage>,
     ) -> Result<ResourceSeq, Error> {
         let mut encoder = None;
-        let result = messages
-            .into_iter()
-            .try_for_each(|message| self.apply_one(device, queue, effects, &mut encoder, message));
+        let result = messages.into_iter().try_for_each(|message| {
+            self.apply_one(device, queue, effects, canvas, &mut encoder, message)
+        });
         self.flush_uploads(queue, &mut encoder);
         result.map(|()| self.watermark)
     }
@@ -196,6 +204,7 @@ impl Resources {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         effects: &Effects,
+        canvas: &mut squark_canvas::Renderer,
         encoder: &mut Option<wgpu::CommandEncoder>,
         message: ResourceMessage,
     ) -> Result<(), Error> {
@@ -228,7 +237,7 @@ impl Resources {
                 self.canvas_states
                     .retain(|(owner, _), _| *owner != document);
                 self.fonts.retain(|(owner, _), _| *owner != document);
-                self.canvas_renderers.remove(&document);
+                canvas.retire_document(document);
                 self.watermark = seq;
                 return Ok(());
             }
@@ -267,9 +276,7 @@ impl Resources {
                     version.freed = Some(seq);
                 }
                 self.canvas_states.remove(&(document, id));
-                if let Some(renderer) = self.canvas_renderers.get_mut(&document) {
-                    renderer.forget(squark_canvas::Source::Canvas(id));
-                }
+                canvas.forget(document, squark_canvas::Source::Canvas(id));
                 self.watermark = seq;
                 return Ok(());
             }
@@ -282,15 +289,14 @@ impl Resources {
                 value.freed = Some(seq);
                 if let ResourceKey::Image(key) = key
                     && let Ok(id) = u32::try_from(key.0)
-                    && let Some(renderer) = self.canvas_renderers.get_mut(&document)
                 {
-                    renderer.forget(squark_canvas::Source::Decoded(id));
+                    canvas.forget(document, squark_canvas::Source::Decoded(id));
                 }
                 self.watermark = seq;
                 return Ok(());
             }
             ResourceUpdate::ResizeCanvas { id, size } => {
-                self.resize_canvas(device, document, id, size, seq);
+                self.resize_canvas(device, canvas, document, id, size, seq);
                 self.watermark = seq;
                 return Ok(());
             }
@@ -298,7 +304,7 @@ impl Resources {
                 // Images uploaded earlier in the prefix must reach the GPU
                 // before the canvas samples them.
                 self.flush_uploads(queue, encoder);
-                self.submit_canvas(device, queue, effects, (document, id), seq, &stream)?;
+                self.submit_canvas(device, queue, effects, canvas, (document, id, seq), &stream)?;
                 self.watermark = seq;
                 return Ok(());
             }
@@ -321,7 +327,7 @@ impl Resources {
             let mut bitmap = bitmap;
             loop {
                 let atlas = glyph || gradient || bitmap.size.iter().all(|&n| n <= 512);
-                match self.upload(device, encoder, &bitmap, atlas.then_some(max_page)) {
+                match self.upload(device, queue, encoder, &bitmap, atlas.then_some(max_page)) {
                     Ok(place) => levels.push(place),
                     Err(err) => {
                         self.release(levels);
@@ -351,6 +357,7 @@ impl Resources {
     fn resize_canvas(
         &mut self,
         device: &wgpu::Device,
+        canvas: &mut squark_canvas::Renderer,
         document: DocumentId,
         id: NodeId,
         size: [u32; 2],
@@ -361,19 +368,18 @@ impl Resources {
         let target = crate::validate_extent(device, size)
             .is_ok()
             .then(|| texture(device, size, crate::SCENE_FORMAT));
-        self.add_canvas_version(document, id, seq, target);
+        self.add_canvas_version(canvas, document, id, seq, target);
     }
 
     fn add_canvas_version(
         &mut self,
+        canvas: &mut squark_canvas::Renderer,
         document: DocumentId,
         id: NodeId,
         seq: ResourceSeq,
         bitmap: Option<wgpu::Texture>,
     ) {
-        if let Some(renderer) = self.canvas_renderers.get_mut(&document) {
-            renderer.forget(squark_canvas::Source::Canvas(id));
-        }
+        canvas.forget(document, squark_canvas::Source::Canvas(id));
         let versions = self.canvases.entry((document, id)).or_default();
         if let Some(previous) = versions.last_mut().filter(|v| v.freed.is_none()) {
             previous.freed = Some(seq);
@@ -401,11 +407,11 @@ impl Resources {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         effects: &Effects,
-        owner: (DocumentId, NodeId),
-        seq: ResourceSeq,
+        canvas: &mut squark_canvas::Renderer,
+        owner: (DocumentId, NodeId, ResourceSeq),
         stream: &[u8],
     ) -> Result<(), Error> {
-        let (document, id) = owner;
+        let (document, id, seq) = owner;
         let inputs = CanvasInputs {
             document,
             entries: &self.entries,
@@ -419,15 +425,11 @@ impl Resources {
         let Some(bitmap) = inputs.canvas(id) else {
             return Ok(());
         };
-        let renderer = match self.canvas_renderers.entry(document) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(squark_canvas::Renderer::new(device, queue)?)
-            }
-        };
         let state = self.canvas_states.entry((document, id)).or_default();
-        if let Some(texture) = renderer.submit(id, state, &bitmap.texture, stream, &inputs)? {
-            self.add_canvas_version(document, id, seq, Some(texture));
+        if let Some(texture) =
+            canvas.submit(document, id, state, &bitmap.texture, stream, &inputs)?
+        {
+            self.add_canvas_version(canvas, document, id, seq, Some(texture));
         }
         Ok(())
     }
@@ -435,6 +437,7 @@ impl Resources {
     fn upload(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         bitmap: &Bitmap,
         page: Option<u32>,
@@ -470,6 +473,27 @@ impl Resources {
             self.release([placement]);
             return Err("bitmap exceeds the GPU staging buffer limit".into());
         }
+        let [x, y, ..] = placement.rect;
+        if !fits_belt(length) {
+            // The data is queued ahead of the next submission, which is also
+            // where the encoder's own copies run; no placement overlaps another.
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &bitmap.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bitmap.stride),
+                    rows_per_image: Some(height),
+                },
+                extent(width, height),
+            );
+            return Ok(placement);
+        }
         let slice = self.belt.allocate(
             wgpu::BufferSize::new(length).expect("non-empty bitmap"),
             wgpu::BufferSize::new(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)).unwrap(),
@@ -484,7 +508,6 @@ impl Resources {
                     .copy_from_slice(&bitmap.pixels[src..src + bytes as usize]);
             }
         }
-        let [x, y, ..] = placement.rect;
         encoder.copy_buffer_to_texture(
             wgpu::TexelCopyBufferInfo {
                 buffer: slice.buffer(),
@@ -643,6 +666,11 @@ impl Resources {
         self.drop_empty_pages();
         Ok(())
     }
+}
+
+/// Whether an upload of `length` staged bytes goes through the staging belt.
+fn fits_belt(length: u64) -> bool {
+    length <= BELT_CHUNK
 }
 
 /// Whether retiring resources must wait for the GPU, given for each whether
@@ -825,6 +853,13 @@ mod tests {
         stream.extend(8.0f64.to_le_bytes());
         stream.extend(32.0f64.to_le_bytes());
         stream.into()
+    }
+
+    #[test]
+    fn only_uploads_that_fit_one_chunk_use_the_staging_belt() {
+        assert!(fits_belt(1));
+        assert!(fits_belt(BELT_CHUNK));
+        assert!(!fits_belt(BELT_CHUNK + 1));
     }
 
     #[test]

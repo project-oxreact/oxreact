@@ -13,6 +13,7 @@ pub mod error_dialog;
 mod fullscreen;
 mod headless;
 mod icon;
+mod idle_trim;
 mod ime;
 mod input;
 mod memory;
