@@ -574,7 +574,9 @@ fn large_and_small_uploads_in_one_batch_read_back_intact() {
             .at(1, 1),
         GREEN
     );
-    // Drawn into a 20×20 box the large image's halves are red and blue.
+    // Drawn at its own size into a 20×20 box, the image's halves are red and
+    // blue; the 1.2 MiB base level took the direct path and the smaller
+    // levels the belt.
     let mut scene = Scene::new([20, 20], 1.0, PaintValues::default());
     scene
         .add(
@@ -585,8 +587,8 @@ fn large_and_small_uploads_in_one_batch_read_back_intact() {
         .content = FragmentContent::Image {
         key: large,
         intrinsic_size: Size {
-            width: 20.0,
-            height: 20.0,
+            width: 640.0,
+            height: 480.0,
         },
     };
     let rgba = scene.render(&mut gpu, put).unwrap();
