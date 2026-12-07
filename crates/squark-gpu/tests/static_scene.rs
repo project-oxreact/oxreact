@@ -1695,6 +1695,19 @@ fn trimming_gives_memory_back_and_the_next_frame_draws_the_same() {
         .unwrap();
     assert_eq!(gpu.drain_resources(&inbox).unwrap(), redrawn);
     assert!(gpu.has_vello());
+
+    // The memory itself comes back, with no later submission or poll to help:
+    // an idle window makes neither. The draw above is still unobserved here.
+    let allocated = |gpu: &StaticRenderer| {
+        let report = gpu.device().generate_allocator_report()?;
+        Some(report.total_allocated_bytes)
+    };
+    let held = allocated(&gpu);
+    gpu.trim(Trim::All);
+    if let (Some(held), Some(left)) = (held, allocated(&gpu)) {
+        // Vello pools well over 64 MiB of fixed-size buffers.
+        assert!(held - left > 64 << 20, "{held} -> {left}");
+    }
     assert_eq!(scene.render(&mut gpu, redrawn).unwrap().at(4, 4), BLUE);
 }
 

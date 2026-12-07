@@ -185,12 +185,33 @@ impl StaticRenderer {
     /// or retained by the document is lost: bitmaps, atlases and canvas
     /// textures stay, and the next frame redraws what was dropped.
     pub fn trim(&mut self, level: Trim) {
+        let before = crate::startup::enabled().then(|| self.allocated_bytes());
         self.tiles = None;
         self.tile_stats = TileStats::default();
         self.drag_cache = None;
         if level == Trim::All {
             self.release_vello();
         }
+        // wgpu keeps a dropped resource until it sees the submissions that
+        // used it finish, on a later submit or poll, and an idle window makes
+        // neither. A failed wait only leaves the memory for that later work.
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(self.submission_timeout()),
+        });
+        if let Some(before) = before {
+            eprintln!(
+                "squark-trim {level:?} allocator {:?} -> {:?}",
+                before,
+                self.allocated_bytes()
+            );
+        }
+    }
+
+    fn allocated_bytes(&self) -> Option<(u64, u64)> {
+        self.device
+            .generate_allocator_report()
+            .map(|report| (report.total_allocated_bytes, report.total_reserved_bytes))
     }
 
     /// Whether the window's Vello renderer, with the working buffers it pools,
