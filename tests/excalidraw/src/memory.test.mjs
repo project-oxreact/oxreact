@@ -15,6 +15,7 @@ import {
   memorySnapshot,
   parseProcStatus,
   peakResident,
+  readLavapipeTouchedBytes,
   readProcStatus,
   startSampler,
 } from "./memory.mjs";
@@ -197,11 +198,26 @@ test("the memory driver exists", () => {
   assert.equal(fs.existsSync(memoryDriverPath), true);
 });
 
+test("lavapipe touched bytes sum only Rss for allocation fd mappings", () => {
+  const smaps = [
+    "1000-2000 rw-s 0000 00:01 1 /memfd:allocation fd (deleted)", "Size:  64 kB", "Rss:  4 kB",
+    "2000-3000 rw-s 0000 00:01 2 /memfd:squark-pack (deleted)", "Rss:  32 kB",
+    "3000-4000 rw-s 0000 00:01 3 /memfd:allocation fd", "Rss:  8 kB", "Pss:  2 kB",
+    "4000-5000 rw-p 0000 00:00 0", "Rss:  16 kB",
+  ].join("\n");
+  assert.equal(readLavapipeTouchedBytes(42, (path) => {
+    assert.equal(path, "/proc/42/smaps");
+    return smaps;
+  }), 12 * 1024);
+  assert.equal(readLavapipeTouchedBytes(42, () => "1000-2000 rw-p 0000 00:00 0\nRss: 4 kB"), 0);
+  assert.equal(readLavapipeTouchedBytes(42, () => { throw new Error("process exited"); }), null);
+});
+
 test("lavapipe samples keep process, allocator and isolate counters separate", () => {
-  const phases = ["startup", "draw", "scenes", "large-scene"].map((id, i) => ({
+  const phases = ["startup", "settled", "draw", "scenes", "large-scene"].map((id, i) => ({
     id,
     memory: {
-      gpu: { adapter: "llvmpipe", deviceType: "Cpu", backend: "Vulkan", allocatedBytes: 40 - i, reservedBytes: 80 },
+      gpu: { adapter: "llvmpipe", deviceType: "Cpu", backend: "Vulkan", allocatedBytes: 40 - i, reservedBytes: 80, touchedBytes: 3 * i },
       v8: { usedBytes: 10 + i, totalBytes: 30, physicalBytes: 25, externalBytes: 2, spaces: [] },
     },
   }));
@@ -209,12 +225,15 @@ test("lavapipe samples keep process, allocator and isolate counters separate", (
   const run = formatMemoryRun(summary);
   assert.equal(run.valid, true);
   assert.equal(run.sampledMaxBytes.gpu.allocatedBytes, 40);
-  assert.equal(run.sampledMaxBytes.v8.usedBytes, 13);
-  assert.deepEqual(run.afterTenScenes, phases[2].memory);
+  assert.equal(run.sampledMaxBytes.v8.usedBytes, 14);
+  assert.equal(run.sampledMaxBytes.gpu.touchedBytes, 12);
+  assert.equal(formatMemoryRun({ ...summary, phases: phases.filter(p => p.id !== "settled") }).valid, false);
+  assert.deepEqual(run.afterTenScenes, phases[3].memory);
   const report = formatMemorySeries([run], { reportOnly: true, cold: false, headless: true });
   assert.equal(report.cacheState, "warm");
   assert.equal(report.passed, null);
   assert.equal(report.window.headless, true);
+  assert.match(report.workload[1], /^settled:/);
   assert.equal(report.limitBytes, null);
   assert.equal(report.cacheEnv, undefined);
   assert.equal(formatMemoryRun({ ...summary, lavapipe: false }).valid, false);
@@ -224,7 +243,7 @@ test("lavapipe samples keep process, allocator and isolate counters separate", (
     phase.memory.gpu = { adapter: "Apple", backend: "Metal", deviceType: "IntegratedGpu",
       allocatedBytes: null, reservedBytes: null, unavailableReason: "allocator report unavailable on this backend" };
   }
-  const unsupported = formatMemoryRun({ ...summary, lavapipe: false });
+  const unsupported = formatMemoryRun({ ...summary, lavapipe: false, phases: phases.filter(p => p.id !== "settled") });
   assert.equal(unsupported.valid, true);
   assert.equal(unsupported.sampledMaxBytes.gpu.allocatedBytes, null);
   assert.ok(unsupported.phases[0].memory.gpu.unavailableReason);
