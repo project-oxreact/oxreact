@@ -26,7 +26,7 @@ impl Drop for StartupSpan {
     }
 }
 
-fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("SQUARK_STARTUP_PROFILE").is_some())
 }

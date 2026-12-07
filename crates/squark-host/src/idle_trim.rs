@@ -4,7 +4,8 @@
 //! A window that has drawn nothing for a while keeps its tile cache and Vello's
 //! pooled buffers, which are the largest GPU allocations after the document's
 //! own bitmaps. The render thread measures its own idleness: the time since it
-//! last processed a frame tick, whether or not the tick presented anything.
+//! last drew the scene. Frame ticks do not count, since an app can keep a rAF
+//! loop running that changes nothing on screen.
 //! A window the system reports hidden or occluded gives the tiles back at once
 //! and Vello after a short wait, since nothing can be seen to need them.
 
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use squark_gpu::Trim;
 use squark_types::host::WindowVisibility;
 
-/// No frame tick for this long before the renderer is trimmed. Dropping Vello
+/// Nothing drawn for this long before the renderer is trimmed. Dropping Vello
 /// costs a pipeline compile on the next vector draw, so the delay is long.
 pub(crate) const IDLE_TRIM_DELAY: Duration = Duration::from_secs(60);
 
@@ -70,8 +71,15 @@ impl IdleTrim {
         }
     }
 
-    /// The render thread processed a frame tick.
-    pub(crate) fn activity(&mut self, now: Instant) {
+    /// The render thread handled a frame tick. Only one that drew the scene
+    /// again counts as activity.
+    pub(crate) fn frame(&mut self, now: Instant, drew: bool) {
+        if drew {
+            self.activity(now);
+        }
+    }
+
+    fn activity(&mut self, now: Instant) {
         self.last_activity = now;
         self.trimmed = false;
     }
@@ -156,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_tick_postpones_the_trim_and_rearms_it() {
+    fn a_drawn_frame_postpones_the_trim_and_rearms_it() {
         let start = Instant::now();
         let mut idle = IdleTrim::with_delay(start, Duration::from_secs(60));
         idle.activity(at(start, 50));
@@ -166,5 +174,19 @@ mod tests {
         idle.activity(at(start, 200));
         assert_eq!(idle.deadline(), Some(at(start, 260)));
         assert!(idle.due(at(start, 261)));
+    }
+
+    #[test]
+    fn ticks_that_draw_nothing_do_not_postpone_the_trim() {
+        let start = Instant::now();
+        let mut trim = IdleTrim::new(start);
+        for second in 1..60 {
+            trim.frame(at(start, second), false);
+            assert!(!trim.due(at(start, second)));
+        }
+        assert!(trim.due(at(start, 60)));
+        // Nor do they arm it again.
+        trim.frame(at(start, 61), false);
+        assert_eq!(trim.deadline(), None);
     }
 }
