@@ -17,7 +17,7 @@ use squark_types::{
     },
     render::{
         Bitmap, BitmapFormat, FontInstanceId, FrameId, GlyphKey, ImageKey, ResourceKey,
-        ResourceMessage, ResourceSeq, ResourceUpdate, Viewport, resource_channel,
+        ResourceMessage, ResourceSender, ResourceSeq, ResourceUpdate, Viewport, resource_channel,
     },
 };
 
@@ -1470,6 +1470,120 @@ fn retained_canvas_images_survive_intervening_patchless_canvas_renders() {
         let pixels = gpu.read_canvas(destination, prefix, None).unwrap();
         assert_eq!(pixels.rgba, color.repeat(16), "prefix {prefix:?}");
     }
+}
+
+#[test]
+fn documents_share_one_vello_renderer_and_a_patchless_draw_in_one_keeps_the_others_images() {
+    let Some(mut gpu) = gpu() else { return };
+    let (root, updates) = resource_channel();
+    let first = root.child_document().unwrap();
+    let second = root.child_document().unwrap();
+    let source = NodeId::new(2, 0).unwrap();
+    let other = NodeId::new(3, 0).unwrap();
+    let destination = NodeId::new(4, 0).unwrap();
+    for id in [source, destination] {
+        first
+            .send(ResourceUpdate::ResizeCanvas { id, size: [4, 4] })
+            .unwrap();
+    }
+    second
+        .send(ResourceUpdate::ResizeCanvas {
+            id: other,
+            size: [4, 4],
+        })
+        .unwrap();
+    let full = [0.0, 0.0, 4.0, 4.0];
+    let paint = |sender: &ResourceSender, id, color| {
+        let [definition, select] = canvas_paint(color);
+        sender
+            .send(ResourceUpdate::SubmitCanvas {
+                id,
+                stream: canvas_stream(&[definition, select, (14, canvas_rect(full))]),
+            })
+            .unwrap()
+    };
+    let copy = || {
+        first
+            .send(ResourceUpdate::SubmitCanvas {
+                id: destination,
+                stream: canvas_stream(&[
+                    (16, canvas_rect(full)),
+                    canvas_draw_image(1, source.raw(), full, full),
+                ]),
+            })
+            .unwrap()
+    };
+    paint(&first, source, RED);
+    let registered = copy();
+    // The second document's solid fill has no image patches and resets
+    // Vello's image atlas, which both documents now share. The first
+    // document's cached source must be copied back without being redrawn.
+    paint(&second, other, BLUE);
+    let retained = copy();
+    assert_eq!(gpu.drain_resources(&updates).unwrap(), retained);
+    assert!(gpu.has_vello());
+    for prefix in [registered, retained] {
+        let pixels = gpu
+            .read_document_canvas(first.document(), destination, prefix, None)
+            .unwrap();
+        assert_eq!(pixels.rgba, RED.repeat(16), "prefix {prefix:?}");
+    }
+    let pixels = gpu
+        .read_document_canvas(second.document(), other, retained, None)
+        .unwrap();
+    assert_eq!(pixels.rgba, BLUE.repeat(16));
+}
+
+#[test]
+fn releasing_vello_keeps_canvas_pixels_and_the_next_draw_rebuilds_it() {
+    let Some(mut gpu) = gpu() else { return };
+    let source = NodeId::new(2, 0).unwrap();
+    let destination = NodeId::new(3, 0).unwrap();
+    let (send, updates) = resource_channel();
+    for id in [source, destination] {
+        send.send(ResourceUpdate::ResizeCanvas { id, size: [4, 4] })
+            .unwrap();
+    }
+    let full = [0.0, 0.0, 4.0, 4.0];
+    let paint = |color| {
+        let [definition, select] = canvas_paint(color);
+        send.send(ResourceUpdate::SubmitCanvas {
+            id: source,
+            stream: canvas_stream(&[definition, select, (14, canvas_rect(full))]),
+        })
+        .unwrap()
+    };
+    let copy = || {
+        send.send(ResourceUpdate::SubmitCanvas {
+            id: destination,
+            stream: canvas_stream(&[
+                (16, canvas_rect(full)),
+                canvas_draw_image(1, source.raw(), full, full),
+            ]),
+        })
+        .unwrap()
+    };
+    paint(RED);
+    let before = copy();
+    assert_eq!(gpu.drain_resources(&updates).unwrap(), before);
+    assert!(gpu.has_vello());
+
+    gpu.release_vello();
+    assert!(!gpu.has_vello());
+    // Bitmaps are plain textures, so releasing loses nothing.
+    for id in [source, destination] {
+        let pixels = gpu.read_canvas(id, before, None).unwrap();
+        assert_eq!(pixels.rgba, RED.repeat(16));
+    }
+
+    // The next draw rebuilds Vello and re-registers the source image, which
+    // the released renderer's cache had pointed at.
+    paint(BLUE);
+    let after = copy();
+    assert_eq!(gpu.drain_resources(&updates).unwrap(), after);
+    assert!(gpu.has_vello());
+    let pixels = gpu.read_canvas(destination, after, None).unwrap();
+    assert_eq!(pixels.rgba, BLUE.repeat(16));
 }
 
 #[test]

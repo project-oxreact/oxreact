@@ -156,7 +156,7 @@ impl Paths {
     pub fn prepare(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        renderer: &mut Option<vello::Renderer>,
+        renderer: &mut squark_canvas::Renderer,
         placeholder: &wgpu::TextureView,
         frame: &Frame,
         scale: f64,
@@ -302,28 +302,22 @@ impl Paths {
                 Source::Item(..) => paths.items[job.index] = sprite,
             }
         }
-        if renderer.is_none() {
+        if !renderer.has_vello() {
             let _pipelines = crate::StartupSpan::new("vello-paths-pipelines");
-            *renderer = Some(vello::Renderer::new(
-                device,
-                squark_canvas::vello_options(device),
-            )?);
+            renderer.vello_mut()?;
         }
-        renderer
-            .as_mut()
-            .expect("Vello is initialized")
-            .render_to_texture(
-                device,
-                queue,
-                &scene,
-                &paths.view,
-                &vello::RenderParams {
-                    base_color: Color::TRANSPARENT,
-                    width,
-                    height,
-                    antialiasing_method: vello::AaConfig::Area,
-                },
-            )?;
+        renderer.vello_mut()?.render_to_texture(
+            device,
+            queue,
+            &scene,
+            &paths.view,
+            &vello::RenderParams {
+                base_color: Color::TRANSPARENT,
+                width,
+                height,
+                antialiasing_method: vello::AaConfig::Area,
+            },
+        )?;
         Ok(paths)
     }
 }

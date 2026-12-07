@@ -44,7 +44,7 @@ pub struct StaticRenderer {
     effects: Effects,
     resources: Resources,
     placeholder: wgpu::TextureView,
-    vello: Option<vello::Renderer>,
+    canvas: squark_canvas::Renderer,
     warned_3d: HashSet<FragmentId>,
     tiles: Option<TileCache>,
     tile_stats: TileStats,
@@ -111,7 +111,7 @@ impl StaticRenderer {
         if validate_vello {
             let _vello_span = crate::StartupSpan::new("vello-validate");
             match vello::Renderer::new(&device, squark_canvas::vello_options(&device)) {
-                Ok(vello) => renderer.vello = Some(vello),
+                Ok(vello) => renderer.canvas.install_vello(vello),
                 Err(error) => {
                     let _ = pollster::block_on(int_scope.pop());
                     let _ = pollster::block_on(val_scope.pop());
@@ -151,6 +151,7 @@ impl StaticRenderer {
         drop(pipelines);
         let _atlas = crate::StartupSpan::new("atlas-init");
         let supports_view_formats = crate::adapter_supports_view_formats(adapter);
+        let canvas = squark_canvas::Renderer::lazy(&device, &queue);
         Self {
             raster,
             effects,
@@ -160,13 +161,25 @@ impl StaticRenderer {
             adapter_info: adapter.get_info(),
             supports_view_formats,
             placeholder,
-            vello: None,
+            canvas,
             warned_3d: HashSet::new(),
             tiles: None,
             tile_stats: TileStats::default(),
             drag_cache: None,
             in_flight: None,
         }
+    }
+
+    /// Whether the window's Vello renderer, with the working buffers it pools,
+    /// currently exists.
+    pub fn has_vello(&self) -> bool {
+        self.canvas.has_vello()
+    }
+
+    /// Drop the window's Vello renderer and its buffers. The next vector path
+    /// or canvas draw builds a new one; resource bitmaps are untouched.
+    pub fn release_vello(&mut self) {
+        self.canvas.release_vello();
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -203,16 +216,26 @@ impl StaticRenderer {
         &mut self,
         receiver: &mpsc::Receiver<ResourceMessage>,
     ) -> Result<ResourceSeq, Error> {
-        self.resources
-            .drain(&self.device, &self.queue, &self.effects, receiver)
+        self.resources.drain(
+            &self.device,
+            &self.queue,
+            &self.effects,
+            &mut self.canvas,
+            receiver,
+        )
     }
 
     pub fn apply_resources(
         &mut self,
         messages: impl IntoIterator<Item = ResourceMessage>,
     ) -> Result<ResourceSeq, Error> {
-        self.resources
-            .apply(&self.device, &self.queue, &self.effects, messages)
+        self.resources.apply(
+            &self.device,
+            &self.queue,
+            &self.effects,
+            &mut self.canvas,
+            messages,
+        )
     }
 
     /// Read a canvas at an already applied resource prefix. A rectangle may
@@ -572,7 +595,7 @@ impl StaticRenderer {
         let paths = Paths::prepare(
             &self.device,
             &self.queue,
-            &mut self.vello,
+            &mut self.canvas,
             &self.placeholder,
             &frame.frame,
             scale,
