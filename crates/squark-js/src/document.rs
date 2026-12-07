@@ -193,6 +193,32 @@ pub enum DocumentTask {
     Shutdown,
 }
 
+/// Heap observations do not wake the document or move its next deadline.
+fn receive_work(
+    receiver: &Receiver<DocumentTask>,
+    wait: Option<Duration>,
+    mut sample: impl FnMut() -> serde_json::Value,
+) -> Result<DocumentTask, RecvTimeoutError> {
+    let start = Instant::now();
+    loop {
+        let message = match wait {
+            Some(wait) => receiver.recv_timeout(wait.saturating_sub(start.elapsed()))?,
+            None => receiver
+                .recv()
+                .map_err(|_| RecvTimeoutError::Disconnected)?,
+        };
+        match message {
+            DocumentTask::HeapSample(reply) => {
+                let _ = reply.send(sample());
+                if wait.is_some_and(|wait| start.elapsed() >= wait) {
+                    return Err(RecvTimeoutError::Timeout);
+                }
+            }
+            work => return Ok(work),
+        }
+    }
+}
+
 impl From<FrameTick> for DocumentTask {
     fn from(tick: FrameTick) -> Self {
         Self::Frame(tick)
@@ -530,10 +556,7 @@ impl<'engine> DocumentRunner<'engine> {
         loop {
             self.shutdown.check()?;
             let wait = self.next_wakeup();
-            let first = match wait {
-                Some(wait) => receiver.recv_timeout(wait),
-                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            };
+            let first = receive_work(receiver, wait, || self.isolate.heap_sample());
             match first {
                 Ok(message) => {
                     messages.push_back(message);
@@ -570,6 +593,10 @@ impl<'engine> DocumentRunner<'engine> {
             while !messages.is_empty() {
                 self.shutdown.check()?;
                 let message = messages.pop_front().unwrap();
+                if let DocumentTask::HeapSample(reply) = message {
+                    let _ = reply.send(self.isolate.heap_sample());
+                    continue;
+                }
                 if let DocumentTask::Input {
                     task,
                     reply,
@@ -649,16 +676,15 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::Menu(id) => self.menu(&id)?,
                     DocumentTask::MenuEdit(edit) => self.menu_message("edit", edit.as_str())?,
                     DocumentTask::FontResult { face, result } => self.font_result(face, result)?,
-                    DocumentTask::HeapSample(reply) => {
-                        let _ = reply.send(self.isolate.heap_sample());
-                    }
                     DocumentTask::Eval { script, reply } => {
                         let _ = reply.send(self.eval(&script));
                     }
                     DocumentTask::QueryRect { selector, reply } => {
                         let _ = reply.send(self.query_rect(&selector));
                     }
-                    DocumentTask::Shutdown | DocumentTask::Input { .. } => unreachable!(),
+                    DocumentTask::Shutdown
+                    | DocumentTask::Input { .. }
+                    | DocumentTask::HeapSample(_) => unreachable!(),
                 }
             }
             if let Some(tick) = tick {
