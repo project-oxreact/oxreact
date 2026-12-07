@@ -1,0 +1,388 @@
+# SPDX-License-Identifier: MIT
+# Raspberry CI — Nightly deep 4-target regression pipeline for Strange Quark.
+# Runs on a daily timer from the control plane across the full self-hosted fleet:
+#   - linux/x86_64: full Rust/JS/React-runtime, lavapipe GPU +
+#     Excalidraw + library apps + UI WPT + shipped binary size + hardware Vulkan
+#   - linux/aarch64 (Raspberry Pi): ARM64 build + Rust tests + JS workspace tests
+#   - darwin/aarch64 (Mac mini): macOS build + Rust tests + npm test + Metal GPU
+#   - windows/x86_64: Windows build + Rust tests
+#
+# Trigger manually with:
+#   node scripts/rci/run.mjs --pipeline nightly --ref main --watch
+
+[pipeline]
+name = "strange-quark-nightly"
+schema_version = 1
+description = "Nightly deep 4-target build, compat, WPT, shipped-binary, and hardware GPU suite"
+
+[env]
+SQUARK_GIT_URL = "https://github.com/project-strange-quark/strange-quark.git"
+SQUARK_GIT_REF = "main"
+SQUARK_GIT_SHA = ""
+CI = "true"
+CARGO_TERM_COLOR = "always"
+CARGO_PROFILE_DEV_DEBUG = "0"
+CARGO_PROFILE_TEST_DEBUG = "0"
+
+# ==============================================================================
+# TRACK 1: Linux x86_64 (16c, NVMe, RTX 3060 + Intel UHD + lavapipe)
+# ==============================================================================
+
+[step.linux-x64-checkout]
+kind = "task"
+target = { os = "linux", arch = "x86_64" }
+timeout_ms = 600000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+REPO_DIR="$HOME/.rci-runner/repos/strange-quark"
+mkdir -p "$(dirname "$REPO_DIR")"
+if [ ! -d "$REPO_DIR/.git" ]; then
+  git clone --no-checkout "$SQUARK_GIT_URL" "$REPO_DIR"
+fi
+cd "$REPO_DIR"
+git remote set-url origin "$SQUARK_GIT_URL"
+REF="${SQUARK_GIT_SHA:-$SQUARK_GIT_REF}"
+git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$SQUARK_GIT_REF"
+git checkout --force FETCH_HEAD
+git clean -fdx -e target -e node_modules -e vendor/excalidraw
+git submodule sync --recursive
+git submodule update --init --recursive --depth 1
+git -C vendor/excalidraw reset --hard
+git -C vendor/excalidraw clean -fdx
+echo "Checked out $(git rev-parse HEAD) (ref=${SQUARK_GIT_REF})"
+'''
+
+[step.linux-x64-js-build]
+kind = "task"
+target = { os = "linux", arch = "x86_64" }
+timeout_ms = 600000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "$HOME/.rci-runner/repos/strange-quark"
+test -z "$(git -C vendor/excalidraw status --porcelain)"
+timeout 180 npm ci
+timeout 180 npm run build --workspaces --if-present
+timeout 60 node scripts/check-licenses.mjs
+timeout 300 node node_modules/playwright-core/cli.js install chromium
+node scripts/chromium-path.mjs --version
+'''
+[step.linux-x64-js-build.dependencies]
+requires = ["linux-x64-checkout"]
+
+[step.linux-x64-rust-and-react]
+kind = "task"
+target = { os = "linux", arch = "x86_64" }
+timeout_ms = 2700000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "$HOME/.rci-runner/repos/strange-quark"
+export SQUARK_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+timeout 60 cargo fmt --all -- --check
+timeout 1200 cargo clippy --workspace --all-targets -- -D warnings
+timeout 1200 cargo test --workspace --no-run
+timeout 300 cargo test --workspace --no-fail-fast
+timeout 600 node tests/react-dom/prepare.mjs --react all
+timeout 900 node tests/react-dom/runtime/run.mjs --react all
+timeout 780 npm test
+timeout 300 node tests/react-dom/run.mjs --react 18.3.1,19.3.1
+timeout 180 cargo deny check licenses bans sources
+timeout 120 node scripts/notices/generate.mjs --check
+'''
+[step.linux-x64-rust-and-react.dependencies]
+requires = ["linux-x64-js-build"]
+
+[step.linux-x64-shipped-binary]
+kind = "task"
+target = { os = "linux", arch = "x86_64" }
+timeout_ms = 3600000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "$HOME/.rci-runner/repos/strange-quark"
+timeout 3000 cargo build --profile dist -p squark-host --bin squark-runtime
+runtime_size="$(stat -c%s target/dist/squark-runtime)"
+echo "stripped squark-runtime: ${runtime_size} bytes ($((runtime_size / 1024 / 1024)) MiB)"
+timeout 900 cargo build -p squark-cli --bin squark
+timeout 300 target/debug/squark build apps/counter --out target/dist/counter
+size="$(stat -c%s target/dist/counter)"
+echo "shipped apps/counter binary: ${size} bytes ($((size / 1024 / 1024)) MiB)"
+test "${size}" -lt 157286400
+'''
+[step.linux-x64-shipped-binary.dependencies]
+requires = ["linux-x64-rust-and-react"]
+
+[step.linux-x64-gpu-lavapipe-full]
+kind = "task"
+target = { os = "linux", arch = "x86_64" }
+timeout_ms = 3600000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "$HOME/.rci-runner/repos/strange-quark"
+icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
+if [ -z "$icd" ] || [ ! -r "$icd" ]; then
+  echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
+  exit 1
+fi
+export VK_ICD_FILENAMES="$icd"
+export SQUARK_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+
+timeout 60 vulkaninfo --summary
+
+rm -rf target/r1-packs
+mkdir -p target/r1-packs/01-inline
+for f in tests/reftests/cases/r1/01-inline/*.html; do
+  name="$(basename "$f" .html)"
+  timeout 30 target/debug/squark pack tests/reftests/cases/r1 --html "$f" --out "target/r1-packs/01-inline/${name}.sqpak" >/dev/null
+done
+SQUARK_R1_PACKS="$PWD/target/r1-packs" timeout 120 cargo test --workspace -- --ignored compares_r1_layout_to_chromium --nocapture
+
+SQUARK_GPU_TESTS=1 SQUARK_GPU_ADAPTER=software timeout 300 cargo test --workspace --no-fail-fast
+SQUARK_GPU_TESTS=1 SQUARK_GPU_ADAPTER=software timeout 180 npm test --workspace=@strange-quark/smoke
+SQUARK_GPU_TESTS=1 SQUARK_NATIVE_DEV_TESTS=1 timeout 600 npm run test:native --workspace=@strange-quark/dev-tests
+
+timeout 600 node tests/reftests/src/cli.mjs \
+  --suite r1 \
+  --mode compare \
+  --gpu-adapter software \
+  --squark-bin target/debug/squark \
+  --runtime target/debug/squark-runtime \
+  --min-pass-rate 0.90
+
+timeout 600 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
+  --apps counter,todomvc,shadcn \
+  --gpu-adapter software \
+  --squark-bin target/debug/squark \
+  --runtime target/debug/squark-runtime
+
+timeout 900 npm run scenes:check --workspace=@strange-quark/excalidraw-native
+SQUARK_GPU_TESTS=1 timeout 900 npm test --workspace=@strange-quark/platform-report
+
+# Report-only suites (do not fail the nightly gate)
+SQUARK_GPU_TESTS=1 timeout 900 npm run test:native --workspace=@strange-quark/excalidraw-native || echo "[report-only] excalidraw test:native exited non-zero"
+SQUARK_GPU_TESTS=1 timeout 1200 npm run e2e --workspace=@strange-quark/excalidraw-native || echo "[report-only] excalidraw e2e exited non-zero"
+timeout 900 node tests/compat/src/compare-apps.mjs \
+  --apps virtual-list \
+  --report-only \
+  --gpu-adapter software \
+  --squark-bin target/debug/squark \
+  --runtime target/debug/squark-runtime \
+  --summary target/interactive-apps-report.json || echo "[report-only] virtual-list exited non-zero"
+'''
+[step.linux-x64-gpu-lavapipe-full.dependencies]
+requires = ["linux-x64-shipped-binary"]
+
+[step.linux-x64-library-apps]
+kind = "task"
+target = { os = "linux", arch = "x86_64" }
+timeout_ms = 3000000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "$HOME/.rci-runner/repos/strange-quark"
+icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
+export VK_ICD_FILENAMES="$icd"
+export SQUARK_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+timeout 2400 node tests/compat/src/compare-apps.mjs \
+  --apps library \
+  --gpu-adapter software \
+  --squark-bin target/debug/squark \
+  --runtime target/debug/squark-runtime \
+  --summary target/library-apps-report.json
+'''
+[step.linux-x64-library-apps.dependencies]
+requires = ["linux-x64-gpu-lavapipe-full"]
+
+[step.linux-x64-wpt-ui-native]
+kind = "task"
+target = { os = "linux", arch = "x86_64" }
+timeout_ms = 2400000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "$HOME/.rci-runner/repos/strange-quark"
+icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
+export VK_ICD_FILENAMES="$icd"
+export SQUARK_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+export SQUARK_GPU_ADAPTER=software
+timeout 1800 node tests/wpt/ui/run.mjs --engine native
+'''
+[step.linux-x64-wpt-ui-native.dependencies]
+requires = ["linux-x64-library-apps"]
+
+[step.linux-x64-gpu-hardware]
+kind = "task"
+target = { os = "linux", arch = "x86_64" }
+timeout_ms = 900000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "$HOME/.rci-runner/repos/strange-quark"
+unset VK_ICD_FILENAMES
+unset SQUARK_GPU_ADAPTER
+export SQUARK_GPU_TESTS=1
+timeout 60 vulkaninfo --summary
+timeout 300 cargo test --workspace --no-fail-fast
+timeout 180 npm test --workspace=@strange-quark/smoke
+'''
+[step.linux-x64-gpu-hardware.resources]
+gpu = 1
+gpu_api = "vulkan"
+gpu_exclusive = true
+[step.linux-x64-gpu-hardware.dependencies]
+requires = ["linux-x64-wpt-ui-native"]
+
+# ==============================================================================
+# TRACK 2: Linux aarch64 (Raspberry Pi, 4c + 1 TB SSD at /mnt/rci-cache)
+# ==============================================================================
+
+[step.linux-arm64-checkout]
+kind = "task"
+target = { os = "linux", arch = "aarch64" }
+timeout_ms = 600000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+REPO_DIR="/mnt/rci-cache/repos/strange-quark"
+mkdir -p "$(dirname "$REPO_DIR")"
+if [ ! -d "$REPO_DIR/.git" ]; then
+  git clone --no-checkout "$SQUARK_GIT_URL" "$REPO_DIR"
+fi
+cd "$REPO_DIR"
+git remote set-url origin "$SQUARK_GIT_URL"
+REF="${SQUARK_GIT_SHA:-$SQUARK_GIT_REF}"
+git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$SQUARK_GIT_REF"
+git checkout --force FETCH_HEAD
+git clean -fdx -e target -e node_modules -e vendor/excalidraw
+echo "Checked out $(git rev-parse HEAD) (ref=${SQUARK_GIT_REF})"
+'''
+
+[step.linux-arm64-build-test]
+kind = "task"
+target = { os = "linux", arch = "aarch64" }
+timeout_ms = 5400000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "/mnt/rci-cache/repos/strange-quark"
+export CARGO_BUILD_JOBS=2
+timeout 300 npm ci
+timeout 300 npm run build --workspaces --if-present
+timeout 2400 cargo build --workspace
+timeout 600 cargo test --workspace --no-fail-fast
+if [ -x /usr/bin/chromium ]; then
+  export SQUARK_CHROMIUM_PATH=/usr/bin/chromium
+fi
+timeout 900 node tests/react-dom/prepare.mjs
+timeout 1800 npm test
+'''
+[step.linux-arm64-build-test.dependencies]
+requires = ["linux-arm64-checkout"]
+
+# ==============================================================================
+# TRACK 3: macOS aarch64 (Mac mini, Apple M4, 10c, Metal)
+# ==============================================================================
+
+[step.macos-arm64-checkout]
+kind = "task"
+target = { os = "darwin", arch = "aarch64" }
+timeout_ms = 600000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+REPO_DIR="$HOME/.rci-runner/repos/strange-quark"
+mkdir -p "$(dirname "$REPO_DIR")"
+if [ ! -d "$REPO_DIR/.git" ]; then
+  git clone --no-checkout "$SQUARK_GIT_URL" "$REPO_DIR"
+fi
+cd "$REPO_DIR"
+git remote set-url origin "$SQUARK_GIT_URL"
+REF="${SQUARK_GIT_SHA:-$SQUARK_GIT_REF}"
+git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$SQUARK_GIT_REF"
+git checkout --force FETCH_HEAD
+git clean -fdx -e target -e node_modules -e vendor/excalidraw
+echo "Checked out $(git rev-parse HEAD) (ref=${SQUARK_GIT_REF})"
+'''
+
+[step.macos-arm64-build-test]
+kind = "task"
+target = { os = "darwin", arch = "aarch64" }
+timeout_ms = 3600000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "$HOME/.rci-runner/repos/strange-quark"
+node scripts/with-timeout.mjs 300 npm ci
+node scripts/with-timeout.mjs 300 npm run build --workspaces --if-present
+node scripts/with-timeout.mjs 1800 cargo build --workspace
+node scripts/with-timeout.mjs 600 cargo test --workspace --no-fail-fast
+node scripts/with-timeout.mjs 300 node node_modules/playwright-core/cli.js install chromium
+export SQUARK_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+node scripts/chromium-path.mjs --version
+node scripts/with-timeout.mjs 780 npm test
+'''
+[step.macos-arm64-build-test.dependencies]
+requires = ["macos-arm64-checkout"]
+
+[step.macos-arm64-gpu-metal]
+kind = "task"
+target = { os = "darwin", arch = "aarch64" }
+timeout_ms = 1200000
+shell = ["bash", "-euo", "pipefail", "-c"]
+script = '''
+cd "$HOME/.rci-runner/repos/strange-quark"
+export SQUARK_GPU_TESTS=1
+node scripts/with-timeout.mjs 600 cargo test --workspace --no-fail-fast
+node scripts/with-timeout.mjs 300 npm test --workspace=@strange-quark/smoke
+'''
+[step.macos-arm64-gpu-metal.resources]
+gpu = 1
+gpu_api = "metal"
+gpu_exclusive = true
+[step.macos-arm64-gpu-metal.dependencies]
+requires = ["macos-arm64-build-test"]
+
+# ==============================================================================
+# TRACK 4: Windows x86_64 (Windows 11, 8c, MSVC)
+# ==============================================================================
+
+[step.windows-x64-checkout]
+kind = "task"
+target = { os = "windows", arch = "x86_64" }
+timeout_ms = 600000
+shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
+script = '''
+$ErrorActionPreference = "Stop"
+$repoDir = "C:\rci\repos\strange-quark"
+New-Item -ItemType Directory -Force -Path (Split-Path $repoDir) | Out-Null
+if (-not (Test-Path "$repoDir\.git")) {
+  git clone --no-checkout $env:SQUARK_GIT_URL $repoDir
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+Set-Location $repoDir
+git remote set-url origin $env:SQUARK_GIT_URL
+$ref = if ($env:SQUARK_GIT_SHA) { $env:SQUARK_GIT_SHA } else { $env:SQUARK_GIT_REF }
+git fetch --no-tags --depth 1 origin $ref
+if ($LASTEXITCODE -ne 0) {
+  git fetch --no-tags origin $env:SQUARK_GIT_REF
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+git checkout --force FETCH_HEAD
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+git clean -fdx -e target -e node_modules -e vendor/excalidraw
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$sha = git rev-parse HEAD
+Write-Output "Checked out $sha (ref=$env:SQUARK_GIT_REF)"
+'''
+
+[step.windows-x64-build-test]
+kind = "task"
+target = { os = "windows", arch = "x86_64" }
+timeout_ms = 3600000
+shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
+script = '''
+$ErrorActionPreference = "Stop"
+Set-Location "C:\rci\repos\strange-quark"
+$env:CARGO_BUILD_JOBS = "4"
+node scripts/with-timeout.mjs 300 npm.cmd ci
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+node scripts/with-timeout.mjs 300 npm.cmd run build --workspaces --if-present
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+node scripts/with-timeout.mjs 1800 cargo build --workspace
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+node scripts/with-timeout.mjs 600 cargo test --workspace --no-fail-fast
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+'''
+[step.windows-x64-build-test.dependencies]
+requires = ["windows-x64-checkout"]
