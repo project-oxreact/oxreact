@@ -194,7 +194,7 @@ squark-assets
 
 Loads and decodes everything that is not code.
 
-- **Does:** Memory-maps the asset pack in release builds and fetches from the dev server in development. Decodes PNG, JPEG, WebP, AVIF and GIF frames on the pool, loads fonts, reports intrinsic sizes to layout and pixels to the renderer as resource updates, and evicts least-recently-used textures over budget. AVIF covers 8-, 10- and 12-bit 4:0:0 to 4:4:4, alpha, limited and full range, BT.601/709/2020 and PQ/HLG tone-mapped to SDR, and `irot`/`imir`; it ignores `clap` the way Chromium does and rejects premultiplied alpha. Pack assets decode before the frame on the document thread, including AVIF, so a very large packed image delays that frame; network images decode on the asset thread.
+- **Does:** Reads and verifies release pack entries on demand and fetches from the dev server in development. Decodes PNG, JPEG, WebP, AVIF and GIF frames on the pool, loads fonts, reports intrinsic sizes to layout and pixels to the renderer as resource updates, and evicts least-recently-used textures over budget. AVIF covers 8-, 10- and 12-bit 4:0:0 to 4:4:4, alpha, limited and full range, BT.601/709/2020 and PQ/HLG tone-mapped to SDR, and `irot`/`imir`; it ignores `clap` the way Chromium does and rejects premultiplied alpha. Pack assets decode before the frame on the document thread, including AVIF, so a very large packed image delays that frame; network images decode on the asset thread.
 
 ### Network & IO
 
@@ -264,7 +264,7 @@ Same-origin code can read `contentDocument`, mount a React portal into its body,
 
 - The process starts on the main thread and creates the window, hidden.
 
-- In parallel: the render thread requests a wgpu adapter and device, the document thread starts the JS engine (from a startup snapshot, once those are built), and the asset pack is memory-mapped.
+- In parallel: the render thread requests a wgpu adapter and device, the document thread starts the JS engine (from a startup snapshot, once those are built), and the runtime reads the asset pack index.
 
 - `document.bin` builds the initial document from `index.html` (head, body, `#root`) without parsing HTML at runtime.
 
@@ -501,6 +501,10 @@ Each library the README names has an app in `apps/` (`lib-*`, `shadcn`, `workben
 ## §12 Toolchain
 
 `squark build` runs the app’s own build, compiles its `index.html` into `document.bin`, packs the output into a `.sqpak` archive (including `/__squark/icon.png` when an icon is configured) and appends it to the prebuilt `squark-runtime` binary. On macOS it writes an app bundle with `AppIcon.icns` and an ad-hoc signature; on Windows it embeds `RT_ICON` / `RT_GROUP_ICON` into the PE resource table before appending the pack; on Linux it writes `<name>.png` and `<name>.desktop` beside the binary when an icon is configured. Native builds also produce a [Linux AppImage, macOS disk image or per-user Windows installer](distribution.md). The CLI signs the app before assembling the installer. Pass `--no-installer` for the runnable alone. An app without native modules compiles no Rust. An app with native modules (§13) gets its own runtime: `squark build` generates a small binary crate that passes the app's modules to `squark_host::runtime_main`, builds it with the dist profile from the verified runtime source pinned by the installed CLI (or a configured checkout), and appends the pack to that. Debug builds of the runtime warn about every CSS property layout or paint would ignore (§16).
+
+Version 2 packs keep the index, MIME strings and per-entry SHA-256 digests in memory. The runtime holds the original file open and verifies each requested entry before exposing its bytes. Replacing the installed file leaves an open app reading its original file. An in-place edit or truncation can cause a later read to fail. Opening the pack checks the metadata CRC32 and, for appended packs, its consistency with the trailer. Full inspection reads every entry and checks the data CRC32, including alignment padding. These checksums detect corruption. Platform signatures supply publisher verification.
+
+A standalone pack uses v2 by default. When packaging an executable, the CLI selects v2 only if every runtime slice advertises support. Older or unidentified templates receive v1. The v1 reader retains its startup snapshot and appended-pack CRC check.
 
 The `squark` CLI has five commands: `pack` packs a built directory directly, `inspect` dumps a pack, `dev` runs the live-reload loop, `build` builds and packs an app as above, and `screenshot` renders an HTML file, directory or pack headlessly to PNG.
 
