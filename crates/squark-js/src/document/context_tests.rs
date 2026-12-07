@@ -304,6 +304,16 @@ fn window_turns_drive_live_children_and_discard_retired_work() {
     assert!(runner.remove_child_document(removed));
     assert!(!runner.remove_child_document(removed));
     now.set(tick.vsync + Duration::from_millis(5));
+    runner.pump_idle_v8().unwrap();
+    runner.isolate.enter(&mut runner.children[0], |scope, _| {
+        assert!(
+            eval(
+                scope,
+                "!events.includes('timer') && !events.includes('raf5')"
+            )
+            .is_true()
+        );
+    });
     runner.run_ready().unwrap();
     runner.realm.demand.begin_tick();
     runner
