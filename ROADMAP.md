@@ -39,7 +39,7 @@ Since v0.1.0, Strange Quark has delivered its core rendering pipeline, native mo
 - **Accessibility.** No platform accessibility adapter is wired yet, so screen readers cannot inspect or drive apps.
 - **Debugging tools.** The V8 inspector, React DevTools integration, and runtime diagnostic overlays are planned, not built.
 - **Full rich-text editing.** v0.4.0 shipped selection and clipboard support in editing hosts, while typing, deletion, formatting, and IME composition inside `contenteditable` remain before Lexical, Slate, ProseMirror, and TipTap can run.
-- **Automated hardware CI.** Per-push CI runs GPU tests on Mesa's software adapter (lavapipe) on Linux x64, with real-GPU runs on Linux, macOS, and Windows still executed manually at release time. Linux arm64 binaries are built for release but not yet hardware-tested.
+- **Automated hardware CI.** Per-push CI runs GPU tests on Mesa's software adapter (lavapipe) on Linux x64, with real-GPU runs on Linux, macOS, and Windows still executed manually at release time. Linux arm64 binaries are built for release but not yet hardware-tested. Going forward, the slow jobs and the macOS jobs move from GitHub Actions to self-hosted [Raspberry CI](https://github.com/project-strange-quark/raspberry-ci) on the project's own Linux, macOS, and Windows machines; GitHub Actions keeps the fast per-push checks.
 - **Stable API contract.** Minor releases before 1.0 may still introduce breaking changes to config, CLI, native module APIs, and the pack format.
 
 ## What 1.0 promises
