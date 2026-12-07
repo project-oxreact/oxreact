@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+crc32fast = "1.5"
 squark-native = { version = "=0.5.0", path = "../squark-native", default-features = false }
 
 [lints]

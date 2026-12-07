@@ -13,6 +13,7 @@ use crate::NodeId;
 
 pub mod locator;
 pub mod runtime_hooks;
+pub mod v2;
 
 /// Magic bytes for the 32-byte trailer appended to a packed runtime binary.
 pub const TRAILER_MAGIC: [u8; 8] = *b"SQPACK\0\0";
@@ -308,7 +309,7 @@ impl PackHeader {
     }
 
     pub fn decode(bytes: &[u8; PACK_HEADER_SIZE]) -> Result<Self, PackFormatError> {
-        if bytes[0..8] != SQPK_MAGIC {
+        if bytes[0..8] != SQPK_MAGIC && bytes[0..8] != v2::MAGIC {
             return Err(PackFormatError::BadMagic);
         }
         let index_offset = read_u32(bytes, 12);
