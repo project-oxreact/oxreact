@@ -252,6 +252,21 @@ jobs:
               continue
             fi
             cargo publish --locked -p "$crate"
+            # cargo stops waiting once the index lists the crate, but the
+            # download host can lag behind it, and squark-native's verify
+            # step downloads squark-native-macros from there (0.5.0 failed
+            # this way). Wait until the file is actually served.
+            for attempt in $(seq 1 30); do
+              if curl --silent --fail --head --location \
+                  "https://static.crates.io/crates/$crate/$crate-$version.crate" > /dev/null; then
+                break
+              fi
+              if [ "$attempt" = 30 ]; then
+                echo "$crate $version is still not downloadable from crates.io after 5 minutes"
+                exit 1
+              fi
+              sleep 10
+            done
           done
 
   publish:
