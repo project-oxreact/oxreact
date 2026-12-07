@@ -9,9 +9,10 @@ Going forward, the slow jobs and the macOS jobs move from GitHub Actions (`.gith
 
 | Machine | Target | Role | Persistent Workspace / Cache |
 | :--- | :--- | :--- | :--- |
-| Raspberry Pi | `linux/aarch64` | Control plane (`rci-server` on `:8443`, private) + GitHub App bot (`:8444`) + ARM64 runner | `/mnt/rci-cache/repos/strange-quark` (1 TB SSD) |
+| Raspberry Pi | — | Control plane (`rci-server` on `:8443`, private), GitHub App bot (`:8444`) and the nightly timer; runs no jobs | — |
 | Linux workstation | `linux/x86_64` | Primary x64 build, JS/WPT/library/shipped-binary, lavapipe & hardware Vulkan GPU | `$HOME/.rci-runner/repos/strange-quark` (NVMe) |
 | Mac mini | `darwin/aarch64` | macOS build, Rust/JS tests, Apple M4 Metal GPU | `$HOME/.rci-runner/repos/strange-quark` |
+| Mac mini, Debian container | `linux/aarch64` | ARM64 build, Rust tests, JS workspace tests | `/mnt/rci-cache/repos/strange-quark` (Docker volume) |
 | Windows desktop | `windows/x86_64` | Windows 11 MSVC build & Rust tests | `C:\rci\repos\strange-quark` |
 
 The web console is reachable only on the private network, at `$RCI_UI_URL`.
