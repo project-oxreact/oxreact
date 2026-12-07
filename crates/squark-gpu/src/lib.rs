@@ -257,10 +257,20 @@ impl Renderer {
     }
 }
 
+/// The device every renderer asks for. The memory hint makes wgpu reserve
+/// device memory in blocks of 8 to 64 MiB and host memory in blocks of 4 to
+/// 32 MiB instead of 128 to 256 MiB and 64 to 128 MiB, so a renderer that
+/// holds a few tens of MiB does not pin several hundred. Metal and OpenGL ES
+/// ignore the hint.
+fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
+    wgpu::DeviceDescriptor {
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..Default::default()
+    }
+}
+
 async fn connect(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Error> {
-    Ok(adapter
-        .request_device(&wgpu::DeviceDescriptor::default())
-        .await?)
+    Ok(adapter.request_device(&device_descriptor()).await?)
 }
 
 fn validate_extent(device: &wgpu::Device, [width, height]: [u32; 2]) -> Result<(), Error> {
@@ -365,6 +375,14 @@ fn extent(width: u32, height: u32) -> wgpu::Extent3d {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn devices_ask_for_small_memory_blocks() {
+        assert!(matches!(
+            super::device_descriptor().memory_hints,
+            wgpu::MemoryHints::MemoryUsage
+        ));
+    }
+
     #[test]
     fn only_cpu_adapters_get_the_longer_submission_wait() {
         use wgpu::DeviceType::*;
