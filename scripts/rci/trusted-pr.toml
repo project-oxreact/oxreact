@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Raspberry CI — Trusted PR 4-target pipeline for Strange Quark.
 # Complements GitHub Actions by running parallel native builds and GPU tests
-# across the self-hosted fleet (Linux x86_64, Raspberry Pi Linux aarch64,
-# Mac mini and Windows x86_64 runners).
+# across the self-hosted fleet (Linux x86_64, Linux aarch64 and macOS on the
+# Mac mini, and Windows x86_64 runners).
 #
 # Trigger with:
 #   node scripts/rci/run.mjs --pipeline trusted-pr --pr <NUMBER> --watch
@@ -136,7 +136,7 @@ timeout 600 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
 requires = ["linux-x64-rust-check"]
 
 # ==============================================================================
-# TRACK 2: Linux aarch64 (Raspberry Pi, 4c + 1 TB SSD at /mnt/rci-cache)
+# TRACK 2: Linux aarch64 (Debian container on the Mac mini, cache volume at /mnt/rci-cache)
 # ==============================================================================
 
 [step.linux-arm64-checkout]

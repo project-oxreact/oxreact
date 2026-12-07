@@ -3,7 +3,7 @@
 # Runs on a daily timer from the control plane across the full self-hosted fleet:
 #   - linux/x86_64: full Rust/JS/React-runtime, lavapipe GPU +
 #     Excalidraw + library apps + UI WPT + shipped binary size + hardware Vulkan
-#   - linux/aarch64 (Raspberry Pi): ARM64 build + Rust tests + JS workspace tests
+#   - linux/aarch64 (container on the Mac mini): ARM64 build + Rust tests + JS workspace tests
 #   - darwin/aarch64 (Mac mini): macOS build + Rust tests + npm test + Metal GPU
 #   - windows/x86_64: Windows build + Rust tests
 #
@@ -228,7 +228,7 @@ gpu_exclusive = true
 requires = ["linux-x64-wpt-ui-native"]
 
 # ==============================================================================
-# TRACK 2: Linux aarch64 (Raspberry Pi, 4c + 1 TB SSD at /mnt/rci-cache)
+# TRACK 2: Linux aarch64 (Debian container on the Mac mini, cache volume at /mnt/rci-cache)
 # ==============================================================================
 
 [step.linux-arm64-checkout]
@@ -263,9 +263,9 @@ timeout 300 npm ci
 timeout 300 npm run build --workspaces --if-present
 timeout 2400 cargo build --workspace
 timeout 600 cargo test --workspace --no-fail-fast
-if [ -x /usr/bin/chromium ]; then
-  export SQUARK_CHROMIUM_PATH=/usr/bin/chromium
-fi
+timeout 300 node node_modules/playwright-core/cli.js install chromium
+export SQUARK_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+node scripts/chromium-path.mjs --version
 timeout 900 node tests/react-dom/prepare.mjs
 timeout 1800 npm test
 '''
