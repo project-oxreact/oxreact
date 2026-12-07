@@ -402,6 +402,9 @@ impl FontLoads {
                 self.decode(token, Arc::from(resource.bytes.as_ref()));
                 return;
             }
+            if resources.contains_packed(&url) {
+                continue;
+            }
             if let Some(waiters) = self.pending.get_mut(&url) {
                 waiters.push(token);
                 return;

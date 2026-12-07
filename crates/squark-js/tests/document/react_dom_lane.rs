@@ -180,7 +180,7 @@ fn lane_runner(
             url: JEST_URL.into(),
             ..options(origin, true)
         },
-        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        pack.document_bytes().unwrap(),
         sources({
             let pack = pack.clone();
             move |path| {

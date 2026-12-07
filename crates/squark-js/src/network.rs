@@ -64,6 +64,7 @@ pub(crate) fn install(
 ) -> Option<()> {
     let manifest = sources
         .entry(squark_types::pack::MANIFEST_PATH)
+        .ok()?
         .and_then(|(_, bytes)| serde_json::from_slice::<Manifest>(&bytes).ok())
         .unwrap_or_default();
     let policy = Allowlist::new(
@@ -368,6 +369,21 @@ fn fetch_start(
             net.transport.fetch(id, request);
             return;
         }
+        if !matches!(request.method.as_str(), "GET" | "HEAD") {
+            local_response(
+                net,
+                id,
+                Response {
+                    url: request.url.to_string(),
+                    status: 405,
+                    status_text: "Method Not Allowed".into(),
+                    headers: vec![("allow".into(), "GET, HEAD".into())],
+                    redirected: false,
+                },
+                Vec::new(),
+            );
+            return;
+        }
         let path = if request.url.path() == "/" {
             net.entry_html
                 .clone()
@@ -375,35 +391,38 @@ fn fetch_start(
         } else {
             loader::pack_path(&request.url).ok()
         };
-        path.and_then(|path| loader::pack_entry(scope, &path))
+        match path
+            .map(|path| loader::pack_entry(scope, &path))
+            .transpose()
+        {
+            Ok(entry) => entry
+                .flatten()
+                .map(|(mime, bytes)| (mime, Vec::from(bytes))),
+            Err(_) => {
+                network(scope).local.push_back((id, Event::Error));
+                return;
+            }
+        }
     };
     let net = network(scope);
-    let (status, status_text, headers, body) = match request.method.as_str() {
-        "GET" | "HEAD" => match entry {
-            Some((mime, bytes)) => {
-                let length = bytes.len();
-                (
-                    200,
-                    "OK",
-                    vec![
-                        ("content-type".into(), mime),
-                        ("content-length".into(), length.to_string()),
-                    ],
-                    if request.method == "GET" {
-                        bytes
-                    } else {
-                        Vec::new()
-                    },
-                )
-            }
-            None => (404, "Not Found", Vec::new(), Vec::new()),
-        },
-        _ => (
-            405,
-            "Method Not Allowed",
-            vec![("allow".into(), "GET, HEAD".into())],
-            Vec::new(),
-        ),
+    let (status, status_text, headers, body) = match entry {
+        Some((mime, bytes)) => {
+            let length = bytes.len();
+            (
+                200,
+                "OK",
+                vec![
+                    ("content-type".into(), mime),
+                    ("content-length".into(), length.to_string()),
+                ],
+                if request.method == "GET" {
+                    bytes
+                } else {
+                    Vec::new()
+                },
+            )
+        }
+        None => (404, "Not Found", Vec::new(), Vec::new()),
     };
     local_response(
         net,

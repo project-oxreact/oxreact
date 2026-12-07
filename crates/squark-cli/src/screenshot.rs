@@ -55,7 +55,7 @@ pub fn run_screenshot(options: &ScreenshotOptions) -> Result<(), CliError> {
     })?;
     let runtime = resolve_runtime_binary(options.runtime_binary.as_deref())?;
 
-    let (pack_path, _temp_guard) = prepare_pack_input(&input)?;
+    let (pack_path, _temp_guard) = prepare_pack_input(&input, &runtime)?;
 
     if let Some(parent) = options.out.parent()
         && !parent.as_os_str().is_empty()
@@ -121,7 +121,10 @@ pub fn run_screenshot(options: &ScreenshotOptions) -> Result<(), CliError> {
     }
 }
 
-fn prepare_pack_input(input: &Path) -> Result<(PathBuf, Option<TempFileGuard>), CliError> {
+fn prepare_pack_input(
+    input: &Path,
+    runtime: &Path,
+) -> Result<(PathBuf, Option<TempFileGuard>), CliError> {
     // A macOS app bundle, or the executable inside one, carries its pack in
     // Contents/Resources rather than appended.
     if let Some(pack) = crate::bundle::pack_in_bundle(input) {
@@ -147,7 +150,7 @@ fn prepare_pack_input(input: &Path) -> Result<(PathBuf, Option<TempFileGuard>), 
             html_path: None,
             out_sqpak: Some(temp_sqpak.clone()),
             out_binary: None,
-            runtime_binary: None,
+            runtime_binary: Some(runtime.to_owned()),
             include_sourcemaps: false,
             app_name: None,
             skip_other_html: false,
@@ -179,7 +182,7 @@ fn prepare_pack_input(input: &Path) -> Result<(PathBuf, Option<TempFileGuard>), 
         html_path: Some(input.to_path_buf()),
         out_sqpak: Some(temp_sqpak.clone()),
         out_binary: None,
-        runtime_binary: None,
+        runtime_binary: Some(runtime.to_owned()),
         include_sourcemaps: false,
         app_name: None,
         skip_other_html: true,
@@ -212,7 +215,7 @@ fn is_packed_file(path: &Path) -> Result<bool, CliError> {
             path: path.to_path_buf(),
             source,
         })?;
-        if head == SQPK_MAGIC {
+        if head == SQPK_MAGIC || head == squark_types::pack::v2::MAGIC {
             return Ok(true);
         }
     }
@@ -281,7 +284,7 @@ mod tests {
         std::fs::write(&executable, b"runtime").unwrap();
         std::fs::write(&pack, b"SQPK").unwrap();
         for input in [dir.path().join("Counter.app"), executable] {
-            let (resolved, guard) = super::prepare_pack_input(&input).unwrap();
+            let (resolved, guard) = super::prepare_pack_input(&input, &input).unwrap();
             assert_eq!(resolved, pack);
             assert!(guard.is_none(), "the bundle's pack is used in place");
         }

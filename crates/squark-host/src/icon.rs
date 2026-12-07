@@ -12,7 +12,7 @@ use winit::window::{Icon, WindowAttributes};
 /// `None` so an invalid icon never prevents the window from opening.
 pub(crate) fn load_pack_icon(pack: &Pack) -> Option<Icon> {
     let entry = pack.entry(ICON_PATH)?;
-    match decode_png_icon(entry.bytes) {
+    match decode_png_icon(&entry.bytes) {
         Ok(icon) => Some(icon),
         Err(error) => {
             eprintln!("squark-runtime: ignoring invalid {ICON_PATH}: {error}");

@@ -92,6 +92,46 @@ impl Drop for Vite {
 }
 
 #[test]
+fn packed_fetch_checks_the_method_before_reading_the_entry() {
+    let mut runner = runner(damaged_worker_pack(PackDamage::Checksum), URL, &[]);
+    runner.eval(r#"
+        (async () => {
+          const post = await fetch("/worker.js", { method: "POST" });
+          const get = await fetch("/worker.js").then(r => r.status, e => e.name);
+          const missing = await fetch("/missing.js");
+          return [post.status, post.statusText, post.headers.get("Allow"), await post.text(), get, missing.status];
+        })().then(value => globalThis.result = value, error => globalThis.result = error.toString());
+    "#).unwrap();
+    assert_eq!(
+        await_result(&mut runner, "globalThis.result"),
+        r#"[405,"Method Not Allowed","GET, HEAD","","TypeError",404]"#
+    );
+}
+
+#[test]
+fn unsupported_packed_fetch_method_skips_the_lookup() {
+    let reads = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&reads);
+    let mut runner = runner(
+        sources(move |path| {
+            if path == "/count.js" {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            None
+        }),
+        URL,
+        &[],
+    );
+    runner
+        .eval(
+            r#"fetch("/count.js", { method: "POST" }).then(r => globalThis.statusCode = r.status)"#,
+        )
+        .unwrap();
+    assert_eq!(await_result(&mut runner, "globalThis.statusCode"), "405");
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn packed_assets_and_network_failures_reach_javascript() {
     let pack =
         Arc::new(Pack::open(&File::open(key("tests/fixtures/pack/basic.sqpak")).unwrap()).unwrap());

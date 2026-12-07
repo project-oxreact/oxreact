@@ -4844,12 +4844,14 @@ version = "0.5.0"
 dependencies = [
  "avif-parse",
  "base64 0.22.1",
+ "bytes",
  "crc32fast",
  "image",
  "memmap2",
  "percent-encoding",
  "rav1d",
  "resvg",
+ "ring",
  "roxmltree",
  "rustix 1.1.6",
  "serde_json",
@@ -5171,6 +5173,7 @@ dependencies = [
 name = "squark-types"
 version = "0.5.0"
 dependencies = [
+ "crc32fast",
  "squark-native",
 ]
 

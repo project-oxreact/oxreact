@@ -476,7 +476,7 @@ fn initial_hover_media_matches_before_startup_and_on_the_first_frame() {
     let pack = Arc::new(
         Pack::open(&File::open(key("tests/fixtures/pack/basic.appended.bin")).unwrap()).unwrap(),
     );
-    let bytes = pack.entry(DOCUMENT_PATH).unwrap().bytes;
+    let bytes = pack.document_bytes().unwrap();
     let (resources, _updates) = resource_channel();
     let mailbox = Arc::new(FrameMailbox::default());
     let engine = StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap();

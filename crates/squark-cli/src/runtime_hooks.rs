@@ -15,34 +15,52 @@ fn incompatible(reason: impl std::fmt::Display) -> CliError {
 
 /// Locate every marker before editing any slice of a universal runtime.
 pub(crate) fn seal(binary: &mut [u8], enabled: bool) -> Result<(), CliError> {
-    let offsets = match FileKind::parse(&*binary).map_err(incompatible)? {
-        FileKind::MachOFat32 => fat_offsets(
-            binary,
-            MachOFatFile32::parse(&*binary)
-                .map_err(incompatible)?
-                .arches(),
-        )?,
-        FileKind::MachOFat64 => fat_offsets(
-            binary,
-            MachOFatFile64::parse(&*binary)
-                .map_err(incompatible)?
-                .arches(),
-        )?,
-        _ => vec![marker_offset(binary)?],
-    };
+    let markers = template_markers(&*binary)?;
     let record = if enabled {
         RuntimeHooks::Enabled
     } else {
         RuntimeHooks::Disabled
     }
     .record();
-    for offset in offsets {
+    for marker in markers {
+        let offset = marker.offset;
         binary[offset..offset + record.len()].copy_from_slice(&record);
     }
     Ok(())
 }
 
-fn fat_offsets(binary: &[u8], arches: &[impl FatArch]) -> Result<Vec<usize>, CliError> {
+/// Every slice must advertise the v2 reader. Raw or older templates get v1.
+pub(crate) fn supports_lazy_pack<'a>(binary: impl object::read::ReadRef<'a>) -> bool {
+    template_markers(binary).is_ok_and(|markers| markers.iter().all(|marker| marker.lazy))
+}
+
+struct Marker {
+    offset: usize,
+    lazy: bool,
+}
+
+fn template_markers<'a>(binary: impl object::read::ReadRef<'a>) -> Result<Vec<Marker>, CliError> {
+    Ok(match FileKind::parse(binary).map_err(incompatible)? {
+        FileKind::MachOFat32 => fat_offsets(
+            binary,
+            MachOFatFile32::parse(binary)
+                .map_err(incompatible)?
+                .arches(),
+        )?,
+        FileKind::MachOFat64 => fat_offsets(
+            binary,
+            MachOFatFile64::parse(binary)
+                .map_err(incompatible)?
+                .arches(),
+        )?,
+        _ => vec![marker_offset(binary)?],
+    })
+}
+
+fn fat_offsets<'a>(
+    binary: impl object::read::ReadRef<'a>,
+    arches: &[impl FatArch],
+) -> Result<Vec<Marker>, CliError> {
     if arches.is_empty() {
         return Err(incompatible("empty universal binary"));
     }
@@ -53,12 +71,14 @@ fn fat_offsets(binary: &[u8], arches: &[impl FatArch]) -> Result<Vec<usize>, Cli
             return Err(incompatible("invalid universal slice"));
         }
         let (base, _) = arch.file_range();
-        offsets.push(base as usize + marker_offset(slice)?);
+        let mut marker = marker_offset(slice)?;
+        marker.offset += base as usize;
+        offsets.push(marker);
     }
     Ok(offsets)
 }
 
-fn marker_offset(bytes: &[u8]) -> Result<usize, CliError> {
+fn marker_offset<'a>(bytes: impl object::read::ReadRef<'a>) -> Result<Marker, CliError> {
     let image = object::File::parse(bytes).map_err(incompatible)?;
     if !matches!(
         image.kind(),
@@ -86,7 +106,11 @@ fn marker_offset(bytes: &[u8]) -> Result<usize, CliError> {
                 }
                 continue;
             }
-            if offset.replace(start as usize + pos).is_some() {
+            let marker = Marker {
+                offset: start as usize + pos,
+                lazy: data.get(pos + 32..pos + 40) == Some(squark_types::pack::v2::CAPABILITY),
+            };
+            if offset.replace(marker).is_some() {
                 return Err(incompatible("duplicate developer hook marker"));
             }
         }
@@ -122,6 +146,10 @@ mod tests {
     }
 
     fn universal_runtime() -> Vec<u8> {
+        universal_with([&RUNTIME_HOOK_TEMPLATE, &RUNTIME_HOOK_TEMPLATE])
+    }
+
+    fn universal_with(records: [&[u8]; 2]) -> Vec<u8> {
         let mut binary = vec![0; 48];
         binary[..8].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]);
         for (i, cpu) in [
@@ -132,7 +160,7 @@ mod tests {
         .enumerate()
         {
             let arch = 8 + i * 20;
-            let slice = macho(cpu, &RUNTIME_HOOK_TEMPLATE);
+            let slice = macho(cpu, records[i]);
             let offset = binary.len() as u32;
             binary[arch..arch + 4].copy_from_slice(&cpu.to_be_bytes());
             binary[arch + 8..arch + 12].copy_from_slice(&offset.to_be_bytes());
@@ -140,6 +168,20 @@ mod tests {
             binary.extend(slice);
         }
         binary
+    }
+
+    #[test]
+    fn lazy_pack_requires_a_capable_template_in_every_slice() {
+        let mut new = RUNTIME_HOOK_TEMPLATE.to_vec();
+        new.extend_from_slice(squark_types::pack::v2::CAPABILITY);
+        assert!(supports_lazy_pack(universal_with([&new, &new]).as_slice()));
+        assert!(!supports_lazy_pack(
+            universal_with([&new, &RUNTIME_HOOK_TEMPLATE]).as_slice()
+        ));
+        assert!(!supports_lazy_pack(new.as_slice()));
+        let mut old = macho(object::macho::CPU_TYPE_ARM64, &RUNTIME_HOOK_TEMPLATE);
+        old.extend_from_slice(squark_types::pack::v2::CAPABILITY);
+        assert!(!supports_lazy_pack(old.as_slice()));
     }
 
     #[test]

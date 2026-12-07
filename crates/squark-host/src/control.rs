@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
+    collections::BTreeMap,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{
@@ -435,6 +436,24 @@ pub(crate) fn presented(frame: WindowFrameId, at: Instant) -> Value {
     })
 }
 
+#[derive(Default, serde::Serialize)]
+struct AllocationGroup {
+    count: usize,
+    bytes: u64,
+}
+
+fn allocations_by_label<'a>(
+    allocations: impl Iterator<Item = (&'a str, u64)>,
+) -> BTreeMap<&'a str, AllocationGroup> {
+    let mut groups = BTreeMap::<_, AllocationGroup>::new();
+    for (label, bytes) in allocations {
+        let group = groups.entry(label).or_default();
+        group.count += 1;
+        group.bytes += bytes;
+    }
+    groups
+}
+
 /// Called on the render owner. Only the socket worker waits for the document.
 pub(crate) fn memory_sample(
     renderer: &squark_gpu::StaticRenderer,
@@ -457,6 +476,9 @@ pub(crate) fn memory_sample(
         "deviceType": format!("{:?}", info.device_type),
         "allocatedBytes": report.as_ref().map(|r| r.total_allocated_bytes),
         "reservedBytes": report.as_ref().map(|r| r.total_reserved_bytes),
+        "allocationsByLabel": report.as_ref().map(|r| {
+            allocations_by_label(r.allocations.iter().map(|a| (a.name.as_str(), a.size)))
+        }),
         "unavailableReason": report.is_none().then_some("allocator report unavailable on this backend"),
     });
     let _ = reply.send(Reply::Memory { gpu, heap });
@@ -675,6 +697,17 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allocator_labels_sum_live_bytes_and_count_allocations() {
+        let groups = allocations_by_label([("canvas", 8), ("", 4), ("canvas", 16)].into_iter());
+        assert_eq!(
+            json!(groups),
+            json!({
+                "canvas": { "count": 2, "bytes": 24 }, "": { "count": 1, "bytes": 4 }
+            })
+        );
+    }
 
     fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
         super::handle_line(bytes, REQUEST_TIMEOUT, submit)

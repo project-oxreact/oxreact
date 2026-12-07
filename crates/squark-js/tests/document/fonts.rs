@@ -26,7 +26,7 @@ fn native_font_runner(
     settings.frame_demand = demand;
     let runner = DocumentRunner::new(
         settings,
-        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        pack.document_bytes().unwrap(),
         sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
         Box::new(engine),
         Box::new(Paint(Trace::default())),

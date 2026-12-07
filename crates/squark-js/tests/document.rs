@@ -73,9 +73,8 @@ use squark_types::{
     fragment::{AtomId, FragmentId, FragmentTree, MirrorRead, NodeRead},
     journal::{AtomKind, Opcode, Record},
     pack::{
-        BATCH_DIR_ENTRY_SIZE, BatchDirEntry, DOCUMENT_HEADER_SIZE, DOCUMENT_PATH, DocumentHeader,
-        QuirksMode, SCRIPT_ENTRY_SIZE, ScriptEntry, ScriptFlags, ScriptKind,
-        encode_utf16_string_table,
+        BATCH_DIR_ENTRY_SIZE, BatchDirEntry, DOCUMENT_HEADER_SIZE, DocumentHeader, QuirksMode,
+        SCRIPT_ENTRY_SIZE, ScriptEntry, ScriptFlags, ScriptKind, encode_utf16_string_table,
     },
     render::{FrameId, FramePainter, FrameTick, PaintError, Viewport, resource_channel},
 };
@@ -107,14 +106,55 @@ fn key(relative: &str) -> std::path::PathBuf {
 fn sources(
     pack: impl Fn(&str) -> Option<(String, Vec<u8>)> + Send + Sync + 'static,
 ) -> ScriptSources {
+    ScriptSources::new(pack, runtime_sources())
+}
+
+fn runtime_sources() -> impl Fn(&str) -> Option<String> {
     let dist = key("packages/@strange-quark/dom/dist");
     assert!(
         dist.join("index.js").is_file(),
         "Run npm run build --workspace @strange-quark/dom before the V8 document tests"
     );
-    ScriptSources::new(pack, move |path| {
-        std::fs::read_to_string(dist.join(path.strip_prefix('/')?)).ok()
-    })
+    move |path| std::fs::read_to_string(dist.join(path.strip_prefix('/')?)).ok()
+}
+
+enum PackDamage {
+    Checksum,
+    ShortRead,
+}
+
+fn damaged_worker_pack(damage: PackDamage) -> ScriptSources {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "squark-worker-pack-{}-{}.sqpak",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = File::create_new(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    file.write_all(include_bytes!(
+        "../../../tests/fixtures/pack/worker-v2.sqpak"
+    ))
+    .unwrap();
+    let pack = Pack::open_file(file.try_clone().unwrap()).unwrap();
+    assert_eq!(
+        pack.read_entry("/worker.js")
+            .unwrap()
+            .unwrap()
+            .bytes
+            .as_ref(),
+        b"close();"
+    );
+    // The eight-byte script occupies the final aligned block of the fixture.
+    let last = file.seek(SeekFrom::End(-1)).unwrap();
+    match damage {
+        PackDamage::Checksum => file.write_all(b" ").unwrap(),
+        PackDamage::ShortRead => file.set_len(last).unwrap(),
+    }
+    ScriptSources::from_pack(Arc::new(pack), runtime_sources())
 }
 
 fn tick(origin: Instant, sequence: u64, millis: u64) -> FrameTick {
@@ -1027,7 +1067,7 @@ fn real_pack_engine_and_painter_commit_javascript_mutations() {
     let pack = Arc::new(
         Pack::open(&File::open(key("tests/fixtures/pack/basic.appended.bin")).unwrap()).unwrap(),
     );
-    let bytes = pack.entry(DOCUMENT_PATH).unwrap().bytes;
+    let bytes = pack.document_bytes().unwrap();
     let (resources, receiver) = resource_channel();
     let mailbox = Arc::new(FrameMailbox::default());
     let engine = StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap();

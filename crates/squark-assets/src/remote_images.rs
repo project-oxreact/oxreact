@@ -41,7 +41,7 @@ impl<T: Send + 'static> RemoteResources<T> {
     ) -> Self {
         let manifest = pack
             .entry(MANIFEST_PATH)
-            .and_then(|asset| serde_json::from_slice::<serde_json::Value>(asset.bytes).ok());
+            .and_then(|asset| serde_json::from_slice::<serde_json::Value>(&asset.bytes).ok());
         let allowed = manifest
             .as_ref()
             .and_then(|m| m.pointer("/network/allow"))

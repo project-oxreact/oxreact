@@ -81,7 +81,7 @@ impl ImageLoads {
                     };
                     if let Some(resource) = resource {
                         local.push((url.clone(), resource));
-                    } else if !self.remote.start(url.clone()) {
+                    } else if resources.contains_packed(&url) || !self.remote.start(url.clone()) {
                         catalog.finish_element(url, None);
                         self.events.push(event(None));
                         continue;

@@ -893,7 +893,7 @@ impl<'a> Cascade<'a> {
                         (asset, url)
                     };
                     (
-                        String::from_utf8_lossy(asset.bytes)
+                        String::from_utf8_lossy(&asset.bytes)
                             .trim_start_matches('\u{feff}')
                             .to_owned(),
                         url,

@@ -301,13 +301,13 @@ fn png_canvas_blob_crosses_the_download_and_clipboard_bridges() {
     };
     assert_eq!(
         (suggested_name.as_str(), mime.as_str(), bytes.as_ref()),
-        ("scene.png", "image/png", png)
+        ("scene.png", "image/png", png.as_ref())
     );
     h.reply(id, HostValue::Done);
     let HostRequest::ClipboardWrite { id, items } = h.request_when_ready() else {
         panic!("PNG clipboard request");
     };
-    assert_eq!(&*items, &[clipboard_item("image/png", png)]);
+    assert_eq!(&*items, &[clipboard_item("image/png", &png)]);
     h.reply(id, HostValue::Done);
     assert_eq!(h.eval("exported"), "true");
 

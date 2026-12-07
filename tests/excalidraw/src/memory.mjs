@@ -47,6 +47,33 @@ export const MEMORY_WORKLOAD = Object.freeze([
   "large scene: open the 1,000-element pan scene and pan it with 120 wheel events at 60 Hz",
 ]);
 
+export const LAVAPIPE_WORKLOAD = Object.freeze([
+  "startup: launch headless at 1280x800",
+  "settled: sample three seconds after launch, once the shell has mounted and presented",
+  ...MEMORY_WORKLOAD.slice(1),
+]);
+
+/** Resident pages in lavapipe's Vulkan allocation mappings, in bytes. */
+export function readLavapipeTouchedBytes(pid, readFile = fs.readFileSync) {
+  let smaps;
+  try {
+    smaps = readFile(`/proc/${pid}/smaps`, "utf8");
+  } catch {
+    return null;
+  }
+  let allocation = false;
+  let bytes = 0;
+  for (const line of smaps.split("\n")) {
+    if (/^[0-9a-f]+-[0-9a-f]+ /.test(line)) {
+      allocation = /\s\/memfd:allocation fd(?: \(deleted\))?$/.test(line);
+    } else if (allocation) {
+      const rss = /^Rss:\s+(\d+) kB$/.exec(line);
+      if (rss) bytes += Number(rss[1]) * 1024;
+    }
+  }
+  return bytes;
+}
+
 const STATUS_FIELDS = {
   VmHWM: "vmHwmBytes",
   VmRSS: "vmRssBytes",
@@ -152,8 +179,11 @@ export function formatMemoryRun(summary) {
   const reasons = [...(summary.invalidReasons ?? [])];
   if (typeof summary.peakBytes !== "number") reasons.push("the host reported no peak resident set");
   const phases = Array.isArray(summary.phases) ? summary.phases : [];
-  if (phases.length !== MEMORY_WORKLOAD.length) {
-    reasons.push(`${phases.length} of ${MEMORY_WORKLOAD.length} workload phases finished`);
+  const workload = summary.lavapipe ? LAVAPIPE_WORKLOAD : MEMORY_WORKLOAD;
+  if (phases.length !== workload.length) {
+    reasons.push(`${phases.length} of ${workload.length} workload phases finished`);
+  } else if (summary.lavapipe && phases[1]?.id !== "settled") {
+    reasons.push("missing settled phase after startup");
   }
   if (Array.isArray(summary.childProcesses) && summary.childProcesses.length > 0) {
     reasons.push(`the runtime had child processes ${summary.childProcesses.join(", ")}, which VmHWM does not count`);
@@ -171,7 +201,7 @@ export function formatMemoryRun(summary) {
   }
   const sampledMaxBytes = {};
   for (const [owner, fields] of Object.entries({
-    gpu: ["allocatedBytes", "reservedBytes"],
+    gpu: summary.lavapipe ? ["allocatedBytes", "reservedBytes", "touchedBytes"] : ["allocatedBytes", "reservedBytes"],
     v8: ["usedBytes", "totalBytes", "physicalBytes", "externalBytes"],
   })) {
     sampledMaxBytes[owner] = Object.fromEntries(fields.map((field) => {
@@ -226,7 +256,7 @@ export function formatMemorySeries(
     reportOnly,
     platform: process.platform,
     method: `${PEAK_METHOD}, from /proc/<pid>/status of the runtime process`,
-    workload: [...MEMORY_WORKLOAD],
+    workload: headless ? LAVAPIPE_WORKLOAD : MEMORY_WORKLOAD,
     window: { width: 1280, height: 800, headless, nested: headless ? null : "Hyprland headless output" },
     adapter: runs.find((run) => run.adapter)?.adapter ?? null,
     binary,

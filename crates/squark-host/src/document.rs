@@ -21,7 +21,7 @@ use squark_layout::StaticDocument;
 use squark_types::{
     engine::{ColorScheme, MediaState, PointerMedia},
     host::HostRequest,
-    pack::{DOCUMENT_PATH, MANIFEST_PATH, is_valid_pack_path},
+    pack::{MANIFEST_PATH, is_valid_pack_path},
     render::{FrameDemand, ResourceSender},
 };
 use url::Url;
@@ -164,7 +164,7 @@ pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
 pub(crate) fn open_pack(path: &Path) -> Result<Pack, HostError> {
     let file = File::open(path)
         .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))?;
-    Pack::open(&file)
+    Pack::open_file(file)
         .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))
 }
 
@@ -188,8 +188,9 @@ pub(crate) fn document_location(pack: &Pack) -> Result<(Url, bool), HostError> {
 }
 
 pub(crate) fn manifest(pack: &Pack) -> Result<Option<serde_json::Value>, HostError> {
-    pack.entry(MANIFEST_PATH)
-        .map(|asset| serde_json::from_slice::<serde_json::Value>(asset.bytes))
+    pack.read_entry(MANIFEST_PATH)
+        .map_err(|error| failure("PackError", error))?
+        .map(|asset| serde_json::from_slice::<serde_json::Value>(&asset.bytes))
         .transpose()
         .map_err(|error| failure("PackError", error))
 }
@@ -256,8 +257,8 @@ pub(crate) fn runner<'pack>(
         media,
     } = initial.into();
     let packed = pack
-        .entry(DOCUMENT_PATH)
-        .ok_or_else(|| failure("PackError", "missing document.bin"))?;
+        .document_bytes()
+        .map_err(|error| failure("PackError", error))?;
     let (entry, dev) = document_location(pack)?;
     let (url, context, origins) = match document {
         Some(window) => (window.location, Some(window.context), window.origins),
@@ -283,18 +284,11 @@ pub(crate) fn runner<'pack>(
         StaticDocument::from_pack(pack, url.clone(), resources.clone())
             .map_err(|error| failure("DocumentError", error))?,
     );
-    let sources_pack = Arc::clone(pack);
-    let mut sources = ScriptSources::new(
-        move |path| {
-            sources_pack
-                .entry(path)
-                .map(|asset| (asset.mime.into(), asset.bytes.into()))
-        },
-        |path| dom_module(path).map(str::to_owned),
-    )
-    .with_blob_registry(registry.clone())
-    .with_host_requests(host_requests)
-    .with_shutdown(shutdown);
+    let mut sources =
+        ScriptSources::from_pack(Arc::clone(pack), |path| dom_module(path).map(str::to_owned))
+            .with_blob_registry(registry.clone())
+            .with_host_requests(host_requests)
+            .with_shutdown(shutdown);
     sources.window_context = context;
     sources.origins = origins;
     let sources = if let Some(canvas) = canvas.clone() {
@@ -326,7 +320,7 @@ pub(crate) fn runner<'pack>(
             test_control,
             frame_demand,
         },
-        packed.bytes,
+        packed,
         sources,
         Box::new(engine),
         Box::new(painter),
@@ -357,13 +351,14 @@ fn menu_document(
     resources: &ResourceSender,
     painter: &impl Fn(ResourceSender) -> Painter,
 ) -> Result<squark_js::document::MenuDocument<'static>, DocumentError> {
-    static PACK: std::sync::OnceLock<Result<Pack, String>> = std::sync::OnceLock::new();
+    static PACK: std::sync::OnceLock<Result<Arc<Pack>, String>> = std::sync::OnceLock::new();
     let pack = PACK
         .get_or_init(|| {
             Pack::embedded(include_bytes!(concat!(
                 env!("OUT_DIR"),
                 "/linux-menu.sqpak"
             )))
+            .map(Arc::new)
             .map_err(|err| err.to_string())
         })
         .as_ref()
@@ -377,16 +372,11 @@ fn menu_document(
     Ok(squark_js::document::MenuDocument {
         url: url.into(),
         packed: pack
-            .entry(DOCUMENT_PATH)
-            .expect("build packs the menu document")
-            .bytes,
-        sources: ScriptSources::new(
-            move |path| {
-                pack.entry(path)
-                    .map(|asset| (asset.mime.into(), asset.bytes.into()))
-            },
-            |path| dom_module(path).map(str::to_owned),
-        ),
+            .document_bytes()
+            .map_err(|e| DocumentError::Setup(e.to_string()))?,
+        sources: ScriptSources::from_pack(Arc::clone(pack), |path| {
+            dom_module(path).map(str::to_owned)
+        }),
         engine: Box::new(engine),
         painter: Box::new(painter(sender)),
     })
@@ -412,7 +402,7 @@ pub(crate) fn run_packed(
         return Ok(());
     };
     let startup = squark_gpu::StartupSpan::new("document-bootstrap-and-first-commit");
-    let pack_manifest = manifest(&pack).ok().flatten();
+    let pack_manifest = manifest(&pack)?;
     let updater = runtime
         .updater
         .or_else(|| crate::updater::UpdaterService::from_manifest(pack_manifest.as_ref()));

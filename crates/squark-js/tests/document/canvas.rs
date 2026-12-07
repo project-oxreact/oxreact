@@ -55,7 +55,7 @@ fn canvas_css_uses_stylo_without_flushing_pending_draws() {
     let engine = StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources).unwrap();
     let mut runner = DocumentRunner::new(
         options(origin, true),
-        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        pack.document_bytes().unwrap(),
         sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
         Box::new(engine),
         Box::new(Paint(Trace::default())),
@@ -268,7 +268,7 @@ fn image_bitmap_snapshots_canvases_images_blobs_and_previous_bitmaps() {
     let engine = StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources).unwrap();
     let mut runner = DocumentRunner::new(
         options(origin, true),
-        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        pack.document_bytes().unwrap(),
         sources({
             let pack = Arc::clone(&pack);
             move |path| {

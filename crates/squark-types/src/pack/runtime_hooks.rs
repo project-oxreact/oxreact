@@ -38,8 +38,21 @@ impl RuntimeHooks {
     /// Read the policy this particular executable was built with. Invalid
     /// records, including an unknown version, have no developer privileges.
     pub fn current() -> Self {
-        static RECORD: [u8; 32] = RUNTIME_HOOK_TEMPLATE;
-        Self::decode(std::hint::black_box(&RECORD))
+        // Keep the reader capability adjacent to the hook record so a builder
+        // can identify it in every executable slice before personalization.
+        static RECORD: [u8; 40] = {
+            let mut bytes = [0; 40];
+            bytes
+                .split_at_mut(32)
+                .0
+                .copy_from_slice(&RUNTIME_HOOK_TEMPLATE);
+            bytes
+                .split_at_mut(32)
+                .1
+                .copy_from_slice(super::v2::CAPABILITY);
+            bytes
+        };
+        Self::decode(std::hint::black_box(&RECORD).first_chunk().unwrap())
     }
 
     fn decode(bytes: &[u8; 32]) -> Self {

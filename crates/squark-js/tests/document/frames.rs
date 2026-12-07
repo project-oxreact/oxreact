@@ -104,7 +104,7 @@ fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
         proxy.marker = 12;
     "#;
     let assets = pack.clone();
-    let root = pack.entry(DOCUMENT_PATH).unwrap().bytes;
+    let root = pack.document_bytes().unwrap();
     let mut runner = DocumentRunner::new_with_frame_factory(options(origin, true), root, sources(move |path| {
         let (mime, data) = match path {
             "/assets/main.js" => ("text/javascript", script),
@@ -170,7 +170,7 @@ fn dev_frame_redirects_stay_on_the_app_origin_and_removal_cancels_load() {
     let painter = || Box::new(Paint(Trace::default()));
     let mut runner = DocumentRunner::new_with_frame_factory(
         options,
-        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        pack.document_bytes().unwrap(),
         sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![])))
             .with_dev_server(),
         Box::new(engine),
@@ -239,7 +239,7 @@ fn frame_runner_on_stream(
     let mailbox = Arc::<FrameMailbox>::default();
     let runner = DocumentRunner::new_with_frame_factory(
         options(origin, true),
-        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        pack.document_bytes().unwrap(),
         sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
         Box::new(StaticDocument::from_pack(pack, URL.parse().unwrap(), resources.clone()).unwrap()),
         Box::new(Painter::new(mailbox.clone(), resources.clone())),
@@ -1222,7 +1222,7 @@ fn iframe_drag_image_follows_offset_clip_and_scroll_and_external_drop_routes_to_
         Compositor::new(mailbox.clone(), hits.clone()).with_drag_overlay(slot.clone());
     let mut runner = DocumentRunner::new_with_frame_factory(
         options(now, true),
-        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        pack.document_bytes().unwrap(),
         sources(|path| (path == "/assets/main.js").then(|| ("text/javascript".into(), vec![]))),
         Box::new(StaticDocument::from_pack(pack, URL.parse().unwrap(), resources.clone()).unwrap()),
         Box::new(root_painter),

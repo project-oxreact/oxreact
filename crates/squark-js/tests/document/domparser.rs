@@ -21,7 +21,7 @@ pub(super) fn real_engine_runner<'pack>(
 ) {
     support::initialize_v8();
     let origin = Instant::now();
-    let bytes = pack.entry(DOCUMENT_PATH).unwrap().bytes;
+    let bytes = pack.document_bytes().unwrap();
     let (resources, updates) = resource_channel();
     let mailbox = Arc::new(FrameMailbox::default());
     let engine = StaticDocument::from_pack(pack, URL.parse().unwrap(), resources.clone()).unwrap();

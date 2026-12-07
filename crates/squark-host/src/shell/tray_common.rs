@@ -85,7 +85,8 @@ pub(super) fn image(pack: &Pack, path: Option<&str>) -> Result<image::RgbaImage,
         return Err("tray icon must be an absolute pack path".into());
     }
     let bytes = pack
-        .entry(path)
+        .read_entry(path)
+        .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("missing packed tray icon {path}"))?
         .bytes;
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);

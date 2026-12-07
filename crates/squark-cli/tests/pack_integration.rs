@@ -764,3 +764,49 @@ fn packs_avif_assets_with_the_builtin_image_mime() {
     assert_eq!(entry.mime_id, 15);
     fs::remove_dir_all(&tmp).unwrap();
 }
+
+#[test]
+fn v2_writer_matches_shared_golden_and_inspector_checks_every_digest() {
+    use squark_types::pack::v2;
+    let mut builder = PackBuilder::new();
+    for (path, mime, bytes) in [
+        ("/last", 0, b"last bytes".as_slice()),
+        ("/empty", 0, b""),
+        ("/a.css", 3, b"a{}"),
+    ] {
+        builder
+            .add_entry(path, MimeSpec::Builtin(mime), bytes.to_vec())
+            .unwrap();
+    }
+    let mut bytes = builder.build_v2().unwrap();
+    check_or_update_golden(&fixtures_dir().join("lazy-v2.sqpak"), &bytes);
+    assert_eq!(inspect_bytes(&bytes).unwrap().pack.unwrap().entry_count, 3);
+    let header = squark_types::pack::PackHeader::decode(bytes.first_chunk().unwrap()).unwrap();
+    let data = header.data_offset as usize;
+    bytes[data] ^= 1;
+    assert!(inspect_bytes(&bytes).is_err());
+    // Repair the coarse CRCs. Full inspection must still find the bad SHA.
+    let field = v2::index_end(header.entry_count).unwrap();
+    let data_crc = crc32fast::hash(&bytes[data..]);
+    bytes[field + 4..field + 8].copy_from_slice(&data_crc.to_le_bytes());
+    let meta_crc = v2::metadata_crc(&bytes[..data], field);
+    bytes[field..field + 4].copy_from_slice(&meta_crc.to_le_bytes());
+    assert!(
+        inspect_bytes(&bytes)
+            .unwrap_err()
+            .to_string()
+            .contains("SHA-256")
+    );
+}
+
+#[test]
+fn v2_worker_fixture_matches_the_writer() {
+    let mut builder = PackBuilder::new();
+    builder
+        .add_entry("/worker.js", MimeSpec::Builtin(2), b"close();".to_vec())
+        .unwrap();
+    check_or_update_golden(
+        &fixtures_dir().join("worker-v2.sqpak"),
+        &builder.build_v2().unwrap(),
+    );
+}

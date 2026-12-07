@@ -20,7 +20,7 @@ import { NativeExcalidraw } from "./flow/drivers.mjs";
 import { elementTypes, waitForScene } from "./flow/state.mjs";
 import { flowSteps } from "./flow/steps.mjs";
 import { thousandElements } from "./measure.mjs";
-import { MEMORY_WORKLOAD, PEAK_METHOD, childProcesses, readProcStatus, startSampler } from "./memory.mjs";
+import { LAVAPIPE_WORKLOAD, MEMORY_WORKLOAD, PEAK_METHOD, childProcesses, readLavapipeTouchedBytes, readProcStatus, startSampler } from "./memory.mjs";
 
 const DRAW_STEPS = ["empty-scene", "draw-rectangle", "draw-ellipse", "draw-arrow", "draw-freedraw", "draw-text", "edit-text"];
 
@@ -66,9 +66,11 @@ const loadStart = loadAverage();
 
 async function phase(id) {
   const status = readProcStatus(pid);
+  const memory = sampleMemory ? await driver.driver.request("memory.sample") : null;
+  if (lavapipe) memory.gpu.touchedBytes = readLavapipeTouchedBytes(pid);
   phases.push({
     id,
-    ...(sampleMemory ? { memory: await driver.driver.request("memory.sample") } : {}),
+    ...(memory ? { memory } : {}),
     vmHwmBytes: status?.vmHwmBytes ?? null,
     vmRssBytes: status?.vmRssBytes ?? null,
     atMs: Number((performance.now() - started).toFixed(1)),
@@ -88,12 +90,13 @@ try {
   pid = driver.driver._child?.pid;
   assert.ok(pid, "the runtime has no pid");
   sampler = startSampler(pid);
+  await phase("startup");
   if (lavapipe) {
     await driver.driver.waitForSelector('[data-testid="main-menu-trigger"]', 60_000);
     await driver.driver.nextPresented();
-    await sleep(500);
+    await sleep(Math.max(0, started + 3000 - performance.now()));
+    await phase("settled");
   }
-  await phase("startup");
 
   const ctx = {
     fs,
@@ -194,7 +197,7 @@ const summary = {
   samples: sampler?.samples ?? 0,
   final,
   phases,
-  workload: [...MEMORY_WORKLOAD],
+  workload: lavapipe ? LAVAPIPE_WORKLOAD : MEMORY_WORKLOAD,
   childProcesses: children,
   adapter,
   durationMs: Number((performance.now() - started).toFixed(1)),
