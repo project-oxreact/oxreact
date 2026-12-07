@@ -12,6 +12,40 @@ pub use crate::journal::ListenerFlags;
 
 pub use crate::native::AppWindowId;
 
+/// Native window state used for memory management on the window's workers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WindowVisibility {
+    #[default]
+    Visible,
+    Hidden,
+    Occluded,
+}
+
+/// The initial observation after first present has revision one. Each window
+/// has its own sequence; revision zero means no observation has arrived.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WindowVisibilityUpdate {
+    pub visibility: WindowVisibility,
+    pub revision: u64,
+}
+
+impl WindowVisibilityUpdate {
+    pub fn observe(&mut self, visibility: WindowVisibility) -> Option<Self> {
+        if self.revision != 0 && self.visibility == visibility {
+            return None;
+        }
+        self.visibility = visibility;
+        self.revision += 1;
+        Some(*self)
+    }
+
+    pub fn receive(&mut self, update: Self) {
+        if update.revision > self.revision {
+            *self = update;
+        }
+    }
+}
+
 /// A message-only window proxy's host handle. Closing goes through the
 /// owning window's close handlers and respects script-close eligibility.
 pub trait AuxiliaryWindow: Send + Sync {
@@ -421,6 +455,20 @@ impl std::error::Error for HostError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visibility_revisions_distinguish_the_first_observation_and_ignore_stale_delivery() {
+        let mut source = WindowVisibilityUpdate::default();
+        let mut worker = WindowVisibilityUpdate::default();
+        let first = source.observe(WindowVisibility::Visible).unwrap();
+        assert_eq!(first.revision, 1);
+        assert!(source.observe(WindowVisibility::Visible).is_none());
+        let hidden = source.observe(WindowVisibility::Hidden).unwrap();
+        assert_eq!(hidden.revision, 2);
+        worker.receive(hidden);
+        worker.receive(first);
+        assert_eq!(worker, hidden);
+    }
 
     #[test]
     fn listener_flags_are_the_journal_type() {
