@@ -61,6 +61,17 @@ struct CachedDragImage {
 
 pub use tiles::TileStats;
 
+/// How much memory [`StaticRenderer::trim`] gives back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trim {
+    /// The retained tile cache and the drag image: each is a viewport of
+    /// targets, rebuilt by the next frame that draws.
+    Tiles,
+    /// The tiles, and also Vello with the buffers it pools, which the next
+    /// path or canvas draw builds again (a pipeline compile, so a hitch).
+    All,
+}
+
 /// A tightly packed top-down snapshot of the canvas's straight RGBA8 bitmap.
 #[derive(Debug)]
 pub struct CanvasPixels {
@@ -167,6 +178,18 @@ impl StaticRenderer {
             tile_stats: TileStats::default(),
             drag_cache: None,
             in_flight: None,
+        }
+    }
+
+    /// Give memory back while the window shows nothing new. Nothing visible
+    /// or retained by the document is lost: bitmaps, atlases and canvas
+    /// textures stay, and the next frame redraws what was dropped.
+    pub fn trim(&mut self, level: Trim) {
+        self.tiles = None;
+        self.tile_stats = TileStats::default();
+        self.drag_cache = None;
+        if level == Trim::All {
+            self.release_vello();
         }
     }
 

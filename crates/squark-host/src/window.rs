@@ -2013,9 +2013,15 @@ fn run_render(
     let mut probes: Vec<PresentationProbe> = Vec::new();
     let mut capture: Option<Capture> = None;
     let mut last_ime_area = None;
+    let mut idle_trim = crate::idle_trim::IdleTrim::new(Instant::now());
     #[cfg(windows)]
     let mut scheduled_deadline = None;
     loop {
+        if idle_trim.due(Instant::now())
+            && let Some(gpu) = gpu.as_mut()
+        {
+            gpu.with_scene(|scene| scene.trim(squark_gpu::Trim::All));
+        }
         if capture.as_mut().is_some_and(|capture| {
             capture.complete(
                 current_viewport_frame(pipeline, viewport),
@@ -2030,6 +2036,7 @@ fn run_render(
                 .filter(|_| presented)
                 .map(|tick| tick.commit_deadline),
             capture.as_ref().map(|capture| capture.deadline),
+            idle_trim.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -2189,6 +2196,7 @@ fn run_render(
         if let Some(sample) = &mut trace {
             sample.deadline_wake = deadline_wake;
         }
+        idle_trim.activity(Instant::now());
         let adopt_result = {
             let _startup = (!presented)
                 .then(|| squark_gpu::StartupSpan::new("first-resource-drain-and-latch"));

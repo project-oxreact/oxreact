@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use squark_gpu::{Error, StaticRenderer, TileStats};
+use squark_gpu::{Error, StaticRenderer, TileStats, Trim};
 use squark_paint::{CommittedFrame, Damage, build_frame, frame_damage};
 use squark_types::{
     NodeId, Point, Rect, Size,
@@ -1647,6 +1647,53 @@ fn releasing_vello_keeps_canvas_pixels_and_the_next_draw_rebuilds_it() {
     assert!(gpu.has_vello());
     let pixels = gpu.read_canvas(destination, after, None).unwrap();
     assert_eq!(pixels.rgba, BLUE.repeat(16));
+}
+
+#[test]
+fn trimming_gives_memory_back_and_the_next_frame_draws_the_same() {
+    let Some(mut gpu) = gpu() else { return };
+    let id = NodeId::new(2, 0).unwrap();
+    let mut scene = Scene::new([16, 16], 1.0, PaintValues::default());
+    canvas_fragment(&mut scene, id, Rect::new(0.0, 0.0, 8.0, 8.0), [8, 8]);
+    let (resources, inbox) = resource_channel();
+    resources
+        .send(ResourceUpdate::ResizeCanvas { id, size: [8, 8] })
+        .unwrap();
+    let [paint, select] = canvas_paint(RED);
+    let drawn = resources
+        .send(ResourceUpdate::SubmitCanvas {
+            id,
+            stream: canvas_stream(&[paint, select, (14, canvas_rect([0.0, 0.0, 8.0, 8.0]))]),
+        })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&inbox).unwrap(), drawn);
+    assert!(gpu.has_vello());
+    let before = scene.render(&mut gpu, drawn).unwrap();
+    assert_eq!(before.at(4, 4), RED);
+
+    // Tiles go, Vello stays: a frame after the trim rebuilds the tile cache.
+    gpu.trim(Trim::Tiles);
+    assert!(gpu.has_vello());
+    let after_tiles = scene.render(&mut gpu, drawn).unwrap();
+    assert_eq!(after_tiles.at(4, 4), RED);
+    assert_eq!(after_tiles.at(12, 12), before.at(12, 12));
+
+    // Everything goes. The canvas bitmap is a plain texture, so it survives,
+    // and a later draw builds Vello again.
+    gpu.trim(Trim::All);
+    assert!(!gpu.has_vello());
+    let after_all = scene.render(&mut gpu, drawn).unwrap();
+    assert_eq!(after_all.at(4, 4), RED);
+    let [paint, select] = canvas_paint(BLUE);
+    let redrawn = resources
+        .send(ResourceUpdate::SubmitCanvas {
+            id,
+            stream: canvas_stream(&[paint, select, (14, canvas_rect([0.0, 0.0, 8.0, 8.0]))]),
+        })
+        .unwrap();
+    assert_eq!(gpu.drain_resources(&inbox).unwrap(), redrawn);
+    assert!(gpu.has_vello());
+    assert_eq!(scene.render(&mut gpu, redrawn).unwrap().at(4, 4), BLUE);
 }
 
 #[test]
