@@ -267,9 +267,7 @@ impl<'pack> StaticDocument<'pack> {
     ) -> Result<(), EngineError> {
         for mutation in mutations {
             match mutation {
-                ResourceMutation::CanvasSize(id, size) => self
-                    .uploads
-                    .send(ResourceUpdate::ResizeCanvas { id, size })?,
+                ResourceMutation::CanvasSize(id, size) => self.uploads.resize_canvas(id, size)?,
                 ResourceMutation::CanvasSubmit(id, submit) => {
                     self.restyle_before_read()?;
                     self.collect_fonts();
@@ -830,12 +828,14 @@ impl DocumentEngine for StaticDocument<'_> {
                 self.repaint = true;
             }
         }
+        self.start_image_sources();
+        self.publish_resources(mutations)?;
+        // A canvas can be drawn, sampled and released in one journal batch.
         for &owner in &report.released {
+            self.uploads.release_canvas(owner)?;
             self.scroll.forget(owner);
             self.observers.forget(owner);
         }
-        self.start_image_sources();
-        self.publish_resources(mutations)?;
         Ok(report)
     }
 

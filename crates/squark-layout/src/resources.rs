@@ -9,6 +9,7 @@ use rayon::prelude::*;
 use squark_assets::{ImageCatalog, Resources};
 use squark_text::{Fonts, GlyphRasterizer};
 use squark_types::{
+    NodeId,
     engine::EngineError,
     fragment::{BackgroundImage, Fragment, FragmentContent},
     render::{
@@ -45,6 +46,22 @@ impl Uploads {
             .send(update)
             .map(|_| ())
             .map_err(|error| EngineError::Resource(error.to_string()))
+    }
+
+    pub fn resize_canvas(&mut self, id: NodeId, size: [u32; 2]) -> Result<(), EngineError> {
+        self.send(ResourceUpdate::ResizeCanvas { id, size })?;
+        // Resize creates a GPU canvas version, even for a zero-sized bitmap.
+        self.sent.insert(ResourceKey::Canvas(id));
+        Ok(())
+    }
+
+    pub fn release_canvas(&mut self, id: NodeId) -> Result<(), EngineError> {
+        let key = ResourceKey::Canvas(id);
+        if self.sent.contains(&key) {
+            self.send(ResourceUpdate::Free { key })?;
+            self.sent.remove(&key);
+        }
+        Ok(())
     }
 
     pub fn canvas_fonts(
@@ -199,5 +216,33 @@ fn transparent_image() -> Bitmap {
         stride: 4,
         format: BitmapFormat::Rgba8SrgbPremultiplied,
         pixels: [0; 4].into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use squark_types::render::resource_channel;
+
+    #[test]
+    fn canvas_release_uses_the_allocating_document() {
+        let (sender, messages) = resource_channel();
+        let mut child = Uploads::new(sender.child_document().unwrap());
+        let mut parent = Uploads::new(sender);
+        let node = NodeId::from_raw(7);
+        parent.resize_canvas(node, [8, 4]).unwrap();
+        child.release_canvas(node).unwrap();
+        child.resize_canvas(node, [4, 2]).unwrap();
+        parent.release_canvas(node).unwrap();
+        child.release_canvas(node).unwrap();
+        let messages: Vec<_> = messages.try_iter().collect();
+        assert_eq!(messages.len(), 4);
+        let free = ResourceUpdate::Free {
+            key: ResourceKey::Canvas(node),
+        };
+        assert_eq!(messages[2].document, parent.document());
+        assert_eq!(messages[2].update, free);
+        assert_eq!(messages[3].document, child.document());
+        assert_eq!(messages[3].update, free);
     }
 }
