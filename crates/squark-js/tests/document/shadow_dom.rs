@@ -50,7 +50,7 @@ fn shadow_trees_style_lay_out_and_hit_test_through_the_engine() {
     let pack = Arc::new(
         Pack::open(&File::open(key("tests/fixtures/pack/basic.appended.bin")).unwrap()).unwrap(),
     );
-    let bytes = pack.entry(DOCUMENT_PATH).unwrap().bytes;
+    let bytes = pack.document_bytes().unwrap();
     let (resources, _updates) = resource_channel();
     let engine = StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap();
     let painter = Painter::new(Arc::new(FrameMailbox::default()), resources);

@@ -228,7 +228,7 @@ fn real_runner<'a>(
     mpsc::Receiver<squark_types::render::ResourceMessage>,
 ) {
     support::initialize_v8();
-    let bytes = pack.entry(DOCUMENT_PATH).unwrap().bytes;
+    let bytes = pack.document_bytes().unwrap();
     let (resources, receiver) = resource_channel();
     let painter = Paint(Trace::default());
     let lookup = pack.clone();
@@ -261,7 +261,7 @@ fn fixture_pack() -> Arc<Pack> {
 }
 
 fn get_node(runner: &mut DocumentRunner<'_>, pack: &Pack, id: &str) -> NodeId {
-    let root = DocumentRunner::document_id(pack.entry(DOCUMENT_PATH).unwrap().bytes).unwrap();
+    let root = DocumentRunner::document_id(pack.document_bytes().unwrap()).unwrap();
     let value = runner
         .eval(&format!(
             "__squark.query(5, {}, {{selector: '#{id}', mode: 'first'}})",
@@ -794,7 +794,7 @@ fn text_rect_and_caret_queries_hit_test_through_the_painter() {
     support::initialize_v8();
     let pack = fixture_pack();
     let origin = Instant::now();
-    let bytes = pack.entry(DOCUMENT_PATH).unwrap().bytes;
+    let bytes = pack.document_bytes().unwrap();
     let (resources, _receiver) = resource_channel();
     let engine = StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap();
     let painter = Painter::new(Arc::new(FrameMailbox::default()), resources);
@@ -1318,7 +1318,7 @@ fn synchronous_reads_observe_the_directed_document_selection_in_the_mirror() {
     let origin = Instant::now();
     let mut runner = DocumentRunner::new(
         options(origin, true),
-        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        pack.document_bytes().unwrap(),
         sources(|_| None),
         Box::new(engine),
         Box::new(Paint(trace)),

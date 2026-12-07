@@ -9,6 +9,7 @@ use std::{
 };
 
 use percent_encoding::percent_decode_str;
+use squark_assets::{AssetBytes, Pack, PackError};
 use squark_types::pack::{ScriptKind, is_valid_pack_path};
 use url::Url;
 use v8::{Local, PinScope};
@@ -19,7 +20,29 @@ pub(crate) const RUNTIME_ENTRY: &str = "squark-runtime:///index.js";
 pub(crate) const RUNTIME_JOURNAL: &str = "squark-runtime:///journal.js";
 pub(crate) const RUNTIME_WORKER: &str = "squark-runtime:///worker-global.js";
 
-type PackLookup = dyn Fn(&str) -> Option<(String, Vec<u8>)> + Send + Sync;
+type LookupFn = dyn Fn(&str) -> Option<(String, Vec<u8>)> + Send + Sync;
+type EntryResult = Result<Option<(String, AssetBytes)>, PackError>;
+
+enum PackLookup {
+    Archive(Arc<Pack>),
+    Callback(Box<LookupFn>),
+}
+
+impl PackLookup {
+    fn entry(&self, path: &str) -> EntryResult {
+        match self {
+            Self::Archive(pack) => Ok(pack.read_entry(path)?.map(|a| (a.mime.to_owned(), a.bytes))),
+            Self::Callback(f) => Ok(f(path).map(|(mime, bytes)| (mime, bytes.into()))),
+        }
+    }
+
+    fn mime(&self, path: &str) -> Option<String> {
+        match self {
+            Self::Archive(pack) => pack.entry_mime(path).map(str::to_owned),
+            Self::Callback(f) => f(path).map(|(mime, _)| mime),
+        }
+    }
+}
 type RuntimeLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 /// The composition root adapts Pack::entry and the embedded, compiled DOM
@@ -47,6 +70,20 @@ pub struct ScriptSources {
 impl ScriptSources {
     pub fn new(
         pack: impl Fn(&str) -> Option<(String, Vec<u8>)> + Send + Sync + 'static,
+        runtime: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_lookup(PackLookup::Callback(Box::new(pack)), runtime)
+    }
+
+    pub fn from_pack(
+        pack: Arc<Pack>,
+        runtime: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_lookup(PackLookup::Archive(pack), runtime)
+    }
+
+    fn with_lookup(
+        pack: PackLookup,
         runtime: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -122,8 +159,8 @@ impl ScriptSources {
         self
     }
 
-    pub(crate) fn entry(&self, path: &str) -> Option<(String, Vec<u8>)> {
-        (self.pack)(path)
+    pub(crate) fn entry(&self, path: &str) -> EntryResult {
+        self.pack.entry(path)
     }
 
     /// The sources a worker thread loads its scripts from: the pack, the
@@ -262,7 +299,7 @@ pub(crate) fn install_dev_fetch(scope: &mut PinScope<'_, '_>, fetch: Local<'_, v
     }
 }
 
-pub(crate) fn pack_entry(scope: &mut PinScope<'_, '_>, path: &str) -> Option<(String, Vec<u8>)> {
+pub(crate) fn pack_entry(scope: &mut PinScope<'_, '_>, path: &str) -> EntryResult {
     registry(scope).sources.entry(path)
 }
 
@@ -318,7 +355,7 @@ fn resolve_url(base: &Url, specifier: &str) -> Result<Url, String> {
 pub(crate) fn stylesheet_url(scope: &PinScope<'_, '_>, path: &str) -> Option<String> {
     let loader = registry(scope);
     let url = resolve_url(&loader.document, path).ok()?;
-    let (mime, _) = (loader.sources.pack)(&pack_path(&url).ok()?)?;
+    let mime = loader.sources.pack.mime(&pack_path(&url).ok()?)?;
     mime.split(';')
         .next()?
         .trim()
@@ -361,7 +398,11 @@ fn source_text(loader: &Loader, url: &Url) -> Result<Option<String>, String> {
             .map(Some)
             .ok_or_else(|| format!("missing squark-dom runtime module {path}"));
     }
-    let Some((mime, bytes)) = (loader.sources.pack)(&path) else {
+    let Some((mime, bytes)) = loader
+        .sources
+        .entry(&path)
+        .map_err(|error| format!("packed script {path}: {error}"))?
+    else {
         return Ok(None);
     };
     if !is_javascript(&mime) {
@@ -842,7 +883,7 @@ pub(crate) fn has_packed_script(scope: &PinScope<'_, '_>, payload: &[u16]) -> bo
     resolve_url(&loader.document, &String::from_utf16_lossy(payload))
         .ok()
         .and_then(|url| pack_path(&url).ok())
-        .is_some_and(|path| loader.sources.entry(&path).is_some())
+        .is_some_and(|path| loader.sources.pack.mime(&path).is_some())
 }
 
 pub(crate) fn can_fetch_dev_script(scope: &PinScope<'_, '_>, payload: &[u16]) -> bool {
@@ -941,6 +982,24 @@ fn throw<T>(scope: &mut PinScope<'_, '_>, error: &str) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_lookup_shares_a_verified_entry_owner() {
+        let pack = Arc::new(
+            Pack::embedded(include_bytes!("../../../tests/fixtures/pack/lazy-v2.sqpak")).unwrap(),
+        );
+        let sources = ScriptSources::from_pack(pack, |_| None);
+        let worker = sources.share();
+        drop(sources);
+        let bytes = std::thread::spawn(move || {
+            let sources = ScriptSources::from(worker);
+            assert!(sources.entry("/absent").unwrap().is_none());
+            sources.entry("/last").unwrap().unwrap().1
+        })
+        .join()
+        .unwrap();
+        assert_eq!(bytes.as_ref(), b"last bytes");
+    }
 
     #[test]
     fn imports_use_the_registry_of_the_executing_context() {

@@ -64,6 +64,7 @@ pub(crate) fn install(
 ) -> Option<()> {
     let manifest = sources
         .entry(squark_types::pack::MANIFEST_PATH)
+        .ok()?
         .and_then(|(_, bytes)| serde_json::from_slice::<Manifest>(&bytes).ok())
         .unwrap_or_default();
     let policy = Allowlist::new(
@@ -375,7 +376,18 @@ fn fetch_start(
         } else {
             loader::pack_path(&request.url).ok()
         };
-        path.and_then(|path| loader::pack_entry(scope, &path))
+        match path
+            .map(|path| loader::pack_entry(scope, &path))
+            .transpose()
+        {
+            Ok(entry) => entry
+                .flatten()
+                .map(|(mime, bytes)| (mime, Vec::from(bytes))),
+            Err(_) => {
+                network(scope).local.push_back((id, Event::Error));
+                return;
+            }
+        }
     };
     let net = network(scope);
     let (status, status_text, headers, body) = match request.method.as_str() {

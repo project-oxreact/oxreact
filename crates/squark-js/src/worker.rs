@@ -940,8 +940,8 @@ fn fetch_script(scope: &mut PinScope<'_, '_>, url: &Url, import: bool) -> Option
         }
         "http" | "https" if network::is_packed(scope, url) => {
             let path = loader::pack_path(url).ok()?;
-            let (mime, bytes) = loader::pack_entry(scope, &path)?;
-            (url.to_string(), Some(mime), bytes)
+            let (mime, bytes) = loader::pack_entry(scope, &path).ok()??;
+            (url.to_string(), Some(mime), bytes.into())
         }
         "http" | "https" => {
             let control = Arc::clone(&state(scope).control);

@@ -130,7 +130,7 @@ fn fetch_data_urls_returns_decoded_bytes_and_the_serialized_mime_type() {
     let pack =
         Pack::open(&File::open(key("tests/fixtures/pack/basic.appended.bin")).unwrap()).unwrap();
     let bytes = pack.entry("/images/dot.png").unwrap().bytes;
-    let url = format!("data:image/png;base64,{}", STANDARD.encode(bytes));
+    let url = format!("data:image/png;base64,{}", STANDARD.encode(&bytes));
     let mut runner = runner(sources(|_| None));
     runner
         .eval(&format!("globalThis.pngURL = {url:?}"))
@@ -174,7 +174,7 @@ fn fetch_data_urls_returns_decoded_bytes_and_the_serialized_mime_type() {
                 [65, 43, 35, 0, 195, 169, 63, 101, 110, 100]
             ],
             ["text/plain;charset=UTF-8", "a b", "hello"],
-            [200, true, "image/png", bytes],
+            [200, true, "image/png", bytes.as_ref()],
             [65539, "end"],
             ["TypeError", "TypeError"],
             [200, "", "post"],

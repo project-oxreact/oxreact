@@ -14,7 +14,6 @@ use squark_layout::StaticDocument;
 use squark_paint::Damage;
 use squark_types::{
     DocumentId, Size,
-    pack::DOCUMENT_PATH,
     render::{FrameTick, ResourceMessage, Viewport, resource_channel},
 };
 
@@ -85,7 +84,7 @@ fn runner(
             test_control: true,
             frame_demand: Default::default(),
         },
-        pack.entry(DOCUMENT_PATH).unwrap().bytes,
+        pack.document_bytes().unwrap(),
         sources,
         Box::new(StaticDocument::from_pack(pack, URL.parse().unwrap(), resources.clone()).unwrap()),
         Box::new(Painter::new(mailbox.clone(), resources.clone())),

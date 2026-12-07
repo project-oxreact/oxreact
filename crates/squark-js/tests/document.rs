@@ -73,9 +73,8 @@ use squark_types::{
     fragment::{AtomId, FragmentId, FragmentTree, MirrorRead, NodeRead},
     journal::{AtomKind, Opcode, Record},
     pack::{
-        BATCH_DIR_ENTRY_SIZE, BatchDirEntry, DOCUMENT_HEADER_SIZE, DOCUMENT_PATH, DocumentHeader,
-        QuirksMode, SCRIPT_ENTRY_SIZE, ScriptEntry, ScriptFlags, ScriptKind,
-        encode_utf16_string_table,
+        BATCH_DIR_ENTRY_SIZE, BatchDirEntry, DOCUMENT_HEADER_SIZE, DocumentHeader, QuirksMode,
+        SCRIPT_ENTRY_SIZE, ScriptEntry, ScriptFlags, ScriptKind, encode_utf16_string_table,
     },
     render::{FrameId, FramePainter, FrameTick, PaintError, Viewport, resource_channel},
 };
@@ -1027,7 +1026,7 @@ fn real_pack_engine_and_painter_commit_javascript_mutations() {
     let pack = Arc::new(
         Pack::open(&File::open(key("tests/fixtures/pack/basic.appended.bin")).unwrap()).unwrap(),
     );
-    let bytes = pack.entry(DOCUMENT_PATH).unwrap().bytes;
+    let bytes = pack.document_bytes().unwrap();
     let (resources, receiver) = resource_channel();
     let mailbox = Arc::new(FrameMailbox::default());
     let engine = StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap();
