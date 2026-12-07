@@ -2,7 +2,7 @@
 
 Strange Quark 1.0 is the release where an app author can ship a desktop React app to users and upgrade the runtime without fear.
 
-At **v0.5.0** (released 2026-12-06), the core technical bet, the desktop shell and distribution are in place: unmodified `react-dom`, Excalidraw, Monaco, xterm.js, and 18 library apps run natively across Linux, macOS, and Windows, alongside multiple native windows, same-origin iframes, menu bars, text selection and clipboard support, tray items, notifications, global shortcuts, deep links, installers for every platform, and signed application updates.
+At **v0.5.0** (released 2026-12-07), the core technical bet, the desktop shell and distribution are in place: unmodified `react-dom`, Excalidraw, Monaco, xterm.js, and 18 library apps run natively across Linux, macOS, and Windows, alongside multiple native windows, same-origin iframes, menu bars, text selection and clipboard support, tray items, notifications, global shortcuts, deep links, installers for every platform, and signed application updates.
 
 The path from 0.5 to 1.0 closes the remaining gaps across three releases (0.6 to 0.8), followed by 1.0:
 
@@ -59,13 +59,13 @@ Strange Quark gates releases on five budgets, measured against unmodified Excali
 
 | Metric | Budget | Current (v0.5.0) |
 | --- | --- | --- |
-| Windowed startup to first frame (Linux) | Under 1,500 ms | 136.2 ms median |
-| Packed app size | Under 150 MiB | 101.6 MiB Linux x86_64 (macOS and Windows not re-measured; 85.1 and 90.8 MiB at v0.4.0) |
+| Windowed startup to first frame (Linux) | Under 1,500 ms | 132.2 ms median |
+| Packed app size | Under 150 MiB | 101.7 MiB Linux x86_64 (macOS and Windows not re-measured; 85.1 and 90.8 MiB at v0.4.0) |
 | 1,000-element pan at 60 Hz | At least 95% frames on time | 300/300 frames on time (100%) |
-| Peak resident memory (reference workload, Linux) | At most 416 MiB | 448.5 MiB median on NVIDIA hardware, lower than v0.4.0 on the same machine (see below) |
-| Input-to-frame typing latency at 60 Hz (Linux) | p95 at most 50 ms | 32.9 ms p95 in Excalidraw text tool; 16.8 ms p95 in `<textarea>` |
+| Peak resident memory (reference workload, Linux) | At most 416 MiB | 418.3 MiB median on NVIDIA hardware, 81 MiB lower than v0.4.0 on the same machine (see below) |
+| Input-to-frame typing latency at 60 Hz (Linux) | p95 at most 50 ms | 33.1 ms p95 in Excalidraw text tool; 17.3 ms p95 in `<textarea>` |
 
-v0.5.0 was measured with the dist-profile runtime at `7caa709` and the unmodified Excalidraw v0.18.1 web build on a Linux x86_64 machine with an NVIDIA RTX 5070 (proprietary driver 620.73.04). The standalone executable was 106,515,954 bytes. v0.4.0's figures came from AMD hardware (RADV), and the NVIDIA driver adds about 100 MiB to the same binary's peak memory. On this machine the warm peak of an unchanged binary also drifts between about 390 and 520 MiB from hour to hour, so a fixed ceiling cannot tell a regression from that drift. For v0.5.0 the memory gate was therefore an interleaved comparison with v0.4.0 on the same machine: over ten pairs, v0.5.0's median peak was 448.5 MiB against v0.4.0's 491.7 MiB, lower in eight. With an empty driver shader cache, v0.5.0 peaked at 536.6 MiB (report only). Making the memory budget reproducible across GPU drivers is part of enforcing the budgets on real hardware (see the gpu area below).
+v0.5.0 was measured with the dist-profile runtime at `d60f398` and the unmodified Excalidraw v0.18.1 web build on a Linux x86_64 machine with an NVIDIA RTX 5070 (proprietary driver 620.73.04). The standalone executable was 106,643,000 bytes. v0.4.0's figures came from AMD hardware (RADV), and the NVIDIA driver adds about 100 MiB to the same binary's peak memory. On this machine the warm peak of an unchanged binary also drifts between about 390 and 520 MiB from hour to hour, so a fixed ceiling cannot tell a regression from that drift: twelve warm runs of v0.5.0 had a median of 406.9 MiB, and half of them were above 416 MiB. For v0.5.0 the memory gate was therefore an interleaved comparison with v0.4.0 on the same machine: over eight warm pairs, v0.5.0's median peak was 418.3 MiB against v0.4.0's 497.2 MiB, lower in every pair. With an empty driver shader cache, v0.5.0 peaked at 421.6 MiB (report only). With Mesa's software renderer, where GPU memory counts as process memory as it does on integrated GPUs, the peak fell from 1,076 MiB before this release's memory work to 659 MiB. Making the memory budget reproducible across GPU drivers is part of enforcing the budgets on real hardware (see the gpu area below).
 
 ### What 1.0 does not promise
 
@@ -93,7 +93,7 @@ Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 - **0.2.0 (2026-11-28):** Native Rust modules (`squark-native`), optional Tauri 2 compatibility (`squark-tauri`, `@strange-quark/tauri`), dedicated Web Workers, Shadow DOM, custom elements, CSS tables, Range and Selection, and in-page drag and drop.
 - **0.3.0 (2026-12-01):** Compatibility apps for every library listed in the README, `apps/workbench` (Monaco + xterm.js), `react-dom` suites on React 18.3.1, 19.0.0, and 19.3.1 (plus the native runtime lane), UI/Pointer/Observer WPT subsets, generated support tables, idle-frame rendering optimizations, memory and typing-latency budgets, static Windows CRT linking, `@strange-quark/tauri` on npm, and the documentation website.
 - **0.4.0 (2026-12-04):** Multiple native windows with `BroadcastChannel` and shared storage, same-origin iframes (`apps/frame-preview`), menu bars on Linux, macOS, and Windows, visible styleable scrollbars, external file drops and painted drag images, app and window icons, and the editable-region selection and clipboard foundation.
-- **0.5.0 (2026-12-06):** Installers for every platform (AppImage, DMG, per-user NSIS), a documented signing and notarization path, signed application updates, native modules without a source checkout with generated TypeScript types, tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, saved window state, Tauri 2 adapters for those plugins, GPU backend fallback with an error dialog, developer hooks disabled in built apps, and AVIF decoding.
+- **0.5.0 (2026-12-07):** Installers for every platform (AppImage, DMG, per-user NSIS), a documented signing and notarization path, signed application updates, native modules without a source checkout with generated TypeScript types, tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, saved window state, Tauri 2 adapters for those plugins, GPU backend fallback with an error dialog, developer hooks disabled in built apps, AVIF decoding, and much lower memory use (one Vello renderer per window, smaller GPU allocations, a pack read on demand, and idle and hidden windows giving memory back).
 
 ### 0.6 Accessibility and developer tools
 
@@ -139,8 +139,8 @@ Work from 0.5 through 0.8 spans all five repository areas so they can progress i
 | --- | --- | --- |
 | **dom** | Checkout-free native module API and generated TypeScript types. Updater, tray, notification, global shortcut, deep-link, single-instance, and window-state modules | V8 inspector in `squark-js`. DOM half of full `contenteditable` (editing commands, typing/deletion, IME, `beforeinput`). Web Animations API. Declarative Shadow DOM, `moveBefore`, worker `MessagePort` transfer. Native API freeze |
 | **engine** | AVIF decoding in `squark-assets` | Accessibility tree built from the document mirror. Container queries, floats, and remaining table layout. Caret and editing geometry for full `contenteditable`. `hyphens` and `text-wrap` |
-| **gpu** | GPU backend fallback and startup error dialog. Shell integration hooks for tray, shortcuts, and window state | AccessKit adapters on the main thread. Debug overlays. Paint support for `mask-image`, `border-image`, and `background-blend-mode`. Device-loss recovery. Budgets enforced on real hardware |
-| **tools** | Installers, signing, and notarization in `squark build`. Release-build flag gating developer/test hooks | Screen-reader test scripts. Rich-text editor apps in the compatibility suite. Pack format versioning. Automated hardware GPU CI (including arm64). Release candidate process. Upstreaming vendored patches |
+| **gpu** | GPU backend fallback and startup error dialog. Shell integration hooks for tray, shortcuts, and window state. Lower GPU memory: one Vello renderer per window, smaller allocation blocks and atlas pages, idle and hidden trims | AccessKit adapters on the main thread. Debug overlays. Paint support for `mask-image`, `border-image`, and `background-blend-mode`. Device-loss recovery. Budgets enforced on real hardware |
+| **tools** | Installers, signing, and notarization in `squark build`. Release-build flag gating developer/test hooks. A version 2 pack format, read on demand with a SHA-256 per file | Screen-reader test scripts. Rich-text editor apps in the compatibility suite. Pack format freeze. Automated hardware GPU CI (including arm64). Release candidate process. Upstreaming vendored patches |
 | **docs** | Distribution, signing, and native-module publishing guides | Accessibility guide and debugging guide. Written support and stability policy. Architecture doc updated to reflect 1.0 |
 
 Two upcoming features cross major area boundaries and will have dedicated design issues before implementation starts:

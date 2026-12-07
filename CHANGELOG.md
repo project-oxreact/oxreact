@@ -12,7 +12,7 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-06
+## [0.5.0] - 2026-12-07
 
 This release is about distribution: what `squark build` produces can go
 straight to end users. Each platform gets an installer with a documented
@@ -22,6 +22,11 @@ features they usually need when migrating from Tauri or Electron: tray
 items, notifications, global shortcuts, deep links and file associations,
 single-instance locking and saved window state. When no GPU backend works,
 the app explains why instead of failing silently.
+
+It also uses much less memory. On the Excalidraw reference workload on
+Linux, the peak is about 80 MiB lower than 0.4 with an NVIDIA GPU, and
+about 420 MiB (39%) lower with Mesa's software renderer, where GPU memory
+counts as process memory as it does on integrated GPUs and Apple Silicon.
 
 Signing with an Apple Developer ID (including notarization) and with a
 CA-issued Authenticode certificate follows the documented path, but was
@@ -148,6 +153,32 @@ covered by tests, not by an end-to-end update.
 
 ### Changed
 
+- **Lower memory use, mostly on the GPU side.** A window now shares one
+  Vello renderer between vector paths and every canvas, instead of adding
+  one for each document with a canvas; each held about 165 MiB of GPU
+  buffers. wgpu is asked for smaller memory blocks, and atlas pages for
+  glyphs, small images and gradients start at 1024 pixels and are dropped
+  once empty. V8 starts with a 12 MiB young generation, and the layout
+  and V8 worker pools take at most four and two threads instead of one
+  per core. With Mesa's software renderer, GPU memory allocated during
+  the Excalidraw workload falls from 833 to 325 MiB.
+- **Packed apps read their files on demand.** `squark build` writes a
+  version 2 pack: the app keeps only the pack's index in memory and reads
+  each file from its executable when it is needed, after checking the
+  file's SHA-256, instead of copying the whole pack into memory at
+  startup (about 21 MiB for Excalidraw). A damaged file is reported when
+  it is read rather than at startup. The 0.5 runtime still runs version 1
+  packs, and packing for an older runtime with `--runtime` still writes
+  one.
+- **Idle and hidden windows give memory back.** A window that has drawn
+  nothing for a minute, or that has been minimized or hidden for a few
+  seconds, drops its tile cache and vector renderer and rebuilds them on
+  the next frame. A quiet document lets V8 finish its delayed garbage
+  collection about 1 and 9 seconds after its last task, and a hidden
+  window asks V8 to reduce its memory. On Wayland, where the compositor
+  does not report minimizing, only the idle rule applies. With Mesa's
+  software renderer, Excalidraw's GPU allocations fall from 245 to
+  116 MiB a minute after the last change on screen.
 - **Built apps disable three developer and test hooks by default.** The
   test-control endpoint, the alternate pack argument and the
   `SQUARK_OPEN_EXTERNAL_COMMAND` override are off in apps made by
@@ -156,7 +187,7 @@ covered by tests, not by an end-to-end update.
   Cross-packing a macOS bundle on Linux or Windows now needs `rcodesign`.
 - **A smaller Linux runtime.** The x86_64 Linux runtime is linked with
   identical-code folding, which takes about 5.6 MB off it. A packed
-  Excalidraw is 101.5 MiB, close to 0.4's 100.9 MiB.
+  Excalidraw is 101.7 MiB, close to 0.4's 100.9 MiB.
 - **Lower peak memory on Linux with a cold GPU driver cache.** With glibc,
   the runtime caps malloc at four arenas and returns freed memory to the
   system once input has stopped for a second. With an empty driver shader
@@ -166,6 +197,14 @@ covered by tests, not by an end-to-end update.
 
 ### Fixed
 
+- **Memory no longer grows with every new inline style or replaced
+  stylesheet.** Stylo's rule tree is now collected after each style
+  update; before, each distinct inline style kept about 400 bytes for the
+  rest of the session.
+- **Removed canvases free their GPU textures.** Before, every canvas
+  bitmap stayed in GPU memory until its window closed.
+- **Headless runs and `squark screenshot` no longer keep a growing log**
+  of every canvas and bitmap for the life of the process.
 - **Native builds on Windows** treat a directory's short and long names as
   the same Cargo dependency; a temporary path such as `C:\Users\RUNNER~1`
   could cause a package collision.
