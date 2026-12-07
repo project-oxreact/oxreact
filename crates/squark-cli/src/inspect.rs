@@ -133,7 +133,7 @@ pub fn inspect_path(path: &Path) -> Result<PackInspection, CliError> {
 
 /// Validates and inspects raw bytes of a `.sqpak`, appended binary, or `document.bin`.
 pub fn inspect_bytes(bytes: &[u8]) -> Result<PackInspection, CliError> {
-    if bytes.starts_with(&SQPK_MAGIC) {
+    if bytes.starts_with(&SQPK_MAGIC) || bytes.starts_with(&squark_types::pack::v2::MAGIC) {
         let (pack, doc_bytes) = validate_sqpak(bytes)?;
         let document = match doc_bytes {
             Some(doc) => Some(summarize_document(&validate_document_bin(doc)?)),
@@ -234,6 +234,17 @@ pub fn validate_sqpak(bytes: &[u8]) -> Result<(PackTableSummary, Option<&[u8]>),
     let string_pool = &bytes[strings_start..strings_end];
     let data_section = &bytes[data_start..];
 
+    let checksums = if bytes.starts_with(&squark_types::pack::v2::MAGIC) {
+        let table = squark_types::pack::v2::checksums(&header, &bytes[..data_start])
+            .map_err(|e| CliError::PackValidation(e.into()))?;
+        if crc32fast::hash(data_section) != table.data_crc {
+            return Err(CliError::PackValidation("v2 data CRC32 mismatch".into()));
+        }
+        Some(table)
+    } else {
+        None
+    };
+    let mut previous_end = 0;
     let mut entries = Vec::with_capacity(header.entry_count as usize);
     let mut prev_path: Option<String> = None;
     let mut doc_slice: Option<&[u8]> = None;
@@ -287,11 +298,15 @@ pub fn validate_sqpak(bytes: &[u8]) -> Result<(PackTableSummary, Option<&[u8]>),
             let m_bytes = string_pool.get(m_start..m_end).ok_or_else(|| {
                 CliError::PackValidation(format!("entry {path:?} custom MIME out of pool bounds"))
             })?;
-            std::str::from_utf8(m_bytes)
-                .map_err(|_| {
-                    CliError::PackValidation(format!("entry {path:?} custom MIME is not UTF-8"))
-                })?
-                .to_owned()
+            let mime = std::str::from_utf8(m_bytes).map_err(|_| {
+                CliError::PackValidation(format!("entry {path:?} custom MIME is not UTF-8"))
+            })?;
+            if mime.is_empty() || mime.contains(['\0', '\r', '\n']) {
+                return Err(CliError::PackValidation(format!(
+                    "entry {path:?} invalid custom MIME"
+                )));
+            }
+            mime.to_owned()
         } else {
             mime_from_id(entry.mime_id)
                 .expect("PackEntry::decode already validated mime_id")
@@ -306,6 +321,16 @@ pub fn validate_sqpak(bytes: &[u8]) -> Result<(PackTableSummary, Option<&[u8]>),
             CliError::PackValidation(format!("entry {path:?} payload out of data section bounds"))
         })?;
 
+        if let Some(table) = checksums {
+            if d_start < previous_end
+                || ring::digest::digest(&ring::digest::SHA256, payload).as_ref() != table.digests[i]
+            {
+                return Err(CliError::PackValidation(format!(
+                    "invalid v2 extent or SHA-256 for {path}"
+                )));
+            }
+            previous_end = d_end;
+        }
         if path == DOCUMENT_PATH {
             doc_slice = Some(payload);
         }

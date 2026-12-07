@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Golden Pack Fixtures (`tests/fixtures/pack/`)
 
-Shared version 1 `.sqpak`, appended runtime binary, and `document.bin` fixtures
+Shared version 1 and 2 `.sqpak`, appended runtime binary, and `document.bin` fixtures
 conforming to the pack and initial-document formats in
 [`crates/squark-types/src/pack.rs`](../../../crates/squark-types/src/pack.rs).
 
@@ -14,6 +14,7 @@ alignment, CRC32, MIME table, UTF-16 string table, and journal batch agreement.
 | Path | Description |
 | --- | --- |
 | `basic-site/` | Source web directory (HTML5 standards mode, inline `<style>`, `<link rel="stylesheet">`, inline & external classic/module `<script>`s, non-executable JSON script, comment, non-BMP UTF-16 text, inline `<svg>` with `xlink:href`, `.css`, `.js`, `.js.map` omitted by default, `.png`, `.woff2`, `.json`). |
+| `lazy-v2.sqpak` | V2 archive with three entries (including an empty payload), SHA-256 digests, metadata and aligned data CRCs. |
 | `basic.sqpak` | Standalone `.sqpak` archive produced from `basic-site/` with `app_name = "basic-site"`. |
 | `basic.document.bin` | Exact `/__squark/document.bin` entry from `basic.sqpak`. |
 | `basic.appended.bin` | Synthetic 128-byte runtime prefix (`SQUARK-FAKE-RUNTIME` repeated) padded to 4096 bytes + `basic.sqpak` + 32-byte `SQPACK\0` trailer with valid IEEE CRC32. |

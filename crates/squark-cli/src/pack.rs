@@ -7,10 +7,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use squark_types::pack::v2;
 use squark_types::pack::{
     BUILTIN_MIMES, DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH, MIME_CUSTOM, PACK_DATA_ALIGN,
-    PACK_ENTRY_DATA_ALIGN, PACK_ENTRY_SIZE, PACK_HEADER_SIZE, PackEntry, PackHeader, PackTrailer,
-    TRAILER_ALIGN, fnv1a_64, is_valid_pack_path, mime_id_for_extension, mime_id_from_str,
+    PACK_ENTRY_DATA_ALIGN, PACK_HEADER_SIZE, PackEntry, PackHeader, PackTrailer, TRAILER_ALIGN,
+    fnv1a_64, is_valid_pack_path, mime_id_for_extension, mime_id_from_str,
 };
 use walkdir::WalkDir;
 
@@ -84,25 +85,28 @@ impl PackBuilder {
     /// Serializes the `.sqpak` archive with sorted index, UTF-8 string pool,
     /// 64-byte aligned data section, and 8-byte aligned entry payloads.
     pub fn build(self) -> Result<Vec<u8>, CliError> {
+        self.build_version(false)
+    }
+
+    pub fn build_v2(self) -> Result<Vec<u8>, CliError> {
+        self.build_version(true)
+    }
+
+    fn build_version(self, lazy: bool) -> Result<Vec<u8>, CliError> {
         // `BTreeMap<String, _>` iterates in exact lexicographical UTF-8 byte order.
         let entry_count =
             u32::try_from(self.entries.len()).map_err(|_| CliError::SizeOverflow {
                 reason: "entry count exceeds u32::MAX",
             })?;
         let index_offset = PACK_HEADER_SIZE as u32;
-        let index_bytes =
-            self.entries
-                .len()
-                .checked_mul(PACK_ENTRY_SIZE)
-                .ok_or(CliError::SizeOverflow {
-                    reason: "index size overflow",
-                })?;
-        let strings_offset_usize =
-            PACK_HEADER_SIZE
-                .checked_add(index_bytes)
-                .ok_or(CliError::SizeOverflow {
-                    reason: "strings_offset overflow",
-                })?;
+        let strings_offset_usize = if lazy {
+            v2::pool_start(entry_count)
+        } else {
+            v2::index_end(entry_count)
+        }
+        .ok_or(CliError::SizeOverflow {
+            reason: "string pool offset overflow",
+        })?;
 
         let mut string_pool: Vec<u8> = Vec::new();
         let mut data_section: Vec<u8> = Vec::new();
@@ -171,6 +175,15 @@ impl PackBuilder {
             align_up(strings_end, PACK_DATA_ALIGN).ok_or(CliError::SizeOverflow {
                 reason: "data_offset alignment overflow",
             })?;
+        if lazy {
+            // Keep the data CRC valid when Authenticode aligns the trailer.
+            let end = align_up(data_section.len(), PACK_ENTRY_DATA_ALIGN).ok_or(
+                CliError::SizeOverflow {
+                    reason: "v2 payload alignment overflow",
+                },
+            )?;
+            data_section.resize(end, 0);
+        }
         let total_size =
             data_offset_usize
                 .checked_add(data_section.len())
@@ -203,8 +216,23 @@ impl PackBuilder {
         for entry in &index_entries {
             out.extend_from_slice(&entry.encode());
         }
+        let crc_field = out.len();
+        if lazy {
+            out[..8].copy_from_slice(&v2::MAGIC);
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&crc32fast::hash(&data_section).to_le_bytes());
+            for (_, payload) in self.entries.values() {
+                out.extend_from_slice(
+                    ring::digest::digest(&ring::digest::SHA256, payload).as_ref(),
+                );
+            }
+        }
         out.extend_from_slice(&string_pool);
         out.resize(data_offset_usize, 0);
+        if lazy {
+            let crc = v2::metadata_crc(&out, crc_field);
+            out[crc_field..crc_field + 4].copy_from_slice(&crc.to_le_bytes());
+        }
         out.extend_from_slice(&data_section);
         Ok(out)
     }
@@ -602,7 +630,32 @@ pub(crate) fn pack_directory_with(
     }
 
     let entry_count = builder.entries.len();
-    let mut sqpak = builder.build()?;
+    let (runtime, lazy) = match &options.runtime_binary {
+        Some(path) => {
+            let mut file = fs::File::open(path).map_err(|source| CliError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            if options.out_binary.is_some() {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|source| {
+                    CliError::Io {
+                        path: path.clone(),
+                        source,
+                    }
+                })?;
+                let lazy = crate::runtime_hooks::supports_lazy_pack(bytes.as_slice());
+                (Some(bytes), lazy)
+            } else {
+                // A screenshot only needs a standalone pack. Inspect the
+                // runtime's read-only sections without loading its debug info.
+                let cache = object::read::ReadCache::new(file);
+                (None, crate::runtime_hooks::supports_lazy_pack(&cache))
+            }
+        }
+        None => (None, true),
+    };
+    let mut sqpak = builder.build_version(lazy)?;
 
     let mut installer_output = None;
     #[cfg(target_os = "linux")]
@@ -611,11 +664,7 @@ pub(crate) fn pack_directory_with(
     let staged_installer: Option<tempfile::NamedTempFile> = None;
     let mut artifacts = Vec::new();
     let mut output = None;
-    if let (Some(out_binary), Some(runtime_path)) = (&options.out_binary, &options.runtime_binary) {
-        let mut runtime_bytes = fs::read(runtime_path).map_err(|source| CliError::Io {
-            path: runtime_path.clone(),
-            source,
-        })?;
+    if let (Some(out_binary), Some(mut runtime_bytes)) = (&options.out_binary, runtime) {
         sqpak.resize(appended_payload_len(&runtime_bytes, sqpak.len())?, 0);
         if let Some(enabled) = developer_hooks {
             crate::runtime_hooks::seal(&mut runtime_bytes, enabled)?;
