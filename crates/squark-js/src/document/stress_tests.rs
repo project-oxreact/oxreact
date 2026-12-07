@@ -305,3 +305,34 @@ fn retired_children_release_contexts_with_pending_work() {
         }
     }
 }
+
+#[test]
+fn native_visibility_reaches_the_runner_without_changing_page_visibility() {
+    use crate::document::DocumentTask;
+    use squark_types::host::{WindowVisibility, WindowVisibilityUpdate};
+
+    let pack = pack();
+    let origin = Instant::now();
+    let (mut runner, mailbox, _updates) = runner(&pack, origin);
+    runner.frame(tick(origin, 1)).unwrap();
+    mailbox.take_latest().unwrap();
+    runner.eval("globalThis.changes = 0; document.addEventListener('visibilitychange', () => changes++)").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let update = WindowVisibilityUpdate {
+        revision: 1,
+        visibility: WindowVisibility::Hidden,
+    };
+    tx.send(DocumentTask::WindowVisibility(update)).unwrap();
+    drop(tx);
+    runner
+        .run_queue(&rx, &mut Default::default(), &mut |_| {
+            panic!("unexpected frame")
+        })
+        .unwrap();
+    assert_eq!(runner.memory_visibility, update);
+    assert!(mailbox.take_latest().is_none());
+    assert_eq!(
+        runner.eval("[document.visibilityState, changes]").unwrap(),
+        r#"["visible",0]"#
+    );
+}
