@@ -435,7 +435,7 @@ fn app_location(
                 .rsplit('/')
                 .next()
                 .is_some_and(|name| name.contains('.'))
-            || pack.entry(&path).is_some()
+            || pack.entry_mime(&path).is_some()
         {
             return Err(failure("WindowError", "the pack cannot open this document"));
         }
