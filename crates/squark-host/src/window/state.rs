@@ -9,7 +9,7 @@ use serde_json::json;
 use squark_js::document::{DocumentError, DocumentTask, InputResult};
 use squark_types::{
     Point,
-    host::{DropInput, HostValue, Input, InputTask},
+    host::{DropInput, HostValue, Input, InputTask, WindowVisibility, WindowVisibilityUpdate},
     native::{CloseRequest, ShellError, ShellValue, WindowOp},
 };
 use winit::{
@@ -40,6 +40,40 @@ use crate::{
 /// How often the host samples the cursor while OS files hover a window.
 const DROP_POLL: Duration = Duration::from_millis(16);
 
+#[derive(Default)]
+struct VisibilityReporter {
+    last: WindowVisibilityUpdate,
+    // Wayland cannot report minimization. Only a host request sets this
+    // fallback, and regaining focus proves the window is visible again.
+    minimize_requested: bool,
+}
+
+impl VisibilityReporter {
+    fn report(
+        &mut self,
+        shown: bool,
+        hidden: Option<bool>,
+        occluded: bool,
+        tasks: &mpsc::Sender<DocumentTask>,
+        commands: &mpsc::Sender<Command>,
+    ) {
+        if !shown {
+            return;
+        }
+        let visibility = if hidden.unwrap_or(self.minimize_requested) {
+            WindowVisibility::Hidden
+        } else if occluded {
+            WindowVisibility::Occluded
+        } else {
+            WindowVisibility::Visible
+        };
+        if let Some(update) = self.last.observe(visibility) {
+            let _ = tasks.send(DocumentTask::WindowVisibility(update));
+            let _ = commands.send(Command::WindowVisibility(update));
+        }
+    }
+}
+
 pub(super) struct WindowState {
     #[cfg(windows)]
     pub(super) native_menu: Option<super::win32_menu::AttachedMenu>,
@@ -65,6 +99,7 @@ pub(super) struct WindowState {
     pub(super) focused: bool,
     /// The (focused, visible) state the page last heard about.
     reported_window_state: Option<(bool, bool)>,
+    visibility: VisibilityReporter,
     redraw_at: Option<Instant>,
     #[cfg(windows)]
     commit_deadline: Option<Instant>,
@@ -108,6 +143,7 @@ impl WindowState {
             zoom: 1.0,
             focused: true,
             reported_window_state: Some((true, true)),
+            visibility: VisibilityReporter::default(),
             redraw_at: None,
             #[cfg(windows)]
             commit_deadline: None,
@@ -163,6 +199,34 @@ impl WindowState {
         });
     }
 
+    fn report_visibility(&mut self, minimized: Option<bool>) {
+        #[cfg(target_os = "macos")]
+        let hidden = minimized.map(|minimized| {
+            minimized
+                || self.window.is_visible() == Some(false)
+                || objc2::MainThreadMarker::new().is_some_and(|main| {
+                    objc2_app_kit::NSApplication::sharedApplication(main).isHidden()
+                })
+        });
+        #[cfg(not(target_os = "macos"))]
+        let hidden = minimized;
+        self.visibility.report(
+            self.shown,
+            hidden,
+            self.occluded,
+            &self.threads.tasks,
+            &self.threads.commands,
+        );
+    }
+
+    fn set_minimized(&mut self, minimized: bool) {
+        self.window.set_minimized(minimized);
+        if minimized {
+            self.visibility.minimize_requested = true;
+        }
+        self.report_visibility(self.window.is_minimized());
+    }
+
     /// Tell the page about window focus and visibility once either changes.
     fn report_window_state(&mut self) {
         // The document accepts only media preferences before its first tick.
@@ -170,7 +234,9 @@ impl WindowState {
         if !self.shown {
             return;
         }
-        let minimized = cfg!(windows) && self.window.is_minimized() == Some(true);
+        let minimized = self.window.is_minimized();
+        self.report_visibility(minimized);
+        let minimized = cfg!(windows) && minimized == Some(true);
         let state = (self.focused, !self.occluded && !minimized);
         if self.reported_window_state == Some(state) {
             return;
@@ -517,7 +583,7 @@ impl WindowState {
                 control::send(reply, result);
             }
             Request::SetMinimized { minimized } => {
-                self.window.set_minimized(minimized);
+                self.set_minimized(minimized);
                 control::send(reply, Ok(json!({ "ok": true })));
             }
             Request::MenuGet { presentation } => {
@@ -654,8 +720,7 @@ impl WindowState {
             WindowEvent::CloseRequested => self.request_close(),
             WindowEvent::Resized(size) => {
                 self.resize(size, window.scale_factor());
-                // Win32 sends a resize on minimize and restore.
-                #[cfg(windows)]
+                // Some platforms report minimize or restore through a resize.
                 self.report_window_state();
             }
             WindowEvent::Moved(_) => self.window_state.observe(window, Instant::now(), true),
@@ -692,6 +757,7 @@ impl WindowState {
                 self.native_input(&event);
             }
             WindowEvent::Focused(true) => {
+                self.visibility.minimize_requested = false;
                 self.focused = true;
                 self.report_window_state();
                 self.native_input(&event);
@@ -749,7 +815,7 @@ impl WindowState {
                 }
                 #[cfg(target_os = "macos")]
                 WindowAction::Minimize => {
-                    self.window.set_minimized(true);
+                    self.set_minimized(true);
                 }
             },
             WindowUpdate::RequestRedraw(_) => {}
@@ -847,6 +913,8 @@ impl WindowState {
         // AppKit wakes its run loop when the effective scroller preference changes.
         #[cfg(target_os = "macos")]
         {
+            // AppKit may hide the entire application while a window is already occluded.
+            self.report_visibility(self.window.is_minimized());
             let media = squark_types::engine::MediaState {
                 scrollbars: crate::scrollbars::profile(),
                 ..self.threads.media
@@ -877,5 +945,56 @@ impl WindowState {
             .chain(poll)
             .chain(self.window_state.deadline())
             .min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visibility_reaches_both_workers_after_first_present_and_only_on_changes() {
+        let (tasks, doc) = mpsc::channel();
+        let (commands, render) = mpsc::channel();
+        let mut reporter = VisibilityReporter::default();
+        let mut second = VisibilityReporter::default();
+        let receive = |visibility, revision| {
+            let expected = WindowVisibilityUpdate {
+                visibility,
+                revision,
+            };
+            assert!(
+                matches!(doc.try_recv(), Ok(DocumentTask::WindowVisibility(u)) if u == expected)
+            );
+            assert!(matches!(render.try_recv(), Ok(Command::WindowVisibility(u)) if u == expected));
+        };
+        let quiet = || {
+            assert!(doc.try_recv().is_err());
+            assert!(render.try_recv().is_err());
+        };
+        reporter.report(false, Some(true), true, &tasks, &commands);
+        quiet();
+        reporter.report(true, Some(false), false, &tasks, &commands);
+        receive(WindowVisibility::Visible, 1);
+        reporter.report(true, Some(false), true, &tasks, &commands);
+        receive(WindowVisibility::Occluded, 2);
+        reporter.report(true, Some(true), true, &tasks, &commands);
+        receive(WindowVisibility::Hidden, 3);
+        reporter.report(true, Some(true), false, &tasks, &commands);
+        quiet();
+        reporter.report(true, Some(false), false, &tasks, &commands);
+        receive(WindowVisibility::Visible, 4);
+        // Wayland supplies no OS state. Neither focus loss nor a request to
+        // unminimize is evidence of a restore; focus gain clears the request.
+        second.report(true, None, false, &tasks, &commands);
+        receive(WindowVisibility::Visible, 1);
+        second.minimize_requested = true;
+        second.report(true, None, false, &tasks, &commands);
+        receive(WindowVisibility::Hidden, 2);
+        second.report(true, None, false, &tasks, &commands);
+        quiet();
+        second.minimize_requested = false;
+        second.report(true, None, false, &tasks, &commands);
+        receive(WindowVisibility::Visible, 3);
     }
 }
