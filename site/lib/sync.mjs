@@ -6,7 +6,9 @@
 //
 // Per page it drops the leading "# Title" line (the title goes into front
 // matter, and the layout prints it), drops a block of badge-only lines right
-// after it, and keeps the rest of the file byte for byte. Links are not
+// after it, and keeps the rest of the file byte for byte. A page may instead
+// open with a centred HTML header for GitHub (logo, <h1>, tagline, badges):
+// the title comes from its <h1>, and the header is dropped. Links are not
 // touched here: Hugo's render hooks rewrite them after Goldmark has parsed
 // the markdown, so text inside code is never mistaken for a link.
 
@@ -20,6 +22,8 @@ export class SyncError extends Error {}
 const H1 = /^# +(.*?\S)(?: +#+)? *$/;
 // A line that is nothing but linked images, as shields.io badges are.
 const BADGE_LINE = /^(\[!\[[^\]]*\]\([^)\s]+\)\]\([^)\s]+\)\s*)+$/;
+// The title of an HTML header: plain text in one <h1> element.
+const HTML_H1 = /<h1(?:\s[^>]*)?>([^<]*)<\/h1>/g;
 const SLUG = /^([a-z0-9]+(-[a-z0-9]+)*)?$/;
 
 /** Checks site/pages.json and returns it with each page's Hugo path. */
@@ -63,16 +67,30 @@ export function transformPage(text, page, weight) {
   if (lines[i] === "---" || lines[i] === "+++" || lines[i]?.startsWith("{")) {
     throw new SyncError(`${page.source}: front matter is not supported; the site takes the title from the first "# " heading`);
   }
+  let title;
   const h1 = H1.exec(lines[i] ?? "");
-  if (!h1) {
-    throw new SyncError(`${page.source}: the first line must be a "# " heading; it becomes the page title`);
-  }
-  i++;
-  let j = i;
-  while (j < lines.length && lines[j].trim() === "") j++;
-  if (j < lines.length && BADGE_LINE.test(lines[j].trim())) {
-    while (j < lines.length && BADGE_LINE.test(lines[j].trim())) j++;
+  if (h1) {
+    title = h1[1];
+    i++;
+    let j = i;
+    while (j < lines.length && lines[j].trim() === "") j++;
+    if (j < lines.length && BADGE_LINE.test(lines[j].trim())) {
+      while (j < lines.length && BADGE_LINE.test(lines[j].trim())) j++;
+      i = j;
+    }
+  } else if (lines[i]?.trimStart().startsWith("<")) {
+    // The header is every line up to the first one that is neither blank
+    // nor starts with a tag.
+    let j = i;
+    while (j < lines.length && (lines[j].trim() === "" || lines[j].trimStart().startsWith("<"))) j++;
+    const titles = [...lines.slice(i, j).join("\n").matchAll(HTML_H1)].map((m) => m[1].trim());
+    if (titles.length !== 1 || titles[0] === "") {
+      throw new SyncError(`${page.source}: an HTML header needs exactly one <h1> with plain text; it becomes the page title`);
+    }
+    title = titles[0];
     i = j;
+  } else {
+    throw new SyncError(`${page.source}: the first line must be a "# " heading or an HTML header with an <h1>; it becomes the page title`);
   }
   while (i < lines.length && lines[i].trim() === "") i++;
   let body = lines.slice(i).join("\n").replace(/\n*$/, "\n");
@@ -82,7 +100,7 @@ export function transformPage(text, page, weight) {
     throw new SyncError(`${page.source}:${line}: "${shortcode[0]}" would start a Hugo shortcode; write it another way`);
   }
   const front = {
-    title: h1[1],
+    title,
     linkTitle: page.nav,
     weight,
     params: { source: page.source },

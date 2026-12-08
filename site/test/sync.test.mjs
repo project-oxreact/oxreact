@@ -46,6 +46,36 @@ test("a badge block right after the title is dropped", () => {
   assert.equal(body(transformPage(source, page, 1).text), "**Tagline.**\n\n[![later](https://b/x)](https://b/y)\n");
 });
 
+test("a centred HTML header gives the title and is dropped", () => {
+  const source = [
+    '<p align="center">',
+    '  <a href="https://example.com/"><img src="docs/media/logo.svg" width="96" alt="Logo"></a>',
+    "</p>",
+    "",
+    '<h1 align="center"> Project </h1>',
+    "",
+    '<p align="center"><b>Tagline.</b></p>',
+    "",
+    '<p align="center">',
+    '<a href="https://n"><img src="https://img.shields.io/npm/v/x" alt="npm"></a>',
+    "</p>",
+    "",
+    "> Summary.",
+    "",
+    '<p align="center">kept</p>',
+    "",
+  ].join("\n");
+  const { text } = transformPage(source, page, 1);
+  assert.equal(front(text).title, "Project");
+  assert.equal(body(text), '> Summary.\n\n<p align="center">kept</p>\n');
+});
+
+test("an HTML header without exactly one plain <h1> is refused", () => {
+  assert.throws(() => transformPage('<p align="center">x</p>\n\nText.\n', page, 1), /exactly one <h1>/);
+  assert.throws(() => transformPage("<h1>A</h1>\n<h1>B</h1>\n\nText.\n", page, 1), /exactly one <h1>/);
+  assert.throws(() => transformPage("<h1><img src=x></h1>\n\nText.\n", page, 1), /exactly one <h1>/);
+});
+
 test("an image that is not a linked badge is kept", () => {
   const source = "# T\n\n![Demo](media/demo.gif)\n";
   assert.equal(body(transformPage(source, page, 1).text), "![Demo](media/demo.gif)\n");
