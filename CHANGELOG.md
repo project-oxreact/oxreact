@@ -12,6 +12,11 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-09
+
+The first release under the name Oxreact. It has the features of 0.5.0;
+only the names change, and apps moving from 0.5.0 follow the list below.
+
 ### Changed
 
 - The project is renamed from Strange Quark to Oxreact. Releases up to
@@ -713,7 +718,8 @@ Windows (x64, arm64).
 - `--third-party-notices` on every runtime and app, and
   `THIRD_PARTY_NOTICES.txt` in every binary package.
 
-[Unreleased]: https://github.com/project-oxreact/oxreact/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/project-oxreact/oxreact/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/project-oxreact/oxreact/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/project-oxreact/oxreact/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/project-oxreact/oxreact/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/project-oxreact/oxreact/compare/v0.2.0...v0.3.0
