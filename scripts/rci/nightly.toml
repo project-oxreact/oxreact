@@ -102,7 +102,7 @@ timeout 3000 cargo build --profile dist -p squark-host --bin squark-runtime
 runtime_size="$(stat -c%s target/dist/squark-runtime)"
 echo "stripped squark-runtime: ${runtime_size} bytes ($((runtime_size / 1024 / 1024)) MiB)"
 timeout 900 cargo build -p squark-cli --bin squark
-timeout 300 target/debug/squark build apps/counter --out target/dist/counter
+timeout 300 target/debug/squark build --no-installer apps/counter --out target/dist/counter
 size="$(stat -c%s target/dist/counter)"
 echo "shipped apps/counter binary: ${size} bytes ($((size / 1024 / 1024)) MiB)"
 test "${size}" -lt 157286400
