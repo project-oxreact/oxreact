@@ -12,6 +12,31 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+### Changed
+
+- The project is renamed from Strange Quark to Oxreact. Releases up to
+  0.5.0 were published under the old names; the entries below use the new
+  ones. The old names are no longer read, so an app moving from 0.5.0
+  changes:
+  - npm packages: `strange-quark` to `oxreact`, and each
+    `@strange-quark/*` package to `@oxreact/*` (`vite-plugin`, `tauri` and
+    the `cli-<os>-<cpu>` binary packages);
+  - crates: `squark-native` and `squark-native-macros` to `oxreact-native`
+    and `oxreact-native-macros`;
+  - the CLI `squark` to `oxreact`, and the runtime `squark-runtime` to
+    `oxreact-runtime`;
+  - the config file `squark.config.{ts,mjs,js,json}` to
+    `oxreact.config.{ts,mjs,js,json}`;
+  - environment variables `SQUARK_*` to `OXREACT_*`;
+  - packs: `.sqpak` to `.oxpak`, with new magic numbers and
+    `/__oxreact/` in place of `/__squark/`; packs built by 0.5.0 must be
+    rebuilt;
+  - the per-user data folder that holds `localStorage` and saved window
+    state, `strange-quark` to `oxreact`;
+  - the repository and documentation, now at
+    <https://github.com/project-oxreact/oxreact> and
+    <https://project-oxreact.github.io/oxreact/>.
+
 ## [0.5.0] - 2026-12-07
 
 This release is about distribution: what `oxreact build` produces can go
