@@ -9,6 +9,9 @@
 
 **Run your React app as a native desktop app. No WebView, no bundled browser.**
 
+*Oxreact was called Strange Quark up to 0.5.0; the
+[changelog](CHANGELOG.md#unreleased) lists what the rename changes.*
+
 Oxreact packs the Vite, webpack, Parcel, or Rsbuild React app you already
 have into one native Linux, macOS, or Windows binary. Your components and npm
 libraries run unmodified on real `react-dom` in V8. Layout and drawing are
