@@ -16,9 +16,9 @@ base64 = "0.22"
 encoding_rs = "0.8"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 ring = "0.17"
-oxreact-assets = { version = "=0.5.0", path = "../oxreact-assets" }
+oxreact-assets = { version = "=0.5.1", path = "../oxreact-assets" }
 oxreact-journal.workspace = true
-oxreact-net = { version = "=0.5.0", path = "../oxreact-net" }
+oxreact-net = { version = "=0.5.1", path = "../oxreact-net" }
 oxreact-types.workspace = true
 percent-encoding = "2.3"
 data-url = "0.3.2"
@@ -34,7 +34,7 @@ name = "v8_embedding"
 path = "tests/v8_embedding.rs"
 
 [dev-dependencies]
-oxreact-style = { version = "=0.5.0", path = "../oxreact-style" }
-oxreact-compositor = { version = "=0.5.0", path = "../oxreact-compositor" }
-oxreact-layout = { version = "=0.5.0", path = "../oxreact-layout" }
-oxreact-paint = { version = "=0.5.0", path = "../oxreact-paint" }
+oxreact-style = { version = "=0.5.1", path = "../oxreact-style" }
+oxreact-compositor = { version = "=0.5.1", path = "../oxreact-compositor" }
+oxreact-layout = { version = "=0.5.1", path = "../oxreact-layout" }
+oxreact-paint = { version = "=0.5.1", path = "../oxreact-paint" }

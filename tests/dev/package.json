@@ -12,6 +12,6 @@
     "measure:native": "node src/measure-native.mjs"
   },
   "dependencies": {
-    "@oxreact/vite-plugin": "0.5.0"
+    "@oxreact/vite-plugin": "0.5.1"
   }
 }
