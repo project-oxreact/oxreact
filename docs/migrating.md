@@ -47,7 +47,7 @@ happens to the branch afterwards is up to you.
 - **A git repository with a clean working tree.** Commit or stash your
   work first.
 - **Oxreact**, installed the way the app will use it
-  (`npm install -D oxreact`; see [Using it](../README.md#using-it)).
+  (`npm install -D oxreact`; see [Install](../README.md#install)).
   Without it, the skill still does the inventory, the migration and the
   Chromium baseline, but the report says Oxreact was not measured.
 - **Chromium.** The measurement script looks for `$OXREACT_CHROMIUM_PATH`,

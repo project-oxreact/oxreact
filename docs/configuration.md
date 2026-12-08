@@ -2,7 +2,7 @@
 
 This page lists every `oxreact.config` option, the `oxreact` commands and their
 flags, and the environment variables the CLI and the runtime read. For a
-first build, start with [Using it](../README.md#using-it) in the README.
+first build, start with [Try it](../README.md#try-it) in the README.
 
 ## `oxreact.config.ts`
 
