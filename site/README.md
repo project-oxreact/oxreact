@@ -26,7 +26,10 @@ sidebar and of the previous/next links:
 
 The file needs only what GitHub needs:
 
-- **The first line is a `# ` heading.** It becomes the page title.
+- **The first line is a `# ` heading.** It becomes the page title. A page
+  may instead open with a centred HTML header, as README does: lines that
+  are blank or start with a tag, holding one `<h1>` with plain text. The
+  `<h1>` becomes the title, and the site drops the header.
 - **Links are relative paths, as they work on GitHub.** A link to another
   listed page becomes a link to that page on the site, anchor included. A
   link to any other repository file becomes a GitHub link to that file at
@@ -45,8 +48,8 @@ No front matter, and no Hugo shortcode syntax (`{{<` or `{{%`).
 3. **Sync.** `lib/sync.mjs` turns each listed page into Hugo content under
    `site/.gen/`, which git ignores:
    - it takes the `# ` heading out of the body as the title;
-   - it drops a block of badge-only lines right under the heading, like
-     README's;
+   - it drops a block of badge-only lines right under the heading, or
+     the whole HTML header of a page that opens with one, like README's;
    - it keeps the rest of the file byte for byte.
 
    It also copies `docs/media/`, and writes `site/.gen/data/build.json`
