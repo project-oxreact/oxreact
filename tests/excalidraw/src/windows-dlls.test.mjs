@@ -5,8 +5,8 @@ import test from "node:test";
 
 import { checkImports, classifyDll, SYSTEM_DLLS } from "./windows-dlls.mjs";
 
-// The import table of the published @strange-quark/cli-win32-x64@0.2.0
-// bin/squark-runtime.exe, in table order (read with readPeImports and
+// The import table of the published @oxreact/cli-win32-x64@0.2.0
+// bin/oxreact-runtime.exe, in table order (read with readPeImports and
 // llvm-readobj --coff-imports, which agree).
 const RUNTIME_0_2_0_X64 = [
   "bcryptprimitives.dll", "kernel32.dll", "user32.dll", "advapi32.dll", "gdi32.dll",

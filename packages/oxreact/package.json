@@ -1,0 +1,61 @@
+{
+  "name": "oxreact",
+  "version": "0.5.0",
+  "description": "Run unmodified React apps as native desktop applications with no WebView.",
+  "keywords": [
+    "react",
+    "react-dom",
+    "native",
+    "desktop",
+    "gui",
+    "wgpu",
+    "v8",
+    "oxreact"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/project-oxreact/oxreact#readme",
+  "bugs": {
+    "url": "https://github.com/project-oxreact/oxreact/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/project-oxreact/oxreact.git",
+    "directory": "packages/oxreact"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
+    },
+    "./native": {
+      "types": "./dist/native.d.ts",
+      "default": "./dist/native.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "oxreact": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.10",
+    "typescript": "6.0.3"
+  }
+}

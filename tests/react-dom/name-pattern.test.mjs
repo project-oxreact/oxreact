@@ -34,7 +34,7 @@ for (const version of Object.keys(REACT_VERSIONS)) {
     const pattern = testNamePattern(readInventory(version));
     assert.ok(pattern.length > WINDOWS_COMMAND_LINE_LIMIT, `pattern is ${pattern.length} characters`);
 
-    const dir = mkdtempSync(join(tmpdir(), "squark-react-pattern-"));
+    const dir = mkdtempSync(join(tmpdir(), "oxreact-react-pattern-"));
     try {
       const file = join(dir, "pattern.txt");
       writeFileSync(file, pattern);

@@ -73,7 +73,7 @@ function resetRunPaths(paths, engine) {
   }
 }
 
-export async function runE2E({ build = false, skipBuild = false, windowed = process.env.SQUARK_WINDOW_TESTS === "1" } = {}) {
+export async function runE2E({ build = false, skipBuild = false, windowed = process.env.OXREACT_WINDOW_TESTS === "1" } = {}) {
   fs.mkdirSync(resultsDir, { recursive: true });
   if (build) {
     const { buildWithYarn } = await import("./build.mjs");

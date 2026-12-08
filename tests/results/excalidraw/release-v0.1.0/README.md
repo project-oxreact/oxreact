@@ -30,4 +30,4 @@ verdict `passing`, blockers `[]`.
 - A pan run counts only when it is valid: the host, the page and the canvas
   each count exactly the 300 scripted wheel events, the viewport keeps one
   size, and the scene ends at the scripted scroll. The rules are in
-  `crates/squark-host/tests/fixtures/excalidraw-pan-driver.mjs`.
+  `crates/oxreact-host/tests/fixtures/excalidraw-pan-driver.mjs`.

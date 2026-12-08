@@ -9,9 +9,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const crates = ["squark-native-macros", "squark-native"];
+const crates = ["oxreact-native-macros", "oxreact-native"];
 const packages = crates.flatMap(name => ["-p", name]);
-const consumer = fs.mkdtempSync(path.join(os.tmpdir(), "squark-native-consumer-"));
+const consumer = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-native-consumer-"));
 // Cargo caches registry packages by source and version. Each rehearsal stages
 // new bytes at the same version, so its temporary registry needs a fresh path.
 const output = path.join(consumer, "target");
@@ -23,7 +23,7 @@ function cargo(args, cwd = root, capture = false) {
 }
 
 try {
-  const runtimeTree = cargo(["tree", "--locked", "--target", "all", "--edges", "normal,build", "-p", "squark-host", "-p", "squark-native"], root, true);
+  const runtimeTree = cargo(["tree", "--locked", "--target", "all", "--edges", "normal,build", "-p", "oxreact-host", "-p", "oxreact-native"], root, true);
   assert.doesNotMatch(runtimeTree, /\bspecta(?:-[-\w]+)? v/, "type exporters entered the runtime build");
   for (const name of crates) {
     const files = cargo(["package", "--locked", "--list", "-p", name], root, true).trim().split(/\r?\n/);
@@ -35,14 +35,14 @@ try {
 
   const registry = path.join(consumer, "registry");
   const staged = path.join(output, "package", "tmp-registry");
-  const version = JSON.parse(fs.readFileSync(path.join(root, "packages/strange-quark/package.json"))).version;
+  const version = JSON.parse(fs.readFileSync(path.join(root, "packages/oxreact/package.json"))).version;
   for (const name of crates) {
     const archive = `${name}-${version}.crate`;
-    const indexFile = path.join("index", "sq", "ua", name);
+    const indexFile = path.join("index", "ox", "re", name);
     const entry = JSON.parse(fs.readFileSync(path.join(staged, indexFile), "utf8"));
     assert.equal(entry.vers, version);
     for (const dep of entry.deps) {
-      if (!dep.name.startsWith("squark-")) continue;
+      if (!dep.name.startsWith("oxreact-")) continue;
       assert.ok(crates.includes(dep.name), `${name} requires private crate ${dep.name}`);
       assert.equal(dep.req, `=${version}`);
       // Cargo prepared this record for crates.io. In the local rehearsal the
@@ -71,14 +71,14 @@ local-registry = ${JSON.stringify(registry)}
   const source = guideModule.match(/^```rust\r?\n([\s\S]*?)^```/m)[1];
   const event = guide.split("## Typed commands and events")[1].match(/^```rust\r?\n([\s\S]*?)^```/m)[1];
   // The guide targets the release series; test its exact staged artifacts before release.
-  const stagedManifest = manifest.replace(/^squark-native = "[^"]+"$/m,
-    `squark-native = { version = "=${version}", registry = "staged" }`);
+  const stagedManifest = manifest.replace(/^oxreact-native = "[^"]+"$/m,
+    `oxreact-native = { version = "=${version}", registry = "staged" }`);
   assert.notEqual(manifest, stagedManifest, "the module guide must use a registry dependency");
   fs.writeFileSync(path.join(consumer, "Cargo.toml"), stagedManifest + `
 [features]
-bindings = ["squark-native/type-export"]
+bindings = ["oxreact-native/type-export"]
 `);
-  const readme = fs.readFileSync(path.join(root, "crates/squark-native/README.md"), "utf8");
+  const readme = fs.readFileSync(path.join(root, "crates/oxreact-native/README.md"), "utf8");
   const examples = [...readme.matchAll(/^```rust\r?\n([\s\S]*?)^```/gm)].map(match => match[1]);
   assert.equal(examples.length, 2, "expected command and typed event README examples");
   fs.mkdirSync(path.join(consumer, "src"));
@@ -102,7 +102,7 @@ fn main() {
     assert_eq!(registrations.len(), 3);
     #[cfg(feature = "bindings")]
     {
-        let description = squark_native::types::describe(registrations, &["greetings".into(), "scan".into(), "files".into()]).unwrap();
+        let description = oxreact_native::types::describe(registrations, &["greetings".into(), "scan".into(), "files".into()]).unwrap();
         let greet = &description.modules["greetings"]["greet"];
         assert_eq!(greet.arguments["name"].ty, "string");
         assert_eq!(greet.result, "string");

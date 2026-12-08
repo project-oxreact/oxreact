@@ -101,7 +101,7 @@ const temps = [];
 after(() => temps.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "squark-site-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-site-"));
   temps.push(root);
   const write = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
@@ -110,7 +110,7 @@ function fixture() {
   write("README.md", "# Project\n\nHello.\n");
   write("docs/guide.md", "# Guide\n\nSteps.\n");
   write("docs/media/a.gif", "GIF89a");
-  write("packages/strange-quark/package.json", '{ "version": "9.9.9" }');
+  write("packages/oxreact/package.json", '{ "version": "9.9.9" }');
   write("site/pages.json", JSON.stringify({ ...manifest, media: "docs/media" }));
   return root;
 }

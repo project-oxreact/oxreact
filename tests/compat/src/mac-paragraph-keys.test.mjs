@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { SquarkDriver } from "./squark-driver.mjs";
+import { OxreactDriver } from "./oxreact-driver.mjs";
 
 const field = (tag, ...selection) => [tag === "input" ? '<input id=h value="hello world">' : "<textarea id=h>abc\ndefgh\nij</textarea>",
   `h.setSelectionRange(${selection.map(value => JSON.stringify(value)).join()})`];
@@ -44,7 +44,7 @@ const state = `(() => {
 })()`;
 
 test("Control+A and Control+E move and extend as Chromium on macOS does", {
-  skip: process.env.SQUARK_GPU_TESTS !== "1" || process.platform !== "darwin", timeout: 120_000,
+  skip: process.env.OXREACT_GPU_TESTS !== "1" || process.platform !== "darwin", timeout: 120_000,
 }, async () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "paragraph-keys-"));
@@ -53,12 +53,12 @@ test("Control+A and Control+E move and extend as Chromium on macOS does", {
   try {
     const blank = "<!doctype html><meta charset=utf-8><body></body>";
     fs.writeFileSync(path.join(work, "index.html"), blank);
-    const pack = path.join(work, "blank.sqpak");
-    execFileSync(process.env.SQUARK_BIN ?? path.join(root, "target/debug/squark"),
+    const pack = path.join(work, "blank.oxpak");
+    execFileSync(process.env.OXREACT_BIN ?? path.join(root, "target/debug/oxreact"),
       ["pack", work, "--html", path.join(work, "index.html"), "--out", pack], { timeout: 15_000 });
-    driver = await SquarkDriver.launch({
-      binaryPath: process.env.SQUARK_RUNTIME_BIN ?? path.join(root, "target/debug/squark-runtime"),
-      args: [pack], width: 800, height: 600, gpuAdapter: process.env.SQUARK_GPU_ADAPTER,
+    driver = await OxreactDriver.launch({
+      binaryPath: process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug/oxreact-runtime"),
+      args: [pack], width: 800, height: 600, gpuAdapter: process.env.OXREACT_GPU_ADAPTER,
     });
     await driver.waitForIdle(3);
     browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });

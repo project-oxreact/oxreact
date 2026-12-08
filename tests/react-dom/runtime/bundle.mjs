@@ -136,7 +136,7 @@ export function laneData({ source, record, env }) {
   };
 }
 
-/** The script squark-js evaluates: data, Node shims, the Jest runtime and the driver. */
+/** The script oxreact-js evaluates: data, Node shims, the Jest runtime and the driver. */
 export function laneScript(data) {
   const part = name => readFileSync(new URL(name, harness), "utf8");
   return [

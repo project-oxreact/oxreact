@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* Shared bundled font definitions for R1 reftest cases so Chromium and
-   Strange Quark load identical font bytes regardless of host OS font config. */
+   Oxreact load identical font bytes regardless of host OS font config. */
 
 @font-face {
   font-family: "TestSans";

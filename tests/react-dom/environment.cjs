@@ -4,11 +4,11 @@ const { resolve } = require("node:path");
 const { Script, runInContext } = require("node:vm");
 const { buildSync } = require("esbuild");
 const nodeEnvironment = require(require.resolve("jest-environment-node", {
-  paths: [process.env.SQUARK_REACT_SOURCE ?? process.cwd()],
+  paths: [process.env.OXREACT_REACT_SOURCE ?? process.cwd()],
 }));
 // Jest 28 and later export the class by name; Jest 26 (React 18.3) exports it.
 const TestEnvironment = nodeEnvironment.TestEnvironment ?? nodeEnvironment;
-const dist = resolve(__dirname, "../../packages/@strange-quark/dom/dist");
+const dist = resolve(__dirname, "../../packages/@oxreact/dom/dist");
 
 // The Node globals Jest 28 and later leave out of the test realm.
 const denyList = new Set(["GLOBAL", "root", "global", "globalThis", "Buffer", "ArrayBuffer", "Uint8Array", "jest-symbol-do-not-touch"]);
@@ -16,7 +16,7 @@ const denyList = new Set(["GLOBAL", "root", "global", "globalThis", "Buffer", "A
 /**
  * Jest 28 and later give the test realm a lazy copy of every Node global it
  * lacks, so the 19.x lanes see Node's navigator and performance, among
- * others, before squark-dom installs over them. Jest 26, which React 18.3
+ * others, before oxreact-dom installs over them. Jest 26, which React 18.3
  * pins, copies only a few, so this gives its realm the same copies and every
  * lane starts from the same globals.
  */
@@ -38,33 +38,33 @@ function copyNodeGlobals(realm) {
 let script;
 
 /**
- * squark-dom's compiled ESM as one classic script that evaluates to the
+ * oxreact-dom's compiled ESM as one classic script that evaluates to the
  * package's exports. Each Jest test file runs it in its own realm. A module
  * graph in a vm context would need --experimental-vm-modules, and with that
  * flag Node gives every script Jest compiles its own dynamic-import options,
  * which bypasses V8's compilation cache: React's suites, which reset their
  * modules before each test, then run about ten times slower.
  */
-function squarkDomScript() {
+function oxreactDomScript() {
   if (script === undefined) {
     const entry = resolve(dist, "index.js");
     let bundle;
     try {
       bundle = buildSync({
-        entryPoints: [entry], bundle: true, write: false, format: "iife", globalName: "squarkDom",
+        entryPoints: [entry], bundle: true, write: false, format: "iife", globalName: "oxreactDom",
         platform: "neutral", target: "esnext", keepNames: true, logLevel: "silent",
       });
     } catch (error) {
-      throw new Error("Build squark-dom with npm run build --workspace @strange-quark/dom", { cause: error });
+      throw new Error("Build oxreact-dom with npm run build --workspace @oxreact/dom", { cause: error });
     }
     // Module code is strict; esbuild's script output leaves that to the caller.
-    const source = `(function () {\n"use strict";\n${bundle.outputFiles[0].text}\nreturn squarkDom;\n})()`;
+    const source = `(function () {\n"use strict";\n${bundle.outputFiles[0].text}\nreturn oxreactDom;\n})()`;
     script = new Script(source, { filename: entry });
   }
   return script;
 }
 
-module.exports = class SquarkDomEnvironment extends TestEnvironment {
+module.exports = class OxreactDomEnvironment extends TestEnvironment {
   constructor(config, context) {
     super(config, context);
     if (nodeEnvironment.TestEnvironment === undefined) copyNodeGlobals(this.global);
@@ -73,7 +73,7 @@ module.exports = class SquarkDomEnvironment extends TestEnvironment {
   async setup() {
     await super.setup();
     const context = this.getVmContext();
-    const dom = squarkDomScript().runInContext(context);
+    const dom = oxreactDomScript().runInContext(context);
 
     const global = runInContext("globalThis", context);
     dom.installDOM(global, undefined, { url: "http://localhost/" });

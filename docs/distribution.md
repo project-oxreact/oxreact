@@ -1,7 +1,7 @@
 # Building a desktop app for distribution
 <!-- SPDX-License-Identifier: MIT -->
 
-Run `npx squark build` in the app project. The default build disables the
+Run `npx oxreact build` in the app project. The default build disables the
 test-control endpoint, the runtime pack argument, and the external-opener
 command override. These defaults apply when an app links its own Rust
 modules as well as when it uses the prebuilt npm runtime. If you provide
@@ -12,17 +12,17 @@ For a test that drives the built executable, give the test copy its own
 output path:
 
 ```sh
-npx squark build --no-installer --developer-hooks --out target/test-app
+npx oxreact build --no-installer --developer-hooks --out target/test-app
 ```
 
 The same opt-in is available as `build.developerHooks` in a test-specific
-config. A normal `squark dev` session already accepts the development
+config. A normal `oxreact dev` session already accepts the development
 options. The [configuration reference](configuration.md#build) lists the
 build settings.
 
 ## Planning release outputs
 
-Run `npx squark build --dry-run` to see the installer destination for the
+Run `npx oxreact build --dry-run` to see the installer destination for the
 resolved app name, version and runtime. The `installers/` directory beside
 the app output is reserved for installers. When it lies in the web build
 directory, the packer skips it on subsequent builds. A universal macOS
@@ -33,13 +33,13 @@ version defaults.
 ### Building in CI
 
 Use a native runner for each target architecture, install the app's locked
-npm dependencies with `npm ci`, then run `npx --no-install squark build --dry-run`
-and `npx --no-install squark build` in the app project. Archive the file
+npm dependencies with `npm ci`, then run `npx --no-install oxreact build --dry-run`
+and `npx --no-install oxreact build` in the app project. Archive the file
 at the dry run's `path` after the build succeeds.
 
 | Runner | Before the build | Verify the finished artifact |
 | --- | --- | --- |
-| Linux x64 or arm64 | Install the matching Strange Quark npm binary package with the app's dependencies. | Run the AppImage with `--appimage-extract` in an empty directory and compare `squashfs-root/AppRun` to the standalone executable. |
+| Linux x64 or arm64 | Install the matching Oxreact npm binary package with the app's dependencies. | Run the AppImage with `--appimage-extract` in an empty directory and compare `squashfs-root/AppRun` to the standalone executable. |
 | macOS | Install the Xcode command-line tools. For a publisher build, provision the signing identity and notary profile described below. | Run `hdiutil verify` on the DMG and `codesign --verify --deep --strict` on the app. Validate both tickets for a notarized build. |
 | Windows x64 or arm64 | Put NSIS 3.11 on PATH. For a publisher build, provision the SDK, certificate and timestamp service described below. | In a disposable current-user profile, run setup with `/S`, verify the installed app and uninstaller with SignTool, and uninstall with `/S`. |
 
@@ -49,7 +49,7 @@ certificate to the machine trust store and removes it during cleanup.
 
 ## Linux AppImage
 
-On Linux x86-64 and arm64, `npx squark build` produces the runnable and a
+On Linux x86-64 and arm64, `npx oxreact build` produces the runnable and a
 type-2 AppImage for the matching architecture. For example, an app named
 `notes` at version `1.2.0` on x86-64 produces
 `dist/installers/notes-1.2.0-x86_64.AppImage`. Distribute that one file.
@@ -57,7 +57,7 @@ If a download loses its executable bit, restore it with `chmod +x`.
 
 The Linux npm package includes the launcher. The CLI checks its architecture
 and pinned SHA-256 before assembling the image. From a source checkout, run
-`scripts/build-linux-tools.sh` and use `target/dist/squark`. The CLI writes
+`scripts/build-linux-tools.sh` and use `target/dist/oxreact`. The CLI writes
 the gzip SquashFS itself. Pass `--no-installer` for a runnable-only build,
 including when cross-packing a Linux executable.
 
@@ -129,7 +129,7 @@ fingerprint.
 ## Windows per-user installer
 
 Install the Unicode NSIS 3.11 compiler and put its `makensis.exe` directory
-on PATH. Run `npx squark build` on Windows with a matching x64 or arm64
+on PATH. Run `npx oxreact build` on Windows with a matching x64 or arm64
 runtime. For example, version `1.2.0` of an app named `notes` on x64
 produces `dist/notes.exe` and `dist/installers/notes-1.2.0-x86_64-setup.exe`.
 The compiler runs on the build machine. The user only needs the setup EXE.
@@ -159,10 +159,10 @@ a code-signing certificate in the current user's certificate store and
 an HTTPS RFC 3161 timestamp service supported by your publisher.
 
 ```powershell
-$env:SQUARK_WINDOWS_SIGN_THUMBPRINT = '<40 hexadecimal digits>'
-$env:SQUARK_WINDOWS_TIMESTAMP_URL = 'https://timestamp.example.com/rfc3161'
-npx squark build --dry-run
-npx squark build
+$env:OXREACT_WINDOWS_SIGN_THUMBPRINT = '<40 hexadecimal digits>'
+$env:OXREACT_WINDOWS_TIMESTAMP_URL = 'https://timestamp.example.com/rfc3161'
+npx oxreact build --dry-run
+npx oxreact build
 ```
 
 The CLI signs the sealed app with SHA-256. NSIS signs and verifies its
@@ -171,7 +171,7 @@ setup EXE before publishing its path and byte count to the updater. An
 unsigned local build uses the same installer layout. To verify a release,
 run `signtool verify /pa /all <file>` on the setup, installed
 `current\app.exe` and `current\uninstall.exe`. Use
-`npx squark inspect --dump-pack <installed-app.exe> --json` to inspect the
+`npx oxreact inspect --dump-pack <installed-app.exe> --json` to inspect the
 signed app's pack. [Microsoft SignTool reference](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
 
 On Linux and macOS, cross-pack a Windows runtime with `--no-installer`.
@@ -182,7 +182,7 @@ a signed installer, sign all three executables in the order above.
 
 ## macOS disk images
 
-On a matching Mac, `npx squark build` writes the runnable `.app` and a
+On a matching Mac, `npx oxreact build` writes the runnable `.app` and a
 compressed, read-only DMG. A build named `notes` at version `1.2.0` on
 Apple silicon produces `dist/notes.app` and
 `dist/installers/notes-1.2.0-aarch64.dmg`. Users open the image, drag the
@@ -195,10 +195,10 @@ provisioned with `xcrun notarytool store-credentials`. The signing keys
 and notary credentials stay in the Keychain.
 
 ```sh
-export SQUARK_MAC_SIGN_IDENTITY='Developer ID Application: Example Company (TEAMID)'
-export SQUARK_MAC_NOTARY_PROFILE='sq-release'
-npx squark build --dry-run
-npx squark build
+export OXREACT_MAC_SIGN_IDENTITY='Developer ID Application: Example Company (TEAMID)'
+export OXREACT_MAC_NOTARY_PROFILE='ox-release'
+npx oxreact build --dry-run
+npx oxreact build
 ```
 
 The dry run lists the commands and output paths without contacting Apple.
@@ -239,7 +239,7 @@ Info.plist. To cross-pack on Linux or Windows, install the external
 runtime for the target architecture:
 
 ```sh
-npx squark build --no-installer --runtime /path/to/darwin/squark-runtime --out dist/MyApp
+npx oxreact build --no-installer --runtime /path/to/darwin/oxreact-runtime --out dist/MyApp
 ```
 
 This produces `dist/MyApp.app` with an ad-hoc signature. Transfer the
@@ -258,11 +258,11 @@ users through Gatekeeper requires a Developer ID signature and notarization.
 
 ## Measuring an Excalidraw installer
 
-In a Strange Quark checkout with the Excalidraw web output built, run
+In an Oxreact checkout with the Excalidraw web output built, run
 `node tests/excalidraw/src/packaging.mjs --skip-app-build --installer`.
-Set `SQUARK_BIN` to the matching CLI first. On Linux, build it with
-`scripts/build-linux-tools.sh` and use `target/dist/squark`. On a Linux
-desktop with FUSE, set `SQUARK_WINDOW_TESTS=1` to record five cold-file
+Set `OXREACT_BIN` to the matching CLI first. On Linux, build it with
+`scripts/build-linux-tools.sh` and use `target/dist/oxreact`. On a Linux
+desktop with FUSE, set `OXREACT_WINDOW_TESTS=1` to record five cold-file
 first-frame samples each for the executable, mounted image and extraction
 fallback. On Windows, use `--windows-install` in a disposable user profile
 to measure a fresh silent installation and remove it afterwards.

@@ -20,7 +20,7 @@
   const events = [];
   subject.addEventListener("animationstart", () => events.push("start"));
   subject.addEventListener("animationend", () => events.push("end"));
-  const native = typeof globalThis.__squark !== "undefined";
+  const native = typeof globalThis.__oxreact !== "undefined";
   function check() {
     const width = subject.getBoundingClientRect().width;
     // Chromium applies the end keyframe and fires both events. Stylo's Servo
@@ -29,7 +29,7 @@
     document.body.style.background = expected ? "#008000" : "#ff0000";
   }
   if (native) {
-    check(); // squark screenshot captures the initial frame.
+    check(); // oxreact screenshot captures the initial frame.
   } else {
     requestAnimationFrame(() => requestAnimationFrame(check));
   }

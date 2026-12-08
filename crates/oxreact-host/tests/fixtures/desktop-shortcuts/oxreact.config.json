@@ -1,0 +1,6 @@
+{
+  "name": "ox-shortcut-probe",
+  "distribution": { "identifier": "org.oxreact.ShortcutProbe" },
+  "window": { "title": "Global shortcut probe" },
+  "build": { "distDir": "web" }
+}

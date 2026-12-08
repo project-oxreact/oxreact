@@ -9,7 +9,7 @@
 //
 // Neither driver can hide and show a headless window, so the script fires the
 // `visibilitychange` event the page would get (RTK Query's setupListeners
-// listens for it on window). squark-dom's own tests cover the host sending it.
+// listens for it on window). oxreact-dom's own tests cover the host sending it.
 
 import assert from "node:assert/strict";
 import path from "node:path";

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The React releases whose react-dom test suites run in squark-dom. Each one
+// The React releases whose react-dom test suites run in oxreact-dom. Each one
 // is pinned to the exact commit its tag points at, is checked out unmodified
 // under target/react-<version>, and has its own case inventory.
 
@@ -28,10 +28,10 @@ export const SUITES = Object.freeze([
 ].map(name => `packages/react-dom/src/__tests__/ReactDOM${name}-test.js`));
 
 /** The environment variable that picks the lanes when `--react` is absent. */
-export const VERSIONS_ENV = "SQUARK_REACT_VERSIONS";
+export const VERSIONS_ENV = "OXREACT_REACT_VERSIONS";
 
 /**
- * The versions a `--react` value (or SQUARK_REACT_VERSIONS) names: one
+ * The versions a `--react` value (or OXREACT_REACT_VERSIONS) names: one
  * version, a comma-separated list, or `all`. Nothing named means the
  * default lane.
  */
@@ -52,7 +52,7 @@ export function reactTag(version) {
   return `v${version}`;
 }
 
-/** Where a version's checkout lives under the Strange Quark root. */
+/** Where a version's checkout lives under the Oxreact root. */
 export function reactCheckout(root, version) {
   return resolve(root, "target", `react-${version}`);
 }

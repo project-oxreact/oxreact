@@ -1,0 +1,60 @@
+{
+  "name": "@oxreact/tauri",
+  "version": "0.5.0",
+  "description": "Tauri 2 frontend compatibility for Oxreact: window.__TAURI_INTERNALS__ over native modules.",
+  "keywords": [
+    "tauri",
+    "react",
+    "desktop",
+    "oxreact"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/project-oxreact/oxreact#readme",
+  "bugs": {
+    "url": "https://github.com/project-oxreact/oxreact/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/project-oxreact/oxreact.git",
+    "directory": "packages/@oxreact/tauri"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
+    },
+    "./classic": "./dist/tauri.classic.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/classic.mjs",
+    "pretest": "npm run build --workspace @oxreact/dom",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/plugin-deep-link": "2.6.3",
+    "@tauri-apps/plugin-global-shortcut": "2.4.1",
+    "@tauri-apps/plugin-notification": "2.8.1",
+    "@tauri-apps/plugin-updater": "2.14.1",
+    "esbuild": "0.25.12",
+    "typescript": "6.0.3"
+  }
+}

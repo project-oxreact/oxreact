@@ -10,7 +10,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { keyToCode } from "../../compat/src/squark-driver.mjs";
+import { keyToCode } from "../../compat/src/oxreact-driver.mjs";
 
 // WebDriver's normalised key values for the private-use code points
 // (https://w3c.github.io/webdriver/#keyboard-actions), with their codes.

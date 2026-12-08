@@ -8,7 +8,7 @@ use std::{
 };
 
 use serde::Serialize;
-use squark_native::{App, CloseRequest, DialogRequest, Module, State, export, handlers};
+use oxreact_native::{App, CloseRequest, DialogRequest, Module, State, export, handlers};
 
 #[derive(Default)]
 struct Counter(AtomicU32);
@@ -66,7 +66,7 @@ fn guard_close(guard: State<CloseGuard>, enabled: bool) {
     guard.0.store(enabled, Ordering::SeqCst);
 }
 
-#[squark_tauri::command]
+#[oxreact_tauri::command]
 fn greet(greeting_target: String) -> String {
     format!("Tauri says {greeting_target}")
 }
@@ -86,6 +86,6 @@ pub fn modules() -> Vec<Module> {
                 }
             }),
         Module::new("unlisted").commands(handlers![echo]),
-        Module::new("tauri-fixture").commands(squark_tauri::generate_handler![greet]),
+        Module::new("tauri-fixture").commands(oxreact_tauri::generate_handler![greet]),
     ]
 }

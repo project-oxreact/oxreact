@@ -12,6 +12,6 @@ elif [[ $# -ne 0 ]]; then
   echo "usage: $0 [linux-target-triple]" >&2
   exit 2
 fi
-cargo build "${args[@]}" -p squark-appimage
-digest=$(sha256sum < "$dir/dist/squark-appimage")
-SQUARK_APPIMAGE_LAUNCHER_SHA256="${digest%% *}" cargo build "${args[@]}" -p squark-cli --bin squark
+cargo build "${args[@]}" -p oxreact-appimage
+digest=$(sha256sum < "$dir/dist/oxreact-appimage")
+OXREACT_APPIMAGE_LAUNCHER_SHA256="${digest%% *}" cargo build "${args[@]}" -p oxreact-cli --bin oxreact

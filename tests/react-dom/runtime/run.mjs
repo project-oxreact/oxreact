@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The runtime lane for the react-dom cases the Node lanes exclude. It runs
-// them in squark-js's V8 realm on the real document engine (html5ever
+// them in oxreact-js's V8 realm on the real document engine (html5ever
 // fragment parsing and Stylo selector matching) and checks the outcome
 // against each lane's results file. See README.md, "Runtime lane".
 //
@@ -24,7 +24,7 @@ import { allCases, caseResults, excludedCases, namePattern } from "./select.mjs"
 
 const here = new URL("./", import.meta.url);
 const root = fileURLToPath(new URL("../../../", here));
-const LANE = "squark-js document runner: V8, squark-dom and the StaticDocument engine, one fresh realm per suite";
+const LANE = "oxreact-js document runner: V8, oxreact-dom and the StaticDocument engine, one fresh realm per suite";
 
 /** A lane's results file: results.json for cases.json, results-<version>.json beside cases-<version>.json. */
 export function resultsFile(version) {
@@ -86,7 +86,7 @@ function runLane(version, { source, update, all }) {
     cwd: real,
     stdio: ["ignore", "ignore", "inherit"],
     timeout: 600_000,
-    env: { ...process.env, ...releaseEnv, SQUARK_REACT_SOURCE: real, SQUARK_REACT_RECORD: record, SQUARK_REACT_TEST_NAME_PATTERN_FILE: patternFile },
+    env: { ...process.env, ...releaseEnv, OXREACT_REACT_SOURCE: real, OXREACT_REACT_RECORD: record, OXREACT_REACT_TEST_NAME_PATTERN_FILE: patternFile },
   });
   if (jest.error) throw jest.error;
   const recorded = JSON.parse(readFileSync(join(record, "jest.json"), "utf8"));
@@ -106,12 +106,12 @@ function runLane(version, { source, update, all }) {
   writeFileSync(join(out, "lane.js"), laneScript(data));
   writeFileSync(join(out, "manifest.json"), JSON.stringify({ suites: suiteManifest(real, cases) }, null, 2));
 
-  // 3. Run each suite in a fresh squark-js document runner with the real engine.
-  step("running in squark-js (cargo test -p squark-js --test document react_dom_lane)");
+  // 3. Run each suite in a fresh oxreact-js document runner with the real engine.
+  step("running in oxreact-js (cargo test -p oxreact-js --test document react_dom_lane)");
   const cargo = spawnSync("cargo", [
-    "test", "-p", "squark-js", "--test", "document", "--",
+    "test", "-p", "oxreact-js", "--test", "document", "--",
     "--ignored", "--exact", "react_dom_lane_tests::react_dom_runtime_lane", "--nocapture",
-  ], { cwd: root, stdio: "inherit", timeout: 1_200_000, env: { ...process.env, SQUARK_REACT_LANE_DIR: out } });
+  ], { cwd: root, stdio: "inherit", timeout: 1_200_000, env: { ...process.env, OXREACT_REACT_LANE_DIR: out } });
   if (cargo.error) throw cargo.error;
   if (cargo.status !== 0) throw new Error(`cargo test exited with status ${cargo.status}`);
 
@@ -162,8 +162,8 @@ if (isMain) {
     react: { type: "string" }, source: { type: "string" }, update: { type: "boolean" }, all: { type: "boolean" },
   } });
   if (values.all && values.update) throw new Error("--all only reports; it cannot --update the results files");
-  if (!statSync(resolve(root, "packages/@strange-quark/dom/dist/index.js"), { throwIfNoEntry: false })) {
-    throw new Error("Build squark-dom first: npm run build --workspace @strange-quark/dom");
+  if (!statSync(resolve(root, "packages/@oxreact/dom/dist/index.js"), { throwIfNoEntry: false })) {
+    throw new Error("Build oxreact-dom first: npm run build --workspace @oxreact/dom");
   }
   const { versions, source } = laneOptions(values);
   const matched = versions.map(version => runLane(version, { ...values, source }));

@@ -1,12 +1,12 @@
 # Configuration and CLI reference
 
-This page lists every `squark.config` option, the `squark` commands and their
+This page lists every `oxreact.config` option, the `oxreact` commands and their
 flags, and the environment variables the CLI and the runtime read. For a
 first build, start with [Using it](../README.md#using-it) in the README.
 
-## `squark.config.ts`
+## `oxreact.config.ts`
 
-`squark build` and `squark dev` look for `squark.config.ts`, `.mjs`, `.js` or
+`oxreact build` and `oxreact dev` look for `oxreact.config.ts`, `.mjs`, `.js` or
 `.json` in the app's directory, in that order, or take the file given with
 `--config`. Every option is optional; an app with no config builds with the
 defaults below. Paths in the config are relative to the app's directory,
@@ -14,8 +14,8 @@ except `icon`, `window.icon` and `assets[].file`, which are relative to the
 config file.
 
 ```ts
-// squark.config.ts
-import { defineConfig } from "strange-quark";
+// oxreact.config.ts
+import { defineConfig } from "oxreact";
 
 export default defineConfig({
   name: "my-app",
@@ -56,7 +56,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `width` | number | `1280` | Initial width in CSS pixels |
 | `height` | number | `800` | Initial height in CSS pixels |
 | `resizable` | boolean | `true` | Whether the user can resize the window |
-| `icon` | string | top-level `icon` | Optional PNG override for the runtime window and taskbar icon (packed at `/__squark/icon.png`), relative to the config file |
+| `icon` | string | top-level `icon` | Optional PNG override for the runtime window and taskbar icon (packed at `/__oxreact/icon.png`), relative to the config file |
 
 ### `build`
 
@@ -67,24 +67,24 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `distDir` | string | `dist/`, else `build/` | The build output to pack, relative to the app |
 | `entryHtml` | string | `index.html` | The entry page, relative to `distDir` |
 | `includeSourcemaps` | boolean | `false` | Pack `.map` files too |
-| `developerHooks` | boolean | `false` | Allow test control, a runtime pack argument, and the `SQUARK_OPEN_EXTERNAL_COMMAND` override in this build |
-| `runtime` | string | The runtime from the `@strange-quark/cli-<os>-<cpu>` package | A `squark-runtime` binary to pack onto instead |
+| `developerHooks` | boolean | `false` | Allow test control, a runtime pack argument, and the `OXREACT_OPEN_EXTERNAL_COMMAND` override in this build |
+| `runtime` | string | The runtime from the `@oxreact/cli-<os>-<cpu>` package | An `oxreact-runtime` binary to pack onto instead |
 | `out` | string | `dist/<name>` | Where to write the app, relative to the app's directory |
 
 The output on each platform:
 
 - **Linux:** a matching native build writes an AppImage under `dist/installers/` and an executable, `dist/<name>`, with the pack appended to the
-  runtime. When `icon` is set, `squark build` also writes `dist/<name>.png`
+  runtime. When `icon` is set, `oxreact build` also writes `dist/<name>.png`
   and `dist/<name>.desktop` (with `StartupWMClass` matching the distribution identifier)
   beside the binary so Wayland and X11 launchers show the icon; the runtime
-  also sets the X11 `_NET_WM_ICON` window icon from `/__squark/icon.png`.
+  also sets the X11 `_NET_WM_ICON` window icon from `/__oxreact/icon.png`.
 - **macOS** writes `dist/<name>.app` and, on a matching Mac, a compressed disk
   image under `dist/installers/`. The app contains the runtime in `Contents/MacOS`
-  and the pack in `Contents/Resources/app.sqpak`. The installer includes an
+  and the pack in `Contents/Resources/app.oxpak`. The installer includes an
   app icon and an Applications link. See the [distribution guide](distribution.md#macos-disk-images).
 - **Windows:** a [per-user NSIS installer](distribution.md#windows-per-user-installer) and the runnable, `dist\<name>.exe`, with `RT_ICON` and
   `RT_GROUP_ICON` embedded in its PE resource section when `icon` is set,
-  plus the runtime window and taskbar icon from `/__squark/icon.png`.
+  plus the runtime window and taskbar icon from `/__oxreact/icon.png`.
 
 Window icons are configured at build time (`icon` and `window.icon`); changing
 the icon dynamically at run time is not supported.
@@ -92,23 +92,23 @@ the icon dynamically at run time is not supported.
 ### `distribution`
 
 Set a stable identifier before distributing an app. Build and dev packs carry
-the identifier and full version in `/__squark/manifest.json` under
+the identifier and full version in `/__oxreact/manifest.json` under
 `distribution`. The identifier is the macOS bundle ID, the Wayland app ID
 and the X11 window class. The window title can change independently.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `identifier` | `app.strange-quark.<normalized-name>` | Dotted app ID of at most 128 ASCII characters. Each label uses letters, digits or hyphens and begins and ends with a letter or digit |
+| `identifier` | `app.oxreact.<normalized-name>` | Dotted app ID of at most 128 ASCII characters. Each label uses letters, digits or hyphens and begins and ends with a letter or digit |
 | `version` | `package.json` version, then `1.0.0` | Full SemVer, including any prerelease and build metadata |
 | `displayName` | Window title | Name shown in the macOS bundle and Linux desktop entry |
 | `publisher` | Name from the package author, when present | Publisher's display name |
 | `licenseFile` | None | UTF-8 licence file relative to the config file |
 | `categories` | `["Utility"]` | List of desktop category tokens |
 | `macOS.buildNumber` | Numeric major, minor and patch of `version` | One to three numeric components for `CFBundleVersion`. The short version always uses the numeric SemVer core |
-| `signing.macOS.identity` | Ad-hoc app signature | Developer ID Application identity in the macOS Keychain. Override with `SQUARK_MAC_SIGN_IDENTITY` |
-| `signing.macOS.notaryProfile` | Omitted | Keychain profile for `notarytool`. Requires a Developer ID identity. Override with `SQUARK_MAC_NOTARY_PROFILE` |
-| `signing.windows.thumbprint` | Unsigned | 40 hexadecimal digits selecting a Windows code-signing certificate. Override with `SQUARK_WINDOWS_SIGN_THUMBPRINT` |
-| `signing.windows.timestampUrl` | None | HTTPS RFC 3161 service required when signing. Override with `SQUARK_WINDOWS_TIMESTAMP_URL` |
+| `signing.macOS.identity` | Ad-hoc app signature | Developer ID Application identity in the macOS Keychain. Override with `OXREACT_MAC_SIGN_IDENTITY` |
+| `signing.macOS.notaryProfile` | Omitted | Keychain profile for `notarytool`. Requires a Developer ID identity. Override with `OXREACT_MAC_NOTARY_PROFILE` |
+| `signing.windows.thumbprint` | Unsigned | 40 hexadecimal digits selecting a Windows code-signing certificate. Override with `OXREACT_WINDOWS_SIGN_THUMBPRINT` |
+| `signing.windows.timestampUrl` | None | HTTPS RFC 3161 service required when signing. Override with `OXREACT_WINDOWS_TIMESTAMP_URL` |
 
 ### `shell`
 
@@ -132,7 +132,7 @@ updater.
 | Option | Meaning |
 | --- | --- |
 | `endpoint` | The `https://` URL of the update manifest, without embedded credentials |
-| `publicKeys` | One to four public keys, `ml-dsa-65:<base64>`, from `squark update keygen`. A release signed by any one is accepted. Keep a backup key offline and list both from the first release |
+| `publicKeys` | One to four public keys, `ml-dsa-65:<base64>`, from `oxreact update keygen`. A release signed by any one is accepted. Keep a backup key offline and list both from the first release |
 | `publicKey` | A single key, as a shorthand for a list of one. Give `publicKey` or `publicKeys`, not both |
 
 The endpoint and keys are checked when the config loads and baked into the
@@ -156,7 +156,7 @@ entry is either:
   scheme, host and port only.
 
 Matching is exact: `"example.com"` does not allow `sub.example.com`, and there
-are no wildcards. In `squark dev`, the Vite dev server is always allowed.
+are no wildcards. In `oxreact dev`, the Vite dev server is always allowed.
 
 ### `assets`
 
@@ -179,16 +179,16 @@ Links the app's own Rust into its runtime. See
 
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `crate` | string | | The native module crate's directory, relative to the app's directory. Its library's `modules()` returns `Vec<squark_native::Module>` |
+| `crate` | string | | The native module crate's directory, relative to the app's directory. Its library's `modules()` returns `Vec<oxreact_native::Module>` |
 | `modules` | string[] | `[]` | The modules the page may call; calls to any other fail |
-| `squarkSource` | string | Verified release source | Override the runtime source with a local checkout, relative to the app or absolute. Takes precedence over `SQUARK_SOURCE_DIR` |
+| `oxreactSource` | string | Verified release source | Override the runtime source with a local checkout, relative to the app or absolute. Takes precedence over `OXREACT_SOURCE_DIR` |
 | `features` | string[] | `[]` | Cargo features of the crate to enable |
 | `defaultFeatures` | boolean | `true` | Whether the crate's default features stay on |
 
 ### `preludes`
 
 Classic scripts that run, in order, before the app's own scripts. Optional
-packages such as `@strange-quark/tauri` use them to provide globals an app
+packages such as `@oxreact/tauri` use them to provide globals an app
 expects.
 
 | Field | What it is |
@@ -196,12 +196,12 @@ expects.
 | `file` | A path relative to the project (`./`, `../`, or absolute), or a path inside an installed package (`@scope/pkg/dist/file.js`) |
 | `globals` | Values assigned before the script runs, as `globalThis[name] = value` |
 
-## The `squark` CLI
+## The `oxreact` CLI
 
-Run it through your project (`npx squark ...`) so it finds the installed
+Run it through your project (`npx oxreact ...`) so it finds the installed
 runtime. Every command prints its full options with `--help`.
 
-### `squark build [dir]`
+### `oxreact build [dir]`
 
 Runs the app's build, then packs its output into a native app.
 
@@ -209,27 +209,27 @@ Runs the app's build, then packs its output into a native app.
 | --- | --- |
 | `--config <file>` | Use this config file |
 | `--out <path>` | Where to write the app (overrides `build.out`) |
-| `--sqpak-out <path>` | Also write the pack as a standalone `.sqpak` |
-| `--runtime <path>` | Pack onto this `squark-runtime` (or set `SQUARK_RUNTIME_BIN`) |
+| `--oxpak-out <path>` | Also write the pack as a standalone `.oxpak` |
+| `--runtime <path>` | Pack onto this `oxreact-runtime` (or set `OXREACT_RUNTIME_BIN`) |
 | `--dist <dir>` | Pack this directory (overrides `build.distDir`) |
 | `--no-installer` | Write the runnable only, including for cross-packed Linux executables and macOS bundles |
-| `--artifacts-json <file>` | Write the final installer records as JSON, for [`squark update sign --from-artifacts`](updater.md#3-build-sign-and-publish-a-release) |
+| `--artifacts-json <file>` | Write the final installer records as JSON, for [`oxreact update sign --from-artifacts`](updater.md#3-build-sign-and-publish-a-release) |
 | `--dry-run` | Print the planned installer path, kind, target architectures and macOS signing commands as JSON without running the app build or writing output |
 | `--skip-app-build` | Don't run the app's build command; pack what is there |
 | `--include-sourcemaps` | Pack `.map` files too |
 | `--developer-hooks` | Enable developer hooks for this build, such as a harness that drives the executable via `--test-control` |
 
-### `squark types [dir]`
+### `oxreact types [dir]`
 
-Generate `squark-native.d.ts` in the app directory for the configured native
+Generate `oxreact-native.d.ts` in the app directory for the configured native
 crate and enabled modules. Use `--config <file>` to select a config and
 `--out <file>` to select an output path relative to the current directory.
 `--check` returns a nonzero status if the declarations are missing or stale.
 See [Typed commands and events](native-modules.md#typed-commands-and-events).
 
-### `squark dev [dir]`
+### `oxreact dev [dir]`
 
-Starts the Vite dev server with `@strange-quark/vite-plugin` and opens the app
+Starts the Vite dev server with `@oxreact/vite-plugin` and opens the app
 in a native window, with live reload and React Fast Refresh. Console output
 goes to the terminal.
 
@@ -238,11 +238,11 @@ goes to the terminal.
 | `--port <n>` | Vite's port; `0` picks a free one (default `5173`) |
 | `--host <addr>` | Vite's bind address (default `127.0.0.1`) |
 | `--config <file>` | Use this config file |
-| `--runtime <path>` | Run this `squark-runtime` |
+| `--runtime <path>` | Run this `oxreact-runtime` |
 | `--width <n>`, `--height <n>` | Window size in CSS pixels (default: `window.width` and `window.height`) |
 | `--work-dir <dir>` | Where to write the dev pack and its files |
 | `--prepare-only` | Write the dev pack and stop without opening the window |
-| `--test-control <socket>`, `--headless` | Drive the app from a test (see `tests/compat/src/squark-driver.mjs`) |
+| `--test-control <socket>`, `--headless` | Drive the app from a test (see `tests/compat/src/oxreact-driver.mjs`) |
 
 #### Addressing windows in test control
 
@@ -269,13 +269,13 @@ zero-based index path such as `[0, 1]`. Clipboard calls, the file-dialog
 queue, `window.open`, `window.list` and `app.quit` are app-wide. Send
 these without a window ID. Headless runs expose only the primary window.
 
-### `squark pack <web-dir>`
+### `oxreact pack <web-dir>`
 
 Packs a built directory without running a build.
 
 | Flag | What it does |
 | --- | --- |
-| `--out <file>` | Write a `.sqpak` archive |
+| `--out <file>` | Write an `.oxpak` archive |
 | `--binary <file>` | Write a standalone app on `--runtime`: the pack appended to it, `<file>.exe` on Windows, or a signed `<file>.app` bundle for a macOS runtime |
 | `--runtime <path>` | The runtime for `--binary` |
 | `--html <file>` | The entry page (default `<web-dir>/index.html`) |
@@ -283,7 +283,7 @@ Packs a built directory without running a build.
 | `--native-module <name>` | Enable a native module the runtime provides (repeatable) |
 | `--include-sourcemaps` | Pack `.map` files too |
 
-### `squark update`
+### `oxreact update`
 
 Signs and publishes [application updates](updater.md).
 
@@ -291,43 +291,43 @@ Signs and publishes [application updates](updater.md).
 | --- | --- |
 | `keygen --out <file> [--pub-out <file>] [--force]` | Make an ML-DSA-65 signing key. The private seed is written with mode `0600`, and not inside a project or git work tree without `--force` |
 | `archive <app.app> --out <file>` | Make the deterministic `.app.tar.gz` a macOS update ships as, and check that it unpacks |
-| `sign --from-artifacts <file> [--key <file>]` | Sign every installer a `squark build --artifacts-json` run recorded, making the macOS archive first |
+| `sign --from-artifacts <file> [--key <file>]` | Sign every installer an `oxreact build --artifacts-json` run recorded, making the macOS archive first |
 | `sign <file> --app <id> --version <semver> --target <target> [--key <file>] [--out <file>]` | Sign one file by hand. Repeat `--target` for a universal macOS archive |
 | `manifest --version <semver> --entry <https-url>=<sig.json> --out <file>` | Merge signed fragments into the manifest. Also `--notes`, `--notes-file` and `--pub-date` |
 
-`sign` reads the private key from `--key` or from `SQUARK_UPDATER_PRIVATE_KEY`,
+`sign` reads the private key from `--key` or from `OXREACT_UPDATER_PRIVATE_KEY`,
 never from a command-line value.
 
-### `squark screenshot <input> --out <png>`
+### `oxreact screenshot <input> --out <png>`
 
-Renders an HTML file, a directory, a `.sqpak` or a packed app headlessly to a
+Renders an HTML file, a directory, an `.oxpak` or a packed app headlessly to a
 PNG. `--width`, `--height` (default 800×600) and `--dpr` (default 1) set the
 viewport, `--timeout` the time limit in seconds (default 30), and
 `--gpu-adapter auto|software|hardware` the adapter. `--runtime` (or
-`SQUARK_RUNTIME_BIN`) picks the runtime that renders.
+`OXREACT_RUNTIME_BIN`) picks the runtime that renders.
 
-### `squark inspect --dump-pack <file>`
+### `oxreact inspect --dump-pack <file>`
 
-Lists and validates what is in a `.sqpak`, a packed app or a `document.bin`.
+Lists and validates what is in an `.oxpak`, a packed app or a `document.bin`.
 `--json` prints JSON.
 
 ## Environment variables
 
 | Variable | Read by | What it does |
 | --- | --- | --- |
-| `SQUARK_UPDATER_PRIVATE_KEY` | `squark update sign` | The ML-DSA-65 private seed (`ml-dsa-65-seed:<base64>`), for CI, instead of `--key` |
-| `SQUARK_BIN` | the `strange-quark` package | A `squark` binary to run instead of the installed one |
-| `SQUARK_RUNTIME_BIN` | `squark` | A `squark-runtime` to pack onto or run, like `--runtime` |
-| `SQUARK_SOURCE_DIR` | `squark` | Use a source checkout when `native.squarkSource` is unset |
-| `SQUARK_SOURCE_ARCHIVE` | `squark` | Local release tarball to verify against the installed CLI pin and extract into the source cache |
-| `SQUARK_RUNTIME_SOURCE_MANIFEST` | `squark` | Select the trusted runtime-source descriptor for a standalone CLI. The packaged CLI reads `runtime-source.json` beside its executable |
-| `CARGO_NET_OFFLINE=true` | `squark`, Cargo | Use a verified cached source or local source input and resolve Cargo dependencies offline. See [offline builds](native-modules.md#source-cache-and-offline-builds) |
-| `SQUARK_VITE_PLUGIN` | `squark dev` | An `@strange-quark/vite-plugin` directory (or its `dev-main.js`) to use instead of the one in `node_modules` |
-| `SQUARK_CONSOLE=1` | the runtime | Print `console` output to stderr in a built app (it is always on in `squark dev`) |
-| `SQUARK_GPU_ADAPTER` | the runtime | Adapter preference: `auto` (default), `hardware`, or `software`. Overridden by `--gpu-adapter` |
-| `SQUARK_GPU_BACKEND` | the runtime | Force a graphics backend (`auto`, `vulkan`, `dx12`, `metal`, `gles`, or `none`). Takes precedence over `WGPU_BACKEND` |
-| `WGPU_BACKEND` | the runtime | Fallback backend override (`vulkan`, `dx12`, `metal`, `gles`, `gl`) when `SQUARK_GPU_BACKEND` is unset |
-| `SQUARK_GPU_LOG=1` | the runtime | Log the selected graphics backend and adapter to stderr even on the primary hardware path (fallback selection is always logged) |
+| `OXREACT_UPDATER_PRIVATE_KEY` | `oxreact update sign` | The ML-DSA-65 private seed (`ml-dsa-65-seed:<base64>`), for CI, instead of `--key` |
+| `OXREACT_BIN` | the `oxreact` package | An `oxreact` binary to run instead of the installed one |
+| `OXREACT_RUNTIME_BIN` | `oxreact` | An `oxreact-runtime` to pack onto or run, like `--runtime` |
+| `OXREACT_SOURCE_DIR` | `oxreact` | Use a source checkout when `native.oxreactSource` is unset |
+| `OXREACT_SOURCE_ARCHIVE` | `oxreact` | Local release tarball to verify against the installed CLI pin and extract into the source cache |
+| `OXREACT_RUNTIME_SOURCE_MANIFEST` | `oxreact` | Select the trusted runtime-source descriptor for a standalone CLI. The packaged CLI reads `runtime-source.json` beside its executable |
+| `CARGO_NET_OFFLINE=true` | `oxreact`, Cargo | Use a verified cached source or local source input and resolve Cargo dependencies offline. See [offline builds](native-modules.md#source-cache-and-offline-builds) |
+| `OXREACT_VITE_PLUGIN` | `oxreact dev` | An `@oxreact/vite-plugin` directory (or its `dev-main.js`) to use instead of the one in `node_modules` |
+| `OXREACT_CONSOLE=1` | the runtime | Print `console` output to stderr in a built app (it is always on in `oxreact dev`) |
+| `OXREACT_GPU_ADAPTER` | the runtime | Adapter preference: `auto` (default), `hardware`, or `software`. Overridden by `--gpu-adapter` |
+| `OXREACT_GPU_BACKEND` | the runtime | Force a graphics backend (`auto`, `vulkan`, `dx12`, `metal`, `gles`, or `none`). Takes precedence over `WGPU_BACKEND` |
+| `WGPU_BACKEND` | the runtime | Fallback backend override (`vulkan`, `dx12`, `metal`, `gles`, `gl`) when `OXREACT_GPU_BACKEND` is unset |
+| `OXREACT_GPU_LOG=1` | the runtime | Log the selected graphics backend and adapter to stderr even on the primary hardware path (fallback selection is always logged) |
 
 ## Graphics backends and fallback
 
@@ -354,7 +354,7 @@ advice, the failed backends, and a button to copy the diagnostic details:
 
 Automated runs (`--screenshot`, `--test-control`, `--exit-after-first-frame`)
 and Linux sessions without `WAYLAND_DISPLAY` or `DISPLAY` skip the dialog and
-exit non-zero immediately. Set `SQUARK_GPU_BACKEND=none` to test the failure
+exit non-zero immediately. Set `OXREACT_GPU_BACKEND=none` to test the failure
 and error-dialog path on a working machine.
 
 ## Built apps
@@ -362,7 +362,7 @@ and error-dialog path on a working machine.
 - `--third-party-notices` prints the licences of the third-party software in
   the runtime. Ship its output with your app (see
   [Distributing your app](../README.md#distributing-your-app)).
-- `localStorage` persists in a `strange-quark` folder in the platform's
+- `localStorage` persists in an `oxreact` folder in the platform's
   per-user data directory, one folder per app name: under
   `~/.local/share` (or `$XDG_DATA_HOME`) on Linux,
   `~/Library/Application Support` on macOS and `%APPDATA%` on Windows.
@@ -377,5 +377,5 @@ and fade afterward. CSS can set `scrollbar-width`, `scrollbar-color`, and
 gutter. Authored WebKit scrollbar, track, thumb, button and corner rules can
 set part dimensions and colors. The track-piece pseudo-element is unsupported.
 
-Set `SQUARK_VISIBLE_SCROLLBARS=0` to reproduce hidden-bar reference captures.
+Set `OXREACT_VISIBLE_SCROLLBARS=0` to reproduce hidden-bar reference captures.
 Use the same setting for the runtime and the Chromium comparison process.

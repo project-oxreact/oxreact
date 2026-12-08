@@ -178,7 +178,7 @@ function scene(elements, appState = {}, files = {}) {
   return {
     type: "excalidraw",
     version: 2,
-    source: "strange-quark",
+    source: "oxreact",
     elements,
     appState: {
       gridSize: null,

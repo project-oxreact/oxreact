@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Keeps all published npm package versions, Strange Quark's optionalDependencies,
+// Keeps all published npm package versions, Oxreact's optionalDependencies,
 // internal workspace dependency pins on published packages (e.g. tests/dev),
 // LICENSE copies, and the Rust crates' versions (Cargo.toml, crates/*/Cargo.toml
 // and Cargo.lock) in sync.
@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { JS_PACKAGES, PLATFORM_TARGETS, REPO_ROOT, isValidSemver } from "./platforms.mjs";
 
 const PUBLISHED_JS_NAMES = new Set(JS_PACKAGES.map((p) => p.packageName));
-const WORKSPACE_SCAN_BASES = ["packages", "packages/@strange-quark", "apps", "tests"];
+const WORKSPACE_SCAN_BASES = ["packages", "packages/@oxreact", "apps", "tests"];
 
 function findWorkspacePackageJsonPaths(repoRoot) {
   const results = [];
@@ -43,7 +43,7 @@ export function syncVersions({ repoRoot = REPO_ROOT, version = null, check = fal
     ...PLATFORM_TARGETS.map((p) => ({ name: p.packageName, dir: p.dir })),
   ];
 
-  const mainPkgPath = path.join(repoRoot, "packages/strange-quark/package.json");
+  const mainPkgPath = path.join(repoRoot, "packages/oxreact/package.json");
   const mainPkg = JSON.parse(fs.readFileSync(mainPkgPath, "utf8"));
   const targetVersion = version ?? mainPkg.version;
 
@@ -69,7 +69,7 @@ export function syncVersions({ repoRoot = REPO_ROOT, version = null, check = fal
       }
     }
 
-    if (entry.name === "strange-quark" && pkg.optionalDependencies !== undefined) {
+    if (entry.name === "oxreact" && pkg.optionalDependencies !== undefined) {
       // Platform packages live outside root npm workspaces and may not yet be
       // published at targetVersion; keeping optionalDependencies out of the
       // workspace manifest avoids breaking `npm ci`. `scripts/npm/stage.mjs`
@@ -102,7 +102,7 @@ export function syncVersions({ repoRoot = REPO_ROOT, version = null, check = fal
   }
 
   // Keep internal workspace dependencies on published JS packages (e.g.
-  // tests/dev depending on @strange-quark/vite-plugin) pinned to targetVersion so
+  // tests/dev depending on @oxreact/vite-plugin) pinned to targetVersion so
   // `npm ci` resolves them from the workspace instead of failing on a stale pin.
   let workspaceRefsChecked = 0;
   for (const pkgJsonPath of findWorkspacePackageJsonPaths(repoRoot)) {
@@ -143,9 +143,9 @@ export function syncVersions({ repoRoot = REPO_ROOT, version = null, check = fal
 }
 
 /**
- * Keeps the Rust crates on the release version, so `squark --version` and
- * `squark-runtime --version` report it: `[workspace.package] version` in
- * Cargo.toml, every internal `squark-*` version requirement (an exact `=`
+ * Keeps the Rust crates on the release version, so `oxreact --version` and
+ * `oxreact-runtime --version` report it: `[workspace.package] version` in
+ * Cargo.toml, every internal `oxreact-*` version requirement (an exact `=`
  * stays exact), and the crates' entries in Cargo.lock. Skipped when the
  * repository has no Cargo.toml.
  */
@@ -170,12 +170,12 @@ function syncCargoVersions({ repoRoot, targetVersion, check, issues, updated, re
     },
     {
       files: manifests,
-      pattern: /^(squark-[a-z-]+\s*=\s*\{[^}\r\n]*\bversion\s*=\s*"=?)([^"]+)(")/gm,
+      pattern: /^(oxreact-[a-z-]+\s*=\s*\{[^}\r\n]*\bversion\s*=\s*"=?)([^"]+)(")/gm,
       what: "internal crate version requirement",
     },
     {
       files: [path.join(repoRoot, "Cargo.lock")].filter((file) => fs.existsSync(file)),
-      pattern: /(\[\[package\]\]\r?\nname = "squark-[a-z-]+"\r?\nversion = ")([^"]+)(")/g,
+      pattern: /(\[\[package\]\]\r?\nname = "oxreact-[a-z-]+"\r?\nversion = ")([^"]+)(")/g,
       what: "Cargo.lock entry",
     },
   ];

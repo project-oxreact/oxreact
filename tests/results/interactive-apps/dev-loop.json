@@ -3,7 +3,7 @@
   "app": "shadcn",
   "engine": "native",
   "headless": true,
-  "squarkBin": "target/debug/squark",
+  "oxreactBin": "target/debug/oxreact",
   "gpuAdapter": "software",
   "vkIcd": "/usr/share/vulkan/icd.d/lvp_icd.json",
   "iterations": 3,
@@ -42,7 +42,7 @@
   "passed": true,
   "cases": [
     {
-      "marker": "SQUARK_HMR_1525203_0",
+      "marker": "OXREACT_HMR_1525203_0",
       "frameId": 7,
       "saveToPresentedMs": 51.25,
       "saveToCommitMs": 23.88,
@@ -50,7 +50,7 @@
       "observedSaveToPresentedMs": 35.52
     },
     {
-      "marker": "SQUARK_HMR_1525203_1",
+      "marker": "OXREACT_HMR_1525203_1",
       "frameId": 9,
       "saveToPresentedMs": 37.24,
       "saveToCommitMs": 24.92,
@@ -58,7 +58,7 @@
       "observedSaveToPresentedMs": 37.25
     },
     {
-      "marker": "SQUARK_HMR_1525203_2",
+      "marker": "OXREACT_HMR_1525203_2",
       "frameId": 12,
       "saveToPresentedMs": 17.2,
       "saveToCommitMs": 1.28,

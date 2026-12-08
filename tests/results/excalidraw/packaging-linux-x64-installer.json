@@ -11,9 +11,9 @@
     "matchesTag": true
   },
   "build": {
-    "command": "squark build vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/squark-runtime --config apps/excalidraw/squark.config.ts --out dist/excalidraw",
+    "command": "oxreact build vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/oxreact-runtime --config apps/excalidraw/oxreact.config.ts --out dist/excalidraw",
     "appBuildCommand": "skipped (--skip-app-build): packed the existing vendor/excalidraw/excalidraw-app/build",
-    "runtimeBuildCommand": "cargo build --profile dist -p squark-host --bin squark-runtime",
+    "runtimeBuildCommand": "cargo build --profile dist -p oxreact-host --bin oxreact-runtime",
     "runtimeBuildDurationMs": 302.83,
     "appAndPackDurationMs": 2617.34,
     "totalDurationMs": 2920.35,
@@ -29,9 +29,9 @@
       "enabled": false,
       "websocketUrl": ""
     },
-    "config": "apps/excalidraw/squark.config.ts",
+    "config": "apps/excalidraw/oxreact.config.ts",
     "runtime": {
-      "path": "target/dist/squark-runtime",
+      "path": "target/dist/oxreact-runtime",
       "profile": "dist",
       "bytes": 89783712
     }
@@ -246,7 +246,7 @@
       "pass": true,
       "detail": {
         "runtime": {
-          "path": "target/dist/squark-runtime",
+          "path": "target/dist/oxreact-runtime",
           "profile": "dist",
           "bytes": 89783712
         },

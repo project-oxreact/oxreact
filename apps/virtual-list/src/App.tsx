@@ -43,7 +43,7 @@ interface FrameTimelineSummary {
 
 declare global {
   interface Window {
-    __squarkFrameTimeline?: FrameTimelineProbe;
+    __oxreactFrameTimeline?: FrameTimelineProbe;
   }
 }
 
@@ -83,7 +83,7 @@ export function App() {
       rafId = requestAnimationFrame(tick);
     };
 
-    window.__squarkFrameTimeline = {
+    window.__oxreactFrameTimeline = {
       start() {
         if (rafId !== null) cancelAnimationFrame(rafId);
         deltas = [];
@@ -104,7 +104,7 @@ export function App() {
 
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
-      delete window.__squarkFrameTimeline;
+      delete window.__oxreactFrameTimeline;
     };
   }, []);
 

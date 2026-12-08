@@ -53,7 +53,7 @@
       6.9
     ],
     "runtime": {
-      "path": "target/dist/squark-runtime",
+      "path": "target/dist/oxreact-runtime",
       "profile": "dist",
       "bytes": 78568856
     },
@@ -348,7 +348,7 @@
     "invalidReasons": [],
     "reportOnly": false,
     "source": "tests/results/excalidraw/pan.json",
-    "driver": "crates/squark-host/tests/fixtures/excalidraw-pan-driver.mjs",
+    "driver": "crates/oxreact-host/tests/fixtures/excalidraw-pan-driver.mjs",
     "runner": "scripts/check-excalidraw-pan.sh",
     "adapter": "AMD Radeon RX 9060 XT (RADV GFX1200)",
     "cpuWeight": 10000,

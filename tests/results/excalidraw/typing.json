@@ -19,7 +19,7 @@
     "bytes": 102358410
   },
   "runtime": {
-    "path": "target/dist/squark-runtime",
+    "path": "target/dist/oxreact-runtime",
     "profile": "dist",
     "bytes": 80502168
   },

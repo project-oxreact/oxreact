@@ -150,7 +150,7 @@ test("workspacesReaching follows package-lock resolution, links and cycles", () 
 
 test("an app-only licence exception holds only while just apps/ reach the package", () => {
   assert.equal(APP_ONLY_EXCEPTIONS.get("isbot").license, "Unlicense");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "squark-licences-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-licences-"));
   const write = (file, value) => {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), JSON.stringify(value));
@@ -289,7 +289,7 @@ test("the reference Chromium is the Playwright-pinned build", (t) => {
   assert.equal(
     findChromiumPath({ allowSystem: false }),
     pinnedPath,
-    "SQUARK_CHROMIUM_PATH unset: the pinned browser must win over the system one",
+    "OXREACT_CHROMIUM_PATH unset: the pinned browser must win over the system one",
   );
   const pinned = pinnedChromium();
   const version = chromiumVersion(pinnedPath);
@@ -348,7 +348,7 @@ test("r3 canvas suite reproduces its committed Chromium baselines", { timeout: 3
   }
 });
 
-test("runReftests compare mode invokes squark screenshot with adapter/runtime flags and writes diff on mismatch", async () => {
+test("runReftests compare mode invokes oxreact screenshot with adapter/runtime flags and writes diff on mismatch", async () => {
   const tmp = fs.mkdtempSync(path.join(testsRoot, ".tmp-reftest-compare-"));
   try {
     const casesRoot = path.join(tmp, "cases");
@@ -375,9 +375,9 @@ test("runReftests compare mode invokes squark screenshot with adapter/runtime fl
     const argsLog = path.join(tmp, "args.log");
     // A Node script, so the double runs on Windows too (the runner starts
     // .mjs doubles with Node).
-    const mockSquark = path.join(tmp, "mock-squark.mjs");
+    const mockOxreact = path.join(tmp, "mock-oxreact.mjs");
     fs.writeFileSync(
-      mockSquark,
+      mockOxreact,
       `import fs from "node:fs";
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(argsLog)}, args.join(" ") + "\\n");
@@ -392,8 +392,8 @@ fs.copyFileSync(source, out);
       resultsRoot,
       suite: "demo",
       mode: "compare",
-      squarkBin: mockSquark,
-      runtime: "/fake/squark-runtime",
+      oxreactBin: mockOxreact,
+      runtime: "/fake/oxreact-runtime",
       gpuAdapter: "software",
       timeoutMs: 10_000,
     });
@@ -423,7 +423,7 @@ fs.copyFileSync(source, out);
 
     const logged = fs.readFileSync(argsLog, "utf8");
     assert.match(logged, /--gpu-adapter software/);
-    assert.match(logged, /--runtime \/fake\/squark-runtime/);
+    assert.match(logged, /--runtime \/fake\/oxreact-runtime/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

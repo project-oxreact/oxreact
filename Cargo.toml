@@ -10,14 +10,14 @@ exclude = ["vendor/avif-parse", "vendor/mac-usernotifications", "vendor/parley_e
 version = "0.5.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/project-strange-quark/strange-quark"
+repository = "https://github.com/project-oxreact/oxreact"
 rust-version = "1.98"
 publish = false
 
 [workspace.dependencies]
 # Internal crates
-squark-journal = { path = "crates/squark-journal", version = "0.5.0" }
-squark-types = { path = "crates/squark-types", version = "0.5.0" }
+oxreact-journal = { path = "crates/oxreact-journal", version = "0.5.0" }
+oxreact-types = { path = "crates/oxreact-types", version = "0.5.0" }
 
 # Pins checked on crates.io on 2026-11-25. Exact pins (=) for the engines whose
 # APIs churn; move one in its own commit and say why.
@@ -55,7 +55,7 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 
-# Shipped binaries (`squark build` appends the pack to this runtime): no debug
+# Shipped binaries (`oxreact build` appends the pack to this runtime): no debug
 # info and stripped symbols. A release build keeps line tables for profiling
 # and is about three times larger.
 [profile.dist]

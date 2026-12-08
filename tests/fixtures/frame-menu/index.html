@@ -13,7 +13,7 @@
 <p id="counts">Preview saves: 0 / Menu saves: 0</p>
 <script>
   const frame = document.querySelector("iframe");
-  const api = globalThis[Symbol.for("strange-quark.native")];
+  const api = globalThis[Symbol.for("oxreact.native")];
   let previewSaves = 0, menuSaves = 0;
   function render() {
     document.getElementById("counts").textContent = "Preview saves: " + previewSaves + " / Menu saves: " + menuSaves;

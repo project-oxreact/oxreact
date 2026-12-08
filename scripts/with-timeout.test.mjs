@@ -57,7 +57,7 @@ test("needsShell routes only Windows .cmd and .bat shims through a shell", () =>
 });
 
 test("runs a .cmd shim on Windows", { skip: process.platform !== "win32" }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-with-timeout-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-with-timeout-"));
   try {
     const shim = path.join(dir, "exit-five.cmd");
     fs.writeFileSync(shim, "@exit /b 5\r\n");
@@ -93,7 +93,7 @@ test(
   () => {
     // A directory with a space, and a shim shaped like npm.cmd: it hands %*
     // to node, which prints the arguments it got.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "squark with-timeout "));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact with-timeout "));
     try {
       const printer = path.join(dir, "print-args.mjs");
       fs.writeFileSync(printer, "console.log(JSON.stringify(process.argv.slice(2)));\n");
@@ -122,7 +122,7 @@ test(
 
 test("returns 125 when the command cannot be spawned", () => {
   const start = Date.now();
-  const result = withTimeout("30", "definitely-not-a-real-command-squark");
+  const result = withTimeout("30", "definitely-not-a-real-command-oxreact");
   assert.equal(result.status, 125, result.stderr);
   assert.ok(Date.now() - start < 5000, "does not wait for the deadline");
 });
@@ -133,7 +133,7 @@ test("returns 124 when the deadline passes", () => {
 });
 
 test("kills grandchildren when the deadline passes", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-with-timeout-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-with-timeout-"));
   try {
     const pidFile = path.join(dir, "grandchild.pid");
     const parent = `

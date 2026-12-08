@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "oxreact-js"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+encoding_rs = "0.8"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+ring = "0.17"
+oxreact-assets = { version = "=0.5.0", path = "../oxreact-assets" }
+oxreact-journal.workspace = true
+oxreact-net = { version = "=0.5.0", path = "../oxreact-net" }
+oxreact-types.workspace = true
+percent-encoding = "2.3"
+data-url = "0.3.2"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2.5"
+v8.workspace = true
+xml5ever.workspace = true
+
+[[test]]
+name = "v8_embedding"
+path = "tests/v8_embedding.rs"
+
+[dev-dependencies]
+oxreact-style = { version = "=0.5.0", path = "../oxreact-style" }
+oxreact-compositor = { version = "=0.5.0", path = "../oxreact-compositor" }
+oxreact-layout = { version = "=0.5.0", path = "../oxreact-layout" }
+oxreact-paint = { version = "=0.5.0", path = "../oxreact-paint" }

@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 // Excalidraw v0.18.1 pack smoke test:
 // 1. Builds vendor/excalidraw/excalidraw-app with its release env vars (submodule untouched).
-// 2. Packs build/ with `squark pack`.
-// 3. Verifies via `squark inspect --dump-pack --json` that every non-.map file is present
+// 2. Packs build/ with `oxreact pack`.
+// 3. Verifies via `oxreact inspect --dump-pack --json` that every non-.map file is present
 //    with the right MIME type and that document.bin holds index.html's 5 inline scripts,
 //    2 inline styles, module entry, and external stylesheet in exact document order.
-// 4. Opens the pack in `squark-runtime` headless without errors and records pack size and
+// 4. Opens the pack in `oxreact-runtime` headless without errors and records pack size and
 //    startup time to first frame.
 
 import assert from "node:assert/strict";
@@ -37,12 +37,12 @@ const EXCALIDRAW_D2_ENV = {
   VITE_APP_FIREBASE_CONFIG: "{}",
 };
 
-function defaultSquarkBin() {
-  return process.env.SQUARK_BIN || path.join(repoRoot, "target/debug/squark");
+function defaultOxreactBin() {
+  return process.env.OXREACT_BIN || path.join(repoRoot, "target/debug/oxreact");
 }
 
 function defaultRuntimeBin() {
-  return process.env.SQUARK_RUNTIME_BIN || path.join(repoRoot, "target/debug/squark-runtime");
+  return process.env.OXREACT_RUNTIME_BIN || path.join(repoRoot, "target/debug/oxreact-runtime");
 }
 
 export function isExcalidrawSubmodulePresent() {
@@ -117,9 +117,9 @@ function walkFiles(dir, baseDir = dir, out = []) {
 }
 
 export function runExcalidrawPackSmoke({
-  squarkBin = defaultSquarkBin(),
+  oxreactBin = defaultOxreactBin(),
   runtimeBin = defaultRuntimeBin(),
-  gpuAdapter = process.env.SQUARK_GPU_ADAPTER || "auto",
+  gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
   outDir = path.join(repoRoot, "target/smoke/excalidraw"),
   skipAppBuild = false,
   skipScreenshot = false,
@@ -182,25 +182,25 @@ export function runExcalidrawPackSmoke({
   assert.ok(fs.existsSync(path.join(buildDir, "index.html")), `missing ${buildDir}/index.html`);
   assertSubmoduleClean("after build");
 
-  // 2. Pack build/ into a standalone .sqpak.
-  const outSqpak = path.join(outDir, "excalidraw.sqpak");
-  if (fs.existsSync(outSqpak)) fs.rmSync(outSqpak);
+  // 2. Pack build/ into a standalone .oxpak.
+  const outOxpak = path.join(outDir, "excalidraw.oxpak");
+  if (fs.existsSync(outOxpak)) fs.rmSync(outOxpak);
   const packStart = performance.now();
-  execFileSync(squarkBin, ["pack", buildDir, "--out", outSqpak, "--name", "excalidraw"], {
+  execFileSync(oxreactBin, ["pack", buildDir, "--out", outOxpak, "--name", "excalidraw"], {
     encoding: "utf8",
     timeout: 60_000,
   });
   const packMs = performance.now() - packStart;
-  const packBytes = fs.statSync(outSqpak).size;
+  const packBytes = fs.statSync(outOxpak).size;
 
-  // 3. Verify every non-.map file, MIME type, and document.bin script/style order via `squark inspect`.
-  const inspectRaw = execFileSync(squarkBin, ["inspect", "--dump-pack", outSqpak, "--json"], {
+  // 3. Verify every non-.map file, MIME type, and document.bin script/style order via `oxreact inspect`.
+  const inspectRaw = execFileSync(oxreactBin, ["inspect", "--dump-pack", outOxpak, "--json"], {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
     timeout: 60_000,
   });
   const inspection = JSON.parse(inspectRaw);
-  assert.equal(inspection.container, "standalone-sqpak");
+  assert.equal(inspection.container, "standalone-oxpak");
   assert.equal(inspection.pack.total_bytes, packBytes);
 
   const diskFiles = walkFiles(buildDir).sort();
@@ -208,8 +208,8 @@ export function runExcalidrawPackSmoke({
   const mapDiskFiles = diskFiles.filter((f) => f.endsWith(".map"));
 
   const entriesByPath = new Map(inspection.pack.entries.map((e) => [e.path, e]));
-  assert.ok(entriesByPath.has("/__squark/document.bin"), "missing /__squark/document.bin");
-  assert.ok(entriesByPath.has("/__squark/manifest.json"), "missing /__squark/manifest.json");
+  assert.ok(entriesByPath.has("/__oxreact/document.bin"), "missing /__oxreact/document.bin");
+  assert.ok(entriesByPath.has("/__oxreact/manifest.json"), "missing /__oxreact/manifest.json");
   assert.equal(
     inspection.pack.entry_count,
     nonMapDiskFiles.length + 2,
@@ -269,7 +269,7 @@ export function runExcalidrawPackSmoke({
   const report = {
     skipped: false,
     app: "vendor/excalidraw/excalidraw-app",
-    packPath: outSqpak,
+    packPath: outOxpak,
     packBytes,
     packMiB: Math.round((packBytes / (1024 * 1024)) * 100) / 100,
     entryCount: inspection.pack.entry_count,
@@ -282,13 +282,13 @@ export function runExcalidrawPackSmoke({
     headless: null,
   };
 
-  // 4. Open pack in squark-runtime headless without errors and record time to first frame.
+  // 4. Open pack in oxreact-runtime headless without errors and record time to first frame.
   if (!skipScreenshot) {
     const outPng = path.join(outDir, "excalidraw-first-frame.png");
     const timingsMs = [];
     for (let run = 0; run < 3; run++) {
       if (fs.existsSync(outPng)) fs.rmSync(outPng);
-      const xdgDir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-smoke-excalidraw-xdg-"));
+      const xdgDir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-smoke-excalidraw-xdg-"));
       let res;
       let elapsed;
       try {
@@ -296,7 +296,7 @@ export function runExcalidrawPackSmoke({
         res = spawnSync(
           runtimeBin,
           [
-            outSqpak,
+            outOxpak,
             "--screenshot",
             "--out",
             outPng,
@@ -315,14 +315,14 @@ export function runExcalidrawPackSmoke({
       } finally {
         fs.rmSync(xdgDir, { recursive: true, force: true });
       }
-      assert.equal(res.error, undefined, `failed to spawn squark-runtime: ${res.error}`);
+      assert.equal(res.error, undefined, `failed to spawn oxreact-runtime: ${res.error}`);
       assert.equal(
         res.status,
         0,
-        `squark-runtime headless failed on Excalidraw pack (exit ${res.status}):\n${res.stderr}`,
+        `oxreact-runtime headless failed on Excalidraw pack (exit ${res.status}):\n${res.stderr}`,
       );
       // Allow Vulkan driver and CSS diagnostic warning lines; reject runtime errors.
-      // Also allow the note squark-gpu prints when Canvas 2D rendering is
+      // Also allow the note oxreact-gpu prints when Canvas 2D rendering is
       // unavailable; native-smoke.mjs checks the canvas output.
       const errorLines = (res.stderr || "")
         .split("\n")
@@ -331,11 +331,11 @@ export function runExcalidrawPackSmoke({
             line.trim() !== "" &&
             !line.startsWith("WARNING:") &&
             !line.startsWith("CSS warning:") &&
-            !/^squark-gpu: canvas \d+ stays transparent until Canvas 2D rendering is available$/.test(
+            !/^oxreact-gpu: canvas \d+ stays transparent until Canvas 2D rendering is available$/.test(
               line,
             ),
         );
-      assert.deepEqual(errorLines, [], `unexpected stderr from squark-runtime:\n${res.stderr}`);
+      assert.deepEqual(errorLines, [], `unexpected stderr from oxreact-runtime:\n${res.stderr}`);
       timingsMs.push(Math.round(elapsed * 10) / 10);
     }
 

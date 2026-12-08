@@ -7,10 +7,10 @@
 
 Check the primary area(s) touched (see `CONTRIBUTING.md` / `AGENTS.md`):
 
-- [ ] `dom` (`packages/@strange-quark/dom`, `crates/squark-js`, `squark-journal`, `squark-net`, `squark-native`)
-- [ ] `engine` (`crates/squark-mirror`, `squark-style`, `squark-layout`, `squark-text`, `squark-assets`)
-- [ ] `gpu` (`crates/squark-paint`, `squark-compositor`, `squark-gpu`, `squark-canvas`, `squark-host`)
-- [ ] `tools` (`crates/squark-cli`, `packages/strange-quark`, `apps/`, `tests/`, `scripts/`, `.github/`)
+- [ ] `dom` (`packages/@oxreact/dom`, `crates/oxreact-js`, `oxreact-journal`, `oxreact-net`, `oxreact-native`)
+- [ ] `engine` (`crates/oxreact-mirror`, `oxreact-style`, `oxreact-layout`, `oxreact-text`, `oxreact-assets`)
+- [ ] `gpu` (`crates/oxreact-paint`, `oxreact-compositor`, `oxreact-gpu`, `oxreact-canvas`, `oxreact-host`)
+- [ ] `tools` (`crates/oxreact-cli`, `packages/oxreact`, `apps/`, `tests/`, `scripts/`, `.github/`)
 - [ ] `docs` (`README.md`, `CONTRIBUTING.md`, `docs/`, `site/`, `skills/`)
 
 ## Verification

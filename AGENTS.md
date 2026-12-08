@@ -1,11 +1,11 @@
-# Working on Strange Quark
+# Working on Oxreact
 
 These rules apply to everyone who changes this repository, people and
 agents alike.
 
 ## What the project is
 
-Strange Quark runs unmodified React apps, react-dom included, as native apps
+Oxreact runs unmodified React apps, react-dom included, as native apps
 with no WebView. v0.1.0 turns upstream **Excalidraw v0.18.1** into a native
 app on Linux, macOS and Windows without changing a line of Excalidraw's
 source.
@@ -16,7 +16,7 @@ describes the problem and the options.
 
 The supported scope is the desktop: Linux (Wayland and X11, Vulkan), macOS
 12+ (Metal) and Windows 10+ (Direct3D 12), in Compat mode (react-dom on
-squark-dom) on V8. Direct mode, QuickJS-ng, AccessKit, mobile, embedded and the
+oxreact-dom) on V8. Direct mode, QuickJS-ng, AccessKit, mobile, embedded and the
 web target are out of scope for now; open an issue before working on any
 of them.
 
@@ -28,13 +28,13 @@ you can.
 
 | Area | Paths |
 | --- | --- |
-| dom | `packages/@strange-quark/dom` (the JavaScript DOM, events, CSSOM, observers, timers, History and every Web API facade, including Canvas 2D's recorder, FontFace, storage, crypto, clipboard and files, and the journal encoder); `crates/squark-js` (the V8 embedding, module loader, event loop, `__squark` bindings, structuredClone); `crates/squark-journal`; `crates/squark-net`; `crates/squark-native` and `crates/squark-native-macros` (native modules for apps) |
-| engine | `crates/squark-mirror`, `crates/squark-style`, `crates/squark-layout`, `crates/squark-text`, `crates/squark-assets`, and code forked from Blitz |
-| gpu | `crates/squark-paint`, `crates/squark-compositor`, `crates/squark-gpu` (with `shaders/*.wgsl`), `crates/squark-canvas`, `crates/squark-updater`, `crates/squark-host` (with the `squark-runtime` binary that wires the areas together) |
-| tools | `crates/squark-cli`, `packages/strange-quark`, `packages/@strange-quark/vite-plugin`, the optional compatibility modules (`packages/@strange-quark/tauri`, `crates/squark-tauri`, `crates/squark-tauri-macros`), `npm/` (the per-platform binary packages), `tests/`, `apps/`, `vendor/`, `.github/`, `scripts/`, `deny.toml`, the root `Cargo.toml` and `package.json`, `rust-toolchain.toml` |
+| dom | `packages/@oxreact/dom` (the JavaScript DOM, events, CSSOM, observers, timers, History and every Web API facade, including Canvas 2D's recorder, FontFace, storage, crypto, clipboard and files, and the journal encoder); `crates/oxreact-js` (the V8 embedding, module loader, event loop, `__oxreact` bindings, structuredClone); `crates/oxreact-journal`; `crates/oxreact-net`; `crates/oxreact-native` and `crates/oxreact-native-macros` (native modules for apps) |
+| engine | `crates/oxreact-mirror`, `crates/oxreact-style`, `crates/oxreact-layout`, `crates/oxreact-text`, `crates/oxreact-assets`, and code forked from Blitz |
+| gpu | `crates/oxreact-paint`, `crates/oxreact-compositor`, `crates/oxreact-gpu` (with `shaders/*.wgsl`), `crates/oxreact-canvas`, `crates/oxreact-updater`, `crates/oxreact-host` (with the `oxreact-runtime` binary that wires the areas together) |
+| tools | `crates/oxreact-cli`, `packages/oxreact`, `packages/@oxreact/vite-plugin`, the optional compatibility modules (`packages/@oxreact/tauri`, `crates/oxreact-tauri`, `crates/oxreact-tauri-macros`), `npm/` (the per-platform binary packages), `tests/`, `apps/`, `vendor/`, `.github/`, `scripts/`, `deny.toml`, the root `Cargo.toml` and `package.json`, `rust-toolchain.toml` |
 | docs | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `NOTICE`, `AGENTS.md`, `docs/`, `skills/`, `site/` (the documentation site) |
 
-**Shared types.** `crates/squark-types` holds one module per seam between
+**Shared types.** `crates/oxreact-types` holds one module per seam between
 areas. A change to a module affects both sides of its seam: the commit body
 says how it affects the other area, and review covers both.
 
@@ -62,9 +62,9 @@ issue that says exactly what you need.
 
 - **Rust** for crates: edition 2024, the toolchain pinned in
   `rust-toolchain.toml`, and `[lints] workspace = true` in every crate.
-- **`unsafe`** is denied across the workspace. Only `squark-js` (V8) opts in
-  at the crate root. `squark-mirror` opts in only in the module that
-  implements Stylo's DOM traits. In `squark-host`, narrow `unsafe` opt-ins are
+- **`unsafe`** is denied across the workspace. Only `oxreact-js` (V8) opts in
+  at the crate root. `oxreact-mirror` opts in only in the module that
+  implements Stylo's DOM traits. In `oxreact-host`, narrow `unsafe` opt-ins are
   limited to: the Windows named-pipe transport (`control/pipe.rs`) for Win32
   calls std does not wrap; the macOS Launch Services receiver
   (`window/apple_events.rs`) to initialize its Objective-C subclass and register
@@ -74,13 +74,13 @@ issue that says exactly what you need.
   `wl_display` and read `wl_surface` object IDs; Windows/macOS
   `drop_cursor.rs` to query the live cursor position on an OS file drop (X11
   uses safe `x11rb`); and Linux glibc `memory.rs` to call `mallopt` and
-  `malloc_trim`, which std does not wrap. In `squark-assets`, the only opt-in is the `ffi` module
+  `malloc_trim`, which std does not wrap. In `oxreact-assets`, the only opt-in is the `ffi` module
   in `src/avif.rs`, which calls rav1d's C ABI (`dav1d_*`); the crate root stays
   denied. Every `unsafe` block or `unsafe fn` impl carries a `// SAFETY:`
   comment. Prefer a maintained safe crate, `bytemuck` and safe wgpu APIs; a
   new opt-in needs agreement in an issue first.
-- **TypeScript** (strict) for packages, shipped as ESM. squark-dom must run
-  unbundled both in Node, for its own tests, and in squark-js.
+- **TypeScript** (strict) for packages, shipped as ESM. oxreact-dom must run
+  unbundled both in Node, for its own tests, and in oxreact-js.
 - **No new C or C++** beyond what a crate's build already pulls in, such as
   V8's prebuilt library.
 
@@ -113,7 +113,7 @@ these rules.
 - **Apps stay unmodified.** Do not fork, patch or alias React, react-dom or
   any app's source, including `vendor/excalidraw`. Making them work is the
   DOM's job.
-- **Feature detection tells the truth.** Do not define an API Strange Quark
+- **Feature detection tells the truth.** Do not define an API Oxreact
   does not implement. Where a stub is unavoidable, it must behave like a
   browser that lacks the feature, so the app's fallback path runs.
 - **Chromium is the reference.** Behaviour and pixels are compared against
@@ -124,16 +124,16 @@ these rules.
 
 - `cargo build --workspace` and `cargo test --workspace` build and test all
   Rust. Tests must pass with no window system. Tests that need a GPU or a
-  window are `#[ignore]`d or gated on `SQUARK_GPU_TESTS=1` or
-  `SQUARK_WINDOW_TESTS=1`.
+  window are `#[ignore]`d or gated on `OXREACT_GPU_TESTS=1` or
+  `OXREACT_WINDOW_TESTS=1`.
 - `npm install` and `npm test` at the root install and test every package.
-- `cargo run -p squark-cli -- <command>` runs the `squark` CLI: `dev`, `build`,
+- `cargo run -p oxreact-cli -- <command>` runs the `oxreact` CLI: `dev`, `build`,
   `pack`, `screenshot` and `inspect`.
 - `scripts/check.sh` runs everything a push must pass; it wraps
   `node scripts/check.mjs`, which Windows runs directly.
   `scripts/check-lavapipe.sh` runs the GPU tests on Mesa's software adapter.
-- On macOS, `squark build` writes an app bundle, `dist/<name>.app`: the
-  runtime in `Contents/MacOS`, the pack in `Contents/Resources/app.sqpak`,
+- On macOS, `oxreact build` writes an app bundle, `dist/<name>.app`: the
+  runtime in `Contents/MacOS`, the pack in `Contents/Resources/app.oxpak`,
   and an ad-hoc signature over the whole bundle. Linux and Windows get one
   binary with the pack appended.
 - `scripts/npm/README.md` says how the npm packages are staged, checked

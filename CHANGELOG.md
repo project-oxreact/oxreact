@@ -1,23 +1,23 @@
 # Changelog
 
-All notable changes to Strange Quark are recorded here. The format follows
+All notable changes to Oxreact are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a
 minor version may change behaviour that apps rely on; such changes are listed
 under **Changed**.
 
-All npm packages (`strange-quark`, `@strange-quark/vite-plugin`,
-`@strange-quark/tauri` and the six `@strange-quark/cli-<os>-<cpu>` binary
+All npm packages (`oxreact`, `@oxreact/vite-plugin`,
+`@oxreact/tauri` and the six `@oxreact/cli-<os>-<cpu>` binary
 packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
 ## [0.5.0] - 2026-12-07
 
-This release is about distribution: what `squark build` produces can go
+This release is about distribution: what `oxreact build` produces can go
 straight to end users. Each platform gets an installer with a documented
 signing path, and apps can update themselves from signed releases. Native
-modules build without a Strange Quark checkout. Apps get the desktop shell
+modules build without an Oxreact checkout. Apps get the desktop shell
 features they usually need when migrating from Tauri or Electron: tray
 items, notifications, global shortcuts, deep links and file associations,
 single-instance locking and saved window state. When no GPU backend works,
@@ -37,7 +37,7 @@ covered by tests, not by an end-to-end update.
 ### Added
 
 - **Installers for every desktop platform.** On a matching host OS and
-  architecture, `squark build` writes an installer to the `installers/`
+  architecture, `oxreact build` writes an installer to the `installers/`
   directory beside the runnable: a self-contained AppImage on Linux x64
   and arm64, a drag-to-Applications DMG on macOS, and a per-user NSIS
   installer on Windows (NSIS 3.11 is needed to build it). `--dry-run`
@@ -57,7 +57,7 @@ covered by tests, not by an end-to-end update.
   setup. Silent Windows upgrades accept a bounded `/WAITPID=<pid>` and an
   explicit `/RELAUNCH`.
 - **Application updates.** An app with an `updater` section in
-  `squark.config` can check for, download, verify and install signed
+  `oxreact.config` can check for, download, verify and install signed
   releases, strict SemVer upgrades only. Releases are signed with
   ML-DSA-65 (FIPS 204), and the signature covers the app identifier,
   target, version, size and SHA-256. `updater.publicKeys` accepts one to
@@ -65,33 +65,33 @@ covered by tests, not by an end-to-end update.
   users to a new key set (`publicKey` is the one-key shorthand). Linux
   replaces the AppImage or standalone executable and can relaunch it,
   macOS swaps the `.app` from a verified archive, and Windows runs the
-  per-user installer silently. `squark update keygen`, `archive`, `sign`
-  and `manifest` produce the release. `squark build --artifacts-json
-  <file>` records the build's outputs for `squark update sign
+  per-user installer silently. `oxreact update keygen`, `archive`, `sign`
+  and `manifest` produce the release. `oxreact build --artifacts-json
+  <file>` records the build's outputs for `oxreact update sign
   --from-artifacts <file>`, which signs the AppImage and the Windows setup
   directly and, on macOS, archives the signed `.app` as `.app.tar.gz` and
   signs that once per target. Pages use `native.updater` and Rust modules
   `App::updater()`. See [docs/updater.md](docs/updater.md).
-- **Native modules without a checkout.** Add `squark-native = "0.5"` to the
+- **Native modules without a checkout.** Add `oxreact-native = "0.5"` to the
   module's `Cargo.toml`, set `native.crate` to its directory and list the
-  modules the app uses in `native.modules`, then run `squark dev` or
-  `squark build`. The installed CLI downloads the runtime source for its
+  modules the app uses in `native.modules`, then run `oxreact dev` or
+  `oxreact build`. The installed CLI downloads the runtime source for its
   exact version, verifies its SHA-256 and caches it for other apps; the
   module and runtime build with the release's Rust toolchain and locked
   dependencies. For offline builds, preinstall the pinned Rust toolchain,
   the platform SDK, the npm and Cargo dependencies and the matching V8
-  archive, set `CARGO_NET_OFFLINE=true`, and point `SQUARK_SOURCE_ARCHIVE`
+  archive, set `CARGO_NET_OFFLINE=true`, and point `OXREACT_SOURCE_ARCHIVE`
   at the release tarball or reuse the verified source cache. Runtime-source
   downloads honour `HTTPS_PROXY` and `NO_PROXY`.
-- **Typed native commands and events.** `squark types` generates
-  `squark-native.d.ts` for the modules and Cargo features an app enables.
+- **Typed native commands and events.** `oxreact types` generates
+  `oxreact-native.d.ts` for the modules and Cargo features an app enables.
   Include it in the app's `tsconfig.json` and TypeScript checks calls to
-  `invoke` and `listen` from `strange-quark/native`: command names,
+  `invoke` and `listen` from `oxreact/native`: command names,
   arguments, results and event payloads. Rust modules can register an
   `Event<P>` and check the payload when sending with `emit_typed`.
-  `squark types --check` catches missing or stale declarations in CI.
+  `oxreact types --check` catches missing or stale declarations in CI.
 - **Reusable native modules.** A module crate can depend on the public
-  `squark-native` API and re-export its registrations through `modules()`.
+  `oxreact-native` API and re-export its registrations through `modules()`.
   See [Publish a reusable module](docs/native-modules.md#publish-a-reusable-module).
 - **Deep links, file associations and single-instance apps.** Declare
   `shell.urlSchemes` or `shell.fileAssociations` to receive matching URLs
@@ -127,7 +127,7 @@ covered by tests, not by an end-to-end update.
   kept on screen; Wayland restores size and state and leaves placement to
   the compositor. Pages use `native.windowState.save()` and `.restore()`,
   Rust modules `save_state()` and `restore_state()`.
-- **Tauri 2 desktop APIs and plugins** through `@strange-quark/tauri`:
+- **Tauri 2 desktop APIs and plugins** through `@oxreact/tauri`:
   deep links (`getCurrent`, `onOpenUrl`), `@tauri-apps/api/tray`
   (`TrayIcon.new` with click actions, `setIcon`, `setTooltip` and
   `close`), notification, global-shortcut, window-state (size, position,
@@ -141,7 +141,7 @@ covered by tests, not by an end-to-end update.
   meanwhile. If none works, it writes a diagnostic report to stderr and,
   in an interactive run, shows a native error dialog with platform advice,
   the failed backends and a button that copies the details.
-  `SQUARK_GPU_BACKEND` and `SQUARK_GPU_ADAPTER` override the choice. See
+  `OXREACT_GPU_BACKEND` and `OXREACT_GPU_ADAPTER` override the choice. See
   [docs/configuration.md](docs/configuration.md#graphics-backends-and-fallback).
 - **AVIF images** in `<img>`, CSS `background-image` and `image-set()`,
   `data:` URIs, Canvas 2D `drawImage` and `createImageBitmap`: 8-, 10- and
@@ -162,7 +162,7 @@ covered by tests, not by an end-to-end update.
   and V8 worker pools take at most four and two threads instead of one
   per core. With Mesa's software renderer, GPU memory allocated during
   the Excalidraw workload falls from 833 to 325 MiB.
-- **Packed apps read their files on demand.** `squark build` writes a
+- **Packed apps read their files on demand.** `oxreact build` writes a
   version 2 pack: the app keeps only the pack's index in memory and reads
   each file from its executable when it is needed, after checking the
   file's SHA-256, instead of copying the whole pack into memory at
@@ -181,8 +181,8 @@ covered by tests, not by an end-to-end update.
   116 MiB a minute after the last change on screen.
 - **Built apps disable three developer and test hooks by default.** The
   test-control endpoint, the alternate pack argument and the
-  `SQUARK_OPEN_EXTERNAL_COMMAND` override are off in apps made by
-  `squark build`. Pass `--developer-hooks` or set `build.developerHooks`
+  `OXREACT_OPEN_EXTERNAL_COMMAND` override are off in apps made by
+  `oxreact build`. Pass `--developer-hooks` or set `build.developerHooks`
   for test builds; the bare development runtime keeps them.
   Cross-packing a macOS bundle on Linux or Windows now needs `rcodesign`.
 - **A smaller Linux runtime.** The x86_64 Linux runtime is linked with
@@ -203,7 +203,7 @@ covered by tests, not by an end-to-end update.
   rest of the session.
 - **Removed canvases free their GPU textures.** Before, every canvas
   bitmap stayed in GPU memory until its window closed.
-- **Headless runs and `squark screenshot` no longer keep a growing log**
+- **Headless runs and `oxreact screenshot` no longer keep a growing log**
   of every canvas and bitmap for the life of the process.
 - **Native builds on Windows** treat a directory's short and long names as
   the same Cargo dependency; a temporary path such as `C:\Users\RUNNER~1`
@@ -292,9 +292,9 @@ manual checks on Linux, macOS and Windows.
   right place in the window. Moving the image does not repaint the page.
   Screenshot tests check its pixels, and its events match the pinned
   Chromium.
-- **App and window icons.** `icon` in `squark.config` takes a PNG (512×512
+- **App and window icons.** `icon` in `oxreact.config` takes a PNG (512×512
   or larger) or a ready-made `.icns` or `.ico`, and `window.icon` can
-  override the window and taskbar icon. `squark build` puts the icon in
+  override the window and taskbar icon. `oxreact build` puts the icon in
   the macOS app bundle and in the Windows executable's resources, and
   writes `<name>.png` and a `<name>.desktop` entry beside the Linux
   binary. The runtime also sets it on each window on Windows and X11; on
@@ -327,14 +327,14 @@ manual checks on Linux, macOS and Windows.
 - **Test control for windows and drops.** Test control lists windows,
   drives input and captures frames by window ID, requests a close for one
   window, and sends file drops (`input.drop`; `dropHover()`,
-  `dropFiles()` and `dropLeave()` in `SquarkDriver`).
+  `dropFiles()` and `dropLeave()` in `OxreactDriver`).
 
 ### Changed
 
 - **Scrollbars are visible by default.** Classic scrollbars take up space
   on Linux and Windows; on macOS the system setting chooses classic bars
   or overlay bars that fade after scrolling. Set
-  `SQUARK_VISIBLE_SCROLLBARS=0` to hide them as before. Excalidraw and
+  `OXREACT_VISIBLE_SCROLLBARS=0` to hide them as before. Excalidraw and
   the 18 library apps match Chromium at every checkpoint either way.
 - **Named access on `window`.** `window.preview` finds a child frame named
   `preview`, then elements with that `id` or `name` (a live
@@ -398,7 +398,7 @@ Windows.
 ### Added
 
 - **Library apps.** One app per library the README names, each with an
-  interaction script that runs unchanged in Strange Quark and the pinned
+  interaction script that runs unchanged in Oxreact and the pinned
   Chromium: Redux Toolkit, Zustand, Jotai, TanStack Query, SWR, React
   Router, TanStack Router, Formik, Floating UI, CSS Modules, marked with
   DOMPurify, emotion and styled-components (`apps/lib-*`). Every DOM
@@ -422,7 +422,7 @@ Windows.
   runs about nine times faster than before.
 - **A runtime lane for the excluded react-dom cases.** The cases that need
   the document engine's parser and selector bridges, or native event
-  dispatch, run in squark-js's document runner: all 41 pass on 19.0.0, all
+  dispatch, run in oxreact-js's document runner: all 41 pass on 19.0.0, all
   42 on 19.3.1, and 33 of 36 on 18.3.1 (`tests/react-dom/runtime`).
 - **Web Platform Tests for UI Events, Pointer Events, ResizeObserver and
   IntersectionObserver**: 349 upstream files at the pinned revision, all
@@ -434,18 +434,18 @@ Windows.
 - **A support table generated from the code** ([docs/support.md](docs/support.md)),
   published on the site: every CSS property Stylo knows, classified by the
   same tables the CSS warnings use, the at-rules Stylo keeps and drops, and
-  the Web API names squark-dom defines against the pinned Chromium's.
+  the Web API names oxreact-dom defines against the pinned Chromium's.
   `cargo test` and `npm test` fail when it is out of date.
 - **Memory and typing-latency measurements.** `scripts/measure-excalidraw.sh
   --memory` records Excalidraw's peak resident memory over a reference
   workload, and `--typing` the time from a keydown to the presented frame
   that shows it, in Excalidraw's text tool and a plain textarea. Both fold
-  into the release verdict. With `SQUARK_FRAME_TIMELINE`, the frame
+  into the release verdict. With `OXREACT_FRAME_TIMELINE`, the frame
   timeline records each input and whether a frame drew new pixels.
 - **Windows DLL imports in the packaging check.** It reads the import and
   delay-load tables and passes only when every DLL is part of Windows
   (`node tests/excalidraw/src/windows-dlls.mjs <file.exe>`).
-- `@strange-quark/tauri` is on npm, published with the other packages, so a
+- `@oxreact/tauri` is on npm, published with the other packages, so a
   Tauri app adds it like any other dependency instead of from a checkout.
 - The compat drivers can right-click (`contextClick`).
 - A documentation website, built with Hugo from the repository's markdown on
@@ -468,7 +468,7 @@ Windows.
   keydown-to-present latency fell from 96.8 to 21.7 ms.
 - **Windows:** executables link the C runtime statically, so an app no
   longer needs the Visual C++ redistributable (`VCRUNTIME140.dll`), which
-  the 0.2.0 executables imported. `squark build` applies the same setting
+  the 0.2.0 executables imported. `oxreact build` applies the same setting
   to runtimes it builds for native modules.
 - Host input runs a microtask checkpoint after each listener, as browsers
   do, so a promise resolved in one click listener settles before the next
@@ -545,27 +545,27 @@ window and native-module tests pass on Linux, macOS and Windows.
 ### Added
 
 - **Native modules.** An app can link its own Rust into its runtime. Mark
-  functions with `#[squark_native::export]`, group them in
-  `squark_native::Module`s, and name the crate in `squark.config.ts` under
-  `native.crate`. `squark build` and `squark dev` then build an app runtime
-  from a Strange Quark source checkout (`native.squarkSource` or
-  `SQUARK_SOURCE_DIR`, with that checkout's toolchain and lockfile).
+  functions with `#[oxreact_native::export]`, group them in
+  `oxreact_native::Module`s, and name the crate in `oxreact.config.ts` under
+  `native.crate`. `oxreact build` and `oxreact dev` then build an app runtime
+  from an Oxreact source checkout (`native.oxreactSource` or
+  `OXREACT_SOURCE_DIR`, with that checkout's toolchain and lockfile).
   JavaScript calls commands by name and listens to events the module emits.
   A module runs only if `native.modules` lists it. Sync commands run on a
   blocking thread and async ones on the runtime the network stack already
   owns. Modules can keep managed state, run setup and exit hooks, handle
   close requests, open file dialogs and URLs, and set the window's title,
-  zoom and menu. `squark pack --native-module <name>` enables a module for a
+  zoom and menu. `oxreact pack --native-module <name>` enables a module for a
   prebuilt runtime.
-- **Tauri 2 compatibility, as an optional module.** The `squark-tauri` crate
+- **Tauri 2 compatibility, as an optional module.** The `oxreact-tauri` crate
   gives a Tauri backend's commands the API they were written against
   (commands, state, events, menu builders, and the dialog and opener
-  plugins), and `@strange-quark/tauri` provides `window.__TAURI_INTERNALS__`
+  plugins), and `@oxreact/tauri` provides `window.__TAURI_INTERNALS__`
   over native modules, so a Tauri frontend runs without source changes. Apps
-  that don't use it never install or link it. `@strange-quark/tauri` is not
+  that don't use it never install or link it. `@oxreact/tauri` is not
   on npm yet; use it from a source checkout, which native modules need
   anyway.
-- **Preludes.** `preludes` in `squark.config.ts` runs classic scripts, from
+- **Preludes.** `preludes` in `oxreact.config.ts` runs classic scripts, from
   the project or from an installed package, before the app's own, with
   optional globals.
 - **Window menus.** A module (`app.window().set_menu(...)`) or the page
@@ -610,8 +610,8 @@ window and native-module tests pass on Linux, macOS and Windows.
   minimized on Windows), `requestIdleCallback`, User Timing marks and measures, and a
   streaming `TextDecoder` that honours `fatal` and rejects unknown labels.
 - **Console output in development.** `console.log` and friends print to
-  stderr, with browser-style formatting, in `squark dev`, test-control runs
-  and when `SQUARK_CONSOLE=1` is set. Shipped apps keep a silent console.
+  stderr, with browser-style formatting, in `oxreact dev`, test-control runs
+  and when `OXREACT_CONSOLE=1` is set. Shipped apps keep a silent console.
 - **CSS warnings** in debug builds now also list declarations Stylo drops
   because the property is behind a preference (such as `scrollbar-width`
   or `writing-mode`) and rules that use `::-webkit-scrollbar`.
@@ -626,7 +626,7 @@ window and native-module tests pass on Linux, macOS and Windows.
 - `SecurityError` and `NetworkError` carry their legacy `DOMException`
   codes.
 - Assignments to `element.style` set its `cssText`, as in browsers.
-- The `strange-quark` package's `bin` path is written the way npm
+- The `oxreact` package's `bin` path is written the way npm
   publishes it (`dist/cli.js`), so publishing no longer warns.
 - **macOS:** Cmd+Q, Cmd+H and Cmd+M now reach the page first, then the
   app's menu, and Quit goes through close-request handling, so a native
@@ -645,9 +645,9 @@ window and native-module tests pass on Linux, macOS and Windows.
   reports `keyCode` 93 on macOS and 92 on Windows, as in Chromium.
 - **macOS and Windows:** `@font-face` `local()` finds faces inside font
   collections (`.ttc`), which most macOS and Windows system fonts are.
-- `window.resizable: false` in `squark.config.ts` is applied. It was
+- `window.resizable: false` in `oxreact.config.ts` is applied. It was
   accepted before but ignored, so windows were always resizable.
-- `squark build` shows the app build's output (such as `vite build`'s
+- `oxreact build` shows the app build's output (such as `vite build`'s
   progress) as it runs, instead of only on failure.
 
 ### Known limitations
@@ -658,7 +658,7 @@ window and native-module tests pass on Linux, macOS and Windows.
 - Drag and drop works within the page only: no drops from other apps and no
   drag images.
 - No shared workers, and `MessagePort`s can't be sent to workers.
-- Native modules need a Strange Quark source checkout to build the app
+- Native modules need an Oxreact source checkout to build the app
   runtime.
 - iframes are designed but not built.
 
@@ -669,13 +669,13 @@ Windows (x64, arm64).
 
 ### Added
 
-- The `squark` CLI: `build` packs a React app's build output into one native
+- The `oxreact` CLI: `build` packs a React app's build output into one native
   binary (an app bundle on macOS), `dev` runs a Vite dev server with live
   reload in a native window, and `pack`, `inspect` and `screenshot` work on
   packs directly.
-- `strange-quark` on npm, with the CLI and a prebuilt runtime for each
-  platform, and `@strange-quark/vite-plugin` for `squark dev`.
-- Compat mode: unmodified `react-dom` on squark-dom, a DOM written in
+- `oxreact` on npm, with the CLI and a prebuilt runtime for each
+  platform, and `@oxreact/vite-plugin` for `oxreact dev`.
+- Compat mode: unmodified `react-dom` on oxreact-dom, a DOM written in
   JavaScript, running in V8. DOM changes stream as journal records into a
   Rust document that Stylo styles, Taffy and Parley lay out, and wgpu and
   Vello draw on their own thread.
@@ -688,9 +688,9 @@ Windows (x64, arm64).
 - `--third-party-notices` on every runtime and app, and
   `THIRD_PARTY_NOTICES.txt` in every binary package.
 
-[Unreleased]: https://github.com/project-strange-quark/strange-quark/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.4.0...v0.5.0
-[0.4.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/project-strange-quark/strange-quark/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/project-strange-quark/strange-quark/releases/tag/v0.1.0
+[Unreleased]: https://github.com/project-oxreact/oxreact/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/project-oxreact/oxreact/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/project-oxreact/oxreact/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/project-oxreact/oxreact/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/project-oxreact/oxreact/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/project-oxreact/oxreact/releases/tag/v0.1.0

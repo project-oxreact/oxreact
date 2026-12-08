@@ -40,7 +40,7 @@ async function snapshot(driver) {
     },
     heading: { selector: '[data-testid="buttons-card"] h2', props: ["font-size", "margin-bottom"] },
     // The rect carries the fill's width: getComputedStyle's used width is
-    // snapped to 1/64 px in Chromium but not in Strange Quark.
+    // snapped to 1/64 px in Chromium but not in Oxreact.
     fill: { selector: '[data-testid="fill"]', props: ["background-color", "height"] },
     toast: {
       selector: '[data-testid="toast"]',

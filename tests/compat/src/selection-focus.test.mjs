@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { SquarkDriver } from "./squark-driver.mjs";
+import { OxreactDriver } from "./oxreact-driver.mjs";
 
 const page = "<!doctype html><meta charset=utf-8><body></body>";
 const body = '<p id=o>outside text</p><div id=e contenteditable>alpha two <b id=eb>bold</b></div><p id=q>after text</p><div id=f contenteditable>second host</div><input id=inp value=field><div id=t tabindex=0>tab stop</div><div id=n contenteditable>one <span id=i contenteditable=false>isle <span id=nn contenteditable>nest</span></span></div><div id=w tabindex=0><div id=wh contenteditable>wrapped</div></div><div contenteditable id=empty></div><div id=hid contenteditable style="display:none">hidden</div><div style="visibility:hidden"><div id=inv contenteditable>invisible</div></div><span contenteditable id=sp>span host</span>';
@@ -171,7 +171,7 @@ async function result(evaluate, script) {
 }
 
 test("a scripted selection moves focus as it does in Chromium", {
-  skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 120_000,
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 120_000,
 }, async () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const suffix = process.platform === "win32" ? ".exe" : "";
@@ -187,12 +187,12 @@ test("a scripted selection moves focus as it does in Chromium", {
       const directory = path.join(work, name);
       fs.mkdirSync(directory);
       fs.writeFileSync(path.join(directory, "index.html"), markup);
-      const pack = path.join(work, `${name}.sqpak`);
-      execFileSync(process.env.SQUARK_BIN ?? path.join(root, "target/debug/squark" + suffix),
+      const pack = path.join(work, `${name}.oxpak`);
+      execFileSync(process.env.OXREACT_BIN ?? path.join(root, "target/debug/oxreact" + suffix),
         ["pack", directory, "--html", path.join(directory, "index.html"), "--out", pack], { timeout: 15_000 });
-      driver = await SquarkDriver.launch({
-        binaryPath: process.env.SQUARK_RUNTIME_BIN ?? path.join(root, "target/debug/squark-runtime" + suffix),
-        args: [pack], width: 800, height: 600, gpuAdapter: process.env.SQUARK_GPU_ADAPTER,
+      driver = await OxreactDriver.launch({
+        binaryPath: process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug/oxreact-runtime" + suffix),
+        args: [pack], width: 800, height: 600, gpuAdapter: process.env.OXREACT_GPU_ADAPTER,
       });
       await driver.waitForIdle(5);
       const reference = await browser.newPage({ viewport: { width: 800, height: 600 } });

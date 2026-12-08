@@ -157,11 +157,11 @@ test("parsePeImports rejects names outside every section and files that are not 
 });
 
 test("readPeImports reads the tables from a file with a pack appended", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-pe-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-pe-"));
   try {
     const file = path.join(dir, "app.exe");
     const bytes = importingImage({ imports: ["KERNEL32.dll", "ws2_32.dll"], delayImports: ["dcomp.dll"] });
-    // squark build appends the pack after the image, where no section maps.
+    // oxreact build appends the pack after the image, where no section maps.
     fs.writeFileSync(file, Buffer.concat([bytes, Buffer.alloc(8192, 0xa5)]));
     assert.deepEqual(readPeImports(file), parsePeImports(bytes));
   } finally {

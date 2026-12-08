@@ -7,20 +7,20 @@ Please report security problems privately, through GitHub's private
 vulnerability reporting: open the repository's **Security** tab and choose
 **Report a vulnerability**. Don't open a public issue for them.
 
-Say which version you used (`squark --version`, or
+Say which version you used (`oxreact --version`, or
 `<app> --version` for a built app), your platform, and how to reproduce the
 problem. We will reply in the report, and fix what we confirm in the newest
 release.
 
-## What Strange Quark protects, and what it doesn't
+## What Oxreact protects, and what it doesn't
 
-**An app's JavaScript is trusted code.** A Strange Quark app is a native
+**An app's JavaScript is trusted code.** An Oxreact app is a native
 program built from code its author ships. The runtime exposes only the web
-APIs that squark-dom implements, but it is not a sandbox for hostile code
+APIs that oxreact-dom implements, but it is not a sandbox for hostile code
 the way a browser tab is. Don't load untrusted remote scripts into an app.
 
 **`network.allow` is a policy, not a sandbox.** The hosts in
-`squark.config.ts`'s `network.allow` are the only ones `fetch` and
+`oxreact.config.ts`'s `network.allow` are the only ones `fetch` and
 `WebSocket` may reach, which keeps an app to the servers its author meant
 it to use. It does not make running untrusted code safe.
 
@@ -30,16 +30,16 @@ hands over only `http`, `https` and `mailto` URLs.
 
 ## Developer and test hooks
 
-`squark build` disables three developer hooks in the executable it produces.
+`oxreact build` disables three developer hooks in the executable it produces.
 The app loads its own pack, rejects requests for test control, and opens
 external URLs with the platform handler. This applies to the prebuilt
 runtime and to apps with native modules.
 
 To drive a built app from a test harness, build a separate copy with
-`squark build --developer-hooks`, or set `build.developerHooks` to `true`
+`oxreact build --developer-hooks`, or set `build.developerHooks` to `true`
 in its test configuration. The choice lives in the executable and is
-covered by its code signature when signed. The bare `squark-runtime`,
-`squark dev`, and the low-level pack command using a bare runtime also
+covered by its code signature when signed. The bare `oxreact-runtime`,
+`oxreact dev`, and the low-level pack command using a bare runtime also
 provide the following hooks:
 
 - **`--test-control <path>`** opens a local channel that the test
@@ -52,8 +52,8 @@ provide the following hooks:
   named pipe whose access list admits only the current user, which refuses
   remote clients and which another process cannot create first.
 - **A pack argument.** An app given a path as its first argument runs that
-  `.sqpak` or packed binary instead of its own pack.
-- **`SQUARK_OPEN_EXTERNAL_COMMAND`** replaces the program that opens
+  `.oxpak` or packed binary instead of its own pack.
+- **`OXREACT_OPEN_EXTERNAL_COMMAND`** replaces the program that opens
   external links.
 
 Please report unexpected access to these hooks through private vulnerability

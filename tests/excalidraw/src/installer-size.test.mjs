@@ -8,7 +8,7 @@ import test from "node:test";
 import { payloadBytes } from "./installer-size.mjs";
 
 test("installed payload counts files and skips links outside the payload", t => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "sq-footprint-"));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "ox-footprint-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const app = path.join(temp, "app");
   fs.mkdirSync(app);

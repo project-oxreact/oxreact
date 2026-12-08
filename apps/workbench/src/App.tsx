@@ -87,7 +87,7 @@ export function App({ workspace }: { workspace: Workspace }) {
             <path d="M17.5 9.5L14.5 22.5" stroke="#7dd3fc" strokeWidth="2.2" strokeLinecap="round" />
           </svg>
         </span>
-        <span className="wb-title">Strange Quark Workbench</span>
+        <span className="wb-title">Oxreact Workbench</span>
         <span className="wb-subtitle">beacon · in-memory</span>
         <div className="wb-actions">
           <button type="button" data-testid="save" onClick={save} disabled={!workspace.isDirty(active)}>

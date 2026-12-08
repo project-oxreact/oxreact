@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { SquarkDriver } from "./squark-driver.mjs";
+import { OxreactDriver } from "./oxreact-driver.mjs";
 
 const select = (anchor, from, focus, to) => `getSelection().setBaseAndExtent(${anchor},${from},${focus},${to})`;
 const inHost = (from, to) => "e.focus();" + select("e.firstChild", from, "e.firstChild", to);
@@ -47,7 +47,7 @@ const cases = [
 ];
 
 // Chromium's clipboard is read through a field, which ends every line with a
-// line feed, so squark's text is compared the same way.
+// line feed, so oxreact's text is compared the same way.
 const lines = text => text.replace(/\r\n/g, "\n");
 
 // Read raw, the plain text of a copy ends its lines as the platform does. On
@@ -80,7 +80,7 @@ const state = `(() => {
 })()`;
 
 test("copy and cut take the document selection as Chromium does", {
-  skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 90_000,
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
 }, async () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const suffix = process.platform === "win32" ? ".exe" : "";
@@ -90,12 +90,12 @@ test("copy and cut take the document selection as Chromium does", {
   try {
     const blank = "<!doctype html><meta charset=utf-8><body></body>";
     fs.writeFileSync(path.join(work, "index.html"), blank);
-    const pack = path.join(work, "blank.sqpak");
-    execFileSync(process.env.SQUARK_BIN ?? path.join(root, "target/debug/squark" + suffix),
+    const pack = path.join(work, "blank.oxpak");
+    execFileSync(process.env.OXREACT_BIN ?? path.join(root, "target/debug/oxreact" + suffix),
       ["pack", work, "--html", path.join(work, "index.html"), "--out", pack], { timeout: 15_000 });
-    driver = await SquarkDriver.launch({
-      binaryPath: process.env.SQUARK_RUNTIME_BIN ?? path.join(root, "target/debug/squark-runtime" + suffix),
-      args: [pack], width: 800, height: 600, gpuAdapter: process.env.SQUARK_GPU_ADAPTER,
+    driver = await OxreactDriver.launch({
+      binaryPath: process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug/oxreact-runtime" + suffix),
+      args: [pack], width: 800, height: 600, gpuAdapter: process.env.OXREACT_GPU_ADAPTER,
     });
     await driver.waitForIdle(3);
     browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });
@@ -115,7 +115,7 @@ test("copy and cut take the document selection as Chromium does", {
       return { ...result, text: await page.evaluate("document.querySelector('textarea').value") };
     }
 
-    async function inSquark(key, markup, prepare) {
+    async function inOxreact(key, markup, prepare) {
       await driver.request("clipboard.write", {
         items: [{ mime: "text/plain", base64: Buffer.from(seed).toString("base64") }],
       });
@@ -130,7 +130,7 @@ test("copy and cut take the document selection as Chromium does", {
 
     for (const [key, markup, prepare] of cases) {
       const expected = await inChromium(key, markup, prepare);
-      const { html, text, ...actual } = await inSquark(key, markup, prepare);
+      const { html, text, ...actual } = await inOxreact(key, markup, prepare);
       assert.deepEqual({ ...actual, text: lines(text) }, expected, `${key} ${markup} ${prepare}`);
     }
 
@@ -162,10 +162,10 @@ test("copy and cut take the document selection as Chromium does", {
     }
 
     for (const [markup, prepare, text] of raw) {
-      assert.equal((await inSquark("c", markup, prepare)).text, text, `raw ${markup}`);
+      assert.equal((await inOxreact("c", markup, prepare)).text, text, `raw ${markup}`);
     }
 
-    const copied = await inSquark("c", "<p id=a>x <b>bold &amp; <i>it</i></b></p>",
+    const copied = await inOxreact("c", "<p id=a>x <b>bold &amp; <i>it</i></b></p>",
       "getSelection().selectAllChildren(a)");
     assert.match(copied.html, /^<span style="[^"]*font-family:[^"]*">x <\/span><b style="[^"]*font-weight: (700|bold)[^"]*">bold &amp; <i>it<\/i><\/b>$/);
   } finally {

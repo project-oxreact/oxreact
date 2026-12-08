@@ -2,7 +2,7 @@
   "valid": [
     [{"shell": {}}, {"urlSchemes": [], "fileAssociations": [], "singleInstance": false, "windowState": false}],
     [{"shell": {"windowState": true, "singleInstance": true}}, {"urlSchemes": [], "fileAssociations": [], "singleInstance": true, "windowState": true}],
-    [{"shell": {"urlSchemes": ["SQ+Notes"]}}, {"urlSchemes": ["sq+notes"], "fileAssociations": [], "singleInstance": true, "windowState": false}],
+    [{"shell": {"urlSchemes": ["OX+Notes"]}}, {"urlSchemes": ["ox+notes"], "fileAssociations": [], "singleInstance": true, "windowState": false}],
     [{"shell": {"fileAssociations": [{"name": "Notes", "extensions": ["NOTE"], "mimeType": "Application/Vnd.Note", "uti": "org.example.note"}]}}, {"urlSchemes": [], "fileAssociations": [{"name": "Notes", "extensions": ["note"], "mimeType": "application/vnd.note", "uti": "org.example.note", "role": "Viewer"}], "singleInstance": true, "windowState": false}]
   ],
   "invalid": [

@@ -7,10 +7,10 @@ import { join, resolve } from "node:path";
 import { PNG } from "pngjs";
 
 const run = (file, args) => execFileSync(file, args, { timeout: 60_000 });
-const root = mkdtempSync(join(tmpdir(), "sq-intel-jit-"));
+const root = mkdtempSync(join(tmpdir(), "ox-intel-jit-"));
 try {
   const web = join(root, "web");
-  cpSync("crates/squark-host/tests/fixtures/runtime-js-pack", web, { recursive: true });
+  cpSync("crates/oxreact-host/tests/fixtures/runtime-js-pack", web, { recursive: true });
   const frame = join(web, "frame.js");
   writeFileSync(frame, `function sum(n) {
   let value = 0;
@@ -23,7 +23,7 @@ for (let i = 0; i < 5000; i++) {
 ` + readFileSync(frame, "utf8"));
 
   const app = join(root, "Probe.app");
-  run(resolve("target/debug/squark"), ["pack", web, "--binary", app, "--runtime", resolve("target/debug/squark-runtime")]);
+  run(resolve("target/debug/oxreact"), ["pack", web, "--binary", app, "--runtime", resolve("target/debug/oxreact-runtime")]);
   const main = join(app, "Contents/MacOS/Probe");
   assert.equal(run("lipo", ["-archs", main]).toString().trim(), "x86_64");
   const entitlements = join(root, "jit.plist");

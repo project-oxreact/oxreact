@@ -4,7 +4,7 @@
 // use the same build. The baselines and WPT expectations are tied to it.
 //
 // Order:
-//   1. SQUARK_CHROMIUM_PATH (CI sets it from this script's --path output)
+//   1. OXREACT_CHROMIUM_PATH (CI sets it from this script's --path output)
 //   2. the Chromium that `playwright-core` pins (revision from its browsers.json)
 //   3. the system Chromium/Chrome, as a last resort
 //
@@ -21,7 +21,7 @@ const require = createRequire(import.meta.url);
 export function chromiumRenderOptions({
   headless = true,
   classicScrollbars = false,
-  visibleScrollbars = process.env.SQUARK_VISIBLE_SCROLLBARS !== "0",
+  visibleScrollbars = process.env.OXREACT_VISIBLE_SCROLLBARS !== "0",
 } = {}) {
   return {
     headless,
@@ -80,7 +80,7 @@ export const SYSTEM_CANDIDATES = [
 export function findChromiumPath({ allowSystem = true } = {}) {
   const pinned = playwrightChromiumPath();
   const candidates = [
-    process.env.SQUARK_CHROMIUM_PATH,
+    process.env.OXREACT_CHROMIUM_PATH,
     pinned,
     ...(allowSystem ? SYSTEM_CANDIDATES : []),
   ].filter(Boolean);
@@ -92,7 +92,7 @@ export function findChromiumPath({ allowSystem = true } = {}) {
   }
   throw new Error(
     `Could not find the reference Chromium. Checked: ${candidates.join(", ")}. ` +
-      "Run `node node_modules/playwright-core/cli.js install chromium` or set SQUARK_CHROMIUM_PATH.",
+      "Run `node node_modules/playwright-core/cli.js install chromium` or set OXREACT_CHROMIUM_PATH.",
   );
 }
 

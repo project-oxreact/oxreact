@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Sorts window names into the areas of docs/architecture.md §11, plus one
 // for the device and platform APIs it does not cover. This only decides where a name is listed on the page;
-// whether it is defined comes from squark-dom itself.
+// whether it is defined comes from oxreact-dom itself.
 
 /** The first area whose patterns match a name gets it. */
 export const AREAS = [

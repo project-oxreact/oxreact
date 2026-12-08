@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Stages built Rust binaries (`squark` and `squark-runtime`) into the npm platform
+// Stages built Rust binaries (`oxreact` and `oxreact-runtime`) into the npm platform
 // packages, syncs versions and LICENSE copies, and writes a JSON pack manifest.
 //
 // Usage:
@@ -34,9 +34,9 @@ function runtimeSourcePin(targetDir, version) {
   const file = path.join(dir, "runtime-source.json");
   const bytes = fs.readFileSync(file);
   const pin = JSON.parse(bytes);
-  const name = `squark-runtime-source-${version}.tar.gz`;
+  const name = `oxreact-runtime-source-${version}.tar.gz`;
   const archive = path.join(dir, name);
-  const url = `https://github.com/project-strange-quark/strange-quark/releases/download/v${version}/${name}`;
+  const url = `https://github.com/project-oxreact/oxreact/releases/download/v${version}/${name}`;
   if (pin.format !== 1 || pin.version !== version || pin.url !== url ||
       fs.statSync(archive).size !== pin.size || sha256File(archive) !== pin.sha256 ||
       fs.readFileSync(archive + ".sha256", "utf8").trimEnd() !== `${pin.sha256}  ${name}`) {
@@ -92,7 +92,7 @@ export function stagePackages({
   const notices = fs.readFileSync(path.join(repoRoot, "THIRD_PARTY_NOTICES.txt"), "utf8");
 
   const mainPkg = JSON.parse(
-    fs.readFileSync(path.join(repoRoot, "packages/strange-quark/package.json"), "utf8"),
+    fs.readFileSync(path.join(repoRoot, "packages/oxreact/package.json"), "utf8"),
   );
   const resolvedVersion = version ?? mainPkg.version;
   if (!isValidSemver(resolvedVersion)) {
@@ -115,8 +115,8 @@ export function stagePackages({
   const sourcePin = runtimeSourcePin(targetDir, resolvedVersion);
   const manifestPackages = [];
 
-  // 1. JS packages (`strange-quark`, `@strange-quark/vite-plugin` and
-  //    `@strange-quark/tauri`).
+  // 1. JS packages (`oxreact`, `@oxreact/vite-plugin` and
+  //    `@oxreact/tauri`).
   for (const jsPkg of JS_PACKAGES) {
     const srcDir = path.join(repoRoot, jsPkg.dir);
     const distDir = path.join(srcDir, "dist");
@@ -131,7 +131,7 @@ export function stagePackages({
     fs.mkdirSync(outDir, { recursive: true });
     const pkg = JSON.parse(fs.readFileSync(path.join(srcDir, "package.json"), "utf8"));
     pkg.version = resolvedVersion;
-    if (jsPkg.packageName === "strange-quark") {
+    if (jsPkg.packageName === "oxreact") {
       // Inject exact-version optionalDependencies at stage time so the
       // workspace manifest stays `npm ci`-compatible before packages publish.
       pkg.optionalDependencies = expectedOptDeps;
@@ -152,7 +152,7 @@ export function stagePackages({
     });
   }
 
-  // 2. Platform binary packages (`@strange-quark/cli-<os>-<cpu>`).
+  // 2. Platform binary packages (`@oxreact/cli-<os>-<cpu>`).
   const missingPlatforms = [];
   const targetsToProcess = platformFilter
     ? PLATFORM_TARGETS.filter((t) => t.id === platformFilter)
@@ -209,7 +209,7 @@ export function stagePackages({
   if ((requireAll || platformFilter) && missingPlatforms.length > 0) {
     throw new Error(
       `Missing dist binaries for platform(s): ${missingPlatforms.join(", ")}. ` +
-        `Expected squark and squark-runtime under ${targetDir}/<triple>/dist/ (or ${targetDir}/dist/ for host).`,
+        `Expected oxreact and oxreact-runtime under ${targetDir}/<triple>/dist/ (or ${targetDir}/dist/ for host).`,
     );
   }
 

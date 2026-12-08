@@ -65,9 +65,9 @@ export async function runCanvasWpt({
   filter = null,
   outPath = null,
   timeoutMs = 30_000,
-  squarkBin,
+  oxreactBin,
   runtimeBin,
-  gpuAdapter = process.env.SQUARK_GPU_ADAPTER ?? null,
+  gpuAdapter = process.env.OXREACT_GPU_ADAPTER ?? null,
   env = null,
 } = {}) {
   const casesPath = path.join(__dirname, "cases.json");
@@ -78,19 +78,19 @@ export async function runCanvasWpt({
 
   let summary;
   if (engine === "native") {
-    const bins = nativeBinaries({ squarkBin, runtimeBin });
+    const bins = nativeBinaries({ oxreactBin, runtimeBin });
     if (bins.missing) {
       summary = {
         ...summarize("native", cases, []),
         status: "blocked",
-        reason: "Build squark and squark-runtime before running native Canvas WPT",
+        reason: "Build oxreact and oxreact-runtime before running native Canvas WPT",
       };
     } else {
       const results = await runNativeCases({
         cases,
         stage: stageCanvas,
         expected,
-        squarkBin: bins.squarkBin,
+        oxreactBin: bins.oxreactBin,
         runtimeBin: bins.runtimeBin,
         gpuAdapter,
         env,

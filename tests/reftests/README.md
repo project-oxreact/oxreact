@@ -2,7 +2,7 @@
 # Reftests
 
 Each case is an HTML page rendered by the pinned Chromium
-(`scripts/chromium-path.mjs`) and by Strange Quark, and the two images are
+(`scripts/chromium-path.mjs`) and by Oxreact, and the two images are
 compared. Chromium's renders are committed under `tests/results/<suite>/expected/`.
 The suites, named by their directories under `cases/`:
 
@@ -18,7 +18,7 @@ The suites, named by their directories under `cases/`:
 | `motion` | 1 | A CSS animation case. |
 
 `node tests/reftests/src/cli.mjs --suite <suite> --mode compare` renders a
-suite with Strange Quark and compares it with the baselines; `--filter`,
-`--squark-bin`, `--runtime` and `--gpu-adapter` narrow or point the run. The
+suite with Oxreact and compares it with the baselines; `--filter`,
+`--oxreact-bin`, `--runtime` and `--gpu-adapter` narrow or point the run. The
 default mode, `--mode chromium`, re-renders the baselines into
 `tests/results/` instead, so run it only to update them, on Linux.

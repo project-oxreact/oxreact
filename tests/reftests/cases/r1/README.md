@@ -25,7 +25,7 @@ against headless Chromium (`/usr/bin/chromium`) with bundled fonts under
 # Regenerate Chromium expected PNGs and inline geometry baselines
 timeout 180 node tests/reftests/src/cli.mjs --suite r1 --mode chromium
 
-# Compare squark screenshot against expected PNGs
+# Compare oxreact screenshot against expected PNGs
 timeout 300 node tests/reftests/src/cli.mjs --suite r1 --mode compare
 ```
 
@@ -39,7 +39,7 @@ screenshot that directory with both renderers:
 
 ```bash
 node -e 'const katex = require("katex"); console.log(`<!DOCTYPE html><link rel="stylesheet" href="katex.min.css">${katex.renderToString("\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}", { displayMode: true, output: "html" })}`)' > /tmp/katex/index.html
-timeout 60 cargo run -p squark-cli -- screenshot /tmp/katex --out /tmp/katex-squark.png
+timeout 60 cargo run -p oxreact-cli -- screenshot /tmp/katex --out /tmp/katex-oxreact.png
 ```
 
 and take the Chromium screenshot of the same page with the pinned Chromium

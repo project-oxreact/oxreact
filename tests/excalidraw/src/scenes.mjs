@@ -67,7 +67,7 @@ export async function renderScenes({ check = false, timeoutMs = 120_000 } = {}) 
 
   const results = [];
   for (const scene of scenes) {
-    const profile = scratchTempDir(repoRoot, "squark-scene-profile-");
+    const profile = scratchTempDir(repoRoot, "oxreact-scene-profile-");
     let driver = null;
     try {
       driver = await ChromiumExcalidraw.launch({ buildDir, userDataDir: profile });
@@ -179,7 +179,7 @@ export async function renderNativeScenes({
   fs.mkdirSync(outputDir, { recursive: true });
   const results = [];
   for (const scene of scenes) {
-    const xdgDataHome = scratchTempDir(repoRoot, "squark-scene-xdg-");
+    const xdgDataHome = scratchTempDir(repoRoot, "oxreact-scene-xdg-");
     const actualPath = path.join(outputDir, `${scene.id}.png`);
     const diffPath = path.join(outputDir, `${scene.id}.diff.png`);
     const metaPath = path.join(outputDir, `${scene.id}.json`);

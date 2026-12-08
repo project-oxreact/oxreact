@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// The committed page must be what the code describes. Needs squark-dom
-// built (npm run build --workspace @strange-quark/dom).
+// The committed page must be what the code describes. Needs oxreact-dom
+// built (npm run build --workspace @oxreact/dom).
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

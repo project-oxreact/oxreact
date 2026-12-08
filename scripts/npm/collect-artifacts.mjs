@@ -6,7 +6,7 @@
 //   node scripts/npm/collect-artifacts.mjs <artifacts-dir> [--target-dir <dir>]
 //
 // The workflow downloads each platform's binaries into
-// <artifacts-dir>/bin-<platform id>/ (squark and squark-runtime, with .exe on
+// <artifacts-dir>/bin-<platform id>/ (oxreact and oxreact-runtime, with .exe on
 // Windows). This copies them to <target-dir>/<rust triple>/dist/ and makes
 // them executable again, since artifact archives drop the mode bits.
 

@@ -7,7 +7,7 @@
 // Usage (inside the nested Hyprland that scripts/nested-hyprland.sh starts;
 // scripts/measure-excalidraw.sh --typing runs it):
 //   node tests/excalidraw/src/typing-driver.mjs excalidraw <packed-excalidraw> <output-dir>
-//   node tests/excalidraw/src/typing-driver.mjs textarea <squark-runtime> <output-dir> <textarea.sqpak>
+//   node tests/excalidraw/src/typing-driver.mjs textarea <oxreact-runtime> <output-dir> <textarea.oxpak>
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { SquarkDriver, keyToCode } from "../../compat/src/squark-driver.mjs";
+import { OxreactDriver, keyToCode } from "../../compat/src/oxreact-driver.mjs";
 import { NativeExcalidraw } from "./flow/drivers.mjs";
 import { TYPING_HOLD_MS, summarizeTypingRun, typingSchedule, typingText } from "./typing.mjs";
 
@@ -28,9 +28,9 @@ const work = path.resolve(output);
 fs.mkdirSync(work, { recursive: true });
 const timelinePath = path.join(work, "timeline.json");
 fs.rmSync(timelinePath, { force: true });
-process.env.SQUARK_FRAME_TIMELINE = timelinePath;
+process.env.OXREACT_FRAME_TIMELINE = timelinePath;
 // Typing runs at the display's own cadence.
-delete process.env.SQUARK_FRAME_TIMELINE_HZ;
+delete process.env.OXREACT_FRAME_TIMELINE_HZ;
 const xdg = fs.mkdtempSync(path.join(work, "xdg-"));
 const loadAverage = () => os.loadavg().slice(0, 3);
 const text = typingText();
@@ -72,7 +72,7 @@ try {
     );
     readText = `document.querySelector("textarea.excalidraw-wysiwyg")?.value ?? null`;
   } else {
-    control = await SquarkDriver.launch({
+    control = await OxreactDriver.launch({
       binaryPath: path.resolve(binary),
       args: [path.resolve(pack)],
       headless: false,

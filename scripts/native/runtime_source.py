@@ -14,7 +14,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-DOM = Path("packages/@strange-quark/dom")
+DOM = Path("packages/@oxreact/dom")
 STYLO = Path("vendor/stylo/properties")
 PROPERTIES = ("properties.rs", "css-properties.json", "css-properties.html")
 INPUTS = (
@@ -84,12 +84,12 @@ def sha256(path):
 
 def build(revision, destination):
     commit = git("rev-parse", "--verify", revision + "^{commit}").decode().strip()
-    version = json.loads(git("show", commit + ":packages/strange-quark/package.json"))["version"]
+    version = json.loads(git("show", commit + ":packages/oxreact/package.json"))["version"]
     lock = json.loads(git("show", commit + ":package-lock.json"))
     workspace = tomllib.loads(git("show", commit + ":Cargo.toml").decode())
     vendors = [patch["path"] for patch in workspace["patch"]["crates-io"].values()]
     typescript = lock["packages"]["node_modules/typescript"]["version"]
-    name = f"squark-runtime-source-{version}"
+    name = f"oxreact-runtime-source-{version}"
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination) as workdir:
         work = Path(workdir)
@@ -104,7 +104,7 @@ def build(revision, destination):
                 path = manifest.parent / test.get("path", f"tests/{test['name']}.rs")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(git("show", f"{commit}:{path.relative_to(source).as_posix()}"))
-        json_file(source / "squark-runtime-source.json", {
+        json_file(source / "oxreact-runtime-source.json", {
             "format": 1, "version": version, "commit": commit, "typescript": typescript,
         })
         compile_dom(source, source / DOM / "dist", typescript)
@@ -124,7 +124,7 @@ def build(revision, destination):
         descriptor = work / "runtime-source.json"
         json_file(descriptor, {
             "format": 1, "version": version,
-            "url": f"https://github.com/project-strange-quark/strange-quark/releases/download/v{version}/{archive.name}",
+            "url": f"https://github.com/project-oxreact/oxreact/releases/download/v{version}/{archive.name}",
             "size": archive.stat().st_size, "sha256": digest,
         })
         size = archive.stat().st_size
@@ -139,8 +139,8 @@ def check(archive, cli=None):
         extracted = work / "extracted"
         extract(archive, extracted)
         source, = extracted.iterdir()
-        manifest = json.loads((source / "squark-runtime-source.json").read_text())
-        if manifest["format"] != 1 or source.name != f"squark-runtime-source-{manifest['version']}":
+        manifest = json.loads((source / "oxreact-runtime-source.json").read_text())
+        if manifest["format"] != 1 or source.name != f"oxreact-runtime-source-{manifest['version']}":
             raise ValueError("runtime source format or version mismatch")
         generated = work / "generator/debug/build/stylo/out"
         generate_properties(source, generated)
@@ -167,21 +167,21 @@ def build_app(cli, source, app):
     (native / "src").mkdir(parents=True)
     (app / "web").mkdir()
     (app / "web/index.html").write_text("<!doctype html><title>Native source check</title>")
-    json_file(app / "squark.config.json", {
+    json_file(app / "oxreact.config.json", {
         "name": "source-check", "build": {"distDir": "web"},
-        "native": {"crate": "native", "modules": ["sample"], "squarkSource": str(source)},
+        "native": {"crate": "native", "modules": ["sample"], "oxreactSource": str(source)},
     })
     (native / "Cargo.toml").write_text(
         '[package]\nname = "source-check-native"\nversion = "0.1.0"\nedition = "2024"\n'
-        '[dependencies]\nsquark-native = { path = '
-        + json.dumps(str(source / "crates/squark-native")) + ' }\n', encoding="utf-8")
+        '[dependencies]\noxreact-native = { path = '
+        + json.dumps(str(source / "crates/oxreact-native")) + ' }\n', encoding="utf-8")
     (native / "src/lib.rs").write_text(
-        'use squark_native::{export, handlers, Module};\n'
+        'use oxreact_native::{export, handlers, Module};\n'
         '#[export] fn echo(value: String) -> String { value }\n'
         'pub fn modules() -> Vec<Module> { vec![Module::new("sample").commands(handlers![echo])] }\n',
         encoding="utf-8")
     env = os.environ.copy()
-    for key in ("SQUARK_SOURCE_DIR", "SQUARK_RUNTIME_BIN", "SQUARK_BIN"):
+    for key in ("OXREACT_SOURCE_DIR", "OXREACT_RUNTIME_BIN", "OXREACT_BIN"):
         env.pop(key, None)
     env["PYTHON3"] = str(app / "no-stylo-python")
     subprocess.run([cli, "build", "--no-installer", "--skip-app-build"], cwd=app, env=env, check=True, timeout=5400)
@@ -193,7 +193,7 @@ if __name__ == "__main__":
     parser.add_argument("--revision", default="HEAD", help="release commit or tag")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "target/native-source")
     parser.add_argument("--check", metavar="ARCHIVE", type=Path, help="regenerate and compare the archived inputs")
-    parser.add_argument("--build-app", type=Path, metavar="SQUARK", help="also compile a module app using the extracted source")
+    parser.add_argument("--build-app", type=Path, metavar="OXREACT", help="also compile a module app using the extracted source")
     args = parser.parse_args()
     if args.build_app and not args.check:
         parser.error("--build-app requires --check")

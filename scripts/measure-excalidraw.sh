@@ -4,9 +4,9 @@
 # in a user scope with maximum CPU weight because the machine may be shared with
 # other builds, and the windowed numbers are only meaningful when this process
 # is not starved. Each measurement records the load average next to its result.
-# It packs Excalidraw fresh onto target/dist/squark-runtime first.
+# It packs Excalidraw fresh onto target/dist/oxreact-runtime first.
 #
-#   SQUARK_WINDOW_TESTS=1 is set by default (every measurement opens windows).
+#   OXREACT_WINDOW_TESTS=1 is set by default (every measurement opens windows).
 #   With no flag it runs all four; flags select some of them.
 #   --startup runs only the 5-run windowed startup measurement.
 #   --pan runs the validated nested-Hyprland 1,000-element Excalidraw pan
@@ -32,10 +32,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-if [ "${SQUARK_MEASURE_SCOPE:-}" != "1" ] && command -v systemd-run >/dev/null 2>&1; then
+if [ "${OXREACT_MEASURE_SCOPE:-}" != "1" ] && command -v systemd-run >/dev/null 2>&1; then
   exec systemd-run --user --scope -q -p CPUWeight=10000 \
-    env SQUARK_MEASURE_SCOPE=1 SQUARK_WINDOW_TESTS="${SQUARK_WINDOW_TESTS:-1}" "${ROOT_DIR}/scripts/measure-excalidraw.sh" "$@"
+    env OXREACT_MEASURE_SCOPE=1 OXREACT_WINDOW_TESTS="${OXREACT_WINDOW_TESTS:-1}" "${ROOT_DIR}/scripts/measure-excalidraw.sh" "$@"
 fi
 
-export SQUARK_WINDOW_TESTS="${SQUARK_WINDOW_TESTS:-1}"
+export OXREACT_WINDOW_TESTS="${OXREACT_WINDOW_TESTS:-1}"
 exec node tests/excalidraw/src/measure.mjs "$@"

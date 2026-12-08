@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Tests for the @strange-quark/wpt runner using upstream resources/testharness.js
-// and parse5 HTML fixture construction through squark-dom.
+// Tests for the @oxreact/wpt runner using upstream resources/testharness.js
+// and parse5 HTML fixture construction through oxreact-dom.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -54,7 +54,7 @@ test("upstream testharness.js supports promise_test, async_test, add_cleanup, an
   assert.equal(res.failed, 0, JSON.stringify(res.failures, null, 2));
 });
 
-test("authored HTML fixtures are built via parse5 through squark-dom API", async () => {
+test("authored HTML fixtures are built via parse5 through oxreact-dom API", async () => {
   const res = await runWptCase("synthetic-fixture.html", {
     source: `<!DOCTYPE html>
       <html>
@@ -76,7 +76,7 @@ test("authored HTML fixtures are built via parse5 through squark-dom API", async
               assert_equals(div.firstChild.data, " note ");
               assert_equals(div.lastChild.localName, "span");
               assert_equals(div.lastChild.textContent, "hello");
-            }, "parse5 builds DOM fixture through squark-dom");
+            }, "parse5 builds DOM fixture through oxreact-dom");
           </script>
         </body>
       </html>`,
@@ -87,7 +87,7 @@ test("authored HTML fixtures are built via parse5 through squark-dom API", async
 });
 
 test("failing subtests report status, message, and missingFeature annotation", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-wpt-fail-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-wpt-fail-"));
   try {
     fs.writeFileSync(
       path.join(tmpDir, "fail.any.js"),

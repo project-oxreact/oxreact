@@ -4,28 +4,28 @@
   "trailer": {
     "pack_offset": 4096,
     "pack_len": 5861,
-    "pack_crc32": 369585119,
+    "pack_crc32": 1168337436,
     "crc_valid": true
   },
   "pack": {
     "entry_count": 8,
     "strings_offset": 288,
-    "strings_len": 137,
+    "strings_len": 139,
     "data_offset": 448,
     "total_bytes": 5861,
-    "crc32": 369585119,
+    "crc32": 1168337436,
     "entries": [
       {
-        "path": "/__squark/document.bin",
-        "path_hash": 11784159679018408988,
+        "path": "/__oxreact/document.bin",
+        "path_hash": 8775614409086811609,
         "mime": "application/octet-stream",
         "mime_id": 0,
         "data_off": 0,
         "data_len": 4256
       },
       {
-        "path": "/__squark/manifest.json",
-        "path_hash": 4379351130537465409,
+        "path": "/__oxreact/manifest.json",
+        "path_hash": 13269911609281817650,
         "mime": "application/json",
         "mime_id": 4,
         "data_off": 4256,

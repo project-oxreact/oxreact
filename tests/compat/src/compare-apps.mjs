@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Cross-engine app compatibility runner:
-// Builds an app via `squark build`, runs its shared interaction script on both
-// ChromiumDriver and SquarkDriver (headless native binary via --test-control),
+// Builds an app via `oxreact build`, runs its shared interaction script on both
+// ChromiumDriver and OxreactDriver (headless native binary via --test-control),
 // verifies exact DOM state equality at every checkpoint, and compares every
 // screenshot at the app screenshot tolerance (maxChannelDelta: 8, maxDiffRatio: 0.005).
 
@@ -15,7 +15,7 @@ import { comparePngBuffers } from "../../reftests/src/compare.mjs";
 import { launchable } from "../../excalidraw/src/build.mjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
 import { LIBRARY_APPS } from "./library-apps.mjs";
-import { SquarkDriver } from "./squark-driver.mjs";
+import { OxreactDriver } from "./oxreact-driver.mjs";
 import { runFramePreviewScript } from "./scripts/frame-preview.mjs";
 import { runCounterScript } from "./scripts/counter.mjs";
 import { runShadcnScript } from "./scripts/shadcn.mjs";
@@ -65,12 +65,12 @@ export function expandAppNames(names, libraryApps = LIBRARY_APPS) {
   return names.flatMap((name) => (name === "library" ? Object.keys(libraryApps) : [name]));
 }
 
-function defaultSquarkBin() {
-  return process.env.SQUARK_BIN || path.join(repoRoot, "target/debug/squark");
+function defaultOxreactBin() {
+  return process.env.OXREACT_BIN || path.join(repoRoot, "target/debug/oxreact");
 }
 
 function defaultRuntimeBin() {
-  return process.env.SQUARK_RUNTIME_BIN || path.join(repoRoot, "target/debug/squark-runtime");
+  return process.env.OXREACT_RUNTIME_BIN || path.join(repoRoot, "target/debug/oxreact-runtime");
 }
 
 export async function compareAppAcrossEngines(options) {
@@ -88,9 +88,9 @@ export async function compareAppAcrossEngines(options) {
 async function compareApp({
   appName,
   scriptFn = null,
-  squarkBin = defaultSquarkBin(),
+  oxreactBin = defaultOxreactBin(),
   runtimeBin = defaultRuntimeBin(),
-  gpuAdapter = process.env.SQUARK_GPU_ADAPTER || "auto",
+  gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
   headless = true,
   width = APPS[appName]?.width ?? 800,
   height = APPS[appName]?.height ?? 600,
@@ -111,9 +111,9 @@ async function compareApp({
   const nativeBinary = path.join(buildOutDir, `${appName}-native`);
   if (fs.existsSync(nativeBinary)) fs.rmSync(nativeBinary);
 
-  // 1. Build the unmodified React app + pack + append to real squark-runtime via `squark build`.
+  // 1. Build the unmodified React app + pack + append to real oxreact-runtime via `oxreact build`.
   execFileSync(
-    squarkBin,
+    oxreactBin,
     ["build", "--no-installer", appDir, "--developer-hooks", "--runtime", runtimeBin, "--out", nativeBinary],
     { encoding: "utf8", timeout: 120_000, maxBuffer: 32 * 1024 * 1024 },
   );
@@ -127,9 +127,9 @@ async function compareApp({
   fs.mkdirSync(expectedDir, { recursive: true });
   fs.mkdirSync(actualDir, { recursive: true });
 
-  // 2. Run the interaction script in the built native binary via SquarkDriver first so
+  // 2. Run the interaction script in the built native binary via OxreactDriver first so
   // windowed runs can report the compositor's actual viewport/DPR to Chromium.
-  const squarkDriver = await SquarkDriver.launch({
+  const oxreactDriver = await OxreactDriver.launch({
     binaryPath: launchable(nativeBinary).executable,
     width,
     height,
@@ -138,15 +138,15 @@ async function compareApp({
     headless,
     timeoutMs,
   });
-  let squarkResult = null;
-  let squarkError = null;
+  let oxreactResult = null;
+  let oxreactError = null;
   let effectiveWidth = width;
   let effectiveHeight = height;
   let effectiveDpr = dpr;
   try {
     if (!headless) {
-      await squarkDriver.waitForIdle(2);
-      const dims = await squarkDriver.eval(
+      await oxreactDriver.waitForIdle(2);
+      const dims = await oxreactDriver.eval(
         `({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio })`,
       );
       if (dims && dims.width > 0 && dims.height > 0 && dims.dpr > 0) {
@@ -155,12 +155,12 @@ async function compareApp({
         effectiveDpr = dims.dpr;
       }
     }
-    squarkResult = await runScript(squarkDriver, { screenshotDir: actualDir });
+    oxreactResult = await runScript(oxreactDriver, { screenshotDir: actualDir });
   } catch (err) {
-    squarkError = err?.message || String(err);
+    oxreactError = err?.message || String(err);
   } finally {
-    await squarkDriver.close();
-    diagnostics.runtimeStderr = squarkDriver.stderrText().trimEnd().slice(-4096);
+    await oxreactDriver.close();
+    diagnostics.runtimeStderr = oxreactDriver.stderrText().trimEnd().slice(-4096);
   }
 
   // 3. Run the exact same interaction script in headless Chromium at matching viewport/DPR.
@@ -180,13 +180,13 @@ async function compareApp({
     await chromiumDriver.close();
   }
 
-  if (squarkError) {
+  if (oxreactError) {
     return {
       app: appName,
       mode: modeTag,
       viewport: { width: effectiveWidth, height: effectiveHeight, dpr: effectiveDpr },
       pass: false,
-      error: squarkError,
+      error: oxreactError,
       checkpointsTotal: chromiumResult.checkpoints.length,
       checkpointsPassed: 0,
       checkpointsExactMatch: false,
@@ -200,13 +200,13 @@ async function compareApp({
   const checkpointResults = [];
   let checkpointsPassed = 0;
   assert.equal(
-    squarkResult.checkpoints.length,
+    oxreactResult.checkpoints.length,
     chromiumResult.checkpoints.length,
     `checkpoint count mismatch in ${appName}`,
   );
   for (let i = 0; i < chromiumResult.checkpoints.length; i++) {
     const exp = chromiumResult.checkpoints[i];
-    const act = squarkResult.checkpoints[i];
+    const act = oxreactResult.checkpoints[i];
     let exact = false;
     let reason = null;
     try {
@@ -225,8 +225,8 @@ async function compareApp({
   const screenshotResults = [];
   let screenshotsPassed = 0;
   for (const [name, expectedPath] of Object.entries(chromiumResult.screenshots)) {
-    const actualPath = squarkResult.screenshots[name];
-    assert.ok(actualPath && fs.existsSync(actualPath), `missing Squark screenshot for ${name}`);
+    const actualPath = oxreactResult.screenshots[name];
+    assert.ok(actualPath && fs.existsSync(actualPath), `missing Oxreact screenshot for ${name}`);
     const cmp = comparePngBuffers(
       fs.readFileSync(expectedPath),
       fs.readFileSync(actualPath),
@@ -272,9 +272,9 @@ async function compareApp({
 function parseArgs(argv) {
   const opts = {
     apps: Object.keys(REACT_APPS),
-    squarkBin: defaultSquarkBin(),
+    oxreactBin: defaultOxreactBin(),
     runtimeBin: defaultRuntimeBin(),
-    gpuAdapter: process.env.SQUARK_GPU_ADAPTER || "auto",
+    gpuAdapter: process.env.OXREACT_GPU_ADAPTER || "auto",
     headless: true,
     strict: true,
     summary: null,
@@ -282,7 +282,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--apps" && argv[i + 1]) opts.apps = expandAppNames(argv[++i].split(",").filter(Boolean));
-    else if (a === "--squark-bin" && argv[i + 1]) opts.squarkBin = argv[++i];
+    else if (a === "--oxreact-bin" && argv[i + 1]) opts.oxreactBin = argv[++i];
     else if (a === "--runtime" && argv[i + 1]) opts.runtimeBin = argv[++i];
     else if (a === "--gpu-adapter" && argv[i + 1]) opts.gpuAdapter = argv[++i];
     else if (a === "--windowed") opts.headless = false;
@@ -302,7 +302,7 @@ if (isMain) {
     try {
       res = await compareAppAcrossEngines({
         appName,
-        squarkBin: opts.squarkBin,
+        oxreactBin: opts.oxreactBin,
         runtimeBin: opts.runtimeBin,
         gpuAdapter: opts.gpuAdapter,
         headless: opts.headless,

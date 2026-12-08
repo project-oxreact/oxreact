@@ -15,7 +15,7 @@ import { readPeImports } from "./pe.mjs";
 
 /**
  * The Windows DLLs the runtime imports, lower-cased, with what it uses each
- * for. The list is what the published 0.2.0 squark-runtime.exe imports on
+ * for. The list is what the published 0.2.0 oxreact-runtime.exe imports on
  * x86-64 and ARM64, less the Visual C++ runtime. All are in System32 on
  * Windows 10 and later. A new import fails the check until it is added here
  * with the reason it is part of Windows.

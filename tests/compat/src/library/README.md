@@ -9,7 +9,7 @@ export default {
   name: "lib-redux",          // the module's file name, without .mjs
   dir: "apps/lib-redux",      // the app, an npm workspace under apps/
   libraries: ["redux", "react-redux"],
-  script: runReduxScript,      // runs unchanged on ChromiumDriver and SquarkDriver
+  script: runReduxScript,      // runs unchanged on ChromiumDriver and OxreactDriver
 };
 ```
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Measures the save-to-update leg of `squark dev` against a real Vite server:
+// Measures the save-to-update leg of `oxreact dev` against a real Vite server:
 //
 //   save -> Vite watcher -> transform -> HMR update on the WebSocket
 //   save -> the updated module fetched over HTTP (what the dev loader does)
@@ -12,7 +12,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { startDevServer } from "@strange-quark/vite-plugin/launcher";
+import { startDevServer } from "@oxreact/vite-plugin/launcher";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(__dirname, "../../..");
@@ -100,7 +100,7 @@ async function openHmrSocket(hmr) {
 export async function measureDevLoop({
   appName = "counter",
   iterations = 5,
-  workRoot = path.join(repoRoot, "target/squark-dev/measure"),
+  workRoot = path.join(repoRoot, "target/oxreact-dev/measure"),
   reportPath = null,
 } = {}) {
   const appDir = path.join(workRoot, `app-${process.pid}`);
@@ -140,7 +140,7 @@ export async function measureDevLoop({
     const hmrSamples = [];
     const moduleSamples = [];
     for (let i = 0; i < iterations; i += 1) {
-      const marker = `SQUARK_HMR_${process.pid}_${i}`;
+      const marker = `OXREACT_HMR_${process.pid}_${i}`;
       const started = performance.now();
       fs.writeFileSync(sourcePath, pristine.replace("Counter", `Counter ${marker}`));
 
@@ -155,7 +155,7 @@ export async function measureDevLoop({
 
       const timestamp = update.updates[0].timestamp;
       const updated = await (
-        await fetch(new URL(`/src/App.tsx?t=${timestamp}&squark=${i}`, handle.url))
+        await fetch(new URL(`/src/App.tsx?t=${timestamp}&oxreact=${i}`, handle.url))
       ).text();
       const fetched = performance.now();
       if (!updated.includes(marker)) {
@@ -197,14 +197,14 @@ export async function measureDevLoop({
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const report = await measureDevLoop({
-    iterations: Number(process.env.SQUARK_DEV_ITERATIONS ?? 5),
-    reportPath: path.join(repoRoot, "target/squark-dev/measure.json"),
+    iterations: Number(process.env.OXREACT_DEV_ITERATIONS ?? 5),
+    reportPath: path.join(repoRoot, "target/oxreact-dev/measure.json"),
   });
   console.log(
     `dev-loop/${report.app}: save -> hmr update p50 ${report.saveToHmrUpdateMs.p50} ms ` +
       `(max ${report.saveToHmrUpdateMs.max}); save -> updated module p50 ` +
       `${report.saveToUpdatedModuleMs.p50} ms (max ${report.saveToUpdatedModuleMs.max})`,
   );
-  console.log(`report: target/squark-dev/measure.json`);
+  console.log(`report: target/oxreact-dev/measure.json`);
   console.log(`save -> presented frame: not measurable yet (${report.presentedFrame.reason})`);
 }

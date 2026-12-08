@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { SquarkDriver } from "../../compat/src/squark-driver.mjs";
+import { OxreactDriver } from "../../compat/src/oxreact-driver.mjs";
 import { STATE_PROBE } from "./flow/state.mjs";
 import {
   buildDir,
@@ -40,7 +40,7 @@ const resultPath = path.join(
 );
 const distDir = path.join(repoRoot, "dist");
 const binaryPath = path.join(distDir, "excalidraw");
-const runtimePath = path.join(repoRoot, `target/dist/squark-runtime${exe}`);
+const runtimePath = path.join(repoRoot, `target/dist/oxreact-runtime${exe}`);
 const sizeLimitBytes = 150 * 1024 * 1024;
 // The submodule checkout can be tagless (shallow clone); this is the commit
 // v0.18.1 resolves to, the same one .github/workflows/ci.yml pins.
@@ -110,11 +110,11 @@ const report = {
     matchesTag: false,
   },
   build: {
-    command: `squark build${withInstaller ? "" : " --no-installer"} vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/squark-runtime --config apps/excalidraw/squark.config.ts --out dist/excalidraw`,
+    command: `oxreact build${withInstaller ? "" : " --no-installer"} vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/oxreact-runtime --config apps/excalidraw/oxreact.config.ts --out dist/excalidraw`,
     appBuildCommand: skipAppBuild
       ? "skipped (--skip-app-build): packed the existing vendor/excalidraw/excalidraw-app/build"
       : "npx --yes yarn@1.22.22 --ignore-engines --cwd vendor/excalidraw/excalidraw-app vite build",
-    runtimeBuildCommand: "cargo build --profile dist -p squark-host --bin squark-runtime",
+    runtimeBuildCommand: "cargo build --profile dist -p oxreact-host --bin oxreact-runtime",
     runtimeBuildDurationMs: null,
     appAndPackDurationMs: null,
     totalDurationMs: null,
@@ -123,7 +123,7 @@ const report = {
       enabled: EXCALIDRAW_D2_ENV.VITE_APP_WS_SERVER_URL !== "",
       websocketUrl: EXCALIDRAW_D2_ENV.VITE_APP_WS_SERVER_URL,
     },
-    config: "apps/excalidraw/squark.config.ts",
+    config: "apps/excalidraw/oxreact.config.ts",
     runtime: null,
   },
   binary: {
@@ -256,13 +256,13 @@ const windowsDynamicLoadInfo = {
 };
 
 async function runSmoke() {
-  const isolatedDir = scratchTempDir(repoRoot, "squark-excalidraw-packaging-");
+  const isolatedDir = scratchTempDir(repoRoot, "oxreact-excalidraw-packaging-");
   const isolatedBinary = path.join(isolatedDir, `excalidraw${exe}`);
   const isolatedBundle = `${isolatedBinary}.app`;
   const isolatedExecutable = isMac
     ? path.join(isolatedBundle, "Contents", "MacOS", "excalidraw")
     : isolatedBinary;
-  const scratch = scratchTempDir(repoRoot, "squark-excalidraw-probe-");
+  const scratch = scratchTempDir(repoRoot, "oxreact-excalidraw-probe-");
   let driver = null;
   try {
     if (isMac) {
@@ -289,9 +289,9 @@ async function runSmoke() {
       timeout: 120_000,
     });
     assert.ok(fs.statSync(screenshot).size > 0, "shipped app produced no screenshot");
-    driver = await SquarkDriver.launch({
+    driver = await OxreactDriver.launch({
       binaryPath: runtimePath,
-      args: [isMac ? path.join(isolatedBundle, "Contents", "Resources", "app.sqpak") : isolatedExecutable],
+      args: [isMac ? path.join(isolatedBundle, "Contents", "Resources", "app.oxpak") : isolatedExecutable],
       headless: true,
       width: 1280,
       height: 800,
@@ -349,7 +349,7 @@ await check("stripped runtime build and Excalidraw pack", async () => {
   const totalStarted = performance.now();
   const runtimeStarted = performance.now();
   try {
-    run("cargo", ["build", "--profile", "dist", "-p", "squark-host", "--bin", "squark-runtime"], {
+    run("cargo", ["build", "--profile", "dist", "-p", "oxreact-host", "--bin", "oxreact-runtime"], {
       encoding: "utf8",
       timeout: 1_800_000,
       maxBuffer: 64 * 1024 * 1024,

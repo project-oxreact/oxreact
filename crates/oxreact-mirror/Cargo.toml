@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "oxreact-mirror"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+app_units = "0.7.8"
+cssparser = "0.38"
+euclid = "0.22"
+oxreact-types.workspace = true
+oxreact-journal.workspace = true
+markup5ever = "0.40"
+selectors = "=0.43.0"
+stylo.workspace = true
+stylo_traits.workspace = true
+stylo_dom = "=0.24.0"
+
+[lints]
+workspace = true

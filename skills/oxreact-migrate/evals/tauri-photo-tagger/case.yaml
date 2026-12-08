@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: tauri-photo-tagger
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The migration inventories scan_folder, add_tag, convertFileSrc, plugin-dialog's directory picker and plugin-store on a separate branch. It ports the folder scan, image dimensions and SQLite tag commands as a Rust native module through oxreact-tauri, or records a specific build or runtime blocker. It replaces plugin-store preferences with localStorage and addresses folder selection and image delivery explicitly, for example with a Rust folder dialog and a command returning image data. The report tests scanning, displaying photos and persisting tags, identifies any stubs, and derives the verdict from the measured core flows.

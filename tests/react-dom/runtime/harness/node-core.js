@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The Node built-ins that React's test helpers and Jest's packages require,
 // reduced to what they use. Jest's environment gives tests the real Node
-// modules; the runtime lane runs in squark-js's V8 realm, which has none.
+// modules; the runtime lane runs in oxreact-js's V8 realm, which has none.
 
 /* exported createNodeCore */
 function createNodeCore({ root, files, sources, env, realTimers }) {
@@ -212,7 +212,7 @@ function createNodeCore({ root, files, sources, env, realTimers }) {
     module: { builtinModules, createRequire() { throw new Error("module.createRequire is not available in the runtime lane"); } },
     os: {
       EOL: "\n", platform: () => "linux", type: () => "Linux", release: () => "0.0.0", arch: () => "x64",
-      homedir: () => "/root", tmpdir: () => "/tmp", hostname: () => "squark", cpus: () => [], totalmem: () => 0, freemem: () => 0,
+      homedir: () => "/root", tmpdir: () => "/tmp", hostname: () => "oxreact", cpus: () => [], totalmem: () => 0, freemem: () => 0,
       endianness: () => "LE",
     },
     path,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use serde::{Deserialize, Serialize};
-use squark_native::{App, Event, Module, State, export, handlers, wire_type};
+use oxreact_native::{App, Event, Module, State, export, handlers, wire_type};
 
 #[wire_type]
 #[derive(Serialize, Deserialize)]

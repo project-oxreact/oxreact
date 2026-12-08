@@ -6,14 +6,14 @@
     "passed": 567,
     "total": 567
   },
-  "squarkDom": {
+  "oxreactDom": {
     "passed": 525,
     "total": 567
   },
   "missingFeatures": {
     "html-fragment-parser": "Contextual innerHTML parsing through the document engine's parseFragment bridge.",
     "selector-queries": "querySelector or querySelectorAll through the document engine's selector bridge.",
-    "native-event-test-lane": "The upstream simulated native dispatch helper uses jsdom implementation objects and microtask checkpoints between handlers. Replay the interaction through a squark-dom-native harness."
+    "native-event-test-lane": "The upstream simulated native dispatch helper uses jsdom implementation objects and microtask checkpoints between handlers. Replay the interaction through an oxreact-dom-native harness."
   },
   "suites": {
     "ReactDOMRoot-test.js": {

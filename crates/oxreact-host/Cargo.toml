@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "oxreact-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+oxreact-cli = { version = "=0.5.0", path = "../oxreact-cli" }
+
+[dependencies]
+oxreact-native = { version = "=0.5.0", path = "../oxreact-native", default-features = false, features = ["io-runtime"] }
+arboard.workspace = true
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+oxreact-assets = { version = "=0.5.0", path = "../oxreact-assets" }
+oxreact-compositor = { version = "=0.5.0", path = "../oxreact-compositor" }
+oxreact-js = { version = "=0.5.0", path = "../oxreact-js" }
+oxreact-layout = { version = "=0.5.0", path = "../oxreact-layout" }
+oxreact-net = { version = "=0.5.0", path = "../oxreact-net" }
+oxreact-types.workspace = true
+oxreact-updater = { version = "=0.5.0", path = "../oxreact-updater" }
+mime_guess.workspace = true
+rfd.workspace = true
+semver = "1"
+tempfile = "3"
+ring = "0.17"
+url = "2.5"
+oxreact-gpu = { version = "=0.5.0", path = "../oxreact-gpu" }
+oxreact-paint = { version = "=0.5.0", path = "../oxreact-paint" }
+png = "0.18.1"
+percent-encoding = "2"
+pollster = "0.4.0"
+puffin = { version = "=0.20.0", features = ["serialization"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+v8.workspace = true
+winit.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tokio = { version = "1", features = ["macros", "sync", "time"] }
+mac-usernotifications = { version = "=0.3.1", default-features = false }
+rustix = { version = "1.1", features = ["fs", "process", "net", "event"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSControl", "NSEvent", "NSResponder", "NSScroller", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSUserDefaults", "NSAppleEventManager", "NSAppleEventDescriptor", "NSNotification", "NSURL", "objc2-core-services"] }
+
+# Native menu bars on AppKit and Win32. Linux draws the document menu.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+global-hotkey = { version = "=0.11.0", default-features = false }
+muda = { version = "=0.20.0", default-features = false }
+tray-icon = { version = "=0.25.1", default-features = false }
+
+# The control socket checks its peer's uid with SO_PEERCRED; Wayland file drops
+# attach a non-blocking wl_data_device queue and X11 queries pointer coordinates.
+# Startup graphics error dialogs fall back to CPU rendering via softbuffer and
+# parley/swash when zenity and kdialog are unavailable.
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+ordered-stream = "0.2"
+parley.workspace = true
+tokio = { version = "1", features = ["macros", "sync", "time"] }
+zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "pipe", "process"] }
+softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+swash = "=0.2.10"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-sys = { version = "0.31", features = ["client"] }
+x11rb = { version = "0.13", features = ["xkb"] }
+
+# The test-control channel is a named pipe that only the current user may open,
+# and OS file drops query the cursor position on the live HWND.
+[target.'cfg(windows)'.dependencies]
+known-folders = { version = "=1.4.2", default-features = false }
+windows = { version = "=0.62.2", default-features = false, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "macros", "sync"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The Wayland IME test drives a compositor over a Unix socket.
+[target.'cfg(unix)'.dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+
+[lints]
+workspace = true
+
+# winit needs the real main thread on macOS. Reuse the test executable
+# as the app runtime when the driver launches its child process.
+[[test]]
+name = "native_windows"
+harness = false
+
+# Inspect and actuate the installed NSMenu in the Mac window test process.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSWindow", "NSMenu", "NSMenuItem", "NSCell", "NSEvent", "NSGraphicsContext"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSString"] }

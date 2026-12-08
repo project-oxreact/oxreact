@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "oxreact-compositor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-swap = "=1.9.5"
+oxreact-paint = { version = "=0.5.0", path = "../oxreact-paint" }
+oxreact-types.workspace = true
+puffin = "=0.20.0"
+
+[lints]
+workspace = true

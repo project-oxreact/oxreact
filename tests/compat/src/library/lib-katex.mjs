@@ -39,7 +39,7 @@ const STYLES = {
 };
 
 // Boxes whose size comes from KaTeX's stacked em lengths. Inline spans are
-// left out: their rects differ in Strange Quark (see the issue on inline
+// left out: their rects differ in Oxreact (see the issue on inline
 // box rects). So are the inline-blocks that follow a run of glyphs or are
 // centred by its width, whose x can round to the next pixel because text
 // widths are not rounded to 1/64 px as Chromium's are.
@@ -154,7 +154,7 @@ async function run(driver, { screenshotDir = null } = {}) {
   // A preset with an array, its rules and \left[ \right] sized delimiters.
   // KaTeX writes the vertical rule's `margin: 0 -0.02em` through
   // element.style. Chromium stores the shorthand's longhands and writes it
-  // back as `0px -0.02em`; squark-dom keeps a declared value as written
+  // back as `0px -0.02em`; oxreact-dom keeps a declared value as written
   // (see the issue on CSSOM declared values), so from here the preview's
   // style text is left out and its structure still compared.
   options.previewStyles = false;

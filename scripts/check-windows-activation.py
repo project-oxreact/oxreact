@@ -73,7 +73,7 @@ def wait_exit(handle, expected, seconds=20):
 
 
 def read_state(pid):
-    prefix = "SQ activation "
+    prefix = "OX activation "
     title = ""
 
     @enum_proc
@@ -123,11 +123,11 @@ def registry_value(key, name=""):
 def verify_pipe(endpoint):
     record = endpoint.read_bytes()
     assert record[:4] == b"SQI1" and len(record) == 20, "invalid instance record"
-    pipe = "strange-quark-launch-" + hashlib.sha256(record[4:]).hexdigest()[:32]
+    pipe = "oxreact-launch-" + hashlib.sha256(record[4:]).hexdigest()[:32]
     # Windows PowerShell uses the .NET Framework PipeStream security API.
     command = """
 $ErrorActionPreference = 'Stop'
-$client = [IO.Pipes.NamedPipeClientStream]::new('.', $env:SQ_TEST_PIPE, [IO.Pipes.PipeDirection]::InOut)
+$client = [IO.Pipes.NamedPipeClientStream]::new('.', $env:OX_TEST_PIPE, [IO.Pipes.PipeDirection]::InOut)
 try {
     $client.Connect(5000)
     $acl = $client.GetAccessControl()
@@ -140,7 +140,7 @@ try {
 } finally { $client.Dispose() }
 """
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                   env=dict(os.environ, SQ_TEST_PIPE=pipe), timeout=15, check=True)
+                   env=dict(os.environ, OX_TEST_PIPE=pipe), timeout=15, check=True)
     print("Live pipe ACL grants access only to the current user.", flush=True)
     return record
 
@@ -183,7 +183,7 @@ def report_failed_uninstall(installed, scheme):
     """Print what could have stopped the silent uninstaller, which reports no exit code."""
     command = """
 $found = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and (
-    $_.ExecutablePath.StartsWith($env:SQ_TEST_ROOT, [StringComparison]::OrdinalIgnoreCase) -or
+    $_.ExecutablePath.StartsWith($env:OX_TEST_ROOT, [StringComparison]::OrdinalIgnoreCase) -or
     $_.ExecutablePath -like '*\\~nsu*') })
 "Processes from the install directory or an NSIS uninstaller copy: $($found.Count)"
 $found | ForEach-Object {
@@ -191,7 +191,7 @@ $found | ForEach-Object {
 """
     try:
         subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                       env=dict(os.environ, SQ_TEST_ROOT=str(installed.parent) + os.sep), timeout=30)
+                       env=dict(os.environ, OX_TEST_ROOT=str(installed.parent) + os.sep), timeout=30)
     except (OSError, subprocess.TimeoutExpired) as error:
         print(f"Could not list processes: {error}", flush=True)
     left = sorted(str(path.relative_to(installed.parent)) for path in installed.parent.rglob("*"))
@@ -216,7 +216,7 @@ $found | ForEach-Object {
 
 def exercise(root, receipts):
     token = uuid.uuid4().hex[:12]
-    scheme, ext, app_id = "sq-open-" + token, "sq" + token, "org.strangequark.open" + token
+    scheme, ext, app_id = "ox-open-" + token, "ox" + token, "org.oxreact.open" + token
     progid = app_id + ".File." + ext
     document = root / ("Open snow 雪." + ext)
     document.touch()
@@ -225,10 +225,10 @@ def exercise(root, receipts):
     installed = Path(os.environ["LOCALAPPDATA"]) / "Programs" / app_id / "current"
     uninstaller = installed / "uninstall.exe"
     instance_key = hashlib.sha256(("app\0" + app_id).encode()).hexdigest()[:32]
-    endpoint = Path(os.environ["LOCALAPPDATA"]) / "StrangeQuark/instances" / (instance_key + ".endpoint")
-    config = {"name": "open-test", "distribution": {"identifier": app_id, "displayName": "SQ Open " + token},
+    endpoint = Path(os.environ["LOCALAPPDATA"]) / "Oxreact/instances" / (instance_key + ".endpoint")
+    config = {"name": "open-test", "distribution": {"identifier": app_id, "displayName": "OX Open " + token},
               "shell": {"urlSchemes": [scheme], "fileAssociations": [
-                  {"name": "SQ document", "extensions": [ext], "mimeType": "application/x-" + ext}]}}
+                  {"name": "OX document", "extensions": [ext], "mimeType": "application/x-" + ext}]}}
     web = root / "web"
     shutil.copytree(Path(__file__).resolve().parents[1] / "tests/fixtures/windows-activation", web)
     url = scheme + "://cold/path%20one?x=1&y=two"
@@ -238,11 +238,11 @@ def exercise(root, receipts):
         origin = f"http://127.0.0.1:{receipts.server_port}"
         config["network"] = {"allow": [origin]}
         inputs["receipt"] = origin + "/finish"
-    (root / "squark.config.json").write_text(json.dumps(config))
+    (root / "oxreact.config.json").write_text(json.dumps(config))
     (web / "inputs.js").write_text("const inputs = " + json.dumps(inputs) + ";")
     binaries = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
-    subprocess.run([binaries / "squark.exe", "build", root, "--skip-app-build", "--dist", web,
-                    "--out", root / "output/app.exe", "--runtime", binaries / "squark-runtime.exe"],
+    subprocess.run([binaries / "oxreact.exe", "build", root, "--skip-app-build", "--dist", web,
+                    "--out", root / "output/app.exe", "--runtime", binaries / "oxreact-runtime.exe"],
                    check=True, timeout=300)
     setup, = (root / "output/installers").glob("*-setup.exe")
     try:
@@ -273,7 +273,7 @@ def exercise(root, receipts):
                     old_record = record
                     continue
                 if receipts is None:
-                    print(f"Open {document} in Explorer with SQ Open {token}.", flush=True)
+                    print(f"Open {document} in Explorer with OX Open {token}.", flush=True)
                     state = wait_state(primary, lambda s: len(s["focused"]) >= 2, seconds=180)
                     assert state["seconds"][-1]["kind"] == "file", state
                     print("Check foreground focus and the document name, then close the probe window.", flush=True)
@@ -325,6 +325,6 @@ if __name__ == "__main__":
         if C.windll.ole32.OleInitialize(None) < 0:
             raise OSError("could not initialize the Shell COM apartment")
         stack.callback(C.windll.ole32.OleUninitialize)
-        folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="sq-open-"))
+        folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="ox-open-"))
         receipts = None if args.manual else stack.enter_context(HTTPServer(("127.0.0.1", 0), FinishReceipt))
         exercise(Path(folder).resolve(), receipts)

@@ -1,6 +1,6 @@
 # Roadmap to v1.0
 
-Strange Quark 1.0 is the release where an app author can ship a desktop React app to users and upgrade the runtime without fear.
+Oxreact 1.0 is the release where an app author can ship a desktop React app to users and upgrade the runtime without fear.
 
 At **v0.5.0** (released 2026-12-07), the core technical bet, the desktop shell and distribution are in place: unmodified `react-dom`, Excalidraw, Monaco, xterm.js, and 18 library apps run natively across Linux, macOS, and Windows, alongside multiple native windows, same-origin iframes, menu bars, text selection and clipboard support, tray items, notifications, global shortcuts, deep links, installers for every platform, and signed application updates.
 
@@ -12,13 +12,13 @@ The path from 0.5 to 1.0 closes the remaining gaps across three releases (0.6 to
 
 This roadmap sets no calendar dates. Each release ships when its exit checks pass.
 
-1.0 stays inside the current desktop scope: Linux, macOS, and Windows, Compat mode (`react-dom` on `squark-dom`), and V8. The one scope addition planned for 1.0 is accessibility via AccessKit, which will go through a public design issue before implementation begins.
+1.0 stays inside the current desktop scope: Linux, macOS, and Windows, Compat mode (`react-dom` on `oxreact-dom`), and V8. The one scope addition planned for 1.0 is accessibility via AccessKit, which will go through a public design issue before implementation begins.
 
-## Where Strange Quark stands (v0.5.0)
+## Where Oxreact stands (v0.5.0)
 
 ### What is in place
 
-Since v0.1.0, Strange Quark has delivered its core rendering pipeline, native modules, compatibility test suites, a multi-window desktop shell, and distribution:
+Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules, compatibility test suites, a multi-window desktop shell, and distribution:
 
 | Area | Current state (v0.5.0) | Evidence |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ Since v0.1.0, Strange Quark has delivered its core rendering pipeline, native mo
 | Generated support table | Every CSS property, at-rule, and Web API interface generated from code and enforced in CI | [docs/support.md](docs/support.md) |
 | Desktop shell | Multiple native windows with `BroadcastChannel` and shared storage, same-origin iframes, menu bars on Linux, macOS, and Windows, visible styleable scrollbars, external file drops, drag images, and app icons | [CHANGELOG.md](CHANGELOG.md) |
 | Desktop shell modules | Tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, and saved window state on Linux, macOS, and Windows, from pages, Rust native modules, and the Tauri 2 adapters | [docs/migrating.md](docs/migrating.md) |
-| Distribution | AppImage, DMG, and per-user NSIS installers from `squark build`; documented signing and notarization; updates signed with ML-DSA-65; native modules built without a source checkout, with generated TypeScript types; GPU backend fallback with an error dialog | [docs/distribution.md](docs/distribution.md), [docs/updater.md](docs/updater.md) |
+| Distribution | AppImage, DMG, and per-user NSIS installers from `oxreact build`; documented signing and notarization; updates signed with ML-DSA-65; native modules built without a source checkout, with generated TypeScript types; GPU backend fallback with an error dialog | [docs/distribution.md](docs/distribution.md), [docs/updater.md](docs/updater.md) |
 | Editable regions (foundation) | `contentEditable`, caret placement, platform text selection, `::selection`, `caret-color`, and copy, cut, paste, and select all | [CHANGELOG.md](CHANGELOG.md) |
 
 ### What remains before 1.0
@@ -39,7 +39,7 @@ Since v0.1.0, Strange Quark has delivered its core rendering pipeline, native mo
 - **Accessibility.** No platform accessibility adapter is wired yet, so screen readers cannot inspect or drive apps.
 - **Debugging tools.** The V8 inspector, React DevTools integration, and runtime diagnostic overlays are planned, not built.
 - **Full rich-text editing.** v0.4.0 shipped selection and clipboard support in editing hosts, while typing, deletion, formatting, and IME composition inside `contenteditable` remain before Lexical, Slate, ProseMirror, and TipTap can run.
-- **Automated hardware CI.** Per-push CI runs GPU tests on Mesa's software adapter (lavapipe) on Linux x64, with real-GPU runs on Linux, macOS, and Windows still executed manually at release time. Linux arm64 binaries are built for release but not yet hardware-tested. Going forward, the slow jobs and the macOS jobs move from GitHub Actions to self-hosted [Raspberry CI](https://github.com/project-strange-quark/raspberry-ci) on the project's own Linux, macOS, and Windows machines; GitHub Actions keeps the fast per-push checks.
+- **Automated hardware CI.** Per-push CI runs GPU tests on Mesa's software adapter (lavapipe) on Linux x64, with real-GPU runs on Linux, macOS, and Windows still executed manually at release time. Linux arm64 binaries are built for release but not yet hardware-tested. Going forward, the slow jobs and the macOS jobs move from GitHub Actions to self-hosted [Raspberry CI](https://github.com/project-oxreact/raspberry-ci) on the project's own Linux, macOS, and Windows machines; GitHub Actions keeps the fast per-push checks.
 - **Stable API contract.** Minor releases before 1.0 may still introduce breaking changes to config, CLI, native module APIs, and the pack format.
 
 ## What 1.0 promises
@@ -49,13 +49,13 @@ Since v0.1.0, Strange Quark has delivered its core rendering pipeline, native mo
 | Promise | What app authors get | Exit test |
 | --- | --- | --- |
 | **Compatible** | A client-rendered React 18.3 or 19.x app using tier 1 APIs behaves as it does in the pinned Chromium | Every tier 1 row in [docs/architecture.md](docs/architecture.md) and every named library has a CI test against Chromium. The `react-dom` suite runs on 18.3 and the newest 19.x, with excluded cases closed or covered in the runtime lane |
-| **Shippable** | An app end users can install, update, and use, including with a screen reader | Installers and documented signing/notarization paths on three platforms from `squark build`. Visible menus, scrollbars, and multiple windows. A screen-reader pass on each platform. A fallback when the primary GPU driver fails |
-| **Stable** | Upgrading within 1.x does not break an app | `squark.config`, the CLI, the Rust and JavaScript native module APIs, the Tauri shim, and the pack format are documented, versioned, and frozen. At least one release candidate ships with no breaking changes |
+| **Shippable** | An app end users can install, update, and use, including with a screen reader | Installers and documented signing/notarization paths on three platforms from `oxreact build`. Visible menus, scrollbars, and multiple windows. A screen-reader pass on each platform. A fallback when the primary GPU driver fails |
+| **Stable** | Upgrading within 1.x does not break an app | `oxreact.config`, the CLI, the Rust and JavaScript native module APIs, the Tauri shim, and the pack format are documented, versioned, and frozen. At least one release candidate ships with no breaking changes |
 | **Proven** | Consistent results on every supported platform and architecture | Each release is gated by GPU and window tests on real Vulkan, Metal, and Direct3D 12 hardware, including arm64 coverage on each platform |
 
 ### Performance and size budgets
 
-Strange Quark gates releases on five budgets, measured against unmodified Excalidraw v0.18.1 (full details in [docs/excalidraw.md](docs/excalidraw.md)):
+Oxreact gates releases on five budgets, measured against unmodified Excalidraw v0.18.1 (full details in [docs/excalidraw.md](docs/excalidraw.md)):
 
 | Metric | Budget | Current (v0.5.0) |
 | --- | --- | --- |
@@ -79,7 +79,7 @@ v0.5.0 was measured with the dist-profile runtime at `d60f398` and the unmodifie
 | **0.2** | Native modules, Tauri shim, workers, Shadow DOM, tables | Shipped | Native-module, worker, Shadow DOM, and table suites pass on all platforms |
 | **0.3** | Compatibility evidence, React 18.3/19.x, budgets, docs site | Shipped | All named library apps, `react-dom` on 3 versions, UI/observer WPTs, and budgets pass |
 | **0.4** | Multiple windows, iframes, menus, scrollbars, drops, selection | Shipped | Multi-window, iframe, menu bar, scrollbar, drop, and selection checks pass vs Chromium |
-| **0.5** | Distribution, installers, shell modules, GPU fallback | Shipped | Signed/installable builds from `squark build`, checkout-free native modules, and GPU fallback |
+| **0.5** | Distribution, installers, shell modules, GPU fallback | Shipped | Signed/installable builds from `oxreact build`, checkout-free native modules, and GPU fallback |
 | **0.6** | Accessibility and developer tools | Planned | Screen-reader pass on all three OSes; V8 CDP debugging and React DevTools working |
 | **0.7** | Web platform completeness and rich-text editing | Planned | Tier 2 layout/paint/API additions and `contenteditable` go/no-go check |
 | **0.8** | Beta, API freeze, security review, hardware CI | Planned | Frozen public contracts, support policy, security review, and automated GPU CI green |
@@ -89,9 +89,9 @@ v0.5.0 was measured with the dist-profile runtime at `d60f398` and the unmodifie
 
 Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 
-- **0.1.0 (2026-11-27):** Initial public release of the `squark` CLI, prebuilt runtimes on npm, Compat mode on V8 with Stylo/Taffy/Parley/wgpu/Vello, and unmodified Excalidraw v0.18.1 passing across Linux, macOS, and Windows.
-- **0.2.0 (2026-11-28):** Native Rust modules (`squark-native`), optional Tauri 2 compatibility (`squark-tauri`, `@strange-quark/tauri`), dedicated Web Workers, Shadow DOM, custom elements, CSS tables, Range and Selection, and in-page drag and drop.
-- **0.3.0 (2026-12-01):** Compatibility apps for every library listed in the README, `apps/workbench` (Monaco + xterm.js), `react-dom` suites on React 18.3.1, 19.0.0, and 19.3.1 (plus the native runtime lane), UI/Pointer/Observer WPT subsets, generated support tables, idle-frame rendering optimizations, memory and typing-latency budgets, static Windows CRT linking, `@strange-quark/tauri` on npm, and the documentation website.
+- **0.1.0 (2026-11-27):** Initial public release of the `oxreact` CLI, prebuilt runtimes on npm, Compat mode on V8 with Stylo/Taffy/Parley/wgpu/Vello, and unmodified Excalidraw v0.18.1 passing across Linux, macOS, and Windows.
+- **0.2.0 (2026-11-28):** Native Rust modules (`oxreact-native`), optional Tauri 2 compatibility (`oxreact-tauri`, `@oxreact/tauri`), dedicated Web Workers, Shadow DOM, custom elements, CSS tables, Range and Selection, and in-page drag and drop.
+- **0.3.0 (2026-12-01):** Compatibility apps for every library listed in the README, `apps/workbench` (Monaco + xterm.js), `react-dom` suites on React 18.3.1, 19.0.0, and 19.3.1 (plus the native runtime lane), UI/Pointer/Observer WPT subsets, generated support tables, idle-frame rendering optimizations, memory and typing-latency budgets, static Windows CRT linking, `@oxreact/tauri` on npm, and the documentation website.
 - **0.4.0 (2026-12-04):** Multiple native windows with `BroadcastChannel` and shared storage, same-origin iframes (`apps/frame-preview`), menu bars on Linux, macOS, and Windows, visible styleable scrollbars, external file drops and painted drag images, app and window icons, and the editable-region selection and clipboard foundation.
 - **0.5.0 (2026-12-07):** Installers for every platform (AppImage, DMG, per-user NSIS), a documented signing and notarization path, signed application updates, native modules without a source checkout with generated TypeScript types, tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, saved window state, Tauri 2 adapters for those plugins, GPU backend fallback with an error dialog, developer hooks disabled in built apps, AVIF decoding, and much lower memory use (one Vello renderer per window, smaller GPU allocations, a pack read on demand, and idle and hidden windows giving memory back).
 
@@ -120,7 +120,7 @@ High-value tier 2 web platform features move to tier 1.
 
 The public surface freezes, hardware CI gates releases, and external apps test the beta line.
 
-- `squark.config`, the CLI, the Rust and JavaScript native module APIs, the Tauri compatibility shim, and the pack format are frozen, and the pack format gains an explicit version check.
+- `oxreact.config`, the CLI, the Rust and JavaScript native module APIs, the Tauri compatibility shim, and the pack format are frozen, and the pack format gains an explicit version check.
 - A written support policy covering supported React versions, V8 and reference Chromium update cadence, and how long 1.x receives security fixes.
 - A security review covering test control, pack loading, the `network.allow` allowlist, and the updater.
 - Upstreaming local patches in `vendor/stylo` ([vendor/stylo/PATCHES.md](vendor/stylo/PATCHES.md)) and `vendor/parley_engine` ([vendor/parley_engine/PATCHES.md](vendor/parley_engine/PATCHES.md)) where possible, reducing or removing vendored forks.
@@ -137,16 +137,16 @@ Work from 0.5 through 0.8 spans all five repository areas so they can progress i
 
 | Area | 0.5 | 0.6 to 0.8 |
 | --- | --- | --- |
-| **dom** | Checkout-free native module API and generated TypeScript types. Updater, tray, notification, global shortcut, deep-link, single-instance, and window-state modules | V8 inspector in `squark-js`. DOM half of full `contenteditable` (editing commands, typing/deletion, IME, `beforeinput`). Web Animations API. Declarative Shadow DOM, `moveBefore`, worker `MessagePort` transfer. Native API freeze |
-| **engine** | AVIF decoding in `squark-assets` | Accessibility tree built from the document mirror. Container queries, floats, and remaining table layout. Caret and editing geometry for full `contenteditable`. `hyphens` and `text-wrap` |
+| **dom** | Checkout-free native module API and generated TypeScript types. Updater, tray, notification, global shortcut, deep-link, single-instance, and window-state modules | V8 inspector in `oxreact-js`. DOM half of full `contenteditable` (editing commands, typing/deletion, IME, `beforeinput`). Web Animations API. Declarative Shadow DOM, `moveBefore`, worker `MessagePort` transfer. Native API freeze |
+| **engine** | AVIF decoding in `oxreact-assets` | Accessibility tree built from the document mirror. Container queries, floats, and remaining table layout. Caret and editing geometry for full `contenteditable`. `hyphens` and `text-wrap` |
 | **gpu** | GPU backend fallback and startup error dialog. Shell integration hooks for tray, shortcuts, and window state. Lower GPU memory: one Vello renderer per window, smaller allocation blocks and atlas pages, idle and hidden trims | AccessKit adapters on the main thread. Debug overlays. Paint support for `mask-image`, `border-image`, and `background-blend-mode`. Device-loss recovery. Budgets enforced on real hardware |
-| **tools** | Installers, signing, and notarization in `squark build`. Release-build flag gating developer/test hooks. A version 2 pack format, read on demand with a SHA-256 per file | Screen-reader test scripts. Rich-text editor apps in the compatibility suite. Pack format freeze. Automated hardware GPU CI (including arm64). Release candidate process. Upstreaming vendored patches |
+| **tools** | Installers, signing, and notarization in `oxreact build`. Release-build flag gating developer/test hooks. A version 2 pack format, read on demand with a SHA-256 per file | Screen-reader test scripts. Rich-text editor apps in the compatibility suite. Pack format freeze. Automated hardware GPU CI (including arm64). Release candidate process. Upstreaming vendored patches |
 | **docs** | Distribution, signing, and native-module publishing guides | Accessibility guide and debugging guide. Written support and stability policy. Architecture doc updated to reflect 1.0 |
 
 Two upcoming features cross major area boundaries and will have dedicated design issues before implementation starts:
 
-- **Accessibility** introduces a shared seam in `squark-types` between `engine` (document mirror) and `gpu` (main-thread platform adapters).
-- **Full `contenteditable`** spans `dom`, `engine`, and `squark-text` across input handling, DOM mutations, layout/caret geometry, and IME composition.
+- **Accessibility** introduces a shared seam in `oxreact-types` between `engine` (document mirror) and `gpu` (main-thread platform adapters).
+- **Full `contenteditable`** spans `dom`, `engine`, and `oxreact-text` across input handling, DOM mutations, layout/caret geometry, and IME composition.
 
 ## Out of scope for 1.0
 
@@ -157,7 +157,7 @@ Two upcoming features cross major area boundaries and will have dedicated design
 | Android and iOS | 1.x or 2.0 | Text input needs per-platform mobile bridges, and iOS requires a JIT-less JavaScript engine |
 | QuickJS-ng backend | With mobile and embedded | Serves small and JIT-less targets that 1.0 does not cover |
 | Embedded Linux and web target | Later | Not needed by desktop apps |
-| Direct mode and `@strange-quark/reconciler` | 1.x | Serves apps authored specifically for Strange Quark; 1.0 focuses on existing React apps |
+| Direct mode and `@oxreact/reconciler` | 1.x | Serves apps authored specifically for Oxreact; 1.0 focuses on existing React apps |
 | `<GpuView>` and `navigator.gpu` | 1.x | Useful for custom GPU content, but no 1.0 reference app depends on it |
 | `<video>` | 1.x | Requires platform media decoders across three operating systems |
 | Scroll-driven animations, view transitions, anchor positioning, subgrid | 1.x | Ordinary apps already ship fallback paths for these |
@@ -188,8 +188,8 @@ Each decision below will be discussed and resolved in a GitHub issue before impl
 
 - **Bringing accessibility into 1.0 scope.** AccessKit is currently listed outside the initial scope boundary. Current proposal: include AccessKit in 0.6 so 1.0 apps are usable with screen readers on every platform.
 - **Keeping full `contenteditable` in 1.0.** Current proposal: target 0.7 with an explicit go/no-go gate, since notes, chat, and document apps frequently rely on rich-text editors.
-- **Building native modules without a source checkout.** Current proposal: publish `squark-native` and `squark-native-macros` to crates.io and have `squark build` fetch the matching runtime source, rather than publishing every internal crate while local Stylo and Parley patches remain.
-- **Developer hooks in shipped apps.** Today every built runtime accepts `--test-control`, a pack path as its first argument, and `SQUARK_OPEN_EXTERNAL_COMMAND` (see [SECURITY.md](SECURITY.md)). Current proposal: disable these by default in release builds unless explicitly requested from `squark build`, since a signed app that runs arbitrary packs weakens its signature.
+- **Building native modules without a source checkout.** Current proposal: publish `oxreact-native` and `oxreact-native-macros` to crates.io and have `oxreact build` fetch the matching runtime source, rather than publishing every internal crate while local Stylo and Parley patches remain.
+- **Developer hooks in shipped apps.** Today every built runtime accepts `--test-control`, a pack path as its first argument, and `OXREACT_OPEN_EXTERNAL_COMMAND` (see [SECURITY.md](SECURITY.md)). Current proposal: disable these by default in release builds unless explicitly requested from `oxreact build`, since a signed app that runs arbitrary packs weakens its signature.
 - **GPU fallback order.** Current proposal: try secondary hardware backends (Vulkan on Windows, GLES on Linux) before falling back to software rendering or an error dialog.
 - **Audio playback.** `<audio>` and `<video>` are both tier 2. Current proposal: ship basic `<audio>` playback in 0.7 for notification and UI sounds, and defer `<video>` until after 1.0.
 - **Installer formats.** One primary installer format per platform is enough for 1.0 (for example, AppImage, Flatpak, or `.deb` on Linux; `.dmg` or `.pkg` on macOS; MSI or NSIS on Windows). The exact format per OS is open for input.

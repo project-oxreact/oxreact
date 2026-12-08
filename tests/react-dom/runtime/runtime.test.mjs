@@ -24,13 +24,13 @@ for (const version of Object.keys(REACT_VERSIONS)) {
     assert.deepEqual(cases, excluded);
     // React 18.3.1 lists its upstream xit cases as skippedUpstream; they never run.
     const skipped = Object.values(inventory.suites).reduce((sum, suite) => sum + (suite.skippedUpstream?.length ?? 0), 0);
-    assert.equal(cases.length, inventory.squarkDom.total - inventory.squarkDom.passed - skipped);
+    assert.equal(cases.length, inventory.oxreactDom.total - inventory.oxreactDom.passed - skipped);
     const pattern = new RegExp(namePattern(cases));
     for (const { name } of cases) assert.ok(pattern.test(name), name);
     for (const [suite, { passing }] of Object.entries(inventory.suites)) {
       for (const name of passing) assert.ok(!pattern.test(name), `${suite}: ${name}`);
     }
-    assert.equal(allCases(inventory).length, inventory.squarkDom.total - skipped);
+    assert.equal(allCases(inventory).length, inventory.oxreactDom.total - skipped);
   });
 
   test(`React ${version}: its results file reports every excluded case once, with a reason for each failure`, () => {

@@ -1,11 +1,11 @@
 {
-  "name": "strange-quark-monorepo",
+  "name": "oxreact-monorepo",
   "private": true,
   "license": "MIT",
   "type": "module",
   "workspaces": [
     "packages/*",
-    "packages/@strange-quark/*",
+    "packages/@oxreact/*",
     "apps/*",
     "tests/*"
   ],

@@ -14,11 +14,11 @@ migrating a Tauri 2 app, see [Tauri apps](#tauri-apps) below.
 ## What you need
 
 Install the 0.5 CLI in the app project with Node.js 22.18 or later.
-For live reload, also install Vite and the Strange Quark Vite plugin.
+For live reload, also install Vite and the Oxreact Vite plugin.
 
 ```sh
-npm install --save-dev strange-quark@0.5
-npm install --save-dev vite @strange-quark/vite-plugin@0.5
+npm install --save-dev oxreact@0.5
+npm install --save-dev vite @oxreact/vite-plugin@0.5
 ```
 
 Building an app with Rust modules needs rustup and the native build tools for
@@ -33,7 +33,7 @@ beside the CLI, then uses its pinned Rust toolchain and Cargo dependencies.
 The release source includes compiled DOM modules and generated Stylo properties.
 Rustup can install the pinned toolchain on demand. The first build compiles
 the engine and can take several minutes. Later builds reuse
-`target/squark-runtime/` in the app project.
+`target/oxreact-runtime/` in the app project.
 
 ## Write the module
 
@@ -49,7 +49,7 @@ edition = "2024"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-squark-native = "0.5"
+oxreact-native = "0.5"
 tokio = { version = "1", features = ["fs"] }
 ```
 
@@ -57,7 +57,7 @@ tokio = { version = "1", features = ["fs"] }
 // native/src/lib.rs
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use squark_native::{App, Module, State, export, handlers};
+use oxreact_native::{App, Module, State, export, handlers};
 
 #[derive(Default)]
 struct Counter(AtomicU32);
@@ -104,7 +104,7 @@ How commands work:
   app handle; `State<T>` is the value you passed to `Module::manage`.
 - **Sync commands** run on a blocking thread. **Async commands** run on the
   Tokio runtime the network stack already owns, so timers and async I/O work
-  without a runtime of your own. `squark_native::runtime()` returns its
+  without a runtime of your own. `oxreact_native::runtime()` returns its
   handle for spawning.
 - **Events.** `app.emit(event, payload)` works from any thread. Events one
   thread sends arrive at the page in order.
@@ -133,32 +133,32 @@ And `Module` has hooks besides commands:
 
 ## Build it into the app
 
-Name the crate and the modules the app may call in `squark.config.ts`:
+Name the crate and the modules the app may call in `oxreact.config.ts`:
 
 ```ts
-// squark.config.ts
-import { defineConfig } from "strange-quark";
+// oxreact.config.ts
+import { defineConfig } from "oxreact";
 
 export default defineConfig({
   name: "my-app",
   native: {
     crate: "native",                     // the module crate, relative to the app
     modules: ["files"],                  // calls to any other module fail
-    // features: ["squark"], defaultFeatures: false,
+    // features: ["oxreact"], defaultFeatures: false,
   },
 });
 ```
 
-`squark build` runs your app's build, writes a small runtime crate under
-`target/squark-runtime/` that links `native` in, builds it with the `dist`
-profile from the selected source, and packs your app onto it. `squark dev` does the
+`oxreact build` runs your app's build, writes a small runtime crate under
+`target/oxreact-runtime/` that links `native` in, builds it with the `dist`
+profile from the selected source, and packs your app onto it. `oxreact dev` does the
 same with the faster-building `dev` profile before it opens the window, so
 live reload works with modules too.
 
 Only the modules listed in `native.modules` run. A module the crate provides
 but the config doesn't list stays unreachable from the page.
 
-If you build a runtime yourself, `squark pack <web-dir> --runtime <runtime>
+If you build a runtime yourself, `oxreact pack <web-dir> --runtime <runtime>
 --binary dist/my-app --native-module files` packs onto it and enables the
 module.
 
@@ -169,13 +169,13 @@ Its last two components are the exact CLI version and the archive's SHA-256.
 
 | Platform | Cache root |
 | --- | --- |
-| Linux | `$XDG_CACHE_HOME/strange-quark/runtime-source`, or `~/.cache/strange-quark/runtime-source` |
-| macOS | `~/Library/Caches/strange-quark/runtime-source` |
-| Windows | `%LOCALAPPDATA%\strange-quark\Cache\runtime-source` |
+| Linux | `$XDG_CACHE_HOME/oxreact/runtime-source`, or `~/.cache/oxreact/runtime-source` |
+| macOS | `~/Library/Caches/oxreact/runtime-source` |
+| Windows | `%LOCALAPPDATA%\oxreact\Cache\runtime-source` |
 
 For a local mirror or an air-gapped machine, copy the release asset
-`squark-runtime-source-<version>.tar.gz` and install the matching npm
-packages. Point `SQUARK_SOURCE_ARCHIVE` at the compressed file. The CLI
+`oxreact-runtime-source-<version>.tar.gz` and install the matching npm
+packages. Point `OXREACT_SOURCE_ARCHIVE` at the compressed file. The CLI
 verifies it against the installed pin before use, including on a cache hit.
 An online source download honors the system trust roots and the standard
 `HTTPS_PROXY` and `NO_PROXY` settings.
@@ -189,20 +189,20 @@ From a POSIX shell in the app project, with these inputs in place:
 
 ```sh
 export CARGO_NET_OFFLINE=true
-export SQUARK_SOURCE_ARCHIVE=/media/releases/squark-runtime-source-0.5.0.tar.gz
-npx --no-install squark types
-npx --no-install squark build
-unset SQUARK_SOURCE_ARCHIVE
-npx --no-install squark types --check
+export OXREACT_SOURCE_ARCHIVE=/media/releases/oxreact-runtime-source-0.5.0.tar.gz
+npx --no-install oxreact types
+npx --no-install oxreact build
+unset OXREACT_SOURCE_ARCHIVE
+npx --no-install oxreact types --check
 ```
 
 Use the asset filename for your installed version. In PowerShell set
-`$env:CARGO_NET_OFFLINE = "true"` and `$env:SQUARK_SOURCE_ARCHIVE` to the
-full path, then use `Remove-Item Env:SQUARK_SOURCE_ARCHIVE` for the warm-cache
+`$env:CARGO_NET_OFFLINE = "true"` and `$env:OXREACT_SOURCE_ARCHIVE` to the
+full path, then use `Remove-Item Env:OXREACT_SOURCE_ARCHIVE` for the warm-cache
 check. An offline build with an empty cache reports which source it needs.
 
-To test local engine changes, set `native.squarkSource` to your checkout
-(relative to the app or absolute), or set `SQUARK_SOURCE_DIR` for the shell.
+To test local engine changes, set `native.oxreactSource` to your checkout
+(relative to the app or absolute), or set `OXREACT_SOURCE_DIR` for the shell.
 The config setting takes precedence over the environment. Both select a
 checkout ahead of the release archive and cache. Install the checkout's npm
 dependencies so its host build can compile the DOM.
@@ -214,15 +214,15 @@ builds with `--locked`. If a module requests an incompatible API version or
 points at a second checkout, use a compatible module or select its matching
 CLI and runtime source. For cleanup, close any active builds and remove
 unneeded version directories under the cache root. Delete an app's
-`target/squark-runtime/` to reclaim its compiled runtime and generated lock.
+`target/oxreact-runtime/` to reclaim its compiled runtime and generated lock.
 
 ## Publish a reusable module
 
 Give your library a unique crates.io package name, version, description,
 license, README and repository URL in `Cargo.toml`. Depend on
-`squark-native = "0.5"` from the registry. Its public exports include the
+`oxreact-native = "0.5"` from the registry. Its public exports include the
 command and wire-type macros. A public function such as
-`pub fn modules() -> Vec<squark_native::Module>` lets an app register your
+`pub fn modules() -> Vec<oxreact_native::Module>` lets an app register your
 commands and typed events. Document the module name the app must allow,
 the commands it can call and any setup or platform requirements.
 
@@ -240,14 +240,14 @@ example, if your published crate is `acme-file-tools`, add
 `acme-file-tools = "0.1"` to `native/Cargo.toml` and forward its registrations:
 
 ```rust
-pub fn modules() -> Vec<squark_native::Module> {
+pub fn modules() -> Vec<oxreact_native::Module> {
     acme_file_tools::modules()
 }
 ```
 
 List the registered module name in the app's `native.modules`, run
-`npx squark types` and compile a TypeScript caller. Test the calls in
-`npx squark dev` and in the executable produced by `npx squark build`.
+`npx oxreact types` and compile a TypeScript caller. Test the calls in
+`npx oxreact dev` and in the executable produced by `npx oxreact build`.
 When the dry run and consumer checks pass and you intend to release that
 version, authenticate to crates.io and run `cargo publish` from the module
 crate. Apps using the new version regenerate their declarations.
@@ -259,7 +259,7 @@ registered symbol and exists only in the native runtime, so the same code can
 feature-detect it and fall back in a browser:
 
 ```ts
-const native = (globalThis as any)[Symbol.for("strange-quark.native")];
+const native = (globalThis as any)[Symbol.for("oxreact.native")];
 
 if (native) {
   native.modules;                                        // ["files"]
@@ -283,17 +283,17 @@ if (native) {
 
 ## Typed commands and events
 
-Run `squark types` in the app directory and include the generated
-`squark-native.d.ts` in the app's `tsconfig.json`. The command uses the
+Run `oxreact types` in the app directory and include the generated
+`oxreact-native.d.ts` in the app's `tsconfig.json`. The command uses the
 Rust crate, features and module allowlist from the same configuration as
-`squark build`. It calls `modules()` to read registrations, so keep that
+`oxreact build`. It calls `modules()` to read registrations, so keep that
 function free of side effects and put startup work in `.setup()`.
 
-Import `invoke` and `listen` from `strange-quark/native`. For example, the
+Import `invoke` and `listen` from `oxreact/native`. For example, the
 `files` module above gives this call a `Promise<string>` result.
 
 ```ts
-import { invoke } from "strange-quark/native";
+import { invoke } from "oxreact/native";
 
 const text = await invoke("files", "read_text", { path: "notes.txt" });
 ```
@@ -304,7 +304,7 @@ adds the declaration to the `files` module.
 
 ```rust
 use serde::Serialize;
-use squark_native::{App, Event, Module, wire_type};
+use oxreact_native::{App, Event, Module, wire_type};
 
 #[wire_type]
 #[derive(Serialize)]
@@ -312,7 +312,7 @@ struct Change { session: String }
 
 const CHANGED: Event<Change> = Event::new("changed");
 
-fn notify(app: &App, session: String) -> Result<(), squark_native::Error> {
+fn notify(app: &App, session: String) -> Result<(), oxreact_native::Error> {
     app.emit_typed(CHANGED, &Change { session })
 }
 
@@ -325,7 +325,7 @@ After regenerating the declarations, the listener receives the serialized
 payload. Call the returned function to unsubscribe.
 
 ```ts
-import { listen } from "strange-quark/native";
+import { listen } from "oxreact/native";
 
 const stop = listen("changed", change => console.log(change.session));
 stop();
@@ -344,7 +344,7 @@ their serialization or deserialization shapes, generation stops and identifies
 both Rust types and their native modules. Give one type a distinct
 `#[serde(rename = "...")]` or share one Rust type between the modules.
 
-Use `squark types --check` in CI to check the committed declaration. A
+Use `oxreact types --check` in CI to check the committed declaration. A
 missing or stale declaration makes the command exit unsuccessfully and
 preserves the existing file. To choose another destination, pass the
 same `--out <file>` to both generation and checking.
@@ -358,7 +358,7 @@ in the same opener group can be reused. Pass `"_blank"` to create a fresh
 window each time. Top-level windows support the pack’s entry URL and same-origin SPA
 routes. Use an iframe to embed a second HTML file from the pack.
 
-Strange Quark deliberately gives same-origin callers a **message-only window
+Oxreact deliberately gives same-origin callers a **message-only window
 proxy**. Its API is `postMessage`, `focus`, `close` and `closed`. Synchronous
 access to another window’s DOM through `proxy.document` is unavailable.
 The child can reply to `event.source` or address its opener directly.
@@ -385,7 +385,7 @@ Native window and module APIs are installed on the top-level window. A
 same-origin iframe can explicitly call its parent’s API, or post to its parent or a
 sibling. A message from a child's own timer or message handler carries the
 child's Window as `event.source`, so the receiver can reply with
-`event.source.postMessage(reply, event.origin)`. Strange Quark uses V8's
+`event.source.postMessage(reply, event.origin)`. Oxreact uses V8's
 entered or microtask context to identify the sender. If a parent calls a
 child-defined function synchronously and that function posts to a sibling,
 the sibling sees the parent as `event.source`. Chromium reports the child.
@@ -406,7 +406,7 @@ receives the window that triggered it. A captured `Window` keeps its
 original ID when focus changes or another window reuses its label.
 
 ```rust
-let editor = app.create_window(squark_native::WindowOptions {
+let editor = app.create_window(oxreact_native::WindowOptions {
     label: Some("editor".into()),
     url: Some("/editor".into()),
     title: Some("Draft".into()),
@@ -482,7 +482,7 @@ the host, for example the Plasma system tray, Waybar's tray module, or an
 AppIndicator extension on GNOME. Check availability when creating an item.
 
 ```js
-const native = globalThis[Symbol.for("strange-quark.native")];
+const native = globalThis[Symbol.for("oxreact.native")];
 if (native?.tray) {
   const item = await native.tray.create({
     id: "sync",
@@ -533,7 +533,7 @@ to register. Use the same accelerator syntax as for window menus.
 `CmdOrCtrl` selects Command on macOS and Control on Windows and Linux.
 
 ```js
-const native = globalThis[Symbol.for("strange-quark.native")];
+const native = globalThis[Symbol.for("oxreact.native")];
 const shortcuts = native?.globalShortcut;
 if (shortcuts) {
   const key = "CmdOrCtrl+Shift+P";
@@ -582,7 +582,7 @@ if ("Notification" in window && Notification.permission === "granted") {
 }
 ```
 
-On macOS, run the signed app bundle that `squark build` produces. The bare
+On macOS, run the signed app bundle that `oxreact build` produces. The bare
 development executable has no notification identity. A fresh bundle starts
 with permission `"default"`. Call `await Notification.requestPermission()`
 from a button to ask the user through System Settings. A grant or denial is
@@ -592,7 +592,7 @@ a banner appears. A packed image can accompany the message as an attachment.
 On Windows, run the app installed by its per-user installer. At startup the
 host checks the installed executable and its Start-menu shortcut, then opens
 the Windows toast notifier with the app's `distribution.identifier`. The
-standalone executable and `squark dev` omit `Notification`. If the shortcut
+standalone executable and `oxreact dev` omit `Notification`. If the shortcut
 is missing, reinstall the app and reopen it. The service reports `"granted"`
 when available. Disabling notifications for the app in Windows Settings
 causes delivery to report an error. Clicking a toast delivers an event while
@@ -625,7 +625,7 @@ empty argument list and a null working directory. Launching the executable a
 second time forwards its arguments and working directory to the primary.
 
 ```js
-const native = globalThis[Symbol.for("strange-quark.native")];
+const native = globalThis[Symbol.for("oxreact.native")];
 if (native?.activation) {
   const stop = native.activation.onOpen(({ targets }) => {
     for (const target of targets) {
@@ -659,7 +659,7 @@ queue.
 
 ## Application updates
 
-When `squark.config` has an `updater` section, `app.updater()` checks for a
+When `oxreact.config` has an `updater` section, `app.updater()` checks for a
 signed release, downloads and verifies it, and installs it. The
 [updater guide](updater.md) covers signing and publishing releases; this is
 the module's side:
@@ -686,32 +686,32 @@ come from the unsigned part of the manifest: show them as plain text.
 A Tauri 2 app can keep both halves through the optional Tauri compatibility
 module:
 
-- the **Rust core** builds as a native module against the `squark-tauri`
+- the **Rust core** builds as a native module against the `oxreact-tauri`
   crate, which provides the Tauri API its commands use (`AppHandle`,
   `State`, `Emitter`, `Manager`, menus, and the dialog and opener plugins);
-- the **frontend** runs unchanged through `@strange-quark/tauri`, which
+- the **frontend** runs unchanged through `@oxreact/tauri`, which
   provides `window.__TAURI_INTERNALS__` as a prelude.
 
 ```ts
-// squark.config.ts
-import { defineConfig } from "strange-quark";
-import { tauri } from "@strange-quark/tauri/config";
+// oxreact.config.ts
+import { defineConfig } from "oxreact";
+import { tauri } from "@oxreact/tauri/config";
 
 export default defineConfig({
   ...tauri({ module: "app" }),
   native: {
     crate: "src-tauri",
     modules: ["app"],
-    features: ["squark"],
+    features: ["oxreact"],
     defaultFeatures: false,
-    squarkSource: "../strange-quark",
+    oxreactSource: "../oxreact",
   },
 });
 ```
 
-This example builds the separate `squark-tauri` compatibility crate by path
+This example builds the separate `oxreact-tauri` compatibility crate by path
 from a matching checkout. The registry instructions above apply to modules
-that use the public `squark-native` API.
+that use the public `oxreact-native` API.
 
 Use `tauri({ module: "app", label: "workbench" })` to set the primary
 label. Each window’s Tauri metadata reports its own label.
@@ -738,17 +738,17 @@ loop, so spawn the async operation from those hooks.
 
 The step-by-step port, with the table of Tauri features and their
 equivalents, is in the migration skill's
-[Tauri reference](../skills/strange-quark-migrate/references/tauri.md).
-Add `@strange-quark/tauri` to the frontend's devDependencies at the same
-version as `strange-quark` (`npm install -D @strange-quark/tauri`).
+[Tauri reference](../skills/oxreact-migrate/references/tauri.md).
+Add `@oxreact/tauri` to the frontend's devDependencies at the same
+version as `oxreact` (`npm install -D @oxreact/tauri`).
 
 ## Platform notes
 
-- **macOS.** `squark build` writes `dist/<name>.app` with the app runtime in
+- **macOS.** `oxreact build` writes `dist/<name>.app` with the app runtime in
   `Contents/MacOS` and signs the bundle ad hoc, as it does for the stock
   runtime. Sign it with your own identity for distribution.
 - **Windows.** The runtime links with MSVC, so the Visual Studio Build
-  Tools' C++ workload must be installed. `squark build` writes
+  Tools' C++ workload must be installed. `oxreact build` writes
   `dist\<name>.exe`.
 - **Linux.** The runtime links against the system's fontconfig, like the
   stock runtime.

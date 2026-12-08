@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // UI Events, Pointer Events, ResizeObserver and IntersectionObserver WPT
 // subsets: Chromium verifies every file, the Node lane runs the pure DOM
-// files in squark-dom, and the native lane runs the rest in the runtime.
+// files in oxreact-dom, and the native lane runs the rest in the runtime.
 
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -54,16 +54,16 @@ test("the UI WPT Node lane matches its expected failures", { timeout: 300_000 },
 test("the native UI WPT lane reports missing executables", async () => {
   const summary = await runUiWpt({
     engine: "native",
-    squarkBin: path.join(repoRoot, "target/wpt-ui-missing/squark"),
-    runtimeBin: path.join(repoRoot, "target/wpt-ui-missing/squark-runtime"),
+    oxreactBin: path.join(repoRoot, "target/wpt-ui-missing/oxreact"),
+    runtimeBin: path.join(repoRoot, "target/wpt-ui-missing/oxreact-runtime"),
   });
   assert.equal(summary.status, "blocked");
-  assert.match(summary.reason, /squark-runtime/);
+  assert.match(summary.reason, /oxreact-runtime/);
 });
 
 test("the native UI WPT lane matches its expected failures", {
   timeout: 1_800_000,
-  skip: process.env.SQUARK_GPU_TESTS !== "1",
+  skip: process.env.OXREACT_GPU_TESTS !== "1",
 }, async () => {
   const summary = await runUiWpt({ engine: "native", outPath: path.join(results, "native.json") });
   assert.equal(summary.status, "passing", failures(summary));

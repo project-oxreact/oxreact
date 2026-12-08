@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { SquarkDriver } from "./squark-driver.mjs";
+import { OxreactDriver } from "./oxreact-driver.mjs";
 
 const host = (html, attributes = "contenteditable") => `<div id=h ${attributes}>${html}</div>`;
 const plain = text => ({ "text/plain": text });
@@ -91,7 +91,7 @@ const pasted = `JSON.stringify({ log, html: document.body.innerHTML,
 const selected = "JSON.stringify({ log, text: getSelection().toString() })";
 
 test("paste and select all in editing hosts match Chromium", {
-  skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 120_000,
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 120_000,
 }, async () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const suffix = process.platform === "win32" ? ".exe" : "";
@@ -101,12 +101,12 @@ test("paste and select all in editing hosts match Chromium", {
   try {
     const blank = "<!doctype html><meta charset=utf-8><body></body>";
     fs.writeFileSync(path.join(work, "index.html"), blank);
-    const pack = path.join(work, "blank.sqpak");
-    execFileSync(process.env.SQUARK_BIN ?? path.join(root, "target/debug/squark" + suffix),
+    const pack = path.join(work, "blank.oxpak");
+    execFileSync(process.env.OXREACT_BIN ?? path.join(root, "target/debug/oxreact" + suffix),
       ["pack", work, "--html", path.join(work, "index.html"), "--out", pack], { timeout: 15_000 });
-    driver = await SquarkDriver.launch({
-      binaryPath: process.env.SQUARK_RUNTIME_BIN ?? path.join(root, "target/debug/squark-runtime" + suffix),
-      args: [pack], width: 800, height: 600, gpuAdapter: process.env.SQUARK_GPU_ADAPTER,
+    driver = await OxreactDriver.launch({
+      binaryPath: process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug/oxreact-runtime" + suffix),
+      args: [pack], width: 800, height: 600, gpuAdapter: process.env.OXREACT_GPU_ADAPTER,
     });
     await driver.waitForIdle(3);
     // Headless Chromium keeps its own clipboard, and only a secure page reaches it.
@@ -134,7 +134,7 @@ test("paste and select all in editing hosts match Chromium", {
         assert.ok(attempt < 3, `the clipboard held ${JSON.stringify(arrived)}`);
       }
     }
-    async function inSquark(markup, entries, key, state) {
+    async function inOxreact(markup, entries, key, state) {
       await driver.eval(setup(markup));
       if (entries) {
         await driver.eval(`(() => { ${write(entries)}; })()`);
@@ -147,10 +147,10 @@ test("paste and select all in editing hosts match Chromium", {
 
     for (const [markup, entries] of pastes) {
       const label = `${markup} ${JSON.stringify(entries)}`;
-      assert.deepEqual(await inSquark(markup, entries, "v", pasted), await inChromium(markup, entries, "v", pasted), label);
+      assert.deepEqual(await inOxreact(markup, entries, "v", pasted), await inChromium(markup, entries, "v", pasted), label);
     }
     for (const [markup] of selections) {
-      assert.deepEqual(await inSquark(markup, null, "a", selected), await inChromium(markup, null, "a", selected), markup);
+      assert.deepEqual(await inOxreact(markup, null, "a", selected), await inChromium(markup, null, "a", selected), markup);
     }
     // A script runs Select All without a user gesture.
     const command = `JSON.stringify([document.queryCommandSupported("selectAll"), document.queryCommandEnabled("selectAll"),

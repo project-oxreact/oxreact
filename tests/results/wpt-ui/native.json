@@ -7300,7 +7300,7 @@
       "stale": false,
       "subtestsTotal": 0,
       "subtestsPassed": 0,
-      "error": "Runtime exited before opening /tmp/squark-tc-1263328-61397625.sock (code=1, signal=null): JavaScript error: Error: JavaScript task failed: null\nconsole.error: Error: JavaScript task failed: null\nsquark-runtime: GpuError: frame paths exceed the Vello atlas extent",
+      "error": "Runtime exited before opening /tmp/oxreact-tc-1263328-61397625.sock (code=1, signal=null): JavaScript error: Error: JavaScript task failed: null\nconsole.error: Error: JavaScript task failed: null\noxreact-runtime: GpuError: frame paths exceed the Vello atlas extent",
       "subtests": []
     },
     {
@@ -7499,7 +7499,7 @@
       "stale": false,
       "subtestsTotal": 0,
       "subtestsPassed": 0,
-      "error": "Runtime exited before opening /tmp/squark-tc-1263328-c5852173.sock (code=1, signal=null): JavaScript error: Error: JavaScript task failed: null\nconsole.error: Error: JavaScript task failed: null\nsquark-runtime: GpuError: frame paths exceed the Vello atlas extent",
+      "error": "Runtime exited before opening /tmp/oxreact-tc-1263328-c5852173.sock (code=1, signal=null): JavaScript error: Error: JavaScript task failed: null\nconsole.error: Error: JavaScript task failed: null\noxreact-runtime: GpuError: frame paths exceed the Vello atlas extent",
       "subtests": []
     },
     {
