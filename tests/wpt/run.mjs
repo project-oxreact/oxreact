@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// WPT Node runner for @strange-quark/dom.
+// WPT Node runner for @oxreact/dom.
 // Loads unmodified upstream resources/testharness.js (pinned at f4d3f2eb,
-// BSD-3-Clause) inside each test's isolated squark-dom realm with a
-// testharnessreport hook, and builds authored HTML fixtures through squark-dom's
+// BSD-3-Clause) inside each test's isolated oxreact-dom realm with a
+// testharnessreport hook, and builds authored HTML fixtures through oxreact-dom's
 // own DOM API from a parse5 parse.
 
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import { parse as parseHtml } from "parse5";
 export const WPT_REVISION = "f4d3f2eba09697ebcb2f338b8f2d709a3ce85217";
 
 const here = new URL("./", import.meta.url);
-const defaultDist = fileURLToPath(new URL("../../packages/@strange-quark/dom/dist/", here));
+const defaultDist = fileURLToPath(new URL("../../packages/@oxreact/dom/dist/", here));
 const defaultVendorDir = fileURLToPath(new URL("./vendor/", here));
 const defaultCasesPath = fileURLToPath(new URL("./cases.json", here));
 const defaultExpectedFailuresPath = fileURLToPath(new URL("./expected-failures.json", here));
@@ -31,7 +31,7 @@ function loadDomModule(context, identifier, modules) {
     source = readFileSync(identifier, "utf8");
   } catch (error) {
     throw new Error(
-      `Cannot read ${identifier}. Build squark-dom with npm run build --workspace @strange-quark/dom.`,
+      `Cannot read ${identifier}. Build oxreact-dom with npm run build --workspace @oxreact/dom.`,
       { cause: error },
     );
   }
@@ -70,7 +70,7 @@ function collectText(astNode) {
 }
 
 /**
- * Builds an authored HTML fixture into `document` using `squark-dom`'s own DOM API,
+ * Builds an authored HTML fixture into `document` using `oxreact-dom`'s own DOM API,
  * returning the ordered list of scripts to execute for the WPT file.
  */
 function populateDocumentFromHtml(document, htmlSource, casePath, vendorDir) {
@@ -254,7 +254,7 @@ export async function runWptCase(casePath, {
     clearTimeout: safeClearTimeout,
     queueMicrotask,
     location: locationObj,
-    __squarkWptComplete(tests, harnessStatus) {
+    __oxreactWptComplete(tests, harnessStatus) {
       completionResolve({ tests, harnessStatus });
     },
   });
@@ -270,7 +270,7 @@ export async function runWptCase(casePath, {
     await main.link((specifier, referrer) => {
       const identifier = resolve(referrer.identifier, "..", specifier);
       const rel = relative(domDistDir, identifier);
-      assert(!rel.startsWith(".." + sep), "Unexpected module outside squark-dom");
+      assert(!rel.startsWith(".." + sep), "Unexpected module outside oxreact-dom");
       return loadDomModule(context, identifier, modules);
     });
     await main.evaluate();
@@ -278,7 +278,7 @@ export async function runWptCase(casePath, {
     const globalObj = vm.runInContext("globalThis", context);
     const doc = main.namespace.installDOM(globalObj);
     globalObj.location = locationObj;
-    // Remaining guarded bridges until squark-dom provides window.parent/top/opener and document.readyState.
+    // Remaining guarded bridges until oxreact-dom provides window.parent/top/opener and document.readyState.
     if (globalObj.parent === undefined) globalObj.parent = globalObj;
     if (globalObj.top === undefined) globalObj.top = globalObj;
     if (globalObj.opener === undefined) globalObj.opener = null;
@@ -301,7 +301,7 @@ export async function runWptCase(casePath, {
       `
       setup({ output: false, explicit_timeout: true });
       add_completion_callback((tests, harnessStatus) => {
-        __squarkWptComplete(
+        __oxreactWptComplete(
           tests.map((t) => ({
             name: t.name,
             status: t.status,

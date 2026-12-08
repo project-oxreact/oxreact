@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Shared interaction script for apps/shadcn (runs identically on ChromiumDriver and SquarkDriver).
+// Shared interaction script for apps/shadcn (runs identically on ChromiumDriver and OxreactDriver).
 // Exercises Tailwind v4, Radix Tabs, Dialog, Popover, DropdownMenu, and React Hook Form validation.
 
 import assert from "node:assert/strict";
@@ -118,13 +118,13 @@ export async function runShadcnScript(driver, { screenshotDir = null } = {}) {
   await driver.click('[data-testid="input-name"]');
   await driver.type("Ada Lovelace");
   await driver.click('[data-testid="input-email"]');
-  await driver.type("ada@squark.dev");
+  await driver.type("ada@oxreact.dev");
   await driver.click('[data-testid="submit-form"]');
   await driver.waitForIdle();
   const validForm = await record("form-submitted");
   assert.equal(validForm.nameError, null);
   assert.equal(validForm.emailError, null);
-  assert.equal(validForm.formResult, "Saved: Ada Lovelace (ada@squark.dev) - engineer");
+  assert.equal(validForm.formResult, "Saved: Ada Lovelace (ada@oxreact.dev) - engineer");
   await snap("shadcn-submitted");
 
   return {

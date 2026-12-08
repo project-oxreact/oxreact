@@ -18,25 +18,25 @@ import {
   thousandElements,
 } from "./measure.mjs";
 
-test("parseStartupProfile extracts squark-startup phase durations and aggregates medians", () => {
+test("parseStartupProfile extracts oxreact-startup phase durations and aggregates medians", () => {
   const sample1 = [
-    "squark-startup pack-v8-and-event-loop 14.250 ms",
-    "squark-startup initial-frame-tick 0.120 ms",
-    "squark-startup instance-and-surface 24.500 ms",
-    "squark-startup document-bootstrap-and-first-commit 85.400 ms",
-    "squark-runtime presented its first frame",
+    "oxreact-startup pack-v8-and-event-loop 14.250 ms",
+    "oxreact-startup initial-frame-tick 0.120 ms",
+    "oxreact-startup instance-and-surface 24.500 ms",
+    "oxreact-startup document-bootstrap-and-first-commit 85.400 ms",
+    "oxreact-runtime presented its first frame",
   ].join("\n");
   const sample2 = [
-    "squark-startup pack-v8-and-event-loop 12.100 ms",
-    "squark-startup initial-frame-tick 0.100 ms",
-    "squark-startup instance-and-surface 22.000 ms",
-    "squark-startup document-bootstrap-and-first-commit 60.000 ms",
+    "oxreact-startup pack-v8-and-event-loop 12.100 ms",
+    "oxreact-startup initial-frame-tick 0.100 ms",
+    "oxreact-startup instance-and-surface 22.000 ms",
+    "oxreact-startup document-bootstrap-and-first-commit 60.000 ms",
   ].join("\n");
   const sample3 = [
-    "squark-startup pack-v8-and-event-loop 13.000 ms",
-    "squark-startup initial-frame-tick 0.110 ms",
-    "squark-startup instance-and-surface 23.000 ms",
-    "squark-startup document-bootstrap-and-first-commit 70.000 ms",
+    "oxreact-startup pack-v8-and-event-loop 13.000 ms",
+    "oxreact-startup initial-frame-tick 0.110 ms",
+    "oxreact-startup instance-and-surface 23.000 ms",
+    "oxreact-startup document-bootstrap-and-first-commit 70.000 ms",
   ].join("\n");
 
   const parsed = [sample1, sample2, sample3].map((stderr) => ({
@@ -82,7 +82,7 @@ test("formatPanResult preserves honest failure below 95% and links the pan drive
     { reportOnly: true },
   );
   assert.equal(failing.status, "measured");
-  assert.equal(failing.driver, "crates/squark-host/tests/fixtures/excalidraw-pan-driver.mjs");
+  assert.equal(failing.driver, "crates/oxreact-host/tests/fixtures/excalidraw-pan-driver.mjs");
   assert.equal(failing.reportOnly, true);
   assert.equal(failing.deadlineRatio, 0.76);
   assert.equal(failing.passed, false);

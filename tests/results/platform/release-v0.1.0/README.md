@@ -22,7 +22,7 @@ per-GPU results in `canvasWpt.nativeByAdapter`, `r3ByAdapter` and
 The Excalidraw native smoke test passed 4/4 on both GPUs.
 
 **Deliberately undefined APIs.** Seven of the Web APIs Excalidraw uses are
-features Strange Quark deliberately leaves undefined:
+features Oxreact deliberately leaves undefined:
 - ShadowRoot and visualViewport;
 - `navigator.share` and the service worker;
 - the File System Access pickers (file open and save use `<input type=file>`

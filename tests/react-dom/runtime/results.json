@@ -2,7 +2,7 @@
   "reactVersion": "19.0.0",
   "reactCommit": "7aa5dda3b3e4c2baa905a59b922ae7ec14734b24",
   "releaseChannel": "stable",
-  "lane": "squark-js document runner: V8, squark-dom and the StaticDocument engine, one fresh realm per suite",
+  "lane": "oxreact-js document runner: V8, oxreact-dom and the StaticDocument engine, one fresh realm per suite",
   "summary": {
     "total": 41,
     "pass": 41,

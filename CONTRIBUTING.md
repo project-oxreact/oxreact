@@ -1,6 +1,6 @@
-# Contributing to Strange Quark
+# Contributing to Oxreact
 
-Thanks for helping make Strange Quark better! Whether you're fixing a CSS or
+Thanks for helping make Oxreact better! Whether you're fixing a CSS or
 DOM gap, adding a library test app, improving docs, or reporting a bug, this
 guide gets you from clone to pull request.
 
@@ -10,12 +10,12 @@ By participating, you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ### 1. Prerequisites
 
-To build Strange Quark from source, you need:
+To build Oxreact from source, you need:
 
 - **Rust** via [rustup](https://rustup.rs) (automatically picks up the toolchain
   pinned in `rust-toolchain.toml`).
 - **Node.js 26** (users of the published npm package only need Node >= 22.18.0;
-  Node 26 is only required for developing Strange Quark itself).
+  Node 26 is only required for developing Oxreact itself).
 - **Platform build tools:**
   - **Linux:** a Vulkan driver (or Mesa lavapipe for headless software rendering),
     `pkg-config`, and fontconfig headers (`libfontconfig1-dev` on Debian/Ubuntu).
@@ -26,8 +26,8 @@ To build Strange Quark from source, you need:
 ### 2. Clone, install, and build
 
 ```sh
-git clone https://github.com/project-strange-quark/strange-quark.git
-cd strange-quark
+git clone https://github.com/project-oxreact/oxreact.git
+cd oxreact
 npm install
 npm run build --workspaces --if-present
 cargo build --workspace
@@ -41,9 +41,9 @@ showcase tests.
 
 You don't need to run the entire suite after every edit:
 
-- **JavaScript DOM tests:** `npm test --workspace @strange-quark/dom`
-- **A single Rust crate:** `cargo test -p squark-layout` (or `squark-style`,
-  `squark-js`, etc.)
+- **JavaScript DOM tests:** `npm test --workspace @oxreact/dom`
+- **A single Rust crate:** `cargo test -p oxreact-layout` (or `oxreact-style`,
+  `oxreact-js`, etc.)
 - **Compare a demo/library app against Chromium:**
   ```sh
   node tests/compat/src/compare-apps.mjs --apps shadcn --gpu-adapter software
@@ -62,13 +62,13 @@ node scripts/check.mjs    # Windows
 
 ## Finding something to work on
 
-- Browse open [`good first issue`](https://github.com/project-strange-quark/strange-quark/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
+- Browse open [`good first issue`](https://github.com/project-oxreact/oxreact/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
   tickets for self-contained DOM, CSS, and tooling tasks with pointers to the
   exact files and tests.
 - Check the generated [support table](docs/support.md) to see which CSS
   properties and Web APIs are not implemented yet.
 - The current scope is desktop apps (Linux, macOS, Windows) in Compat mode
-  (`react-dom` on `squark-dom`) on V8. If you want to work on something outside
+  (`react-dom` on `oxreact-dom`) on V8. If you want to work on something outside
   that scope (mobile, Direct mode, QuickJS-ng, etc.), open an issue first to
   discuss it.
 
@@ -78,10 +78,10 @@ Changes are grouped into five areas (use the area as your commit prefix):
 
 | Area | Owns |
 | --- | --- |
-| `dom` | `packages/@strange-quark/dom`, `crates/squark-js`, `squark-journal`, `squark-net`, `squark-native*` |
-| `engine` | `crates/squark-mirror`, `squark-style`, `squark-layout`, `squark-text`, `squark-assets` |
-| `gpu` | `crates/squark-paint`, `squark-compositor`, `squark-gpu`, `squark-canvas`, `squark-host` |
-| `tools` | `crates/squark-cli`, `packages/strange-quark`, `packages/@strange-quark/vite-plugin`, `packages/@strange-quark/tauri`, `apps/`, `tests/`, `scripts/`, `.github/` |
+| `dom` | `packages/@oxreact/dom`, `crates/oxreact-js`, `oxreact-journal`, `oxreact-net`, `oxreact-native*` |
+| `engine` | `crates/oxreact-mirror`, `oxreact-style`, `oxreact-layout`, `oxreact-text`, `oxreact-assets` |
+| `gpu` | `crates/oxreact-paint`, `oxreact-compositor`, `oxreact-gpu`, `oxreact-canvas`, `oxreact-host` |
+| `tools` | `crates/oxreact-cli`, `packages/oxreact`, `packages/@oxreact/vite-plugin`, `packages/@oxreact/tauri`, `apps/`, `tests/`, `scripts/`, `.github/` |
 | `docs` | `README.md`, `CONTRIBUTING.md`, `docs/`, `site/`, `skills/` |
 
 The design behind each layer lives in [docs/architecture.md](docs/architecture.md).

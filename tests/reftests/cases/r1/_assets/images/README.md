@@ -7,7 +7,7 @@ these tests, also under the MIT licence; they contain no third-party image
 data.
 
 They were generated with ImageMagick 7.1.2-36 and `avifenc` 1.4.2 (libavif),
-both run as tools and neither linked into Strange Quark. The source PNGs are
+both run as tools and neither linked into Oxreact. The source PNGs are
 `avif-source-8bit.png` (64×48, four flat quadrants), `avif-source-16bit.png`
 (the same image at 16 bits per channel), `avif-source-16bit-2x.png` (the
 16-bit source scaled to 128×96 for the 2x `image-set` case) and

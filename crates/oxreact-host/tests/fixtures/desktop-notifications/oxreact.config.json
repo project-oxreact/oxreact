@@ -1,0 +1,6 @@
+{
+  "name": "ox-notification-probe",
+  "distribution": { "identifier": "org.oxreact.NotificationProbe" },
+  "window": { "title": "Notification probe" },
+  "build": { "distDir": "web" }
+}

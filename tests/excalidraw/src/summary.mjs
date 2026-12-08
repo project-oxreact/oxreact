@@ -458,8 +458,8 @@ export function computeVerdict(report) {
 export function generateExcalidrawSummary({
   inputDir = resultsDir,
   outPath = path.join(resultsDir, "summary.json"),
-  checkSh = process.env.SQUARK_CHECK_SH_RESULT || "not-recorded",
-  lavapipe = process.env.SQUARK_LAVAPIPE_RESULT || "not-recorded",
+  checkSh = process.env.OXREACT_CHECK_SH_RESULT || "not-recorded",
+  lavapipe = process.env.OXREACT_LAVAPIPE_RESULT || "not-recorded",
 } = {}) {
   const packaging = summarizePackaging(readJsonIfExists(path.join(inputDir, "packaging.json")));
   const startup = summarizeStartup(readJsonIfExists(path.join(inputDir, "startup.json")));

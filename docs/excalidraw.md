@@ -3,12 +3,12 @@
 Upstream **Excalidraw v0.18.1** (`a2ec2889`, zero source patches to
 `vendor/excalidraw`, built with `VITE_APP_DISABLE_SENTRY=true`,
 `VITE_APP_ENABLE_PWA=false`, `VITE_APP_ENABLE_TRACKING=false`, collaboration
-disabled) is Strange Quark's large unmodified application test target.
+disabled) is Oxreact's large unmodified application test target.
 
-![Upstream Excalidraw v0.18.1 built with Strange Quark, running in a native window with its title bar on Linux: drawing a rectangle, an ellipse, an arrow and a freehand line, typing labels, switching to dark mode and scrolling the canvas](media/excalidraw-demo.gif)
+![Upstream Excalidraw v0.18.1 built with Oxreact, running in a native window with its title bar on Linux: drawing a rectangle, an ellipse, an arrow and a freehand line, typing labels, switching to dark mode and scrolling the canvas](media/excalidraw-demo.gif)
 
 *Upstream Excalidraw v0.18.1, unmodified, packed into one native binary by
-`squark build` and running in a desktop window on Linux (Wayland, Vulkan).*
+`oxreact build` and running in a desktop window on Linux (Wayland, Vulkan).*
 
 ## Linux (x86_64)
 

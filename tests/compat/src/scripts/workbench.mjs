@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Shared interaction script for apps/workbench (runs identically on ChromiumDriver and SquarkDriver).
+// Shared interaction script for apps/workbench (runs identically on ChromiumDriver and OxreactDriver).
 // Exercises Monaco Editor (typing, a completion provider, a hover provider, the find widget, tabs
 // over several models, the Shadow DOM context menu and the diff editor) and xterm.js connected to
 // the app's shell (commands, line editing, history and Ctrl+C).
@@ -277,7 +277,7 @@ export async function runWorkbenchScript(driver, { screenshotDir = null } = {}) 
   // Leave the cursor on the empty last line first. On a word, the word
   // highlighter would carry its marks into the diff editor or drop them
   // depending on whether a 0 ms timer runs between the button's press and
-  // release: it does for a person's click and in Strange Quark, but not for
+  // release: it does for a person's click and in Oxreact, but not for
   // Playwright's, which releases at once.
   await driver.press("End", { primary: true });
   await settle(driver, 600);

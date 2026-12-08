@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Orchestrates reftest runs across Chromium reference rendering, squark screenshot
+// Orchestrates reftest runs across Chromium reference rendering, oxreact screenshot
 // rendering, and pixel comparison under tests/results/<suite>/.
 
 import { execFile } from "node:child_process";
@@ -27,7 +27,7 @@ function resolveLibFile(lib) {
 /**
  * Copies a suite that needs npm-sourced browser libraries (R3's rough.js and
  * perfect-freehand) under `target/reftests/staging`, so the third-party code
- * stays out of git and both Chromium and `squark screenshot` see a self-contained
+ * stays out of git and both Chromium and `oxreact screenshot` see a self-contained
  * tree with the `_assets/lib` files the cases import.
  *
  * Suites without a `_libs.json` are used in place.
@@ -52,7 +52,7 @@ function stageSuite(casesRoot, suite, resultsRoot) {
   return stagingRoot;
 }
 
-async function renderCaseInSquark(testCase, outPath, { squarkBin, runtime, gpuAdapter, timeoutMs, env = null }) {
+async function renderCaseInOxreact(testCase, outPath, { oxreactBin, runtime, gpuAdapter, timeoutMs, env = null }) {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   const args = [
     "screenshot",
@@ -74,18 +74,18 @@ async function renderCaseInSquark(testCase, outPath, { squarkBin, runtime, gpuAd
   if (runtime) {
     args.push("--runtime", runtime);
   }
-  const xdgDir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-reftest-xdg-"));
+  const xdgDir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-reftest-xdg-"));
   try {
     const childEnv = { ...process.env, XDG_DATA_HOME: xdgDir };
     for (const [key, value] of Object.entries(env ?? {})) {
       if (value === null) delete childEnv[key];
       else childEnv[key] = value;
     }
-    // A .mjs squarkBin (a test double) runs with this Node: Windows cannot
+    // A .mjs oxreactBin (a test double) runs with this Node: Windows cannot
     // start scripts directly.
-    const [command, commandArgs] = squarkBin.endsWith(".mjs")
-      ? [process.execPath, [squarkBin, ...args]]
-      : [squarkBin, args];
+    const [command, commandArgs] = oxreactBin.endsWith(".mjs")
+      ? [process.execPath, [oxreactBin, ...args]]
+      : [oxreactBin, args];
     await execFileAsync(command, commandArgs, {
       timeout: timeoutMs + 5_000,
       env: childEnv,
@@ -98,7 +98,7 @@ async function renderCaseInSquark(testCase, outPath, { squarkBin, runtime, gpuAd
 /**
  * Runs a reftest suite in one of three modes:
  * - "chromium": renders expected PNGs into <resultsRoot>/<suite>/expected/
- * - "squark": renders actual PNGs via `squark screenshot` into .../actual/
+ * - "oxreact": renders actual PNGs via `oxreact screenshot` into .../actual/
  * - "compare": renders actual (and expected if missing) and compares them
  */
 export async function runReftests({
@@ -107,7 +107,7 @@ export async function runReftests({
   suite,
   mode = "chromium",
   filter = null,
-  squarkBin = "squark",
+  oxreactBin = "oxreact",
   runtime = null,
   gpuAdapter = null,
   env = null,
@@ -164,13 +164,13 @@ export async function runReftests({
     return summary;
   }
 
-  const squarkOpts = { squarkBin, runtime, gpuAdapter, timeoutMs, env };
+  const oxreactOpts = { oxreactBin, runtime, gpuAdapter, timeoutMs, env };
 
-  if (mode === "squark") {
+  if (mode === "oxreact") {
     const rendered = [];
     for (const c of cases) {
       const outPath = path.join(actualDir, `${c.id}.png`);
-      await renderCaseInSquark(c, outPath, squarkOpts);
+      await renderCaseInOxreact(c, outPath, oxreactOpts);
       rendered.push({ id: c.id, outPath });
     }
     return { suite, mode, total: rendered.length, rendered };
@@ -193,7 +193,7 @@ export async function runReftests({
       const expectedPath = path.join(expectedDir, `${c.id}.png`);
       const actualPath = path.join(actualDir, `${c.id}.png`);
       try {
-        await renderCaseInSquark(c, actualPath, squarkOpts);
+        await renderCaseInOxreact(c, actualPath, oxreactOpts);
       } catch (err) {
         failed++;
         renderErrors++;

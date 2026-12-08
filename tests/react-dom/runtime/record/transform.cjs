@@ -5,9 +5,9 @@
 const { appendFileSync } = require("node:fs");
 const { resolve } = require("node:path");
 
-const source = resolve(process.env.SQUARK_REACT_SOURCE);
+const source = resolve(process.env.OXREACT_REACT_SOURCE);
 const preprocessor = require(resolve(source, "scripts/jest/preprocessor.js"));
-const record = process.env.SQUARK_REACT_RECORD;
+const record = process.env.OXREACT_REACT_RECORD;
 
 module.exports = {
   process(text, file, options) {

@@ -76,7 +76,7 @@ trap 'exit 143' TERM
 
 cat > "$work/hyprland.lua" <<LUA
 hl.monitor({ output = "WAYLAND-1", disabled = true })
-hl.monitor({ output = "SQUARK", mode = "${width}x${height}@$hz", position = "0x0", scale = 1 })
+hl.monitor({ output = "OXREACT", mode = "${width}x${height}@$hz", position = "0x0", scale = 1 })
 hl.config({
   general = { gaps_in = 0, gaps_out = 0, border_size = 0 },
   decoration = { rounding = 0 },
@@ -112,7 +112,7 @@ while (( SECONDS < deadline )); do
         instance="$(find "$work/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' -quit)"
         if [[ -n $instance ]]; then
             if [[ $headless != true ]] && timeout 1s env XDG_RUNTIME_DIR="$nested" \
-                HYPRLAND_INSTANCE_SIGNATURE="$instance" hyprctl output create headless SQUARK >/dev/null 2>&1; then
+                HYPRLAND_INSTANCE_SIGNATURE="$instance" hyprctl output create headless OXREACT >/dev/null 2>&1; then
                 headless=true
             fi
             monitors="$(timeout 1s env XDG_RUNTIME_DIR="$nested" HYPRLAND_INSTANCE_SIGNATURE="$instance" hyprctl -j monitors 2>/dev/null || true)"
@@ -120,7 +120,7 @@ while (( SECONDS < deadline )); do
                 last_monitors="$monitors"
                 if node -e 'const [w, h] = process.argv.slice(2).map(Number);
                     process.exit(JSON.parse(process.argv[1]).some(m =>
-                    m.dpmsStatus && m.name === "SQUARK" && m.width === w && m.height === h) ? 0 : 1)' \
+                    m.dpmsStatus && m.name === "OXREACT" && m.width === w && m.height === h) ? 0 : 1)' \
                     "$monitors" "$width" "$height" 2>/dev/null; then
                     ready=true
                     break
@@ -134,7 +134,7 @@ if [[ $ready != true ]]; then
     echo "Nested Hyprland did not configure an active output within 30 seconds. Last monitor state: $last_monitors"
     exit 1
 fi
-echo "Nested monitor: $(node -e 'const m = JSON.parse(process.argv[1]).find(m => m.name === "SQUARK");
+echo "Nested monitor: $(node -e 'const m = JSON.parse(process.argv[1]).find(m => m.name === "OXREACT");
     console.log(`${m.name} ${m.width}x${m.height}@${m.refreshRate.toFixed(2)}`)' "$last_monitors")"
 echo "Load average: $(cut -d' ' -f1-3 /proc/loadavg)"
 

@@ -5,7 +5,7 @@
 const { appendFileSync } = require("node:fs");
 const { resolve } = require("node:path");
 
-const record = process.env.SQUARK_REACT_RECORD;
+const record = process.env.OXREACT_REACT_RECORD;
 
 module.exports = (request, options) => {
   let file = null;

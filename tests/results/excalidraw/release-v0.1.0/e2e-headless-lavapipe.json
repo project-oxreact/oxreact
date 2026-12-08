@@ -1467,8 +1467,8 @@
       "/Assistant-Regular.woff2",
       "/Cascadia.woff2",
       "/Virgil.woff2",
-      "/__squark/document.bin",
-      "/__squark/manifest.json",
+      "/__oxreact/document.bin",
+      "/__oxreact/manifest.json",
       "/_headers",
       "/android-chrome-192x192.png",
       "/android-chrome-512x512.png",
@@ -1851,7 +1851,7 @@
     ]
   },
   "runtime": {
-    "path": "target/dist/squark-runtime",
+    "path": "target/dist/oxreact-runtime",
     "profile": "dist",
     "bytes": 78568856
   },

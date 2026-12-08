@@ -1,7 +1,0 @@
-{
-  "name": "window-state-fixture",
-  "distribution": { "identifier": "app.strange-quark.window-state-fixture" },
-  "shell": { "windowState": true },
-  "window": { "title": "window state fixture", "width": 640, "height": 480 },
-  "build": { "command": "node -e 0", "distDir": "web" }
-}

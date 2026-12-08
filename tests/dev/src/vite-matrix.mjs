@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The Vite majors @strange-quark/vite-plugin supports, each with the React
+// The Vite majors @oxreact/vite-plugin supports, each with the React
 // plugins create-vite's templates use, and a helper that lays out a test app
 // the way npm installs a user's app.
 //
@@ -21,12 +21,12 @@ export const VITE_MATRIX = [
   {
     vite: "6.4.6",
     react: { name: "@vitejs/plugin-react", version: "4.7.0" },
-    home: path.join(repoRoot, "target/squark-dev-test"),
+    home: path.join(repoRoot, "target/oxreact-dev-test"),
   },
   {
     vite: "6.4.6",
     react: { name: "@vitejs/plugin-react-swc", version: "4.2.2" },
-    home: path.join(repoRoot, "target/squark-dev-test"),
+    home: path.join(repoRoot, "target/oxreact-dev-test"),
   },
   {
     vite: "7.3.8",
@@ -88,8 +88,8 @@ export function createFixtureApp({ vite, react, home }, label = "app") {
         "export default defineConfig({ plugins: [react()] });\n",
     );
 
-    const pluginSource = path.join(repoRoot, "packages/@strange-quark/vite-plugin");
-    const plugin = path.join(appDir, "node_modules/@strange-quark/vite-plugin");
+    const pluginSource = path.join(repoRoot, "packages/@oxreact/vite-plugin");
+    const plugin = path.join(appDir, "node_modules/@oxreact/vite-plugin");
     fs.mkdirSync(plugin, { recursive: true });
     fs.copyFileSync(path.join(pluginSource, "package.json"), path.join(plugin, "package.json"));
     fs.cpSync(path.join(pluginSource, "dist"), path.join(plugin, "dist"), { recursive: true });

@@ -12,7 +12,7 @@ export const MIN_USER_NODE_ENGINE = ">=22.18.0";
 export const PLATFORM_TARGETS = [
   {
     id: "darwin-arm64",
-    packageName: "@strange-quark/cli-darwin-arm64",
+    packageName: "@oxreact/cli-darwin-arm64",
     dir: "npm/cli-darwin-arm64",
     os: "darwin",
     cpu: "arm64",
@@ -23,7 +23,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "darwin-x64",
-    packageName: "@strange-quark/cli-darwin-x64",
+    packageName: "@oxreact/cli-darwin-x64",
     dir: "npm/cli-darwin-x64",
     os: "darwin",
     cpu: "x64",
@@ -34,7 +34,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "linux-x64",
-    packageName: "@strange-quark/cli-linux-x64",
+    packageName: "@oxreact/cli-linux-x64",
     dir: "npm/cli-linux-x64",
     os: "linux",
     cpu: "x64",
@@ -45,7 +45,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "linux-arm64",
-    packageName: "@strange-quark/cli-linux-arm64",
+    packageName: "@oxreact/cli-linux-arm64",
     dir: "npm/cli-linux-arm64",
     os: "linux",
     cpu: "arm64",
@@ -56,7 +56,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "win32-x64",
-    packageName: "@strange-quark/cli-win32-x64",
+    packageName: "@oxreact/cli-win32-x64",
     dir: "npm/cli-win32-x64",
     os: "win32",
     cpu: "x64",
@@ -67,7 +67,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "win32-arm64",
-    packageName: "@strange-quark/cli-win32-arm64",
+    packageName: "@oxreact/cli-win32-arm64",
     dir: "npm/cli-win32-arm64",
     os: "win32",
     cpu: "arm64",
@@ -80,9 +80,9 @@ export const PLATFORM_TARGETS = [
 
 export const JS_PACKAGES = [
   {
-    id: "strange-quark",
-    packageName: "strange-quark",
-    dir: "packages/strange-quark",
+    id: "oxreact",
+    packageName: "oxreact",
+    dir: "packages/oxreact",
     scoped: false,
     expectedFiles: [
       "LICENSE",
@@ -106,8 +106,8 @@ export const JS_PACKAGES = [
   },
   {
     id: "vite-plugin",
-    packageName: "@strange-quark/vite-plugin",
-    dir: "packages/@strange-quark/vite-plugin",
+    packageName: "@oxreact/vite-plugin",
+    dir: "packages/@oxreact/vite-plugin",
     scoped: true,
     expectedFiles: [
       "LICENSE",
@@ -124,11 +124,11 @@ export const JS_PACKAGES = [
     ],
   },
   {
-    // The optional Tauri 2 frontend shim: a squark.config helper and the
-    // classic script `squark build` and `squark dev` load from node_modules.
+    // The optional Tauri 2 frontend shim: an oxreact.config helper and the
+    // classic script `oxreact build` and `oxreact dev` load from node_modules.
     id: "tauri",
-    packageName: "@strange-quark/tauri",
-    dir: "packages/@strange-quark/tauri",
+    packageName: "@oxreact/tauri",
+    dir: "packages/@oxreact/tauri",
     scoped: true,
     expectedFiles: [
       "LICENSE",
@@ -156,8 +156,8 @@ export const JS_PACKAGES = [
 ];
 
 export function platformBinaries(target) {
-  const files = { squark: `squark${target.exeSuffix}`, runtime: `squark-runtime${target.exeSuffix}` };
-  if (target.os === "linux") files.launcher = "squark-appimage";
+  const files = { oxreact: `oxreact${target.exeSuffix}`, runtime: `oxreact-runtime${target.exeSuffix}` };
+  if (target.os === "linux") files.launcher = "oxreact-appimage";
   return files;
 }
 

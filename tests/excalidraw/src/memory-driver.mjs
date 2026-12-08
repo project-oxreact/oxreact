@@ -36,7 +36,7 @@ const timeline = path.join(work, "timeline.json");
 fs.rmSync(timeline, { force: true });
 // The frame timeline names the adapter the runtime picked. It holds at most
 // 8,192 small samples per kind, well under 1% of the peak measured.
-if (!lavapipe) process.env.SQUARK_FRAME_TIMELINE = timeline;
+if (!lavapipe) process.env.OXREACT_FRAME_TIMELINE = timeline;
 const xdg = fs.mkdtempSync(path.join(work, "xdg-"));
 
 const elements = thousandElements();

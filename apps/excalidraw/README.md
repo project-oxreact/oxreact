@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Excalidraw build config
 
-`squark.config.ts` here is passed explicitly:
+`oxreact.config.ts` here is passed explicitly:
 
 ```bash
-squark build vendor/excalidraw/excalidraw-app \
-  --config apps/excalidraw/squark.config.ts
+oxreact build vendor/excalidraw/excalidraw-app \
+  --config apps/excalidraw/oxreact.config.ts
 ```
 
 It declares the four upstream Assistant font files at the paths Excalidraw's

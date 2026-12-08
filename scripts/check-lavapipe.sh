@@ -29,8 +29,8 @@ if [ -z "$ICD" ] || [ ! -r "$ICD" ]; then
 fi
 echo "==> Using lavapipe ICD: ${ICD}"
 export VK_ICD_FILENAMES="$ICD"
-export SQUARK_GPU_TESTS=1
-export SQUARK_GPU_ADAPTER=software
+export OXREACT_GPU_TESTS=1
+export OXREACT_GPU_ADAPTER=software
 
 # 2. Build everything the steps need, like the CI job does.
 echo "==> Installing and building JS workspaces"
@@ -41,60 +41,60 @@ echo "==> Building workspace binaries and test executables"
 timeout 1800 cargo build --workspace --bins
 timeout 1800 cargo test --workspace --no-run
 echo "==> Building the stripped dist runtime for the Excalidraw native tests"
-timeout 2400 cargo build --profile dist -p squark-host --bin squark-runtime
+timeout 2400 cargo build --profile dist -p oxreact-host --bin oxreact-runtime
 
-# 3. The adapter wgpu selects. squark-hello prints it from wgpu's own AdapterInfo,
+# 3. The adapter wgpu selects. oxreact-hello prints it from wgpu's own AdapterInfo,
 # so this is the device wgpu will use, not just what Vulkan lists.
 ADAPTER_LOG="$(mktemp "${ROOT_DIR}/target/lavapipe-adapter-XXXXXX.log")"
-timeout 120 target/debug/squark-hello --headless "${ROOT_DIR}/target/lavapipe-adapter.png" 2>"$ADAPTER_LOG" \
-  || fail "squark-hello could not create a headless GPU adapter (see ${ADAPTER_LOG})"
+timeout 120 target/debug/oxreact-hello --headless "${ROOT_DIR}/target/lavapipe-adapter.png" 2>"$ADAPTER_LOG" \
+  || fail "oxreact-hello could not create a headless GPU adapter (see ${ADAPTER_LOG})"
 ADAPTER="$(sed -n 's/^Vulkan adapter: //p' "$ADAPTER_LOG" | head -n1)"
 rm -f "$ADAPTER_LOG" "${ROOT_DIR}/target/lavapipe-adapter.png"
-[ -n "$ADAPTER" ] || fail "squark-hello did not report its Vulkan adapter"
+[ -n "$ADAPTER" ] || fail "oxreact-hello did not report its Vulkan adapter"
 echo "==> Adapter (wgpu): ${ADAPTER}"
 if ! printf '%s' "$ADAPTER" | grep -Eiq 'llvmpipe|lavapipe'; then
   fail "wgpu selected a hardware adapter (${ADAPTER}); lavapipe must be the only ICD"
 fi
 
-# 4. R1 inline geometry comparison (squark-layout).
+# 4. R1 inline geometry comparison (oxreact-layout).
 echo "==> R1 inline geometry comparison"
 rm -rf target/r1-packs
 mkdir -p target/r1-packs/01-inline
 for f in tests/reftests/cases/r1/01-inline/*.html; do
   name="$(basename "$f" .html)"
-  timeout 30 target/debug/squark pack tests/reftests/cases/r1 --html "$f" \
-    --out "target/r1-packs/01-inline/${name}.sqpak" >/dev/null
+  timeout 30 target/debug/oxreact pack tests/reftests/cases/r1 --html "$f" \
+    --out "target/r1-packs/01-inline/${name}.oxpak" >/dev/null
 done
-SQUARK_R1_PACKS="$PWD/target/r1-packs" \
+OXREACT_R1_PACKS="$PWD/target/r1-packs" \
   timeout 120 cargo test --workspace -- --ignored compares_r1_layout_to_chromium --nocapture
 
 # 5. Headless GPU tests.
-echo "==> Headless GPU tests (cargo test --workspace, SQUARK_GPU_TESTS=1)"
+echo "==> Headless GPU tests (cargo test --workspace, OXREACT_GPU_TESTS=1)"
 timeout 600 cargo test --workspace
 
 # 6. Counter and Excalidraw build/pack/runtime smoke.
-echo "==> Smoke (@strange-quark/smoke)"
-timeout 600 npm test --workspace=@strange-quark/smoke
+echo "==> Smoke (@oxreact/smoke)"
+timeout 600 npm test --workspace=@oxreact/smoke
 
 # 7. Native dev save-to-presented measurement.
-echo "==> Native dev measurement (@strange-quark/dev-tests test:native)"
-timeout 600 npm run test:native --workspace=@strange-quark/dev-tests
+echo "==> Native dev measurement (@oxreact/dev-tests test:native)"
+timeout 600 npm run test:native --workspace=@oxreact/dev-tests
 
 # 8. Excalidraw native smoke test (report-only).
 echo "==> Excalidraw native smoke test (report-only)"
-if ! timeout 600 npm run test:native --workspace=@strange-quark/excalidraw-native; then
+if ! timeout 600 npm run test:native --workspace=@oxreact/excalidraw-native; then
   echo "    (report-only: the native smoke checks are failing; see tests/results/platform/excalidraw-native.json)"
 fi
 
 # 9. Excalidraw: canonical scene baselines (Chromium, must pass) and the e2e flow.
 echo "==> Excalidraw canonical scene baselines (Chromium)"
-timeout 900 npm run scenes:check --workspace=@strange-quark/excalidraw-native
+timeout 900 npm run scenes:check --workspace=@oxreact/excalidraw-native
 echo "==> Excalidraw end-to-end flow (Chromium and native gating, DOM compared at every checkpoint)"
-timeout 1200 npm run e2e --workspace=@strange-quark/excalidraw-native
+timeout 1200 npm run e2e --workspace=@oxreact/excalidraw-native
 
 # 10. Platform report (R3 report-only).
-echo "==> Platform report (@strange-quark/platform-report)"
-SQUARK_LAVAPIPE_RESULT=passed timeout 900 npm test --workspace=@strange-quark/platform-report
+echo "==> Platform report (@oxreact/platform-report)"
+OXREACT_LAVAPIPE_RESULT=passed timeout 900 npm test --workspace=@oxreact/platform-report
 
 # 11. R1 reftest compare on lavapipe.
 echo "==> R1 reftest compare"
@@ -102,18 +102,18 @@ timeout 900 node tests/reftests/src/cli.mjs \
   --suite r1 \
   --mode compare \
   --gpu-adapter software \
-  --squark-bin target/debug/squark \
-  --runtime target/debug/squark-runtime \
+  --oxreact-bin target/debug/oxreact \
+  --runtime target/debug/oxreact-runtime \
   --min-pass-rate 0.90
 
 echo "==> React apps and library apps against Chromium (DOM compared at every checkpoint)"
 timeout 2400 node tests/compat/src/compare-apps.mjs \
   --apps counter,todomvc,shadcn,library \
   --gpu-adapter software \
-  --squark-bin target/debug/squark \
-  --runtime target/debug/squark-runtime
+  --oxreact-bin target/debug/oxreact \
+  --runtime target/debug/oxreact-runtime
 echo "==> UI Events, Pointer Events and observer WPT in the runtime"
-SQUARK_GPU_ADAPTER=software timeout 1800 node tests/wpt/ui/run.mjs --engine native
+OXREACT_GPU_ADAPTER=software timeout 1800 node tests/wpt/ui/run.mjs --engine native
 echo "==> Scrollbar painting, input and reference pairs on lavapipe"
 timeout 180 node --test tests/reftests/src/scrollbar-{paint,input}.test.mjs
 timeout 600 node tests/wpt/scrollbars/run.mjs --engine native

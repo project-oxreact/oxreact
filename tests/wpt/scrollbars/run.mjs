@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify, parseArgs } from "node:util";
 import { chromium } from "playwright-core";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { SquarkDriver } from "../../compat/src/squark-driver.mjs";
+import { OxreactDriver } from "../../compat/src/oxreact-driver.mjs";
 import { comparePngBuffers } from "../../reftests/src/compare.mjs";
 import { awaitPageResult, nativeBinaries, repoRoot, runNativeCases, runVendorHarness,
   stageVendorPages, startStaticServer, summarize, WPT_REVISION } from "../lanes.mjs";
@@ -17,12 +17,12 @@ const vendorRoot = path.resolve(here, "../vendor");
 export const cases = JSON.parse(fs.readFileSync(path.join(here, "cases.json")));
 const prerequisites = JSON.parse(fs.readFileSync(path.join(here, "prerequisites.json")));
 const exec = promisify(execFile);
-const nativeEnv = { SQUARK_VISIBLE_SCROLLBARS: "1", SQUARK_TEST_CLASSIC_SCROLLBARS: "1" };
+const nativeEnv = { OXREACT_VISIBLE_SCROLLBARS: "1", OXREACT_TEST_CLASSIC_SCROLLBARS: "1" };
 const viewport = { width: 800, height: 600 };
 const timeoutMs = 12_000;
 const ready = `(() => ({
   report: document.readyState === "complete" && !document.documentElement.classList.contains("reftest-wait"),
-  requests: window.__squarkTestdriver?.take() || []
+  requests: window.__oxreactTestdriver?.take() || []
 }))()`;
 
 export function compareReference(subject, reference, relation, [maxDelta, maxPixels] = [0, 0]) {
@@ -52,9 +52,9 @@ async function chromiumScreenshot(browser, url) {
 }
 
 async function nativeScreenshot(file, root, pack, bins) {
-  await exec(bins.squarkBin, ["pack", root, "--html", path.join(root, file), "--out", pack], { timeout: timeoutMs });
-  const driver = await SquarkDriver.launch({ binaryPath: bins.runtimeBin, args: [pack], ...viewport,
-    gpuAdapter: process.env.SQUARK_GPU_ADAPTER, env: nativeEnv, timeoutMs });
+  await exec(bins.oxreactBin, ["pack", root, "--html", path.join(root, file), "--out", pack], { timeout: timeoutMs });
+  const driver = await OxreactDriver.launch({ binaryPath: bins.runtimeBin, args: [pack], ...viewport,
+    gpuAdapter: process.env.OXREACT_GPU_ADAPTER, env: nativeEnv, timeoutMs });
   try {
     await driver.waitForIdle(2);
     await driver.eval('document.dispatchEvent(new Event("TestRendered"))');
@@ -88,7 +88,7 @@ async function referencePairs(engine, entries, out, bins) {
     async function capture(file) {
       if (!images.has(file)) {
         const png = browser ? await chromiumScreenshot(browser, server.url + "/" + file)
-          : await nativeScreenshot(file, root, path.join(work, "page.sqpak"), bins);
+          : await nativeScreenshot(file, root, path.join(work, "page.oxpak"), bins);
         images.set(file, png);
         const dst = path.join(out, file + ".png");
         fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -128,7 +128,7 @@ export async function runScrollbars({ engine, out, filter = "" }) {
   const results = engine === "chromium"
     ? await runVendorHarness({ ...options, vendorRoot, visibleScrollbars: true, classicScrollbars: true })
     : await runNativeCases({ ...options, ...bins, stage: stageVendorPages(vendorRoot, selected),
-      gpuAdapter: process.env.SQUARK_GPU_ADAPTER, env: nativeEnv });
+      gpuAdapter: process.env.OXREACT_GPU_ADAPTER, env: nativeEnv });
   const report = { engine, revision: WPT_REVISION, harness: summarize(engine, selected, results),
     pairs: await referencePairs(engine, entries, out, bins) };
   // Keep raw pass counts. An allowance for a missing API or a pixel mismatch

@@ -1,0 +1,692 @@
+// SPDX-License-Identifier: MIT
+
+use std::{
+    fs::File,
+    path::Path,
+    sync::{Arc, Mutex, Once, mpsc},
+    thread::{self, JoinHandle, ScopedJoinHandle},
+    time::{Duration, Instant},
+};
+
+use oxreact_assets::Pack;
+use oxreact_compositor::Painter;
+use oxreact_js::{
+    DocumentShutdown, ScriptSources,
+    document::{
+        ChildDocumentServices, DocumentError, DocumentOptions, DocumentRunner, DocumentTask,
+        InitialViewport,
+    },
+};
+use oxreact_layout::StaticDocument;
+use oxreact_types::{
+    engine::{ColorScheme, MediaState, PointerMedia},
+    host::HostRequest,
+    pack::{MANIFEST_PATH, is_valid_pack_path},
+    render::{FrameDemand, ResourceSender},
+};
+use url::Url;
+use winit::window::Theme;
+
+use crate::{HostError, canvas::PendingCanvasRequests, failure, pipeline::DocumentPipeline};
+use crate::{
+    native::{ModuleDialogs, NativeRuntime, WindowSink},
+    services::{ClipboardMode, FileDialogMode, FullscreenMode, HostService},
+};
+use oxreact_types::native::NativeDispatcher;
+
+include!(concat!(env!("OUT_DIR"), "/oxreact-dom.rs"));
+
+pub(crate) const DOCUMENT_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(crate) type DocumentThread = Arc<Mutex<Option<JoinHandle<()>>>>;
+
+pub(crate) fn request_document_stop(
+    shutdown: &DocumentShutdown,
+    tasks: &mpsc::Sender<DocumentTask>,
+    pending_canvas: &PendingCanvasRequests,
+) {
+    shutdown.close();
+    let _ = tasks.send(DocumentTask::Shutdown);
+    pending_canvas.fail_all();
+}
+
+pub(crate) fn join_document_thread(document: &DocumentThread) -> Result<(), HostError> {
+    let Some(document) = document.lock().unwrap().take() else {
+        return Ok(());
+    };
+    join_thread(document)
+}
+
+pub(crate) fn join_scoped_document_thread<T>(
+    document: ScopedJoinHandle<'_, T>,
+) -> Result<T, HostError> {
+    join_thread(document)
+}
+
+fn join_thread<T>(document: impl DocumentJoin<T>) -> Result<T, HostError> {
+    let deadline = Instant::now() + DOCUMENT_JOIN_TIMEOUT;
+    while !document.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if !document.is_finished() {
+        eprintln!(
+            "oxreact-runtime: document thread did not stop within {DOCUMENT_JOIN_TIMEOUT:?}; waiting before renderer teardown"
+        );
+    }
+    document
+        .join()
+        .map_err(|_| failure("ThreadError", "document thread panicked"))
+}
+
+trait DocumentJoin<T> {
+    fn is_finished(&self) -> bool;
+    fn join(self) -> thread::Result<T>;
+}
+
+impl<T> DocumentJoin<T> for JoinHandle<T> {
+    fn is_finished(&self) -> bool {
+        JoinHandle::is_finished(self)
+    }
+
+    fn join(self) -> thread::Result<T> {
+        JoinHandle::join(self)
+    }
+}
+
+impl<T> DocumentJoin<T> for ScopedJoinHandle<'_, T> {
+    fn is_finished(&self) -> bool {
+        ScopedJoinHandle::is_finished(self)
+    }
+
+    fn join(self) -> thread::Result<T> {
+        ScopedJoinHandle::join(self)
+    }
+}
+
+/// The location and host endpoint belong to the same top-level document.
+#[derive(Clone)]
+pub(crate) struct WindowDocument {
+    pub(crate) origins: oxreact_js::AppOrigins,
+    pub(crate) location: Url,
+    pub(crate) context: Arc<dyn oxreact_types::host::WindowContext>,
+}
+
+pub(crate) struct DocumentChannels {
+    pub(crate) document: Option<WindowDocument>,
+    pub(crate) resources: ResourceSender,
+    pub(crate) host_requests: mpsc::Sender<HostRequest>,
+    pub(crate) canvas: Option<crate::canvas::Backend>,
+    pub(crate) native: Option<Arc<dyn NativeDispatcher>>,
+    /// The pack configures an updater, so the page gets `updater`.
+    pub(crate) updater: bool,
+}
+
+pub(crate) struct DocumentControl {
+    pub shutdown: DocumentShutdown,
+    pub frame_demand: FrameDemand,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) type MenuActivation = Box<dyn Fn(String, Vec<usize>) + Send>;
+
+pub(crate) struct HostRuntime {
+    #[cfg(target_os = "linux")]
+    pub(crate) menu_activate: Option<MenuActivation>,
+    pub(crate) document: Option<WindowDocument>,
+    pub(crate) test_control: bool,
+    pub(crate) clipboard: ClipboardMode,
+    pub(crate) file_dialogs: FileDialogMode,
+    pub(crate) fullscreen: FullscreenMode,
+    /// Applies page and module window operations.
+    pub(crate) window: WindowSink,
+    /// The app runtime's native modules, if it has any.
+    pub(crate) native: Option<NativeRuntime>,
+    /// Shared process updater service (constructed from pack manifest when `None`).
+    pub(crate) updater: Option<Arc<crate::updater::UpdaterService>>,
+}
+
+pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
+    MediaState {
+        scrollbars: crate::scrollbars::profile(),
+        color_scheme: if theme == Some(Theme::Dark) {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        },
+        primary_pointer: PointerMedia::Fine,
+        primary_hover: true,
+        any_fine_pointer: true,
+        any_hover: true,
+        ..MediaState::default()
+    }
+}
+
+pub(crate) fn open_pack(path: &Path) -> Result<Pack, HostError> {
+    let file = File::open(path)
+        .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))?;
+    Pack::open_file(file)
+        .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))
+}
+
+fn v8_worker_count(available_cpus: usize) -> u32 {
+    available_cpus.saturating_sub(1).clamp(1, 2) as u32
+}
+
+pub(crate) fn initialize_v8() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let cpus = thread::available_parallelism().map_or(1, |n| n.get());
+        let platform = v8::new_default_platform(v8_worker_count(cpus), false);
+        v8::V8::initialize_platform(platform.make_shared());
+        v8::V8::initialize();
+        oxreact_layout::configure_worker_pool(cpus);
+    });
+}
+
+pub(crate) fn document_location(pack: &Pack) -> Result<(Url, bool), HostError> {
+    manifest_location(manifest(pack)?.as_ref())
+}
+
+pub(crate) fn manifest(pack: &Pack) -> Result<Option<serde_json::Value>, HostError> {
+    pack.read_entry(MANIFEST_PATH)
+        .map_err(|error| failure("PackError", error))?
+        .map(|asset| serde_json::from_slice::<serde_json::Value>(&asset.bytes))
+        .transpose()
+        .map_err(|error| failure("PackError", error))
+}
+
+fn manifest_location(manifest: Option<&serde_json::Value>) -> Result<(Url, bool), HostError> {
+    let path = match manifest {
+        None => "/index.html",
+        Some(manifest) => manifest
+            .get("entry_html")
+            .and_then(serde_json::Value::as_str)
+            .filter(|path| is_valid_pack_path(path))
+            .ok_or_else(|| failure("PackError", "invalid manifest entry_html"))?,
+    };
+    let origin = manifest.and_then(|manifest| manifest.pointer("/dev/origin"));
+    let mut url = if let Some(origin) = origin {
+        origin
+            .as_str()
+            .and_then(|origin| Url::parse(origin).ok())
+            .filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.has_host()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+            .ok_or_else(|| failure("PackError", "invalid manifest dev.origin"))?
+    } else {
+        Url::parse("http://oxreact.invalid/").unwrap()
+    };
+    if path != "/index.html" {
+        url.path_segments_mut()
+            .unwrap()
+            .clear()
+            .extend(path[1..].split('/'));
+    }
+    Ok((url, origin.is_some()))
+}
+
+pub(crate) fn runner<'pack>(
+    pack: &'pack Arc<Pack>,
+    painter: Painter,
+    channels: DocumentChannels,
+    initial: impl Into<InitialViewport>,
+    test_control: bool,
+    control: DocumentControl,
+    clock: impl Fn() -> Instant + 'static,
+) -> Result<DocumentRunner<'pack>, HostError> {
+    let DocumentControl {
+        shutdown,
+        frame_demand,
+    } = control;
+    let DocumentChannels {
+        document,
+        resources,
+        host_requests,
+        canvas,
+        native,
+        updater,
+    } = channels;
+    let InitialViewport {
+        tick: initial_tick,
+        media,
+    } = initial.into();
+    let packed = pack
+        .document_bytes()
+        .map_err(|error| failure("PackError", error))?;
+    let (entry, dev) = document_location(pack)?;
+    let (url, context, origins) = match document {
+        Some(window) => (window.location, Some(window.context), window.origins),
+        None => (entry, None, Default::default()),
+    };
+    let registry = origins.blobs.for_document(&url);
+    let engine_registry = registry.clone();
+    let resolver: Arc<oxreact_assets::BlobResolver> = Arc::new(move |url| {
+        engine_registry
+            .resolve(url)
+            .map(|asset| (asset.bytes, asset.mime))
+    });
+    let image_demand = frame_demand.clone();
+    // Use the same scrollbar profile for every document in the window.
+    let scrollbars = std::env::var("OXREACT_VISIBLE_SCROLLBARS").as_deref() != Ok("0");
+    let configure = move |engine: StaticDocument<'pack>| {
+        engine
+            .with_visible_scrollbars(scrollbars)
+            .with_image_frame_demand(image_demand.clone())
+            .with_blob_resolver(resolver.clone())
+    };
+    let engine = configure(
+        StaticDocument::from_pack(pack, url.clone(), resources.clone())
+            .map_err(|error| failure("DocumentError", error))?,
+    );
+    let mut sources =
+        ScriptSources::from_pack(Arc::clone(pack), |path| dom_module(path).map(str::to_owned))
+            .with_blob_registry(registry.clone())
+            .with_host_requests(host_requests)
+            .with_shutdown(shutdown);
+    sources.window_context = context;
+    sources.origins = origins;
+    let sources = if let Some(canvas) = canvas.clone() {
+        sources.with_canvas_backend(canvas)
+    } else {
+        sources
+    };
+    let sources = if dev {
+        sources.with_dev_server()
+    } else {
+        sources
+    };
+    let sources = if let Some(native) = native {
+        sources.with_native(native)
+    } else {
+        sources
+    };
+    let sources = if updater {
+        sources.with_updater()
+    } else {
+        sources
+    };
+    let child_painter = painter.child_painters();
+    DocumentRunner::new_with_frame_factory(
+        DocumentOptions {
+            url: url.into(),
+            initial_tick,
+            time_origin: initial_tick.vsync,
+            test_control,
+            frame_demand,
+        },
+        packed,
+        sources,
+        Box::new(engine),
+        Box::new(painter),
+        clock,
+        media,
+        Some(Box::new(move |root, quirks, base| {
+            let resources = resources
+                .child_document()
+                .map_err(|error| DocumentError::Setup(error.to_string()))?;
+            let canvas = canvas.as_ref().map(|backend| {
+                Box::new(backend.for_document(resources.clone()))
+                    as Box<dyn oxreact_js::CanvasBackend>
+            });
+            let child = StaticDocument::blank(pack, root, quirks, base.clone(), resources.clone())
+                .map_err(DocumentError::Engine)?;
+            Ok(ChildDocumentServices {
+                canvas,
+                engine: Box::new(configure(child)),
+                painter: Box::new(child_painter(resources)),
+            })
+        })),
+    )
+    .map_err(|error| failure("DocumentError", error))
+}
+
+#[cfg(target_os = "linux")]
+fn menu_document(
+    resources: &ResourceSender,
+    painter: &impl Fn(ResourceSender) -> Painter,
+) -> Result<oxreact_js::document::MenuDocument<'static>, DocumentError> {
+    static PACK: std::sync::OnceLock<Result<Arc<Pack>, String>> = std::sync::OnceLock::new();
+    let pack = PACK
+        .get_or_init(|| {
+            Pack::embedded(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/linux-menu.oxpak"
+            )))
+            .map(Arc::new)
+            .map_err(|err| err.to_string())
+        })
+        .as_ref()
+        .map_err(|err| DocumentError::Setup(err.clone()))?;
+    let url = Url::parse("https://menu.oxreact.invalid/index.html").unwrap();
+    let sender = resources
+        .child_document()
+        .map_err(|err| DocumentError::Setup(err.to_string()))?;
+    let engine = StaticDocument::from_pack(pack, url.clone(), sender.clone())
+        .map_err(DocumentError::Engine)?;
+    Ok(oxreact_js::document::MenuDocument {
+        url: url.into(),
+        packed: pack
+            .document_bytes()
+            .map_err(|e| DocumentError::Setup(e.to_string()))?,
+        sources: ScriptSources::from_pack(Arc::clone(pack), |path| {
+            dom_module(path).map(str::to_owned)
+        }),
+        engine: Box::new(engine),
+        painter: Box::new(painter(sender)),
+    })
+}
+
+pub(crate) fn run_packed(
+    pack: Arc<Pack>,
+    (tasks, wake_tasks): (mpsc::Receiver<DocumentTask>, mpsc::Sender<DocumentTask>),
+    pipeline: DocumentPipeline,
+    runtime: HostRuntime,
+    control: DocumentControl,
+    clock: impl Fn() -> Instant + 'static,
+    mut committed: impl FnMut(),
+) -> Result<(), HostError> {
+    let DocumentControl {
+        shutdown,
+        frame_demand,
+    } = control;
+    let stop_tasks = wake_tasks.clone();
+    let Some(initial) = InitialViewport::receive(&tasks) else {
+        shutdown.close();
+        let _ = stop_tasks.send(DocumentTask::Shutdown);
+        return Ok(());
+    };
+    let startup = oxreact_gpu::StartupSpan::new("document-bootstrap-and-first-commit");
+    let pack_manifest = manifest(&pack)?;
+    let updater = runtime
+        .updater
+        .or_else(|| crate::updater::UpdaterService::from_manifest(pack_manifest.as_ref()));
+    if let Some(native) = &runtime.native {
+        let dialogs = match &runtime.file_dialogs {
+            FileDialogMode::Queued(queue) => ModuleDialogs::Queued(queue.clone()),
+            FileDialogMode::System => ModuleDialogs::System,
+        };
+        native.start(
+            runtime.window.clone(),
+            dialogs,
+            pack_manifest.as_ref(),
+            updater.clone(),
+        );
+    }
+    let dispatcher = runtime
+        .native
+        .as_ref()
+        .map(|native| Arc::clone(&native.dispatcher));
+    let has_updater = updater.is_some();
+    let host_service = match HostService::start_with_updater(
+        wake_tasks.clone(),
+        runtime.clipboard,
+        runtime.file_dialogs,
+        runtime.fullscreen,
+        runtime.window,
+        updater,
+    ) {
+        Ok(service) => service,
+        Err(error) => {
+            shutdown.close();
+            let _ = stop_tasks.send(DocumentTask::Shutdown);
+            return Err(error);
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let menu_services = runtime.menu_activate.map(|activate| {
+        (
+            activate,
+            pipeline.resources.clone(),
+            pipeline.painter.child_painters(),
+        )
+    });
+    let mut runner = match runner(
+        &pack,
+        pipeline.painter,
+        DocumentChannels {
+            document: runtime.document,
+            resources: pipeline.resources,
+            host_requests: host_service.sender(),
+            canvas: pipeline.canvas,
+            native: dispatcher,
+            updater: has_updater,
+        },
+        initial,
+        runtime.test_control,
+        DocumentControl {
+            shutdown: shutdown.clone(),
+            frame_demand,
+        },
+        clock,
+    ) {
+        Ok(runner) => runner,
+        Err(_) if shutdown.is_closed() => return Ok(()),
+        Err(error) => {
+            shutdown.close();
+            let _ = stop_tasks.send(DocumentTask::Shutdown);
+            return Err(error);
+        }
+    };
+    #[cfg(target_os = "linux")]
+    if let Some((activate, resources, painter)) = menu_services {
+        runner.enable_window_menu(move || menu_document(&resources, &painter), activate);
+    }
+    runner.set_network_wakeup(wake_tasks);
+    if let Err(error) = runner.frame(initial.tick) {
+        if shutdown.is_closed() {
+            // Render can close the document while startup is still in flight.
+            return Ok(());
+        }
+        shutdown.close();
+        let _ = stop_tasks.send(DocumentTask::Shutdown);
+        return Err(failure("DocumentError", error));
+    }
+    drop(startup);
+    committed();
+    let result = runner.run(tasks, |_| committed());
+    if result.is_err() {
+        shutdown.close();
+        let _ = stop_tasks.send(DocumentTask::Shutdown);
+    }
+    result.map_err(|error| failure("DocumentError", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use oxreact_compositor::FrameMailbox;
+    use oxreact_paint::Primitive;
+    use oxreact_types::{
+        Size,
+        render::{FrameTick, Viewport, resource_channel},
+    };
+
+    #[test]
+    fn v8_workers_leave_room_for_foreground_threads() {
+        assert_eq!([1, 2, 3, 4, 32].map(v8_worker_count), [1, 1, 2, 2, 2]);
+    }
+
+    #[test]
+    fn resolves_pack_entries_against_the_declared_dev_origin() {
+        use serde_json::json;
+
+        let manifest = json!({
+            "entry_html": "/nested/index.html",
+            "dev": { "origin": "http://127.0.0.1:5173", "entry": "/src/main.tsx" },
+        });
+        let (url, dev) = super::manifest_location(Some(&manifest)).unwrap();
+        assert!(dev);
+        assert_eq!(url.as_str(), "http://127.0.0.1:5173/nested/index.html");
+        let (url, dev) =
+            super::manifest_location(Some(&json!({ "entry_html": "/check.html" }))).unwrap();
+        assert!(!dev);
+        assert_eq!(url.as_str(), "http://oxreact.invalid/check.html");
+        let invalid = json!({
+            "entry_html": "/index.html",
+            "dev": { "origin": "http://127.0.0.1:5173/subdir" },
+        });
+        assert_eq!(
+            super::manifest_location(Some(&invalid)).unwrap_err().name,
+            "PackError"
+        );
+    }
+
+    #[test]
+    fn serves_the_root_index_at_the_origin_root() {
+        use serde_json::json;
+
+        let packed = json!({ "entry_html": "/index.html" });
+        let dev = json!({
+            "entry_html": "/index.html",
+            "dev": { "origin": "http://127.0.0.1:5173" },
+        });
+        for (manifest, expected) in [
+            (None, "http://oxreact.invalid/"),
+            (Some(&packed), "http://oxreact.invalid/"),
+            (Some(&dev), "http://127.0.0.1:5173/"),
+        ] {
+            assert_eq!(manifest_location(manifest).unwrap().0.as_str(), expected);
+        }
+    }
+
+    use super::*;
+
+    fn test_runner(
+        pack: &Arc<Pack>,
+        demand: FrameDemand,
+    ) -> (
+        HostService,
+        DocumentRunner<'_>,
+        Arc<FrameMailbox>,
+        FrameTick,
+    ) {
+        initialize_v8();
+        let mailbox = Arc::new(FrameMailbox::default());
+        let (resources, _updates) = resource_channel();
+        let painter = Painter::new(Arc::clone(&mailbox), resources.clone());
+        let first = crate::static_tick(Viewport {
+            css: Size {
+                width: 40.0,
+                height: 30.0,
+            },
+            device: [60, 45],
+            scale: 1.5,
+            epoch: 1,
+        });
+        let (host_tasks, _host_replies) = mpsc::channel();
+        let host_service = HostService::start(
+            host_tasks,
+            ClipboardMode::Memory(crate::services::MemoryClipboard::default()),
+            FileDialogMode::Queued(crate::services::FileDialogQueue::default()),
+            FullscreenMode::Recorded(Default::default()),
+            crate::native::RecordedWindow::default().sink(),
+        )
+        .unwrap();
+        let runner = runner(
+            pack,
+            painter,
+            DocumentChannels {
+                document: None,
+                resources,
+                host_requests: host_service.sender(),
+                canvas: None,
+                native: None,
+                updater: false,
+            },
+            first,
+            true,
+            DocumentControl {
+                shutdown: DocumentShutdown::default(),
+                frame_demand: demand,
+            },
+            move || first.vsync,
+        )
+        .unwrap();
+        (host_service, runner, mailbox, first)
+    }
+
+    fn fixture_pack() -> Arc<Pack> {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-js.oxpak");
+        Arc::new(open_pack(&fixture).unwrap())
+    }
+
+    #[test]
+    fn paint_follows_frame_focus_and_native_activation_without_a_journal_edit() {
+        use oxreact_types::{DocumentId, render::FrameFocus};
+        let pack = fixture_pack();
+        let (send, redraws) = mpsc::channel();
+        let demand = FrameDemand::new(move || {
+            let _ = send.send(());
+        });
+        let (_service, mut runner, mailbox, tick) = test_runner(&pack, demand.clone());
+        runner.eval("const f = document.body.appendChild(document.createElement('iframe')); const child = f.contentDocument; child.body.appendChild(child.createElement('input')).focus()").unwrap();
+        runner.frame(tick).unwrap();
+        let active = mailbox.take_latest().unwrap();
+        let focused = active.frame.focus.active_document;
+        assert_ne!(focused, DocumentId::ROOT);
+        assert!(
+            active
+                .frame
+                .display_list
+                .iter()
+                .any(|item| item.document == focused)
+        );
+        assert!(active.frame.focus.window_active);
+
+        demand.begin_tick();
+        while redraws.try_recv().is_ok() {}
+        runner.window_state(false, true).unwrap();
+        assert!(redraws.try_recv().is_ok());
+        runner.frame(tick).unwrap();
+        let inactive = mailbox.take_latest().unwrap();
+        assert_eq!(
+            inactive.frame.focus,
+            FrameFocus {
+                active_document: focused,
+                window_active: false
+            }
+        );
+        assert_eq!(inactive.frame.damage, oxreact_paint::Damage::Full);
+
+        runner.window_state(true, true).unwrap();
+        runner.frame(tick).unwrap();
+        assert_eq!(
+            mailbox.take_latest().unwrap().frame.focus,
+            active.frame.focus
+        );
+        runner.eval("f.remove()").unwrap();
+        runner.frame(tick).unwrap();
+        assert_eq!(
+            mailbox.take_latest().unwrap().frame.focus,
+            FrameFocus::default()
+        );
+    }
+
+    #[test]
+    fn successive_ticks_update_device_metrics_before_the_resize_handler() {
+        let pack = fixture_pack();
+        let (_service, mut runner, mailbox, first) = test_runner(&pack, FrameDemand::default());
+        runner.frame(first).unwrap();
+        let resized = crate::static_tick(Viewport {
+            css: Size {
+                width: 60.0,
+                height: 30.0,
+            },
+            device: [120, 60],
+            scale: 2.0,
+            epoch: 2,
+        });
+        runner.frame(resized).unwrap();
+        let frame = mailbox.take_latest().unwrap();
+        assert_eq!(frame.viewport, resized.viewport);
+        let Primitive::RoundedRect { color, .. } = frame.frame.display_list[0].primitive else {
+            panic!("expected a canvas fill");
+        };
+        assert_eq!(color.rgba, [36.0 / 255.0, 104.0 / 255.0, 32.0 / 255.0, 1.0]);
+    }
+}

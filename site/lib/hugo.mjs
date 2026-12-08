@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Provides the Hugo binary pinned in site/tools.json. It downloads the
 // release asset for this platform once, checks its sha256 against the pinned
-// value, and unpacks it under target/site-tools/. SQUARK_HUGO may name a Hugo
+// value, and unpacks it under target/site-tools/. OXREACT_HUGO may name a Hugo
 // that is already installed, but only if it is the pinned version.
 
 import { execFileSync } from "node:child_process";
@@ -27,13 +27,13 @@ function requireVersion(bin, version) {
 
 export async function ensureHugo({ repoRoot, siteDir, log = console.log }) {
   const { version, assets } = JSON.parse(fs.readFileSync(path.join(siteDir, "tools.json"), "utf8")).hugo;
-  if (process.env.SQUARK_HUGO) {
-    requireVersion(process.env.SQUARK_HUGO, version);
-    return process.env.SQUARK_HUGO;
+  if (process.env.OXREACT_HUGO) {
+    requireVersion(process.env.OXREACT_HUGO, version);
+    return process.env.OXREACT_HUGO;
   }
   const platform = `${process.platform}-${process.arch}`;
   const asset = assets[platform];
-  if (!asset) throw new ToolError(`no pinned Hugo for ${platform}; set SQUARK_HUGO to a Hugo v${version} binary`);
+  if (!asset) throw new ToolError(`no pinned Hugo for ${platform}; set OXREACT_HUGO to a Hugo v${version} binary`);
 
   const dir = path.join(repoRoot, "target", "site-tools", `hugo-${version}`);
   const bin = path.join(dir, process.platform === "win32" ? "hugo.exe" : "hugo");

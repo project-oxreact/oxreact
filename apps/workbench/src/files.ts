@@ -150,7 +150,7 @@ if (response.status !== 200) throw new Error("expected HTTP 200");
     language: "markdown",
     content: `# beacon
 
-A small in-memory TypeScript service opened by Strange Quark Workbench.
+A small in-memory TypeScript service opened by Oxreact Workbench.
 
 ## Layout
 

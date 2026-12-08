@@ -1,10 +1,10 @@
-# Strange Quark architecture
+# Oxreact architecture
 
 *Architecture map · design proposal · rev 0.1*
 
-> **This is the design document.** It records the intended design of Strange Quark and the reasoning behind it. Sections that describe parts not built yet say so. For what works today, see [What works](../README.md#what-works) in README.md.
+> **This is the design document.** It records the intended design of Oxreact and the reasoning behind it. Sections that describe parts not built yet say so. For what works today, see [What works](../README.md#what-works) in README.md.
 
-Strange Quark runs real React apps and their npm libraries without a browser engine. Unmodified react-dom talks to a DOM written in JavaScript. That DOM streams its mutations into a Rust document, which Stylo styles, Taffy and Parley lay out, and wgpu draws on Vulkan, Metal or D3D12 (GLES is planned).
+Oxreact runs real React apps and their npm libraries without a browser engine. Unmodified react-dom talks to a DOM written in JavaScript. That DOM streams its mutations into a Rust document, which Stylo styles, Taffy and Parley lay out, and wgpu draws on Vulkan, Metal or D3D12 (GLES is planned).
 
 - **Input:** React 18.3 and 19.x apps, npm libraries, CSS from Tailwind, CSS Modules and CSS-in-JS
 
@@ -16,7 +16,7 @@ Strange Quark runs real React apps and their npm libraries without a browser eng
 
 ## §1 System map
 
-Writes flow from JavaScript down to the GPU, once per frame. Two paths flow back up. Input enters on the main thread and reaches squark-dom as a queued task. Layout reads flush the journal and run style and layout before they return, so JavaScript always sees a consistent document. Services feed the document thread, and decoded pixels and glyphs reach the GPU renderer through an ordered resource stream.
+Writes flow from JavaScript down to the GPU, once per frame. Two paths flow back up. Input enters on the main thread and reaches oxreact-dom as a queued task. Layout reads flush the journal and run style and layout before they return, so JavaScript always sees a consistent document. Services feed the document thread, and decoded pixels and glyphs reach the GPU renderer through an ordered resource stream.
 
 - **react-dom stays unmodified.** Compatibility is the DOM’s job. A library that works on react-dom in Chrome and uses only tier 1 APIs (§11) works here without patches or aliases.
 
@@ -34,19 +34,19 @@ Document · JS
 
 react-dom/client · upstream
 
-Upstream React, run exactly as published to npm. Strange Quark does not fork, patch or alias it.
+Upstream React, run exactly as published to npm. Oxreact does not fork, patch or alias it.
 
 - **Does:** Fiber reconciliation, lane-based scheduling with 5 ms time slices, commit, synthetic events, and React 19 hoisting of `<title>`, `<meta>` and `<link>`.
 
 - **Needs:** `createElement(NS)`, `createTextNode`, `insertBefore`, `removeChild`, `setAttribute`, `node.style`, `addEventListener` on the root container, `MessageChannel`, `queueMicrotask`.
 
-- **Relies on:** Expando properties on nodes (`__reactFiber$…`, `__reactProps$…`) and a `value` accessor on the input prototype, which its controlled-input tracker reads. Both work because squark-dom nodes are ordinary JS objects.
+- **Relies on:** Expando properties on nodes (`__reactFiber$…`, `__reactProps$…`) and a `value` accessor on the input prototype, which its controlled-input tracker reads. Both work because oxreact-dom nodes are ordinary JS objects.
 
-### squark-dom
+### oxreact-dom
 
 Document · JS
 
-@strange-quark/dom
+@oxreact/dom
 
 A DOM written in JavaScript. It is the only thing React and libraries talk to.
 
@@ -54,13 +54,13 @@ A DOM written in JavaScript. It is the only thing React and libraries talk to.
 
 - **Does:** WHATWG DOM core, the HTML element interfaces apps use, UI Events and Pointer Events dispatch, `element.style`, `CSSStyleSheet.insertRule`, `getComputedStyle`, MutationObserver, ResizeObserver and IntersectionObserver (entries arrive from Rust after layout), timers, `requestAnimationFrame`, History API.
 
-- **Crosses:** Every mutation appends a journal record. Layout reads call `__squark.query()`. `innerHTML` calls `__squark.parseFragment()`.
+- **Crosses:** Every mutation appends a journal record. Layout reads call `__oxreact.query()`. `innerHTML` calls `__oxreact.parseFragment()`.
 
 ### Journal
 
 Document · JS → Rust
 
-@strange-quark/dom/journal → squark-journal
+@oxreact/dom/journal → oxreact-journal
 
 The only write path from JavaScript into Rust.
 
@@ -74,7 +74,7 @@ The only write path from JavaScript into Rust.
 
 Document · Rust
 
-squark-mirror
+oxreact-mirror
 
 The Rust copy of the document that style, layout and paint read.
 
@@ -88,7 +88,7 @@ The Rust copy of the document that style, layout and paint read.
 
 Document + pool
 
-squark-style
+oxreact-style
 
 Selector matching and the cascade, delegated to Stylo.
 
@@ -102,7 +102,7 @@ Selector matching and the cascade, delegated to Stylo.
 
 Document · Rust
 
-squark-layout
+oxreact-layout
 
 Turns computed styles into positioned boxes.
 
@@ -116,7 +116,7 @@ Turns computed styles into positioned boxes.
 
 Document + pool
 
-squark-text
+oxreact-text
 
 Fonts, shaping, line breaking, glyph rasterization and text editing.
 
@@ -128,7 +128,7 @@ Fonts, shaping, line breaking, glyph rasterization and text editing.
 
 Document · Rust
 
-squark-paint
+oxreact-paint
 
 Records what to draw. It never touches the GPU.
 
@@ -140,7 +140,7 @@ Records what to draw. It never touches the GPU.
 
 Render thread
 
-squark-compositor
+oxreact-compositor
 
 Keeps the screen moving while JavaScript is busy.
 
@@ -152,7 +152,7 @@ Keeps the screen moving while JavaScript is busy.
 
 Render thread
 
-squark-gpu
+oxreact-gpu
 
 Turns layers into wgpu command buffers.
 
@@ -166,7 +166,7 @@ Turns layers into wgpu command buffers.
 
 Main thread
 
-squark-host
+oxreact-host
 
 Owns the window and everything the OS sends to it.
 
@@ -178,7 +178,7 @@ Owns the window and everything the OS sends to it.
 
 Document → main
 
-squark-a11y (planned, not built)
+oxreact-a11y (planned, not built)
 
 Exposes the document to screen readers and other assistive technology. Neither the crate nor the AccessKit integration exists yet.
 
@@ -190,7 +190,7 @@ Exposes the document to screen readers and other assistive technology. Neither t
 
 Worker pool
 
-squark-assets
+oxreact-assets
 
 Loads and decodes everything that is not code.
 
@@ -200,11 +200,11 @@ Loads and decodes everything that is not code.
 
 IO pool
 
-squark-net
+oxreact-net
 
 Backs fetch, WebSocket and EventSource.
 
-- **Does:** Streaming `fetch` with `AbortController`, `WebSocket`, `EventSource`, and file reads for native modules once they exist (§13). Requests are checked against the host allowlist, `network.allow` in `squark.config.ts`. Completions are queued as tasks on the document thread.
+- **Does:** Streaming `fetch` with `AbortController`, `WebSocket`, `EventSource`, and file reads for native modules once they exist (§13). Requests are checked against the host allowlist, `network.allow` in `oxreact.config.ts`. Completions are queued as tasks on the document thread.
 
 - **Built on:** tokio, reqwest (over hyper), rustls, tokio-tungstenite.
 
@@ -212,11 +212,11 @@ Backs fetch, WebSocket and EventSource.
 
 Document thread
 
-squark-js
+oxreact-js
 
-One interface over the engines Strange Quark can embed.
+One interface over the engines Oxreact can embed.
 
-- **Does:** Module loading, microtask checkpoints, the shared journal buffer, fast native calls for `__squark.query`, `FinalizationRegistry` hooks, startup snapshots or bytecode, and the inspector protocol for Chrome DevTools.
+- **Does:** Module loading, microtask checkpoints, the shared journal buffer, fast native calls for `__oxreact.query`, `FinalizationRegistry` hooks, startup snapshots or bytecode, and the inspector protocol for Chrome DevTools.
 
 - **Backends:** V8 through rusty_v8 by default. QuickJS-ng for small and JIT-less targets.
 
@@ -268,7 +268,7 @@ Same-origin code can read `contentDocument`, mount a React portal into its body,
 
 - `document.bin` builds the initial document from `index.html` (head, body, `#root`) without parsing HTML at runtime.
 
-- The app's scripts run. squark-dom is installed in the realm before them, so `window` and `document` exist before any library checks `typeof window`. Stylo parses the app's stylesheets.
+- The app's scripts run. oxreact-dom is installed in the realm before them, so `window` and `document` exist before any library checks `typeof window`. Stylo parses the app's stylesheets.
 
 - `createRoot(…).render(<App />)` commits, and frame steps 4 to 15 produce the first frame.
 
@@ -276,11 +276,11 @@ Same-origin code can read `contentDocument`, mount a React portal into its body,
 
 ## §4 The JS–Rust boundary
 
-react-dom makes thousands of DOM calls to mount a screen, and many of them are reads: `parentNode`, `nodeType`, `ownerDocument`, `firstChild`. If the DOM lived in Rust, each of those would be a native call with wrapper bookkeeping. Strange Quark keeps the tree in JavaScript, where those reads are property lookups, and sends Rust a journal of writes. Only questions about style and layout cross, and they flush the journal first.
+react-dom makes thousands of DOM calls to mount a screen, and many of them are reads: `parentNode`, `nodeType`, `ownerDocument`, `firstChild`. If the DOM lived in Rust, each of those would be a native call with wrapper bookkeeping. Oxreact keeps the tree in JavaScript, where those reads are property lookups, and sends Rust a journal of writes. Only questions about style and layout cross, and they flush the journal first.
 
 When a Radix popover opens, Floating UI measures in a layout effect, right after React’s commit. The first read pays for the flush, restyle and relayout. The second is a cache hit. Writing `transform` costs one record and no layout, because transforms live in the property trees.
 
-**Three calls carry the document traffic from JavaScript to Rust:** `__squark.flush(buffer, length)`, `__squark.query(kind, nodeId, arg)` and `__squark.parseFragment(html)`. Other `__squark` functions back Web API facades such as Canvas 2D, fonts, crypto and the network. In the other direction, Rust queues tasks: DOM events with a target id, observer entries, scroll offsets, and resource events such as an image’s `load` with its natural size.
+**Three calls carry the document traffic from JavaScript to Rust:** `__oxreact.flush(buffer, length)`, `__oxreact.query(kind, nodeId, arg)` and `__oxreact.parseFragment(html)`. Other `__oxreact` functions back Web API facades such as Canvas 2D, fonts, crypto and the network. In the other direction, Rust queues tasks: DOM events with a target id, observer entries, scroll offsets, and resource events such as an image’s `load` with its natural size.
 
 ### Journal records
 
@@ -304,7 +304,7 @@ Each record is 16 bytes: an opcode byte, a flags byte, two bytes of padding and 
 | 0x0E | FOCUS | id, flags (blur, preventScroll) | `focus()`, `blur()` |
 | 0x0F | RELEASE | id | `FinalizationRegistry` callback for a detached node |
 
-The code adds records 0x10 to 0x17: atom definitions, Canvas 2D submits and sizes, font faces, other node types, listener flags, text selection and IME preedit. `crates/squark-types/src/journal.rs` has the full list.
+The code adds records 0x10 to 0x17: atom definitions, Canvas 2D submits and sizes, font faces, other node types, listener flags, text selection and IME preedit. `crates/oxreact-types/src/journal.rs` has the full list.
 
 ### Synchronous reads
 
@@ -328,23 +328,23 @@ A node id is local to its document. A scroll sample or input target that crosses
 
 ## §5 Compat and Direct modes
 
-Compat mode is the default and the reason Strange Quark exists. Direct mode is an opt-in for apps that do not need the npm DOM ecosystem and want less memory per node. A root uses one mode or the other.
+Compat mode is the default and the reason Oxreact exists. Direct mode is an opt-in for apps that do not need the npm DOM ecosystem and want less memory per node. A root uses one mode or the other.
 
-Only Compat mode is built. Direct mode and `@strange-quark/reconciler` are planned.
+Only Compat mode is built. Direct mode and `@oxreact/reconciler` are planned.
 
-The two modes differ in one layer. Direct mode replaces react-dom and squark-dom with a react-reconciler host config whose `createInstance`, `appendChild` and `commitUpdate` write journal records directly.
+The two modes differ in one layer. Direct mode replaces react-dom and oxreact-dom with a react-reconciler host config whose `createInstance`, `appendChild` and `commitUpdate` write journal records directly.
 
 |  | Compat (default) | Direct |
 | --- | --- | --- |
-| Renderer | `react-dom/client` | `@strange-quark/reconciler` |
-| Host nodes in JS | One squark-dom object per element and text node | None. `ref.current` is a `NodeHandle` with `measure()`, `focus()`, `scrollTo()` |
+| Renderer | `react-dom/client` | `@oxreact/reconciler` |
+| Host nodes in JS | One oxreact-dom object per element and text node | None. `ref.current` is a `NodeHandle` with `measure()`, `focus()`, `scrollTo()` |
 | Libraries that use DOM refs, portals, CSS-in-JS | Work | Do not work |
 | Styling | Any CSS | Bundled CSS, `className` and inline `style` only |
-| Use it for | Apps built from the npm ecosystem | Kiosks, embedded panels, apps written for Strange Quark |
+| Use it for | Apps built from the npm ecosystem | Kiosks, embedded panels, apps written for Oxreact |
 
 ## §6 Style
 
-Stylo parses and computes nearly every property Firefox supports, so the cascade is not the limit. What Strange Quark can show is limited by what layout and paint implement. The support table below is about those. [The generated support table](support.md) lists every property, at-rule and Web API interface as the code classifies it, and a check fails when it falls out of date.
+Stylo parses and computes nearly every property Firefox supports, so the cascade is not the limit. What Oxreact can show is limited by what layout and paint implement. The support table below is about those. [The generated support table](support.md) lists every property, at-rule and Web API interface as the code classifies it, and a check fails when it falls out of date.
 
 Five sources feed one cascade, which has four consumers. Inline styles arrive as SET_STYLE records; React writes custom properties with `setProperty` and everything else by assignment, and both produce the same record. Stylesheets from CSS-in-JS arrive as SHEET_INSERT records, one per `insertRule`.
 
@@ -372,15 +372,15 @@ The layout tree is built from the mirror and computed styles: `display: none` pr
 | `flex`, `inline-flex` | Flexbox | Taffy flexbox |
 | `grid`, `inline-grid` | Grid without subgrid | Taffy grid |
 | `inline`, `inline-block`, text | Inline formatting context | Parley lays out the text runs. Each inline-block, inline-flex or replaced element is an inline box whose size comes from a nested Taffy pass through Taffy’s measure hook. |
-| `table` and its parts | Table layout | squark-layout's own: CSS Tables 3 column widths (fixed and auto), rows that cells fill, `vertical-align` inside cells, row and table baselines, anonymous rows, cells and tables. Collapsed borders, captions and `<col>` widths are not done. |
+| `table` and its parts | Table layout | oxreact-layout's own: CSS Tables 3 column widths (fixed and auto), rows that cells fill, `vertical-align` inside cells, row and table baselines, anonymous rows, cells and tables. Collapsed borders, captions and `<col>` widths are not done. |
 | `position: absolute` | Out of flow, containing block is the nearest positioned ancestor | A second pass after Taffy, because Taffy positions absolute children against their parent |
 | `position: fixed` | Containing block is the viewport, or the nearest transformed ancestor | Same second pass |
 | `position: sticky` | In flow, offset during scrolling | A constraint rect for the compositor, so sticky headers move without JavaScript |
 | `overflow: auto \| scroll \| hidden \| clip` | Scroll container or clip | A scroll frame node in the scroll tree, with content size and `scrollbar-gutter` |
 
-**Incremental layout.** Taffy caches each node’s result keyed by its available space. Dirty bits climb from a changed node toward the root and stop at a layout boundary, so typing in a fixed-size text field relays out the field and nothing else. After layout, squark-layout writes absolute border-box rects into the fragment tree, then runs the ResizeObserver and IntersectionObserver checks against the new rects.
+**Incremental layout.** Taffy caches each node’s result keyed by its available space. Dirty bits climb from a changed node toward the root and stop at a layout boundary, so typing in a fixed-size text field relays out the field and nothing else. After layout, oxreact-layout writes absolute border-box rects into the fragment tree, then runs the ResizeObserver and IntersectionObserver checks against the new rects.
 
-**Replaced elements.** `<img>` takes its intrinsic size from the asset loader, and its `load` event fires once the size is known. Inline `<svg>` lays out as a replaced box; its contents are geometry for paint, not layout boxes. Form controls are inline boxes with intrinsic sizes from the UA stylesheet and squark-text.
+**Replaced elements.** `<img>` takes its intrinsic size from the asset loader, and its `load` event fires once the size is known. Inline `<svg>` lays out as a replaced box; its contents are geometry for paint, not layout boxes. Form controls are inline boxes with intrinsic sizes from the UA stylesheet and oxreact-text.
 
 An iframe is an inline replaced element with a default content size of 300 × 150 CSS pixels. CSS and the element’s width and height attributes can override it. Its content box sets the child viewport for media queries, viewport units, fixed positioning and scrolling.
 
@@ -392,7 +392,7 @@ The window painter inserts each child display list at its iframe’s place in pa
 
 When a scene needs encoding, render thread work follows the order in §3, then one submission runs five GPU passes in dependency order. Vello runs before the tile passes because its coverage textures are inputs to them.
 
-The shaders are in `crates/squark-gpu/shaders/`. One shader, `static.wgsl`, draws every item kind in the table below except effect groups, and picks the kind per instance. `effects.wgsl` runs effect groups. Both include `text_coverage.wgsl`, which matches Chromium’s text antialiasing. `hello.wgsl` serves only the `squark-hello` demo.
+The shaders are in `crates/oxreact-gpu/shaders/`. One shader, `static.wgsl`, draws every item kind in the table below except effect groups, and picks the kind per instance. `effects.wgsl` runs effect groups. Both include `text_coverage.wgsl`, which matches Chromium’s text antialiasing. `hello.wgsl` serves only the `oxreact-hello` demo.
 
 | Display item | From | GPU path |
 | --- | --- | --- |
@@ -402,7 +402,7 @@ The shaders are in `crates/squark-gpu/shaders/`. One shader, `static.wgsl`, draw
 | Gradient | `linear-`, `radial-`, `conic-gradient()` | Stops baked into one row of the gradient ramp texture, interpolated in the color space CSS specifies. |
 | Image | `<img>`, `background-image` | Atlas for images up to 512 px, own texture above that, mipmapped when drawn smaller. `object-fit` is resolved in paint. |
 | Text run | text fragments | R8 mask atlas for regular glyphs, RGBA8 atlas for color glyphs. Glyph positions snap to device pixels along the baseline. |
-| Path | inline SVG, `clip-path: path()`, Canvas 2D | Vello compute renders coverage into a texture, then the item shader samples it. Canvas 2D commands run in squark-canvas, also on Vello. GLES targets lack compute and use Vello’s hybrid CPU/GPU renderer. |
+| Path | inline SVG, `clip-path: path()`, Canvas 2D | Vello compute renders coverage into a texture, then the item shader samples it. Canvas 2D commands run in oxreact-canvas, also on Vello. GLES targets lack compute and use Vello’s hybrid CPU/GPU renderer. |
 | Clip | `overflow`, rounded overflow, `clip-path` | Scissor for axis-aligned rects; an SDF test inside the item shader for one rounded rect; a mask texture otherwise. |
 | Effect group | `opacity` over overlapping content, `filter`, `mix-blend-mode`, `backdrop-filter` | Offscreen surface, filter passes (separable Gaussian, color matrix), composited with the blend mode. Opacity on a single item folds into its color and allocates nothing. Paint omits content under zero opacity when no compositor animation can raise it. Its hit regions stay. |
 | Transform | `transform`, scroll and sticky offsets | A transform tree node. Instances carry a node index into a storage buffer of 4×4 matrices. |
@@ -417,7 +417,7 @@ The shaders are in `crates/squark-gpu/shaders/`. One shader, `static.wgsl`, draw
 
 ## §9 Input and events
 
-Input arrives on the main thread, gets a target from the hit test, and is dispatched by squark-dom on the document thread with real capture and bubble phases. React sees the event exactly as it would in Chrome: on the root container, with the target node it stored a fiber on.
+Input arrives on the main thread, gets a target from the hit test, and is dispatched by oxreact-dom on the document thread with real capture and bubble phases. React sees the event exactly as it would in Chrome: on the root container, with the target node it stored a fiber on.
 
 Consider a click on a span inside a button, on a 2× display. Release produces pointerup, mouseup and click along the same path. The click target is the nearest common ancestor of the press and release targets.
 
@@ -425,15 +425,15 @@ Consider a click on a span inside a button, on a 2× display. Release produces p
 
 - **Scrolling.** Paint marks the regions covered by non-passive `wheel` and `touchmove` listeners. Outside them, the main thread sends the gesture straight to the compositor, which scrolls at the next vsync without JavaScript. Inside them, the event goes to JavaScript first and scrolling waits until `preventDefault()` is decided.
 
-- **Keyboard and focus.** Keys go to the focused element, or to `body`. Tab order follows `tabindex` and document order, computed in squark-dom. `:focus-visible` follows the browser heuristic: keyboard focus shows it, pointer focus on buttons does not.
+- **Keyboard and focus.** Keys go to the focused element, or to `body`. Tab order follows `tabindex` and document order, computed in oxreact-dom. `:focus-visible` follows the browser heuristic: keyboard focus shows it, pointer focus on buttons does not.
 
 - **Input across frames.** Pointer coordinates are mapped into the target document’s viewport. Tab and Shift+Tab traverse frame boundaries. While an input in a child is focused, its parent’s `activeElement` is the iframe. Keys and IME edits go to the deepest focused document. A child key listener can cancel a menu accelerator with `preventDefault()`.
 
-- **Text input and IME.** A focused `<input>` or `<textarea>` has native editing state in squark-text. Typing produces `beforeinput`, the value change, then `input`. IME composition produces `compositionstart`, `compositionupdate` and `compositionend`, and the preedit text is drawn underlined. React’s `onChange` listens to `input`, and its value tracker sees the new value through the prototype `value` accessor. When a controlled input writes `value` back, SET_VALUE updates the editing state and keeps the caret if the text did not change.
+- **Text input and IME.** A focused `<input>` or `<textarea>` has native editing state in oxreact-text. Typing produces `beforeinput`, the value change, then `input`. IME composition produces `compositionstart`, `compositionupdate` and `compositionend`, and the preedit text is drawn underlined. React’s `onChange` listens to `input`, and its value tracker sees the new value through the prototype `value` accessor. When a controlled input writes `value` back, SET_VALUE updates the editing state and keeps the caret if the text did not change.
 
 - **Hover and cursor.** Each hit test updates the hover chain. The change becomes element state in the mirror and restyles `:hover` rules. The hit element’s computed `cursor` goes to winit.
 
-- **Form controls.** Buttons, checkboxes, radios, ranges, text fields and selects are drawn by Strange Quark from the UA stylesheet, so `appearance: none` and Tailwind’s preflight reset behave as in browsers. An open `<select>` is a top-layer popup in the same window on desktop and the platform picker on mobile.
+- **Form controls.** Buttons, checkboxes, radios, ranges, text fields and selects are drawn by Oxreact from the UA stylesheet, so `appearance: none` and Tailwind’s preflight reset behave as in browsers. An open `<select>` is a top-layer popup in the same window on desktop and the platform picker on mobile.
 
 - **Assistive technology (planned).** A screen reader’s activate action arrives through AccessKit as a click on the node. Set value goes through the same path as typing.
 
@@ -442,7 +442,7 @@ Consider a click on a span inside a button, on a 2× display. Release produces p
 | Thread | Runs | Owns | Talks to others through |
 | --- | --- | --- | --- |
 | Main | winit event loop, input routing, hit testing, IME, clipboard, AccessKit adapter (planned) | Window handles, input state | Task queue to the document thread; scroll channel to the render thread |
-| Document | JS engine, squark-dom, journal, mirror, style, layout, paint | JS heap, node arena, stylesheets, computed values, fragment tree | Frame mailbox to the render thread; rayon scopes and channels to the pools |
+| Document | JS engine, oxreact-dom, journal, mirror, style, layout, paint | JS heap, node arena, stylesheets, computed values, fragment tree | Frame mailbox to the render thread; rayon scopes and channels to the pools |
 | Render | Compositor, GPU renderer, present | Layer tree, scroll offsets, compositor animations, every GPU resource | Hit-test data to the main thread; scroll offsets and animation-finished events to the document thread |
 | Worker pool | Parallel restyle, image decode, glyph rasterization, CPU path fallback | Nothing between tasks | Results as resource updates |
 | IO pool | fetch, WebSocket, EventSource, file reads (tokio, 2 threads) | Sockets, file handles | Task queue to the document thread |
@@ -461,7 +461,7 @@ while other windows continue to render.
 
 ## §11 Web APIs and libraries
 
-squark-dom implements what React and popular libraries actually call, in tiers. Feature detection should be truthful: `CSS.supports()` answers from the real support table, and touch APIs exist only on touch devices.
+oxreact-dom implements what React and popular libraries actually call, in tiers. Feature detection should be truthful: `CSS.supports()` answers from the real support table, and touch APIs exist only on touch devices.
 
 | Area | TIER 1 · v1 | TIER 2 | NOT PLANNED |
 | --- | --- | --- | --- |
@@ -500,25 +500,25 @@ Each library the README names has an app in `apps/` (`lib-*`, `shadcn`, `workben
 
 ## §12 Toolchain
 
-`squark build` runs the app’s own build, compiles its `index.html` into `document.bin`, packs the output into a `.sqpak` archive (including `/__squark/icon.png` when an icon is configured) and appends it to the prebuilt `squark-runtime` binary. On macOS it writes an app bundle with `AppIcon.icns` and an ad-hoc signature; on Windows it embeds `RT_ICON` / `RT_GROUP_ICON` into the PE resource table before appending the pack; on Linux it writes `<name>.png` and `<name>.desktop` beside the binary when an icon is configured. Native builds also produce a [Linux AppImage, macOS disk image or per-user Windows installer](distribution.md). The CLI signs the app before assembling the installer. Pass `--no-installer` for the runnable alone. An app without native modules compiles no Rust. An app with native modules (§13) gets its own runtime: `squark build` generates a small binary crate that passes the app's modules to `squark_host::runtime_main`, builds it with the dist profile from the verified runtime source pinned by the installed CLI (or a configured checkout), and appends the pack to that. Debug builds of the runtime warn about every CSS property layout or paint would ignore (§16).
+`oxreact build` runs the app’s own build, compiles its `index.html` into `document.bin`, packs the output into an `.oxpak` archive (including `/__oxreact/icon.png` when an icon is configured) and appends it to the prebuilt `oxreact-runtime` binary. On macOS it writes an app bundle with `AppIcon.icns` and an ad-hoc signature; on Windows it embeds `RT_ICON` / `RT_GROUP_ICON` into the PE resource table before appending the pack; on Linux it writes `<name>.png` and `<name>.desktop` beside the binary when an icon is configured. Native builds also produce a [Linux AppImage, macOS disk image or per-user Windows installer](distribution.md). The CLI signs the app before assembling the installer. Pass `--no-installer` for the runnable alone. An app without native modules compiles no Rust. An app with native modules (§13) gets its own runtime: `oxreact build` generates a small binary crate that passes the app's modules to `oxreact_host::runtime_main`, builds it with the dist profile from the verified runtime source pinned by the installed CLI (or a configured checkout), and appends the pack to that. Debug builds of the runtime warn about every CSS property layout or paint would ignore (§16).
 
 Version 2 packs keep the index, MIME strings and per-entry SHA-256 digests in memory. The runtime holds the original file open and verifies each requested entry before exposing its bytes. Replacing the installed file leaves an open app reading its original file. An in-place edit or truncation can cause a later read to fail. Opening the pack checks the metadata CRC32 and, for appended packs, its consistency with the trailer. Full inspection reads every entry and checks the data CRC32, including alignment padding. These checksums detect corruption. Platform signatures supply publisher verification.
 
 A standalone pack uses v2 by default. When packaging an executable, the CLI selects v2 only if every runtime slice advertises support. Older or unidentified templates receive v1. The v1 reader retains its startup snapshot and appended-pack CRC check.
 
-The `squark` CLI has five commands: `pack` packs a built directory directly, `inspect` dumps a pack, `dev` runs the live-reload loop, `build` builds and packs an app as above, and `screenshot` renders an HTML file, directory or pack headlessly to PNG.
+The `oxreact` CLI has five commands: `pack` packs a built directory directly, `inspect` dumps a pack, `dev` runs the live-reload loop, `build` builds and packs an app as above, and `screenshot` renders an HTML file, directory or pack headlessly to PNG.
 
-### Dev loop: `squark dev`
+### Dev loop: `oxreact dev`
 
-- Starts Vite with `@strange-quark/vite-plugin`, which only `squark dev` uses, and the native runtime. The runtime loads modules from the dev server over HTTP, so edits need no rebuild of Rust.
+- Starts Vite with `@oxreact/vite-plugin`, which only `oxreact dev` uses, and the native runtime. The runtime loads modules from the dev server over HTTP, so edits need no rebuild of Rust.
 
-- Vite’s HMR client connects over the WebSocket squark-dom provides. React Fast Refresh is the stock `react-refresh` runtime.
+- Vite’s HMR client connects over the WebSocket oxreact-dom provides. React Fast Refresh is the stock `react-refresh` runtime.
 
 - Planned: React DevTools runs standalone and connects through `react-devtools-core`.
 
 - Planned: the V8 inspector exposes the Chrome DevTools Protocol for breakpoints and CPU profiles.
 
-- `squark inspect --dump-pack <file>` validates and dumps a `.sqpak`, a packed binary or a `document.bin`, with `--json` for JSON. Overlays for layout boxes, paint flashing, layer borders, overdraw and the atlases are planned (§16).
+- `oxreact inspect --dump-pack <file>` validates and dumps an `.oxpak`, a packed binary or a `document.bin`, with `--json` for JSON. Overlays for layout boxes, paint flashing, layer borders, overdraw and the atlases are planned (§16).
 
 ```tsx
 // src/main.tsx: the same file Vite would run in a browser
@@ -530,8 +530,8 @@ createRoot(document.getElementById('root')!).render(<App />);
 ```
 
 ```tsx
-// squark.config.ts: every key is optional
-import { defineConfig } from 'strange-quark';
+// oxreact.config.ts: every key is optional
+import { defineConfig } from 'oxreact';
 
 export default defineConfig({
   name: 'acme-console',                 // binary name; defaults to package.json's name
@@ -545,7 +545,7 @@ export default defineConfig({
   network: { allow: ['api.acme.dev', 'wss://events.acme.dev'] },
   assets: [{ path: '/fonts/Inter.woff2', file: 'fonts/Inter.woff2' }],  // extra files at exact pack paths
   native: {                             // §13: the app's own Rust, linked into its runtime
-    crate: 'native',                    // a library whose modules() returns its squark_native::Modules
+    crate: 'native',                    // a library whose modules() returns its oxreact_native::Modules
     modules: ['acme'],                  // the modules JavaScript may call
   },
   preludes: [{ file: './boot.js', globals: { BOOT: { theme: 'dark' } } }],  // classic scripts run before the app's
@@ -556,13 +556,13 @@ export default defineConfig({
 
 Native module and window-management bindings are installed in each native window’s top-level realm. Same-origin child code can call these APIs explicitly through its parent. See [native modules and app windows](native-modules.md#opening-app-windows).
 
-Native modules are built (`squark-native`, below). `<GpuView>` and `@strange-quark/native` are planned.
+Native modules are built (`oxreact-native`, below). `<GpuView>` and `@oxreact/native` are planned.
 
-**`<GpuView>`** reserves a box in layout like any element. Each frame it is visible, the render thread calls a registered Rust renderer to draw into a texture sized to the box in device pixels. The texture is composited as a layer in paint order, so DOM content can overlay it, clip it and round its corners, and pointer events over it still go through squark-dom first.
+**`<GpuView>`** reserves a box in layout like any element. Each frame it is visible, the render thread calls a registered Rust renderer to draw into a texture sized to the box in device pixels. The texture is composited as a layer in paint order, so DOM content can overlay it, clip it and round its corners, and pointer events over it still go through oxreact-dom first.
 
-**Native modules** are Rust functions marked `#[squark_native::export]`, grouped in `squark_native::Module`s, and linked into the app's own runtime, so they cost no extra process or IPC. JavaScript calls them by name through the private `Symbol.for("strange-quark.native")` API (`invoke(module, command, args)`, `listen(event, callback)`), and module code pushes events with `app.emit(event, payload)`. Values cross as JSON. A module runs only if `squark.config.ts` lists it under `native.modules`. Sync commands run on a blocking thread and async ones on the runtime squark-net already owns. A host-side helper used by `squark types` reads the enabled registrations and generates command and event declarations for `strange-quark/native`. The helper shares the app’s Cargo features, lockfile and selected source.
+**Native modules** are Rust functions marked `#[oxreact_native::export]`, grouped in `oxreact_native::Module`s, and linked into the app's own runtime, so they cost no extra process or IPC. JavaScript calls them by name through the private `Symbol.for("oxreact.native")` API (`invoke(module, command, args)`, `listen(event, callback)`), and module code pushes events with `app.emit(event, payload)`. Values cross as JSON. A module runs only if `oxreact.config.ts` lists it under `native.modules`. Sync commands run on a blocking thread and async ones on the runtime oxreact-net already owns. A host-side helper used by `oxreact types` reads the enabled registrations and generates command and event declarations for `oxreact/native`. The helper shares the app’s Cargo features, lockfile and selected source.
 
-Strange Quark's own API knows no other shell. Compatibility with one is an optional module an app opts into. For Tauri 2 there are two halves: the `squark-tauri` crate gives a Tauri backend's commands the API they were written against (an app builds its backend with `squark_tauri` named `tauri`), and the `@strange-quark/tauri` package supplies `window.__TAURI_INTERNALS__` over native modules through squark.config's generic `preludes`, so the frontend runs without source changes. Apps that do not use them never install or link them.
+Oxreact's own API knows no other shell. Compatibility with one is an optional module an app opts into. For Tauri 2 there are two halves: the `oxreact-tauri` crate gives a Tauri backend's commands the API they were written against (an app builds its backend with `oxreact_tauri` named `tauri`), and the `@oxreact/tauri` package supplies `window.__TAURI_INTERNALS__` over native modules through oxreact.config's generic `preludes`, so the frontend runs without source changes. Apps that do not use them never install or link them.
 
 **Window menus.** A module (`app.window().set_menu(menu)`) or the page (`window.setMenu(template)` on the native API, in Electron's template shape) sets the window's menu: commands with ids, labels with `&` mnemonics, accelerators in Electron's and Tauri's syntax, check items, submenus, separators and standard roles. Activating a command sends its id to `Module::on_menu` handlers and to the page's `onMenu` listeners. A key goes to the page first, and a matching accelerator runs only if the page did not cancel the keydown (§17). Editing roles register no accelerators, since their keys are the page's own default actions. Windows attaches the OS menu to each window. On macOS the application menu stays available after the last window closes, and the rest of the menu bar follows the key window. Quit checks every window’s close handler before closing any window. On Linux, the host draws each window’s menu in a private document.
 
@@ -574,7 +574,7 @@ Linking the app's Rust into its runtime was chosen over a sidecar process, a Jav
 
 ```tsx
 // TSX: a GPU island inside ordinary layout
-import { GpuView } from '@strange-quark/native';
+import { GpuView } from '@oxreact/native';
 
 export function Workbench() {
   return (
@@ -588,20 +588,20 @@ export function Workbench() {
 
 ```rust
 // Rust: runs on the render thread, once per frame the view is visible
-#[squark::gpu_view("scene3d")]
+#[oxreact::gpu_view("scene3d")]
 fn render(ctx: &mut GpuViewContext) {
     // ctx.target is a wgpu::TextureView sized to the box in device pixels
     let mut pass = ctx.begin_pass(wgpu::Color::BLACK);
     ctx.state::<Scene>().draw(&mut pass, ctx.size, ctx.frame_time);
 }
 
-#[squark_native::export]                  // JS: invoke("files", "read_text", { path })
+#[oxreact_native::export]                  // JS: invoke("files", "read_text", { path })
 async fn read_text(path: String) -> Result<String, String> {
     tokio::fs::read_to_string(path).await.map_err(|error| error.to_string())
 }
 
-pub fn modules() -> Vec<squark_native::Module> {
-    vec![squark_native::Module::new("files").commands(squark_native::handlers![read_text])]
+pub fn modules() -> Vec<oxreact_native::Module> {
+    vec![oxreact_native::Module::new("files").commands(oxreact_native::handlers![read_text])]
 }
 ```
 
@@ -614,39 +614,39 @@ pub fn modules() -> Vec<squark_native::Module> {
 | Linux, Wayland and X11 | winit | Vulkan, GLES fallback | V8 | AT-SPI | IME through text-input-v3 or IBus |
 | Android 10+ | winit (android-activity) | Vulkan, GLES fallback | V8 | AccessKit Android | Text input needs an InputConnection bridge (§18) |
 | iOS 16+ | winit (UIKit) | Metal | V8 jitless or QuickJS-ng | UIAccessibility, adapter to build | No JIT for third-party code |
-| Embedded Linux | squark-host DRM/KMS backend, no compositor | GLES or Vulkan | QuickJS-ng | None | Kiosks, appliances, in-vehicle displays |
-| Web (wasm32) | Canvas element | WebGPU | The browser’s | None | For tests and demos. squark-dom runs in the page’s own JS. |
+| Embedded Linux | oxreact-host DRM/KMS backend, no compositor | GLES or Vulkan | QuickJS-ng | None | Kiosks, appliances, in-vehicle displays |
+| Web (wasm32) | Canvas element | WebGPU | The browser’s | None | For tests and demos. oxreact-dom runs in the page’s own JS. |
 
 Only the three desktop targets are built, and each uses one wgpu backend: Direct3D 12 on Windows, Metal on macOS and Vulkan on Linux, without the fallbacks. No target has an accessibility adapter yet. Android, iOS, embedded Linux and the web target are planned.
 
 ## §15 Repository layout
 
 ```tsx
-strange-quark/
+oxreact/
 ├─ crates/
-│  ├─ squark-host/         window, event loop, input routing, frame clock (winit); the squark-runtime binary
-│  ├─ squark-js/           V8 embedding, module loader, event loop, __squark bindings
-│  ├─ squark-journal/      record validation and encoding, string table, atoms
-│  ├─ squark-mirror/       node arena, dirty bits, Stylo DOM traits
-│  ├─ squark-style/        Stylo integration, UA stylesheet, CSS warnings
-│  ├─ squark-layout/       Taffy integration, inline formatting, positioning
-│  ├─ squark-text/         fonts, shaping, glyph raster, text editing
-│  ├─ squark-paint/        display list, property trees, hit testing, damage
-│  ├─ squark-compositor/   frame mailbox, scroll offsets, compositor animations
-│  ├─ squark-gpu/          wgpu renderer, atlases, tiles, Vello paths, shaders/*.wgsl
-│  ├─ squark-canvas/       Canvas 2D command playback on the GPU (Vello)
-│  ├─ squark-assets/       asset pack (.sqpak) reader, initial document, image and SVG decode
-│  ├─ squark-net/          fetch, WebSocket, EventSource, host allowlist (tokio)
-│  ├─ squark-native/       native modules: commands, events, managed state, menus
-│  ├─ squark-native-macros/ the export and handlers! macros
-│  ├─ squark-tauri/        optional Tauri 2 compatibility module (with squark-tauri-macros)
-│  ├─ squark-types/        types shared across crates, one module per seam
-│  └─ squark-cli/          squark pack | inspect | dev | build | screenshot
+│  ├─ oxreact-host/         window, event loop, input routing, frame clock (winit); the oxreact-runtime binary
+│  ├─ oxreact-js/           V8 embedding, module loader, event loop, __oxreact bindings
+│  ├─ oxreact-journal/      record validation and encoding, string table, atoms
+│  ├─ oxreact-mirror/       node arena, dirty bits, Stylo DOM traits
+│  ├─ oxreact-style/        Stylo integration, UA stylesheet, CSS warnings
+│  ├─ oxreact-layout/       Taffy integration, inline formatting, positioning
+│  ├─ oxreact-text/         fonts, shaping, glyph raster, text editing
+│  ├─ oxreact-paint/        display list, property trees, hit testing, damage
+│  ├─ oxreact-compositor/   frame mailbox, scroll offsets, compositor animations
+│  ├─ oxreact-gpu/          wgpu renderer, atlases, tiles, Vello paths, shaders/*.wgsl
+│  ├─ oxreact-canvas/       Canvas 2D command playback on the GPU (Vello)
+│  ├─ oxreact-assets/       asset pack (.oxpak) reader, initial document, image and SVG decode
+│  ├─ oxreact-net/          fetch, WebSocket, EventSource, host allowlist (tokio)
+│  ├─ oxreact-native/       native modules: commands, events, managed state, menus
+│  ├─ oxreact-native-macros/ the export and handlers! macros
+│  ├─ oxreact-tauri/        optional Tauri 2 compatibility module (with oxreact-tauri-macros)
+│  ├─ oxreact-types/        types shared across crates, one module per seam
+│  └─ oxreact-cli/          oxreact pack | inspect | dev | build | screenshot
 ├─ packages/
-│  ├─ strange-quark/               npm entry: squark CLI shim, config types
-│  ├─ @strange-quark/dom/          JS DOM, CSSOM, events, Web API facades, journal encoder
-│  ├─ @strange-quark/tauri/        optional Tauri 2 frontend shim over native modules
-│  └─ @strange-quark/vite-plugin/  Vite dev-server plugin and launcher for squark dev
+│  ├─ oxreact/               npm entry: oxreact CLI shim, config types
+│  ├─ @oxreact/dom/          JS DOM, CSSOM, events, Web API facades, journal encoder
+│  ├─ @oxreact/tauri/        optional Tauri 2 frontend shim over native modules
+│  └─ @oxreact/vite-plugin/  Vite dev-server plugin and launcher for oxreact dev
 ├─ npm/            per-platform runtime packages (cli-<os>-<cpu>)
 ├─ apps/           test apps: counter, todomvc, shadcn, virtual-list, workbench, one lib-* app per library, excalidraw
 ├─ vendor/         Excalidraw (submodule) and patched Stylo
@@ -654,34 +654,34 @@ strange-quark/
 └─ tests/
    ├─ wpt/         imported Web Platform Tests subsets (DOM, Canvas 2D)
    ├─ reftests/    HTML/CSS cases diffed against the pinned Chromium
-   ├─ react-dom/   react-dom's own test suite on squark-dom
+   ├─ react-dom/   react-dom's own test suite on oxreact-dom
    ├─ compat/      app interaction scripts, DOM and pixel diffs against Chromium
    └─ excalidraw/  Excalidraw end-to-end flow and scenes
 ```
 
-Direct mode, accessibility and the devtools client (§5, §16) have no crate or package yet. Native modules (§13) live in `squark-native` and `squark-native-macros`; Tauri compatibility is the optional `squark-tauri` crate and `@strange-quark/tauri` package, which core crates never reference.
+Direct mode, accessibility and the devtools client (§5, §16) have no crate or package yet. Native modules (§13) live in `oxreact-native` and `oxreact-native-macros`; Tauri compatibility is the optional `oxreact-tauri` crate and `@oxreact/tauri` package, which core crates never reference.
 
 ## §16 Testing and observability
 
 ### Testing
 
-- **react-dom’s own test suite** runs against squark-dom, adapted from its jsdom environment (`tests/react-dom`), from unmodified checkouts of React 18.3.1, 19.0.0 and 19.3.1. Cases that need the document engine’s parser and selector bridges, or native event dispatch, run in a runtime lane: squark-js’s document runner with the real engine and no GPU.
+- **react-dom’s own test suite** runs against oxreact-dom, adapted from its jsdom environment (`tests/react-dom`), from unmodified checkouts of React 18.3.1, 19.0.0 and 19.3.1. Cases that need the document engine’s parser and selector bridges, or native event dispatch, run in a runtime lane: oxreact-js’s document runner with the real engine and no GPU.
 
 - **Web Platform Tests**: pinned subsets for DOM, Canvas 2D, UI Events, Pointer Events, ResizeObserver and IntersectionObserver (`tests/wpt`). Every imported file runs in the pinned Chromium; DOM-only files also run in Node, and files that need layout or input run in the packed runtime, with testdriver.js input sent through test control. Expected failures name their missing feature, and one that starts passing fails the run. CSS layout and painting subsets are to follow.
 
-- **Reftests** render each HTML/CSS case in Strange Quark and the pinned headless Chromium and compare pixels with a per-test tolerance for antialiasing.
+- **Reftests** render each HTML/CSS case in Oxreact and the pinned headless Chromium and compare pixels with a per-test tolerance for antialiasing.
 
 - **Compat suite**: the apps in `apps/` (a counter, TodoMVC, shadcn/ui, a virtual list, the Monaco and xterm.js workbench, and one `lib-*` app per supported library) run in both engines with the same interaction scripts, comparing DOM state and screenshots. Excalidraw has its own end-to-end flow in `tests/excalidraw`. Storybooks of Radix, Mantine, MUI and TanStack Table are planned.
 
 - **Budgets**: a release keeps Excalidraw’s startup under 1,500 ms, its packed binary under 150 MiB, 95% of pan frames on time, its peak resident memory over a reference workload under a set limit, and the p95 time from a keydown to the presented frame that shows it under a set limit (`tests/excalidraw/src/summary.mjs`).
 
-- **Support table**: `docs/support.md` is generated from `squark-style`’s support tables and the names squark-dom defines on `window`, and checks in `cargo test` and `npm test` fail when it is stale.
+- **Support table**: `docs/support.md` is generated from `oxreact-style`’s support tables and the names oxreact-dom defines on `window`, and checks in `cargo test` and `npm test` fail when it is stale.
 
 - **GPU determinism**: CI (`.github/workflows/ci.yml`) renders on Mesa’s lavapipe software adapter for stable pixels. Its macOS and Windows jobs build and run the tests without a GPU. Runs on real Metal, Vulkan and Direct3D 12 hardware are made by hand and recorded in `tests/results/`; a nightly hardware job is planned.
 
 ### Observability
 
-- **Frame timeline**: `SQUARK_FRAME_TIMELINE` records per-frame samples, including whether a frame drew new pixels, and each input with the last frame tick sent before it, so the first presented frame that can show an input is known. Debug builds write a puffin trace when `SQUARK_PUFFIN_TRACE` is set. One span per step in §3, and Tracy in profiling builds, are planned.
+- **Frame timeline**: `OXREACT_FRAME_TIMELINE` records per-frame samples, including whether a frame drew new pixels, and each input with the last frame tick sent before it, so the first presented frame that can show an input is known. Debug builds write a puffin trace when `OXREACT_PUFFIN_TRACE` is set. One span per step in §3, and Tracy in profiling builds, are planned.
 
 - **Forced-layout detector** (planned): a read that forces layout during React’s render phase, or inside an interleaved write-read loop, logs both JS stack traces.
 
@@ -703,9 +703,9 @@ Direct mode, accessibility and the devtools client (§5, §16) have no crate or 
 | Threads | Main, document and render, plus pools | One thread; a separate layout thread | Meets the main-thread rule on Apple platforms, answers layout reads on the asking thread, and isolates scrolling from long JS tasks. |
 | Blending | sRGB-encoded space | Linear-light blending | Matches browser output, so designs look as they do in Chrome. |
 | Accessibility | AccessKit (planned) | Per-platform bridges | One tree format, existing adapters for Windows, macOS, Linux and Android. |
-| Native app code | Rust native modules linked into an app runtime that `squark build` compiles (§13) | A sidecar process; a JavaScript backend on host APIs; Wasm modules; dynamically loaded libraries | Smallest binary and memory growth: no duplicated runtime libraries, second process or extra isolate. Dynamic loading needs `unsafe` and duplicates std per library. |
+| Native app code | Rust native modules linked into an app runtime that `oxreact build` compiles (§13) | A sidecar process; a JavaScript backend on host APIs; Wasm modules; dynamically loaded libraries | Smallest binary and memory growth: no duplicated runtime libraries, second process or extra isolate. Dynamic loading needs `unsafe` and duplicates std per library. |
 | Menu accelerators | Run after the page lets the key through | Matched before the page sees the key | Chromium handles non-reserved shortcuts this way, and Electron does on Linux and Windows. A terminal keeps Ctrl+C, and a shortcut the page already handles runs once. |
-| Shell compatibility (Tauri) | Optional crate and package an app opts into (§13) | Tauri's API in Strange Quark's own crates | Strange Quark's API stays its own; apps that do not need the shim never link it. |
+| Shell compatibility (Tauri) | Optional crate and package an app opts into (§13) | Tauri's API in Oxreact's own crates | Oxreact's API stays its own; apps that do not need the shim never link it. |
 
 ## §18 Risks and open questions
 
@@ -747,13 +747,13 @@ App code is trusted and bundled, as in Electron without remote content, so no si
 
 ## §19 Prior art
 
-| Project | What Strange Quark takes from it |
+| Project | What Oxreact takes from it |
 | --- | --- |
-| Blitz (Dioxus Labs) | An HTML and CSS renderer built on Stylo, Taffy, Parley and Vello without a browser. Strange Quark’s native half uses the same crates. The difference is the JavaScript side and running react-dom unmodified. |
-| React Native (Fabric, JSI) | A React renderer over a native shadow tree with a thin binding layer. Strange Quark keeps the DOM API instead of native primitives. |
+| Blitz (Dioxus Labs) | An HTML and CSS renderer built on Stylo, Taffy, Parley and Vello without a browser. Oxreact’s native half uses the same crates. The difference is the JavaScript side and running react-dom unmodified. |
+| React Native (Fabric, JSI) | A React renderer over a native shadow tree with a thin binding layer. Oxreact keeps the DOM API instead of native primitives. |
 | WebRender (Servo, Firefox) | Display lists, the spatial tree, picture caching, and front-to-back opaque batching. |
 | Chromium’s compositor | Property trees, async scrolling, and the split between main-thread and compositor-thread work. |
-| jsdom, happy-dom, linkedom | DOM implementations in JavaScript. squark-dom differs by streaming a journal to a real style and layout engine. |
+| jsdom, happy-dom, linkedom | DOM implementations in JavaScript. oxreact-dom differs by streaming a journal to a real style and layout engine. |
 | Deno | Embedding V8 from Rust with rusty_v8, and exposing WebGPU to JavaScript over wgpu. |
 
-Strange Quark architecture map · design proposal rev 0.1 · 25 November 2026. Frame budgets and memory defaults are design targets, not measurements.
+Oxreact architecture map · design proposal rev 0.1 · 25 November 2026. Frame budgets and memory defaults are design targets, not measurements.

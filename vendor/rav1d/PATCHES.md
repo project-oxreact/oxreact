@@ -11,7 +11,7 @@ BSD-2-Clause licence in `COPYING`.
 
 The workspace patches it in through `[patch.crates-io]`, builds it without
 the `asm` feature, and keeps every call to its C ABI in the private `ffi`
-module of `crates/squark-assets/src/avif.rs`.
+module of `crates/oxreact-assets/src/avif.rs`.
 
 ## Local patches
 

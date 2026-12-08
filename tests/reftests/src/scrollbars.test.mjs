@@ -9,22 +9,22 @@ import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 import { chromiumRenderOptions, findChromiumPath, pinnedChromium } from "../../../scripts/chromium-path.mjs";
 
-const evidence = process.env.SQUARK_SCROLLBAR_EVIDENCE;
-const headless = process.env.SQUARK_WINDOW_TESTS !== "1";
+const evidence = process.env.OXREACT_SCROLLBAR_EVIDENCE;
+const headless = process.env.OXREACT_WINDOW_TESTS !== "1";
 
 test("comparison drivers default to visible chrome and preserve the hidden override", () => {
-  const previous = process.env.SQUARK_VISIBLE_SCROLLBARS;
+  const previous = process.env.OXREACT_VISIBLE_SCROLLBARS;
   try {
     for (const [flag, visible] of [[undefined, true], ["0", false], ["1", true]]) {
-      if (flag === undefined) delete process.env.SQUARK_VISIBLE_SCROLLBARS;
-      else process.env.SQUARK_VISIBLE_SCROLLBARS = flag;
+      if (flag === undefined) delete process.env.OXREACT_VISIBLE_SCROLLBARS;
+      else process.env.OXREACT_VISIBLE_SCROLLBARS = flag;
       const options = chromiumRenderOptions();
       assert.equal(options.ignoreDefaultArgs.includes("--hide-scrollbars"), visible);
       assert.equal(options.args.includes("--hide-scrollbars"), !visible);
     }
   } finally {
-    if (previous === undefined) delete process.env.SQUARK_VISIBLE_SCROLLBARS;
-    else process.env.SQUARK_VISIBLE_SCROLLBARS = previous;
+    if (previous === undefined) delete process.env.OXREACT_VISIBLE_SCROLLBARS;
+    else process.env.OXREACT_VISIBLE_SCROLLBARS = previous;
   }
 });
 

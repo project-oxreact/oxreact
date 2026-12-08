@@ -6,7 +6,7 @@
 
 const { readFileSync } = require("node:fs");
 
-const PATTERN_FILE_ENV = "SQUARK_REACT_TEST_NAME_PATTERN_FILE";
+const PATTERN_FILE_ENV = "OXREACT_REACT_TEST_NAME_PATTERN_FILE";
 
 /** An anchored pattern that matches exactly the inventory's passing names. */
 function testNamePattern(inventory) {

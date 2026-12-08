@@ -21,7 +21,7 @@ test("scrollbar reference pairs enforce both upstream fuzzy bounds", () => {
 
 for (const engine of ["chromium", "native"]) {
   test(`scrollbar WPT pages in ${engine}`, {
-    timeout: 600_000, skip: engine === "native" && process.env.SQUARK_GPU_TESTS !== "1",
+    timeout: 600_000, skip: engine === "native" && process.env.OXREACT_GPU_TESTS !== "1",
   }, async () => {
     const report = await runScrollbars({ engine, out: path.join(repoRoot, "target/wpt-scrollbars", engine) });
     assert.equal(report.harness.cases.length, cases.harness.length);

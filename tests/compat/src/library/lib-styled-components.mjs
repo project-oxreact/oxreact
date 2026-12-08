@@ -48,7 +48,7 @@ async function snapshot(driver) {
       props: ["display", "background-color", "color", "border-top-left-radius", "padding-left"],
     },
     // Sizes come from the rects: used px values from flex layout carry f32
-    // noise in Strange Quark (17.999998px for width: 18px).
+    // noise in Oxreact (17.999998px for width: 18px).
     remove: { selector: '[data-testid="tags"] button', props: ["background-color", "border-top-left-radius"] },
   });
   return { ...page, styles };
@@ -86,13 +86,13 @@ async function run(driver, { screenshotDir = null } = {}) {
   assert.equal(entered.value, "");
   assert.ok(entered.sheets[0].rules > invalid.sheets[0].rules);
 
-  await driver.type("squark");
+  await driver.type("oxreact");
   await driver.click('[data-testid="add"]');
   await driver.waitForIdle();
   await blurActive(driver);
   await driver.waitForIdle();
   const clicked = await record("tag-clicked");
-  assert.deepEqual(clicked.tags, ["react", "css", "vite", "squark"]);
+  assert.deepEqual(clicked.tags, ["react", "css", "vite", "oxreact"]);
   await snap("styled-tags");
 
   // Transient prop: the Add button switches to the outline variant.
@@ -110,7 +110,7 @@ async function run(driver, { screenshotDir = null } = {}) {
   await driver.click('[data-testid="remove-css"]');
   await driver.waitForIdle();
   const removed = await record("tag-removed");
-  assert.deepEqual(removed.tags, ["react", "vite", "squark"]);
+  assert.deepEqual(removed.tags, ["react", "vite", "oxreact"]);
   await snap("styled-dark");
 
   return { checkpoints, screenshots };

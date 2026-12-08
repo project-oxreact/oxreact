@@ -21,9 +21,9 @@ if [[ ! -S $outer_display ]] || ! command -v Hyprland hyprctl >/dev/null; then
 fi
 
 timeout 180s npm install --no-audit --no-fund --silent
-timeout 180s npm run build --workspace=@strange-quark/dom
-timeout 720s cargo build --locked --target-dir target -p squark-cli -p squark-host --bins
-timeout 720s cargo test --locked --target-dir target -p squark-host --test wayland_ime --no-run
+timeout 180s npm run build --workspace=@oxreact/dom
+timeout 720s cargo build --locked --target-dir target -p oxreact-cli -p oxreact-host --bins
+timeout 720s cargo test --locked --target-dir target -p oxreact-host --test wayland_ime --no-run
 
 work="$(mktemp -d "$root/target/wli-XXXXXX")"
 compositor=""
@@ -44,7 +44,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 app="$work/todomvc"
-timeout 150s target/debug/squark build --no-installer apps/todomvc --developer-hooks --runtime target/debug/squark-runtime --out "$app"
+timeout 150s target/debug/oxreact build --no-installer apps/todomvc --developer-hooks --runtime target/debug/oxreact-runtime --out "$app"
 cat > "$work/hyprland.lua" <<'LUA'
 hl.monitor({ output = "WAYLAND-1", mode = "1280x800@60", position = "0x0", scale = 1 })
 hl.config({
@@ -108,6 +108,6 @@ fi
 echo "Running TodoMVC's IME test on the nested Wayland socket."
 timeout -k 5s 55s env -u DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE \
     XDG_RUNTIME_DIR="$nested" WAYLAND_DISPLAY="$display" WAYLAND_DEBUG=client \
-    SQUARK_WINDOW_TESTS=1 SQUARK_IME_REACT_APP="$app" \
-    cargo test --locked --target-dir target -p squark-host --test wayland_ime \
+    OXREACT_WINDOW_TESTS=1 OXREACT_IME_REACT_APP="$app" \
+    cargo test --locked --target-dir target -p oxreact-host --test wayland_ime \
     wayland_ime_commits_to_a_react_controlled_input -- --exact --nocapture

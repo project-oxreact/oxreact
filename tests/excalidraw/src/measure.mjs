@@ -2,9 +2,9 @@
 // Excalidraw startup, pan, memory and typing measurements:
 //   - windowed startup to the first presented frame of the empty scene
 //     (median of 5 on the stripped dist runtime, reusing --exit-after-first-frame,
-//     squark-host's SQUARK_STARTUP_PROFILE=1 spans, and squark-js's V8 module code cache);
-//   - 1,000-element pan on the host frame timeline, reusing squark-host's real
-//     Excalidraw pan driver (crates/squark-host/tests/fixtures/excalidraw-pan-driver.mjs),
+//     oxreact-host's OXREACT_STARTUP_PROFILE=1 spans, and oxreact-js's V8 module code cache);
+//   - 1,000-element pan on the host frame timeline, reusing oxreact-host's real
+//     Excalidraw pan driver (crates/oxreact-host/tests/fixtures/excalidraw-pan-driver.mjs),
 //     run isolated in a nested Hyprland by scripts/check-excalidraw-pan.sh;
 //   - peak resident memory (VmHWM) over a fixed workload, median of 3 runs
 //     (src/memory.mjs, src/memory-driver.mjs), in a nested Hyprland;
@@ -12,7 +12,7 @@
 //     plain <textarea>, 3 runs of 100 keys each (src/typing.mjs,
 //     src/typing-driver.mjs), in a nested Hyprland at 60 Hz.
 //
-// Run via `scripts/measure-excalidraw.sh` (or `npm run measure[:startup|:pan|:memory|:typing] --workspace=@strange-quark/excalidraw-native`),
+// Run via `scripts/measure-excalidraw.sh` (or `npm run measure[:startup|:pan|:memory|:typing] --workspace=@oxreact/excalidraw-native`),
 // which executes inside `systemd-run --user --scope -p CPUWeight=10000`.
 // Flags select measurements (--startup, --pan, --memory, --typing; none runs
 // all four); --pan-runs, --memory-runs and --typing-runs set run counts.
@@ -33,7 +33,7 @@ import {
   packExcalidraw,
   repoRoot,
   resolveRuntime,
-  squarkBin,
+  oxreactBin,
 } from "./build.mjs";
 import { findLavapipeIcd } from "../../../scripts/lavapipe.mjs";
 import { COLD_CACHE_ENV, MEMORY_LIMIT_BYTES, MEMORY_RUNS, formatMemoryRun, formatMemorySeries } from "./memory.mjs";
@@ -55,14 +55,14 @@ export const panScriptPath = path.join(repoRoot, "scripts/check-excalidraw-pan.s
 
 export const panDriverPath = path.join(
   repoRoot,
-  "crates/squark-host/tests/fixtures/excalidraw-pan-driver.mjs",
+  "crates/oxreact-host/tests/fixtures/excalidraw-pan-driver.mjs",
 );
 // Runs one command against a private nested Hyprland (memory and typing).
 export const nestedScriptPath = path.join(repoRoot, "scripts/nested-hyprland.sh");
 export const memoryDriverPath = path.join(__dirname, "memory-driver.mjs");
 export const typingDriverPath = path.join(__dirname, "typing-driver.mjs");
 export const typingFixtureDir = path.join(repoRoot, "tests/excalidraw/fixtures/typing-textarea");
-const windowed = process.env.SQUARK_WINDOW_TESTS === "1";
+const windowed = process.env.OXREACT_WINDOW_TESTS === "1";
 
 export function loadAverage() {
   // os.loadavg() reads /proc/loadavg on Linux and the native equivalent on
@@ -84,7 +84,7 @@ export function currentCpuWeight() {
 
 /** Counts cached V8 module files under an isolated XDG_CACHE_HOME. */
 function countCodeCacheFiles(cacheHome) {
-  const root = path.join(cacheHome, "strange-quark");
+  const root = path.join(cacheHome, "oxreact");
   if (!fs.existsSync(root)) return 0;
   let total = 0;
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -97,11 +97,11 @@ function countCodeCacheFiles(cacheHome) {
   return total;
 }
 
-/** Parses `squark-startup <phase> <ms> ms` lines emitted under SQUARK_STARTUP_PROFILE=1. */
+/** Parses `oxreact-startup <phase> <ms> ms` lines emitted under OXREACT_STARTUP_PROFILE=1. */
 export function parseStartupProfile(stderr) {
   const phases = {};
   for (const line of String(stderr ?? "").split(/\r?\n/)) {
-    const match = line.match(/^squark-startup\s+([a-z0-9-]+)\s+([0-9]+(?:\.[0-9]+)?)\s+ms$/);
+    const match = line.match(/^oxreact-startup\s+([a-z0-9-]+)\s+([0-9]+(?:\.[0-9]+)?)\s+ms$/);
     if (!match) continue;
     const [, phase, ms] = match;
     phases[phase] = Number(ms);
@@ -181,7 +181,7 @@ function launchStartupSample({ binary, xdgDataHome, xdgCacheHome, adapter, timeo
     delete childEnv.VK_DRIVER_FILES;
     childEnv.XDG_DATA_HOME = xdgDataHome;
     childEnv.XDG_CACHE_HOME = xdgCacheHome;
-    childEnv.SQUARK_STARTUP_PROFILE = "1";
+    childEnv.OXREACT_STARTUP_PROFILE = "1";
 
     const args = ["--width", "1280", "--height", "800", "--exit-after-first-frame"];
     if (adapter && adapter !== "auto") {
@@ -203,7 +203,7 @@ function launchStartupSample({ binary, xdgDataHome, xdgCacheHome, adapter, timeo
 
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString("utf8");
-      if (firstFrameMs === null && stderr.includes("squark-runtime presented its first frame")) {
+      if (firstFrameMs === null && stderr.includes("oxreact-runtime presented its first frame")) {
         firstFrameMs = performance.now() - started;
       }
     });
@@ -235,7 +235,7 @@ function launchStartupSample({ binary, xdgDataHome, xdgCacheHome, adapter, timeo
  */
 export async function measureStartup({ binary, runs = 5, adapter = "hardware" } = {}) {
   if (!windowed) {
-    return { status: "not-run", reason: "set SQUARK_WINDOW_TESTS=1 to open windows for the timing" };
+    return { status: "not-run", reason: "set OXREACT_WINDOW_TESTS=1 to open windows for the timing" };
   }
   const runtime = resolveRuntime();
   const cpuWeight = currentCpuWeight();
@@ -253,7 +253,7 @@ export async function measureStartup({ binary, runs = 5, adapter = "hardware" } 
   const loadStart = loadAverage();
   const samples = [];
   for (let run = 0; run < runs; run += 1) {
-    const xdgDataHome = fs.mkdtempSync(path.join(os.tmpdir(), "squark-startup-xdg-"));
+    const xdgDataHome = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-startup-xdg-"));
     const load = loadAverage();
     const cacheEntriesBefore = countCodeCacheFiles(cacheHome);
     try {
@@ -411,7 +411,7 @@ export function formatPanSeries(formattedRuns, { reportOnly = false } = {}) {
 /** Runs the validated nested-Hyprland 1,000-element Excalidraw pan benchmark N times. */
 export async function measurePan({ binary, runs = 3, reportOnly = false, timeoutMs = 240_000 } = {}) {
   if (!windowed) {
-    return { status: "not-run", reason: "set SQUARK_WINDOW_TESTS=1 to open windows for the timing" };
+    return { status: "not-run", reason: "set OXREACT_WINDOW_TESTS=1 to open windows for the timing" };
   }
   assert.ok(fs.existsSync(panDriverPath), `missing pan driver at ${panDriverPath}`);
   assert.ok(fs.existsSync(panScriptPath), `missing isolated pan runner at ${panScriptPath}`);
@@ -540,7 +540,7 @@ function assertMeasureScope() {
  */
 export async function measureMemory({ binary, runs = MEMORY_RUNS, limitBytes = MEMORY_LIMIT_BYTES, cold = false, lavapipe = false, samples = false } = {}) {
   if (!windowed && !lavapipe) {
-    return { status: "not-run", reason: "set SQUARK_WINDOW_TESTS=1 to open windows for the measurement" };
+    return { status: "not-run", reason: "set OXREACT_WINDOW_TESTS=1 to open windows for the measurement" };
   }
   if (process.platform !== "linux") {
     return { status: "not-run", reason: "peak memory is measured from /proc on Linux only" };
@@ -583,10 +583,10 @@ export async function measureMemory({ binary, runs = MEMORY_RUNS, limitBytes = M
 }
 
 /** Packs the plain <textarea> fixture the typing measurement types into. */
-export function packTypingFixture(outPath = path.join(workDir, "typing", "textarea.sqpak")) {
+export function packTypingFixture(outPath = path.join(workDir, "typing", "textarea.oxpak")) {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.rmSync(outPath, { force: true });
-  execFileSync(squarkBin, ["pack", typingFixtureDir, "--out", outPath], {
+  execFileSync(oxreactBin, ["pack", typingFixtureDir, "--out", outPath], {
     encoding: "utf8",
     timeout: 120_000,
   });
@@ -599,7 +599,7 @@ export function packTypingFixture(outPath = path.join(workDir, "typing", "textar
  */
 export async function measureTyping({ binary, runs = TYPING_RUNS, limitMs = TYPING_P95_LIMIT_MS } = {}) {
   if (!windowed) {
-    return { status: "not-run", reason: "set SQUARK_WINDOW_TESTS=1 to open windows for the measurement" };
+    return { status: "not-run", reason: "set OXREACT_WINDOW_TESTS=1 to open windows for the measurement" };
   }
   const cpuWeight = assertMeasureScope();
   const runtime = resolveRuntime();

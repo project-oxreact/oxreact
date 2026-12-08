@@ -80,7 +80,7 @@ async function main() {
   step("Running cargo fmt --all -- --check");
   await run("cargo", ["fmt", "--all", "--", "--check"]);
 
-  step("Building npm workspaces (squark-host and squark-js embed/load squark-dom)");
+  step("Building npm workspaces (oxreact-host and oxreact-js embed/load oxreact-dom)");
   await run(NPM, ["install", "--no-audit", "--no-fund", "--silent"]);
   await run(NPM, ["run", "build", "--workspaces", "--if-present"]);
 

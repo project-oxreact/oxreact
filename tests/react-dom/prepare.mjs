@@ -4,8 +4,8 @@
 //
 //   node tests/react-dom/prepare.mjs [--react VERSION[,VERSION...]|all] [--source PATH]
 //
-// Without --react it prepares the lanes SQUARK_REACT_VERSIONS names, or the
-// default lane. --source (or SQUARK_REACT_SOURCE) names an existing checkout
+// Without --react it prepares the lanes OXREACT_REACT_VERSIONS names, or the
+// default lane. --source (or OXREACT_REACT_SOURCE) names an existing checkout
 // of a single version, which is used as it is.
 
 import { spawnSync } from "node:child_process";
@@ -64,7 +64,7 @@ export function cloneArgs(source, { version = DEFAULT_REACT_VERSION, platform = 
 
 /**
  * The npx arguments that install a checkout's locked test dependencies with
- * the Yarn the version pins. They run from the Strange Quark root, so current
+ * the Yarn the version pins. They run from the Oxreact root, so current
  * npm starts Yarn without parsing the older checkout's `devEngines` field.
  */
 export function installArgs(source, version = DEFAULT_REACT_VERSION) {
@@ -112,13 +112,13 @@ export function ensureReactSource(version = DEFAULT_REACT_VERSION, { source: exp
 
 /**
  * The versions and explicit checkout a command line asks for. `--source` or
- * SQUARK_REACT_SOURCE applies only when exactly one version is selected.
+ * OXREACT_REACT_SOURCE applies only when exactly one version is selected.
  */
 export function laneOptions(values, env = process.env) {
   const versions = selectVersions(values.react ?? env[VERSIONS_ENV]);
-  const source = values.source ?? env.SQUARK_REACT_SOURCE;
+  const source = values.source ?? env.OXREACT_REACT_SOURCE;
   if (source !== undefined && versions.length !== 1) {
-    throw new Error("--source and SQUARK_REACT_SOURCE name a single checkout; select one React version with --react.");
+    throw new Error("--source and OXREACT_REACT_SOURCE name a single checkout; select one React version with --react.");
   }
   return { versions, source };
 }

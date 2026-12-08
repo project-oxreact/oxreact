@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { invoke, listen } from "strange-quark/native";
+import { invoke, listen } from "oxreact/native";
 
 async function run() {
   const changed = new Promise<string>(resolve => {

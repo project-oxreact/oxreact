@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Two drivers for one flow description: Chromium through Playwright and
-// Strange Quark through test control. Both expose the same methods, so a step is
+// Oxreact through test control. Both expose the same methods, so a step is
 // either run and asserted in both engines or recorded as a failure in both.
 
 import crypto from "node:crypto";
@@ -11,7 +11,7 @@ import path from "node:path";
 import { chromium } from "playwright-core";
 
 import { chromiumRenderOptions, findChromiumPath } from "../../../../scripts/chromium-path.mjs";
-import { SquarkDriver, encodeModifiers, keyToCode } from "../../../compat/src/squark-driver.mjs";
+import { OxreactDriver, encodeModifiers, keyToCode } from "../../../compat/src/oxreact-driver.mjs";
 import { startStaticServer } from "../../../reftests/src/chromium.mjs";
 import { STATE_PROBE } from "./state.mjs";
 
@@ -90,7 +90,7 @@ export class ChromiumExcalidraw extends BaseDriver {
   constructor({ server, userDataDir, headless, width, height }) {
     super();
     this.server = server;
-    this.userDataDir = userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "squark-exc-profile-"));
+    this.userDataDir = userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-exc-profile-"));
     this.headless = headless;
     this.width = width;
     this.height = height;
@@ -109,7 +109,7 @@ export class ChromiumExcalidraw extends BaseDriver {
     await this.context.grantPermissions(["clipboard-read", "clipboard-write"], {
       origin: this.server.url,
     });
-    // Strange Quark keeps the File System Access API undefined, so
+    // Oxreact keeps the File System Access API undefined, so
     // the app takes browser-fs-access's legacy <input type=file> / a[download]
     // paths. Hide the pickers in Chromium too, so both engines run the same
     // path and Playwright can drive the file chooser and download events.
@@ -409,7 +409,7 @@ export class ChromiumExcalidraw extends BaseDriver {
 
 export class NativeExcalidraw extends BaseDriver {
   static async launch({ binaryPath, runtimeBin, workDir, xdgDataHome = null, headless = true, gpuAdapter = null, timeoutMs = 120_000 }) {
-    const ownXdg = xdgDataHome ?? fs.mkdtempSync(path.join(os.tmpdir(), "squark-exc-xdg-"));
+    const ownXdg = xdgDataHome ?? fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-exc-xdg-"));
     const driver = new NativeExcalidraw({
       binaryPath,
       runtimeBin,
@@ -436,7 +436,7 @@ export class NativeExcalidraw extends BaseDriver {
   }
 
   async _open() {
-    this.driver = await SquarkDriver.launch({
+    this.driver = await OxreactDriver.launch({
       binaryPath: this.binaryPath,
       headless: this.headless,
       width: VIEWPORT.width,
@@ -720,7 +720,7 @@ export class NativeExcalidraw extends BaseDriver {
 
   /**
    * Puts the image on the isolated test-control clipboard, focuses the canvas,
-   * and sends Ctrl+V, so squark-dom dispatches a paste event with the image.
+   * and sends Ctrl+V, so oxreact-dom dispatches a paste event with the image.
    */
   async pasteImage(imagePath) {
     const bytes = fs.readFileSync(imagePath);

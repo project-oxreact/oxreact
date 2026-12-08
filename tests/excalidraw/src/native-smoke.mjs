@@ -20,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 
-import { SquarkDriver } from "../../compat/src/squark-driver.mjs";
+import { OxreactDriver } from "../../compat/src/oxreact-driver.mjs";
 import { auditAssets } from "./assets.mjs";
 import { memorySnapshot } from "./memory.mjs";
 import { platformSuffix, repoRelative } from "./platform.mjs";
@@ -30,7 +30,7 @@ import {
   buildWithYarn,
   gpuAdapter,
   inspectPack,
-  squarkBin,
+  oxreactBin,
   outDir,
   packExcalidraw as buildExcalidraw,
   repoRoot,
@@ -51,20 +51,20 @@ const runtime = resolveRuntime();
 
 /** Installed before any app script so startup exceptions are observable. */
 const PROBE = `<script>
-window.__squarkErrorLog = [];
-window.__squarkConsole = [];
+window.__oxreactErrorLog = [];
+window.__oxreactConsole = [];
 window.addEventListener("error", function (e) {
-  window.__squarkErrorLog.push("error: " + ((e.error && (e.error.stack || e.error.message)) || e.message));
+  window.__oxreactErrorLog.push("error: " + ((e.error && (e.error.stack || e.error.message)) || e.message));
 });
 window.addEventListener("unhandledrejection", function (e) {
   var r = e.reason;
-  window.__squarkErrorLog.push("rejection: " + ((r && (r.stack || r.message)) || String(r)));
+  window.__oxreactErrorLog.push("rejection: " + ((r && (r.stack || r.message)) || String(r)));
 });
 ["error", "warn"].forEach(function (level) {
   var original = console[level];
   console[level] = function () {
     try {
-      window.__squarkConsole.push(level + ": " + Array.prototype.join.call(arguments, " ").slice(0, 500));
+      window.__oxreactConsole.push(level + ": " + Array.prototype.join.call(arguments, " ").slice(0, 500));
     } catch (e) {}
     return original.apply(console, arguments);
   };
@@ -83,19 +83,19 @@ function packDiagnosticCopy() {
   const html = fs.readFileSync(htmlPath, "utf8");
   assert.ok(html.includes("<head>"), "Excalidraw's index.html lost its <head>");
   fs.writeFileSync(htmlPath, html.replace("<head>", `<head>${PROBE}`));
-  const sqpak = path.join(outDir, "diagnostic.sqpak");
-  fs.rmSync(sqpak, { force: true });
-  execFileSync(squarkBin, ["pack", dir, "--out", sqpak], {
+  const oxpak = path.join(outDir, "diagnostic.oxpak");
+  fs.rmSync(oxpak, { force: true });
+  execFileSync(oxreactBin, ["pack", dir, "--out", oxpak], {
     encoding: "utf8",
     timeout: 120_000,
     maxBuffer: 32 * 1024 * 1024,
   });
-  return sqpak;
+  return oxpak;
 }
 
 /** What the pack contains, for the report. */
 function launch(binaryPath, args = [], { adapter = gpuAdapter, env = null } = {}) {
-  return SquarkDriver.launch({
+  return OxreactDriver.launch({
     binaryPath,
     args,
     headless: true,
@@ -198,29 +198,29 @@ export function componentForError(message = "", api = {}) {
     message.includes("document.cookie") ||
     (message.includes("reading 'includes'") && cookie.startsWith("undefined"))
   ) {
-    return "squark-dom (document.cookie, which reads as cookies disabled)";
+    return "oxreact-dom (document.cookie, which reads as cookies disabled)";
   }
-  if (message.includes("innerText")) return "squark-dom (HTMLElement.innerText)";
-  if (message.includes("document.scripts")) return "squark-dom (Document.scripts)";
-  if (message.includes("Canvas 2D backend") || message.includes("squark-canvas")) {
-    return "squark-canvas (canvas execution)";
+  if (message.includes("innerText")) return "oxreact-dom (HTMLElement.innerText)";
+  if (message.includes("document.scripts")) return "oxreact-dom (Document.scripts)";
+  if (message.includes("Canvas 2D backend") || message.includes("oxreact-canvas")) {
+    return "oxreact-canvas (canvas execution)";
   }
-  if (message.includes("canvas")) return "squark-dom canvas recorder / squark-canvas";
-  return "squark-dom (document JavaScript)";
+  if (message.includes("canvas")) return "oxreact-dom canvas recorder / oxreact-canvas";
+  return "oxreact-dom (document JavaScript)";
 }
 
 /**
  * Runs the injected-probe copy and returns the startup exceptions, console
  * output and API probe. The app scripts run exactly as in the real pack.
  */
-async function runDiagnostics(sqpak, launchOpts) {
+async function runDiagnostics(oxpak, launchOpts) {
   let driver = null;
   try {
-    driver = await launch(runtime.path, [sqpak], launchOpts);
+    driver = await launch(runtime.path, [oxpak], launchOpts);
     // Let the app's modules settle; a mounted app would finish well before this.
     await sleep(3_000);
-    const errors = await evalSafe(driver, "window.__squarkErrorLog ?? null");
-    const consoleLog = await evalSafe(driver, "window.__squarkConsole ?? null");
+    const errors = await evalSafe(driver, "window.__oxreactErrorLog ?? null");
+    const consoleLog = await evalSafe(driver, "window.__oxreactConsole ?? null");
     const api = await apiProbe(driver);
     const dom = await domSnapshot(driver);
     const stderr = driver.stderrText();
@@ -251,14 +251,14 @@ async function probeModuleErrorReporting(launchOpts) {
   fs.writeFileSync(
     path.join(dir, "index.html"),
     '<!doctype html><html><body><script>window.__inlineRan = "yes";</script>' +
-      '<script type="module">window.__moduleRan = "yes"; throw new Error("squark-module-probe");</script>' +
+      '<script type="module">window.__moduleRan = "yes"; throw new Error("oxreact-module-probe");</script>' +
       "</body></html>",
   );
-  const sqpak = path.join(outDir, "module-probe.sqpak");
-  execFileSync(squarkBin, ["pack", dir, "--out", sqpak], { encoding: "utf8", timeout: 60_000 });
+  const oxpak = path.join(outDir, "module-probe.oxpak");
+  execFileSync(oxreactBin, ["pack", dir, "--out", oxpak], { encoding: "utf8", timeout: 60_000 });
   let driver = null;
   try {
-    driver = await launch(runtime.path, [sqpak], launchOpts);
+    driver = await launch(runtime.path, [oxpak], launchOpts);
     await sleep(1_000);
     const ran = await evalSafe(driver, "window.__moduleRan ?? null");
     const stderr = driver.stderrText();
@@ -373,7 +373,7 @@ export async function runExcalidrawNative({
 
   const checks = [];
   const dom = {};
-  await runCheck(checks, "the pack serves every asset the app requests", "squark-cli (packing)", async () => {
+  await runCheck(checks, "the pack serves every asset the app requests", "oxreact-cli (packing)", async () => {
     if (!assetAudit || assetAudit.status === "not-run") {
       throw new Error(`the asset audit did not run: ${assetAudit?.error ?? "unknown error"}`);
     }
@@ -447,7 +447,7 @@ export async function runExcalidrawNative({
     await driver.nextPresented().catch(() => undefined);
     await driver.screenshot(path.join(shotsDir, "excalidraw-mounted.png")).catch(() => undefined);
 
-    await runCheck(checks, "toolbar is present", "squark-layout / squark-paint", async () => {
+    await runCheck(checks, "toolbar is present", "oxreact-layout / oxreact-paint", async () => {
       dom.afterToolbar = await domSnapshot(driver);
       const buttons = dom.afterToolbar.toolbarButtons;
       if (typeof buttons !== "number" || buttons < 5) {
@@ -468,7 +468,7 @@ export async function runExcalidrawNative({
     await runCheck(
       checks,
       "drawing a rectangle changes the canvas",
-      "squark-canvas / squark-dom canvas recorder",
+      "oxreact-canvas / oxreact-dom canvas recorder",
       async () => {
         if (!mounted) {
           // Still exercise the pointer path so the DOM evidence exists.

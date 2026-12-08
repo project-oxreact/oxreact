@@ -1,0 +1,10 @@
+{
+  "name": "native-fixture",
+  "window": { "title": "native fixture", "width": 640, "height": 480 },
+  "build": { "command": "node -e 0", "distDir": "web" },
+  "native": { "crate": "module", "modules": ["fixture", "tauri-fixture"], "oxreactSource": "../.." },
+  "preludes": [{
+    "file": "@oxreact/tauri/dist/tauri.classic.js",
+    "globals": { "__OXREACT_TAURI__": { "module": "tauri-fixture" } }
+  }]
+}

@@ -3,7 +3,7 @@
 //
 // Served in place of upstream's empty `/resources/testdriver-vendor.js`, as a
 // WPT vendor integration does. It queues `click`, `send_keys` and
-// `action_sequence` requests on `window.__squarkTestdriver`; the runner polls
+// `action_sequence` requests on `window.__oxreactTestdriver`; the runner polls
 // the queue, performs the input outside the page (CDP in Chromium,
 // test-control input in the native runtime) and settles each promise.
 (function () {
@@ -57,7 +57,7 @@
     });
   }
 
-  window.__squarkTestdriver = {
+  window.__oxreactTestdriver = {
     take: function () {
       return queue.splice(0, queue.length);
     },

@@ -66,10 +66,10 @@ function validateManifestMetadata(pkg, entry, expectedVersion) {
     errors.push(`${label}: scoped package must set publishConfig.access = "public"`);
   }
 
-  if (entry.name === "strange-quark") {
+  if (entry.name === "oxreact") {
     // npm publish rewrites "./dist/cli.js" to this and warns that it fixed it.
-    if (pkg.bin?.squark !== "dist/cli.js") {
-      errors.push(`${label}: bin.squark must be "dist/cli.js"`);
+    if (pkg.bin?.oxreact !== "dist/cli.js") {
+      errors.push(`${label}: bin.oxreact must be "dist/cli.js"`);
     }
     if (!pkg.exports?.["."]?.types || !pkg.exports?.["./config"]?.types) {
       errors.push(`${label}: exports must include types for "." and "./config"`);
@@ -89,15 +89,15 @@ function validateManifestMetadata(pkg, entry, expectedVersion) {
     if (Object.keys(optDeps).length !== PLATFORM_TARGETS.length) {
       errors.push(`${label}: unexpected extra entries in optionalDependencies`);
     }
-  } else if (entry.name === "@strange-quark/vite-plugin") {
+  } else if (entry.name === "@oxreact/vite-plugin") {
     if (!pkg.exports?.["."]?.types || !pkg.exports?.["./launcher"]?.types) {
       errors.push(`${label}: exports must include types for "." and "./launcher"`);
     }
-  } else if (entry.name === "@strange-quark/tauri") {
+  } else if (entry.name === "@oxreact/tauri") {
     if (!pkg.exports?.["."]?.types || !pkg.exports?.["./config"]?.types) {
       errors.push(`${label}: exports must include types for "." and "./config"`);
     }
-    // squark build finds the shim by this path in node_modules (SHIM_FILE in
+    // oxreact build finds the shim by this path in node_modules (SHIM_FILE in
     // src/config.ts); "./classic" names the same file for import resolvers.
     if (pkg.exports?.["./classic"] !== "./dist/tauri.classic.js") {
       errors.push(`${label}: exports["./classic"] must be "./dist/tauri.classic.js"`);
@@ -128,7 +128,7 @@ function validateManifestMetadata(pkg, entry, expectedVersion) {
 
 function defaultEntriesFromRepo(repoRoot) {
   const mainPkg = JSON.parse(
-    fs.readFileSync(path.join(repoRoot, "packages/strange-quark/package.json"), "utf8"),
+    fs.readFileSync(path.join(repoRoot, "packages/oxreact/package.json"), "utf8"),
   );
   const version = mainPkg.version;
   const packages = [
@@ -175,7 +175,7 @@ export function verifyPackages({
   const errors = [];
   const checked = [];
   const skipped = [];
-  const npmCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-npm-pack-cache-"));
+  const npmCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-npm-pack-cache-"));
 
   try {
     for (const entry of source.packages) {

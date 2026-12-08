@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before filing, check the generated [support table](https://project-strange-quark.github.io/strange-quark/support/)
+        Before filing, check the generated [support table](https://project-oxreact.github.io/oxreact/support/)
         to see whether the CSS property or Web API is already classified.
   - type: input
     id: target

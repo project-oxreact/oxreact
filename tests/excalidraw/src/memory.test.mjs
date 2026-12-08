@@ -201,7 +201,7 @@ test("the memory driver exists", () => {
 test("lavapipe touched bytes sum only Rss for allocation fd mappings", () => {
   const smaps = [
     "1000-2000 rw-s 0000 00:01 1 /memfd:allocation fd (deleted)", "Size:  64 kB", "Rss:  4 kB",
-    "2000-3000 rw-s 0000 00:01 2 /memfd:squark-pack (deleted)", "Rss:  32 kB",
+    "2000-3000 rw-s 0000 00:01 2 /memfd:oxreact-pack (deleted)", "Rss:  32 kB",
     "3000-4000 rw-s 0000 00:01 3 /memfd:allocation fd", "Rss:  8 kB", "Pss:  2 kB",
     "4000-5000 rw-p 0000 00:00 0", "Rss:  16 kB",
   ].join("\n");

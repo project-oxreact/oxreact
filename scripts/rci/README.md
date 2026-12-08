@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Raspberry CI Integration (Nightly & Explicit PR Approval Bot)
 
-Self-hosted [Raspberry CI](https://github.com/project-strange-quark/raspberry-ci) pipelines for Strange Quark, run on the project's own machines over a private Tailscale network.
+Self-hosted [Raspberry CI](https://github.com/project-oxreact/raspberry-ci) pipelines for Oxreact, run on the project's own machines over a private Tailscale network.
 
 Going forward, the slow jobs and the macOS jobs move from GitHub Actions (`.github/workflows/ci.yml`) to Raspberry CI. GitHub Actions keeps the fast per-push checks and stays the CI for untrusted pull requests; Raspberry CI runs the deep **nightly** suite and **maintainer-approved PR** checks on dedicated hardware. A job keeps running in GitHub Actions until it has moved.
 
@@ -10,10 +10,10 @@ Going forward, the slow jobs and the macOS jobs move from GitHub Actions (`.gith
 | Machine | Target | Role | Persistent Workspace / Cache |
 | :--- | :--- | :--- | :--- |
 | Raspberry Pi | — | Control plane (`rci-server` on `:8443`, private), GitHub App bot (`:8444`) and the nightly timer; runs no jobs | — |
-| Linux workstation | `linux/x86_64` | Primary x64 build, JS/WPT/library/shipped-binary, lavapipe & hardware Vulkan GPU | `$HOME/.rci-runner/repos/strange-quark` (NVMe) |
-| Mac mini | `darwin/aarch64` | macOS build, Rust/JS tests, Apple M4 Metal GPU | `$HOME/.rci-runner/repos/strange-quark` |
-| Mac mini, Debian container | `linux/aarch64` | ARM64 build, Rust tests, JS workspace tests | `/mnt/rci-cache/repos/strange-quark` (Docker volume) |
-| Windows desktop | `windows/x86_64` | Windows 11 MSVC build & Rust tests | `C:\rci\repos\strange-quark` |
+| Linux workstation | `linux/x86_64` | Primary x64 build, JS/WPT/library/shipped-binary, lavapipe & hardware Vulkan GPU | `$HOME/.rci-runner/repos/oxreact` (NVMe) |
+| Mac mini | `darwin/aarch64` | macOS build, Rust/JS tests, Apple M4 Metal GPU | `$HOME/.rci-runner/repos/oxreact` |
+| Mac mini, Debian container | `linux/aarch64` | ARM64 build, Rust tests, JS workspace tests | `/mnt/rci-cache/repos/oxreact` (Docker volume) |
+| Windows desktop | `windows/x86_64` | Windows 11 MSVC build & Rust tests | `C:\rci\repos\oxreact` |
 
 The web console is reachable only on the private network, at `$RCI_UI_URL`.
 
@@ -25,7 +25,7 @@ Host names and addresses stay out of the repository; the scripts read them from 
 | :--- | :--- | :--- |
 | `RCI_SERVER` | `run.mjs` (required), `github-bot.mjs` | URL of the `rci-server` control plane, for example `http://<control-plane>:8443`. The bot runs on the control plane and defaults to `http://127.0.0.1:8443`. |
 | `RCI_UI_URL` | `github-bot.mjs` | Console URL shown in PR comments. Defaults to `RCI_SERVER`; set it on the control plane, because the bot's own server URL is a loopback address. |
-| `SQUARK_GITHUB_REPO` | both | Repository as `owner/name` (default `project-strange-quark/strange-quark`). |
+| `OXREACT_GITHUB_REPO` | both | Repository as `owner/name` (default `project-oxreact/oxreact`). |
 | `GITHUB_TOKEN` | `run.mjs` | Optional token for resolving `--pr` through the GitHub API. |
 | `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET` | `github-bot.mjs` | GitHub App credentials (see below). |
 | `RCI_BOT_HOST`, `RCI_BOT_PORT`, `RCI_BOT_WEBHOOK_PATH` | `github-bot.mjs` | Where the bot listens (default `127.0.0.1`, `8444`, `/webhook/github`). |
@@ -45,19 +45,19 @@ PRs are **never** auto-run without explicit maintainer approval:
 
 ## GitHub App Setup (on the control plane)
 
-1. Create a GitHub App under `project-strange-quark` (or your account):
+1. Create a GitHub App under `project-oxreact` (or your account):
    - **Webhook URL**: `https://<control-plane>.<tailnet>.ts.net/webhook/github` (the control plane's Tailscale Funnel address)
-   - **Webhook secret**: value in `~/.config/rci-strange-quark/bot.env` on the control plane
+   - **Webhook secret**: value in `~/.config/rci-oxreact/bot.env` on the control plane
    - **Repository permissions**:
      - Checks: **Read and write**
      - Pull requests: **Read and write**
      - Issues: **Read and write** (for PR comments)
      - Metadata: **Read-only**
    - **Subscribe to events**: `Pull request`, `Check run`, `Issue comment`
-2. Generate a private key (`.pem`), install the app on `project-strange-quark/strange-quark`, and save the key on the control plane at `~/.config/rci-strange-quark/github-app.pem` (`chmod 600`).
-3. Fill in `GITHUB_APP_ID` (and optionally `GITHUB_INSTALLATION_ID`) and `RCI_UI_URL` in `~/.config/rci-strange-quark/bot.env` and restart the bot:
+2. Generate a private key (`.pem`), install the app on `project-oxreact/oxreact`, and save the key on the control plane at `~/.config/rci-oxreact/github-app.pem` (`chmod 600`).
+3. Fill in `GITHUB_APP_ID` (and optionally `GITHUB_INSTALLATION_ID`) and `RCI_UI_URL` in `~/.config/rci-oxreact/bot.env` and restart the bot:
    ```bash
-   systemctl --user restart rci-strange-quark-bot.service
+   systemctl --user restart rci-oxreact-bot.service
    ```
 4. Expose **only** the webhook path via Tailscale Funnel (keeping `rci-server` on `:8443` private):
    ```bash
@@ -78,4 +78,4 @@ node scripts/rci/run.mjs --pipeline nightly --ref main --watch
 
 ## Nightly Schedule
 
-`rci-strange-quark-nightly.timer` on the control plane dispatches [nightly.toml](nightly.toml) against `main` daily at `03:00` local time.
+`rci-oxreact-nightly.timer` on the control plane dispatches [nightly.toml](nightly.toml) against `main` daily at `03:00` local time.

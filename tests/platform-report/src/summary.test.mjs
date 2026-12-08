@@ -14,7 +14,7 @@ import { generatePlatformSummary, repoRoot } from "./summary.mjs";
 const outPath = path.join(repoRoot, "target/platform-report/summary-test.json");
 
 test("the platform summary records every number", { timeout: 300_000 }, async () => {
-  const includeNative = process.env.SQUARK_GPU_TESTS === "1";
+  const includeNative = process.env.OXREACT_GPU_TESTS === "1";
   const report = await generatePlatformSummary({ outPath, includeNative });
 
   assert.ok(fs.existsSync(outPath), "summary.json must be written");

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+import { installDOM, installFrames } from "@oxreact/dom";
+
+test("indexed and named frames follow browsing-context creation order", () => {
+  const global = {};
+  const document = installDOM(global, undefined, { url: "http://app.test/entry" });
+  const first = document.body.appendChild(document.createElement("iframe"));
+  let loads = 0;
+  first.onload = () => { ++loads; assert.equal(first.contentWindow, global.frames[0]); };
+  const removed = [];
+  installFrames(global, document, (id, frame, base) => {
+    assert.equal(base, document.URL);
+    return { window: { id, document: { frame } } };
+  }, id => removed.push(id));
+  const subtree = document.createElement("div");
+  const second = subtree.appendChild(document.createElement("iframe"));
+  second.name = "preview";
+  assert.equal(second.contentWindow, null);
+  document.body.insertBefore(subtree, first);
+  assert.equal(global.length, 2);
+  assert.equal(global.preview, global[1]);
+  assert.equal(global[0], first.contentWindow);
+  first.contentWindow.name = "preview";
+  assert.equal(global.preview, first.contentWindow);
+  first.contentWindow.name = "";
+  assert.equal(second.contentWindow.name, "preview");
+  second.name = "next";
+  assert.equal(global.preview, second.contentWindow);
+  assert.equal(global.next, undefined);
+  second.contentWindow.name = "other";
+  assert.equal(global.preview, undefined);
+  assert.equal(global.other.document, second.contentDocument);
+  const old = second.contentWindow;
+  subtree.remove();
+  assert.deepEqual(removed, [old.id]);
+  assert.equal(global.other, undefined);
+  assert.equal(second.contentDocument, null);
+  document.body.appendChild(subtree);
+  assert.notEqual(second.contentWindow, old);
+  assert.equal(global.next.name, "next");
+  old.name = "obsolete";
+  assert.equal(global.obsolete, undefined);
+  const inert = document.implementation.createHTMLDocument();
+  assert.equal(inert.body.appendChild(inert.createElement("iframe")).contentWindow, null);
+  assert.equal(loads, 1);
+});
+
+test("Window named access follows tree order, respects shadowing and keeps collections live", () => {
+  const global = {};
+  const document = installDOM(global);
+  const proto = Object.getPrototypeOf(global);
+  const names = Object.getPrototypeOf(proto);
+  assert.equal(proto, global.Window.prototype);
+  assert.equal(Object.prototype.toString.call(names), "[object WindowProperties]");
+  const add = (tag, attr, value) => {
+    const el = document.createElement(tag);
+    el.setAttribute(attr, value);
+    return document.body.appendChild(el);
+  };
+  const form = add("form", "name", "entry");
+  assert.equal(global.entry, form);
+  form.id = "entry";
+  assert.equal(global.entry, form);
+  const image = add("img", "name", "entry");
+  const list = global.entry;
+  assert.equal(list, global.entry);
+  assert.deepEqual([...list], [form, image]);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(names, "entry"), {
+    value: list, writable: true, enumerable: false, configurable: true,
+  });
+  assert.equal(Reflect.ownKeys(names).includes("entry"), false);
+  assert.equal(Reflect.deleteProperty(names, "entry"), false);
+  global.entry = 9;
+  assert.equal(global.entry, 9);
+  delete global.entry;
+  document.body.prepend(image);
+  assert.deepEqual([...list], [image, form]);
+  form.remove();
+  assert.equal(global.entry, image);
+  assert.deepEqual([...list], [image]);
+  image.name = "renamed";
+  assert.equal("entry" in global, false);
+  assert.equal(global.renamed, image);
+  for (const tag of ["embed", "object"]) assert.equal(add(tag, "name", tag), global[tag]);
+  add("input", "name", "ignoredInput");
+  assert.equal(global.ignoredInput, undefined);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.id = "diagram";
+  document.body.append(svg);
+  assert.equal(global.diagram, svg);
+  const other = {};
+  installDOM(other);
+  assert.equal(other.diagram, undefined);
+  const host = document.body.appendChild(document.createElement("div"));
+  host.attachShadow({ mode: "open" }).appendChild(svg);
+  assert.equal(global.diagram, undefined);
+  const builtIn = add("div", "id", "document");
+  assert.equal(global.document, document);
+  assert.equal(names.document, builtIn);
+  add("div", "id", "toString");
+  assert.equal(global.toString, Object.prototype.toString);
+});

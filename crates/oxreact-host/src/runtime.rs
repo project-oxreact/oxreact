@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: MIT
+//! The runtime executable's entry point, shared by app runtimes.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use std::sync::Arc;
+
+use clap::Parser;
+use oxreact_gpu::{
+    BackendAttempt, FailureStage, GpuSelectionConfig, GraphicsError, TargetPlatform,
+};
+use oxreact_types::native::NativeDispatcher;
+use oxreact_types::pack::runtime_hooks::RuntimeHooks;
+
+use crate::{
+    GpuAdapter, ScreenshotRequest, WindowRequest, error_dialog, render_headless,
+    run_headless_control,
+    window::{WindowRunError, run_window_detailed},
+};
+
+#[derive(Debug, Parser)]
+#[command(name = "oxreact-runtime", version)]
+struct Args {
+    /// Standalone pack or executable with a pack trailer. Defaults to this
+    /// executable. An app bundle, or the executable inside one, runs the
+    /// bundle's pack.
+    input: Option<PathBuf>,
+    /// File or URL operands supplied by the desktop after `--`.
+    #[arg(last = true, value_name = "FILE_OR_URL")]
+    activation: Vec<std::ffi::OsString>,
+    /// Render the initial frame offscreen.
+    #[arg(long, requires = "out")]
+    screenshot: bool,
+    /// Path to write the screenshot PNG.
+    #[arg(long, requires = "screenshot")]
+    out: Option<PathBuf>,
+    /// Override the initial window width in CSS pixels.
+    #[arg(long)]
+    width: Option<u32>,
+    /// Override the initial window height in CSS pixels.
+    #[arg(long)]
+    height: Option<u32>,
+    /// Override the window title from the pack.
+    #[arg(long, conflicts_with_all = ["screenshot", "headless"])]
+    title: Option<String>,
+    #[arg(long, default_value_t = 1.0)]
+    dpr: f64,
+    #[arg(long)]
+    gpu_adapter: Option<GpuAdapter>,
+    #[arg(long, hide = true, conflicts_with = "screenshot")]
+    exit_after_first_frame: bool,
+    /// Enable the local test-control socket.
+    #[arg(long, conflicts_with = "screenshot")]
+    test_control: Option<PathBuf>,
+    /// Run an interactive test session without a window.
+    #[arg(long, requires = "test_control", conflicts_with_all = ["screenshot", "exit_after_first_frame"])]
+    headless: bool,
+    /// Print the licences of the third-party software in this runtime, and so
+    /// in every app built from it, then exit.
+    #[arg(long, exclusive = true)]
+    third_party_notices: bool,
+}
+
+impl Args {
+    fn validate_hooks(&self, policy: RuntimeHooks) -> Result<(), &'static str> {
+        if policy == RuntimeHooks::Disabled {
+            if self.input.is_some() {
+                return Err("this app was built with the runtime pack argument disabled");
+            }
+            if self.test_control.is_some() {
+                return Err("this app was built with --test-control disabled");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// THIRD_PARTY_NOTICES.txt, which scripts/notices/generate.mjs writes. It
+/// travels inside every app `oxreact build` makes from this runtime.
+const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES.txt");
+
+/// The `oxreact-runtime` command line: run a pack in a window, headless under
+/// test control, or as a screenshot. An app runtime (one whose app has native
+/// modules) calls this from its own `main` with its modules; the stock
+/// runtime passes `None`.
+pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
+    crate::process_start();
+    crate::memory::configure_arenas();
+    let args = Args::parse();
+    if args.third_party_notices {
+        // A closed pipe or, for a Windows GUI app run without a redirect, a
+        // missing stdout is not an error worth reporting.
+        let _ = std::io::Write::write_all(
+            &mut std::io::stdout().lock(),
+            THIRD_PARTY_NOTICES.as_bytes(),
+        );
+        return ExitCode::SUCCESS;
+    }
+    let automated = args.screenshot || args.test_control.is_some() || args.exit_after_first_frame;
+    match run(args, native, automated) {
+        Ok(()) => match crate::requested_exit_code() {
+            0 => ExitCode::SUCCESS,
+            code => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        },
+        Err(RunError::Graphics {
+            app_name,
+            error,
+            dialog_shown,
+        }) => {
+            if !dialog_shown {
+                eprintln!("{}", error.diagnostic_report(&app_name));
+                let _ = error_dialog::present_graphics_error(&app_name, &error, automated);
+            }
+            ExitCode::FAILURE
+        }
+        Err(RunError::Other(error)) => {
+            let message = format!("oxreact-runtime: {error}");
+            eprintln!("{message}");
+            if !automated && !has_stderr() {
+                show_error(&message);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+enum RunError {
+    Graphics {
+        app_name: String,
+        error: GraphicsError,
+        dialog_shown: bool,
+    },
+    Other(Box<dyn std::error::Error>),
+}
+
+impl<E: std::error::Error + 'static> From<E> for RunError {
+    fn from(error: E) -> Self {
+        Self::Other(Box::new(error))
+    }
+}
+
+fn resolve_gpu_config(cli: Option<GpuAdapter>) -> Result<GpuSelectionConfig, GraphicsError> {
+    GpuSelectionConfig::from_env(cli).map_err(|reason| GraphicsError {
+        platform: TargetPlatform::current(),
+        config: GpuSelectionConfig::new(cli.unwrap_or(GpuAdapter::Auto)),
+        attempts: vec![BackendAttempt {
+            backend: None,
+            tier: None,
+            adapter_name: None,
+            device_type: None,
+            driver: None,
+            stage: FailureStage::Config,
+            reason,
+        }],
+    })
+}
+
+/// Whether stderr reaches anything. A GUI-subsystem process started from
+/// Explorer has no standard handles, so its errors would go nowhere; one
+/// started by a harness or a console redirect still has a pipe or file.
+#[cfg(windows)]
+fn has_stderr() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    !std::io::stderr().as_raw_handle().is_null()
+}
+
+#[cfg(not(windows))]
+fn has_stderr() -> bool {
+    true
+}
+
+/// Shows a startup failure to someone who has no console to read it in.
+/// Never shown in automation, where a modal dialog would hang the run.
+fn show_error(message: &str) {
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("oxreact-runtime")
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
+/// The pack inside a macOS app bundle, for an input that is the bundle
+/// itself or the executable in its `Contents/MacOS`. The pack is
+/// `Contents/Resources/app.oxpak`; `oxreact build` writes bundles on macOS.
+fn bundle_pack(input: &Path) -> Option<PathBuf> {
+    let contents = if input.is_dir() {
+        input.join("Contents")
+    } else if cfg!(target_os = "macos") {
+        input
+            .parent()
+            .filter(|dir| dir.file_name().is_some_and(|name| name == "MacOS"))?
+            .parent()?
+            .to_path_buf()
+    } else {
+        return None;
+    };
+    let pack = contents
+        .join("Resources")
+        .join(oxreact_types::pack::BUNDLE_PACK_NAME);
+    pack.is_file().then_some(pack)
+}
+
+fn run(
+    args: Args,
+    native: Option<Arc<dyn NativeDispatcher>>,
+    automated: bool,
+) -> Result<(), RunError> {
+    args.validate_hooks(RuntimeHooks::current())
+        .map_err(|reason| RunError::Other(reason.into()))?;
+    if !args.activation.is_empty() && (args.headless || args.screenshot) {
+        return Err(RunError::Other(
+            "desktop activation requires a window".into(),
+        ));
+    }
+    let input = match args.input {
+        Some(path) => path,
+        None => env::current_exe()?,
+    };
+    let input = bundle_pack(&input).unwrap_or(input);
+    let gpu_config = match resolve_gpu_config(args.gpu_adapter) {
+        Ok(config) => config,
+        Err(error) => {
+            let app_name = args.title.unwrap_or_else(|| "oxreact-runtime".to_owned());
+            return Err(RunError::Graphics {
+                app_name,
+                error,
+                dialog_shown: false,
+            });
+        }
+    };
+    let gpu_adapter = gpu_config.preference;
+    if let Some(out) = args.out {
+        let png = render_headless(ScreenshotRequest {
+            input,
+            width: args.width.unwrap_or(800),
+            height: args.height.unwrap_or(600),
+            dpr: args.dpr,
+            gpu_adapter,
+            native: None,
+        })?;
+        fs::write(out, png)?;
+    } else if args.headless {
+        run_headless_control(
+            ScreenshotRequest {
+                input,
+                width: args.width.unwrap_or(800),
+                height: args.height.unwrap_or(600),
+                dpr: args.dpr,
+                gpu_adapter,
+                native,
+            },
+            args.test_control
+                .as_deref()
+                .expect("clap requires --test-control"),
+        )?;
+    } else {
+        run_window_detailed(
+            WindowRequest {
+                input,
+                width: args.width,
+                height: args.height,
+                title: args.title,
+                gpu_adapter,
+                exit_after_first_frame: args.exit_after_first_frame,
+                test_control: args.test_control,
+                native,
+            },
+            args.activation,
+            Some(gpu_config),
+            !automated,
+        )
+        .map_err(|error| match error {
+            WindowRunError::Host(host) => RunError::Other(Box::new(host)),
+            WindowRunError::Graphics {
+                app_name,
+                error,
+                dialog_shown,
+            } => RunError::Graphics {
+                app_name,
+                error,
+                dialog_shown,
+            },
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_policy_is_checked_before_selecting_input_or_starting_control() {
+        for argv in [
+            vec!["app", "another.oxpak"],
+            vec!["app", "--test-control", "endpoint"],
+            vec!["app", "--headless", "--test-control", "endpoint"],
+        ] {
+            let args = Args::try_parse_from(argv).unwrap();
+            assert!(args.validate_hooks(RuntimeHooks::Disabled).is_err());
+            for policy in [RuntimeHooks::Template, RuntimeHooks::Enabled] {
+                assert!(args.validate_hooks(policy).is_ok());
+            }
+        }
+        let normal = Args::try_parse_from(["app"]).unwrap();
+        assert!(normal.validate_hooks(RuntimeHooks::Disabled).is_ok());
+    }
+
+    #[test]
+    fn desktop_operands_cannot_select_a_pack_or_enable_control() {
+        let args =
+            Args::try_parse_from(["app", "--", "foo.oxpak", "--test-control", "file"]).unwrap();
+        assert_eq!(args.activation, ["foo.oxpak", "--test-control", "file"]);
+        assert!(args.input.is_none() && args.test_control.is_none());
+    }
+    #[test]
+    fn desktop_operands_in_automated_modes_are_rejected_before_opening_a_pack() {
+        for flags in [
+            ["--screenshot", "--out", "shot.png"],
+            ["--headless", "--test-control", "control"],
+        ] {
+            let args = Args::try_parse_from(
+                ["runtime", "absent.oxpak"]
+                    .into_iter()
+                    .chain(flags)
+                    .chain(["--", "notes://open"]),
+            )
+            .unwrap();
+            let Err(RunError::Other(error)) = run(args, None, true) else {
+                panic!("desktop activation in an automated mode must fail before opening a pack");
+            };
+            assert_eq!(error.to_string(), "desktop activation requires a window");
+        }
+    }
+}

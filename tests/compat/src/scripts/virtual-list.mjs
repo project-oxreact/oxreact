@@ -79,7 +79,7 @@ export async function runVirtualListScript(
   const cy = scrollerRect.y + scrollerRect.height / 2;
 
   // Start frame-timeline recording and execute a scripted wheel fling down the 10k-row list.
-  await driver.eval(`window.__squarkFrameTimeline?.start()`);
+  await driver.eval(`window.__oxreactFrameTimeline?.start()`);
   let lastScrollTop = 0;
   for (let i = 0; i < flingSteps; i++) {
     await driver.wheel(cx, cy, 0, deltaYPerStep);
@@ -109,7 +109,7 @@ export async function runVirtualListScript(
       previous = current;
     }
   })();
-  const frameTimeline = await driver.eval(`window.__squarkFrameTimeline?.stop() ?? null`);
+  const frameTimeline = await driver.eval(`window.__oxreactFrameTimeline?.stop() ?? null`);
 
   const scrolled = await record("after-fling");
   assert.ok(scrolled.scrollTop >= 4000, `expected scrollTop >= 4000 after fling, got ${scrolled.scrollTop}`);

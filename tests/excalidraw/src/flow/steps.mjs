@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // One description of the Excalidraw end-to-end scripted flow. The same steps run in
-// Chromium and in Strange Quark; each step asserts Excalidraw's own persisted
+// Chromium and in Oxreact; each step asserts Excalidraw's own persisted
 // scene/app state through the probe in ./state.mjs, plus DOM facts. No app
 // patches and no engine-specific branches.
 

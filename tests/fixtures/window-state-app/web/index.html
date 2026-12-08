@@ -13,7 +13,7 @@
     <script type="module">
       // SPDX-License-Identifier: MIT
       // The live window-state check reads these globals through test control.
-      const native = globalThis[Symbol.for("strange-quark.native")];
+      const native = globalThis[Symbol.for("oxreact.native")];
       globalThis.windowStateInfo = {
         label: native?.window?.label ?? null,
         available: typeof native?.windowState?.save === "function",

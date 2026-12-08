@@ -19,7 +19,7 @@ case "$2" in
 esac
 MOCK
 chmod +x cli/gh
-archive=squark-runtime-source-1.2.3.tar.gz
+archive=oxreact-runtime-source-1.2.3.tar.gz
 (cd staged && printf 'source' > "$archive" && sha256sum "$archive" > "$archive.sha256")
 hash=$(sha256sum < "staged/$archive")
 printf '{"version":"1.2.3","sha256":"%s"}\n' "${hash%% *}" > staged/runtime-source.json

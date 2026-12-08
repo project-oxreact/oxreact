@@ -38,7 +38,7 @@ const chromium = {
   cssProperties: ["color", "float", "accent-color"],
 };
 
-const squark = { Node: "interface", fetch: "function", document: "object", NodeRange: "interface" };
+const oxreact = { Node: "interface", fetch: "function", document: "object", NodeRange: "interface" };
 
 function section(page, heading) {
   const start = page.indexOf(`\n${heading}\n`);
@@ -48,7 +48,7 @@ function section(page, heading) {
 }
 
 test("each property lands in the class the code gave it", () => {
-  const page = renderPage({ css, chromium, squark });
+  const page = renderPage({ css, chromium, oxreact });
   assert.match(section(page, "### Ignored by layout"), /\| `float` \| `none`, `normal` \|/);
   assert.match(section(page, "### Dropped by style"), /`mask-image`/);
   assert.match(section(page, "### Dropped by style"), /`zoom` \[`1`\]/);
@@ -62,7 +62,7 @@ test("each property lands in the class the code gave it", () => {
 });
 
 test("the summary counts classes, and CSS.supports says no to what is ignored", () => {
-  const page = renderPage({ css, chromium, squark });
+  const page = renderPage({ css, chromium, oxreact });
   assert.match(page, /\| \[Supported\]\(#supported\) \| 1 \| true \|/);
   assert.match(page, /\| \[Supported with exceptions\]\(#supported-with-exceptions\) \| 2 \| true \|/);
   assert.match(page, /\| \[Ignored by layout\]\(#ignored-by-layout\) \| 1 \| false \|/);
@@ -79,12 +79,12 @@ test("the summary counts classes, and CSS.supports says no to what is ignored", 
 });
 
 test("web APIs are compared with Chromium per area", () => {
-  const page = renderPage({ css, chromium, squark });
-  assert.match(page, /squark-dom defines 3 of the 10 interfaces/);
+  const page = renderPage({ css, chromium, oxreact });
+  assert.match(page, /oxreact-dom defines 3 of the 10 interfaces/);
   assert.match(page, /\| \[DOM\]\(#dom\) \| 2 \| 2 \| 0 \|/);
   assert.match(page, /\| \[Network, storage\]\(#network-storage\) \| 2 \| 1 \| 1 \|/);
   assert.match(page, /\| \*\*All\*\* \| \*\*10\*\* \| \*\*3\*\* \| \*\*7\*\* \|/);
-  assert.match(page, /squark-dom also defines `NodeRange`, which Chromium does not\./);
+  assert.match(page, /oxreact-dom also defines `NodeRange`, which Chromium does not\./);
   assert.match(section(page, "### DOM"), /\*\*Also defined, though Chromium does not:\*\* `NodeRange`\./);
   assert.match(section(page, "### Network, storage"), /\*\*Defined \(1\):\*\* `fetch\(\)`\./);
   assert.match(section(page, "### Network, storage"), /\*\*Not defined \(1\):\*\* `XMLHttpRequest`\./);

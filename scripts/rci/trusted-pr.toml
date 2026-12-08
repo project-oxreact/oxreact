@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Raspberry CI — Trusted PR 4-target pipeline for Strange Quark.
+# Raspberry CI — Trusted PR 4-target pipeline for Oxreact.
 # Complements GitHub Actions by running parallel native builds and GPU tests
 # across the self-hosted fleet (Linux x86_64, Linux aarch64 and macOS on the
 # Mac mini, and Windows x86_64 runners).
@@ -9,14 +9,14 @@
 #   node scripts/rci/run.mjs --pipeline trusted-pr --ref main --watch
 
 [pipeline]
-name = "strange-quark-trusted-pr"
+name = "oxreact-trusted-pr"
 schema_version = 1
 description = "Trusted PR 4-target verification on self-hosted Raspberry CI fleet"
 
 [env]
-SQUARK_GIT_URL = "https://github.com/project-strange-quark/strange-quark.git"
-SQUARK_GIT_REF = "main"
-SQUARK_GIT_SHA = ""
+OXREACT_GIT_URL = "https://github.com/project-oxreact/oxreact.git"
+OXREACT_GIT_REF = "main"
+OXREACT_GIT_SHA = ""
 CI = "true"
 CARGO_TERM_COLOR = "always"
 CARGO_PROFILE_DEV_DEBUG = "0"
@@ -32,22 +32,22 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-REPO_DIR="$HOME/.rci-runner/repos/strange-quark"
+REPO_DIR="$HOME/.rci-runner/repos/oxreact"
 mkdir -p "$(dirname "$REPO_DIR")"
 if [ ! -d "$REPO_DIR/.git" ]; then
-  git clone --no-checkout "$SQUARK_GIT_URL" "$REPO_DIR"
+  git clone --no-checkout "$OXREACT_GIT_URL" "$REPO_DIR"
 fi
 cd "$REPO_DIR"
-git remote set-url origin "$SQUARK_GIT_URL"
-REF="${SQUARK_GIT_SHA:-$SQUARK_GIT_REF}"
-git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$SQUARK_GIT_REF"
+git remote set-url origin "$OXREACT_GIT_URL"
+REF="${OXREACT_GIT_SHA:-$OXREACT_GIT_REF}"
+git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$OXREACT_GIT_REF"
 git checkout --force FETCH_HEAD
 git clean -fdx -e target -e node_modules -e vendor/excalidraw
 git submodule sync --recursive
 git submodule update --init --recursive --depth 1
 git -C vendor/excalidraw reset --hard
 git -C vendor/excalidraw clean -fdx
-echo "Checked out $(git rev-parse HEAD) (ref=${SQUARK_GIT_REF})"
+echo "Checked out $(git rev-parse HEAD) (ref=${OXREACT_GIT_REF})"
 '''
 
 [step.linux-x64-js-build]
@@ -56,7 +56,7 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/strange-quark"
+cd "$HOME/.rci-runner/repos/oxreact"
 test -z "$(git -C vendor/excalidraw status --porcelain)"
 timeout 180 npm ci
 timeout 180 npm run build --workspaces --if-present
@@ -73,7 +73,7 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 1800000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/strange-quark"
+cd "$HOME/.rci-runner/repos/oxreact"
 timeout 60 cargo fmt --all -- --check
 timeout 1200 cargo clippy --workspace --all-targets -- -D warnings
 timeout 1200 cargo test --workspace --no-run
@@ -90,8 +90,8 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 1200000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/strange-quark"
-export SQUARK_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+cd "$HOME/.rci-runner/repos/oxreact"
+export OXREACT_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
 timeout 600 node tests/react-dom/prepare.mjs --react all
 timeout 780 npm test
 timeout 300 node tests/react-dom/run.mjs --react 18.3.1,19.3.1
@@ -105,32 +105,32 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 1800000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/strange-quark"
+cd "$HOME/.rci-runner/repos/oxreact"
 icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
 if [ -z "$icd" ] || [ ! -r "$icd" ]; then
   echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
   exit 1
 fi
 export VK_ICD_FILENAMES="$icd"
-export SQUARK_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
-export SQUARK_GPU_TESTS=1
-export SQUARK_GPU_ADAPTER=software
+export OXREACT_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+export OXREACT_GPU_TESTS=1
+export OXREACT_GPU_ADAPTER=software
 
 timeout 60 vulkaninfo --summary
 timeout 300 cargo test --workspace --no-fail-fast
-timeout 180 npm test --workspace=@strange-quark/smoke
+timeout 180 npm test --workspace=@oxreact/smoke
 timeout 600 node tests/reftests/src/cli.mjs \
   --suite r1 \
   --mode compare \
   --gpu-adapter software \
-  --squark-bin target/debug/squark \
-  --runtime target/debug/squark-runtime \
+  --oxreact-bin target/debug/oxreact \
+  --runtime target/debug/oxreact-runtime \
   --min-pass-rate 0.90
 timeout 600 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
   --apps counter,todomvc,shadcn \
   --gpu-adapter software \
-  --squark-bin target/debug/squark \
-  --runtime target/debug/squark-runtime
+  --oxreact-bin target/debug/oxreact \
+  --runtime target/debug/oxreact-runtime
 '''
 [step.linux-x64-gpu-lavapipe.dependencies]
 requires = ["linux-x64-rust-check"]
@@ -145,18 +145,18 @@ target = { os = "linux", arch = "aarch64" }
 timeout_ms = 600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-REPO_DIR="/mnt/rci-cache/repos/strange-quark"
+REPO_DIR="/mnt/rci-cache/repos/oxreact"
 mkdir -p "$(dirname "$REPO_DIR")"
 if [ ! -d "$REPO_DIR/.git" ]; then
-  git clone --no-checkout "$SQUARK_GIT_URL" "$REPO_DIR"
+  git clone --no-checkout "$OXREACT_GIT_URL" "$REPO_DIR"
 fi
 cd "$REPO_DIR"
-git remote set-url origin "$SQUARK_GIT_URL"
-REF="${SQUARK_GIT_SHA:-$SQUARK_GIT_REF}"
-git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$SQUARK_GIT_REF"
+git remote set-url origin "$OXREACT_GIT_URL"
+REF="${OXREACT_GIT_SHA:-$OXREACT_GIT_REF}"
+git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$OXREACT_GIT_REF"
 git checkout --force FETCH_HEAD
 git clean -fdx -e target -e node_modules -e vendor/excalidraw
-echo "Checked out $(git rev-parse HEAD) (ref=${SQUARK_GIT_REF})"
+echo "Checked out $(git rev-parse HEAD) (ref=${OXREACT_GIT_REF})"
 '''
 
 [step.linux-arm64-build-test]
@@ -165,7 +165,7 @@ target = { os = "linux", arch = "aarch64" }
 timeout_ms = 3600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "/mnt/rci-cache/repos/strange-quark"
+cd "/mnt/rci-cache/repos/oxreact"
 export CARGO_BUILD_JOBS=2
 timeout 300 npm ci
 timeout 300 npm run build --workspaces --if-present
@@ -185,18 +185,18 @@ target = { os = "darwin", arch = "aarch64" }
 timeout_ms = 600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-REPO_DIR="$HOME/.rci-runner/repos/strange-quark"
+REPO_DIR="$HOME/.rci-runner/repos/oxreact"
 mkdir -p "$(dirname "$REPO_DIR")"
 if [ ! -d "$REPO_DIR/.git" ]; then
-  git clone --no-checkout "$SQUARK_GIT_URL" "$REPO_DIR"
+  git clone --no-checkout "$OXREACT_GIT_URL" "$REPO_DIR"
 fi
 cd "$REPO_DIR"
-git remote set-url origin "$SQUARK_GIT_URL"
-REF="${SQUARK_GIT_SHA:-$SQUARK_GIT_REF}"
-git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$SQUARK_GIT_REF"
+git remote set-url origin "$OXREACT_GIT_URL"
+REF="${OXREACT_GIT_SHA:-$OXREACT_GIT_REF}"
+git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$OXREACT_GIT_REF"
 git checkout --force FETCH_HEAD
 git clean -fdx -e target -e node_modules -e vendor/excalidraw
-echo "Checked out $(git rev-parse HEAD) (ref=${SQUARK_GIT_REF})"
+echo "Checked out $(git rev-parse HEAD) (ref=${OXREACT_GIT_REF})"
 '''
 
 [step.macos-arm64-build-test]
@@ -205,13 +205,13 @@ target = { os = "darwin", arch = "aarch64" }
 timeout_ms = 3600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/strange-quark"
+cd "$HOME/.rci-runner/repos/oxreact"
 node scripts/with-timeout.mjs 300 npm ci
 node scripts/with-timeout.mjs 300 npm run build --workspaces --if-present
 node scripts/with-timeout.mjs 1800 cargo build --workspace
 node scripts/with-timeout.mjs 600 cargo test --workspace --no-fail-fast
 node scripts/with-timeout.mjs 300 node node_modules/playwright-core/cli.js install chromium
-export SQUARK_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+export OXREACT_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
 node scripts/chromium-path.mjs --version
 node scripts/with-timeout.mjs 780 npm test
 '''
@@ -229,18 +229,18 @@ timeout_ms = 600000
 shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
 script = '''
 $ErrorActionPreference = "Stop"
-$repoDir = "C:\rci\repos\strange-quark"
+$repoDir = "C:\rci\repos\oxreact"
 New-Item -ItemType Directory -Force -Path (Split-Path $repoDir) | Out-Null
 if (-not (Test-Path "$repoDir\.git")) {
-  git clone --no-checkout $env:SQUARK_GIT_URL $repoDir
+  git clone --no-checkout $env:OXREACT_GIT_URL $repoDir
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 Set-Location $repoDir
-git remote set-url origin $env:SQUARK_GIT_URL
-$ref = if ($env:SQUARK_GIT_SHA) { $env:SQUARK_GIT_SHA } else { $env:SQUARK_GIT_REF }
+git remote set-url origin $env:OXREACT_GIT_URL
+$ref = if ($env:OXREACT_GIT_SHA) { $env:OXREACT_GIT_SHA } else { $env:OXREACT_GIT_REF }
 git fetch --no-tags --depth 1 origin $ref
 if ($LASTEXITCODE -ne 0) {
-  git fetch --no-tags origin $env:SQUARK_GIT_REF
+  git fetch --no-tags origin $env:OXREACT_GIT_REF
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 git checkout --force FETCH_HEAD
@@ -248,7 +248,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 git clean -fdx -e target -e node_modules -e vendor/excalidraw
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $sha = git rev-parse HEAD
-Write-Output "Checked out $sha (ref=$env:SQUARK_GIT_REF)"
+Write-Output "Checked out $sha (ref=$env:OXREACT_GIT_REF)"
 '''
 
 [step.windows-x64-build-test]
@@ -258,7 +258,7 @@ timeout_ms = 3600000
 shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
 script = '''
 $ErrorActionPreference = "Stop"
-Set-Location "C:\rci\repos\strange-quark"
+Set-Location "C:\rci\repos\oxreact"
 $env:CARGO_BUILD_JOBS = "4"
 node scripts/with-timeout.mjs 300 npm.cmd ci
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

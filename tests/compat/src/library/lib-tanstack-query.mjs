@@ -9,7 +9,7 @@
 //
 // Neither driver can hide and show a headless window, so the script fires the
 // `visibilitychange` event the page would get (TanStack Query listens for it
-// on window). squark-dom's own tests cover the host sending it.
+// on window). oxreact-dom's own tests cover the host sending it.
 
 import assert from "node:assert/strict";
 import path from "node:path";

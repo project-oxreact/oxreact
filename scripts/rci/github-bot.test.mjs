@@ -61,7 +61,7 @@ test("renderPrComment awaiting_approval checkbox round-trips with parseCheckedAp
     phase: "awaiting_approval",
     sha,
     prNumber: 77,
-    checkRunUrl: "https://github.com/project-strange-quark/strange-quark/runs/1",
+    checkRunUrl: "https://github.com/project-oxreact/oxreact/runs/1",
     uiUrl: "http://rci-server.test:8443",
   });
   assert.ok(unchecked.includes(STICKY_MARKER));
@@ -76,10 +76,10 @@ test("renderPrComment formats 4-target summary table and failed logs", () => {
     phase: "failed",
     sha: "1310a619876543210fedcba9876543210abcdef0",
     prNumber: 12,
-    pipelineName: "strange-quark-trusted-pr",
+    pipelineName: "oxreact-trusted-pr",
     runId: "run_TEST123",
     approvedBy: "sinisterMage",
-    checkRunUrl: "https://github.com/project-strange-quark/strange-quark/runs/9",
+    checkRunUrl: "https://github.com/project-oxreact/oxreact/runs/9",
     uiUrl: "http://rci-server.test:8443",
     snapshot: {
       nodes: {

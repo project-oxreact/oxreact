@@ -4,9 +4,9 @@
 //   node tests/react-dom/run.mjs [--react VERSION[,VERSION...]|all] [--source PATH]
 //                                [--baseline | --all] [--report FILE]
 //
-// Without --baseline or --all it runs each lane's passing cases in squark-dom
+// Without --baseline or --all it runs each lane's passing cases in oxreact-dom
 // and fails unless exactly the inventory's passing cases pass. Without
-// --react it runs the lanes SQUARK_REACT_VERSIONS names, or the default lane.
+// --react it runs the lanes OXREACT_REACT_VERSIONS names, or the default lane.
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -61,7 +61,7 @@ function runLane(version, { source, baseline, all, report, several }) {
     // Ten suites in one Jest process outgrow Node's default heap on 2-vCPU CI
     // runners (about 2 GiB there), so give this process an explicit ceiling.
     "--max-old-space-size=6144",
-    // No --experimental-vm-modules: environment.cjs loads squark-dom as a
+    // No --experimental-vm-modules: environment.cjs loads oxreact-dom as a
     // classic script, and the flag makes React's suites about ten times slower.
     "scripts/jest/jest.js", "--runInBand",
     "--config", baseline ? "scripts/jest/config.source.js" : fileURLToPath(new URL("jest.config.cjs", here)),
@@ -69,7 +69,7 @@ function runLane(version, { source, baseline, all, report, several }) {
   ];
   const env = {
     ...process.env,
-    SQUARK_REACT_SOURCE: checkout,
+    OXREACT_REACT_SOURCE: checkout,
     NODE_ENV: "development",
     RELEASE_CHANNEL: inventory.releaseChannel,
   };
@@ -86,7 +86,7 @@ function runLane(version, { source, baseline, all, report, several }) {
     mkdirSync(dirname(jsonPath), { recursive: true });
     args.push("--json", "--outputFile", jsonPath);
   }
-  console.log(`\nReact ${version}: ${baseline ? "jsdom baseline" : all ? "squark-dom, every case" : "squark-dom, passing cases"}`);
+  console.log(`\nReact ${version}: ${baseline ? "jsdom baseline" : all ? "oxreact-dom, every case" : "oxreact-dom, passing cases"}`);
   const result = spawnSync(process.execPath, args, { cwd: checkout, stdio: "inherit", env });
   if (result.error) throw result.error;
   const lane = { version, status: result.status ?? 1, seconds: (performance.now() - started) / 1000 };

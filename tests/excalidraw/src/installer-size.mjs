@@ -20,8 +20,8 @@ export function payloadBytes(file) {
 }
 
 function startup(binary, image) {
-  if (process.env.SQUARK_WINDOW_TESTS !== "1") {
-    return { status: "not measured", reason: "set SQUARK_WINDOW_TESTS=1 on a Linux desktop with FUSE" };
+  if (process.env.OXREACT_WINDOW_TESTS !== "1") {
+    return { status: "not measured", reason: "set OXREACT_WINDOW_TESTS=1 on a Linux desktop with FUSE" };
   }
   const samples = JSON.parse(run("python3", [
     path.join(repoRoot, "tests/excalidraw/appimage-startup.py"), binary, image,
@@ -51,8 +51,8 @@ async function windowsFootprint(installer, enabled) {
   for (const entry of [root, links]) assert.ok(!fs.existsSync(entry), `Existing installation at ${entry}`);
   const key = `HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${installer.identifier}`;
   assert.equal(run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    "Test-Path -LiteralPath $env:SQ_BENCH_UNINSTALL_KEY"], {
-    env: { ...process.env, SQ_BENCH_UNINSTALL_KEY: key },
+    "Test-Path -LiteralPath $env:OX_BENCH_UNINSTALL_KEY"], {
+    env: { ...process.env, OX_BENCH_UNINSTALL_KEY: key },
   }).trim(), "False", "Expected a fresh profile without an uninstall registration");
   run(installer.path, ["/S"]);
   try {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Writes THIRD_PARTY_NOTICES.txt, the licences of the third-party software
-// linked into the shipped squark and squark-runtime binaries:
+// linked into the shipped oxreact and oxreact-runtime binaries:
 //   1. the libraries in V8's prebuilt static library, from
 //      scripts/notices/v8/components.json and the licence texts beside it;
 //   2. the Rust crates, from cargo-about with scripts/notices/about.toml.
@@ -111,9 +111,9 @@ function rustSection() {
 
 export function renderNotices() {
   return [
-    "Third-party software in Strange Quark",
+    "Third-party software in Oxreact",
     "",
-    "The squark CLI, the squark-runtime binary and every app that `squark build`",
+    "The oxreact CLI, the oxreact-runtime binary and every app that `oxreact build`",
     "makes from the runtime include the software listed below. Each entry names",
     "the licence it is used under, followed by the licence text. Print this file",
     "from a runtime or a built app with `--third-party-notices`.",

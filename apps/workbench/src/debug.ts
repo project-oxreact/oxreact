@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // `window.__workbench`: read-only views of the editor, the diff editor and the
 // terminal as plain JSON, for the compatibility script that drives this app
-// in Chromium and in Strange Quark.
+// in Chromium and in Oxreact.
 
 import type { Terminal } from "@xterm/xterm";
 import { monaco } from "./monaco";

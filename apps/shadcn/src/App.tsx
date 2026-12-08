@@ -282,7 +282,7 @@ export function App() {
                     },
                   })}
                   className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                  placeholder="ada@squark.dev"
+                  placeholder="ada@oxreact.dev"
                 />
                 {errors.email && (
                   <p data-testid="error-email" className="mt-1 text-xs text-rose-600">

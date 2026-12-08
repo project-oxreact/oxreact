@@ -2,14 +2,14 @@
 # Third-party notices
 
 `THIRD_PARTY_NOTICES.txt` at the repository root lists the third-party
-software linked into the shipped `squark` and `squark-runtime` binaries, with
+software linked into the shipped `oxreact` and `oxreact-runtime` binaries, with
 the licence each is used under and its full text. Those licences require the
 notices to travel with the binaries, so:
 
-- every `@strange-quark/cli-<os>-<cpu>` npm package ships the file beside
+- every `@oxreact/cli-<os>-<cpu>` npm package ships the file beside
   `bin/` (`scripts/npm/stage.mjs`);
-- `squark-runtime` embeds it and prints it with `--third-party-notices`. Every
-  app `squark build` makes is that runtime with a pack added, so the app
+- `oxreact-runtime` embeds it and prints it with `--third-party-notices`. Every
+  app `oxreact build` makes is that runtime with a pack added, so the app
   carries the notices too: `./dist/my-app --third-party-notices`. A Windows
   app is a GUI program, so redirect the output there:
   `.\dist\my-app.exe --third-party-notices > notices.txt`.

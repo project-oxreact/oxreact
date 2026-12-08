@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { reportPath } from "./run.mjs";
 
-const root = resolve("/sq");
+const root = resolve("/ox");
 
 test("the default lane keeps the passing report the compat summary reads", () => {
   assert.equal(reportPath("19.0.0", { passing: true }, root), resolve(root, "target/react-dom-passing.json"));

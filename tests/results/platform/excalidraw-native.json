@@ -13,8 +13,8 @@
       "/Assistant-Regular.woff2",
       "/Cascadia.woff2",
       "/Virgil.woff2",
-      "/__squark/document.bin",
-      "/__squark/manifest.json",
+      "/__oxreact/document.bin",
+      "/__oxreact/manifest.json",
       "/_headers",
       "/android-chrome-192x192.png",
       "/android-chrome-512x512.png",
@@ -402,7 +402,7 @@
     "height": 800
   },
   "runtime": {
-    "path": "target/dist/squark-runtime",
+    "path": "target/dist/oxreact-runtime",
     "profile": "dist",
     "bytes": 80522648
   },
@@ -426,7 +426,7 @@
   "checks": [
     {
       "name": "the pack serves every asset the app requests",
-      "component": "squark-cli (packing)",
+      "component": "oxreact-cli (packing)",
       "pass": true,
       "detail": {
         "requests": 9,
@@ -436,7 +436,7 @@
     },
     {
       "name": "app mounts",
-      "component": "squark-dom (document JavaScript)",
+      "component": "oxreact-dom (document JavaScript)",
       "pass": true,
       "detail": {
         "canvases": 2
@@ -444,7 +444,7 @@
     },
     {
       "name": "toolbar is present",
-      "component": "squark-layout / squark-paint",
+      "component": "oxreact-layout / oxreact-paint",
       "pass": true,
       "detail": {
         "buttons": 12
@@ -452,7 +452,7 @@
     },
     {
       "name": "drawing a rectangle changes the canvas",
-      "component": "squark-canvas / squark-dom canvas recorder",
+      "component": "oxreact-canvas / oxreact-dom canvas recorder",
       "pass": true,
       "detail": {
         "differingPixels": 7592,
@@ -537,7 +537,7 @@
     "moduleErrorProbe": {
       "moduleRan": "yes",
       "reported": true,
-      "stderrTail": "JavaScript error: Error: squark-module-probe\n    at http://squark.invalid/index.html:1:35\nconsole.error: Error: squark-module-probe\n    at http://squark.invalid/index.html:1:35\n"
+      "stderrTail": "JavaScript error: Error: oxreact-module-probe\n    at http://oxreact.invalid/index.html:1:35\nconsole.error: Error: oxreact-module-probe\n    at http://oxreact.invalid/index.html:1:35\n"
     },
     "stderrTail": ""
   },

@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WORKSPACE_DIRS = ["packages", "packages/@strange-quark", "apps", "tests"];
+const WORKSPACE_DIRS = ["packages", "packages/@oxreact", "apps", "tests"];
 
 function workspacePackages() {
   const packages = [];

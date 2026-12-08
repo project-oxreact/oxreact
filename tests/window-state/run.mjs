@@ -17,17 +17,17 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { SquarkDriver } from "../compat/src/squark-driver.mjs";
+import { OxreactDriver } from "../compat/src/oxreact-driver.mjs";
 import { launchable } from "../excalidraw/src/build.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const fixture = path.join(root, "tests/fixtures/window-state-app");
 const buildDir = path.join(root, "target/window-state");
-const squark = path.join(root, `target/debug/squark${process.platform === "win32" ? ".exe" : ""}`);
-const runtime = path.join(root, `target/debug/squark-runtime${process.platform === "win32" ? ".exe" : ""}`);
-const identifier = "app.strange-quark.window-state-fixture";
-const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "squark-window-state-"));
+const oxreact = path.join(root, `target/debug/oxreact${process.platform === "win32" ? ".exe" : ""}`);
+const runtime = path.join(root, `target/debug/oxreact-runtime${process.platform === "win32" ? ".exe" : ""}`);
+const identifier = "app.oxreact.window-state-fixture";
+const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-window-state-"));
 
 const skipBuild = process.argv.includes("--skip-build");
 const x11 = process.argv.includes("--x11");
@@ -35,12 +35,12 @@ const x11 = process.argv.includes("--x11");
 function build(config, out) {
   const args = ["build", "--no-installer", "--developer-hooks", "--config", config, "--out", out, fixture];
   if (fs.existsSync(runtime)) args.splice(1, 0, "--runtime", runtime);
-  execFileSync(squark, args, { stdio: "inherit", timeout: 900_000 });
+  execFileSync(oxreact, args, { stdio: "inherit", timeout: 900_000 });
   return launchable(out).executable;
 }
 
 function snapshotPath(label) {
-  const app = path.join(xdg, "strange-quark", `app-${Buffer.from(identifier).toString("hex")}`);
+  const app = path.join(xdg, "oxreact", `app-${Buffer.from(identifier).toString("hex")}`);
   const file = crypto.createHash("sha256").update(label).digest("hex");
   return path.join(app, "window-state", `${file}.json`);
 }
@@ -72,7 +72,7 @@ async function ready(driver) {
 }
 
 async function launch(executable) {
-  const driver = await SquarkDriver.launch({
+  const driver = await OxreactDriver.launch({
     binaryPath: executable,
     headless: false,
     env: {
@@ -91,7 +91,7 @@ try {
   // 1. A live app opts in, saves both windows and leaves a snapshot per label.
   mainExecutable = skipBuild
     ? launchable(path.join(buildDir, "window-state-fixture")).executable
-    : build(path.join(fixture, "squark.config.json"), path.join(buildDir, "window-state-fixture"));
+    : build(path.join(fixture, "oxreact.config.json"), path.join(buildDir, "window-state-fixture"));
   main = await launch(mainExecutable);
   const info = await main.eval("windowStateInfo");
   assert.equal(info.available, true, "native.windowState is present when shell.windowState is on");
@@ -194,7 +194,7 @@ try {
   // 3. Without the opt-in the page sees no API at all.
   const off = await launch(
     build(
-      path.join(fixture, "squark.config.no-state.json"),
+      path.join(fixture, "oxreact.config.no-state.json"),
       path.join(buildDir, "window-state-fixture-off"),
     ),
   );

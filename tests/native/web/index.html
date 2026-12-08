@@ -8,7 +8,7 @@
     <p id="status">loading</p>
     <script type="module">
       // SPDX-License-Identifier: MIT
-      const native = globalThis[Symbol.for("strange-quark.native")];
+      const native = globalThis[Symbol.for("oxreact.native")];
       const results = (globalThis.results = { modules: native ? [...native.modules] : null });
       const settle = (promise) => promise.then((value) => ({ ok: value }), (error) => ({ err: error }));
       results.echo = await settle(native.invoke("fixture", "echo", { value: [1, "two", { three: 3 }], label: "x" }));

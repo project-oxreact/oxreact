@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { SquarkDriver } from "../../compat/src/squark-driver.mjs";
+import { OxreactDriver } from "../../compat/src/oxreact-driver.mjs";
 import { nativeBinaries } from "../../wpt/lanes.mjs";
 import { chromiumBackend, nativeBackend } from "../../wpt/ui/actions.mjs";
 
@@ -126,7 +126,7 @@ async function exercise({ evaluate, screenshot, input, idle }) {
 }
 
 test("visible Chromium and the compositor handle the same scrollbar gestures", {
-  skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 90_000,
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
 }, async () => {
   const browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions({ visibleScrollbars: true, classicScrollbars: true }) });
   try {
@@ -148,14 +148,14 @@ test("visible Chromium and the compositor handle the same scrollbar gestures", {
       },
       idle: () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))),
     });
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sq-bar-input-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ox-bar-input-"));
     try {
-      const { squarkBin, runtimeBin } = nativeBinaries();
-      const pack = path.join(dir, "fixture.sqpak");
+      const { oxreactBin, runtimeBin } = nativeBinaries();
+      const pack = path.join(dir, "fixture.oxpak");
       const file = fileURLToPath(fixture);
-      execFileSync(squarkBin, ["pack", path.dirname(file), "--html", file, "--out", pack], { timeout: 15_000 });
-      const driver = await SquarkDriver.launch({ binaryPath: runtimeBin, args: [pack], ...viewport,
-        env: { SQUARK_VISIBLE_SCROLLBARS: "1", SQUARK_TEST_CLASSIC_SCROLLBARS: "1" }, gpuAdapter: process.env.SQUARK_GPU_ADAPTER });
+      execFileSync(oxreactBin, ["pack", path.dirname(file), "--html", file, "--out", pack], { timeout: 15_000 });
+      const driver = await OxreactDriver.launch({ binaryPath: runtimeBin, args: [pack], ...viewport,
+        env: { OXREACT_VISIBLE_SCROLLBARS: "1", OXREACT_TEST_CLASSIC_SCROLLBARS: "1" }, gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
       try {
         const actual = await exercise({ evaluate: expr => driver.eval(expr), screenshot: () => driver.screenshot(),
           input: nativeBackend(driver), idle: () => driver.waitForIdle(2) });

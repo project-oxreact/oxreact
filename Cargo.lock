@@ -3348,6 +3348,373 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxreact-appimage"
+version = "0.5.0"
+dependencies = [
+ "backhand",
+ "fuser",
+ "rustix 1.1.6",
+ "tempfile",
+]
+
+[[package]]
+name = "oxreact-assets"
+version = "0.5.0"
+dependencies = [
+ "avif-parse",
+ "base64 0.22.1",
+ "bytes",
+ "crc32fast",
+ "image",
+ "memmap2",
+ "oxreact-journal",
+ "oxreact-net",
+ "oxreact-types",
+ "percent-encoding",
+ "rav1d",
+ "resvg",
+ "ring",
+ "roxmltree",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+ "url",
+]
+
+[[package]]
+name = "oxreact-canvas"
+version = "0.5.0"
+dependencies = [
+ "oxreact-types",
+ "skrifa 0.49.0",
+ "vello",
+ "wgpu",
+]
+
+[[package]]
+name = "oxreact-cli"
+version = "0.5.0"
+dependencies = [
+ "backhand",
+ "clap",
+ "crc32fast",
+ "dunce",
+ "editpe",
+ "flate2",
+ "html5ever",
+ "image",
+ "markup5ever",
+ "memchr",
+ "object",
+ "oxreact-journal",
+ "oxreact-types",
+ "oxreact-updater",
+ "reqwest",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "tendril",
+ "thiserror 2.0.21",
+ "toml",
+ "url",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
+name = "oxreact-compositor"
+version = "0.5.0"
+dependencies = [
+ "arc-swap",
+ "oxreact-paint",
+ "oxreact-types",
+ "puffin",
+]
+
+[[package]]
+name = "oxreact-gpu"
+version = "0.5.0"
+dependencies = [
+ "bytemuck",
+ "color",
+ "guillotiere",
+ "oxreact-canvas",
+ "oxreact-paint",
+ "oxreact-types",
+ "png 0.18.1",
+ "pollster 0.4.0",
+ "vello",
+ "wgpu",
+]
+
+[[package]]
+name = "oxreact-host"
+version = "0.5.0"
+dependencies = [
+ "arboard",
+ "base64 0.22.1",
+ "clap",
+ "dispatch2",
+ "fontique",
+ "futures-util",
+ "global-hotkey",
+ "image",
+ "known-folders",
+ "mac-usernotifications",
+ "mime_guess",
+ "muda",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "ordered-stream",
+ "oxreact-assets",
+ "oxreact-cli",
+ "oxreact-compositor",
+ "oxreact-gpu",
+ "oxreact-js",
+ "oxreact-layout",
+ "oxreact-native",
+ "oxreact-net",
+ "oxreact-paint",
+ "oxreact-types",
+ "oxreact-updater",
+ "parley",
+ "percent-encoding",
+ "png 0.18.1",
+ "pollster 0.4.0",
+ "puffin",
+ "rfd",
+ "ring",
+ "rustix 1.1.6",
+ "semver",
+ "serde",
+ "serde_json",
+ "softbuffer",
+ "swash",
+ "tempfile",
+ "tokio",
+ "tray-icon",
+ "url",
+ "v8",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols-misc",
+ "wayland-sys",
+ "windows",
+ "windows-sys 0.61.2",
+ "winit",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
+name = "oxreact-journal"
+version = "0.5.0"
+dependencies = [
+ "oxreact-types",
+]
+
+[[package]]
+name = "oxreact-js"
+version = "0.5.0"
+dependencies = [
+ "base64 0.22.1",
+ "data-url",
+ "encoding_rs",
+ "image",
+ "oxreact-assets",
+ "oxreact-compositor",
+ "oxreact-journal",
+ "oxreact-layout",
+ "oxreact-net",
+ "oxreact-paint",
+ "oxreact-style",
+ "oxreact-types",
+ "percent-encoding",
+ "ring",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "url",
+ "v8",
+ "xml5ever",
+]
+
+[[package]]
+name = "oxreact-layout"
+version = "0.5.0"
+dependencies = [
+ "euclid",
+ "html5ever",
+ "oxreact-assets",
+ "oxreact-journal",
+ "oxreact-mirror",
+ "oxreact-style",
+ "oxreact-text",
+ "oxreact-types",
+ "parley",
+ "rayon",
+ "serde_json",
+ "stylo",
+ "stylo_traits",
+ "taffy",
+ "tempfile",
+ "unicode-segmentation",
+ "url",
+]
+
+[[package]]
+name = "oxreact-mirror"
+version = "0.5.0"
+dependencies = [
+ "app_units",
+ "cssparser",
+ "euclid",
+ "markup5ever",
+ "oxreact-journal",
+ "oxreact-types",
+ "selectors",
+ "stylo",
+ "stylo_dom",
+ "stylo_traits",
+]
+
+[[package]]
+name = "oxreact-native"
+version = "0.5.0"
+dependencies = [
+ "oxreact-native-macros",
+ "serde",
+ "serde_json",
+ "specta",
+ "specta-serde",
+ "specta-typescript",
+ "specta-util",
+ "tokio",
+]
+
+[[package]]
+name = "oxreact-native-macros"
+version = "0.5.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "oxreact-net"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "oxreact-native",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
+]
+
+[[package]]
+name = "oxreact-paint"
+version = "0.5.0"
+dependencies = [
+ "color",
+ "glam",
+ "kurbo",
+ "oxreact-types",
+]
+
+[[package]]
+name = "oxreact-style"
+version = "0.5.0"
+dependencies = [
+ "cssparser",
+ "euclid",
+ "oxreact-assets",
+ "oxreact-journal",
+ "oxreact-mirror",
+ "oxreact-types",
+ "serde_json",
+ "stylo",
+ "stylo_static_prefs",
+ "stylo_traits",
+ "tempfile",
+ "url",
+]
+
+[[package]]
+name = "oxreact-tauri"
+version = "0.5.0"
+dependencies = [
+ "http",
+ "oxreact-native",
+ "oxreact-tauri-macros",
+ "oxreact-types",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "oxreact-tauri-macros"
+version = "0.5.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "oxreact-text"
+version = "0.5.0"
+dependencies = [
+ "base64 0.22.1",
+ "oxreact-assets",
+ "oxreact-types",
+ "parley",
+ "parley_engine",
+ "skrifa 0.44.0",
+ "stylo",
+ "swash",
+ "url",
+ "wuff",
+]
+
+[[package]]
+name = "oxreact-types"
+version = "0.5.0"
+dependencies = [
+ "crc32fast",
+ "oxreact-native",
+]
+
+[[package]]
+name = "oxreact-updater"
+version = "0.5.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "getrandom 0.4.3",
+ "ml-dsa",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "page_size"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4825,373 +5192,6 @@ version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 dependencies = [
- "zeroize",
-]
-
-[[package]]
-name = "squark-appimage"
-version = "0.5.0"
-dependencies = [
- "backhand",
- "fuser",
- "rustix 1.1.6",
- "tempfile",
-]
-
-[[package]]
-name = "squark-assets"
-version = "0.5.0"
-dependencies = [
- "avif-parse",
- "base64 0.22.1",
- "bytes",
- "crc32fast",
- "image",
- "memmap2",
- "percent-encoding",
- "rav1d",
- "resvg",
- "ring",
- "roxmltree",
- "rustix 1.1.6",
- "serde_json",
- "squark-journal",
- "squark-net",
- "squark-types",
- "tempfile",
- "url",
-]
-
-[[package]]
-name = "squark-canvas"
-version = "0.5.0"
-dependencies = [
- "skrifa 0.49.0",
- "squark-types",
- "vello",
- "wgpu",
-]
-
-[[package]]
-name = "squark-cli"
-version = "0.5.0"
-dependencies = [
- "backhand",
- "clap",
- "crc32fast",
- "dunce",
- "editpe",
- "flate2",
- "html5ever",
- "image",
- "markup5ever",
- "memchr",
- "object",
- "reqwest",
- "ring",
- "semver",
- "serde",
- "serde_json",
- "squark-journal",
- "squark-types",
- "squark-updater",
- "tar",
- "tempfile",
- "tendril",
- "thiserror 2.0.21",
- "toml",
- "url",
- "walkdir",
- "zeroize",
-]
-
-[[package]]
-name = "squark-compositor"
-version = "0.5.0"
-dependencies = [
- "arc-swap",
- "puffin",
- "squark-paint",
- "squark-types",
-]
-
-[[package]]
-name = "squark-gpu"
-version = "0.5.0"
-dependencies = [
- "bytemuck",
- "color",
- "guillotiere",
- "png 0.18.1",
- "pollster 0.4.0",
- "squark-canvas",
- "squark-paint",
- "squark-types",
- "vello",
- "wgpu",
-]
-
-[[package]]
-name = "squark-host"
-version = "0.5.0"
-dependencies = [
- "arboard",
- "base64 0.22.1",
- "clap",
- "dispatch2",
- "fontique",
- "futures-util",
- "global-hotkey",
- "image",
- "known-folders",
- "mac-usernotifications",
- "mime_guess",
- "muda",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "ordered-stream",
- "parley",
- "percent-encoding",
- "png 0.18.1",
- "pollster 0.4.0",
- "puffin",
- "rfd",
- "ring",
- "rustix 1.1.6",
- "semver",
- "serde",
- "serde_json",
- "softbuffer",
- "squark-assets",
- "squark-cli",
- "squark-compositor",
- "squark-gpu",
- "squark-js",
- "squark-layout",
- "squark-native",
- "squark-net",
- "squark-paint",
- "squark-types",
- "squark-updater",
- "swash",
- "tempfile",
- "tokio",
- "tray-icon",
- "url",
- "v8",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols-misc",
- "wayland-sys",
- "windows",
- "windows-sys 0.61.2",
- "winit",
- "x11rb",
- "zbus",
-]
-
-[[package]]
-name = "squark-journal"
-version = "0.5.0"
-dependencies = [
- "squark-types",
-]
-
-[[package]]
-name = "squark-js"
-version = "0.5.0"
-dependencies = [
- "base64 0.22.1",
- "data-url",
- "encoding_rs",
- "image",
- "percent-encoding",
- "ring",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "squark-assets",
- "squark-compositor",
- "squark-journal",
- "squark-layout",
- "squark-net",
- "squark-paint",
- "squark-style",
- "squark-types",
- "url",
- "v8",
- "xml5ever",
-]
-
-[[package]]
-name = "squark-layout"
-version = "0.5.0"
-dependencies = [
- "euclid",
- "html5ever",
- "parley",
- "rayon",
- "serde_json",
- "squark-assets",
- "squark-journal",
- "squark-mirror",
- "squark-style",
- "squark-text",
- "squark-types",
- "stylo",
- "stylo_traits",
- "taffy",
- "tempfile",
- "unicode-segmentation",
- "url",
-]
-
-[[package]]
-name = "squark-mirror"
-version = "0.5.0"
-dependencies = [
- "app_units",
- "cssparser",
- "euclid",
- "markup5ever",
- "selectors",
- "squark-journal",
- "squark-types",
- "stylo",
- "stylo_dom",
- "stylo_traits",
-]
-
-[[package]]
-name = "squark-native"
-version = "0.5.0"
-dependencies = [
- "serde",
- "serde_json",
- "specta",
- "specta-serde",
- "specta-typescript",
- "specta-util",
- "squark-native-macros",
- "tokio",
-]
-
-[[package]]
-name = "squark-native-macros"
-version = "0.5.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "squark-net"
-version = "0.5.0"
-dependencies = [
- "bytes",
- "futures-util",
- "rcgen",
- "reqwest",
- "rustls",
- "rustls-native-certs",
- "squark-native",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "url",
-]
-
-[[package]]
-name = "squark-paint"
-version = "0.5.0"
-dependencies = [
- "color",
- "glam",
- "kurbo",
- "squark-types",
-]
-
-[[package]]
-name = "squark-style"
-version = "0.5.0"
-dependencies = [
- "cssparser",
- "euclid",
- "serde_json",
- "squark-assets",
- "squark-journal",
- "squark-mirror",
- "squark-types",
- "stylo",
- "stylo_static_prefs",
- "stylo_traits",
- "tempfile",
- "url",
-]
-
-[[package]]
-name = "squark-tauri"
-version = "0.5.0"
-dependencies = [
- "http",
- "serde",
- "serde_json",
- "squark-native",
- "squark-tauri-macros",
- "squark-types",
- "tokio",
-]
-
-[[package]]
-name = "squark-tauri-macros"
-version = "0.5.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "squark-text"
-version = "0.5.0"
-dependencies = [
- "base64 0.22.1",
- "parley",
- "parley_engine",
- "skrifa 0.44.0",
- "squark-assets",
- "squark-types",
- "stylo",
- "swash",
- "url",
- "wuff",
-]
-
-[[package]]
-name = "squark-types"
-version = "0.5.0"
-dependencies = [
- "crc32fast",
- "squark-native",
-]
-
-[[package]]
-name = "squark-updater"
-version = "0.5.0"
-dependencies = [
- "base64 0.22.1",
- "flate2",
- "getrandom 0.4.3",
- "ml-dsa",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "url",
  "zeroize",
 ]
 

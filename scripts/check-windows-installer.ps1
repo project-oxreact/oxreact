@@ -5,8 +5,8 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true') {
     throw 'check-windows-installer.ps1 changes the machine trust store and runs only on CI runners'
 }
-$fixture = Join-Path $env:RUNNER_TEMP ("sq-sign-" + [guid]::NewGuid())
-$support = 'crates/squark-cli/tests/support'
+$fixture = Join-Path $env:RUNNER_TEMP ("ox-sign-" + [guid]::NewGuid())
+$support = 'crates/oxreact-cli/tests/support'
 $previousPath = $env:PATH
 $failures = [Collections.Generic.List[System.Management.Automation.ErrorRecord]]::new()
 $keyAttempted = $false
@@ -26,14 +26,14 @@ function Invoke-Cleanup([scriptblock]$Action) {
 
 Write-Host "[NSIS] Create signing fixture at $fixture"
 New-Item -ItemType Directory -Path $fixture | Out-Null
-$env:SQ_TEST_CERT_SUBJECT = "CN=$(Split-Path -Leaf $fixture)"
-$env:SQ_TEST_PUBLIC_CERT = Join-Path $fixture 'trust.cer'
+$env:OX_TEST_CERT_SUBJECT = "CN=$(Split-Path -Leaf $fixture)"
+$env:OX_TEST_PUBLIC_CERT = Join-Path $fixture 'trust.cer'
 try {
     Write-Host '[NSIS] Locate Windows SDK SignTool'
     $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
-    $env:SQ_TEST_SIGNTOOL = (Get-ChildItem "$sdk\*\x64\signtool.exe" |
+    $env:OX_TEST_SIGNTOOL = (Get-ChildItem "$sdk\*\x64\signtool.exe" |
         Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1).FullName
-    if (!$env:SQ_TEST_SIGNTOOL) { throw 'Windows SDK SignTool missing' }
+    if (!$env:OX_TEST_SIGNTOOL) { throw 'Windows SDK SignTool missing' }
     Invoke-Step 'Check fixture process deadlines' 30 python @('-u', "$support/test_installer_process.py")
     Invoke-Step 'Compile the application probe' 90 rustc @('--edition=2024', '-O', "$support/nsis_probe.rs", '-o', "$fixture/probe.exe")
     Invoke-Step 'Compile the offline signing probe' 90 rustc @('--edition=2024', '-O', "$support/nsis_test_signtool.rs", '-o', "$fixture/signtool.exe")
@@ -46,23 +46,23 @@ try {
         Write-Host ('[NSIS] Certificate drive ready via ' + $security.Path + '. Load the PKI module')
         Import-Module PKI
         Write-Host '[NSIS] Generate the nonexportable key with the Microsoft Software Key Storage Provider'
-        $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $env:SQ_TEST_CERT_SUBJECT -CertStoreLocation Cert:\CurrentUser\My -Provider 'Microsoft Software Key Storage Provider' -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
+        $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $env:OX_TEST_CERT_SUBJECT -CertStoreLocation Cert:\CurrentUser\My -Provider 'Microsoft Software Key Storage Provider' -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
         Write-Host '[NSIS] Export the fixture public certificate'
-        Export-Certificate -Cert $cert -FilePath $env:SQ_TEST_PUBLIC_CERT | Out-Null
+        Export-Certificate -Cert $cert -FilePath $env:OX_TEST_PUBLIC_CERT | Out-Null
     }
     $keyAttempted = $true
     Invoke-Step 'Create the current-user signing key' 90 powershell.exe @('-NoProfile', '-NonInteractive', '-Command', $create.ToString())
     Write-Host '[NSIS] Read the fixture signing thumbprint'
-    $env:SQUARK_WINDOWS_SIGN_THUMBPRINT = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:SQ_TEST_PUBLIC_CERT).Thumbprint
+    $env:OXREACT_WINDOWS_SIGN_THUMBPRINT = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:OX_TEST_PUBLIC_CERT).Thumbprint
 
     # CurrentUser\Root can display a consent dialog, even in a noninteractive
     # shell. Hosted runners are disposable and already elevated. Trust only the
     # public code-signing cert in the machine store; the private key stays per-user.
     $trustAttempted = $true
-    Invoke-Step 'Trust fixture certificate on the disposable runner' 30 certutil.exe @('-f', '-addstore', 'Root', $env:SQ_TEST_PUBLIC_CERT)
-    $env:SQUARK_WINDOWS_TIMESTAMP_URL = 'https://timestamp.invalid/fixture'
+    Invoke-Step 'Trust fixture certificate on the disposable runner' 30 certutil.exe @('-f', '-addstore', 'Root', $env:OX_TEST_PUBLIC_CERT)
+    $env:OXREACT_WINDOWS_TIMESTAMP_URL = 'https://timestamp.invalid/fixture'
     $env:PATH = "$fixture;$previousPath"
-    Invoke-Step 'Run signed per-user installer lifecycle' 480 python @('-u', "$support/windows_nsis.py", 'target/debug/squark.exe', "$fixture/probe.exe")
+    Invoke-Step 'Run signed per-user installer lifecycle' 480 python @('-u', "$support/windows_nsis.py", 'target/debug/oxreact.exe', "$fixture/probe.exe")
 } catch {
     $failures.Add($_)
 } finally {
@@ -70,13 +70,13 @@ try {
     $removeKey = {
         $ErrorActionPreference = 'Stop'
         Import-Module Microsoft.PowerShell.Security
-        $certs = @(Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq $env:SQ_TEST_CERT_SUBJECT)
+        $certs = @(Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq $env:OX_TEST_CERT_SUBJECT)
         if (!$certs.Count) { Write-Host '[NSIS] No fixture certificate in the current-user store' }
         $certs | ForEach-Object { Remove-Item -LiteralPath $_.PSPath -DeleteKey -Force -Confirm:$false }
     }
     if ($trustAttempted) {
         Invoke-Cleanup {
-            Invoke-Step 'Remove fixture certificate from machine trust' 30 certutil.exe @('-delstore', 'Root', $env:SQUARK_WINDOWS_SIGN_THUMBPRINT)
+            Invoke-Step 'Remove fixture certificate from machine trust' 30 certutil.exe @('-delstore', 'Root', $env:OXREACT_WINDOWS_SIGN_THUMBPRINT)
         }
     }
     if ($keyAttempted) {

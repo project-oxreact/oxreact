@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: MIT
-// Needs squark-dom built (npm run build --workspace @strange-quark/dom).
+// Needs oxreact-dom built (npm run build --workspace @oxreact/dom).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { CHROMIUM_DATA } from "./generate.mjs";
-import { INSTALLERS, javascriptBuiltins, readSquarkWindow, runtimeInstallers } from "./window.mjs";
+import { INSTALLERS, javascriptBuiltins, readOxreactWindow, runtimeInstallers } from "./window.mjs";
 
 const chromium = JSON.parse(readFileSync(CHROMIUM_DATA, "utf8"));
 
-test("the window is built with the install calls squark-js makes", () => {
+test("the window is built with the install calls oxreact-js makes", () => {
   assert.deepEqual(INSTALLERS.map(([name]) => name).sort(), runtimeInstallers());
 });
 
-test("the install calls are read from squark-js's source", () => {
+test("the install calls are read from oxreact-js's source", () => {
   const source = `
     let install = function(scope, api, "installDOM")?;
     for name in [
@@ -24,8 +24,8 @@ test("the install calls are read from squark-js's source", () => {
   assert.deepEqual(runtimeInstallers(source), ["installConsole", "installDOM", "installFiles"]);
 });
 
-test("squark-dom's window lists Web APIs, not ECMAScript's built-ins", async () => {
-  const window = await readSquarkWindow(chromium.javascriptBuiltins);
+test("oxreact-dom's window lists Web APIs, not ECMAScript's built-ins", async () => {
+  const window = await readOxreactWindow(chromium.javascriptBuiltins);
   assert.equal(window.Node, "interface");
   assert.equal(window.document, "object");
   assert.equal(window.console, "object");

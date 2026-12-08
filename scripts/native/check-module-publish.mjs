@@ -14,8 +14,8 @@ const registry = path.join(inputs, "registry");
 const moduleDir = path.resolve(process.argv[2]);
 fs.cpSync(path.join(inputs, "app/module"), moduleDir, { recursive: true });
 const files = new Map();
-for (const name of ["squark-native", "squark-native-macros"]) {
-  for (const file of [`index/sq/ua/${name}`, `${name}-${version}.crate`]) files.set("/" + file, fs.readFileSync(path.join(registry, file)));
+for (const name of ["oxreact-native", "oxreact-native-macros"]) {
+  for (const file of [`index/ox/re/${name}`, `${name}-${version}.crate`]) files.set("/" + file, fs.readFileSync(path.join(registry, file)));
 }
 const server = http.createServer((req, res) => {
   const bytes = req.method === "GET" ? files.get(req.url) : undefined;
@@ -34,7 +34,7 @@ edition = "2024"
 license = "MIT"
 description = "Example greeting module for native apps"
 [dependencies]
-squark-native = { version = "=${version}", registry = "rehearsal" }
+oxreact-native = { version = "=${version}", registry = "rehearsal" }
 `);
   fs.mkdirSync(path.join(moduleDir, ".cargo"), { recursive: true });
   fs.writeFileSync(path.join(moduleDir, ".cargo/config.toml"), `[registries.rehearsal]\nindex = "sparse+${url}/index/"\n`);

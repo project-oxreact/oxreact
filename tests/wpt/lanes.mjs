@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 
-import { SquarkDriver } from "../compat/src/squark-driver.mjs";
+import { OxreactDriver } from "../compat/src/oxreact-driver.mjs";
 import { chromiumRenderOptions, findChromiumPath } from "../../scripts/chromium-path.mjs";
 import { InputDispatcher, chromiumBackend, nativeBackend } from "./ui/actions.mjs";
 
@@ -50,12 +50,12 @@ export const REPORT_PROBE = `
   // This test replaces its body on each drag and detaches testharness's results
   // container. Other pointer pages use the space occupied by the HTML report.
   if (location.pathname === "/selection/anchor-removal.html") setup({ output: false });
-  window.__squarkWpt = { done: false, tests: [], harnessStatus: null, harnessMessage: "" };
+  window.__oxreactWpt = { done: false, tests: [], harnessStatus: null, harnessMessage: "" };
   add_completion_callback(function (tests, harnessStatus) {
-    window.__squarkWpt.done = true;
-    window.__squarkWpt.harnessStatus = harnessStatus ? harnessStatus.status : null;
-    window.__squarkWpt.harnessMessage = harnessStatus && harnessStatus.message ? String(harnessStatus.message) : "";
-    window.__squarkWpt.tests = tests.map(function (test) {
+    window.__oxreactWpt.done = true;
+    window.__oxreactWpt.harnessStatus = harnessStatus ? harnessStatus.status : null;
+    window.__oxreactWpt.harnessMessage = harnessStatus && harnessStatus.message ? String(harnessStatus.message) : "";
+    window.__oxreactWpt.tests = tests.map(function (test) {
       return { name: test.name || "", status: test.status, message: test.message || "" };
     });
   });
@@ -219,8 +219,8 @@ export function summarize(engine, cases, results) {
 }
 
 const HARNESS_STATE = `(() => {
-  const report = window.__squarkWpt;
-  const driver = window.__squarkTestdriver;
+  const report = window.__oxreactWpt;
+  const driver = window.__oxreactTestdriver;
   const requests = driver ? driver.take() : [];
   return { report: report && report.done ? report : null, requests };
 })()`;
@@ -251,7 +251,7 @@ export async function awaitPageResult(evaluate, dispatcher, timeoutMs, probe, la
       } catch (cause) {
         error = cause?.message || String(cause);
       }
-      await evaluate(`window.__squarkTestdriver.settle(${request.id}, ${JSON.stringify(error)})`);
+      await evaluate(`window.__oxreactTestdriver.settle(${request.id}, ${JSON.stringify(error)})`);
     }
     if (requests.length === 0) await sleep(POLL_MS);
   }
@@ -370,10 +370,10 @@ export function stageVendorPages(vendorRoot, cases) {
 }
 
 export function nativeBinaries({
-  squarkBin = process.env.SQUARK_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/squark.exe" : "target/debug/squark"),
-  runtimeBin = process.env.SQUARK_RUNTIME_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/squark-runtime.exe" : "target/debug/squark-runtime"),
+  oxreactBin = process.env.OXREACT_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/oxreact.exe" : "target/debug/oxreact"),
+  runtimeBin = process.env.OXREACT_RUNTIME_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/oxreact-runtime.exe" : "target/debug/oxreact-runtime"),
 } = {}) {
-  return { squarkBin, runtimeBin, missing: !fs.existsSync(squarkBin) || !fs.existsSync(runtimeBin) };
+  return { oxreactBin, runtimeBin, missing: !fs.existsSync(oxreactBin) || !fs.existsSync(runtimeBin) };
 }
 
 /**
@@ -385,7 +385,7 @@ export async function runNativeCases({
   cases,
   stage,
   expected,
-  squarkBin,
+  oxreactBin,
   runtimeBin,
   gpuAdapter = null,
   env = null,
@@ -404,13 +404,13 @@ export async function runNativeCases({
     const results = [];
     for (const id of cases) {
       const { file, variant } = splitCase(id);
-      const pack = path.join(work, "case.sqpak");
+      const pack = path.join(work, "case.oxpak");
       let driver;
       let result;
       try {
         fs.writeFileSync(reportPath, upstreamReport + reportProbe(variant));
-        await exec(squarkBin, ["pack", root, "--html", htmlFor(file), "--out", pack], { timeout: timeoutMs });
-        driver = await SquarkDriver.launch({
+        await exec(oxreactBin, ["pack", root, "--html", htmlFor(file), "--out", pack], { timeout: timeoutMs });
+        driver = await OxreactDriver.launch({
           binaryPath: runtimeBin,
           args: [pack],
           ...(viewportForCase?.(id) ?? { width: 800, height: 600 }),

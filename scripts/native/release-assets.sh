@@ -8,7 +8,7 @@ tag=${2:?missing tag}
 cd "$dir"
 version=$(node -p "require('./runtime-source.json').version")
 [[ "$tag" == "v$version" ]] || { echo "source version $version does not match $tag" >&2; exit 1; }
-archive="squark-runtime-source-$version.tar.gz"
+archive="oxreact-runtime-source-$version.tar.gz"
 checksum="$archive.sha256"
 digest=$(sha256sum < "$archive")
 [[ "${digest%% *}" == "$(node -p "require('./runtime-source.json').sha256")" ]]

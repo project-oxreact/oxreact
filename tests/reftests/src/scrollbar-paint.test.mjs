@@ -13,13 +13,13 @@ import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromi
 const fixture = new URL("../fixtures/scrollbar-paint.html", import.meta.url);
 const viewport = { width: 400, height: 320 };
 const suffix = process.platform === "win32" ? ".exe" : "";
-const bin = process.env.SQUARK_BIN || fileURLToPath(new URL(`../../../target/debug/squark${suffix}`, import.meta.url));
-const runtime = process.env.SQUARK_RUNTIME_BIN || fileURLToPath(new URL(`../../../target/debug/squark-runtime${suffix}`, import.meta.url));
+const bin = process.env.OXREACT_BIN || fileURLToPath(new URL(`../../../target/debug/oxreact${suffix}`, import.meta.url));
+const runtime = process.env.OXREACT_RUNTIME_BIN || fileURLToPath(new URL(`../../../target/debug/oxreact-runtime${suffix}`, import.meta.url));
 
 test("native scrollbar parts match visible Chromium at both device scales", {
-  skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 90_000,
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
 }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sq-scrollbars-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ox-scrollbars-"));
   const browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions({ visibleScrollbars: true }) });
   try {
     for (const dpr of [1, 1.5]) {
@@ -29,9 +29,9 @@ test("native scrollbar parts match visible Chromium at both device scales", {
       const expected = PNG.sync.read(await page.screenshot());
       const out = path.join(dir, "native.png");
       execFileSync(bin, ["screenshot", fileURLToPath(fixture), "--runtime", runtime, "--width", "400",
-        "--height", "320", "--dpr", String(dpr), "--gpu-adapter", process.env.SQUARK_GPU_ADAPTER || "software",
+        "--height", "320", "--dpr", String(dpr), "--gpu-adapter", process.env.OXREACT_GPU_ADAPTER || "software",
         "--out", out, "--timeout", "30"], {
-        timeout: 35_000, env: { ...process.env, SQUARK_VISIBLE_SCROLLBARS: "1", XDG_DATA_HOME: dir },
+        timeout: 35_000, env: { ...process.env, OXREACT_VISIBLE_SCROLLBARS: "1", XDG_DATA_HOME: dir },
       });
       const actual = PNG.sync.read(fs.readFileSync(out));
       assert.deepEqual([actual.width, actual.height], [expected.width, expected.height]);

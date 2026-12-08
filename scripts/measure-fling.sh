@@ -15,12 +15,12 @@ if [[ -z ${WAYLAND_DISPLAY:-} && -z ${DISPLAY:-} ]]; then
 fi
 
 timeout 180s npm install --no-audit --no-fund --silent
-timeout 180s npm run build --workspace=@strange-quark/dom
-timeout 720s cargo build --locked --target-dir target -p squark-cli --bin squark
-timeout 1200s cargo build --locked --target-dir target --release -p squark-host --bin squark-runtime
-timeout 150s target/debug/squark build --no-installer apps/virtual-list --developer-hooks \
-    --runtime target/release/squark-runtime --out target/virtual-list
+timeout 180s npm run build --workspace=@oxreact/dom
+timeout 720s cargo build --locked --target-dir target -p oxreact-cli --bin oxreact
+timeout 1200s cargo build --locked --target-dir target --release -p oxreact-host --bin oxreact-runtime
+timeout 150s target/debug/oxreact build --no-installer apps/virtual-list --developer-hooks \
+    --runtime target/release/oxreact-runtime --out target/virtual-list
 
 timeline=target/measure-fling-timeline.json
 rm -f -- "$timeline"
-timeout -k 5s 55s node crates/squark-host/tools/measure-fling.mjs target/virtual-list "$timeline"
+timeout -k 5s 55s node crates/oxreact-host/tools/measure-fling.mjs target/virtual-list "$timeline"

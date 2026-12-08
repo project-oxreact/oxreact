@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { encodeModifiers, SquarkDriver } from "./squark-driver.mjs";
+import { encodeModifiers, OxreactDriver } from "./oxreact-driver.mjs";
 
 const page = "<!doctype html><meta charset=utf-8><style>body{font:20px/28px monospace;margin:8px;padding-left:40px}" +
   "p,div{margin:0 0 12px;width:24ch}</style><body></body>";
@@ -66,7 +66,7 @@ const read = `(() => {
 })()`;
 
 test("pointer selections respect editing boundaries and move focus as Chromium does", {
-  skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 120_000,
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 120_000,
 }, async () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const suffix = process.platform === "win32" ? ".exe" : "";
@@ -75,12 +75,12 @@ test("pointer selections respect editing boundaries and move focus as Chromium d
   let browser;
   try {
     fs.writeFileSync(path.join(work, "index.html"), page);
-    const pack = path.join(work, "drag.sqpak");
-    execFileSync(process.env.SQUARK_BIN ?? path.join(root, "target/debug/squark" + suffix),
+    const pack = path.join(work, "drag.oxpak");
+    execFileSync(process.env.OXREACT_BIN ?? path.join(root, "target/debug/oxreact" + suffix),
       ["pack", work, "--html", path.join(work, "index.html"), "--out", pack], { timeout: 15_000 });
-    driver = await SquarkDriver.launch({
-      binaryPath: process.env.SQUARK_RUNTIME_BIN ?? path.join(root, "target/debug/squark-runtime" + suffix),
-      args: [pack], width: 800, height: 600, gpuAdapter: process.env.SQUARK_GPU_ADAPTER,
+    driver = await OxreactDriver.launch({
+      binaryPath: process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug/oxreact-runtime" + suffix),
+      args: [pack], width: 800, height: 600, gpuAdapter: process.env.OXREACT_GPU_ADAPTER,
     });
     await driver.waitForIdle(3);
     browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });

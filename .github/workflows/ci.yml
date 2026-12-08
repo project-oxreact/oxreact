@@ -63,7 +63,7 @@ jobs:
           node-version: "26"
           cache: npm
 
-      - name: Build JS workspaces (squark-host and squark-js embed squark-dom)
+      - name: Build JS workspaces (oxreact-host and oxreact-js embed oxreact-dom)
         run: |
           timeout 180 npm ci
           timeout 180 npm run build --workspaces --if-present
@@ -81,7 +81,7 @@ jobs:
         run: timeout 300 cargo test --workspace --no-fail-fast
 
       # The react-dom cases the Node lane excludes need the document engine's
-      # parser and selector bridges, so they run in squark-js's document
+      # parser and selector bridges, so they run in oxreact-js's document
       # runner. It needs no GPU, but it does need the three React checkouts.
       - name: Cache unmodified React 18.3.1 test checkout
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -136,8 +136,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends chromium-browser fonts-dejavu-core fonts-liberation || \
           sudo apt-get install -y --no-install-recommends chromium fonts-dejavu-core fonts-liberation
 
-      # Build before testing, as scripts/check.mjs does: the strange-quark
-      # package's staging tests read @strange-quark/vite-plugin's dist/.
+      # Build before testing, as scripts/check.mjs does: the oxreact
+      # package's staging tests read @oxreact/vite-plugin's dist/.
       - name: Install and build workspace dependencies
         run: |
           timeout 180 npm ci || timeout 180 npm install
@@ -152,7 +152,7 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "SQUARK_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
       - name: Check npm licences
@@ -265,7 +265,7 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "SQUARK_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
       - name: Verify lavapipe Vulkan device
@@ -275,61 +275,61 @@ jobs:
         run: timeout 1200 cargo test --workspace --no-run
 
       - name: Build the stripped dist-profile runtime for the Excalidraw native tests
-        run: timeout 2400 cargo build --profile dist -p squark-host --bin squark-runtime
+        run: timeout 2400 cargo build --profile dist -p oxreact-host --bin oxreact-runtime
 
-      - name: Run R1 inline geometry comparison (squark-layout)
+      - name: Run R1 inline geometry comparison (oxreact-layout)
         run: |
           rm -rf target/r1-packs
           mkdir -p target/r1-packs/01-inline
           for f in tests/reftests/cases/r1/01-inline/*.html; do
             name="$(basename "$f" .html)"
-            timeout 30 target/debug/squark pack tests/reftests/cases/r1 --html "$f" --out "target/r1-packs/01-inline/${name}.sqpak" >/dev/null
+            timeout 30 target/debug/oxreact pack tests/reftests/cases/r1 --html "$f" --out "target/r1-packs/01-inline/${name}.oxpak" >/dev/null
           done
-          SQUARK_R1_PACKS="$PWD/target/r1-packs" timeout 120 cargo test --workspace -- --ignored compares_r1_layout_to_chromium --nocapture
+          OXREACT_R1_PACKS="$PWD/target/r1-packs" timeout 120 cargo test --workspace -- --ignored compares_r1_layout_to_chromium --nocapture
 
       - name: Run headless GPU tests
         env:
-          SQUARK_GPU_TESTS: "1"
-          SQUARK_GPU_ADAPTER: software
+          OXREACT_GPU_TESTS: "1"
+          OXREACT_GPU_ADAPTER: software
         run: timeout 300 cargo test --workspace --no-fail-fast
 
       - name: Compare editing host input and selection pixels on lavapipe
         env:
-          SQUARK_GPU_TESTS: "1"
-          SQUARK_GPU_ADAPTER: software
+          OXREACT_GPU_TESTS: "1"
+          OXREACT_GPU_ADAPTER: software
         run: timeout 120 node --test tests/reftests/src/contenteditable-input.test.mjs
 
       - name: Run apps/counter build and headless runtime smoke test
         env:
-          SQUARK_GPU_TESTS: "1"
-          SQUARK_GPU_ADAPTER: software
-        run: timeout 180 npm test --workspace=@strange-quark/smoke
+          OXREACT_GPU_TESTS: "1"
+          OXREACT_GPU_ADAPTER: software
+        run: timeout 180 npm test --workspace=@oxreact/smoke
 
-      - name: Measure native squark dev save-to-presented
+      - name: Measure native oxreact dev save-to-presented
         env:
-          SQUARK_GPU_TESTS: "1"
-          SQUARK_NATIVE_DEV_TESTS: "1"
-        run: timeout 600 npm run test:native --workspace=@strange-quark/dev-tests
+          OXREACT_GPU_TESTS: "1"
+          OXREACT_NATIVE_DEV_TESTS: "1"
+        run: timeout 600 npm run test:native --workspace=@oxreact/dev-tests
 
       - name: Run the Excalidraw native smoke test (report-only)
         continue-on-error: true
         env:
-          SQUARK_GPU_TESTS: "1"
-        run: timeout 900 npm run test:native --workspace=@strange-quark/excalidraw-native
+          OXREACT_GPU_TESTS: "1"
+        run: timeout 900 npm run test:native --workspace=@oxreact/excalidraw-native
 
       - name: Check the 10 canonical scene baselines in Chromium
-        run: timeout 900 npm run scenes:check --workspace=@strange-quark/excalidraw-native
+        run: timeout 900 npm run scenes:check --workspace=@oxreact/excalidraw-native
 
       - name: Run the Excalidraw end-to-end flow (native report-only)
         continue-on-error: true
         env:
-          SQUARK_GPU_TESTS: "1"
-        run: timeout 1200 npm run e2e --workspace=@strange-quark/excalidraw-native
+          OXREACT_GPU_TESTS: "1"
+        run: timeout 1200 npm run e2e --workspace=@oxreact/excalidraw-native
 
       - name: Write the platform report (R3 report-only)
         env:
-          SQUARK_GPU_TESTS: "1"
-        run: timeout 900 npm test --workspace=@strange-quark/platform-report
+          OXREACT_GPU_TESTS: "1"
+        run: timeout 900 npm test --workspace=@oxreact/platform-report
 
       - name: Upload the platform report
         if: always()
@@ -348,8 +348,8 @@ jobs:
             --suite r1 \
             --mode compare \
             --gpu-adapter software \
-            --squark-bin target/debug/squark \
-            --runtime target/debug/squark-runtime \
+            --oxreact-bin target/debug/oxreact \
+            --runtime target/debug/oxreact-runtime \
             --min-pass-rate 0.90
 
       - name: Run the React app interaction scripts (counter, todomvc and shadcn) on lavapipe
@@ -357,8 +357,8 @@ jobs:
           timeout 600 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
             --apps counter,todomvc,shadcn \
             --gpu-adapter software \
-            --squark-bin target/debug/squark \
-            --runtime target/debug/squark-runtime
+            --oxreact-bin target/debug/oxreact \
+            --runtime target/debug/oxreact-runtime
 
   shipped-binary:
     name: Stripped shipping runtime and app binary size
@@ -403,23 +403,23 @@ jobs:
       # [profile.dist] is release + strip = "symbols": the runtime that ships.
       - name: Build the stripped dist-profile runtime
         run: |
-          timeout 3000 cargo build --profile dist -p squark-host --bin squark-runtime
-          runtime_size="$(stat -c%s target/dist/squark-runtime)"
-          echo "stripped squark-runtime: ${runtime_size} bytes ($((runtime_size / 1024 / 1024)) MiB)"
+          timeout 3000 cargo build --profile dist -p oxreact-host --bin oxreact-runtime
+          runtime_size="$(stat -c%s target/dist/oxreact-runtime)"
+          echo "stripped oxreact-runtime: ${runtime_size} bytes ($((runtime_size / 1024 / 1024)) MiB)"
           # .cargo/config.toml links this target with --icf=safe (about 6% smaller).
           {
-            echo "### Stripped linux x86_64 squark-runtime"
+            echo "### Stripped linux x86_64 oxreact-runtime"
             echo "${runtime_size} bytes ($(awk -v b="${runtime_size}" 'BEGIN { printf "%.2f", b / 1048576 }') MiB), linked with identical-function folding"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Build the squark CLI
-        run: timeout 900 cargo build -p squark-cli --bin squark
+      - name: Build the oxreact CLI
+        run: timeout 900 cargo build -p oxreact-cli --bin oxreact
 
       - name: Build a shipped app and check its size
         run: |
-          # No --runtime: squark build must prefer target/dist/squark-runtime over a
+          # No --runtime: oxreact build must prefer target/dist/oxreact-runtime over a
           # debug sibling, so shipped binaries carry no debug info.
-          timeout 300 target/debug/squark build --no-installer apps/counter --out target/dist/counter
+          timeout 300 target/debug/oxreact build --no-installer apps/counter --out target/dist/counter
           size="$(stat -c%s target/dist/counter)"
           echo "shipped apps/counter binary: ${size} bytes ($((size / 1024 / 1024)) MiB)"
           echo "shipped apps/counter binary: ${size} bytes ($(awk -v b="${size}" 'BEGIN { printf "%.2f", b / 1048576 }') MiB)" >> "${GITHUB_STEP_SUMMARY}"
@@ -497,10 +497,10 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "SQUARK_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
-      - name: Build squark and squark-runtime
+      - name: Build oxreact and oxreact-runtime
         run: timeout 1200 cargo build --workspace --bins
 
       - name: Run the interactive app interaction scripts (report-only)
@@ -509,8 +509,8 @@ jobs:
             --apps virtual-list \
             --report-only \
             --gpu-adapter software \
-            --squark-bin target/debug/squark \
-            --runtime target/debug/squark-runtime \
+            --oxreact-bin target/debug/oxreact \
+            --runtime target/debug/oxreact-runtime \
             --summary target/interactive-apps-report.json
 
       - name: Upload the interactive app report
@@ -593,10 +593,10 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "SQUARK_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
-      - name: Build squark and squark-runtime
+      - name: Build oxreact and oxreact-runtime
         run: timeout 1200 cargo build --workspace --bins
 
       - name: Run the library app interaction scripts
@@ -604,8 +604,8 @@ jobs:
           timeout 2400 node tests/compat/src/compare-apps.mjs \
             --apps library \
             --gpu-adapter software \
-            --squark-bin target/debug/squark \
-            --runtime target/debug/squark-runtime \
+            --oxreact-bin target/debug/oxreact \
+            --runtime target/debug/oxreact-runtime \
             --summary target/library-apps-report.json
 
       - name: Upload the library app report
@@ -688,21 +688,21 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "SQUARK_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
-      - name: Build squark and squark-runtime
+      - name: Build oxreact and oxreact-runtime
         run: timeout 1200 cargo build --workspace --bins
 
       - name: Run the UI Events, Pointer Events and observer WPT native lane
         env:
-          SQUARK_GPU_ADAPTER: software
+          OXREACT_GPU_ADAPTER: software
         run: timeout 1800 node tests/wpt/ui/run.mjs --engine native
 
       - name: Compare native scrollbar painting, input and WPT reference pairs
         env:
-          SQUARK_GPU_TESTS: "1"
-          SQUARK_GPU_ADAPTER: software
+          OXREACT_GPU_TESTS: "1"
+          OXREACT_GPU_ADAPTER: software
         run: |
           timeout 180 node --test tests/reftests/src/scrollbar-{paint,input}.test.mjs
           timeout 600 node tests/wpt/scrollbars/run.mjs --engine native
@@ -755,8 +755,8 @@ jobs:
           sysctl -n machdep.cpu.brand_string | grep -i Intel
           rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
           npm ci
-          npm run build --workspace @strange-quark/dom
-          cargo build --locked -p squark-host -p squark-cli --bins
+          npm run build --workspace @oxreact/dom
+          cargo build --locked -p oxreact-host -p oxreact-cli --bins
       - name: Sign with allow-jit alone and check a JavaScript-rendered pixel
         run: node scripts/check-intel-jit.mjs
 
@@ -793,7 +793,7 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
-      - name: Build JS workspaces (squark-host and squark-js embed squark-dom)
+      - name: Build JS workspaces (oxreact-host and oxreact-js embed oxreact-dom)
         run: npm run build --workspaces --if-present
 
       - name: Build workspace
@@ -811,7 +811,7 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "SQUARK_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
       - name: Run npm test (root)
@@ -839,10 +839,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends squashfs-tools
           scripts/build-linux-tools.sh
-          python3 crates/squark-cli/tests/support/linux_appimage.py target/dist/squark
+          python3 crates/oxreact-cli/tests/support/linux_appimage.py target/dist/oxreact
       - name: Verify the signed app on its read-only disk image
         if: runner.os == 'macOS'
-        run: cargo test --locked -p squark-cli --test macos_dmg
+        run: cargo test --locked -p oxreact-cli --test macos_dmg
 
   windows-installer:
     name: Per-user NSIS installer (${{ matrix.runner }})
@@ -865,7 +865,7 @@ jobs:
       - name: Check NSIS download retries and checksum diagnostics
         run: ./scripts/install-nsis.test.ps1
       - name: Build CLI
-        run: cargo build --locked -p squark-cli
+        run: cargo build --locked -p oxreact-cli
       - name: Verify signed install, shortcut, update and uninstall
         run: ./scripts/check-windows-installer.ps1
 
@@ -889,18 +889,18 @@ jobs:
           node-version: "26"
           cache: npm
       - run: npm ci
-      - run: npm run build --workspace @strange-quark/dom
-      - run: cargo build --locked --bin squark --bin squark-runtime
+      - run: npm run build --workspace @oxreact/dom
+      - run: cargo build --locked --bin oxreact --bin oxreact-runtime
       - name: Verify instance election, retries and pipe transport
         shell: bash
         run: |
-          cargo test --locked -p squark-host --lib shell::instance::tests
-          cargo test --locked -p squark-host --lib control::transport::tests
+          cargo test --locked -p oxreact-host --lib shell::instance::tests
+          cargo test --locked -p oxreact-host --lib control::transport::tests
       - name: Install verified NSIS 3.11
         run: ./scripts/install-nsis.ps1
       - name: Open installed associations, check the pipe ACL and recover after a crash
         env:
-          SQUARK_GPU_ADAPTER: software
+          OXREACT_GPU_ADAPTER: software
         run: python scripts/check-windows-activation.py
 
   windows-port:
@@ -939,7 +939,7 @@ jobs:
         run: |
           node node_modules/playwright-core/cli.js install chromium
           for gui in 0 1; do
-            SQUARK_WINDOW_TESTS=$gui SQUARK_SCROLLBAR_EVIDENCE=target/scrollbar-reference/$gui \
+            OXREACT_WINDOW_TESTS=$gui OXREACT_SCROLLBAR_EVIDENCE=target/scrollbar-reference/$gui \
               node scripts/with-timeout.mjs 60 node --test tests/reftests/src/scrollbars.test.mjs
           done
 
@@ -949,7 +949,7 @@ jobs:
           name: windows-scrollbar-reference
           path: target/scrollbar-reference
 
-      - name: Build JS workspaces (squark-host and squark-js embed squark-dom)
+      - name: Build JS workspaces (oxreact-host and oxreact-js embed oxreact-dom)
         run: npm run build --workspaces --if-present
 
       - name: Build workspace
@@ -960,12 +960,12 @@ jobs:
 
       - name: Compare Windows editing host input and selection pixels on WARP
         env:
-          SQUARK_GPU_TESTS: "1"
-          SQUARK_GPU_ADAPTER: software
+          OXREACT_GPU_TESTS: "1"
+          OXREACT_GPU_ADAPTER: software
         run: node scripts/with-timeout.mjs 120 node --test tests/reftests/src/contenteditable-input.test.mjs
 
       - name: Exercise Win32 menu routing on two hidden windows
         env:
-          SQUARK_WINDOW_TESTS: "1"
+          OXREACT_WINDOW_TESTS: "1"
         # Four sequential PowerShell probes have 60 seconds each.
-        run: node scripts/with-timeout.mjs 300 cargo test --locked -p squark-host --lib hidden_windows_keep_separate_menu_bindings
+        run: node scripts/with-timeout.mjs 300 cargo test --locked -p oxreact-host --lib hidden_windows_keep_separate_menu_bindings

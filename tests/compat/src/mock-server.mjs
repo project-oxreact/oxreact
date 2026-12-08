@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Mock NDJSON test-control server speaking the runtime's exact 8-method
 // test-control protocol. Supports running counter scripts
-// in-process or as a spawned child process for SquarkDriver integration tests.
+// in-process or as a spawned child process for OxreactDriver integration tests.
 
 import fs from "node:fs";
 import net from "node:net";

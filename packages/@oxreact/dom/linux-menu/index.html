@@ -1,0 +1,48 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window menu</title>
+<style>
+:root { color-scheme: light dark; font: menu; font-family: system-ui, sans-serif; font-size: 14px; }
+html, body { margin: 0; overflow: hidden; background: transparent; pointer-events: none; user-select: none; }
+[hidden] { display: none !important; }
+[role=menubar], [role=menu] { box-sizing: border-box; pointer-events: auto; background: ButtonFace; color: ButtonText; }
+[role=menubar] { display: flex; align-items: stretch; border-bottom: 1px solid ButtonBorder; }
+[role=menu] { position: fixed; width: max-content; min-width: min(11em, 100vw); max-width: 100vw; max-height: 100vh;
+  overflow: auto; padding: 3px; border: 1px solid ButtonBorder; }
+.item { display: flex; align-items: center; gap: .6em; line-height: 1.5; padding: 2px .65em; white-space: nowrap; }
+.item[aria-disabled=true] { color: GrayText; }
+.item.current, .item[aria-expanded=true] { background: SelectedItem; color: SelectedItemText; }
+[role=menubar] > .item:hover:not([aria-disabled=true]) { background: SelectedItem; color: SelectedItemText; }
+[role=menubar] > .item { min-width: 0; overflow: hidden; }
+[role=menu] .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mark { width: 1em; flex-shrink: 0; }
+.shortcut { margin-left: auto; padding-left: 1em; }
+[role=separator] { margin: 3px .5em; border-top: 1px solid ButtonBorder; }
+[role=menubar] > [role=separator] { border-top: 0; border-left: 1px solid ButtonBorder; }
+</style>
+</head>
+<body>
+<script type="module">
+import { installLinuxMenu } from "./linux-menu.js";
+
+const actions = [];
+const menu = installLinuxMenu(document, detail => {
+  actions.push(detail);
+  document.dispatchEvent(new CustomEvent("menuaction", { detail }));
+});
+globalThis.__oxreactWindowMenu = (op, data) => {
+  if (op === "update") {
+    menu.update(JSON.parse(data));
+    return document.querySelector("[role=menubar]").getBoundingClientRect().height;
+  }
+  if (op === "dismiss") menu.dismiss();
+  if (op === "actions") return JSON.stringify(actions.splice(0));
+};
+document.addEventListener("menumodel", event => menu.update(event.detail));
+document.addEventListener("menudismiss", () => menu.dismiss());
+</script>
+</body>
+</html>

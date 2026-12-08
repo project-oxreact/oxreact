@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// How the harness names its reports and finds what `squark build` produced on
+// How the harness names its reports and finds what `oxreact build` produced on
 // each platform.
 
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ test("Linux keeps the release report names; other platforms add theirs", () => {
 });
 
 test("launchable is the binary, its .exe on Windows, or the executable of a macOS bundle", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-launchable-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-launchable-"));
   try {
     const single = path.join(dir, "single");
     fs.writeFileSync(single, Buffer.alloc(10));
@@ -38,7 +38,7 @@ test("launchable is the binary, its .exe on Windows, or the executable of a macO
     fs.mkdirSync(path.join(contents, "MacOS"), { recursive: true });
     fs.mkdirSync(path.join(contents, "Resources"), { recursive: true });
     fs.writeFileSync(path.join(contents, "MacOS", "excalidraw"), Buffer.alloc(7));
-    fs.writeFileSync(path.join(contents, "Resources", "app.sqpak"), Buffer.alloc(5));
+    fs.writeFileSync(path.join(contents, "Resources", "app.oxpak"), Buffer.alloc(5));
     assert.deepEqual(launchable(binary), {
       executable: path.join(contents, "MacOS", "excalidraw"),
       bundle: `${binary}.app`,
@@ -58,8 +58,8 @@ test("the primary shortcut modifier is Command on macOS and Control elsewhere", 
 
 test("recorded paths are relative with forward slashes on every platform", () => {
   const root = path.resolve("repo-root");
-  const runtime = path.join(root, "target", "dist", "squark-runtime.exe");
-  assert.equal(repoRelative(root, runtime), "target/dist/squark-runtime.exe");
-  const outside = path.resolve("elsewhere", "squark.exe");
+  const runtime = path.join(root, "target", "dist", "oxreact-runtime.exe");
+  assert.equal(repoRelative(root, runtime), "target/dist/oxreact-runtime.exe");
+  const outside = path.resolve("elsewhere", "oxreact.exe");
   assert.equal(repoRelative(root, outside), outside);
 });

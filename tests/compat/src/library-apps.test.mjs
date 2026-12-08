@@ -9,7 +9,7 @@ import test from "node:test";
 import { LIBRARY_APPS, loadLibraryApps, validateLibraryApp } from "./library-apps.mjs";
 
 function fixtureRoot() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "squark-library-apps-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-library-apps-"));
   fs.mkdirSync(path.join(root, "apps/lib-demo"), { recursive: true });
   fs.writeFileSync(path.join(root, "apps/lib-demo/package.json"), "{}");
   fs.mkdirSync(path.join(root, "library"));

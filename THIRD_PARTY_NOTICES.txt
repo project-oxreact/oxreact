@@ -1,6 +1,6 @@
-Third-party software in Strange Quark
+Third-party software in Oxreact
 
-The squark CLI, the squark-runtime binary and every app that `squark build`
+The oxreact CLI, the oxreact-runtime binary and every app that `oxreact build`
 makes from the runtime include the software listed below. Each entry names
 the licence it is used under, followed by the licence text. Print this file
 from a runtime or a built app with `--third-party-notices`.

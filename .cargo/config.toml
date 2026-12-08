@@ -3,7 +3,7 @@
 # Windows builds link the C runtime statically, so a shipped app needs only
 # DLLs that are part of Windows and never the Visual C++ redistributable
 # (VCRUNTIME140.dll). rusty_v8's build script links the static C++ library
-# (libcpmt) when crt-static is on. `squark build` copies this file into the
+# (libcpmt) when crt-static is on. `oxreact build` copies this file into the
 # runtime it builds for an app's native modules.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
@@ -15,7 +15,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # significance tables LLVM emits, so function pointers and vtables stay
 # distinct. Linux arm64 still links with the system GNU ld unless a toolchain
 # changes that, and GNU ld rejects --icf, so the flag is scoped to the one
-# target whose default linker is known to accept it. `squark build` copies this
+# target whose default linker is known to accept it. `oxreact build` copies this
 # file into the runtime it builds for an app's native modules, so they get it
 # too. A RUSTFLAGS environment variable replaces these flags.
 [target.x86_64-unknown-linux-gnu]

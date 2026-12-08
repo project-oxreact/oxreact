@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MIT -->
-# DOM Web Platform Tests in Node (`@strange-quark/wpt`)
+# DOM Web Platform Tests in Node (`@oxreact/wpt`)
 
 The files in `vendor/` (including `vendor/resources/testharness.js`) are
 unmodified upstream WPT files pinned at
@@ -37,12 +37,12 @@ Chromium and native loops) are in [lanes.mjs](lanes.mjs).
 ## How it works
 
 1. Each WPT file runs in an isolated Node `vm.SourceTextModule` realm with
-   `installDOM` loaded from `packages/@strange-quark/dom/dist/`.
+   `installDOM` loaded from `packages/@oxreact/dom/dist/`.
 2. Unmodified upstream `vendor/resources/testharness.js` is evaluated inside
    the realm, paired with a `testharnessreport` hook (`add_completion_callback`)
    that collects per-subtest results.
 3. For `.html` files, authored DOM fixtures are parsed with `parse5` (MIT,
-   test-only) and constructed through `squark-dom`'s own DOM API (`createElement`,
+   test-only) and constructed through `oxreact-dom`'s own DOM API (`createElement`,
    `createElementNS`, `setAttribute`, `createTextNode`, `createComment`,
    `appendChild`), then `<script>` tags execute in document order and `window`
    receives a `load` event.
@@ -50,10 +50,10 @@ Chromium and native loops) are in [lanes.mjs](lanes.mjs).
 ## Running
 
 ```bash
-# Run via workspace tests (requires @strange-quark/dom built)
-npm test --workspace @strange-quark/wpt
+# Run via workspace tests (requires @oxreact/dom built)
+npm test --workspace @oxreact/wpt
 
-# Run directly (also invoked by @strange-quark/dom's npm test)
+# Run directly (also invoked by @oxreact/dom's npm test)
 node --experimental-vm-modules tests/wpt/run.mjs
 
 # Emit machine-readable JSON report or filter cases

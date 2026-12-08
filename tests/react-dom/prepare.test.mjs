@@ -38,15 +38,15 @@ test("every lane installs its lockfile with Yarn 1, without scripts", () => {
   }
 });
 
-test("lanes come from --react, then SQUARK_REACT_VERSIONS, then the default", () => {
+test("lanes come from --react, then OXREACT_REACT_VERSIONS, then the default", () => {
   assert.deepEqual(laneOptions({}, {}), { versions: ["19.0.0"], source: undefined });
-  assert.deepEqual(laneOptions({}, { SQUARK_REACT_VERSIONS: "all" }).versions, ["19.0.0", "18.3.1", "19.3.1"]);
-  assert.deepEqual(laneOptions({ react: "18.3.1" }, { SQUARK_REACT_VERSIONS: "all" }).versions, ["18.3.1"]);
+  assert.deepEqual(laneOptions({}, { OXREACT_REACT_VERSIONS: "all" }).versions, ["19.0.0", "18.3.1", "19.3.1"]);
+  assert.deepEqual(laneOptions({ react: "18.3.1" }, { OXREACT_REACT_VERSIONS: "all" }).versions, ["18.3.1"]);
 });
 
 test("an explicit checkout serves exactly one lane", () => {
   assert.deepEqual(laneOptions({ react: "19.3.1", source: "react" }, {}), { versions: ["19.3.1"], source: "react" });
-  assert.deepEqual(laneOptions({}, { SQUARK_REACT_SOURCE: "react" }), { versions: ["19.0.0"], source: "react" });
+  assert.deepEqual(laneOptions({}, { OXREACT_REACT_SOURCE: "react" }), { versions: ["19.0.0"], source: "react" });
   assert.throws(() => laneOptions({ react: "all", source: "react" }, {}), /single checkout/);
-  assert.throws(() => laneOptions({}, { SQUARK_REACT_VERSIONS: "all", SQUARK_REACT_SOURCE: "react" }), /single checkout/);
+  assert.throws(() => laneOptions({}, { OXREACT_REACT_VERSIONS: "all", OXREACT_REACT_SOURCE: "react" }), /single checkout/);
 });

@@ -132,7 +132,7 @@ export function planSync({ repoRoot, manifest, commit }) {
       files.set(`static/media/${rel}`, fs.readFileSync(path.join(repoRoot, media, rel)));
     }
   }
-  const version = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages/strange-quark/package.json"), "utf8")).version;
+  const version = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages/oxreact/package.json"), "utf8")).version;
   const data = buildData({ repo, pages, media, commit, version });
   files.set("data/build.json", Buffer.from(`${JSON.stringify(data, null, 2)}\n`));
   return new Map([...files].sort(([a], [b]) => (a < b ? -1 : 1)));

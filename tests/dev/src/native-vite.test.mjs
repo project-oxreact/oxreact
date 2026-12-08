@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Native `squark build` and `squark dev` on every supported Vite major, with
+// Native `oxreact build` and `oxreact dev` on every supported Vite major, with
 // a React plugin (see vite-matrix.mjs): a production build runs in
-// the real runtime, and under `squark dev` an edit arrives through HMR while
+// the real runtime, and under `oxreact dev` an edit arrives through HMR while
 // Fast Refresh keeps component state. Needs a GPU device, so it runs only
-// when SQUARK_GPU_TESTS=1 or SQUARK_NATIVE_DEV_TESTS=1.
+// when OXREACT_GPU_TESTS=1 or OXREACT_NATIVE_DEV_TESTS=1.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -11,13 +11,13 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { SquarkDriver } from "../../compat/src/squark-driver.mjs";
+import { OxreactDriver } from "../../compat/src/oxreact-driver.mjs";
 import { launchable } from "../../excalidraw/src/build.mjs";
-import { defaultSquarkBin } from "./measure-native.mjs";
+import { defaultOxreactBin } from "./measure-native.mjs";
 import { VITE_MATRIX, createFixtureApp } from "./vite-matrix.mjs";
 
 const enabled =
-  process.env.SQUARK_GPU_TESTS === "1" || process.env.SQUARK_NATIVE_DEV_TESTS === "1";
+  process.env.OXREACT_GPU_TESTS === "1" || process.env.OXREACT_NATIVE_DEV_TESTS === "1";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -42,16 +42,16 @@ async function waitFor(driver, expression, label, timeoutMs = 20_000) {
 
 for (const fixture of VITE_MATRIX) {
   test(
-    `squark build packs a Vite ${fixture.vite} production build with ${fixture.react.name} that runs natively`,
+    `oxreact build packs a Vite ${fixture.vite} production build with ${fixture.react.name} that runs natively`,
     {
       timeout: 180_000,
-      skip: enabled ? false : "set SQUARK_GPU_TESTS=1 or SQUARK_NATIVE_DEV_TESTS=1 to run native squark build",
+      skip: enabled ? false : "set OXREACT_GPU_TESTS=1 or OXREACT_NATIVE_DEV_TESTS=1 to run native oxreact build",
     },
     async () => {
       const { appDir, workDir, cleanup } = createFixtureApp(fixture, "build");
       let driver = null;
       try {
-        // squark build runs the app's own `npm run build`, as `npx squark build`
+        // oxreact build runs the app's own `npm run build`, as `npx oxreact build`
         // would, but keeps its output; run it once here to see which Vite builds.
         const npm = process.platform === "win32" ? "npm.cmd" : "npm";
         const banner = execFileSync(npm, ["run", "build"], {
@@ -62,20 +62,20 @@ for (const fixture of VITE_MATRIX) {
         });
         assert.match(banner, new RegExp(`vite v${fixture.vite.replaceAll(".", "\\.")}\\b`));
 
-        const squarkBin = defaultSquarkBin();
+        const oxreactBin = defaultOxreactBin();
         const runtime =
-          process.env.SQUARK_RUNTIME_BIN ||
-          path.join(path.dirname(squarkBin), `squark-runtime${process.platform === "win32" ? ".exe" : ""}`);
+          process.env.OXREACT_RUNTIME_BIN ||
+          path.join(path.dirname(oxreactBin), `oxreact-runtime${process.platform === "win32" ? ".exe" : ""}`);
         const out = path.join(workDir, "counter");
         fs.mkdirSync(workDir, { recursive: true });
-        execFileSync(squarkBin, ["build", "--no-installer", appDir, "--developer-hooks", "--runtime", runtime, "--out", out], {
+        execFileSync(oxreactBin, ["build", "--no-installer", appDir, "--developer-hooks", "--runtime", runtime, "--out", out], {
           stdio: ["ignore", "pipe", "pipe"],
           timeout: 120_000,
         });
         const built = fs.readFileSync(path.join(appDir, "dist/index.html"), "utf8");
         assert.match(built, /<script type="module"[^>]*src="\/assets\/[^"]+\.js"/);
 
-        driver = await SquarkDriver.launch({
+        driver = await OxreactDriver.launch({
           binaryPath: launchable(out).executable,
           headless: true,
           width: 800,
@@ -103,17 +103,17 @@ for (const fixture of VITE_MATRIX) {
   );
 
   test(
-    `native squark dev on Vite ${fixture.vite} with ${fixture.react.name} ${fixture.react.version} keeps state across an edit`,
+    `native oxreact dev on Vite ${fixture.vite} with ${fixture.react.name} ${fixture.react.version} keeps state across an edit`,
     {
       timeout: 180_000,
-      skip: enabled ? false : "set SQUARK_GPU_TESTS=1 or SQUARK_NATIVE_DEV_TESTS=1 to run native squark dev",
+      skip: enabled ? false : "set OXREACT_GPU_TESTS=1 or OXREACT_NATIVE_DEV_TESTS=1 to run native oxreact dev",
     },
     async () => {
       const { appDir, workDir, cleanup } = createFixtureApp(fixture, "native");
       let driver = null;
       try {
-        driver = await SquarkDriver.launch({
-          binaryPath: defaultSquarkBin(),
+        driver = await OxreactDriver.launch({
+          binaryPath: defaultOxreactBin(),
           args: ["dev", appDir, "--port", "0", "--work-dir", workDir],
           headless: true,
           width: 800,
@@ -123,7 +123,7 @@ for (const fixture of VITE_MATRIX) {
         await waitFor(
           driver,
           `document.querySelector('[data-testid="count"]')?.textContent.trim() === "0"`,
-          "the counter to mount through squark dev",
+          "the counter to mount through oxreact dev",
           90_000,
         );
         // Interact only once the first frames have settled, as compare-apps

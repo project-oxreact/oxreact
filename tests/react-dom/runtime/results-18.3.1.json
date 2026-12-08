@@ -2,7 +2,7 @@
   "reactVersion": "18.3.1",
   "reactCommit": "f1338f8080abd1386454a10bbf93d67bfe37ce85",
   "releaseChannel": "stable",
-  "lane": "squark-js document runner: V8, squark-dom and the StaticDocument engine, one fresh realm per suite",
+  "lane": "oxreact-js document runner: V8, oxreact-dom and the StaticDocument engine, one fresh realm per suite",
   "summary": {
     "total": 36,
     "pass": 33,

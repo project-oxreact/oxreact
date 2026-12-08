@@ -8,7 +8,7 @@
 # Usage: scripts/check-excalidraw-pan.sh [binary] [output-dir]
 #   binary      packed Excalidraw (default target/excalidraw-native/excalidraw-native)
 #   output-dir  driver output (default target/excalidraw-pan)
-# SQUARK_PAN_NESTED_HZ sets the nested output's refresh rate. The default, 180,
+# OXREACT_PAN_NESTED_HZ sets the nested output's refresh rate. The default, 180,
 # matches a 180 Hz desktop panel: the benchmark caps its cadence at 60 Hz, and
 # a 60 Hz output beats against that cap instead.
 
@@ -25,7 +25,7 @@ fi
 
 binary="$(realpath -m "${1:-target/excalidraw-native/excalidraw-native}")"
 output="$(realpath -m "${2:-target/excalidraw-pan}")"
-hz="${SQUARK_PAN_NESTED_HZ:-180}"
+hz="${OXREACT_PAN_NESTED_HZ:-180}"
 mkdir -p target "$output"
 log="$output/check.log"
 exec > >(tee "$log") 2>&1
@@ -37,4 +37,4 @@ fi
 
 # The driver's wheel point is scripted for the whole 1280x800 output.
 scripts/nested-hyprland.sh --hz "$hz" --size 1280x800 --timeout 150 --log "$output/compositor.log" -- \
-    node crates/squark-host/tests/fixtures/excalidraw-pan-driver.mjs "$binary" "$output"
+    node crates/oxreact-host/tests/fixtures/excalidraw-pan-driver.mjs "$binary" "$output"

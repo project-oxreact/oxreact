@@ -66,7 +66,7 @@ export function repoPaths(repoRoot) {
 
 /**
  * Returns a list of problems, each "page.html: link: reason". `basePath` is
- * the path part of the site's baseURL, such as "/strange-quark/".
+ * the path part of the site's baseURL, such as "/oxreact/".
  */
 export function checkSite({ publicDir, basePath, repo, commit, paths }) {
   const pages = new Map();

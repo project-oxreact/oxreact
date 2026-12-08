@@ -63,17 +63,17 @@ test("apps/counter builds with Vite + React 19 and passes ChromiumDriver script"
     const clip = await driver.eval(`(async () => {
       const readState = (await navigator.permissions.query({ name: "clipboard-read" })).state;
       const writeState = (await navigator.permissions.query({ name: "clipboard-write" })).state;
-      await navigator.clipboard.writeText("squark-clip-ok");
+      await navigator.clipboard.writeText("oxreact-clip-ok");
       const text = await navigator.clipboard.readText();
       return { readState, writeState, text };
     })()`);
-    assert.deepEqual(clip, { readState: "granted", writeState: "granted", text: "squark-clip-ok" });
+    assert.deepEqual(clip, { readState: "granted", writeState: "granted", text: "oxreact-clip-ok" });
     await driver.eval(`(() => {
       const btn = document.createElement("button");
-      btn.id = "__squark_fs_test";
+      btn.id = "__oxreact_fs_test";
       btn.style.cssText = "position:fixed;left:0;top:0;width:24px;height:24px;z-index:99999";
       btn.onclick = () => {
-        window.__squarkFsPromise = document.documentElement.requestFullscreen().then(async () => {
+        window.__oxreactFsPromise = document.documentElement.requestFullscreen().then(async () => {
           const entered = document.fullscreenElement === document.documentElement;
           await document.exitFullscreen();
           return { entered, exited: document.fullscreenElement === null };
@@ -81,8 +81,8 @@ test("apps/counter builds with Vite + React 19 and passes ChromiumDriver script"
       };
       document.body.appendChild(btn);
     })()`);
-    await driver.click("#__squark_fs_test");
-    const fsRes = await driver.eval("window.__squarkFsPromise");
+    await driver.click("#__oxreact_fs_test");
+    const fsRes = await driver.eval("window.__oxreactFsPromise");
     assert.deepEqual(fsRes, { entered: true, exited: true });
   } finally {
     await driver.close();
@@ -165,7 +165,7 @@ test("apps/virtual-list builds with TanStack Virtual (10k rows) and passes Chrom
 });
 
 test("a native interaction failure reports the tail of runtime stderr", {
-  skip: process.env.SQUARK_GPU_TESTS !== "1",
+  skip: process.env.OXREACT_GPU_TESTS !== "1",
   timeout: 60_000,
 }, async () => {
   const result = await compareAppAcrossEngines({

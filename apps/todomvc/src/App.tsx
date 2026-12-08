@@ -9,7 +9,7 @@ interface Todo {
   completed: boolean;
 }
 
-const STORAGE_KEY = "squark-todomvc-v1";
+const STORAGE_KEY = "oxreact-todomvc-v1";
 
 function filterFromHash(): Filter {
   const hash = window.location.hash;

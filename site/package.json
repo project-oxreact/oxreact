@@ -1,9 +1,9 @@
 {
-  "name": "strange-quark-site",
+  "name": "oxreact-site",
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Builds the Strange Quark documentation site; see site/README.md.",
+  "description": "Builds the Oxreact documentation site; see site/README.md.",
   "scripts": {
     "build": "node build.mjs",
     "serve": "node build.mjs --serve",

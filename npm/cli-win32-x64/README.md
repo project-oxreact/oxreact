@@ -1,6 +1,6 @@
-# @strange-quark/cli-win32-x64
+# @oxreact/cli-win32-x64
 
-Prebuilt native `squark` CLI and `squark-runtime` binaries for **Windows x64**. This platform package is normally installed automatically by `strange-quark`.
+Prebuilt native `oxreact` CLI and `oxreact-runtime` binaries for **Windows x64**. This platform package is normally installed automatically by `oxreact`.
 
 ## Requirements
 
@@ -12,24 +12,24 @@ Prebuilt native `squark` CLI and `squark-runtime` binaries for **Windows x64**. 
 Install the user-facing CLI:
 
 ```sh
-npm install -D strange-quark
+npm install -D oxreact
 ```
 
 Build and run an app:
 
 ```powershell
-npx squark build
+npx oxreact build
 .\dist\my-app.exe
 ```
 
-`squark build` writes `dist/my-app.exe`; replace `my-app` with the app name.
+`oxreact build` writes `dist/my-app.exe`; replace `my-app` with the app name.
 
-For Vite live development, install `@strange-quark/vite-plugin` and run `npx squark dev`.
+For Vite live development, install `@oxreact/vite-plugin` and run `npx oxreact dev`.
 
-If npm skipped this platform package with `--omit=optional`, restore optional dependencies with `npm install --include=optional -D strange-quark`, or install both packages explicitly:
+If npm skipped this platform package with `--omit=optional`, restore optional dependencies with `npm install --include=optional -D oxreact`, or install both packages explicitly:
 
 ```sh
-npm install -D strange-quark @strange-quark/cli-win32-x64
+npm install -D oxreact @oxreact/cli-win32-x64
 ```
 
 ## License

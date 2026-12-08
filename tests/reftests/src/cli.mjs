@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// CLI entry point for @strange-quark/reftests.
+// CLI entry point for @oxreact/reftests.
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,9 +16,9 @@ function parseArgs(argv) {
     suite: "smoke",
     mode: "chromium",
     filter: null,
-    squarkBin: process.env.SQUARK_BIN || "squark",
-    runtime: process.env.SQUARK_RUNTIME_BIN || null,
-    gpuAdapter: process.env.SQUARK_GPU_ADAPTER || null,
+    oxreactBin: process.env.OXREACT_BIN || "oxreact",
+    runtime: process.env.OXREACT_RUNTIME_BIN || null,
+    gpuAdapter: process.env.OXREACT_GPU_ADAPTER || null,
     minPassRate: null,
     reportOnly: false,
     json: false,
@@ -28,7 +28,7 @@ function parseArgs(argv) {
     if (arg === "--suite" && argv[i + 1]) opts.suite = argv[++i];
     else if (arg === "--mode" && argv[i + 1]) opts.mode = argv[++i];
     else if (arg === "--filter" && argv[i + 1]) opts.filter = argv[++i];
-    else if (arg === "--squark-bin" && argv[i + 1]) opts.squarkBin = argv[++i];
+    else if (arg === "--oxreact-bin" && argv[i + 1]) opts.oxreactBin = argv[++i];
     else if (arg === "--runtime" && argv[i + 1]) opts.runtime = argv[++i];
     else if (arg === "--gpu-adapter" && argv[i + 1]) opts.gpuAdapter = argv[++i];
     else if (arg === "--min-pass-rate" && argv[i + 1]) opts.minPassRate = Number(argv[++i]);
@@ -49,7 +49,7 @@ const summary = await runReftests({
   suite: opts.suite,
   mode: opts.mode,
   filter: opts.filter,
-  squarkBin: opts.squarkBin,
+  oxreactBin: opts.oxreactBin,
   runtime: opts.runtime,
   gpuAdapter: opts.gpuAdapter,
 });

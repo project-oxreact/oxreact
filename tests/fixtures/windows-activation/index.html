@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <title>Windows activation probe</title>
 <body><p>Waiting for a desktop open.</p><script src="inputs.js"></script><script>
-const native = globalThis[Symbol.for("strange-quark.native")];
+const native = globalThis[Symbol.for("oxreact.native")];
 const state = { initial: null, opens: [], seconds: [], focused: [] };
 // Captions have platform-specific length limits. Compare the full inputs in
 // the page and put only the result of each comparison in the caption.
@@ -17,7 +17,7 @@ function summarize(event) {
   return { id: event.id, source: event.source, kind: matches ? target.kind : "unexpected", cwd };
 }
 function publish() {
-  native.window.setTitle("SQ activation " + JSON.stringify(state));
+  native.window.setTitle("OX activation " + JSON.stringify(state));
 }
 native.activation.onOpen(event => {
   state.opens.push(summarize(event));
@@ -35,7 +35,7 @@ native.singleInstance.onSecondLaunch(async event => {
       event.argv.length === 1 && event.argv[0] === target.url &&
       (target.url === inputs.finish || target.url === inputs.finish + "/");
     const body = JSON.stringify({ event, opened, finish });
-    native.window.setTitle("SQ activation " + body);
+    native.window.setTitle("OX activation " + body);
     const response = await fetch(inputs.receipt, { method: "POST", body });
     if (response.ok && finish) await native.window.exit(0);
     return;

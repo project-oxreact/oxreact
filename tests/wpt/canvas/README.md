@@ -41,19 +41,19 @@ as `file` or `file::subtest` → missing feature, so a test report can name it.
 ## Running
 
 ```bash
-# Chromium reference (also part of `npm test` in @strange-quark/wpt)
+# Chromium reference (also part of `npm test` in @oxreact/wpt)
 node tests/wpt/canvas/run.mjs
 
 # Filter one file, emit JSON, or write a report elsewhere
 node tests/wpt/canvas/run.mjs --filter 2d.path.rect --json
 node tests/wpt/canvas/run.mjs --out tests/results/wpt-canvas/summary.json
 
-# Native engine (reports `blocked` when squark and squark-runtime are not built)
+# Native engine (reports `blocked` when oxreact and oxreact-runtime are not built)
 node tests/wpt/canvas/run.mjs --engine native
 ```
 
 The runner serves `/resources/`, `/html/canvas/`, `/fonts/` and `/images/` from
-the vendor trees, launches headless Chromium (`SQUARK_CHROMIUM_PATH` or
+the vendor trees, launches headless Chromium (`OXREACT_CHROMIUM_PATH` or
 `/usr/bin/chromium`) with the same deterministic flags as the reftests, and
 collects results by appending a collector to `testharnessreport.js` — the first
 script after `testharness.js`, so nothing completes before it is registered.
@@ -63,7 +63,7 @@ subsets ([../ui/](../ui/README.md)) share. A summary marks an expected failure
 that passes as `stale`.
 
 The browser is the pinned reference Chromium from `scripts/chromium-path.mjs`
-(`SQUARK_CHROMIUM_PATH`, then Playwright's pinned Chrome for Testing, then the
+(`OXREACT_CHROMIUM_PATH`, then Playwright's pinned Chrome for Testing, then the
 system browser). CI installs and prints that exact build; older system browsers
 fail `element/text/2d.text.font.parse.basic.html`, which the pinned WPT revision
 expects to pass.

@@ -16,7 +16,7 @@ const temps = [];
 after(() => temps.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
 
 function site(pages) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "squark-links-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-links-"));
   temps.push(dir);
   for (const [rel, html] of Object.entries(pages)) {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });

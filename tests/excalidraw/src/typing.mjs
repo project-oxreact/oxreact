@@ -7,7 +7,7 @@
 // render thread's return from the surface present: the last point the runtime
 // observes, before the compositor scans the frame out.
 //
-// Attribution, from the runtime's frame timeline (SQUARK_FRAME_TIMELINE):
+// Attribution, from the runtime's frame timeline (OXREACT_FRAME_TIMELINE):
 // every input records `afterTick`, the last frame tick queued for the
 // document before it. Inputs and ticks share the document's queue, so the
 // document dispatches the key, its default action and its microtasks before

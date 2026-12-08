@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # cargo-about configuration for THIRD_PARTY_NOTICES.txt (see
 # scripts/notices/README.md). It covers the crates linked into the shipped
-# squark and squark-runtime binaries on every npm release target.
+# oxreact and oxreact-runtime binaries on every npm release target.
 
 targets = [
     "aarch64-apple-darwin",

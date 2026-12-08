@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a bug in Strange Quark! Please include a minimal
+        Thanks for reporting a bug in Oxreact! Please include a minimal
         reproduction and compare with Chromium when reporting visual or DOM
         differences.
   - type: textarea
@@ -23,15 +23,15 @@ body:
       description: Minimal React component, HTML/CSS snippet, or command sequence.
       placeholder: |
         1. Create a Vite React app with ...
-        2. Run `npx squark build` and launch `./dist/my-app`
+        2. Run `npx oxreact build` and launch `./dist/my-app`
         3. Observe ...
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Strange Quark version
-      description: Output of `npx squark --version` or git commit hash.
+      label: Oxreact version
+      description: Output of `npx oxreact --version` or git commit hash.
       placeholder: "0.3.0"
     validations:
       required: true
@@ -57,5 +57,5 @@ body:
     id: logs
     attributes:
       label: Console output or screenshots
-      description: Run with `SQUARK_CONSOLE=1` to see JS console output, and attach screenshots if visual.
+      description: Run with `OXREACT_CONSOLE=1` to see JS console output, and attach screenshots if visual.
       render: shell

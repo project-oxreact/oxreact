@@ -1,5 +1,5 @@
 {
-  "repo": "https://github.com/project-strange-quark/strange-quark",
+  "repo": "https://github.com/project-oxreact/oxreact",
   "pages": [
     { "source": "README.md", "slug": "", "nav": "Overview" },
     { "source": "docs/configuration.md", "slug": "configuration", "nav": "Configuration and CLI" },

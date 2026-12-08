@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Documentation
-    url: https://project-strange-quark.github.io/strange-quark/
+    url: https://project-oxreact.github.io/oxreact/
     about: Configuration, support table, native modules, and architecture docs
   - name: Security vulnerability
-    url: https://github.com/project-strange-quark/strange-quark/blob/main/SECURITY.md
+    url: https://github.com/project-oxreact/oxreact/blob/main/SECURITY.md
     about: Please report security issues privately instead of opening a public issue

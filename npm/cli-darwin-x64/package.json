@@ -1,9 +1,9 @@
 {
-  "name": "@strange-quark/cli-darwin-x64",
+  "name": "@oxreact/cli-darwin-x64",
   "version": "0.5.0",
-  "description": "Native squark CLI and squark-runtime binaries for macOS x64 (Intel).",
+  "description": "Native oxreact CLI and oxreact-runtime binaries for macOS x64 (Intel).",
   "keywords": [
-    "strange-quark",
+    "oxreact",
     "react",
     "native",
     "desktop",
@@ -11,13 +11,13 @@
     "x64"
   ],
   "license": "MIT",
-  "homepage": "https://github.com/project-strange-quark/strange-quark#readme",
+  "homepage": "https://github.com/project-oxreact/oxreact#readme",
   "bugs": {
-    "url": "https://github.com/project-strange-quark/strange-quark/issues"
+    "url": "https://github.com/project-oxreact/oxreact/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/project-strange-quark/strange-quark.git",
+    "url": "git+https://github.com/project-oxreact/oxreact.git",
     "directory": "npm/cli-darwin-x64"
   },
   "publishConfig": {
@@ -41,7 +41,7 @@
   ],
   "exports": {
     "./package.json": "./package.json",
-    "./bin/squark": "./bin/squark",
-    "./bin/squark-runtime": "./bin/squark-runtime"
+    "./bin/oxreact": "./bin/oxreact",
+    "./bin/oxreact-runtime": "./bin/oxreact-runtime"
   }
 }

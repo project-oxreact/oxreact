@@ -6,7 +6,7 @@
 // The pages are unmodified upstream WPT files in ../vendor/, pinned at
 // WPT_REVISION; the BSD 3-Clause licence in ../vendor/LICENSE.md applies.
 // Every case runs in Chromium, the reference. A case in a `node` lane also
-// runs in the Node runner (../run.mjs, squark-dom without layout); a case in
+// runs in the Node runner (../run.mjs, oxreact-dom without layout); a case in
 // a `native` lane runs in the packed native runtime.
 
 import fs from "node:fs";
@@ -121,9 +121,9 @@ export async function runUiWpt({
   vendorRoot = defaultVendorRoot,
   outPath = null,
   timeoutMs = 30_000,
-  squarkBin,
+  oxreactBin,
   runtimeBin,
-  gpuAdapter = process.env.SQUARK_GPU_ADAPTER ?? null,
+  gpuAdapter = process.env.OXREACT_GPU_ADAPTER ?? null,
   env = null,
   onResult = null,
 } = {}) {
@@ -138,12 +138,12 @@ export async function runUiWpt({
   } else if (engine === "chromium") {
     summary = summarize(engine, selected, await runVendorHarness({ cases: selected, expected: expectations, vendorRoot, timeoutMs, onResult, viewportForCase }));
   } else {
-    const bins = nativeBinaries({ squarkBin, runtimeBin });
+    const bins = nativeBinaries({ oxreactBin, runtimeBin });
     if (bins.missing) {
       summary = {
         ...summarize(engine, selected, []),
         status: "blocked",
-        reason: "Build squark and squark-runtime before running the native UI WPT lane",
+        reason: "Build oxreact and oxreact-runtime before running the native UI WPT lane",
       };
     } else {
       const results = await runNativeCases({
@@ -151,7 +151,7 @@ export async function runUiWpt({
         viewportForCase,
         stage: stageVendorPages(vendorRoot, selected),
         expected: expectations,
-        squarkBin: bins.squarkBin,
+        oxreactBin: bins.oxreactBin,
         runtimeBin: bins.runtimeBin,
         gpuAdapter,
         env,

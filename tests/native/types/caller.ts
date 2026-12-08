@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { invoke, listen, type NativeErrors } from "strange-quark/native";
+import { invoke, listen, type NativeErrors } from "oxreact/native";
 
 async function calls() {
   const page = await invoke("docs", "save.page", { newPage: { inputTitle: "Draft" }, label: null });

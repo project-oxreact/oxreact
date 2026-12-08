@@ -1,6 +1,6 @@
 # Application updates
 
-A Strange Quark app can update itself. The app's `squark.config` names a URL
+An Oxreact app can update itself. The app's `oxreact.config` names a URL
 that serves a small JSON manifest and holds the public half of a signing key.
 The manifest lists, for each platform, where to download the new release and
 a signature. The app downloads a release only to verify it, and replaces
@@ -25,7 +25,7 @@ the [security model](#security-model).
 ### 1. Generate a signing key
 
 ```sh
-squark update keygen --out ~/.config/my-app/release.key --pub-out release.pub
+oxreact update keygen --out ~/.config/my-app/release.key --pub-out release.pub
 ```
 
 `keygen` writes the private seed with mode `0600` and prints where it wrote it.
@@ -48,8 +48,8 @@ that are already out there. See [rotating keys](#rotating-keys).
 ### 2. Configure the app
 
 ```ts
-// squark.config.ts
-import { defineConfig } from "strange-quark";
+// oxreact.config.ts
+import { defineConfig } from "oxreact";
 
 export default defineConfig({
   distribution: { identifier: "org.example.notes", version: "1.0.0" },
@@ -67,7 +67,7 @@ export default defineConfig({
 them verifies its signature. An app with a single key can write
 `publicKey: "ml-dsa-65:…"` instead; give one of the two, never both.
 
-`squark build` and `squark pack` check the section and bake it into the pack:
+`oxreact build` and `oxreact pack` check the section and bake it into the pack:
 the endpoint must be `https://` without embedded credentials, and every key
 must decode as an ML-DSA-65 public key. An empty list, a key listed twice, a
 fifth key, and a malformed key each fail the build. Four keys is room for a
@@ -85,14 +85,14 @@ Build with a version higher than the one users have, and write the build's
 artifact records:
 
 ```sh
-squark build --artifacts-json build/artifacts.json
+oxreact build --artifacts-json build/artifacts.json
 ```
 
 Sign every artifact the build produced:
 
 ```sh
-SQUARK_UPDATER_PRIVATE_KEY="$(cat ~/.config/my-app/release.key)" \
-  squark update sign --from-artifacts build/artifacts.json
+OXREACT_UPDATER_PRIVATE_KEY="$(cat ~/.config/my-app/release.key)" \
+  oxreact update sign --from-artifacts build/artifacts.json
 ```
 
 For each record, `sign` takes the application identifier, version and target
@@ -107,14 +107,14 @@ from the build and writes a `<file>.sig.json` fragment next to the update file:
 A universal macOS build is one archive signed once per target, because each
 signature names its target; its fragments are named
 `<archive>.darwin-aarch64.sig.json` and `<archive>.darwin-x86_64.sig.json`. The key comes from `--key <file>` or from
-`SQUARK_UPDATER_PRIVATE_KEY`; it is never a command-line value, so it cannot
+`OXREACT_UPDATER_PRIVATE_KEY`; it is never a command-line value, so it cannot
 show up in `ps`.
 
 Each CI job can sign its own platform's artifacts. Only the final step needs
 the fragments, not the private key:
 
 ```sh
-squark update manifest --version 1.1.0 --notes-file CHANGES.txt \
+oxreact update manifest --version 1.1.0 --notes-file CHANGES.txt \
   --entry https://example.org/dl/Notes-1.1.0-x86_64.AppImage=Notes-1.1.0-x86_64.AppImage.sig.json \
   --entry https://example.org/dl/Notes-1.1.0.app.tar.gz=Notes-1.1.0.app.tar.gz.darwin-aarch64.sig.json \
   --out latest.json
@@ -147,7 +147,7 @@ The manifest looks like this:
 
 `notes` and `pubDate` are not signed. Show them as plain text, never as HTML.
 
-The other `squark update` commands: `archive <app.app> --out <file>` makes the
+The other `oxreact update` commands: `archive <app.app> --out <file>` makes the
 macOS archive without signing it, and `sign <file> --app <identifier>
 --version <semver> --target <target>` signs one file by hand.
 
@@ -156,7 +156,7 @@ macOS archive without signing it, and `sign <file> --app <identifier>
 When the pack configures an updater, the page gets `updater` on the native API:
 
 ```js
-const native = globalThis[Symbol.for("strange-quark.native")];
+const native = globalThis[Symbol.for("oxreact.native")];
 
 const update = await native.updater?.check();
 if (update) {
@@ -198,7 +198,7 @@ afterwards.
 
 The key is not part of the plugin's JavaScript API. Tauri's own `pubkey` in
 `tauri.conf.json` is a different signature scheme and is not read: set
-`updater.publicKeys` in `squark.config` instead.
+`updater.publicKeys` in `oxreact.config` instead.
 
 The shim rejects what would let a page override the signed manifest:
 `allowDowngrades`, `target` and `proxy` in `check`, and custom `headers` in
@@ -243,7 +243,7 @@ and carry the same Team ID.
 **What the signature covers.** The key signs one text payload per target:
 the application identifier, the target, the version, the exact size and the
 SHA-256 of the file. The signature is made in the FIPS 204 context
-`strange-quark-updater-v1`. So a valid signature cannot be moved to another
+`oxreact-updater-v1`. So a valid signature cannot be moved to another
 app, platform, version or file.
 
 **What the client checks, in order.** It fetches the manifest (at most

@@ -41,7 +41,7 @@ const PAYLOAD = [
   "",
   '<p style="color: rgb(220, 38, 38)" onclick="window.__xss = 6">A styled paragraph keeps its style.</p>',
   "",
-  // Strange Quark lays out no MathML, so the mXSS vector sits in a hidden
+  // Oxreact lays out no MathML, so the mXSS vector sits in a hidden
   // block: the checkpoint compares what DOMPurify leaves, not MathML layout.
   '<div hidden><math><mtext><table><mglyph><style><img src=x onerror="window.__xss = 7"></style></mglyph></table></mtext></math></div>',
   "",

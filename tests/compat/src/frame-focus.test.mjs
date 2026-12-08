@@ -6,10 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { SquarkDriver } from "./squark-driver.mjs";
+import { OxreactDriver } from "./oxreact-driver.mjs";
 
 test("contentWindow.focus() sends the keyboard into the frame and window.focus() takes it back", {
-  skip: process.env.SQUARK_GPU_TESTS !== "1", timeout: 45_000,
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 45_000,
 }, async () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const suffix = process.platform === "win32" ? ".exe" : "";
@@ -17,12 +17,12 @@ test("contentWindow.focus() sends the keyboard into the frame and window.focus()
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "frame-focus-"));
   let driver;
   try {
-    const pack = path.join(work, "frame-menu.sqpak");
-    execFileSync(process.env.SQUARK_BIN ?? path.join(root, "target/debug/squark" + suffix),
+    const pack = path.join(work, "frame-menu.oxpak");
+    execFileSync(process.env.OXREACT_BIN ?? path.join(root, "target/debug/oxreact" + suffix),
       ["pack", fixture, "--html", path.join(fixture, "index.html"), "--out", pack], { timeout: 15_000 });
-    driver = await SquarkDriver.launch({
-      binaryPath: process.env.SQUARK_RUNTIME_BIN ?? path.join(root, "target/debug/squark-runtime" + suffix),
-      args: [pack], width: 520, height: 400, gpuAdapter: process.env.SQUARK_GPU_ADAPTER,
+    driver = await OxreactDriver.launch({
+      binaryPath: process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug/oxreact-runtime" + suffix),
+      args: [pack], width: 520, height: 400, gpuAdapter: process.env.OXREACT_GPU_ADAPTER,
     });
     await driver.waitForIdle(3);
     await driver.click("#before");

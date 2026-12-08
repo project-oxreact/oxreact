@@ -2,9 +2,9 @@
 # The documentation site. Its pages are generated into .gen/ by lib/sync.mjs
 # from the markdown that site/pages.json lists; build.mjs runs everything.
 
-baseURL = "https://project-strange-quark.github.io/strange-quark/"
+baseURL = "https://project-oxreact.github.io/oxreact/"
 locale = "en"
-title = "Strange Quark documentation"
+title = "Oxreact documentation"
 disableKinds = ["taxonomy", "term", "rss", "sitemap"]
 enableGitInfo = false
 enableRobotsTXT = false
