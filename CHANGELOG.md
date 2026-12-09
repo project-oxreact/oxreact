@@ -6,16 +6,33 @@ All notable changes to Oxreact are recorded here. The format follows
 minor version may change behaviour that apps rely on; such changes are listed
 under **Changed**.
 
-All npm packages (`oxreact`, `@oxreact/vite-plugin`,
+All npm packages (`@oxreact/cli`, `@oxreact/vite-plugin`,
 `@oxreact/tauri` and the six `@oxreact/cli-<os>-<cpu>` binary
 packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-09
+
+This release completes the rename. npm refused to publish 0.5.1's main
+package as `oxreact`, as too similar to `react` and `preact`, so only
+`@oxreact/vite-plugin` and the six binary packages of 0.5.1 reached npm.
+Use 0.5.2.
+
+### Changed
+
+- The main npm package is `@oxreact/cli` (`npm install -D @oxreact/cli`);
+  the command is still `oxreact`. Apps import `defineConfig` from
+  `@oxreact/cli`, and `invoke` and `listen` from `@oxreact/cli/native`.
+  An app moving from 0.5.0 replaces `strange-quark` with `@oxreact/cli`.
+- `oxreact types` declares `@oxreact/cli/native` in
+  `oxreact-native.d.ts`. Run it again after upgrading.
+
 ## [0.5.1] - 2026-12-09
 
 The first release under the name Oxreact. It has the features of 0.5.0;
 only the names change, and apps moving from 0.5.0 follow the list below.
+Its main npm package was not published; see 0.5.2.
 
 ### Changed
 
@@ -23,7 +40,8 @@ only the names change, and apps moving from 0.5.0 follow the list below.
   0.5.0 were published under the old names; the entries below use the new
   ones. The old names are no longer read, so an app moving from 0.5.0
   changes:
-  - npm packages: `strange-quark` to `oxreact`, and each
+  - npm packages: `strange-quark` to `oxreact` (published as
+    `@oxreact/cli` from 0.5.2), and each
     `@strange-quark/*` package to `@oxreact/*` (`vite-plugin`, `tauri` and
     the `cli-<os>-<cpu>` binary packages);
   - crates: `squark-native` and `squark-native-macros` to `oxreact-native`
@@ -718,7 +736,8 @@ Windows (x64, arm64).
 - `--third-party-notices` on every runtime and app, and
   `THIRD_PARTY_NOTICES.txt` in every binary package.
 
-[Unreleased]: https://github.com/project-oxreact/oxreact/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/project-oxreact/oxreact/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/project-oxreact/oxreact/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/project-oxreact/oxreact/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/project-oxreact/oxreact/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/project-oxreact/oxreact/compare/v0.3.0...v0.4.0

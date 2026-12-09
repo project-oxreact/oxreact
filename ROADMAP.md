@@ -85,7 +85,7 @@ v0.5.0 was measured with the dist-profile runtime at `d60f398` and the unmodifie
 | **0.8** | Beta, API freeze, security review, hardware CI | Planned | Frozen public contracts, support policy, security review, and automated GPU CI green |
 | **1.0** | Stable release | Planned | Release candidate from 0.8 passes all four exit tests with no breaking changes |
 
-### Shipped: 0.1 to 0.5.1
+### Shipped: 0.1 to 0.5.2
 
 Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 
@@ -95,6 +95,7 @@ Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 - **0.4.0 (2026-12-04):** Multiple native windows with `BroadcastChannel` and shared storage, same-origin iframes (`apps/frame-preview`), menu bars on Linux, macOS, and Windows, visible styleable scrollbars, external file drops and painted drag images, app and window icons, and the editable-region selection and clipboard foundation.
 - **0.5.0 (2026-12-07):** Installers for every platform (AppImage, DMG, per-user NSIS), a documented signing and notarization path, signed application updates, native modules without a source checkout with generated TypeScript types, tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, saved window state, Tauri 2 adapters for those plugins, GPU backend fallback with an error dialog, developer hooks disabled in built apps, AVIF decoding, and much lower memory use (one Vello renderer per window, smaller GPU allocations, a pack read on demand, and idle and hidden windows giving memory back).
 - **0.5.1 (2026-12-09):** The project is renamed from Strange Quark to Oxreact: packages, crates, the CLI, the config file, environment variables, the pack format's names and the repository. No other changes.
+- **0.5.2 (2026-12-09):** The main npm package is `@oxreact/cli`, because npm refused the name `oxreact`, and `oxreact types` declares `@oxreact/cli/native`.
 
 ### 0.6 Accessibility and developer tools
 

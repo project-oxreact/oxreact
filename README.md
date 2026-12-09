@@ -20,7 +20,8 @@
 </p>
 
 *Oxreact was called Strange Quark up to 0.5.0; the
-[0.5.1 release notes](CHANGELOG.md#051---2026-12-09) list what the rename changes.*
+[0.5.1](CHANGELOG.md#051---2026-12-09) and [0.5.2](CHANGELOG.md#052---2026-12-09)
+release notes list what the rename changes.*
 
 > Oxreact has no browser inside. Your app's JavaScript runs on real
 > `react-dom` in V8, and Oxreact styles, lays out and draws the page itself
