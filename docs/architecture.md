@@ -531,7 +531,7 @@ createRoot(document.getElementById('root')!).render(<App />);
 
 ```tsx
 // oxreact.config.ts: every key is optional
-import { defineConfig } from 'oxreact';
+import { defineConfig } from '@oxreact/cli';
 
 export default defineConfig({
   name: 'acme-console',                 // binary name; defaults to package.json's name

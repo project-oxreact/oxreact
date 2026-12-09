@@ -15,7 +15,7 @@ config file.
 
 ```ts
 // oxreact.config.ts
-import { defineConfig } from "oxreact";
+import { defineConfig } from "@oxreact/cli";
 
 export default defineConfig({
   name: "my-app",
@@ -316,7 +316,7 @@ Lists and validates what is in an `.oxpak`, a packed app or a `document.bin`.
 | Variable | Read by | What it does |
 | --- | --- | --- |
 | `OXREACT_UPDATER_PRIVATE_KEY` | `oxreact update sign` | The ML-DSA-65 private seed (`ml-dsa-65-seed:<base64>`), for CI, instead of `--key` |
-| `OXREACT_BIN` | the `oxreact` package | An `oxreact` binary to run instead of the installed one |
+| `OXREACT_BIN` | the `@oxreact/cli` package | An `oxreact` binary to run instead of the installed one |
 | `OXREACT_RUNTIME_BIN` | `oxreact` | An `oxreact-runtime` to pack onto or run, like `--runtime` |
 | `OXREACT_SOURCE_DIR` | `oxreact` | Use a source checkout when `native.oxreactSource` is unset |
 | `OXREACT_SOURCE_ARCHIVE` | `oxreact` | Local release tarball to verify against the installed CLI pin and extract into the source cache |

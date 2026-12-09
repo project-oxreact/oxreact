@@ -49,7 +49,7 @@ that are already out there. See [rotating keys](#rotating-keys).
 
 ```ts
 // oxreact.config.ts
-import { defineConfig } from "oxreact";
+import { defineConfig } from "@oxreact/cli";
 
 export default defineConfig({
   distribution: { identifier: "org.example.notes", version: "1.0.0" },
