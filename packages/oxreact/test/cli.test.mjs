@@ -119,14 +119,14 @@ test("resolveOxreactBinary falls back to PATH and skips self-symlink shim", () =
     platform: "darwin",
     arch: "arm64",
     env: { PATH: "/proj/node_modules/.bin:/usr/local/bin" },
-    currentScriptPath: "/proj/node_modules/oxreact/dist/cli.js",
+    currentScriptPath: "/proj/node_modules/@oxreact/cli/dist/cli.js",
     resolvePackage: () => {
       throw new Error("MODULE_NOT_FOUND");
     },
     existsSync: () => false,
     isExecutableFile: (p) => p === "/proj/node_modules/.bin/oxreact" || p === "/usr/local/bin/oxreact",
     realpathSync: (p) =>
-      p === "/proj/node_modules/.bin/oxreact" ? "/proj/node_modules/oxreact/dist/cli.js" : p,
+      p === "/proj/node_modules/.bin/oxreact" ? "/proj/node_modules/@oxreact/cli/dist/cli.js" : p,
   });
   assert.deepEqual(resolved, {
     binaryPath: "/usr/local/bin/oxreact",

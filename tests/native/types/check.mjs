@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Run after cargo build -p oxreact-cli and npm run build --workspace oxreact.
+// Run after cargo build -p oxreact-cli and npm run build --workspace packages/oxreact.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -31,8 +31,8 @@ function run(exe, args, cwd, expectedError) {
 function setup(name) {
   const app = path.join(temp, name);
   fs.mkdirSync(path.join(app, "native/src"), { recursive: true });
-  fs.mkdirSync(path.join(app, "node_modules"));
-  fs.symlinkSync(pkg, path.join(app, "node_modules/oxreact"), process.platform === "win32" ? "junction" : "dir");
+  fs.mkdirSync(path.join(app, "node_modules/@oxreact"), { recursive: true });
+  fs.symlinkSync(pkg, path.join(app, "node_modules/@oxreact/cli"), process.platform === "win32" ? "junction" : "dir");
   fs.copyFileSync(path.join(fixture, "module.rs"), path.join(app, "native/src/lib.rs"));
   fs.copyFileSync(path.join(fixture, "caller.ts"), path.join(app, "caller.ts"));
   fs.writeFileSync(path.join(app, "package.json"), '{"type":"module"}');

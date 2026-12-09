@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Publishes the staged packages under target/npm/stage/ (scripts/npm/stage.mjs)
-// to npm: the six platform packages first, so `oxreact`'s
+// to npm: the six platform packages first, so `@oxreact/cli`'s
 // optionalDependencies resolve the moment it appears, then
-// @oxreact/vite-plugin, then oxreact, then @oxreact/tauri.
+// @oxreact/vite-plugin, then @oxreact/cli, then @oxreact/tauri.
 // Nothing depends on the optional Tauri shim, so it goes last: a failure to
 // publish it cannot hold back oxreact.
 //

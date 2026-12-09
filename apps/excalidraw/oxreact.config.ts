@@ -8,7 +8,7 @@
 // metrics drift. Declare the upstream font files at the exact paths the
 // stylesheet asks for (`/assets/Assistant-*.woff2`, relative to the emitted
 // CSS). `assets[].file` resolves against this file's directory.
-import { defineConfig } from "oxreact/config";
+import { defineConfig } from "@oxreact/cli/config";
 
 const assistant =
   "../../vendor/excalidraw/packages/excalidraw/fonts/Assistant";

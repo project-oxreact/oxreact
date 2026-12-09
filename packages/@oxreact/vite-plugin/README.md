@@ -6,12 +6,12 @@ Vite dev-server plugin and launcher used by `oxreact dev` to run React apps with
 
 - Node.js `>=22.18.0`
 - Vite `^6.0.0 || ^7.0.0 || ^8.0.0`
-- `oxreact` and a supported platform binary package
+- `@oxreact/cli` and a supported platform binary package
 
 ## Install
 
 ```sh
-npm install -D oxreact @oxreact/vite-plugin
+npm install -D @oxreact/cli @oxreact/vite-plugin
 ```
 
 ## Develop and build
@@ -43,7 +43,7 @@ To make a standalone app, run `npx oxreact build`; the app's configured build co
 
 Replace `my-app` with the app name. macOS can also run `dist/my-app.app/Contents/MacOS/my-app` directly.
 
-If npm skipped the native binary package with `--omit=optional`, restore it with `npm install --include=optional -D oxreact` (and install this plugin as shown above). The `oxreact` missing-binary error names the platform package if you need to install it explicitly.
+If npm skipped the native binary package with `--omit=optional`, restore it with `npm install --include=optional -D @oxreact/cli` (and install this plugin as shown above). The `oxreact` missing-binary error names the platform package if you need to install it explicitly.
 
 ## License
 

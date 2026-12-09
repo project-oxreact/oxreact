@@ -1,5 +1,5 @@
 {
-  "name": "oxreact",
+  "name": "@oxreact/cli",
   "version": "0.5.1",
   "description": "Run unmodified React apps as native desktop applications with no WebView.",
   "keywords": [
@@ -21,6 +21,9 @@
     "type": "git",
     "url": "git+https://github.com/project-oxreact/oxreact.git",
     "directory": "packages/oxreact"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "type": "module",
   "sideEffects": false,

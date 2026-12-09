@@ -12,7 +12,7 @@ This package provides the `oxreact` CLI (backed by a platform-specific native bi
 ## Install
 
 ```sh
-npm install -D oxreact
+npm install -D @oxreact/cli
 ```
 
 For Vite live development with `oxreact dev`, also install the plugin:
@@ -58,7 +58,7 @@ npx oxreact dev
 Configure optional window, build, and network settings in `oxreact.config.ts`:
 
 ```ts
-import { defineConfig } from "oxreact";
+import { defineConfig } from "@oxreact/cli";
 
 export default defineConfig({
   name: "my-app",
@@ -78,10 +78,10 @@ export default defineConfig({
 If npm skipped the platform binary because installation used `--omit=optional`, install with optional dependencies enabled:
 
 ```sh
-npm install --include=optional -D oxreact
+npm install --include=optional -D @oxreact/cli
 ```
 
-Alternatively, install the matching `@oxreact/cli-<os>-<cpu>` package alongside `oxreact`; the missing-binary error names the expected package for your platform.
+Alternatively, install the matching `@oxreact/cli-<os>-<cpu>` package alongside `@oxreact/cli`; the missing-binary error names the expected package for your platform.
 
 ## Environment variables
 
