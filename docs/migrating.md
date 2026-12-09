@@ -47,7 +47,7 @@ happens to the branch afterwards is up to you.
 - **A git repository with a clean working tree.** Commit or stash your
   work first.
 - **Oxreact**, installed the way the app will use it
-  (`npm install -D oxreact`; see [Install](../README.md#install)).
+  (`npm install -D @oxreact/cli`; see [Install](../README.md#install)).
   Without it, the skill still does the inventory, the migration and the
   Chromium baseline, but the report says Oxreact was not measured.
 - **Chromium.** The measurement script looks for `$OXREACT_CHROMIUM_PATH`,
@@ -192,7 +192,7 @@ app, are under [Compatibility](../README.md#compatibility).
 ### A plain React app
 
 A Vite, Rsbuild, webpack or Parcel single-page app on React 18.3 or 19
-needs no migration. Add `oxreact` and run `oxreact build`. The skill
+needs no migration. Add `@oxreact/cli` and run `oxreact build`. The skill
 still helps here: it measures the app against Chromium and reports what
 doesn't match. React older than 18.3 has to be upgraded first, which is a
 risk of its own.

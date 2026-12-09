@@ -9,11 +9,11 @@
 <p align="center"><b>Run your React app as a native desktop app. No WebView, no bundled browser.</b></p>
 
 <p align="center">
-<a href="https://www.npmjs.com/package/oxreact"><img src="https://img.shields.io/npm/v/oxreact?style=flat&colorA=111111&colorB=0e639c&label=npm" alt="npm version"></a>
+<a href="https://www.npmjs.com/package/@oxreact/cli"><img src="https://img.shields.io/npm/v/@oxreact/cli?style=flat&colorA=111111&colorB=0e639c&label=npm" alt="npm version"></a>
 <a href="https://crates.io/crates/oxreact-native"><img src="https://img.shields.io/crates/v/oxreact-native?style=flat&colorA=111111&colorB=0e639c&label=crates.io" alt="crates.io version"></a>
 <a href="https://github.com/project-oxreact/oxreact/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/project-oxreact/oxreact/ci.yml?branch=main&style=flat&colorA=111111&label=CI" alt="CI status"></a>
 <a href="https://github.com/project-oxreact/oxreact/stargazers"><img src="https://img.shields.io/github/stars/project-oxreact/oxreact?style=flat&colorA=111111&colorB=0e639c&label=stars" alt="GitHub stars"></a>
-<a href="scripts/npm/README.md#minimum-nodejs-version-for-users-22180"><img src="https://img.shields.io/node/v/oxreact?style=flat&colorA=111111&colorB=0e639c&label=node" alt="Node.js version"></a>
+<a href="scripts/npm/README.md#minimum-nodejs-version-for-users-22180"><img src="https://img.shields.io/node/v/@oxreact/cli?style=flat&colorA=111111&colorB=0e639c&label=node" alt="Node.js version"></a>
 <a href="#compatibility"><img src="https://img.shields.io/badge/react-18.3%20%7C%2019-0e639c?style=flat&colorA=111111" alt="React 18.3 and 19"></a>
 <a href="#platforms"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-0e639c?style=flat&colorA=111111" alt="Linux, macOS and Windows"></a>
 <a href="#licence"><img src="https://img.shields.io/badge/licence-MIT-0e639c?style=flat&colorA=111111" alt="MIT licence"></a>
@@ -79,17 +79,17 @@ replaces the browser.
 Paste this into your coding agent, in your React app:
 
 ```text
-Make this React app a native desktop app with Oxreact: run npm install -D oxreact, then npx oxreact build, and fix what the build reports until the app in dist/ starts.
+Make this React app a native desktop app with Oxreact: run npm install -D @oxreact/cli, then npx oxreact build, and fix what the build reports until the app in dist/ starts.
 ```
 
 Or install it yourself, inside your project:
 
 ```sh
-npm install -D oxreact                # the CLI and the prebuilt runtime for your platform
-npm install -D @oxreact/vite-plugin   # only for oxreact dev, with Vite 6, 7 or 8
+npm install -D @oxreact/cli            # the CLI and the prebuilt runtime for your platform
+npm install -D @oxreact/vite-plugin    # only for oxreact dev, with Vite 6, 7 or 8
 ```
 
-**Requirements:** Node.js **>= 22.18.0**. `oxreact` fetches the runtime for
+**Requirements:** Node.js **>= 22.18.0**. `@oxreact/cli` fetches the runtime for
 your platform through an optional dependency (`@oxreact/cli-<os>-<cpu>`).
 Node 26 is only needed to [build Oxreact from source](#building-from-source).
 
@@ -118,7 +118,7 @@ Settings are optional and live in `oxreact.config.ts`
 
 ```ts
 // oxreact.config.ts
-import { defineConfig } from "oxreact";
+import { defineConfig } from "@oxreact/cli";
 
 export default defineConfig({
   name: "my-app",

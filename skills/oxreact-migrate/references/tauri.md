@@ -86,7 +86,7 @@ its optional Tauri compatibility module:
    devDependencies and an `oxreact.config.ts`:
 
    ```ts
-   import { defineConfig } from 'oxreact';
+   import { defineConfig } from '@oxreact/cli';
    import { tauri } from '@oxreact/tauri/config';
 
    export default defineConfig({

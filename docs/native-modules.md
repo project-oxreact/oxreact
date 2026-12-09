@@ -17,7 +17,7 @@ Install the 0.5 CLI in the app project with Node.js 22.18 or later.
 For live reload, also install Vite and the Oxreact Vite plugin.
 
 ```sh
-npm install --save-dev oxreact@0.5
+npm install --save-dev @oxreact/cli@0.5
 npm install --save-dev vite @oxreact/vite-plugin@0.5
 ```
 
@@ -137,7 +137,7 @@ Name the crate and the modules the app may call in `oxreact.config.ts`:
 
 ```ts
 // oxreact.config.ts
-import { defineConfig } from "oxreact";
+import { defineConfig } from "@oxreact/cli";
 
 export default defineConfig({
   name: "my-app",
@@ -289,11 +289,11 @@ Rust crate, features and module allowlist from the same configuration as
 `oxreact build`. It calls `modules()` to read registrations, so keep that
 function free of side effects and put startup work in `.setup()`.
 
-Import `invoke` and `listen` from `oxreact/native`. For example, the
+Import `invoke` and `listen` from `@oxreact/cli/native`. For example, the
 `files` module above gives this call a `Promise<string>` result.
 
 ```ts
-import { invoke } from "oxreact/native";
+import { invoke } from "@oxreact/cli/native";
 
 const text = await invoke("files", "read_text", { path: "notes.txt" });
 ```
@@ -325,7 +325,7 @@ After regenerating the declarations, the listener receives the serialized
 payload. Call the returned function to unsubscribe.
 
 ```ts
-import { listen } from "oxreact/native";
+import { listen } from "@oxreact/cli/native";
 
 const stop = listen("changed", change => console.log(change.session));
 stop();
@@ -694,7 +694,7 @@ module:
 
 ```ts
 // oxreact.config.ts
-import { defineConfig } from "oxreact";
+import { defineConfig } from "@oxreact/cli";
 import { tauri } from "@oxreact/tauri/config";
 
 export default defineConfig({
@@ -740,7 +740,7 @@ The step-by-step port, with the table of Tauri features and their
 equivalents, is in the migration skill's
 [Tauri reference](../skills/oxreact-migrate/references/tauri.md).
 Add `@oxreact/tauri` to the frontend's devDependencies at the same
-version as `oxreact` (`npm install -D @oxreact/tauri`).
+version as `@oxreact/cli` (`npm install -D @oxreact/tauri`).
 
 ## Platform notes
 
