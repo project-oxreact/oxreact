@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { invoke, listen } from "oxreact/native";
+import { invoke, listen } from "@oxreact/cli/native";
 
 test("native bindings follow the runtime symbol and preserve its absence in browsers", async () => {
   const symbol = Symbol.for("oxreact.native");

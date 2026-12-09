@@ -13,7 +13,7 @@ function stage(version) {
   const packages = [
     ...PLATFORM_TARGETS.map((target) => [`cli-${target.id}`, target.packageName]),
     ["vite-plugin", "@oxreact/vite-plugin"],
-    ["oxreact", "oxreact"],
+    ["oxreact", "@oxreact/cli"],
     ["tauri", "@oxreact/tauri"],
   ];
   for (const [id, name] of packages) {

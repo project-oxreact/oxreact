@@ -28,7 +28,7 @@ else {
   env.HOME = cacheHome;
 }
 env.PYTHON3 = path.join(app, "unused-stylo-interpreter");
-const cli = path.join(app, "node_modules/oxreact/dist/cli.js");
+const cli = path.join(app, "node_modules/@oxreact/cli/dist/cli.js");
 const platformBin = path.join(app, "node_modules", spec.platformPackage, "bin");
 const generated = path.join(app, "target/oxreact-runtime");
 const expected = JSON.stringify(["hello release", "hello release", "name required"]);

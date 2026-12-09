@@ -1,12 +1,12 @@
 # Cutting an npm release for Oxreact
 
-This directory contains the release tooling for publishing `oxreact`, `@oxreact/vite-plugin`, the optional `@oxreact/tauri` compatibility module, and the six per-platform native binary packages (`@oxreact/cli-<os>-<cpu>`).
+This directory contains the release tooling for publishing `@oxreact/cli`, `@oxreact/vite-plugin`, the optional `@oxreact/tauri` compatibility module, and the six per-platform native binary packages (`@oxreact/cli-<os>-<cpu>`).
 
 ## Package layout
 
 | Package | Path | Contents |
 | --- | --- | --- |
-| `oxreact` | `packages/oxreact` | `defineConfig` / config loader (`dist/`) + `oxreact` CLI shim (`dist/cli.js`), with exact-version `optionalDependencies` on all 6 platform packages |
+| `@oxreact/cli` | `packages/oxreact` | `defineConfig` / config loader (`dist/`) + `oxreact` CLI shim (`dist/cli.js`), with exact-version `optionalDependencies` on all 6 platform packages |
 | `@oxreact/vite-plugin` | `packages/@oxreact/vite-plugin` | Vite plugin and `oxreact dev` launcher (`dist/`) |
 | `@oxreact/tauri` | `packages/@oxreact/tauri` | Optional Tauri 2 frontend shim: the `tauri()` oxreact.config helper (`dist/config.js`), the shim module (`dist/index.js`) and the classic script `oxreact build` loads from `node_modules` (`dist/tauri.classic.js`). Not a dependency of the other packages |
 | `@oxreact/cli-darwin-arm64` | `npm/cli-darwin-arm64` | `bin/oxreact`, `bin/oxreact-runtime` (`aarch64-apple-darwin`) |
@@ -16,13 +16,16 @@ This directory contains the release tooling for publishing `oxreact`, `@oxreact/
 | `@oxreact/cli-win32-x64` | `npm/cli-win32-x64` | `bin/oxreact.exe`, `bin/oxreact-runtime.exe` (`x86_64-pc-windows-msvc`) |
 | `@oxreact/cli-win32-arm64` | `npm/cli-win32-arm64` | `bin/oxreact.exe`, `bin/oxreact-runtime.exe` (`aarch64-pc-windows-msvc`) |
 
-Platform package templates live under `npm/` (outside the root `workspaces` globs) so `npm ci` at the monorepo root does not try to resolve `os`/`cpu`-filtered binary packages. Likewise, `oxreact`'s `optionalDependencies` on the 6 platform packages are injected into the staged `package.json` by `scripts/npm/stage.mjs` (into `target/npm/stage/`) rather than committed in `packages/oxreact/package.json`, so `npm ci` in a clean checkout succeeds before a new version is published on npm.
+The main package is scoped because npm refuses the unscoped name `oxreact`
+as too similar to `react` and `preact`. Its command is still `oxreact`.
+
+Platform package templates live under `npm/` (outside the root `workspaces` globs) so `npm ci` at the monorepo root does not try to resolve `os`/`cpu`-filtered binary packages. Likewise, `@oxreact/cli`'s `optionalDependencies` on the 6 platform packages are injected into the staged `package.json` by `scripts/npm/stage.mjs` (into `target/npm/stage/`) rather than committed in `packages/oxreact/package.json`, so `npm ci` in a clean checkout succeeds before a new version is published on npm.
 
 ## Minimum Node.js version for users (`>=22.18.0`)
 
 Published packages declare `"engines": { "node": ">=22.18.0" }` (whereas developing the monorepo itself uses Node 26):
 
-- `oxreact build` and `oxreact`'s `resolveConfig()` import `oxreact.config.ts` directly with Node's native TypeScript type stripping and no extra flags; unflagged type stripping landed in Node 22.18.0 (LTS) and 23.6.0+.
+- `oxreact build` and `@oxreact/cli`'s `resolveConfig()` import `oxreact.config.ts` directly with Node's native TypeScript type stripping and no extra flags; unflagged type stripping landed in Node 22.18.0 (LTS) and 23.6.0+.
 - Every peer-supported Vite major (Vite 6, and Vite 7 and 8, which require `^20.19.0 || >=22.12.0`) works on Node `>=22.18.0`.
 - The compiled TypeScript output targets `ES2024`, fully supported by Node 22+.
 
@@ -189,13 +192,13 @@ Run the end-to-end tarball install smoke test on the host platform:
 node scripts/npm/smoke-test.mjs
 ```
 
-This packs the staged host platform package, `oxreact`, `@oxreact/vite-plugin` and `@oxreact/tauri`, installs the tarballs into an isolated temp project, and runs `npx --no-install oxreact --help` and `npx --no-install oxreact build --skip-app-build` with `OXREACT_BIN` / `OXREACT_RUNTIME_BIN` unset and a clean `PATH`. It then imports the JavaScript packages and checks that the prelude `tauri()` names is installed where `oxreact build` looks for it, under `node_modules`.
+This packs the staged host platform package, `@oxreact/cli`, `@oxreact/vite-plugin` and `@oxreact/tauri`, installs the tarballs into an isolated temp project, and runs `npx --no-install oxreact --help` and `npx --no-install oxreact build --skip-app-build` with `OXREACT_BIN` / `OXREACT_RUNTIME_BIN` unset and a clean `PATH`. It then imports the JavaScript packages and checks that the prelude `tauri()` names is installed where `oxreact build` looks for it, under `node_modules`.
 
 ### 4. Publish (platform packages first)
 
 Make sure you are authenticated (`npm whoami`), then publish the staged
 packages. The script publishes the six platform packages before
-`@oxreact/vite-plugin` and `oxreact`, so `oxreact`'s
+`@oxreact/vite-plugin` and `@oxreact/cli`, so its
 `optionalDependencies` resolve as soon as it appears, then
 `@oxreact/tauri`, and it skips any version npm already has:
 

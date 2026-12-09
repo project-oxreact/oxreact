@@ -91,7 +91,7 @@ export function runSmokeTest({
   if (manifestPath && fs.existsSync(manifestPath)) {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     const byName = new Map(manifest.packages.map((p) => [p.name, p]));
-    if (byName.has("oxreact")) oxreactDir = byName.get("oxreact").dir;
+    if (byName.has("@oxreact/cli")) oxreactDir = byName.get("@oxreact/cli").dir;
     if (byName.has("@oxreact/vite-plugin")) vitePluginDir = byName.get("@oxreact/vite-plugin").dir;
     if (byName.has("@oxreact/tauri")) tauriDir = byName.get("@oxreact/tauri").dir;
     if (byName.has(host.packageName)) {
@@ -311,7 +311,7 @@ export function runSmokeTest({
         import { createHash } from "node:crypto";
 import fs from "node:fs";
         import path from "node:path";
-        import { defineConfig } from "oxreact";
+        import { defineConfig } from "@oxreact/cli";
         import vitePkg from "@oxreact/vite-plugin/package.json" with { type: "json" };
         import { installTauri } from "@oxreact/tauri";
         import { tauri } from "@oxreact/tauri/config";

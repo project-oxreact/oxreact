@@ -131,7 +131,7 @@ export function stagePackages({
     fs.mkdirSync(outDir, { recursive: true });
     const pkg = JSON.parse(fs.readFileSync(path.join(srcDir, "package.json"), "utf8"));
     pkg.version = resolvedVersion;
-    if (jsPkg.packageName === "oxreact") {
+    if (jsPkg.packageName === "@oxreact/cli") {
       // Inject exact-version optionalDependencies at stage time so the
       // workspace manifest stays `npm ci`-compatible before packages publish.
       pkg.optionalDependencies = expectedOptDeps;

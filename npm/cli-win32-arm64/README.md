@@ -1,6 +1,6 @@
 # @oxreact/cli-win32-arm64
 
-Prebuilt native `oxreact` CLI and `oxreact-runtime` binaries for **Windows arm64**. This platform package is normally installed automatically by `oxreact`.
+Prebuilt native `oxreact` CLI and `oxreact-runtime` binaries for **Windows arm64**. This platform package is normally installed automatically by `@oxreact/cli`.
 
 ## Requirements
 
@@ -12,7 +12,7 @@ Prebuilt native `oxreact` CLI and `oxreact-runtime` binaries for **Windows arm64
 Install the user-facing CLI:
 
 ```sh
-npm install -D oxreact
+npm install -D @oxreact/cli
 ```
 
 Build and run an app:
@@ -26,10 +26,10 @@ npx oxreact build
 
 For Vite live development, install `@oxreact/vite-plugin` and run `npx oxreact dev`.
 
-If npm skipped this platform package with `--omit=optional`, restore optional dependencies with `npm install --include=optional -D oxreact`, or install both packages explicitly:
+If npm skipped this platform package with `--omit=optional`, restore optional dependencies with `npm install --include=optional -D @oxreact/cli`, or install both packages explicitly:
 
 ```sh
-npm install -D oxreact @oxreact/cli-win32-arm64
+npm install -D @oxreact/cli @oxreact/cli-win32-arm64
 ```
 
 ## License

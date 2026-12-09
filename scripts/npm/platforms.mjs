@@ -81,9 +81,9 @@ export const PLATFORM_TARGETS = [
 export const JS_PACKAGES = [
   {
     id: "oxreact",
-    packageName: "oxreact",
+    packageName: "@oxreact/cli",
     dir: "packages/oxreact",
-    scoped: false,
+    scoped: true,
     expectedFiles: [
       "LICENSE",
       "README.md",

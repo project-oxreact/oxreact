@@ -66,7 +66,7 @@ function validateManifestMetadata(pkg, entry, expectedVersion) {
     errors.push(`${label}: scoped package must set publishConfig.access = "public"`);
   }
 
-  if (entry.name === "oxreact") {
+  if (entry.name === "@oxreact/cli") {
     // npm publish rewrites "./dist/cli.js" to this and warns that it fixed it.
     if (pkg.bin?.oxreact !== "dist/cli.js") {
       errors.push(`${label}: bin.oxreact must be "dist/cli.js"`);

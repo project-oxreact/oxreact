@@ -69,7 +69,7 @@ export function syncVersions({ repoRoot = REPO_ROOT, version = null, check = fal
       }
     }
 
-    if (entry.name === "oxreact" && pkg.optionalDependencies !== undefined) {
+    if (entry.name === "@oxreact/cli" && pkg.optionalDependencies !== undefined) {
       // Platform packages live outside root npm workspaces and may not yet be
       // published at targetVersion; keeping optionalDependencies out of the
       // workspace manifest avoids breaking `npm ci`. `scripts/npm/stage.mjs`

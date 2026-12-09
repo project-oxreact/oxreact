@@ -11,7 +11,7 @@ crate, lets the Tauri backend's commands compile as a native module.
 
 ```ts
 // oxreact.config.ts
-import { defineConfig } from "oxreact";
+import { defineConfig } from "@oxreact/cli";
 import { tauri } from "@oxreact/tauri/config";
 
 export default defineConfig({
