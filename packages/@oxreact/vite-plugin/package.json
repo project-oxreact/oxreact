@@ -1,6 +1,6 @@
 {
   "name": "@oxreact/vite-plugin",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Vite dev-server plugin and live-reload launcher for Oxreact.",
   "keywords": [
     "vite",
