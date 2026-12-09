@@ -33,7 +33,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 oxreact-journal.workspace = true
 oxreact-types.workspace = true
-oxreact-updater = { version = "=0.5.1", path = "../oxreact-updater" }
+oxreact-updater = { version = "=0.5.2", path = "../oxreact-updater" }
 tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
 tendril = "0.5"

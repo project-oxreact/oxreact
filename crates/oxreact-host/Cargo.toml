@@ -9,29 +9,29 @@ rust-version.workspace = true
 publish.workspace = true
 
 [build-dependencies]
-oxreact-cli = { version = "=0.5.1", path = "../oxreact-cli" }
+oxreact-cli = { version = "=0.5.2", path = "../oxreact-cli" }
 
 [dependencies]
-oxreact-native = { version = "=0.5.1", path = "../oxreact-native", default-features = false, features = ["io-runtime"] }
+oxreact-native = { version = "=0.5.2", path = "../oxreact-native", default-features = false, features = ["io-runtime"] }
 arboard.workspace = true
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
-oxreact-assets = { version = "=0.5.1", path = "../oxreact-assets" }
-oxreact-compositor = { version = "=0.5.1", path = "../oxreact-compositor" }
-oxreact-js = { version = "=0.5.1", path = "../oxreact-js" }
-oxreact-layout = { version = "=0.5.1", path = "../oxreact-layout" }
-oxreact-net = { version = "=0.5.1", path = "../oxreact-net" }
+oxreact-assets = { version = "=0.5.2", path = "../oxreact-assets" }
+oxreact-compositor = { version = "=0.5.2", path = "../oxreact-compositor" }
+oxreact-js = { version = "=0.5.2", path = "../oxreact-js" }
+oxreact-layout = { version = "=0.5.2", path = "../oxreact-layout" }
+oxreact-net = { version = "=0.5.2", path = "../oxreact-net" }
 oxreact-types.workspace = true
-oxreact-updater = { version = "=0.5.1", path = "../oxreact-updater" }
+oxreact-updater = { version = "=0.5.2", path = "../oxreact-updater" }
 mime_guess.workspace = true
 rfd.workspace = true
 semver = "1"
 tempfile = "3"
 ring = "0.17"
 url = "2.5"
-oxreact-gpu = { version = "=0.5.1", path = "../oxreact-gpu" }
-oxreact-paint = { version = "=0.5.1", path = "../oxreact-paint" }
+oxreact-gpu = { version = "=0.5.2", path = "../oxreact-gpu" }
+oxreact-paint = { version = "=0.5.2", path = "../oxreact-paint" }
 png = "0.18.1"
 percent-encoding = "2"
 pollster = "0.4.0"

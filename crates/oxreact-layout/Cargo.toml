@@ -9,10 +9,10 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-oxreact-assets = { path = "../oxreact-assets", version = "=0.5.1" }
-oxreact-style = { path = "../oxreact-style", version = "=0.5.1" }
-oxreact-text = { path = "../oxreact-text", version = "=0.5.1" }
-oxreact-mirror = { version = "=0.5.1", path = "../oxreact-mirror" }
+oxreact-assets = { path = "../oxreact-assets", version = "=0.5.2" }
+oxreact-style = { path = "../oxreact-style", version = "=0.5.2" }
+oxreact-text = { path = "../oxreact-text", version = "=0.5.2" }
+oxreact-mirror = { version = "=0.5.2", path = "../oxreact-mirror" }
 oxreact-types.workspace = true
 parley.workspace = true
 rayon = "1.12"

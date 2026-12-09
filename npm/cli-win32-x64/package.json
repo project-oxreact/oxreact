@@ -1,6 +1,6 @@
 {
   "name": "@oxreact/cli-win32-x64",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Native oxreact CLI and oxreact-runtime binaries for Windows x64.",
   "keywords": [
     "oxreact",
