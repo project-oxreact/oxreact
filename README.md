@@ -31,11 +31,12 @@ release notes list what the rename changes.*
 > and [Vello](https://github.com/linebender/vello): one process, one binary.
 > [Docs](https://project-oxreact.github.io/oxreact/)
 
-![Oxreact Workbench running natively: switching tabs, Ctrl+Space completion, TypeScript hover, Ctrl+F find, xterm.js terminal commands, and side-by-side Monaco diff view](docs/media/workbench-demo.gif)
+![Oxreact Workbench in its own desktop window on Linux, title bar and window buttons included: switching tabs, Ctrl+Space completion, TypeScript hover, Ctrl+F find, xterm.js terminal commands, and side-by-side Monaco diff view](docs/media/workbench-demo.gif)
 
 *`apps/workbench`: an unmodified React 19 + Vite app running Monaco Editor and
-xterm.js natively in Oxreact (in-memory sample project and in-process demo
-shell, not a real PTY).*
+xterm.js natively in Oxreact, recorded in real time in its window on Linux
+(Hyprland) with the 0.5.2 release runtime. The sample project is in memory
+and the shell is an in-process demo, not a real PTY.*
 
 **Contents:** [Why](#why) · [Install](#install) · [Try it](#try-it) ·
 [Results](#results) · [How it works](#how-it-works) ·
