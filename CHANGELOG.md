@@ -71,10 +71,13 @@ items, notifications, global shortcuts, deep links and file associations,
 single-instance locking and saved window state. When no GPU backend works,
 the app explains why instead of failing silently.
 
-It also uses much less memory. On the Excalidraw reference workload on
-Linux, the peak is about 80 MiB lower than 0.4 with an NVIDIA GPU, and
-about 420 MiB (39%) lower with Mesa's software renderer, where GPU memory
-counts as process memory as it does on integrated GPUs and Apple Silicon.
+It also uses less memory. On the Excalidraw reference workload on Linux
+with an NVIDIA GPU, the peak is about 80 MiB lower than 0.4 (a median of
+418 against 497 MiB, lower in each of eight paired runs). Most of the
+saving is GPU memory, which a discrete GPU keeps outside the process; the
+entries under Changed give what each change saves with Mesa's software
+renderer, where GPU memory counts as process memory as it does on
+integrated GPUs and Apple Silicon.
 
 Signing with an Apple Developer ID (including notarization) and with a
 CA-issued Authenticode certificate follows the documented path, but was
