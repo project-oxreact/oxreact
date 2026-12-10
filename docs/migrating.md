@@ -136,8 +136,8 @@ the verdict and the three facts that decided it.
 
 ### The verdict
 
-- **Viable:** the app builds and starts, every core flow passes in Strange
-  Quark with equal DOM state and screenshots within tolerance, no core flow
+- **Viable:** the app builds and starts, every core flow passes in Oxreact
+  with equal DOM state and screenshots within tolerance, no core flow
   touches a stub or an unsupported API, nothing crashes, and performance is
   not materially worse than Chromium's.
 - **Partially viable:** the app starts and at least one core flow passes,
