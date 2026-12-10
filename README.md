@@ -101,6 +101,19 @@ Oxreact and reports whether it works, with measurements. See
 
 ## Try it
 
+No React app at hand? This creates one with Vite and builds it as a
+native app:
+
+```sh
+npm create vite@latest oxreact-demo -- --template react-ts --no-interactive
+cd oxreact-demo
+npm install -D @oxreact/cli
+npx oxreact build
+./dist/oxreact-demo   # open dist/oxreact-demo.app on macOS, dist\oxreact-demo.exe on Windows
+```
+
+In your own app, after [installing](#install):
+
 ```sh
 npx oxreact build
 ./dist/<app>          # dist/<app>.app on macOS, dist\<app>.exe on Windows
