@@ -13,8 +13,8 @@ import { createRecorder, waitFor, waitForFonts } from "../scripts/library-helper
 const PREVIEW = '[data-testid="preview"]';
 
 // Computed styles of KaTeX's classes, read for every match. Used widths and
-// heights are left out: Chromium's layout snaps them to 1/64 px and Strange
-// Quark's does not, so a fractional em size differs in its last digits.
+// heights are left out: Chromium's layout snaps them to 1/64 px and
+// Oxreact's does not, so a fractional em size differs in its last digits.
 const STYLES = {
   katex: { selector: ".katex", props: ["font-family", "font-size", "font-style", "font-weight", "line-height", "text-indent"] },
   display: { selector: ".katex-display", props: ["display", "margin-top", "margin-bottom", "text-align"] },

@@ -1,8 +1,8 @@
 # @oxreact/tauri
 
-An optional compatibility module that runs a Tauri 2 frontend on Strange
-Quark without changing its source. Oxreact itself knows nothing about
-Tauri; apps that do not use this package never load any of it.
+An optional compatibility module that runs a Tauri 2 frontend on Oxreact
+without changing its source. Oxreact itself knows nothing about Tauri;
+apps that do not use this package never load any of it.
 
 `@tauri-apps/api` and the official plugins reach their backend only through
 `window.__TAURI_INTERNALS__`; this package's prelude provides it over
