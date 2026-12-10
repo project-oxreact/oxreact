@@ -5,8 +5,36 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ .Title | plainify }} — Oxreact {{ $build.version }} documentation</title>
+{{- /* The home page's description is README's tagline; another page's is
+       the start of its text. Its title names the project once, with the
+       tagline's first sentence. */ -}}
+{{- $description := .Description -}}
+{{- if not $description }}{{ $description = .Summary | plainify | htmlUnescape | replaceRE `\s+` " " | strings.TrimSpace | truncate 200 }}{{ end -}}
+{{- if not $description }}{{ $description = site.Home.Description }}{{ end -}}
+{{- $title := printf "%s — Oxreact %s documentation" (.Title | plainify) $build.version -}}
+{{- if .IsHome }}{{ $title = .Title | plainify }}{{ with .Description }}{{ $title = printf "%s — %s" $title (index (split . ". ") 0 | strings.TrimSuffix ".") }}{{ end }}{{ end }}
+<title>{{ $title }}</title>
+<meta name="description" content="{{ $description }}">
+<link rel="canonical" href="{{ .Permalink }}">
+{{- with $build.icon }}
+<link rel="icon" type="image/svg+xml" href="{{ . | relURL }}">
+{{- else }}
 <link rel="icon" href="data:,">
+{{- end }}
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{ site.Title }}">
+<meta property="og:title" content="{{ .Title | plainify }}">
+<meta property="og:description" content="{{ $description }}">
+<meta property="og:url" content="{{ .Permalink }}">
+{{- with $build.social }}
+<meta property="og:image" content="{{ .image | absURL }}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="{{ .width }}">
+<meta property="og:image:height" content="{{ .height }}">
+<meta property="og:image:alt" content="{{ .alt }}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image:alt" content="{{ .alt }}">
+{{- end }}
 <link rel="stylesheet" href="{{ "style.css" | relURL }}">
 </head>
 <body>

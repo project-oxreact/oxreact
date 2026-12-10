@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 
-import { SyncError, buildData, planSync, readManifest, syncSite, transformPage } from "../lib/sync.mjs";
+import { SyncError, buildData, planSync, pngSize, readManifest, syncSite, transformPage } from "../lib/sync.mjs";
 
 const page = { source: "docs/guide.md", slug: "guide", nav: "Guide" };
 const front = (text) => JSON.parse(text.slice(0, text.indexOf("\n}\n") + 2));
@@ -46,7 +46,7 @@ test("a badge block right after the title is dropped", () => {
   assert.equal(body(transformPage(source, page, 1).text), "**Tagline.**\n\n[![later](https://b/x)](https://b/y)\n");
 });
 
-test("a centred HTML header gives the title and is dropped", () => {
+test("a centred HTML header gives the title and the tagline, and is dropped", () => {
   const source = [
     '<p align="center">',
     '  <a href="https://example.com/"><img src="docs/media/logo.svg" width="96" alt="Logo"></a>',
@@ -54,7 +54,8 @@ test("a centred HTML header gives the title and is dropped", () => {
     "",
     '<h1 align="center"> Project </h1>',
     "",
-    '<p align="center"><b>Tagline.</b></p>',
+    '<p align="center"><b>Run it  natively.</b>',
+    "  <i>No &lt;webview&gt; &amp; no browser.</i></p>",
     "",
     '<p align="center">',
     '<a href="https://n"><img src="https://img.shields.io/npm/v/x" alt="npm"></a>',
@@ -66,8 +67,23 @@ test("a centred HTML header gives the title and is dropped", () => {
     "",
   ].join("\n");
   const { text } = transformPage(source, page, 1);
-  assert.equal(front(text).title, "Project");
+  assert.deepEqual(front(text), {
+    title: "Project",
+    description: "Run it natively. No <webview> & no browser.",
+    linkTitle: "Guide",
+    weight: 1,
+    params: { source: "docs/guide.md" },
+  });
   assert.equal(body(text), '> Summary.\n\n<p align="center">kept</p>\n');
+});
+
+test("an HTML header without a tagline gives no description", () => {
+  const { text } = transformPage('<h1 align="center">Project</h1>\n<p align="center"><img src="x.svg"></p>\n\nText.\n', page, 1);
+  assert.equal("description" in front(text), false);
+});
+
+test("an HTML header with two paragraphs of text is refused", () => {
+  assert.throws(() => transformPage("<h1>A</h1>\n<p>One.</p>\n<p>Two.</p>\n\nText.\n", page, 1), /one paragraph of text/);
 });
 
 test("an HTML header without exactly one plain <h1> is refused", () => {
@@ -125,6 +141,41 @@ test("a bad manifest is refused", () => {
   assert.throws(bad({ pages: [...manifest.pages, { source: "x.md", slug: "guide", nav: "X" }] }), /twice/);
   assert.throws(bad({ pages: [...manifest.pages, { source: "../x.md", slug: "x", nav: "X" }] }), SyncError);
   assert.throws(bad({ pages: [...manifest.pages, { source: "x.md", slug: "Bad Slug", nav: "X" }] }), SyncError);
+  assert.throws(bad({ icon: "docs/media/logo.svg" }), /"icon"/);
+  assert.throws(bad({ media: "docs/media", icon: "docs/media/logo.png" }), /"icon"/);
+  assert.throws(bad({ media: "docs/media", icon: "docs/media/../../x.svg" }), /"icon"/);
+  assert.throws(bad({ media: "docs/media", social: { image: "docs/media/s.jpg", alt: "A" } }), /"social.image"/);
+  assert.throws(bad({ media: "docs/media", social: { image: "docs/media/s.png" } }), /"social.alt"/);
+});
+
+test("the icon and the link-preview image are served from /media/", () => {
+  const data = buildData({
+    ...readManifest({ ...manifest, media: "docs/media", icon: "docs/media/logo.svg", social: { image: "docs/media/s.png", alt: "A" } }),
+    socialSize: { width: 1280, height: 640 },
+    commit: "abc",
+    version: "1.2.3",
+  });
+  assert.equal(data.icon, "media/logo.svg");
+  assert.deepEqual(data.social, { image: "media/s.png", width: 1280, height: 640, alt: "A" });
+  const plain = buildData({ ...readManifest(manifest), commit: "abc", version: "1.2.3" });
+  assert.equal(plain.icon, "");
+  assert.equal(plain.social, null);
+});
+
+// The 24 bytes of a PNG that pngSize reads: signature, IHDR length and type,
+// width and height.
+const png = (width, height) => {
+  const bytes = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]).copy(bytes);
+  bytes.write("IHDR", 12, "latin1");
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+};
+
+test("a PNG's size is read from its header", () => {
+  assert.deepEqual(pngSize(png(1280, 640), "s.png"), { width: 1280, height: 640 });
+  assert.throws(() => pngSize(Buffer.from("GIF89a"), "s.png"), /s\.png is not a PNG/);
 });
 
 const temps = [];
@@ -166,6 +217,18 @@ test("syncing writes what changed and removes what is no longer listed", () => {
   syncSite({ repoRoot: root, siteDir, commit: "c0ffee" });
   assert.equal(fs.existsSync(path.join(siteDir, ".gen/content/guide.md")), false);
   assert.equal(fs.existsSync(path.join(siteDir, ".gen/static/media/a.gif")), false);
+});
+
+test("the link-preview image's size reaches build.json", () => {
+  const root = fixture();
+  fs.writeFileSync(path.join(root, "docs/media/s.png"), png(1200, 630));
+  const social = { image: "docs/media/s.png", alt: "A" };
+  const plan = planSync({ repoRoot: root, manifest: { ...manifest, media: "docs/media", social }, commit: "c" });
+  assert.deepEqual(JSON.parse(plan.get("data/build.json")).social, { image: "media/s.png", width: 1200, height: 630, alt: "A" });
+  assert.throws(
+    () => planSync({ repoRoot: root, manifest: { ...manifest, media: "docs/media", icon: "docs/media/none.svg" }, commit: "c" }),
+    /none\.svg does not exist/,
+  );
 });
 
 test("a listed page that does not exist is refused", () => {
