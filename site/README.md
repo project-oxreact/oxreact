@@ -29,7 +29,9 @@ The file needs only what GitHub needs:
 - **The first line is a `# ` heading.** It becomes the page title. A page
   may instead open with a centred HTML header, as README does: lines that
   are blank or start with a tag, holding one `<h1>` with plain text. The
-  `<h1>` becomes the title, and the site drops the header.
+  `<h1>` becomes the title, and the header's one paragraph of text, if it
+  has one (README's tagline), becomes the page description. The site
+  prints the description under the title and drops the rest of the header.
 - **Links are relative paths, as they work on GitHub.** A link to another
   listed page becomes a link to that page on the site, anchor included. A
   link to any other repository file becomes a GitHub link to that file at
@@ -37,6 +39,20 @@ The file needs only what GitHub needs:
 - **Images live under `docs/media/`.**
 
 No front matter, and no Hugo shortcode syntax (`{{<` or `{{%`).
+
+## Icon and link previews
+
+`site/pages.json` also names the tab icon and the image that link previews
+show, both under `docs/media/`:
+
+```json
+"icon": "docs/media/logo.svg",
+"social": { "image": "docs/media/social-preview.png", "alt": "What the image shows" }
+```
+
+Every page gets a description meta tag and Open Graph tags from them. A
+page's description is its HTML header's tagline, or else the start of its
+text. The image must be a PNG; the sync reads its size from the file.
 
 ## How a build works
 
@@ -49,11 +65,13 @@ No front matter, and no Hugo shortcode syntax (`{{<` or `{{%`).
    `site/.gen/`, which git ignores:
    - it takes the `# ` heading out of the body as the title;
    - it drops a block of badge-only lines right under the heading, or
-     the whole HTML header of a page that opens with one, like README's;
+     the HTML header of a page that opens with one, like README's,
+     keeping its tagline as the page description;
    - it keeps the rest of the file byte for byte.
 
    It also copies `docs/media/`, and writes `site/.gen/data/build.json`
-   with the version, the commit and the map from source file to page.
+   with the version, the commit, the map from source file to page, and
+   the icon and link-preview image.
 4. **Render.** Hugo renders the pages with the templates in
    `site/layouts/`. The hooks in `site/layouts/_markup/` rewrite links and
    images after Goldmark has parsed the markdown, so text in code is never

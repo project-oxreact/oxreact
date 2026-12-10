@@ -8,7 +8,8 @@
 // matter, and the layout prints it), drops a block of badge-only lines right
 // after it, and keeps the rest of the file byte for byte. A page may instead
 // open with a centred HTML header for GitHub (logo, <h1>, tagline, badges):
-// the title comes from its <h1>, and the header is dropped. Links are not
+// the title comes from its <h1>, the description from its one paragraph of
+// text (the tagline), and the rest of the header is dropped. Links are not
 // touched here: Hugo's render hooks rewrite them after Goldmark has parsed
 // the markdown, so text inside code is never mistaken for a link.
 
@@ -24,6 +25,9 @@ const H1 = /^# +(.*?\S)(?: +#+)? *$/;
 const BADGE_LINE = /^(\[!\[[^\]]*\]\([^)\s]+\)\]\([^)\s]+\)\s*)+$/;
 // The title of an HTML header: plain text in one <h1> element.
 const HTML_H1 = /<h1(?:\s[^>]*)?>([^<]*)<\/h1>/g;
+// A paragraph of an HTML header; one with text and no image is the tagline.
+const HTML_P = /<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/g;
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
 const SLUG = /^([a-z0-9]+(-[a-z0-9]+)*)?$/;
 
 /** Checks site/pages.json and returns it with each page's Hugo path. */
@@ -56,7 +60,20 @@ export function readManifest(manifest) {
   if (manifest.media !== undefined && typeof manifest.media !== "string") {
     throw new SyncError('pages.json: "media" must be a repository-relative directory');
   }
-  return { repo: manifest.repo, pages, media: manifest.media };
+  const inMedia = (file) => typeof file === "string" && manifest.media !== undefined && file.startsWith(`${manifest.media}/`) && !file.split("/").includes("..");
+  if (manifest.icon !== undefined && !(inMedia(manifest.icon) && manifest.icon.endsWith(".svg"))) {
+    throw new SyncError('pages.json: "icon" must be an .svg file under "media"');
+  }
+  const social = manifest.social;
+  if (social !== undefined) {
+    if (typeof social !== "object" || social === null || !(inMedia(social.image) && social.image.endsWith(".png"))) {
+      throw new SyncError('pages.json: "social.image" must be a .png file under "media"');
+    }
+    if (typeof social.alt !== "string" || social.alt.trim() === "") {
+      throw new SyncError('pages.json: "social.alt" must describe the image');
+    }
+  }
+  return { repo: manifest.repo, pages, media: manifest.media, icon: manifest.icon, social };
 }
 
 /** Returns the Hugo content file for one page: its name and its text. */
@@ -68,6 +85,7 @@ export function transformPage(text, page, weight) {
     throw new SyncError(`${page.source}: front matter is not supported; the site takes the title from the first "# " heading`);
   }
   let title;
+  let description;
   const h1 = H1.exec(lines[i] ?? "");
   if (h1) {
     title = h1[1];
@@ -83,11 +101,20 @@ export function transformPage(text, page, weight) {
     // nor starts with a tag.
     let j = i;
     while (j < lines.length && (lines[j].trim() === "" || lines[j].trimStart().startsWith("<"))) j++;
-    const titles = [...lines.slice(i, j).join("\n").matchAll(HTML_H1)].map((m) => m[1].trim());
+    const header = lines.slice(i, j).join("\n");
+    const titles = [...header.matchAll(HTML_H1)].map((m) => m[1].trim());
     if (titles.length !== 1 || titles[0] === "") {
       throw new SyncError(`${page.source}: an HTML header needs exactly one <h1> with plain text; it becomes the page title`);
     }
     title = titles[0];
+    const taglines = [...header.matchAll(HTML_P)]
+      .filter((m) => !/<img[\s>]/i.test(m[1]))
+      .map((m) => m[1].replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ENTITIES[e]).replace(/\s+/g, " ").trim())
+      .filter((text) => text !== "");
+    if (taglines.length > 1) {
+      throw new SyncError(`${page.source}: an HTML header may hold one paragraph of text, the tagline; it becomes the page description`);
+    }
+    description = taglines[0];
     i = j;
   } else {
     throw new SyncError(`${page.source}: the first line must be a "# " heading or an HTML header with an <h1>; it becomes the page title`);
@@ -101,6 +128,7 @@ export function transformPage(text, page, weight) {
   }
   const front = {
     title,
+    ...(description === undefined ? {} : { description }),
     linkTitle: page.nav,
     weight,
     params: { source: page.source },
@@ -111,13 +139,30 @@ export function transformPage(text, page, weight) {
   };
 }
 
-/** The data every template reads: where each source lives on the site. */
-export function buildData({ repo, pages, media, commit, version }) {
+/** Where a file under the media directory is served, relative to the site. */
+const servedMedia = (media, file) => `media/${file.slice(media.length + 1)}`;
+
+/** The width and height of a PNG, from its IHDR chunk. */
+export function pngSize(bytes, name) {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(signature) || bytes.toString("latin1", 12, 16) !== "IHDR") {
+    throw new SyncError(`${name} is not a PNG file`);
+  }
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+/**
+ * The data every template reads: where each source lives on the site, and
+ * the icon and link-preview image, if the manifest names them.
+ */
+export function buildData({ repo, pages, media, icon, social, socialSize, commit, version }) {
   return {
     repo,
     commit,
     version,
     media: media ?? "",
+    icon: icon ? servedMedia(media, icon) : "",
+    social: social ? { image: servedMedia(media, social.image), ...socialSize, alt: social.alt } : null,
     nav: pages.map((p) => ({ path: p.path, source: p.source, nav: p.nav })),
     pages: Object.fromEntries(pages.map((p) => [p.source, p.path])),
   };
@@ -137,7 +182,7 @@ function listFiles(dir, prefix = "") {
 
 /** The files the sync would write under site/.gen, as a sorted map. */
 export function planSync({ repoRoot, manifest, commit }) {
-  const { repo, pages, media } = readManifest(manifest);
+  const { repo, pages, media, icon, social } = readManifest(manifest);
   const files = new Map();
   pages.forEach((page, i) => {
     const src = path.join(repoRoot, page.source);
@@ -150,8 +195,12 @@ export function planSync({ repoRoot, manifest, commit }) {
       files.set(`static/media/${rel}`, fs.readFileSync(path.join(repoRoot, media, rel)));
     }
   }
+  for (const file of [icon, social?.image]) {
+    if (file && !fs.existsSync(path.join(repoRoot, file))) throw new SyncError(`pages.json: ${file} does not exist`);
+  }
+  const socialSize = social ? pngSize(fs.readFileSync(path.join(repoRoot, social.image)), social.image) : undefined;
   const version = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages/oxreact/package.json"), "utf8")).version;
-  const data = buildData({ repo, pages, media, commit, version });
+  const data = buildData({ repo, pages, media, icon, social, socialSize, commit, version });
   files.set("data/build.json", Buffer.from(`${JSON.stringify(data, null, 2)}\n`));
   return new Map([...files].sort(([a], [b]) => (a < b ? -1 : 1)));
 }

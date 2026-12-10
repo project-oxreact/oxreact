@@ -2,6 +2,9 @@
 {{- $build := hugo.Data.build -}}
 <article data-pagefind-body>
 <h1>{{ .Title }}</h1>
+{{- with .Description }}
+<p class="tagline">{{ . }}</p>
+{{- end }}
 {{ .Content }}
 </article>
 {{ partial "pager.html" . }}

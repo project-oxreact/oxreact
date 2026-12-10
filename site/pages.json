@@ -13,5 +13,10 @@
     { "source": "ROADMAP.md", "slug": "roadmap", "nav": "Roadmap" },
     { "source": "CHANGELOG.md", "slug": "changelog", "nav": "Changelog" }
   ],
-  "media": "docs/media"
+  "media": "docs/media",
+  "icon": "docs/media/logo.svg",
+  "social": {
+    "image": "docs/media/social-preview.png",
+    "alt": "Oxreact: your React app, one native binary, no WebView and no Chromium. Beside the text, the Oxreact Workbench app with a code editor, completions and a terminal."
+  }
 }
