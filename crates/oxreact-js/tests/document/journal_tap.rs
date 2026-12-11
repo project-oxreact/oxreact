@@ -119,8 +119,7 @@ fn a_tap_changes_nothing_the_engine_or_painter_sees() {
             .eval("document.body.setAttribute('data-a', 'one'); document.body.textContent = 'hi'")
             .unwrap();
         runner.frame(tick(origin, 1, 16)).unwrap();
-        let result = (trace.borrow().clone(), paint.borrow().clone());
-        result
+        (trace.borrow().clone(), paint.borrow().clone())
     };
     assert_eq!(run(None), run(Some(Arc::new(Sink::default()))));
 }
