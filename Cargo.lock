@@ -3741,6 +3741,7 @@ dependencies = [
 name = "oxreact-a11y"
 version = "0.5.2"
 dependencies = [
+ "oxreact-journal",
  "oxreact-mirror",
  "oxreact-types",
  "stylo",
