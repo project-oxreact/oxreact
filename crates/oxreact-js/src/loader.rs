@@ -65,6 +65,8 @@ pub struct ScriptSources {
     pub(crate) storage_root: Option<std::path::PathBuf>,
     pub(crate) shutdown: crate::DocumentShutdown,
     pub(crate) native: Option<std::sync::Arc<dyn oxreact_types::native::NativeDispatcher>>,
+    /// Records the window's top-level document for replay. A developer hook.
+    pub(crate) journal_tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
 }
 
 impl ScriptSources {
@@ -101,7 +103,14 @@ impl ScriptSources {
             storage_root: None,
             shutdown: Default::default(),
             native: None,
+            journal_tap: None,
         }
+    }
+
+    /// Record every journal flush and frame of the top-level document to `tap`.
+    pub fn with_journal_tap(mut self, tap: Arc<dyn oxreact_journal::JournalTap>) -> Self {
+        self.journal_tap = Some(tap);
+        self
     }
 
     /// Expose the app runtime's native modules to the document's JavaScript.
@@ -204,6 +213,7 @@ impl From<SharedSources> for ScriptSources {
             storage_root: None,
             shutdown: Default::default(),
             native: None,
+            journal_tap: None,
         }
     }
 }

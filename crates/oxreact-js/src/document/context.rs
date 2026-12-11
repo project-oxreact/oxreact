@@ -165,9 +165,20 @@ impl<'engine> DocumentIsolate<'engine> {
         focus: oxreact_types::render::FrameFocus,
         menu: Option<(ContextKey, bool, oxreact_types::Rect)>,
     ) -> Result<(oxreact_types::render::FrameId, Option<Instant>), DocumentError> {
+        // Other documents (frames, child windows) are not recorded; the tap
+        // is told so the file says it is partial.
+        let menu_key = menu.map(|(key, ..)| key);
+        let others = self
+            .bridges
+            .keys()
+            .any(|key| *key != root && Some(*key) != menu_key);
         let mut bridge = self.bridges[&root].borrow_mut();
         let Bridge {
-            engine, painter, ..
+            engine,
+            painter,
+            tap,
+            input,
+            ..
         } = &mut *bridge;
         let (fragments, mirror) = engine.snapshot();
         let menu_bridge = menu.and_then(|(key, active, app_viewport)| {
@@ -184,6 +195,15 @@ impl<'engine> DocumentIsolate<'engine> {
             }
         });
         let mut commit = |children: &[oxreact_types::render::EmbeddedDocument<'_>]| {
+            if let Some(tap) = tap.as_mut() {
+                tap.frame(
+                    painter.document_id(),
+                    tick,
+                    input,
+                    focus,
+                    others || !children.is_empty(),
+                );
+            }
             painter.commit_documents(
                 tick,
                 fragments,
@@ -289,6 +309,11 @@ impl<'engine> RealmInit<'_, 'engine> {
             crate::windows::install(scope, host, context, url.origin().ascii_serialization())
                 .ok_or_else(|| setup("failed to install window bindings"))?;
         }
+        let tap = sources
+            .journal_tap
+            .take()
+            .filter(|_| !child)
+            .map(|sink| crate::bindings::Tap { sink, origin: None });
         loader::install(scope, url, sources);
         bindings::install(scope, host, console)
             .ok_or_else(|| setup("failed to install native bindings"))?;
@@ -333,6 +358,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             staging: Default::default(),
             scroll_dirty: false,
             scroll_delivery: Vec::new(),
+            tap,
             input: FrameState {
                 tick: options.initial_tick,
                 media: initial_media,

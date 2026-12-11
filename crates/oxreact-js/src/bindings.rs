@@ -32,12 +32,59 @@ pub(crate) struct Bridge<'engine> {
     pub staging: Staging,
     pub scroll_dirty: bool,
     pub scroll_delivery: Vec<ScrollOffset>,
+    pub tap: Option<Tap>,
+}
+
+/// A journal tap and the instant its frame times count from.
+pub(crate) struct Tap {
+    pub sink: std::sync::Arc<dyn oxreact_journal::JournalTap>,
+    pub origin: Option<std::time::Instant>,
 }
 
 pub(crate) struct FrameState {
     pub tick: FrameTick,
     pub media: MediaState,
     pub scroll: ScrollState,
+}
+
+impl Tap {
+    /// Record the frame the engine and painter are about to commit.
+    pub fn frame(
+        &mut self,
+        document: oxreact_types::DocumentId,
+        tick: &FrameTick,
+        input: &FrameState,
+        focus: oxreact_types::render::FrameFocus,
+        embedded: bool,
+    ) {
+        use oxreact_journal::{TapFrame, TapScroll, tap_flags};
+        if embedded {
+            self.sink.note(tap_flags::EMBEDDED_DOCUMENTS);
+        }
+        let origin = *self.origin.get_or_insert(tick.vsync);
+        let since = |at: std::time::Instant| {
+            u64::try_from(at.saturating_duration_since(origin).as_nanos()).unwrap_or(u64::MAX)
+        };
+        let viewport = tick.viewport;
+        let scroll = input.scroll.as_input();
+        self.sink.frame(TapFrame {
+            document: document.0,
+            sequence: tick.sequence,
+            vsync_ns: since(tick.vsync),
+            present_ns: since(tick.present_at),
+            deadline_ns: since(tick.commit_deadline),
+            css: [viewport.css.width, viewport.css.height],
+            device: viewport.device,
+            scale: viewport.scale,
+            epoch: viewport.epoch,
+            media: input.media.into(),
+            scroll_frame: scroll.frame,
+            scroll_tick: scroll.tick,
+            scroll: scroll.offsets.iter().map(TapScroll::from).collect(),
+            active_document: focus.active_document.0,
+            window_active: focus.window_active,
+        });
+    }
 }
 
 impl FrameState {
@@ -178,6 +225,9 @@ impl Bridge<'_> {
             .shutdown
             .engine(apply_batch(&mut *self.engine, &records, &units, &staged))
             .map_err(|error| error.to_string())?;
+        if let Some(tap) = &self.tap {
+            tap.sink.batch(self.painter.document_id(), bytes, &staged);
+        }
         let used = staged.iter().map(|(id, _)| *id).collect();
         batch.commit();
         self.staging.consume(used);
