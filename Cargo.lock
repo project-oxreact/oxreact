@@ -2955,6 +2955,7 @@ dependencies = [
  "mach2",
  "memmap2",
  "minidump-common",
+ "nix",
  "process-backend",
  "procfs-core",
  "scroll",
