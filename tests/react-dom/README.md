@@ -132,13 +132,21 @@ reason for each failure, and a count per missing feature.
 | Lane | Results | Passing | Parser | Selectors | Native events | Uncaught error |
 | --- | --- | --- | --- | --- | --- | --- |
 | 19.0.0 | [results.json](runtime/results.json) | 41/41 | 31/31 | 8/8 | 2/2 | |
-| 18.3.1 | [results-18.3.1.json](runtime/results-18.3.1.json) | 33/36 | 28/28 | 5/5 | | 0/3 |
+| 18.3.1 | [results-18.3.1.json](runtime/results-18.3.1.json) | 35/36 | 28/28 | 5/5 | | 2/3 |
 | 19.3.1 | [results-19.3.1.json](runtime/results-19.3.1.json) | 42/42 | 32/32 | 8/8 | 2/2 | |
 
-The three `uncaught-error-console` cases fail for the reason the Node lane
-excludes them: oxreact-dom reports an exception thrown by a listener by
-calling the page's `console.error` with the Error, which Chromium does not
-do, and React 18's patched `console.error` throws on it or counts it.
+The three `uncaught-error-console` cases are excluded from the Node lane
+for one reason: without an inspector, oxreact-dom reports an exception thrown
+by a listener by calling the page's `console.error` with the Error, which
+Chromium does not do, and React 18's patched `console.error` throws on it or
+counts it. In the runtime lane one of them still fails, because it counts the
+call. The other two, which expect the Temporal-like `valueOf` error from
+`ReactDOMAttribute` and `ReactDOMTextarea`, pass since the runtime calls
+listeners itself (`host.callListener`, 3e25bd1): the throw of the patched
+`console.error` (`format.replace is not a function` on an Error argument) no
+longer escapes the dispatch in place of the error under test, as no page
+`console.error` could change an event dispatch in Chromium. The call itself
+is still made.
 
 ```sh
 timeout 900 node tests/react-dom/runtime/run.mjs --react all
@@ -151,8 +159,8 @@ oxreact-js's tests a lane takes 5 to 10 seconds. The runner exits non-zero
 when a case's status differs from the results file; `--update` rewrites
 the files. `--all` runs every case of the ten suites instead, as a control
 for the harness, and only writes `target/react-dom-runtime/<version>/report.json`;
-on this branch it passes 561/561 on 19.0.0, 567/567 on 19.3.1 and 509/512
-on 18.3.1, where only the three cases above fail.
+on this branch it passes 561/561 on 19.0.0, 567/567 on 19.3.1 and 511/512
+on 18.3.1, where only the `ReactDOMTextComponent` case above fails.
 
 The runner has three steps per lane.
 
