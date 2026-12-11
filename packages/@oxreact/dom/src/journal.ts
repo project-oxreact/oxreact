@@ -396,8 +396,11 @@ export class LayoutTracer {
   }
 
   #forced(write: string, read: string | undefined): void {
-    const after = appFrames(write).slice(0, 3);
     const at = appFrames(read).slice(0, 3);
+    // A read the runtime itself made, such as revealing the caret, is not the page's.
+    if (at.length === 0) return;
+    const after = appFrames(write).slice(0, 3);
+    if (after.length === 0) after.push("    (the runtime, for example while delivering an input event)");
     const key = at[0] + "|" + after[0];
     if (this.#forcedInTask++ === 0) void Promise.resolve().then(() => { this.#forcedInTask = 0; this.#thrashReported = false; });
     if (this.#forcedInTask >= THRASH_THRESHOLD && !this.#thrashReported) {
