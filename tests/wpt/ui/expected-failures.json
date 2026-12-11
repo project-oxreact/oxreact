@@ -272,7 +272,6 @@
     "uievents/keyboard/modifier-keys.html::Check sending Alt key": "The WebDriver action requires document.elementsFromPoint, which is unavailable.",
     "uievents/keyboard/modifier-keys.html::Check sending Meta key": "The WebDriver action requires document.elementsFromPoint, which is unavailable.",
     "uievents/order-of-events/mouse-events/click-on-div.html::Clicking on a div element and having a click event listener on only document": "The WebDriver action requires document.elementsFromPoint, which is unavailable.",
-    "html/semantics/popovers/imperative-invokers.html::null isn't a valid Element": "showPopover({ source: null }) does not throw a TypeError.",
     "html/semantics/popovers/label-in-invoker.html::Buttons with popovertarget should invoke targets even if there is a label in the button.": "Open, not yet investigated: assert_true: The popover should be opened by clicking on the label. expected true got false",
     "html/semantics/popovers/light-dismiss-event-ordering.tentative.html::Tests the order of pointer/mouse events during popover light dismiss.": "Light dismiss runs at the wrong point among the pointer and mouse events: the popover events come after the click, not before.",
     "html/semantics/popovers/light-dismiss-remove-target.html::Light dismiss should still happen if the clicked element is removed during pointerdown.": "Open, not yet investigated: assert_true: popover should not be light dismissed after removing the target during pointerdown. expected true got false",

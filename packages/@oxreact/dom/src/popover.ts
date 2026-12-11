@@ -449,7 +449,7 @@ function sourceOption(options: unknown): HTMLElement | null {
     throw new TypeError("Failed to execute 'showPopover' on 'HTMLElement': The provided value is not of type 'ShowPopoverOptions'.");
   }
   const source = (options as { source?: unknown }).source;
-  if (source === undefined || source === null) return null;
+  if (source === undefined) return null;
   if (!isHTMLElement(source)) {
     throw new TypeError("Failed to execute 'showPopover' on 'HTMLElement': Failed to read the 'source' property from 'ShowPopoverOptions': Failed to convert value to 'HTMLElement'.");
   }

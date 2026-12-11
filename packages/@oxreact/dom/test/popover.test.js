@@ -278,3 +278,15 @@ test("a dialog is a modal or a popover, not both at once", () => {
   assert.doesNotThrow(() => plain.showPopover(), "a non-modal open dialog can also be a popover");
   assert.equal(plain.togglePopover(), false);
 });
+
+test("the source option is an HTMLElement or absent, never null", () => {
+  const { make, document } = page();
+  const popover = make({ popover: "manual" });
+  assert.throws(() => popover.showPopover({ source: null }), TypeError);
+  assert.throws(() => popover.togglePopover({ source: null }), TypeError);
+  assert.equal(popover.showPopover({ source: undefined }), undefined, "an undefined member is absent");
+  popover.hidePopover();
+  assert.equal(popover.togglePopover({ source: undefined, force: true }), true);
+  popover.hidePopover();
+  assert.doesNotThrow(() => popover.showPopover({ source: make({}, document.body, "button") }));
+});
