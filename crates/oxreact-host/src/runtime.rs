@@ -76,6 +76,11 @@ struct Args {
     /// the same.
     #[arg(long, conflicts_with_all = ["screenshot", "replay"])]
     forced_layout: bool,
+    /// Draw developer overlays: a comma list of layout, layout-all,
+    /// paint-flash, layers, tiles, overdraw and atlas, or all or none.
+    /// OXREACT_DEBUG_OVERLAYS does the same.
+    #[arg(long, value_name = "LIST", conflicts_with = "replay")]
+    debug_overlays: Option<oxreact_types::render::DebugOverlays>,
     /// Replay a recorded journal without JavaScript and print a summary.
     #[arg(
         long,
@@ -112,6 +117,9 @@ impl Args {
             }
             if self.forced_layout {
                 return Err("this app was built with forced-layout detection disabled");
+            }
+            if self.debug_overlays.is_some() {
+                return Err("this app was built with developer overlays disabled");
             }
         }
         Ok(())
@@ -267,6 +275,11 @@ fn run(
     // runtime built with hooks disabled ignores it.
     let forced_layout =
         args.forced_layout || switch_on(policy, env::var_os("OXREACT_FORCED_LAYOUT"));
+    let debug_overlays = overlay_mask(
+        args.debug_overlays,
+        policy,
+        env::var_os("OXREACT_DEBUG_OVERLAYS"),
+    );
     let record_journal = record_target(
         args.record_journal.take(),
         policy,
@@ -307,6 +320,7 @@ fn run(
             dpr: args.dpr,
             gpu_adapter,
             native: None,
+            debug_overlays,
         })?;
         fs::write(out, png)?;
     } else if args.headless {
@@ -318,6 +332,7 @@ fn run(
                 dpr: args.dpr,
                 gpu_adapter,
                 native,
+                debug_overlays,
             },
             args.test_control
                 .as_deref()
@@ -338,6 +353,7 @@ fn run(
                 test_control: args.test_control,
                 record_journal,
                 forced_layout,
+                debug_overlays,
                 native,
             },
             args.activation,
@@ -366,6 +382,32 @@ fn run(
 fn switch_on(policy: RuntimeHooks, variable: Option<std::ffi::OsString>) -> bool {
     policy != RuntimeHooks::Disabled
         && variable.is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+/// The overlays to start with: the flag, else the environment variable. A
+/// runtime built with hooks disabled ignores the variable (the flag is already
+/// rejected). A variable that is not a valid list is reported and ignored, so
+/// a typo in a shell profile cannot stop an app from starting.
+fn overlay_mask(
+    flag: Option<oxreact_types::render::DebugOverlays>,
+    policy: RuntimeHooks,
+    variable: Option<std::ffi::OsString>,
+) -> oxreact_types::render::DebugOverlays {
+    use oxreact_types::render::DebugOverlays;
+    if let Some(flag) = flag {
+        return flag;
+    }
+    let Some(value) = variable.filter(|_| policy != RuntimeHooks::Disabled) else {
+        return DebugOverlays::NONE;
+    };
+    match value.to_str().map(str::parse::<DebugOverlays>) {
+        Some(Ok(mask)) => mask,
+        Some(Err(error)) => {
+            eprintln!("oxreact: ignoring OXREACT_DEBUG_OVERLAYS: {error}");
+            DebugOverlays::NONE
+        }
+        None => DebugOverlays::NONE,
+    }
 }
 
 /// Where to record: the flag, else the environment variable. A runtime built
@@ -499,6 +541,52 @@ mod tests {
             record_target(None, RuntimeHooks::Disabled, variable()),
             None
         );
+    }
+
+    #[test]
+    fn the_overlay_variable_is_a_hook_like_the_flag() {
+        use oxreact_types::render::DebugOverlays;
+        let variable = || Some("layout,tiles".into());
+        let both = DebugOverlays::LAYOUT.union(DebugOverlays::TILES);
+        for policy in [RuntimeHooks::Template, RuntimeHooks::Enabled] {
+            assert_eq!(overlay_mask(None, policy, variable()), both);
+            assert_eq!(
+                overlay_mask(Some(DebugOverlays::ATLAS), policy, variable()),
+                DebugOverlays::ATLAS,
+                "the flag wins"
+            );
+            assert_eq!(
+                overlay_mask(None, policy, Some("all".into())),
+                DebugOverlays::ALL
+            );
+            assert_eq!(
+                overlay_mask(None, policy, Some("nope".into())),
+                DebugOverlays::NONE
+            );
+            assert_eq!(
+                overlay_mask(None, policy, Some("".into())),
+                DebugOverlays::NONE
+            );
+            assert_eq!(overlay_mask(None, policy, None), DebugOverlays::NONE);
+        }
+        assert_eq!(
+            overlay_mask(None, RuntimeHooks::Disabled, variable()),
+            DebugOverlays::NONE
+        );
+    }
+
+    #[test]
+    fn the_overlay_flag_is_rejected_when_hooks_are_disabled_and_parsed_otherwise() {
+        use oxreact_types::render::DebugOverlays;
+        let args = Args::try_parse_from(["app", "--debug-overlays", "layout,atlas"]).unwrap();
+        assert_eq!(
+            args.debug_overlays,
+            Some(DebugOverlays::LAYOUT.union(DebugOverlays::ATLAS))
+        );
+        assert!(args.validate_hooks(RuntimeHooks::Disabled).is_err());
+        assert!(args.validate_hooks(RuntimeHooks::Template).is_ok());
+        assert!(Args::try_parse_from(["app", "--debug-overlays", "layuot"]).is_err());
+        assert!(Args::try_parse_from(["app", "--replay", "x", "--debug-overlays", "all"]).is_err());
     }
 
     #[test]

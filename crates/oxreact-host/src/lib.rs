@@ -21,6 +21,7 @@ mod journal_tap;
 mod memory;
 mod menu;
 mod native;
+mod overlay_control;
 mod pipeline;
 mod replay;
 mod runtime;
@@ -151,6 +152,8 @@ pub struct ScreenshotRequest {
     /// An app runtime's native modules. Headless test-control runs start
     /// them; a single-frame screenshot does not.
     pub native: Option<Arc<dyn oxreact_types::native::NativeDispatcher>>,
+    /// The developer overlays to draw.
+    pub debug_overlays: oxreact_types::render::DebugOverlays,
 }
 
 /// Run the packed document's initial frame without a window system.
@@ -160,7 +163,12 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
     let pack = Arc::new(document::open_pack(&request.input)?);
     document::initialize_v8();
     let shutdown = DocumentShutdown::default();
-    let (document, mut render, _) = pipeline::connect(pipeline::StartupReplay::Disabled);
+    let (document, mut render, _) = pipeline::connect_with(
+        pipeline::StartupReplay::Disabled,
+        Arc::new(oxreact_types::render::DebugOverlayState::new(
+            request.debug_overlays,
+        )),
+    );
     let (send, readbacks) = mpsc::channel();
     let document = document.with_canvas(move |request| send.send(request).is_ok());
     let mut renderer = pollster::block_on(StaticRenderer::headless_on(request.gpu_adapter))

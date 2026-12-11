@@ -87,6 +87,8 @@ pub struct WindowRequest {
     pub record_journal: Option<PathBuf>,
     /// Warn when a layout read forces the engine to lay out.
     pub forced_layout: bool,
+    /// The developer overlays windows start with.
+    pub debug_overlays: oxreact_types::render::DebugOverlays,
     /// An app runtime's native modules.
     pub native: Option<Arc<dyn NativeDispatcher>>,
 }
@@ -1030,6 +1032,7 @@ impl App {
                     self.inspector
                         .as_ref()
                         .map(|s| (s, primary, title.as_str())),
+                    self.request.debug_overlays,
                 )
                 .inspect_err(|_| {
                     if let Some(native) = &native {
@@ -1687,6 +1690,7 @@ struct Threads {
     pending_canvas: Arc<PendingCanvasRequests>,
     document: DocumentThread,
     render: JoinHandle<()>,
+    overlays: crate::overlay_control::OverlayControl,
 }
 
 /// What the window system does for the host, decided once per event loop.
@@ -1759,6 +1763,7 @@ impl Threads {
         tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
         forced_layout: bool,
         inspector: Option<(&crate::inspector::Inspector, bool, &str)>,
+        debug_overlays: oxreact_types::render::DebugOverlays,
     ) -> Result<Self, HostError> {
         // macOS and winit's Windows backend hand out the window's native
         // handle only on the main thread. Eagerly try the primary backend's
@@ -1771,8 +1776,13 @@ impl Threads {
         } else {
             None
         };
-        let (document, render, hits) =
-            pipeline::connect(pipeline::StartupReplay::UntilFirstPresent);
+        let overlay_state = Arc::new(oxreact_types::render::DebugOverlayState::new(
+            debug_overlays,
+        ));
+        let (document, render, hits) = pipeline::connect_with(
+            pipeline::StartupReplay::UntilFirstPresent,
+            Arc::clone(&overlay_state),
+        );
         let pending_canvas = document.pending_canvas();
         let shutdown = DocumentShutdown::default();
         let document_thread = Arc::new(Mutex::new(None));
@@ -1801,6 +1811,7 @@ impl Threads {
             let _ = signal.send(Command::Demand);
         });
 
+        let overlays = crate::overlay_control::OverlayControl::new(overlay_state, demand.clone());
         let canvas = commands.clone();
         let document =
             document.with_canvas(move |request| canvas.send(Command::ReadCanvas(request)).is_ok());
@@ -1899,6 +1910,7 @@ impl Threads {
                 pending_canvas,
                 document: document_thread,
                 render,
+                overlays,
             }),
             Err(error) => {
                 request_document_stop(&shutdown, &tasks, &pending_canvas);
