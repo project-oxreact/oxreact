@@ -308,3 +308,49 @@ unsafe extern "C" fn on_message(message: Local<Message>, exception: Local<Value>
     }
     report_caught(scope, exception, Some(message));
 }
+
+/// Hands every failure of a document to its window's native dispatcher.
+pub(crate) struct NativeForwarder(pub(crate) Arc<dyn oxreact_types::native::NativeDispatcher>);
+
+impl ScriptErrorObserver for NativeForwarder {
+    fn reported<'s>(&self, scope: &mut PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
+        use oxreact_types::native;
+        let report = native::ScriptErrorReport {
+            kind: match error.kind {
+                ScriptErrorKind::Uncaught => native::ScriptErrorKind::Uncaught,
+                ScriptErrorKind::UnhandledRejection => native::ScriptErrorKind::UnhandledRejection,
+            },
+            realm: match error.realm {
+                ErrorRealm::Window => native::ScriptErrorRealm::Window,
+                ErrorRealm::Worker => native::ScriptErrorRealm::Worker,
+            },
+            message: error.text.to_owned(),
+            filename: error.filename.to_owned(),
+            line: error.line,
+            column: error.column,
+            stack: stack_of(scope, error.value),
+            default_prevented: error.default_prevented,
+        };
+        self.0.script_error(&report);
+    }
+}
+
+/// `value.stack` when the thrown value has a string one, cut to the report's limit.
+fn stack_of(scope: &mut PinScope<'_, '_>, value: Local<'_, Value>) -> Option<String> {
+    let object = Local::<Object>::try_from(value).ok()?;
+    v8::tc_scope!(let scope, scope);
+    let stack = get(scope, object, "stack")?;
+    if !stack.is_string() {
+        return None;
+    }
+    let mut stack = stack.to_rust_string_lossy(scope);
+    let limit = oxreact_types::native::ScriptErrorReport::MAX_STACK;
+    if stack.len() > limit {
+        let mut end = limit;
+        while !stack.is_char_boundary(end) {
+            end -= 1;
+        }
+        stack.truncate(end);
+    }
+    Some(stack)
+}
