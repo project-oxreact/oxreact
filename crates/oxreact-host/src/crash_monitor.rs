@@ -214,7 +214,11 @@ fn attach(store: &'static CrashReports, shutdown: Arc<OnceLock<Instant>>) -> io:
     }
     builder.create(&dir)?;
     let endpoint = Endpoint(dir.clone());
-    let mut child = Command::new(std::env::current_exe()?)
+    #[cfg(target_os = "linux")]
+    let executable = Path::new("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    let executable = std::env::current_exe()?;
+    let mut child = Command::new(executable)
         .args(["--crash-monitor", &token])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

@@ -374,8 +374,11 @@ test("the runtime reaps and replaces a lost native monitor", {
   timeout: 30000,
 }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-monitor-replace-"));
+  const install = fs.mkdtempSync(path.join(path.dirname(runtime), ".monitor-update-"));
+  const executable = path.join(install, "runtime");
+  fs.linkSync(runtime, executable);
   const launch = () => OxreactDriver.launch({
-    binaryPath: runtime, args: [fixture], env: { XDG_DATA_HOME: home }, width: 100, height: 80,
+    binaryPath: executable, args: [fixture], env: { XDG_DATA_HOME: home }, width: 100, height: 80,
   });
   let driver = await launch();
   const pid = driver._child.pid;
@@ -384,6 +387,8 @@ test("the runtime reaps and replaces a lost native monitor", {
     await driver.nextPresented();
     await query(driver, `${api}.setExtra("channel","replacement-test")`);
     const old = await findMonitor(pid);
+    fs.copyFileSync(process.execPath, path.join(install, "update"));
+    fs.renameSync(path.join(install, "update"), executable);
     process.kill(Number(old.child), "SIGTERM");
     const next = await findMonitor(pid, old.child);
     assert.ok(!fs.existsSync(`/proc/${old.child}`), "previous helper was reaped");
@@ -395,6 +400,8 @@ test("the runtime reaps and replaces a lost native monitor", {
     const [, signal] = await exit;
     assert.equal(signal, "SIGSEGV");
     await driver.close();
+    fs.unlinkSync(executable);
+    fs.linkSync(runtime, executable);
     driver = await launch();
     const [report] = await query(driver, `${api}.pending()`);
     assert.equal(report.process.pid, pid);
@@ -405,6 +412,7 @@ test("the runtime reaps and replaces a lost native monitor", {
     assert.ok(bytes > 0 && bytes <= 64 * 1024 * 1024);
   } finally {
     await driver.close();
+    fs.rmSync(install, { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
