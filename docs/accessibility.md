@@ -32,4 +32,11 @@ For status messages, update an existing live region. The adapter derives announc
 
 Start a normally packaged build and use Orca on Linux, VoiceOver on macOS, or Narrator or NVDA on Windows. Navigate by heading and control, activate a button, edit a field, and open and dismiss a dialog. Check where focus lands after each action. With two windows open, check the title and focused control in each. Listen to a live status update as well as inspecting its text.
 
+| Reader | Try in your app |
+| --- | --- |
+| Orca | In browse mode, use H to move to a heading. Tab to a control, activate it and listen for focus and state changes. [Orca navigation](https://gnome.pages.gitlab.gnome.org/orca/help/features_reading_documents_structural_navigation.html) |
+| VoiceOver | Use Control+Option+U to open the rotor. Find a heading or link, jump to it, then activate a control with Control+Option+Space. [VoiceOver rotor](https://support.apple.com/guide/voiceover/voiceover-rotor-mchlp2719/mac) |
+| Narrator | Use Narrator+Space to toggle scan mode. Use H for a heading or B for a button, then use Enter to activate. [Narrator scan mode](https://support.microsoft.com/en-us/accessibility/windows/narrator/chapter-3-using-scan-mode) |
+| NVDA | Try NVDA+F7 for the elements list. Use NVDA+Space to switch between browse and focus modes in a supported document. [NVDA user guide](https://download.nvaccess.org/documentation/userGuide.html#BrowseMode) |
+
 The repository's native checks use the same packaging path. Build both debug binaries first with `cargo build --locked --bin oxreact --bin oxreact-runtime`. Set `OXREACT_WINDOW_TESTS=1` for the check. On Linux run `python tests/a11y/platform/linux.py` in a graphical session with Python GI and AT-SPI available. Add `--x11` to select X11 or `--chromium` for the reference browser. On macOS and Windows run `node tests/a11y/platform/native.mjs` in an unlocked desktop session. The macOS client needs Accessibility permission for the invoking tool. The drivers report missing prerequisites separately from failed assertions.
