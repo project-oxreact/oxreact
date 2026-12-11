@@ -63,7 +63,7 @@ impl Client {
         }
 
         #[cfg(not(target_os = "macos"))]
-        limit_crash_io(&socket, std::time::Duration::from_secs(3))?;
+        limit_crash_io(&socket, std::time::Duration::from_secs(12))?;
 
         let s = Self {
             socket,
@@ -238,11 +238,11 @@ impl Client {
 
 /// Install kernel deadlines before entering the faulting thread.
 #[cfg(not(target_os = "macos"))]
-fn limit_crash_io(socket: &Stream, timeout: std::time::Duration) -> std::io::Result<()> {
+fn limit_crash_io(socket: &Stream, publication_timeout: std::time::Duration) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     let socket = socket2::SockRef::from(socket);
-    socket.set_write_timeout(Some(timeout))?;
-    socket.set_read_timeout(Some(timeout))
+    socket.set_write_timeout(Some(std::time::Duration::from_secs(3)))?;
+    socket.set_read_timeout(Some(publication_timeout))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -258,6 +258,28 @@ mod deadline_tests {
         let error = client.recv(&mut [0; 8]).unwrap_err();
         assert!(matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_slow_publication_can_acknowledge_on_the_configured_socket() {
+        let name = format!("ox-slow-publication-{}", std::process::id());
+        let addr = uds::UnixSocketAddr::from_abstract(&name).unwrap();
+        let server = uds::UnixSeqpacketListener::bind_unix_addr(&addr).unwrap();
+        let client = Client::with_name(SocketName::Abstract(&name)).unwrap();
+        let (peer, _) = server.accept_unix_addr().unwrap();
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                std::thread::sleep(Duration::from_millis(3500));
+                let ack = Header {
+                    kind: crate::ipc::CRASH_ACK,
+                    size: crate::Publication::Dump as u32,
+                };
+                peer.send(ack.as_bytes()).unwrap();
+            });
+            let mut reply = [0; std::mem::size_of::<Header>()];
+            assert_eq!(client.socket.recv(&mut reply).unwrap(), reply.len());
+            assert_eq!(Header::from_bytes(&reply).unwrap().kind, crate::ipc::CRASH_ACK);
+        });
     }
 }
 
