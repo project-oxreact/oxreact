@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use oxreact_types::a11y::{
-    A11yNode,
+    A11yNode, A11yRequest,
     accesskit::{Action, ActionData, ActionRequest, ScrollHint, ScrollUnit},
 };
 
 impl DocumentRunner<'_> {
+    pub(super) fn accessibility_request(
+        &mut self,
+        request: A11yRequest,
+    ) -> Result<(), DocumentError> {
+        match request {
+            A11yRequest::Activate { epoch } => self.activate_accessibility(epoch),
+            A11yRequest::Deactivate { epoch } => self.deactivate_accessibility(epoch),
+            A11yRequest::Action { epoch, request } => {
+                if let Some(target) = self.resolve_accessibility_action(epoch, &request) {
+                    self.dispatch_accessibility_action(target, &request)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Dispatch a resolved native action in the live realm that owns its DOM node.
     pub fn dispatch_accessibility_action(
         &mut self,
