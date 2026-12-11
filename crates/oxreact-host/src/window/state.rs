@@ -669,6 +669,7 @@ impl WindowState {
             Request::AccessibilityDump(_) | Request::Eval { .. } | Request::QueryRect { .. } => {
                 control::dom_task(request, tasks, reply);
             }
+            Request::CrashSignal {} => control::send(reply, crate::crash_monitor::forced_fault()),
             Request::CrashPanic {
                 thread: crate::crash::Thread::Render,
             } => self.send(Command::CrashForTest),

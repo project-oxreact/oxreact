@@ -5,6 +5,8 @@ mod canvas;
 mod clock;
 mod control;
 mod crash;
+mod crash_monitor;
+mod crash_signal;
 mod document;
 mod drop;
 mod drop_cursor;
@@ -40,7 +42,7 @@ pub use headless::{run_headless_control, run_headless_control_recorded};
 pub use replay::{
     ReplayFrameLine, ReplayFrames, ReplayOutput, ReplayRequest, ReplaySummary, replay_journal,
 };
-pub use runtime::runtime_main;
+pub use runtime::{runtime_main, runtime_main_with};
 pub use window::{WindowRequest, run_window};
 
 use std::{

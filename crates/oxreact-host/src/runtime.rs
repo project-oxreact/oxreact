@@ -26,6 +26,8 @@ use crate::{
 #[derive(Debug, Parser)]
 #[command(name = "oxreact-runtime", version)]
 struct Args {
+    #[arg(long, hide = true, exclusive = true)]
+    crash_monitor: Option<String>,
     /// Standalone pack or executable with a pack trailer. Defaults to this
     /// executable. An app bundle, or the executable inside one, runs the
     /// bundle's pack.
@@ -135,10 +137,27 @@ const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES.txt
 /// modules) calls this from its own `main` with its modules; the stock
 /// runtime passes `None`.
 pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
+    runtime_main_with(|| native)
+}
+
+/// Construct app modules only in the app process. Re-executing the binary
+/// as its crash monitor must not start app code.
+pub fn runtime_main_with(native: impl FnOnce() -> Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
     crate::process_start();
-    crate::crash::start();
+
     crate::memory::configure_arenas();
     let args = Args::parse();
+    if let Some(token) = &args.crash_monitor {
+        return match crate::crash_monitor::serve(token) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("oxreact crash monitor: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    crate::crash::start();
+    let _monitor = crate::crash_monitor::Lifetime;
     if args.third_party_notices {
         // A closed pipe or, for a Windows GUI app run without a redirect, a
         // missing stdout is not an error worth reporting.
@@ -152,7 +171,7 @@ pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
         || args.test_control.is_some()
         || args.exit_after_first_frame
         || args.replay.is_some();
-    match run(args, native, automated) {
+    match run(args, native(), automated) {
         Ok(()) => match crate::requested_exit_code() {
             0 => ExitCode::SUCCESS,
             code => ExitCode::from(u8::try_from(code).unwrap_or(1)),
