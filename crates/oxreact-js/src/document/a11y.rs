@@ -468,6 +468,31 @@ fn dump(update: &TreeUpdate, live_relevant: &BTreeMap<NodeId, String>) -> Value 
             entry["table"] = json!({"row":node.row_index(),"column":node.column_index(),"rowSpan":node.row_span(),
                 "columnSpan":node.column_span(),"rows":node.row_count(),"columns":node.column_count()});
         }
+        let actions: Vec<_> = [
+            ax::Action::Focus,
+            ax::Action::Blur,
+            ax::Action::Click,
+            ax::Action::SetValue,
+            ax::Action::ReplaceSelectedText,
+            ax::Action::SetTextSelection,
+            ax::Action::Expand,
+            ax::Action::Collapse,
+            ax::Action::Increment,
+            ax::Action::Decrement,
+            ax::Action::SetScrollOffset,
+            ax::Action::ScrollIntoView,
+            ax::Action::ScrollToPoint,
+            ax::Action::ScrollLeft,
+            ax::Action::ScrollRight,
+            ax::Action::ScrollUp,
+            ax::Action::ScrollDown,
+            ax::Action::ShowContextMenu,
+        ]
+        .into_iter()
+        .filter(|a| node.supports_action(*a))
+        .map(|a| format!("{a:?}"))
+        .collect();
+        entry["actions"] = json!(actions);
         if let Some(selection) = node.text_selection() {
             let position =
                 |p: ax::TextPosition| json!({"run":p.node.0.to_string(),"index":p.character_index});
