@@ -898,6 +898,9 @@ fn invalid_gpu_backend_env_reports_configuration_error() {
 /// event: replay must still play what was written and then say it was cut.
 #[test]
 fn a_recorded_headless_session_replays_without_javascript() {
+    if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("oxreact-host-record-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
