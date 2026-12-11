@@ -154,10 +154,11 @@ def inspect_window(pid, *, events, chromium):
         observe("selection focus", lambda: notes.get_state_set().contains(Atspi.StateType.FOCUSED))
         observe("native selection and caret", lambda: Atspi.Text.get_n_selections(notes) == 1
                 and Atspi.Text.get_caret_offset(notes) == 5)
-        if not chromium:
-            # Chromium 159 reports (1, 4) from GetSelection for this same DOM range.
-            selected = Atspi.Text.get_selection(notes, 0)
-            assert (selected.start_offset, selected.end_offset) == (1, 5)
+        # GetText and the DOM include the newline. Chromium 159 converts the
+        # offsets twice in GetSelection, counting the emoji's surrogate pair twice.
+        assert Atspi.Text.get_text(notes, 1, 5) == "😀e\u0301\n"
+        selected = Atspi.Text.get_selection(notes, 0)
+        assert (selected.start_offset, selected.end_offset) == (1, 4 if chromium else 5)
         assert Atspi.Text.set_caret_offset(notes, 2), "SetCaretOffset failed"
         observe("collapsed DOM range", lambda: find_node(Atspi.Role.PANEL, "Notes selection 3 3 forward"))
         observe("native caret", lambda: Atspi.Text.get_caret_offset(notes) == 2
