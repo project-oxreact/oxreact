@@ -5,6 +5,7 @@ import test from "node:test";
 import { bootstrapDocument, dispatchWindowState, Event, installInput } from "@oxreact/dom";
 import { Journal } from "@oxreact/dom/journal";
 import { nodeId } from "../dist/document.js";
+import { hasTransientActivation } from "../dist/activation.js";
 
 test("explicit click counts bypass timing and preserve trusted click details", () => {
   const document = bootstrapDocument(new Journal(), 1, 0, []);
@@ -343,4 +344,56 @@ test("dragImage reports through the drag element's owning document host", () => 
     fields: { ...base, x: 30, y: 25, screenX: 30, screenY: 25, button: 0, buttons: 0 },
   });
   assert.deepEqual(parentCalls, [[0, 0, 0, 0, 0]]);
+});
+
+test("native accessibility focuses and activates the addressed control once", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const html = document.appendChild(document.createElement("html"));
+  const body = html.appendChild(document.createElement("body"));
+  const check = body.appendChild(document.createElement("input"));
+  check.type = "checkbox";
+  const events = [];
+  for (const type of ["focus", "pointerdown", "mousedown", "pointerup", "mouseup", "click", "input", "change"]) {
+    check.addEventListener(type, e => events.push([e.type, e.isTrusted]));
+  }
+  const { performAccessibility } = installInput(document, { inputResult() {} });
+  performAccessibility(nodeId(check), "click", 1);
+  assert.equal(document.activeElement, check);
+  assert.equal(check.checked, true);
+  assert.deepEqual(events, ["focus", "pointerdown", "mousedown", "pointerup", "mouseup", "click", "input", "change"]
+    .map(type => [type, true]));
+  check.addEventListener("pointerdown", e => e.preventDefault());
+  check.addEventListener("click", e => e.preventDefault());
+  events.length = 0;
+  performAccessibility(nodeId(check), "click", 2);
+  assert.equal(check.checked, true);
+  assert.deepEqual(events.map(([type]) => type), ["pointerdown", "pointerup", "click"]);
+  const oldId = nodeId(check);
+  check.remove();
+  events.length = 0;
+  performAccessibility(oldId, "click", 3);
+  assert.deepEqual(events, []);
+});
+
+test("native focus runs focus steps before granting activation and rechecks a click target", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const html = document.appendChild(document.createElement("html"));
+  const body = html.appendChild(document.createElement("body"));
+  const button = body.appendChild(document.createElement("button"));
+  const events = [];
+  const { performAccessibility } = installInput(document, { inputResult() {} });
+  button.addEventListener("focus", e => events.push([e.type, e.isTrusted, hasTransientActivation(document)]));
+  button.addEventListener("blur", e => events.push([e.type, e.isTrusted, hasTransientActivation(document)]));
+  button.addEventListener("click", () => events.push("click"));
+  performAccessibility(nodeId(button), "focus", 1);
+  assert.equal(document.activeElement, button);
+  assert.equal(hasTransientActivation(document), true);
+  performAccessibility(nodeId(button), "blur", 2);
+  assert.notEqual(document.activeElement, button);
+  button.disabled = true;
+  performAccessibility(nodeId(button), "click", 3);
+  button.disabled = false;
+  button.addEventListener("focus", () => button.remove(), { once: true });
+  performAccessibility(nodeId(button), "click", 4);
+  assert.deepEqual(events, [["focus", true, false], ["blur", true, true], ["focus", true, true]]);
 });

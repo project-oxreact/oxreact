@@ -9,8 +9,8 @@ import { movementKeybinding } from "./editing/keybindings.js";
 import { moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
-  beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
-  flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
+  beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, HTMLElement, elementChain, flatTreeContains,
+  flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nativeRead, nodeId, noteKeyboardModality,
   notePointerModality, onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
@@ -584,6 +584,43 @@ function activates(message: InputMessage): boolean {
   }
 }
 
+/** Native accessibility actions target a specific live node without moving the mouse. */
+function performAccessibility(document: Document, id: number, action: string, time: number): void {
+  const target = connectedInputTarget(document, id);
+  if (!(target instanceof Element) || disabledControl(target)) return;
+  if (action === "blur") {
+    if (target instanceof HTMLElement) HTMLElement.prototype.blur.call(target);
+    return;
+  }
+  if (action === "focus") {
+    if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
+    noteUserActivation(document);
+    return;
+  }
+  if (action !== "click") return;
+  const live = () => target.isConnected && target.ownerDocument === document;
+  noteUserActivation(document);
+  if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
+  if (!live() || disabledControl(target)) return;
+
+  const box = documentJournal(document)?.hasSink
+    ? nativeRead(target, 1) as { x: number; y: number; width: number; height: number }
+    : undefined;
+  const init = {
+    ...pointerEvents, view: document.defaultView,
+    clientX: box ? Math.floor(box.x + box.width / 2) : 0,
+    clientY: box ? Math.floor(box.y + box.height / 2) : 0,
+    pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0,
+  };
+  const mouseEvents = dispatchTrustedEvent(target, new PointerEvent("pointerdown", { ...init, buttons: 1 }), time);
+  if (mouseEvents && live()) dispatchTrustedEvent(target, new MouseEvent("mousedown", { ...init, buttons: 1 }), time);
+  if (live()) dispatchTrustedEvent(target, new PointerEvent("pointerup", init), time);
+  if (mouseEvents && live()) dispatchTrustedEvent(target, new MouseEvent("mouseup", init), time);
+  if (live() && !disabledControl(target)) {
+    dispatchTrustedEvent(target, new PointerEvent("click", { ...init, buttons: 1, detail: 1 }), time);
+  }
+}
+
 export function installInput(document: Document, host: {
   os?: string;
   inputResult(id: number, defaultPrevented: boolean): void;
@@ -632,6 +669,11 @@ export function installInput(document: Document, host: {
     host.inputResult(message.id, prevented);
   };
   return Object.assign(dispatch, {
+    performAccessibility: (id: number, action: string, time: number) => {
+      const run = () => performAccessibility(document, id, action, time);
+      if (checkpoint) runNativeTask(checkpoint, run);
+      else run();
+    },
     capturesPointer: (id: number) => controller.pointers.get(id)?.pendingCapture?.isConnected === true,
   });
 }

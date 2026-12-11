@@ -2,6 +2,7 @@
 
 //! A window’s document thread. Host messages and replies own their data.
 
+mod accessibility;
 mod context;
 #[cfg(test)]
 mod context_tests;
