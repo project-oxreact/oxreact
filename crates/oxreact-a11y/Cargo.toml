@@ -16,3 +16,6 @@ oxreact-types.workspace = true
 oxreact-mirror = { version = "=0.5.2", path = "../oxreact-mirror" }
 stylo.workspace = true
 url = "2.5"
+
+[dev-dependencies]
+oxreact-journal.workspace = true
