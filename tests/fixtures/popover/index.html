@@ -150,6 +150,35 @@ const scenarios = {
     return log;
   },
 
+  async dialogs() {
+    build(`<div id=a popover class=sized style="inset: 10px auto auto 10px"></div>
+      <div id=b popover=manual class=sized style="inset: 20px auto auto 20px"></div>
+      <dialog id=d style="width: 100px; height: 60px; padding: 0; border: 0"></dialog>
+      <dialog id=e style="width: 100px; height: 60px; padding: 0; border: 0"></dialog>
+      <dialog id=pd popover class=sized></dialog>
+      <button id=before>before</button>`);
+    const state = () => ["a", "b", "pd"].filter(open).join(",") + "|" + ["d", "e"].filter((name) => id(name).open).join(",");
+    const stackAt = (x, y) => document.elementsFromPoint(x, y).map((e) => e.id || e.tagName).slice(0, 3).join(",");
+    const geometry = (name) => { const r = id(name).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(","); };
+    id("a").showPopover(); id("b").showPopover();
+    L("popovers", state(), stackAt(25, 25));
+    id("d").showModal();
+    L("modal over popovers", state(), stackAt(260, 200), getComputedStyle(id("d")).position, geometry("d"));
+    id("b").hidePopover(); id("b").showPopover();
+    L("popover reopened over the modal", state());
+    id("d").close();
+    L("modal closed", state(), stackAt(25, 25));
+    id("d").showModal(); id("a").showPopover();
+    L("light dismiss state", state());
+    id("e").showModal();
+    L("two modals", state(), document.elementFromPoint(260, 200).id);
+    id("a").hidePopover(); id("b").hidePopover(); id("d").close(); id("e").close();
+    attempt("modal show on a showing popover dialog", () => { id("pd").showPopover(); id("pd").showModal(); });
+    attempt("popover on an open modal", () => { id("pd").hidePopover(); id("pd").removeAttribute("popover"); id("pd").showModal(); id("pd").setAttribute("popover", ""); id("pd").showPopover(); });
+    L("end", state());
+    return log;
+  },
+
   async focus() {
     build(`<button id=before>before</button><div id=p popover><button id=in autofocus>in</button></div>
       <div id=q popover=manual><button id=in2 autofocus>in2</button></div><div id=r popover><button id=in3>in3</button></div>`);

@@ -50,7 +50,7 @@ async function both(body) {
 
 const gated = { skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 120_000 };
 
-for (const name of ["types", "events", "stack", "invokers", "layout", "focus"]) {
+for (const name of ["types", "events", "stack", "invokers", "layout", "dialogs", "focus"]) {
   test(`popover ${name} match Chromium`, gated, async () => {
     await both(async (chromium, native) => {
       assert.deepEqual(await scenario(native, name), await scenario(chromium, name));
