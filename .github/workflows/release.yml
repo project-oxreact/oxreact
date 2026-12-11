@@ -29,7 +29,7 @@ env:
 jobs:
   source:
     name: Assemble runtime source and verify public crates
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,14 +61,14 @@ jobs:
         include:
           # `smoke` runs the npm install smoke test where the runner can run
           # the binaries it built.
-          - { id: darwin-arm64, runner: macos-15, triple: aarch64-apple-darwin, smoke: true }
-          - { id: darwin-x64, runner: macos-15, triple: x86_64-apple-darwin, smoke: false }
+          - { id: darwin-arm64, runner: blacksmith-6vcpu-macos-15, triple: aarch64-apple-darwin, smoke: true }
+          - { id: darwin-x64, runner: blacksmith-6vcpu-macos-15, triple: x86_64-apple-darwin, smoke: false }
           # Linux builds on Ubuntu 22.04, so the binaries need glibc 2.35 at
           # most (Ubuntu 22.04, Debian 12 and newer); see the glibc check.
-          - { id: linux-x64, runner: ubuntu-22.04, triple: x86_64-unknown-linux-gnu, smoke: true }
-          - { id: linux-arm64, runner: ubuntu-22.04-arm, triple: aarch64-unknown-linux-gnu, smoke: true }
-          - { id: win32-x64, runner: windows-2025, triple: x86_64-pc-windows-msvc, smoke: true }
-          - { id: win32-arm64, runner: windows-11-arm, triple: aarch64-pc-windows-msvc, smoke: true }
+          - { id: linux-x64, runner: blacksmith-4vcpu-ubuntu-2404, triple: x86_64-unknown-linux-gnu, smoke: true }
+          - { id: linux-arm64, runner: blacksmith-4vcpu-ubuntu-2404-arm, triple: aarch64-unknown-linux-gnu, smoke: true }
+          - { id: win32-x64, runner: blacksmith-4vcpu-windows-2025, triple: x86_64-pc-windows-msvc, smoke: true }
+          - { id: win32-arm64, runner: blacksmith-4vcpu-windows-2025, triple: aarch64-pc-windows-msvc, smoke: true }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -164,9 +164,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { id: linux-x64, runner: ubuntu-24.04 }
-          - { id: darwin-arm64, runner: macos-15 }
-          - { id: win32-x64, runner: windows-2025 }
+          - { id: linux-x64, runner: blacksmith-4vcpu-ubuntu-2404 }
+          - { id: darwin-arm64, runner: blacksmith-6vcpu-macos-15 }
+          - { id: win32-x64, runner: blacksmith-4vcpu-windows-2025 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     env:
@@ -206,7 +206,7 @@ jobs:
     name: Attach verified source to the release tag
     needs: native-consumer
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: write
@@ -224,7 +224,7 @@ jobs:
     name: Publish the native API crates to crates.io
     needs: native-consumer
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     permissions:
       contents: read
@@ -276,7 +276,7 @@ jobs:
       ${{ !cancelled() && needs.native-consumer.result == 'success' &&
           (needs.source-assets.result == 'success' || needs.source-assets.result == 'skipped') &&
           (needs.crates.result == 'success' || needs.crates.result == 'skipped') }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     permissions:
       contents: read
