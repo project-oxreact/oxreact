@@ -422,7 +422,7 @@ pub(crate) fn run_packed(
         frame_demand,
     } = control;
     let stop_tasks = wake_tasks.clone();
-    let Some(initial) = InitialViewport::receive(&tasks) else {
+    let Some((initial, title)) = InitialViewport::receive_with_title(&tasks) else {
         shutdown.close();
         let _ = stop_tasks.send(DocumentTask::Shutdown);
         return Ok(());
@@ -517,6 +517,9 @@ pub(crate) fn run_packed(
         })) {
             runner.set_accessibility_sink(publish);
         }
+    }
+    if let Some(title) = title {
+        runner.set_accessibility_title(title);
     }
     runner.set_network_wakeup(wake_tasks);
     if let Err(error) = runner.frame(initial.tick) {
