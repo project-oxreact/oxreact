@@ -427,3 +427,74 @@ fn tiles_draw_the_grid_and_mark_only_what_was_rerastered() {
     let reference = render(&mut gpu, &scene, &plain_frame);
     assert_eq!(off.data, reference.data);
 }
+
+/// A white window with `count` opaque boxes stacked on the same corner, each
+/// 20 px smaller than the last, so the pixel at (10 + 10 * k, 10 + 10 * k)
+/// is covered by exactly k + 1 boxes.
+fn stacked(count: u64) -> Scene {
+    let mut scene = Scene::new([200, 120]);
+    let mut children = Vec::new();
+    for index in 0..count {
+        let id = FragmentId(10 + index);
+        let inset = 20.0 * index as f32;
+        let mut boxed = fragment(
+            id,
+            Rect::new(
+                5.0 + inset / 2.0,
+                5.0 + inset / 2.0,
+                100.0 - inset,
+                100.0 - inset,
+            ),
+            Some(PaintColor::srgb(0.0, 0.0, 0.0, 1.0)),
+        );
+        boxed.children = Box::new([]);
+        children.push(id);
+        scene.tree.nodes.insert(id, boxed);
+    }
+    scene.tree.nodes.remove(&BOX);
+    scene.tree.nodes.get_mut(&ROOT).unwrap().children = children.into_boxed_slice();
+    scene
+}
+
+#[test]
+fn overdraw_colours_pixels_by_how_many_draws_touch_them() {
+    let Some(mut gpu) = gpu() else { return };
+    let scene = stacked(5);
+    let plain = render(&mut gpu, &scene, &scene.frame(DebugOverlays::NONE, None));
+    let on = render(
+        &mut gpu,
+        &scene,
+        &scene.frame(DebugOverlays::NONE, Some(view(DebugOverlays::OVERDRAW))),
+    );
+    // Box k covers (5 + 10k ..= 105 - 10k). The pixels below sit inside k + 1
+    // boxes (ring k is covered by boxes 0..=k), and the white page is drawn
+    // too, so the draw counts are one more than the box counts.
+    for (x, expected) in [
+        (150, None),          // page only: one draw
+        (8, Some("blue")),    // box 0 + page
+        (18, Some("green")),  // boxes 0, 1
+        (28, Some("yellow")), // boxes 0..=2
+        (38, Some("red")),    // boxes 0..=3
+        (48, Some("red")),    // boxes 0..=4: five or more stays red
+    ] {
+        let before = plain.at(x, 60);
+        let after = on.at(x, 60);
+        match expected {
+            None => assert_eq!(after, before, "x = {x}: a single draw is not tinted"),
+            Some(name) => {
+                assert_ne!(after, before, "x = {x} should be tinted {name}");
+                let [r, g, b, _] = after;
+                let ok = match name {
+                    "blue" => b > r && b > g,
+                    "green" => g > r && g > b,
+                    "yellow" => r > b && g > b && r.abs_diff(g) < 80,
+                    _ => r > g && r > b,
+                };
+                assert!(ok, "x = {x} expected {name}, got {after:?}");
+            }
+        }
+    }
+    // Turning it off again leaves exactly the plain render.
+    let off = render(&mut gpu, &scene, &scene.frame(DebugOverlays::NONE, None));
+    assert_eq!(off.data, plain.data);
+}

@@ -381,8 +381,7 @@ fn gradient(item: Instance, point: vec2f, pixel: f32) -> vec4f {
     return color * aa(rounded_distance(point, item.shape, item.radii), pixel);
 }
 
-@fragment
-fn draw(in: Vertex) -> @location(0) vec4f {
+fn shade(in: Vertex) -> vec4f {
     let item = items[in.index];
     // The same device pixel must have the same coverage in the full scene
     // and in every cropped viewport. Triangle varying interpolation can
@@ -409,4 +408,16 @@ fn draw(in: Vertex) -> @location(0) vec4f {
         default: { color = premul(item.colors[0]) * aa(rounded_distance(local, item.shape, item.radii), pixel); }
     }
     return color * clip;
+}
+
+@fragment
+fn draw(in: Vertex) -> @location(0) vec4f {
+    return shade(in);
+}
+
+// The overdraw overlay counts how many draws touch each pixel: every fragment
+// that would paint adds 8/255 to an 8-bit count, so 31 draws fit.
+@fragment
+fn fs_overdraw(in: Vertex) -> @location(0) vec4f {
+    return vec4f(select(0.0, 8.0 / 255.0, shade(in).a > 0.0), 0.0, 0.0, 0.0);
 }
