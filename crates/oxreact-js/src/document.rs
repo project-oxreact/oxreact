@@ -2,6 +2,7 @@
 
 //! A window’s document thread. Host messages and replies own their data.
 
+mod a11y;
 mod accessibility;
 mod context;
 #[cfg(test)]
@@ -190,6 +191,7 @@ pub enum DocumentTask {
         script: String,
         reply: Sender<Result<String, DocumentError>>,
     },
+    AccessibilityDump(Sender<Result<serde_json::Value, DocumentError>>),
     QueryRect {
         selector: String,
         reply: Sender<Result<Option<Rect>, DocumentError>>,
@@ -238,6 +240,9 @@ impl DocumentTask {
                 let _ = reply.send(Err(DocumentError::Closed));
             }
             Self::Eval { reply, .. } => {
+                let _ = reply.send(Err(DocumentError::Closed));
+            }
+            Self::AccessibilityDump(reply) => {
                 let _ = reply.send(Err(DocumentError::Closed));
             }
             Self::QueryRect { reply, .. } => {
@@ -311,6 +316,7 @@ struct Realm {
 }
 
 pub struct DocumentRunner<'engine> {
+    accessibility: a11y::Accessibility,
     menu: Option<menu::WindowMenu<'engine>>,
     window_viewport: InitialViewport,
     origins: crate::AppOrigins,
@@ -448,6 +454,7 @@ impl<'engine> DocumentRunner<'engine> {
             Ok(())
         })?;
         Ok(Self {
+            accessibility: Default::default(),
             menu: None,
             window_viewport,
             origins,
@@ -706,6 +713,9 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::FontResult { face, result } => self.font_result(face, result)?,
                     DocumentTask::Eval { script, reply } => {
                         let _ = reply.send(self.eval(&script));
+                    }
+                    DocumentTask::AccessibilityDump(reply) => {
+                        self.request_accessibility_dump(reply)
                     }
                     DocumentTask::QueryRect { selector, reply } => {
                         let _ = reply.send(self.query_rect(&selector));
@@ -1335,6 +1345,9 @@ impl<'engine> DocumentRunner<'engine> {
                 Rect::new(0., h, tick.viewport.css.width, tick.viewport.css.height - h),
             )
         });
+        if self.accessibility.requested() {
+            self.accessibility_checkpoint(&tick)?;
+        }
         let (frame, deadline) = self
             .isolate
             .commit_window(self.realm.key, &tick, focus, menu)?;
