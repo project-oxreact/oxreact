@@ -1577,3 +1577,52 @@ fn owned_text_invalidates_cached_owner_and_its_name_readers() {
         }
     }
 }
+
+#[test]
+fn cached_invokers_follow_the_target_popover_across_open_and_close() {
+    use oxreact_types::{DocumentId, a11y::A11yNodeIds};
+    let mut fixture = Fixture::new("");
+    fixture.element(
+        BODY,
+        "input",
+        &[("id", "show"), ("type", "button"), ("popovertarget", "p")],
+    );
+    fixture.element(BODY, "button", &[("id", "near"), ("popovertarget", "p")]);
+    let panel = fixture.element(BODY, "div", &[("id", "p"), ("popover", "auto")]);
+    fixture.element(panel, "button", &[("id", "inside"), ("popovertarget", "p")]);
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    for open in [false, true, false] {
+        let mut w = BatchWriter::new();
+        let bit = State::POPOVER_OPEN.bits();
+        w.record(Opcode::SetState, 0, panel, if open { bit } else { 0 }, bit)
+            .unwrap();
+        apply(&mut engine, &mut journal, w);
+        engine.update_layout(&frame()).unwrap();
+        let tree = engine
+            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        assert_eq!(
+            tree.nodes,
+            engine
+                .accessibility_document(DocumentId::ROOT, &mut ids)
+                .unwrap()
+                .nodes
+        );
+        let by_id = |id| tree.nodes.iter().find(|(_, n)| n.author_id() == Some(id));
+        let (_, invoker) = by_id("show").unwrap();
+        let (_, near) = by_id("near").unwrap();
+        assert_eq!(invoker.is_expanded(), Some(open));
+        assert_eq!(near.is_expanded(), Some(open));
+        assert!(near.details().is_empty());
+        assert_eq!(by_id("p").is_some(), open);
+        assert_eq!(invoker.details(), by_id("p").map(|(id, _)| *id).as_slice());
+        if open {
+            assert_eq!(by_id("inside").unwrap().1.is_expanded(), None);
+        }
+    }
+}

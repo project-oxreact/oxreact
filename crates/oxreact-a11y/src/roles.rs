@@ -210,6 +210,7 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
         }
         "caption" => Role::Caption,
         _ if doc.is_svg_root(id) => Role::SvgRoot,
+        _ if doc.html_element(id).is_some() && attr("popover").is_some() => Role::Group,
         _ => Role::GenericContainer,
     }
 }
