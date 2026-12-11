@@ -1499,7 +1499,7 @@ fn native_scroll_actions_use_the_dom_scrollport_and_window_coordinates() {
         document.body.style.margin = '0px';
         const pane = document.body.appendChild(document.createElement('div'));
         pane.id = 'pane';
-        pane.style.cssText = 'position:relative;width:120px;height:100px;overflow:scroll;font-size:12px;line-height:18px';
+        pane.style.cssText = 'position:relative;left:8px;top:12px;width:120px;height:100px;overflow:scroll;font-size:12px;line-height:18px';
         const filler = pane.appendChild(document.createElement('div'));
         filler.style.cssText = 'width:600px;height:600px';
         const item = filler.appendChild(document.createElement('div'));
@@ -1575,7 +1575,7 @@ fn native_scroll_actions_use_the_dom_scrollport_and_window_coordinates() {
         runner
             .eval("[item.getBoundingClientRect().x,item.getBoundingClientRect().y]")
             .unwrap(),
-        "[0,0]"
+        "[8,12]"
     );
     send(
         &mut runner,

@@ -108,7 +108,8 @@ function alignment(value: unknown, fallback: Alignment): Alignment {
   throw new TypeError("Invalid scrollIntoView alignment");
 }
 
-function delta(start: number, end: number, portStart: number, portEnd: number, align: Alignment): number {
+function delta(start: number, end: number, portStart: number, portEnd: number, align: Alignment, point?: number): number {
+  if (point !== undefined) return start - Math.max(portStart, Math.min(portEnd, point));
   const leading = start - portStart;
   const trailing = end - portEnd;
   if (align === "start") return leading;
@@ -140,7 +141,7 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true,
   const view = document.defaultView as unknown as View | null;
   if (scroller === null || view === null || element.getClientRects().length === 0) return;
   const targetBox = element.getBoundingClientRect();
-  let movedX = point?.[0] ?? 0, movedY = point?.[1] ?? 0;
+  let movedX = 0, movedY = 0;
 
   for (let node = element.parentElement as ScrollElement | null; node !== null;
        node = node.parentElement as ScrollElement | null) {
@@ -155,8 +156,8 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true,
     const rtl = style.getPropertyValue("direction") === "rtl";
     const horizontal = !physical && rtl && inline === "start" ? "end" : !physical && rtl && inline === "end" ? "start" : inline;
     const current = offset(owner);
-    const dx = axisX ? delta(targetBox.left - movedX, targetBox.right - movedX, port.x, port.x + port.width, horizontal) : 0;
-    const dy = axisY ? delta(targetBox.top - movedY, targetBox.bottom - movedY, port.y, port.y + port.height, block) : 0;
+    const dx = axisX ? delta(targetBox.left - movedX, targetBox.right - movedX, port.x, port.x + port.width, horizontal, point?.[0]) : 0;
+    const dy = axisY ? delta(targetBox.top - movedY, targetBox.bottom - movedY, port.y, port.y + port.height, block, point?.[1]) : 0;
     if (dx !== 0 || dy !== 0) {
       write(owner, { left: current.left + dx, top: current.top + dy });
       // Enclosing scrollports see the distance the inner one actually moved.
