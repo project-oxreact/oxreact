@@ -262,7 +262,12 @@ async function compareRoleContexts(page, cdp, driver) {
     <div role="group"><div role="treeitem" id="group-tree">member</div></div></section>`;
   const roles = new Map(Object.entries({ generic: "GenericContainer", listitem: "ListItem", caption: "Caption",
     row: "Row", cell: "Cell", rowgroup: "RowGroup", columnheader: "ColumnHeader", treeitem: "TreeItem" }));
-  for (const change of [`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(markup)})`,
+  for (const change of [`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(markup)});
+    const box = document.getElementById("role-fixture");
+    for (const tag of ["tr", "td", "tbody"]) {
+      const part = document.createElement(tag); part.id = "orphan-" + tag; part.textContent = tag;
+      box.appendChild(part);
+    }`,
     `document.getElementById('present-list').removeAttribute('role');
      document.getElementById('present-table').removeAttribute('role');
      document.getElementById('context-list').removeAttribute('aria-owns');
@@ -272,7 +277,7 @@ async function compareRoleContexts(page, cdp, driver) {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const tree = await driver.accessibilityTree();
     const { root } = await cdp.send("DOM.getDocument");
-    for (const id of ["present-item","explicit-item","nested-item","part-caption","part-head","part-row",
+    for (const id of ["orphan-tr","orphan-td","orphan-tbody","present-item","explicit-item","nested-item","part-caption","part-head","part-row",
       "part-header","part-body","explicit-row","part-cell","explicit-cell","owned-item","orphan-option","orphan-tree","group-tree"]) {
       const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#" + id });
       const { node } = await cdp.send("DOM.describeNode", { nodeId });
