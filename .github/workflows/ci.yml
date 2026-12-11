@@ -299,6 +299,11 @@ jobs:
           OXREACT_GPU_ADAPTER: software
         run: timeout 120 node --test tests/reftests/src/contenteditable-input.test.mjs
 
+      - name: Verify crash reports and minidumps across app restarts
+        env:
+          OXREACT_GPU_TESTS: "1"
+        run: node scripts/with-timeout.mjs 180 node --test tests/compat/src/crash-reports.test.mjs
+
       - name: Run apps/counter build and headless runtime smoke test
         env:
           OXREACT_GPU_TESTS: "1"
@@ -805,6 +810,11 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace
 
+      - name: Verify crash reports and minidumps across app restarts
+        env:
+          OXREACT_GPU_TESTS: "1"
+        run: node scripts/with-timeout.mjs 180 node --test tests/compat/src/crash-reports.test.mjs
+
       - name: Check the packaged accessibility fixture on an available desktop
         timeout-minutes: 6
         env:
@@ -966,6 +976,11 @@ jobs:
 
       - name: Build workspace
         run: cargo build --workspace
+
+      - name: Verify crash reports and minidumps across app restarts
+        env:
+          OXREACT_GPU_TESTS: "1"
+        run: node scripts/with-timeout.mjs 180 node --test tests/compat/src/crash-reports.test.mjs
 
       - name: Check the packaged accessibility fixture on an available desktop
         timeout-minutes: 6

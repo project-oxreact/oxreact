@@ -21,6 +21,24 @@ const runtime =
 const fixture = path.join(root, "crates/oxreact-host/tests/fixtures/runtime.oxpak");
 const api = 'globalThis[Symbol.for("oxreact.native")].crashReporter';
 
+test("the local crash store has no network feature dependencies", () => {
+  const manifest = fs.readFileSync(path.join(root, "crates/oxreact-native/Cargo.toml"), "utf8");
+  const features = JSON.parse(manifest.match(/^crash-reports\s*=\s*(\[.*\])/m)[1]);
+  assert.deepEqual(features.sort(), ["dep:object", "dep:serde", "dep:serde_json", "dep:tempfile"]);
+  for (const source of [
+    "crates/oxreact-native/src/crash.rs",
+    "crates/oxreact-js/src/crash.rs",
+    "crates/oxreact-host/src/crash_monitor.rs",
+    "crates/oxreact-host/src/crash_signal.rs",
+  ]) {
+    assert.doesNotMatch(
+      fs.readFileSync(path.join(root, source), "utf8"),
+      /\b(?:oxreact_net|reqwest|hyper|ureq)::|\b(?:TcpStream|TcpListener|UdpSocket)\b/,
+      source
+    );
+  }
+});
+
 async function query(driver, expression) {
   await driver.eval(
     `globalThis.crashReply = null; (${expression}).then(value => globalThis.crashReply = {value}, e => globalThis.crashReply = {error:String(e)}); 0`
