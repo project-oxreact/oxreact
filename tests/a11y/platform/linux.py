@@ -94,8 +94,8 @@ def inspect_window(pid, *, events, chromium):
 
     app = wait_for("the launched process on AT-SPI", find_app)
 
-    def find_node(role, name):
-        pending = [app]
+    def find_node(role, name, root=app):
+        pending = [root]
         while pending:
             node = pending.pop()
             if node.get_role() == role and node.get_name() == name:
@@ -153,10 +153,36 @@ def inspect_window(pid, *, events, chromium):
         activate(button)
         observe("live counter update", lambda: "Count updated to 1" in messages)
         opener = wait_for("second-window opener", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Open second window"))
+        def top_window(node):
+            while (parent := node.get_parent()) and parent != app:
+                node = parent
+            assert parent == app, "fixture control does not belong to the launched application"
+            return node
+
+        primary = top_window(opener)
         activate(opener)
         close = observe("second window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
+        second = top_window(close)
+        assert second != primary and find_node(Atspi.Role.HEADING, "Second window", second)
         activate(close)
-        observe("second window to disappear", lambda: not find_node(Atspi.Role.HEADING, "Second window"))
+        observe("second window to disappear", lambda: second not in [
+            app.get_child_at_index(i) for i in range(app.get_child_count())])
+        # AccessKit may hold the old provider object past window destruction.
+        # Open the same document again so a mistakenly reused close action has an observable effect.
+        activate(opener)
+        reopened_close = observe("reopened window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
+        assert top_window(reopened_close) != second and reopened_close != close
+        try:
+            Atspi.Action.do_action(close, 0)
+        except GLib.Error:
+            pass
+        # Chromium can acknowledge DoAction on a defunct object. A fresh focus
+        # event on the replacement confirms the old close never targeted it.
+        focused.clear()
+        focus(reopened_close)
+        observe("focus on replacement after stale close", lambda: reopened_close in focused)
+        activate(reopened_close)
+        observe("reopened window to close", lambda: not find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
         surviving = wait_for("original window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
         focus(surviving)
         activate(surviving)
