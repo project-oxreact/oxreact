@@ -116,3 +116,46 @@ test("a shipped app reads its reports while rejecting fault injection", {
     fs.rmSync(project,{recursive:true,force:true});
   }
 });
+
+test("the native crash monitor leaves a minidump the next launch can acknowledge", {
+  skip:process.env.OXREACT_GPU_TESTS!=="1", timeout:60000,
+}, async () => {
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),"oxreact-native-crash-"));
+  const launch=()=>OxreactDriver.launch({binaryPath:runtime,args:[fixture],env:{XDG_DATA_HOME:home},width:100,height:80});
+  let driver;
+  try {
+    driver=await launch();
+    await driver.nextPresented();
+    await query(driver,`${api}.setExtra("channel","test")`);
+    const pid=driver._child.pid;
+    const exit=once(driver._child,"exit");
+    void driver.request("crash.signal",{},10000).catch(()=>{});
+    const [code,signal]=await exit;
+    if(process.platform==="linux")assert.equal(signal,"SIGSEGV");
+    else assert.ok(code!==0 || signal);
+    await driver.close(); driver=await launch();
+    const [report]=await query(driver,`${api}.pending()`);
+    assert.equal(report.process.pid,pid);
+    assert.equal(report.kind,process.platform==="linux"?"signal":"exception");
+    assert.equal(report.extra.channel,"test");
+    assert.equal(report.minidump,report.id+".dmp");
+    const directory=await query(driver,`${api}.directory()`);
+    const file=path.join(directory,report.minidump);
+    const dump=fs.readFileSync(file);
+    assert.equal(dump.toString("ascii",0,4),"MDMP");
+    const count=dump.readUInt32LE(8), table=dump.readUInt32LE(12);
+    let exception;
+    for(let i=0;i<count;i++){
+      const entry=table+i*12;
+      if(dump.readUInt32LE(entry)===6)exception=dump.readUInt32LE(entry+8);
+    }
+    assert.ok(exception);
+    assert.ok(dump.readUInt32LE(exception));
+    if(process.platform==="linux")assert.equal(dump.readUInt32LE(exception+8),11);
+    await query(driver,`${api}.acknowledge(${JSON.stringify(report.id)})`);
+    assert.equal(fs.existsSync(file),false);
+  } finally {
+    await driver?.close();
+    fs.rmSync(home,{recursive:true,force:true});
+  }
+});
