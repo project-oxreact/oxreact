@@ -160,6 +160,8 @@ Turns layers into wgpu command buffers.
 
 - **Does:** Uploads through a staging belt, batches by pipeline and bind group, draws opaque items front to back with a depth test and translucent items back to front, renders paths with Vello, composites tiles to the swapchain, presents.
 
+- **Overlays:** when the developer overlays are on, draws them into transparent targets after the scene and composites them like the drag image. They never enter the tile cache (§16).
+
 - **See:** §8 for pipelines and passes.
 
 ### Main thread host
@@ -250,7 +252,9 @@ Canvas drawing and batches that leave rendered state unchanged can skip style an
 
 **Missed deadline.** The compositor keeps the previous commit and applies current scroll offsets and compositor animations. It presents again when those change the scene. A late commit can appear on a later tick.
 
-**Forced layout.** A layout read in step 2 or 3 runs steps 4 to 6 early for the dirty subtree only. When step 4 comes, there is less left to do. Interleaving writes and reads in a loop repeats that work, which the planned forced-layout detector reports (§16).
+**Forced layout.** A layout read in step 2 or 3 runs steps 4 to 6 early for the dirty subtree only. When step 4 comes, there is less left to do. Interleaving writes and reads in a loop repeats that work, which the forced-layout detector reports (§16).
+
+**Overlays.** The developer overlays (§16) add to steps 8, 10 and 14 only while they are on. Step 8 builds the layout rings for the hovered box and, for paint flashing, the frame is rebuilt on every commit; step 10 stamps flashes and layer rectangles; step 14 draws each overlay after the scene. With none on, those steps run the code they always did.
 
 ### Iframe documents
 
@@ -518,7 +522,9 @@ The `oxreact` CLI has six commands: `pack` packs a built directory directly, `in
 
 - `oxreact dev --inspect` starts the V8 inspector and prints the Chrome DevTools URL. `--inspect-brk` waits before the first application statement. Windows and workers can be paused and profiled independently. See [Chrome DevTools](debugging.md#chrome-devtools) for source maps, target selection and VS Code attachment.
 
-- `oxreact inspect --dump-pack <file>` validates and dumps an `.oxpak`, a packed binary or a `document.bin`, with `--json` for JSON. `oxreact inspect --journal <file>` summarizes a journal recording (see `--record-journal` and `oxreact replay`). Overlays for layout boxes, paint flashing, layer borders, overdraw and the atlases are planned (§16).
+- `oxreact dev --forced-layout` and `--debug-overlays <list>` turn on the forced-layout detector and the developer overlays; `oxreact screenshot --overlays <list>` renders a frame with overlays (§16, [Layout and paint](debugging.md#layout-and-paint)).
+
+- `oxreact inspect --dump-pack <file>` validates and dumps an `.oxpak`, a packed binary or a `document.bin`, with `--json` for JSON. `oxreact inspect --journal <file>` summarizes a journal recording (see `--record-journal` and `oxreact replay`). `oxreact dev --debug-overlays <list>` and `oxreact screenshot --overlays <list>` draw the developer overlays (§16).
 
 ```tsx
 // src/main.tsx: the same file Vite would run in a browser
@@ -684,9 +690,9 @@ Direct mode and the devtools client (§5, §16) have no crate or package yet. Na
 
 - **Frame timeline**: `OXREACT_FRAME_TIMELINE` records per-frame samples, including whether a frame drew new pixels, and each input with the last frame tick sent before it, so the first presented frame that can show an input is known. Debug builds write a puffin trace when `OXREACT_PUFFIN_TRACE` is set. One span per step in §3, and Tracy in profiling builds, are planned.
 
-- **Forced-layout detector** (planned): a read that forces layout during React’s render phase, or inside an interleaved write-read loop, logs both JS stack traces.
+- **Forced-layout detector**: `oxreact dev --forced-layout` warns in the console when a layout read makes the engine lay out because the DOM just changed, with the stacks of the read and of the write, and again for a read inside a function component's render. [Layout and paint](debugging.md#layout-and-paint) has the messages and limits.
 
-- **Overlays** (planned): layout boxes, paint flashing from damage rects, layer and tile borders, overdraw heatmap, atlas viewer.
+- **Overlays**: layout boxes, paint flashing from damage rects, layer and tile borders, overdraw heat map and the atlas pages, switched on with `--debug-overlays`, a keyboard chord or test control. The painter and the compositor carry one shared mask; the painter adds box rings to a separate list, the compositor stamps paint flashes and layer rectangles into a `DebugView`, and the GPU renderer draws each overlay into its own transparent target after the scene, so the page's display list, damage and tile cache are untouched. With the mask empty no overlay code runs. See [Layout and paint](debugging.md#layout-and-paint).
 
 - **Unsupported CSS warnings** in debug builds, with the property, value, stylesheet, line and column.
 
