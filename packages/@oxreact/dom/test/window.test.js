@@ -67,3 +67,17 @@ test("the window's document has focus and is visible, while documents without a 
   document.dispatchEvent(new Event("visibilitychange"));
   assert.deepEqual(seen, ["visibilitychange"]);
 });
+
+test("PromiseRejectionEvent requires a promise and keeps the reason", () => {
+  const window = {};
+  installDOM(window);
+  const promise = Promise.resolve();
+  const event = new window.PromiseRejectionEvent("unhandledrejection", { promise, reason: 5, cancelable: true });
+  assert.equal(event.promise, promise);
+  assert.equal(event.reason, 5);
+  assert.equal(event.cancelable, true);
+  assert.equal(new window.PromiseRejectionEvent("x", { promise }).reason, undefined);
+  assert.throws(() => new window.PromiseRejectionEvent("x"), { name: "TypeError" });
+  assert.throws(() => new window.PromiseRejectionEvent("x", {}), { name: "TypeError" });
+  assert.throws(() => new window.PromiseRejectionEvent(), { name: "TypeError" });
+});

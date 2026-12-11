@@ -35,6 +35,7 @@ mod navigation;
 mod network;
 mod observer;
 mod platform;
+mod rejections;
 mod scroll;
 mod shutdown;
 mod storage;

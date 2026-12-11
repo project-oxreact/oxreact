@@ -552,7 +552,7 @@ impl Realm {
                 loader::evaluate_entry(scope, url.clone())
                     .map(|promise| Global::new(scope, promise))
             };
-            scope.perform_microtask_checkpoint();
+            crate::rejections::checkpoint(scope);
             match entry {
                 Some(promise) => {
                     self.entry = Some((url, promise));
@@ -636,7 +636,7 @@ impl Realm {
             if !v8::Platform::pump_message_loop(&platform, scope, false) {
                 break;
             }
-            scope.perform_microtask_checkpoint();
+            crate::rejections::checkpoint(scope);
         }
         for _ in 0..MAX_TASKS {
             if stopped(scope) {
@@ -652,10 +652,10 @@ impl Realm {
             if stopped(scope) || !crate::broadcast::dispatch(scope) {
                 break;
             }
-            scope.perform_microtask_checkpoint();
+            crate::rejections::checkpoint(scope);
         }
         if loader::advance_dev(scope) {
-            scope.perform_microtask_checkpoint();
+            crate::rejections::checkpoint(scope);
         }
         self.advance_entry(scope);
         while self.accepting && !stopped(scope) && Instant::now() < deadline {
@@ -772,6 +772,10 @@ fn install_host(
         ("workerPost", Function::new(scope, post_to_document)),
         ("workerClose", Function::new(scope, close)),
         ("workerReport", Function::new(scope, report_error)),
+        (
+            "setRejectionDispatcher",
+            Function::new(scope, crate::rejections::set_dispatcher),
+        ),
         ("loadScript", Function::new(scope, load_script)),
     ] {
         set(scope, host, name, callback?.into())?;
@@ -807,7 +811,7 @@ fn invoke<'s>(
             None => Some((scope.exception(), scope.message())),
         }
     };
-    scope.perform_microtask_checkpoint();
+    crate::rejections::checkpoint(scope);
     match failure {
         None => true,
         Some((exception, message)) => {
@@ -827,7 +831,7 @@ fn run_classic(scope: &mut PinScope<'_, '_>, source: &str, name: &str) {
             .is_some();
         (!completed).then(|| (scope.exception(), scope.message()))
     };
-    scope.perform_microtask_checkpoint();
+    crate::rejections::checkpoint(scope);
     if let Some((Some(exception), message)) = failure {
         report_exception(scope, exception, message);
     }

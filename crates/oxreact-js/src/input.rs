@@ -213,7 +213,7 @@ fn microtask_checkpoint(
     _: v8::FunctionCallbackArguments,
     _: v8::ReturnValue,
 ) {
-    scope.perform_microtask_checkpoint();
+    crate::rejections::checkpoint(scope);
 }
 
 fn input_result(

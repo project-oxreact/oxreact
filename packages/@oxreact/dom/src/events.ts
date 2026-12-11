@@ -1052,6 +1052,25 @@ export class ErrorEvent extends Event {
   }
 }
 
+export class PromiseRejectionEvent extends Event {
+  readonly promise: Promise<unknown>;
+  readonly reason: unknown;
+  constructor(type: string, init: EventInit & { promise?: Promise<unknown>; reason?: unknown }) {
+    if (arguments.length === 0) {
+      throw new TypeError("Failed to construct 'PromiseRejectionEvent': 2 arguments required, but only 0 present.");
+    }
+    if (arguments.length < 2 || init === undefined || init === null) {
+      throw new TypeError("Failed to construct 'PromiseRejectionEvent': 2 arguments required, but only 1 present.");
+    }
+    super(type, init);
+    if (!(init.promise instanceof Promise)) {
+      throw new TypeError("Failed to construct 'PromiseRejectionEvent': required member promise is undefined.");
+    }
+    this.promise = init.promise;
+    this.reason = init.reason;
+  }
+}
+
 export class ProgressEvent extends Event {
   readonly lengthComputable: boolean;
   readonly loaded: number;
