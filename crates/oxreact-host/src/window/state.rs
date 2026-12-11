@@ -714,7 +714,7 @@ impl WindowState {
 
     pub(super) fn window_event(&mut self, event: WindowEvent) {
         if let Some(accessibility) = &mut self.accessibility {
-            accessibility.adapter.process_event(&self.window, &event);
+            accessibility.process_event(&self.window, &event);
         }
         if let WindowEvent::Ime(ime) = event {
             self.native_ime(ime);
@@ -788,7 +788,7 @@ impl WindowState {
 
     pub(super) fn accessibility_output(&mut self, output: super::accessibility::DocumentOutput) {
         if let Some(adapter) = &mut self.accessibility {
-            adapter.document_output(output);
+            adapter.document_output(&self.window, output);
         }
     }
 
@@ -796,7 +796,7 @@ impl WindowState {
         match update {
             WindowUpdate::Accessibility(request) => {
                 if let Some(adapter) = &mut self.accessibility {
-                    adapter.receive(request);
+                    adapter.receive(&self.window, request);
                 }
             }
             WindowUpdate::RequestRedraw(at) if !self.occluded => {
