@@ -385,7 +385,7 @@ test("native focus runs focus steps before granting activation and rechecks a cl
   button.addEventListener("focus", e => events.push([e.type, e.isTrusted, hasTransientActivation(document)]));
   button.addEventListener("blur", e => events.push([e.type, e.isTrusted, hasTransientActivation(document)]));
   button.addEventListener("click", () => events.push("click"));
-  performAccessibility(nodeId(button), "focus", 1);
+  assert.equal(performAccessibility(nodeId(button), "focus", 1), true);
   assert.equal(document.activeElement, button);
   assert.equal(hasTransientActivation(document), true);
   performAccessibility(nodeId(button), "blur", 2);
@@ -396,6 +396,9 @@ test("native focus runs focus steps before granting activation and rechecks a cl
   button.addEventListener("focus", () => button.remove(), { once: true });
   performAccessibility(nodeId(button), "click", 4);
   assert.deepEqual(events, [["focus", true, false], ["blur", true, true], ["focus", true, true]]);
+  const removed = body.appendChild(document.createElement("button"));
+  removed.addEventListener("focus", () => removed.remove(), { once: true });
+  assert.equal(performAccessibility(nodeId(removed), "focus", 5), false);
 });
 
 test("accessible whole-value writes and selection edits follow separate native event paths", () => {

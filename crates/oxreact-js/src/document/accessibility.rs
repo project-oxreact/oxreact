@@ -71,9 +71,9 @@ impl DocumentRunner<'_> {
         else {
             return Ok(());
         };
-        self.isolate.enter(realm, |scope, realm| {
+        let focused = self.isolate.enter(realm, |scope, realm| {
             if !realm.is_active(scope) {
-                return Ok(());
+                return Ok(false);
             }
             let input = Local::new(scope, &realm.input);
             let dispatch = function(scope, input.into(), "performAccessibility")?;
@@ -99,7 +99,7 @@ impl DocumentRunner<'_> {
                                 },
                             )
                         });
-                        let Some(local) = local else { return Ok(()) };
+                        let Some(local) = local else { return Ok(false) };
                         (f64::from(local.x), f64::from(local.y))
                     } else {
                         (point.x, point.y)
@@ -142,7 +142,7 @@ impl DocumentRunner<'_> {
             } else {
                 v8::undefined(scope).into()
             };
-            call(
+            let applied = call(
                 scope,
                 dispatch,
                 &[node.into(), method.into(), time.into(), data, menu_callback],
@@ -152,8 +152,13 @@ impl DocumentRunner<'_> {
                 realm.tasks.checkpoint_after_startup(scope);
                 realm.request_frame_if_needed(scope);
             }
-            Ok(())
+            Ok(applied.is_true() && realm.is_active(scope))
         })?;
+        // AccessKit only exposes focused state when its native window has focus.
+        // Ask for that window after the live target accepts the DOM focus action.
+        if focused {
+            self.with_realm(|scope, _| crate::windows::focus_current(scope));
+        }
         if let Some((handle, _)) = menu {
             self.collect_menu_actions(handle)?;
         }

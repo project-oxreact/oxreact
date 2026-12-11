@@ -46,6 +46,12 @@ pub(crate) fn install(
     Some(())
 }
 
+pub(crate) fn focus_current(scope: &PinScope<'_, '_>) {
+    if let Some(window) = scope.context_slot::<Windows>() {
+        window.context.current().focus();
+    }
+}
+
 pub(crate) fn listen(
     scope: &mut PinScope<'_, '_>,
     sender: std::sync::mpsc::Sender<crate::document::DocumentTask>,
