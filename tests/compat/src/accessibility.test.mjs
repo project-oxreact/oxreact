@@ -71,6 +71,9 @@ test("the window accessibility tree follows finalized layout, control state and 
       assert.equal(byAuthor("score").table.row, 1);
       assert.equal(byAuthor("notes").value, "one\ntwo");
       assert.equal(byAuthor("range").numericValue, 2);
+      assert.ok(byAuthor("range").actions.includes("Increment"));
+      assert.ok(!byAuthor("range").actions.includes("SetValue"));
+      assert.ok(byAuthor("notes").actions.includes("SetTextSelection"));
       assert.equal(byAuthor("range").value, "Medium");
       assert.deepEqual(byAuthor("choices").controls, [byAuthor("status").id]);
       assert.ok(byAuthor("choices").children.includes(byAuthor("opt").id));
