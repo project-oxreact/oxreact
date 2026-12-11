@@ -227,3 +227,7 @@ for (const report of await crashReporter.pending()) {
 `pending()` returns earlier runs' reports, newest first. Each version-1 JSON file includes the app and runtime identity, process uptime, thread, failure location and stack, known window, annotations and recovery status. Stack addresses and the executable build ID help resolve stripped frames if you retain symbols for your build. Oxreact 0.6 does not publish symbol files.
 
 The store keeps the newest 20 reports and limits each JSON file to 64 KiB. `directory()` gives its path, or `null` when unavailable. `acknowledge()` accepts one ID or an array. Clear an annotation with `setExtra(key, null)`. Keep credentials and personal information out of annotations. Ask for the user's consent before sending crash data.
+
+After the first frame, the runtime starts a local helper and installs native crash capture. On Linux it handles fatal signals such as SIGSEGV, on Windows structured exceptions, and on macOS Mach exceptions. The helper writes the minidump and the JSON report as a pair. The `minidump` field names the file beside the JSON. Acknowledging the report removes both files. The store accepts dumps up to 64 MiB.
+
+The JSON replaces the home directory in text fields with `~`. A minidump contains raw process memory and may contain paths, credentials or document text. Treat it as sensitive when offering to share a report. Native faults before the helper attaches, power loss and forced termination can leave no dump.
