@@ -51,6 +51,14 @@ impl A11yUpdate {
     }
 }
 
+/// Projection of one document in its own viewport's CSS pixels.
+#[derive(Debug)]
+pub struct AccessibleDocument {
+    pub root: NodeId,
+    pub focus: Option<NodeId>,
+    pub nodes: Vec<(NodeId, accesskit::Node)>,
+}
+
 /// Identity on the document thread. A DOM identity includes the document and
 /// the mirror node's slot *and* generation. Synthetic nodes share the same
 /// AccessKit ID space. Text run indices are local to their owner; retire a run

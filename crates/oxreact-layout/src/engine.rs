@@ -918,6 +918,31 @@ impl DocumentEngine for StaticDocument<'_> {
         (&self.snapshot, &self.document)
     }
 
+    fn accessibility_document(
+        &self,
+        id: oxreact_types::DocumentId,
+        ids: &mut oxreact_types::a11y::A11yNodeIds,
+    ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
+        let geometry = self.geometry();
+        oxreact_a11y::build(
+            &self.document,
+            id,
+            ids,
+            self.cascade.resources().document_url,
+            |node| {
+                if let Some(&(table, rect)) = self.layout.table_parts.get(&node) {
+                    geometry.client_rect(&self.snapshot.nodes[&table], rect)
+                } else {
+                    query::bounding(
+                        geometry
+                            .boxes(node)
+                            .map(|f| geometry.client_rect(f, f.border_box)),
+                    )
+                }
+            },
+        )
+    }
+
     fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
         self.geometry()
             .boxes(owner)

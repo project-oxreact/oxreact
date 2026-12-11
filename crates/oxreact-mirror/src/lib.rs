@@ -540,6 +540,15 @@ impl Document {
         Some(&attr.value)
     }
 
+    /// Scalar form for consumers that use UTF-8, including accessible names.
+    pub fn attribute_str(&self, id: NodeId, name: &str) -> Option<&str> {
+        let attr = self
+            .node(id)?
+            .element()?
+            .attr(&ns!(), &LocalName::from(name))?;
+        Some(&attr.scalar)
+    }
+
     pub fn sheet_rules(&self, id: u32) -> Option<&[Box<[u16]>]> {
         self.sheets.get(&id).map(Vec::as_slice)
     }
