@@ -290,3 +290,47 @@ test("the source option is an HTMLElement or absent, never null", () => {
   popover.hidePopover();
   assert.doesNotThrow(() => popover.showPopover({ source: make({}, document.body, "button") }));
 });
+
+test("ToggleEvent's attributes are readonly accessors on the prototype", () => {
+  const { global, make } = page();
+  const event = new global.ToggleEvent("toggle", { oldState: "open", newState: "closed", source: make({}) });
+  for (const name of ["oldState", "newState", "source"]) {
+    assert.equal(Object.hasOwn(event, name), false, `${name} is not an own property`);
+    const descriptor = Object.getOwnPropertyDescriptor(global.ToggleEvent.prototype, name);
+    assert.equal(typeof descriptor.get, "function", name);
+    assert.equal(descriptor.set, undefined, name);
+  }
+  assert.throws(() => { event.oldState = "closed"; }, TypeError);
+  assert.equal(event.oldState, "open");
+});
+
+test("ToggleEvent converts its state members like WebIDL strings", () => {
+  const { global } = page();
+  const state = (init) => new global.ToggleEvent("toggle", init);
+  assert.equal(state({}).newState, "");
+  assert.equal(state({ newState: undefined }).newState, "");
+  assert.equal(state({ newState: null }).newState, "null");
+  assert.equal(state({ oldState: null }).oldState, "null");
+  assert.equal(state({ oldState: false }).oldState, "false");
+  assert.equal(state({ newState: 12 }).newState, "12");
+});
+
+test("ToggleEvent.source is retargeted for each listener and keeps the outermost after dispatch", () => {
+  const { global, make, document } = page();
+  const host = make({});
+  const root = host.attachShadow({ mode: "open" });
+  const source = document.createElement("button");
+  const target = document.createElement("div");
+  root.append(source, target);
+  const seen = [];
+  target.addEventListener("toggle", event => seen.push(event.source));
+  document.addEventListener("toggle", event => seen.push(event.source), true);
+  const composed = new global.ToggleEvent("toggle", { source, composed: true });
+  target.dispatchEvent(composed);
+  assert.deepEqual(seen, [host, source], "the document sees the host, a listener in the shadow tree the button");
+  assert.equal(composed.source, host, "after dispatch");
+  const inside = new global.ToggleEvent("toggle", { source });
+  target.dispatchEvent(inside);
+  assert.equal(inside.source, host, "also when the event never left the shadow tree");
+  assert.equal(new global.ToggleEvent("toggle", { source }).source, source, "an event never dispatched keeps its source");
+});

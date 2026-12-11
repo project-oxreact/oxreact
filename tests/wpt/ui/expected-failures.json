@@ -378,11 +378,6 @@
     "html/semantics/popovers/popover-top-layer-nesting.html::Top layer inside of nested element with fullscreen": "Element fullscreen is not implemented: requestFullscreen throws for anything but the document element.",
     "html/semantics/popovers/popover-types-with-hints.html": "document.currentScript is not implemented, which the page uses to find its elements.",
     "html/semantics/popovers/popovertarget-disabled-fieldset.html::Disabled fieldset ancestor should prevent popovertarget/command behavior.": "The command and commandfor invoker attributes are not implemented.",
-    "html/semantics/popovers/popovertarget-reflection.html::Element attribute reflection of popoverTargetElement/popovertarget should be kept in sync.": "Removing the popovertarget attribute does not clear popoverTargetElement.",
-    "html/semantics/popovers/toggleevent-interface.html::newState is readonly": "ToggleEvent.newState is a writable own property.",
-    "html/semantics/popovers/toggleevent-interface.html::newState set to null": "ToggleEvent's oldState and newState init members do not convert null to the string \"null\".",
-    "html/semantics/popovers/toggleevent-interface.html::oldState is readonly": "ToggleEvent.oldState is a writable own property.",
-    "html/semantics/popovers/toggleevent-interface.html::oldState set to null": "ToggleEvent's oldState and newState init members do not convert null to the string \"null\".",
-    "html/semantics/popovers/toggleevent-interface.html::source retains legacy retargeting after dispatch in a shadow tree": "ToggleEvent.source is not retargeted to the listener's tree while dispatching, so it still names the inner button after dispatch."
+    "html/semantics/popovers/popovertarget-reflection.html::Element attribute reflection of popoverTargetElement/popovertarget should be kept in sync.": "Removing the popovertarget attribute does not clear popoverTargetElement."
   }
 }
