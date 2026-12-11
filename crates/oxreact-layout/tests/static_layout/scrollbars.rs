@@ -482,3 +482,60 @@ fn custom_buttons_and_thumb_minima_follow_the_platform() {
         assert!(vertical[Part::EndIncrement as usize][0].is_some());
     }
 }
+
+/// A `position: fixed` box whose containing block is the viewport is not part
+/// of the root's scrollable overflow, however far it reaches past the window.
+#[test]
+fn a_fixed_box_larger_than_the_viewport_adds_no_scrollbars_to_the_root() {
+    use oxreact_types::{
+        NodeId,
+        engine::{Query, QueryValue},
+    };
+    for (style, quirks) in [
+        ("top:0;left:0;width:340px;height:240px", false),
+        ("top:-4px;left:-4px;width:328px;height:228px", false),
+        ("inset:0;margin:-4px;padding:4px", true),
+        ("top:0;left:0;width:340px;height:240px", true),
+    ] {
+        let mut fixture = Fixture::new(&format!(
+            "html,body {{margin:0}} #child {{height:10px}} #fixed {{position:fixed;{style}}}"
+        ));
+        fixture.quirks = quirks;
+        fixture.element(BODY, "div", &[("id", "child")]);
+        fixture.element(BODY, "div", &[("id", "fixed")]);
+        let pack = fixture.pack();
+        let (send, _updates) = resource_channel();
+        let mut engine =
+            StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+        let mut frame = input(ScrollbarTheme::Fluent);
+        frame.tick.viewport.css = oxreact_types::Size {
+            width: 320.,
+            height: 220.,
+        };
+        engine.update_layout(&frame).unwrap();
+        let tree = engine.snapshot().0;
+        let root = tree.nodes[&tree.root].scroll.unwrap();
+        assert_eq!(
+            (root.gutter.right, root.gutter.bottom),
+            (0., 0.),
+            "{style} quirks {quirks}"
+        );
+        let owner = if quirks { BODY } else { super::HTML };
+        let QueryValue::BoxMetrics(metrics) = engine
+            .query(&frame, Query::BoxMetrics(NodeId::from_raw(owner)))
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (metrics.client_width, metrics.client_height),
+            (320, 220),
+            "{style} quirks {quirks}"
+        );
+        assert_eq!(
+            (metrics.scroll_width, metrics.scroll_height),
+            (320, 220),
+            "{style} quirks {quirks}"
+        );
+    }
+}
