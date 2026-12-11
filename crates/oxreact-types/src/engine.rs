@@ -66,6 +66,19 @@ pub trait DocumentEngine {
         Err(EngineError::Unsupported("accessibility tree"))
     }
 
+    /// Drop all per-activation projection state on epoch change or teardown.
+    fn clear_accessibility_cache(&mut self) {}
+    fn accessibility_dirty(&self) -> bool {
+        true
+    }
+    fn project_accessibility(
+        &mut self,
+        id: crate::DocumentId,
+        ids: &mut crate::a11y::A11yNodeIds,
+    ) -> Result<crate::a11y::AccessibleDocument, EngineError> {
+        self.accessibility_document(id, ids)
+    }
+
     /// Content rectangle of an iframe in the last layout, before transforms.
     fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
         self.snapshot()

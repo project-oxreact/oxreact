@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Build the document's AccessKit subtree from the mirror and finalized layout.
 
+mod cache;
+pub use cache::ProjectionCache;
 mod names;
 mod properties;
 mod roles;
@@ -164,6 +166,7 @@ pub fn build(
     document: DocumentId,
     ids: &mut A11yNodeIds,
     base: &url::Url,
+    mut cache: Option<&mut ProjectionCache>,
     mut bounds: impl FnMut(NodeId) -> Rect,
 ) -> Result<AccessibleDocument, EngineError> {
     let mut allocate = |node| {
@@ -171,7 +174,18 @@ pub fn build(
             .ok_or_else(|| EngineError::Resource("accessibility node IDs exhausted".into()))
     };
     let root = allocate(doc.root())?;
-    let names = Names::index(doc);
+    if let Some(cache) = cache.as_deref_mut() {
+        // Structural edits may have detached an entire scope.
+        cache.begin_pass();
+    }
+    let names = Names::index(doc, |id| {
+        if let Some(cache) = cache.as_deref_mut() {
+            cache.sample_style(doc, id);
+        }
+    });
+    if let Some(cache) = cache.as_deref_mut() {
+        cache.invalidate(doc);
+    }
     let mut web = Node::new(Role::RootWebArea);
     if !names.title.is_empty() {
         web.set_label(names.title.clone());
@@ -205,7 +219,29 @@ pub fn build(
                 node
             })
         } else if doc.html_element(id).is_some() || doc.is_svg_root(id) {
-            Some(properties(doc, &names, id, role, base))
+            Some(if let Some(cache) = cache.as_deref_mut() {
+                cache
+                    .properties
+                    .entry(id)
+                    .or_insert_with(|| {
+                        for source in names
+                            .labels(id)
+                            .iter()
+                            .copied()
+                            .chain(names.targets(id, "aria-labelledby"))
+                            .chain(names.targets(id, "aria-describedby"))
+                        {
+                            let readers = cache.dependents.entry(source).or_default();
+                            if !readers.contains(&id) {
+                                readers.push(id);
+                            }
+                        }
+                        properties(doc, &names, id, role, base)
+                    })
+                    .clone()
+            } else {
+                properties(doc, &names, id, role, base)
+            })
         } else {
             None
         };

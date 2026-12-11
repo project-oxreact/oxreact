@@ -53,6 +53,7 @@ pub struct StaticDocument<'pack> {
     changed: bool,
     /// Paint input changed outside the tree, such as window listeners.
     repaint: bool,
+    accessibility: Option<Box<oxreact_a11y::ProjectionCache>>,
     edited_textareas: BTreeSet<NodeId>,
     caret_edit_revision: u64,
     cascade_dirty: bool,
@@ -73,6 +74,33 @@ impl std::fmt::Debug for StaticDocument<'_> {
 }
 
 impl<'pack> StaticDocument<'pack> {
+    fn build_accessibility(
+        &self,
+        id: oxreact_types::DocumentId,
+        ids: &mut oxreact_types::a11y::A11yNodeIds,
+        cache: Option<&mut oxreact_a11y::ProjectionCache>,
+    ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
+        let geometry = self.geometry();
+        oxreact_a11y::build(
+            &self.document,
+            id,
+            ids,
+            self.cascade.resources().document_url,
+            cache,
+            |node| {
+                if let Some(&(table, rect)) = self.layout.table_parts.get(&node) {
+                    geometry.client_rect(&self.snapshot.nodes[&table], rect)
+                } else {
+                    query::bounding(
+                        geometry
+                            .boxes(node)
+                            .map(|f| geometry.client_rect(f, f.border_box)),
+                    )
+                }
+            },
+        )
+    }
+
     pub fn css_warnings(&self) -> &[oxreact_style::CssWarning] {
         self.cascade.css_warnings()
     }
@@ -132,6 +160,7 @@ impl<'pack> StaticDocument<'pack> {
             scroll: Default::default(),
             changed: true,
             repaint: false,
+            accessibility: None,
             edited_textareas: BTreeSet::new(),
             caret_edit_revision: 0,
             cascade_dirty: true,
@@ -737,6 +766,9 @@ impl<'pack> StaticDocument<'pack> {
         let ime_area = self.ime_area();
         changed |= ime_area != self.snapshot.ime_area;
         self.snapshot.ime_area = ime_area;
+        if changed && let Some(cache) = &mut self.accessibility {
+            cache.pending = true;
+        }
         changed
     }
 }
@@ -766,6 +798,11 @@ impl DocumentEngine for StaticDocument<'_> {
         // A batch that only touched detached nodes, or reverted its own
         // writes, leaves style and layout as they were. Font faces change
         // the engine's fonts rather than the mirror.
+        if let Some(cache) = &mut self.accessibility {
+            for record in batch.records {
+                cache.record(record);
+            }
+        }
         let rendered = self.document.batch_rendered();
         let focused = self.document.focused();
         let focused_host = focused.filter(|&node| {
@@ -904,6 +941,9 @@ impl DocumentEngine for StaticDocument<'_> {
         if let Some(caret) = &mut snapshot.caret {
             caret.edit_revision = self.caret_edit_revision;
         }
+        if let Some(cache) = &mut self.accessibility {
+            cache.pending = true;
+        }
         self.snapshot = snapshot;
         self.layout_input = Some(layout_input);
         self.changed = false;
@@ -923,24 +963,26 @@ impl DocumentEngine for StaticDocument<'_> {
         id: oxreact_types::DocumentId,
         ids: &mut oxreact_types::a11y::A11yNodeIds,
     ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
-        let geometry = self.geometry();
-        oxreact_a11y::build(
-            &self.document,
-            id,
-            ids,
-            self.cascade.resources().document_url,
-            |node| {
-                if let Some(&(table, rect)) = self.layout.table_parts.get(&node) {
-                    geometry.client_rect(&self.snapshot.nodes[&table], rect)
-                } else {
-                    query::bounding(
-                        geometry
-                            .boxes(node)
-                            .map(|f| geometry.client_rect(f, f.border_box)),
-                    )
-                }
-            },
-        )
+        self.build_accessibility(id, ids, None)
+    }
+
+    fn clear_accessibility_cache(&mut self) {
+        self.accessibility = None;
+    }
+    fn accessibility_dirty(&self) -> bool {
+        self.accessibility.as_ref().is_none_or(|c| c.pending)
+    }
+    fn project_accessibility(
+        &mut self,
+        id: oxreact_types::DocumentId,
+        ids: &mut oxreact_types::a11y::A11yNodeIds,
+    ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
+        let mut cache = self.accessibility.take().unwrap_or_default();
+        let result = self.build_accessibility(id, ids, Some(&mut cache));
+        if result.is_ok() {
+            self.accessibility = Some(cache);
+        }
+        result
     }
 
     fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
@@ -1145,6 +1187,9 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::RevealCaret { host, focus } => {
                 let changed = self.reveal_document_caret(host, focus);
                 if changed {
+                    if let Some(cache) = &mut self.accessibility {
+                        cache.pending = true;
+                    }
                     self.snapshot.ime_area = self.ime_area();
                     self.snapshot.generation = next_generation();
                 }

@@ -1117,3 +1117,59 @@ fn textarea_edits_and_listboxes_use_their_resolved_gutters() {
         assert_eq!(scroll.scrollport.size.width, box_before.size.width - width);
     }
 }
+
+#[test]
+fn accessibility_cache_matches_fresh_projection_after_mutations() {
+    use oxreact_types::{DocumentId, a11y::A11yNodeIds};
+    let mut fixture = Fixture::new("button::before { content: 'Press ' }");
+    let source = fixture.element(BODY, "span", &[("id", "source"), ("hidden", "")]);
+    fixture.text(source, "Begin");
+    let text = fixture.next;
+    let button = fixture.element(BODY, "button", &[("aria-labelledby", "source")]);
+    let other = fixture.element(BODY, "textarea", &[("aria-label", "Notes")]);
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    for mutation in 0..6 {
+        let mut w = BatchWriter::new();
+        match mutation {
+            1 => w.record(Opcode::SetText, 0, text, "Proceed", 0).unwrap(),
+            2 => w
+                .record(Opcode::SetValue, 0, other, "New value", 0)
+                .unwrap(),
+            3 => w.record(Opcode::Focus, 0, button, 0, 0).unwrap(),
+            4 => w.record(Opcode::Remove, 0, BODY, source, 0).unwrap(),
+            5 => w.record(Opcode::Insert, 0, BODY, source, 0).unwrap(),
+            _ => (),
+        }
+        if mutation > 0 {
+            apply(&mut engine, &mut journal, w);
+        }
+        engine.update_layout(&frame()).unwrap();
+        assert!(engine.accessibility_dirty());
+        let actual = engine
+            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        let oracle = engine
+            .accessibility_document(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        assert_eq!(actual.nodes, oracle.nodes);
+        assert_eq!(actual.focus, oracle.focus);
+        assert_eq!(actual.live_relevant, oracle.live_relevant);
+        if mutation == 1 {
+            assert!(
+                actual
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Proceed"))
+            );
+        }
+        engine.update_layout(&frame()).unwrap();
+        assert!(!engine.accessibility_dirty());
+    }
+    engine.clear_accessibility_cache();
+    assert!(engine.accessibility_dirty());
+}

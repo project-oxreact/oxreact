@@ -36,7 +36,7 @@ fn labelable(doc: &Document, id: NodeId) -> bool {
     }
 }
 
-fn pseudo_text(doc: &Document, id: NodeId, pseudo: PseudoElement) -> String {
+pub(crate) fn pseudo_text(doc: &Document, id: NodeId, pseudo: PseudoElement) -> String {
     let Some(css) = doc.pseudo_style(id, pseudo) else {
         return String::new();
     };
@@ -64,7 +64,7 @@ fn pseudo_text(doc: &Document, id: NodeId, pseudo: PseudoElement) -> String {
 }
 
 impl<'a> Names<'a> {
-    pub fn index(doc: &'a Document) -> Self {
+    pub fn index(doc: &'a Document, mut visit: impl FnMut(NodeId)) -> Self {
         let mut index = Self {
             doc,
             ids: BTreeMap::new(),
@@ -74,6 +74,7 @@ impl<'a> Names<'a> {
         let mut labels = Vec::new();
         let mut stack = vec![(doc.root(), doc.root())];
         while let Some((id, scope)) = stack.pop() {
+            visit(id);
             if let Some(value) = doc.attribute_str(id, "id").filter(|s| !s.is_empty()) {
                 index
                     .ids
