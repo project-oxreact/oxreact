@@ -143,6 +143,7 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
 }
 
 type DocumentState = {
+  modalDialogs?: HTMLDialogElement[];
   packedEditingRoots?: Element[];
   journal: Journal | null;
   allocator: Allocator | null;
@@ -184,6 +185,7 @@ type DocumentState = {
 type PlatformActions = {
   /** On macOS only the Command key makes a Select All shortcut. */
   mac?: boolean;
+  windows?: boolean;
   clipboard?: (target: Element, key: string, time: number) => void;
   open?: (accept: string[], multiple: boolean) => Promise<DOMFile[] | null>;
   save?: (url: string, name: string) => void;
@@ -1519,7 +1521,9 @@ function displayed(element: Element, known: Map<Element, boolean>): boolean {
 
 function focusable(element: HTMLElement, known = new Map<Element, boolean>()): boolean {
   if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
-  if (!/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && naturalTabIndex(element) < 0 && !isEditingHost(element)) return false;
+  const modal = documents.get(element.ownerDocument)?.modalDialogs?.at(-1);
+  if (modal && !flatTreeContains(modal, element)) return false;
+  if (!(implementsNode(element, HTMLDialogElement) && element.open) && !/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && naturalTabIndex(element) < 0 && !isEditingHost(element)) return false;
   return displayed(element, known) && !["hidden", "collapse"].includes(renderedStyle(element, "visibility"));
 }
 
@@ -1912,7 +1916,7 @@ function navigationOrder(owner: Node, known: Map<Element, boolean>): HTMLElement
     const owns = scopeOwner(node);
     if (implementsNode(node, HTMLElement)) {
       const attribute = tabindexAttribute(node);
-      const stop = (attribute === null || attribute >= 0) && !delegatesFocus(node) && focusable(node, known);
+      const stop = (!implementsNode(node, HTMLDialogElement) || attribute !== null) && (attribute === null || attribute >= 0) && !delegatesFocus(node) && focusable(node, known);
       if ((stop || owns) && (attribute === null || attribute >= 0)) {
         candidates.push({ element: node, index: attribute ?? 0, stop, owns });
       }
@@ -2540,6 +2544,68 @@ export class HTMLSelectElement extends HTMLElement {
 }
 reflect(HTMLSelectElement.prototype, { name: "name", autoComplete: "autocomplete" });
 reflect(HTMLSelectElement.prototype, { disabled: "disabled", multiple: "multiple", required: "required", autofocus: "autofocus" }, true);
+
+function leaveModal(dialog: HTMLDialogElement): void {
+  const stack = documents.get(dialog.ownerDocument)?.modalDialogs;
+  if (!stack) return;
+  const index = stack.indexOf(dialog);
+  if (index < 0) return;
+  stack.splice(index, 1);
+  stateOn(dialog, ElementState.Modal | ElementState.TopmostModal, false);
+  const top = stack.at(-1);
+  if (index === stack.length && top) stateOn(top, ElementState.TopmostModal, true);
+}
+
+export function dismissModal(document: Document, time: number): boolean {
+  const top = documents.get(document)?.modalDialogs?.at(-1);
+  if (!top?.open || top.getAttribute("closedby") === "none") return false;
+  if (dispatchTrustedEvent(top, new Event("cancel", { cancelable: true }), time)) top.close();
+  return true;
+}
+
+export class HTMLDialogElement extends HTMLElement {
+  declare open: boolean;
+  returnValue = "";
+  #previous: Element | null = null;
+
+  #show(modal: boolean): void {
+    const state = documents.get(this.ownerDocument)!;
+    if (this.open) {
+      if (!!state.modalDialogs?.includes(this) !== modal) fail("InvalidStateError", "The dialog is already open");
+      return;
+    }
+    if (modal && !this.isConnected) fail("InvalidStateError", "A modal dialog must be connected");
+    this.#previous = focusedElement(this.ownerDocument);
+    this.open = true;
+    if (modal) {
+      const stack = state.modalDialogs ??= [];
+      leaveModal(this);
+      const previous = stack.at(-1);
+      if (previous) stateOn(previous, ElementState.TopmostModal, false);
+      stack.push(this);
+      stateOn(this, ElementState.Modal | ElementState.TopmostModal, true);
+    }
+    const candidates = flatTreeOrder(this).filter((node): node is HTMLElement =>
+      implementsNode(node, HTMLElement) && focusable(node));
+    (this.hasAttribute("autofocus") ? this : candidates.find(n => n.hasAttribute("autofocus")) ?? candidates[0] ?? this).focus();
+  }
+
+  show(): void { this.#show(false); }
+  showModal(): void { this.#show(true); }
+  close(value?: string): void {
+    if (!this.open) return;
+    const active = focusedElement(this.ownerDocument);
+    const restore = active && flatTreeContains(this, active);
+    leaveModal(this);
+    this.open = false;
+    if (value !== undefined) this.returnValue = String(value);
+    if (restore && implementsNode(this.#previous, HTMLElement)) this.#previous.focus();
+    this.#previous = null;
+    queueDocumentTask(this.ownerDocument, () => dispatchTrustedEvent(this, new Event("close")));
+  }
+
+}
+reflect(HTMLDialogElement.prototype, { open: "open" }, true);
 
 export class HTMLButtonElement extends HTMLElement {
   declare disabled: boolean;
@@ -3181,7 +3247,34 @@ function lineEnd(value: string, position: number): number {
 
 const movementKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
 
-function moveTextCaret(control: TextControl, event: KeyboardEvent): void {
+let wordSegmenter: Intl.Segmenter | undefined;
+
+function moveWord(value: string, offset: number, forward: boolean, windows: boolean): number {
+  // V8 embeddings without ICU still group marks with their base character.
+  const parts = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? (wordSegmenter ??= new Intl.Segmenter(undefined, { granularity: "word" })).segment(value)
+    : Array.from(value.matchAll(/[\p{L}\p{M}\p{N}_]+|\s+|[^\s\p{L}\p{M}\p{N}_]+/gu),
+        m => ({ segment: m[0], index: m.index, isWordLike: /^[\p{L}\p{M}\p{N}_]/u.test(m[0]) }));
+  let previousStart = 0;
+  let punctuation = false;
+  let nextEnd: number | undefined;
+  for (const { segment, index, isWordLike } of parts) {
+    const space = /^\s+$/u.test(segment);
+    const punct = !space && !isWordLike;
+    if (!forward && index >= offset) break;
+    if (!space && !(punct && punctuation)) previousStart = index;
+    if (forward && nextEnd !== undefined) {
+      if (!(punct && punctuation) && !(windows && space)) break;
+      nextEnd = index + segment.length;
+    } else if (forward && !space && index + segment.length > offset) {
+      nextEnd = index + segment.length;
+    }
+    punctuation = punct;
+  }
+  return forward ? nextEnd ?? value.length : previousStart;
+}
+
+function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean): void {
   const value = control.value;
   const { start, end, direction } = selectionFor(control);
   const focus = direction === "backward" ? start : end;
@@ -3191,10 +3284,10 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent): void {
   let next: number;
   switch (event.key) {
     case "ArrowLeft":
-      next = !event.shiftKey && start !== end ? start : previousCharacter(value, focus);
+      next = word ? moveWord(value, focus, false, false) : !event.shiftKey && start !== end ? start : previousCharacter(value, focus);
       break;
     case "ArrowRight":
-      next = !event.shiftKey && start !== end ? end : nextCharacter(value, focus);
+      next = word ? moveWord(value, focus, true, !!documents.get(control.ownerDocument)!.platform?.windows) : !event.shiftKey && start !== end ? end : nextCharacter(value, focus);
       break;
     case "ArrowUp": {
       const line = lineStart(value, focus);
@@ -3281,7 +3374,9 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
       !key.altKey && !key.shiftKey) {
     return menuEdit(document, "selectAll", time, target);
   }
-  if (!key.isComposing && key.type === "keydown" && !key.altKey && target === focusedElement(document) &&
+  const word = (key.key === "ArrowLeft" || key.key === "ArrowRight") && !key.metaKey &&
+    (documents.get(document)!.platform?.mac ? key.altKey && !key.ctrlKey : key.ctrlKey && !key.altKey);
+  if (!key.isComposing && key.type === "keydown" && (!key.altKey || word) && target === focusedElement(document) &&
       target.isConnected && !disabledControl(target) && textControl(target)) {
     const letter = key.key.toLowerCase();
     if ((key.ctrlKey || key.metaKey) && (letter === "z" || letter === "y" && !key.shiftKey)) {
@@ -3292,7 +3387,7 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
       return false;
     }
     if (movementKeys.has(key.key)) {
-      moveTextCaret(target, key);
+      moveTextCaret(target, key, word);
       return false;
     }
   }
@@ -3978,7 +4073,7 @@ const ordinaryHtmlElements = new Set(`abbr address area article aside audio b ba
   style sub summary sup table tbody td th thead time tr track tt u ul var video wbr xmp`.split(/\s+/));
 const htmlElementTypes = new Map<string, typeof HTMLElement>([
   ["input", HTMLInputElement], ["textarea", HTMLTextAreaElement], ["option", HTMLOptionElement],
-  ["br", HTMLBRElement],
+  ["br", HTMLBRElement], ["dialog", HTMLDialogElement],
   ["select", HTMLSelectElement], ["button", HTMLButtonElement], ["form", HTMLFormElement], ["label", HTMLLabelElement], ["iframe", HTMLIFrameElement],
   ["a", HTMLAnchorElement], ["canvas", HTMLCanvasElement], ["img", HTMLImageElement], ["script", HTMLScriptElement], ["style", HTMLStyleElement], ["link", HTMLLinkElement],
 ]);
@@ -4024,6 +4119,10 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
       customElementInserted(node, connected);
     }
   } else {
+    const modals = documents.get(ownerOf(parent))?.modalDialogs;
+    if (modals?.length) {
+      for (const dialog of [...modals]) if (shadowIncludingContains(child, dialog)) leaveModal(dialog);
+    }
     removedFromSlots(parent, child);
     const parentConnected = customElementsActive.enabled && parent.isConnected;
     if (implementsNode(child, HTMLIFrameElement)) disconnectFrame(child);
@@ -5545,7 +5644,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     AbstractRange, NodeRange, StaticRange, Range,
     AbortController, AbortSignal, DOMException, NodeList, HTMLCollection, DOMTokenList, MutationObserver, MutationRecord, CSSStyleDeclaration,
     HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLBRElement,
-    HTMLButtonElement, HTMLFormElement, HTMLFormControlsCollection, RadioNodeList, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement,
+    HTMLDialogElement, HTMLButtonElement, HTMLFormElement, HTMLFormControlsCollection, RadioNodeList, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement,
     HTMLTemplateElement, ShadowRoot, HTMLSlotElement,
   };
   tagInterfaces(interfaces);
@@ -6053,7 +6152,9 @@ export function connectedInputTarget(document: Document, id: number): Node | nul
   const journal = journalFor(document);
   if (journal === null) return null;
   const node = runtimeNodes.get(journal)?.index.get(id)?.ref.deref();
-  return node?.isConnected && ownerOf(node) === document ? node : null;
+  if (!node?.isConnected || ownerOf(node) !== document) return null;
+  const modal = documents.get(document)?.modalDialogs?.at(-1);
+  return modal && !flatTreeContains(modal, node) ? modal : node;
 }
 
 export function onInputDetach(document: Document, handler: (node: Node) => void): void {

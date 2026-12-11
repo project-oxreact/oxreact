@@ -51,11 +51,17 @@ pub struct Document {
     restyled_elements: usize,
     /// Whether the last applied batch changed what the document renders.
     batch_rendered: bool,
-    accessibility: Option<Box<AccessibilityChanges>>,
+    accessibility: Option<Box<AccessibilityTracking>>,
     motion: motion::Motion,
     /// The cascade data of each shadow root's stylesheets, which oxreact-style
     /// builds and Stylo reads for the elements of that shadow tree.
     shadow_styles: BTreeMap<NodeId, Arc<CascadeData>>,
+}
+
+#[derive(Debug, Default)]
+struct AccessibilityTracking {
+    names: BTreeSet<NodeId>,
+    changes: AccessibilityChanges,
 }
 
 /// Dirty state accumulated across successful transactions until the window
@@ -63,6 +69,8 @@ pub struct Document {
 #[derive(Debug, Default)]
 pub struct AccessibilityChanges {
     pub nodes: BTreeSet<NodeId>,
+    pub restyled: BTreeSet<NodeId>,
+    pub released: BTreeSet<NodeId>,
     pub rebuild_scope: bool,
     pub outside_text_edit: bool,
     pub pending: bool,
@@ -280,6 +288,11 @@ impl Node {
 }
 
 impl Element {
+    fn accessibility_name_candidate(&self) -> bool {
+        self.namespace == ns!(html) && matches!(&*self.name, "label" | "title" | "dialog")
+            || self.attr(&ns!(), &markup5ever::local_name!("id")).is_some()
+    }
+
     fn attr(&self, namespace: &Namespace, name: &LocalName) -> Option<&Attribute> {
         self.attrs
             .iter()
@@ -576,19 +589,44 @@ impl Document {
     }
 
     pub fn set_accessibility_tracking(&mut self, active: bool) {
-        if active {
-            self.accessibility.get_or_insert_with(Default::default);
-        } else {
+        if !active {
             self.accessibility = None;
+        } else if self.accessibility.is_none() {
+            let names = self
+                .slots
+                .values()
+                .filter_map(|slot| match slot {
+                    Slot::Live(node)
+                        if node
+                            .element()
+                            .is_some_and(Element::accessibility_name_candidate) =>
+                    {
+                        Some(node.id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            self.accessibility = Some(Box::new(AccessibilityTracking {
+                names,
+                ..Default::default()
+            }));
         }
     }
 
+    /// Live potential ID targets, labels, titles and dialogs. Connectivity
+    /// and tree order are resolved at projection, including after reparenting.
+    pub fn accessibility_name_candidates(&self) -> Option<&BTreeSet<NodeId>> {
+        self.accessibility.as_ref().map(|state| &state.names)
+    }
+
     pub fn accessibility_changes(&self) -> Option<&AccessibilityChanges> {
-        self.accessibility.as_deref()
+        self.accessibility.as_ref().map(|state| &state.changes)
     }
 
     pub fn take_accessibility_changes(&mut self) -> Option<AccessibilityChanges> {
-        self.accessibility.as_deref_mut().map(std::mem::take)
+        self.accessibility
+            .as_mut()
+            .map(|state| std::mem::take(&mut state.changes))
     }
 
     /// Whether the last applied batch changed what the document renders: a

@@ -131,7 +131,7 @@ then judged by the property tables above.
 
 ## Web APIs
 
-oxreact-dom defines 217 of the 1,015 interfaces, functions and
+oxreact-dom defines 218 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -148,7 +148,7 @@ and the full list follows it.
 
 | Area | In Chromium | Defined | Not defined |
 | --- | ---: | ---: | ---: |
-| [DOM](#dom) | 100 | 70 | 30 |
+| [DOM](#dom) | 100 | 71 | 29 |
 | [Events](#events) | 38 | 25 | 13 |
 | [CSSOM](#cssom) | 79 | 13 | 66 |
 | [Geometry](#geometry) | 22 | 10 | 12 |
@@ -158,7 +158,7 @@ and the full list follows it.
 | [Forms, editing](#forms-editing) | 30 | 16 | 14 |
 | [Window and navigation](#window-and-navigation) | 51 | 10 | 41 |
 | [Device and platform](#device-and-platform) | 192 | 5 | 187 |
-| **All** | **1,015** | **217** | **798** |
+| **All** | **1,015** | **218** | **797** |
 
 The runtime also leaves `__oxreact`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -169,13 +169,13 @@ with the GlobalShortcuts portal.
 
 ### DOM
 
-**Defined (70):** `AbortController`, `AbortSignal`, `AbstractRange`, `Attr`, `CharacterData`, `Comment`, `CustomElementRegistry`, `customElements`, `Document`, `document`, `DocumentFragment`, `DocumentType`, `DOMException`, `DOMImplementation`, `DOMParser`, `DOMTokenList`, `Element`, `HTMLAnchorElement`, `HTMLBaseElement`, `HTMLBodyElement`, `HTMLBRElement`, `HTMLCollection`, `HTMLDataElement`, `HTMLDivElement`, `HTMLDListElement`, `HTMLElement`, `HTMLHeadElement`, `HTMLHeadingElement`, `HTMLHRElement`, `HTMLHtmlElement`, `HTMLIFrameElement`, `HTMLLIElement`, `HTMLLinkElement`, `HTMLMenuElement`, `HTMLMetaElement`, `HTMLModElement`, `HTMLOListElement`, `HTMLParagraphElement`, `HTMLPreElement`, `HTMLQuoteElement`, `HTMLScriptElement`, `HTMLSlotElement`, `HTMLSpanElement`, `HTMLStyleElement`, `HTMLTableCaptionElement`, `HTMLTableCellElement`, `HTMLTableColElement`, `HTMLTableElement`, `HTMLTableRowElement`, `HTMLTableSectionElement`, `HTMLTemplateElement`, `HTMLTimeElement`, `HTMLTitleElement`, `HTMLUListElement`, `HTMLUnknownElement`, `MutationObserver`, `MutationRecord`, `NamedNodeMap`, `Node`, `NodeFilter()`, `NodeIterator`, `NodeList`, `NodeRange`, `Range`, `ShadowRoot`, `StaticRange`, `Text`, `TreeWalker`, `Window`, `XMLDocument`.
+**Defined (71):** `AbortController`, `AbortSignal`, `AbstractRange`, `Attr`, `CharacterData`, `Comment`, `CustomElementRegistry`, `customElements`, `Document`, `document`, `DocumentFragment`, `DocumentType`, `DOMException`, `DOMImplementation`, `DOMParser`, `DOMTokenList`, `Element`, `HTMLAnchorElement`, `HTMLBaseElement`, `HTMLBodyElement`, `HTMLBRElement`, `HTMLCollection`, `HTMLDataElement`, `HTMLDialogElement`, `HTMLDivElement`, `HTMLDListElement`, `HTMLElement`, `HTMLHeadElement`, `HTMLHeadingElement`, `HTMLHRElement`, `HTMLHtmlElement`, `HTMLIFrameElement`, `HTMLLIElement`, `HTMLLinkElement`, `HTMLMenuElement`, `HTMLMetaElement`, `HTMLModElement`, `HTMLOListElement`, `HTMLParagraphElement`, `HTMLPreElement`, `HTMLQuoteElement`, `HTMLScriptElement`, `HTMLSlotElement`, `HTMLSpanElement`, `HTMLStyleElement`, `HTMLTableCaptionElement`, `HTMLTableCellElement`, `HTMLTableColElement`, `HTMLTableElement`, `HTMLTableRowElement`, `HTMLTableSectionElement`, `HTMLTemplateElement`, `HTMLTimeElement`, `HTMLTitleElement`, `HTMLUListElement`, `HTMLUnknownElement`, `MutationObserver`, `MutationRecord`, `NamedNodeMap`, `Node`, `NodeFilter()`, `NodeIterator`, `NodeList`, `NodeRange`, `Range`, `ShadowRoot`, `StaticRange`, `Text`, `TreeWalker`, `Window`, `XMLDocument`.
 
-**Not defined (30):** `CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDialogElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `Trusted…` (6), `trustedTypes`, `WebKitMutationObserver`, `XMLSerializer`, `XPathEvaluator`, `XPathExpression`, `XPathResult`.
+**Not defined (29):** `CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `Trusted…` (6), `trustedTypes`, `WebKitMutationObserver`, `XMLSerializer`, `XPathEvaluator`, `XPathExpression`, `XPathResult`.
 
 <details><summary>Every name not defined in DOM</summary>
 
-`CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDialogElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `TrustedHTML`, `TrustedHTMLParserOptions`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory`, `trustedTypes`, `WebKitMutationObserver`, `XMLSerializer`, `XPathEvaluator`, `XPathExpression`, `XPathResult`
+`CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `TrustedHTML`, `TrustedHTMLParserOptions`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory`, `trustedTypes`, `WebKitMutationObserver`, `XMLSerializer`, `XPathEvaluator`, `XPathExpression`, `XPathResult`
 
 </details>
 
