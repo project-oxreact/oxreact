@@ -64,6 +64,11 @@ struct Args {
     /// OXREACT_RECORD_JOURNAL environment variable does the same.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["screenshot", "replay"])]
     record_journal: Option<PathBuf>,
+    /// Warn, through the page's console, when a layout read forces the engine
+    /// to lay out because the DOM just changed. OXREACT_FORCED_LAYOUT=1 does
+    /// the same.
+    #[arg(long, conflicts_with_all = ["screenshot", "replay"])]
+    forced_layout: bool,
     /// Replay a recorded journal without JavaScript and print a summary.
     #[arg(
         long,
@@ -94,6 +99,9 @@ impl Args {
             }
             if self.record_journal.is_some() || self.replay.is_some() {
                 return Err("this app was built with journal recording and replay disabled");
+            }
+            if self.forced_layout {
+                return Err("this app was built with forced-layout detection disabled");
             }
         }
         Ok(())
@@ -247,6 +255,8 @@ fn run(
     }
     // The environment variable is a developer hook like the flag, so a
     // runtime built with hooks disabled ignores it.
+    let forced_layout =
+        args.forced_layout || switch_on(policy, env::var_os("OXREACT_FORCED_LAYOUT"));
     let record_journal = record_target(
         args.record_journal.take(),
         policy,
@@ -298,6 +308,7 @@ fn run(
                 .as_deref()
                 .expect("clap requires --test-control"),
             record_journal.as_deref(),
+            forced_layout,
         )?;
     } else {
         run_window_detailed(
@@ -310,6 +321,7 @@ fn run(
                 exit_after_first_frame: args.exit_after_first_frame,
                 test_control: args.test_control,
                 record_journal,
+                forced_layout,
                 native,
             },
             args.activation,
@@ -330,6 +342,13 @@ fn run(
         })?;
     }
     Ok(())
+}
+
+/// Whether an environment switch is on. A runtime built with hooks disabled
+/// ignores it.
+fn switch_on(policy: RuntimeHooks, variable: Option<std::ffi::OsString>) -> bool {
+    policy != RuntimeHooks::Disabled
+        && variable.is_some_and(|value| !value.is_empty() && value != "0")
 }
 
 /// Where to record: the flag, else the environment variable. A runtime built
@@ -413,6 +432,7 @@ mod tests {
             vec!["app", "--headless", "--test-control", "endpoint"],
             vec!["app", "--record-journal", "session.oxjtap"],
             vec!["app", "--replay", "session.oxjtap"],
+            vec!["app", "--forced-layout"],
         ] {
             let args = Args::try_parse_from(argv).unwrap();
             assert!(args.validate_hooks(RuntimeHooks::Disabled).is_err());
@@ -443,6 +463,17 @@ mod tests {
             record_target(None, RuntimeHooks::Disabled, variable()),
             None
         );
+    }
+
+    #[test]
+    fn the_forced_layout_variable_is_ignored_when_hooks_are_disabled() {
+        for policy in [RuntimeHooks::Template, RuntimeHooks::Enabled] {
+            assert!(switch_on(policy, Some("1".into())));
+            assert!(!switch_on(policy, Some("0".into())));
+            assert!(!switch_on(policy, Some("".into())));
+            assert!(!switch_on(policy, None));
+        }
+        assert!(!switch_on(RuntimeHooks::Disabled, Some("1".into())));
     }
 
     #[test]

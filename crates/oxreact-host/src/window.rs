@@ -84,6 +84,8 @@ pub struct WindowRequest {
     pub test_control: Option<PathBuf>,
     /// Record the primary window's journal and frames to this file.
     pub record_journal: Option<PathBuf>,
+    /// Warn when a layout read forces the engine to lay out.
+    pub forced_layout: bool,
     /// An app runtime's native modules.
     pub native: Option<Arc<dyn NativeDispatcher>>,
 }
@@ -1003,6 +1005,7 @@ impl App {
                     self.request.test_control.as_ref().map(|_| stores.clone()),
                     system,
                     tap,
+                    self.request.forced_layout,
                 )
                 .inspect_err(|_| {
                     if let Some(native) = &native {
@@ -1722,6 +1725,7 @@ impl Threads {
         stores: Option<ControlStores>,
         system: WindowSystem,
         tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
+        forced_layout: bool,
     ) -> Result<Self, HostError> {
         // macOS and winit's Windows backend hand out the window's native
         // handle only on the main thread. Eagerly try the primary backend's
@@ -1801,6 +1805,7 @@ impl Threads {
                     native,
                     updater,
                     tap,
+                    forced_layout,
                 },
                 DocumentControl {
                     frame_demand: demand,

@@ -191,6 +191,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
                             native: None,
                             updater: false,
                             tap: None,
+                            forced_layout: false,
                         },
                         InitialViewport { tick, media },
                         false,

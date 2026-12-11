@@ -121,6 +121,8 @@ pub(crate) struct DocumentChannels {
     pub(crate) updater: bool,
     /// Records the top-level document for replay. A developer hook.
     pub(crate) tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
+    /// Warn when a layout read forces a layout. A developer hook.
+    pub(crate) forced_layout: bool,
 }
 
 pub(crate) struct DocumentControl {
@@ -147,6 +149,8 @@ pub(crate) struct HostRuntime {
     pub(crate) updater: Option<Arc<crate::updater::UpdaterService>>,
     /// Records the top-level document for replay. A developer hook.
     pub(crate) tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
+    /// Warn when a layout read forces a layout. A developer hook.
+    pub(crate) forced_layout: bool,
 }
 
 pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
@@ -256,6 +260,7 @@ pub(crate) fn runner<'pack>(
         native,
         updater,
         tap,
+        forced_layout,
     } = channels;
     let InitialViewport {
         tick: initial_tick,
@@ -313,6 +318,11 @@ pub(crate) fn runner<'pack>(
     };
     let sources = if updater {
         sources.with_updater()
+    } else {
+        sources
+    };
+    let sources = if forced_layout {
+        sources.with_forced_layout_detection()
     } else {
         sources
     };
@@ -467,6 +477,7 @@ pub(crate) fn run_packed(
             native: dispatcher,
             updater: has_updater,
             tap: runtime.tap,
+            forced_layout: runtime.forced_layout,
         },
         initial,
         runtime.test_control,
@@ -609,6 +620,7 @@ mod tests {
                 native: None,
                 updater: false,
                 tap: None,
+                forced_layout: false,
             },
             first,
             true,

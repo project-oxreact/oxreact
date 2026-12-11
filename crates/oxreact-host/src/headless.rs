@@ -45,14 +45,16 @@ use crate::{
 
 /// Run an offscreen document and serve the opted-in local test-control socket.
 pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result<(), HostError> {
-    run_headless_control_recorded(request, socket, None)
+    run_headless_control_recorded(request, socket, None, false)
 }
 
-/// [`run_headless_control`], recording the journal and frames to `record`.
+/// [`run_headless_control`], recording the journal and frames to `record` and
+/// warning about forced layouts when asked.
 pub fn run_headless_control_recorded(
     request: ScreenshotRequest,
     socket: &Path,
     record: Option<&Path>,
+    forced_layout: bool,
 ) -> Result<(), HostError> {
     crate::process_start();
     let viewport = screenshot_viewport(&request)?;
@@ -140,6 +142,7 @@ pub fn run_headless_control_recorded(
                         native: native.map(NativeRuntime::primary),
                         updater: None,
                         tap,
+                        forced_layout,
                     },
                     crate::document::DocumentControl {
                         frame_demand: demand,
