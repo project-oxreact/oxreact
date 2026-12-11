@@ -177,6 +177,24 @@ const scenarios = {
     return log;
   },
 
+  // A position: fixed box whose containing block is the viewport is not part of the root's
+  // scrollable overflow, however large; an absolute one with no positioned ancestor is.
+  async overflow() {
+    build(`<div style="height: 10px"></div><div id=f style="position: fixed; top: 0; left: 0; width: 540px; height: 420px"></div>`);
+    const root = document.documentElement;
+    const sizes = () => [root.clientWidth, root.clientHeight, root.scrollWidth, root.scrollHeight, window.innerWidth - root.clientWidth, window.innerHeight - root.clientHeight].join(",");
+    L("fixed larger than the window", sizes());
+    id("f").style.cssText = "position: fixed; inset: -4px; margin: 0; padding: 4px";
+    L("fixed, negative inset and padding", sizes());
+    id("f").style.cssText = "position: fixed; top: 0; left: 0; width: 100%; height: 100%";
+    L("fixed, window-sized", sizes());
+    id("f").style.cssText = "position: absolute; top: 0; left: 0; width: 540px; height: 420px";
+    L("absolute larger than the window", sizes());
+    id("f").style.cssText = "position: fixed; top: 0; left: 0; width: 540px; height: 420px";
+    L("fixed again", sizes());
+    return log;
+  },
+
   async dialogs() {
     build(`<div id=a popover class=sized style="inset: 10px auto auto 10px"></div>
       <div id=b popover=manual class=sized style="inset: 20px auto auto 20px"></div>
