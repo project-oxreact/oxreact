@@ -457,8 +457,8 @@ pub(crate) fn attach(
         runs.extend(p.runs(line_base, |bytes| {
             let i = flow
                 .sources
-                .partition_point(|s| s.byte as usize <= bytes.start)
-                .checked_sub(1)?;
+                .binary_search_by_key(&bytes.start, |s| s.byte as usize)
+                .ok()?;
             let first = &flow.sources[i];
             if !geometry.document.is_text(first.range.node)
                 || first.range.start_utf16 == first.range.end_utf16
