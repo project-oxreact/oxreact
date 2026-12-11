@@ -156,8 +156,10 @@ const scenarios = {
       <dialog id=d style="width: 100px; height: 60px; padding: 0; border: 0"></dialog>
       <dialog id=e style="width: 100px; height: 60px; padding: 0; border: 0"></dialog>
       <dialog id=pd popover class=sized></dialog>
+      <div id=o popover class=sized><button id=ob>b</button><dialog id=od></dialog></div>
+      <div id=n popover class=sized></div>
       <button id=before>before</button>`);
-    const state = () => ["a", "b", "pd"].filter(open).join(",") + "|" + ["d", "e"].filter((name) => id(name).open).join(",");
+    const state = () => ["a", "b", "pd", "o", "n"].filter(open).join(",") + "|" + ["d", "e"].filter((name) => id(name).open).join(",");
     const stackAt = (x, y) => document.elementsFromPoint(x, y).map((e) => e.id || e.tagName).slice(0, 3).join(",");
     const geometry = (name) => { const r = id(name).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(","); };
     id("a").showPopover(); id("b").showPopover();
@@ -175,6 +177,18 @@ const scenarios = {
     id("a").hidePopover(); id("b").hidePopover(); id("d").close(); id("e").close();
     attempt("modal show on a showing popover dialog", () => { id("pd").showPopover(); id("pd").showModal(); });
     attempt("popover on an open modal", () => { id("pd").hidePopover(); id("pd").removeAttribute("popover"); id("pd").showModal(); id("pd").setAttribute("popover", ""); id("pd").showPopover(); });
+    id("a").showPopover(); id("b").showPopover();
+    id("d").show();
+    L("show() closes the auto popovers", state(), id("d").open);
+    id("d").close(); id("b").hidePopover();
+    for (const modal of [false, true]) {
+      id("o").showPopover(); id("n").showPopover({ source: id("ob") });
+      modal ? id("od").showModal() : id("od").show();
+      L(modal ? "showModal() inside a popover" : "show() inside a popover", state(), id("od").open);
+      id("od").close(); id("o").hidePopover();
+    }
+    id("pd").close(); id("pd").showPopover(); id("pd").show();
+    L("show() on a popover dialog", state(), id("pd").open);
     L("end", state());
     return log;
   },
