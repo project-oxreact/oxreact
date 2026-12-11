@@ -46,6 +46,7 @@ impl DocumentRunner<'_> {
             (Action::ReplaceSelectedText, Some(ActionData::Value(_))) => "replaceSelectedText",
             _ => return Ok(()),
         };
+        let menu = self.live_menu().filter(|(_, id)| *id == target.document);
         let scale = self.window_viewport.tick.viewport.scale;
         let inset = self.bar_height();
         let Some(realm) = std::iter::once(&mut self.realm)
@@ -119,10 +120,16 @@ impl DocumentRunner<'_> {
                 Some(ActionData::NumericValue(value)) => v8::Number::new(scope, *value).into(),
                 _ => v8::undefined(scope).into(),
             };
+            let menu_callback = if menu.is_some() {
+                let global = scope.get_current_context().global(scope);
+                function(scope, global, "__oxreactWindowMenu")?.into()
+            } else {
+                v8::undefined(scope).into()
+            };
             call(
                 scope,
                 dispatch,
-                &[node.into(), method.into(), time.into(), data],
+                &[node.into(), method.into(), time.into(), data, menu_callback],
             )
             .map_err(js_error)?;
             if realm.is_active(scope) {
@@ -131,6 +138,9 @@ impl DocumentRunner<'_> {
             }
             Ok(())
         })?;
+        if let Some((handle, _)) = menu {
+            self.collect_menu_actions(handle)?;
+        }
         self.sync_frame_tree();
         self.shutdown.check()
     }
