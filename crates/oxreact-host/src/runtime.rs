@@ -18,7 +18,7 @@ use oxreact_types::pack::runtime_hooks::RuntimeHooks;
 
 use crate::{
     GpuAdapter, ScreenshotRequest, WindowRequest, error_dialog, render_headless,
-    run_headless_control,
+    run_headless_control_recorded,
     window::{WindowRunError, run_window_detailed},
 };
 
@@ -59,6 +59,24 @@ struct Args {
     /// Run an interactive test session without a window.
     #[arg(long, requires = "test_control", conflicts_with_all = ["screenshot", "exit_after_first_frame"])]
     headless: bool,
+    /// Record the session's journal and frames to this file, for
+    /// `oxreact replay`. The file holds the app's text and assets. The
+    /// OXREACT_RECORD_JOURNAL environment variable does the same.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["screenshot", "replay"])]
+    record_journal: Option<PathBuf>,
+    /// Replay a recorded journal without JavaScript and print a summary.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["input", "screenshot", "headless", "test_control", "exit_after_first_frame", "title"]
+    )]
+    replay: Option<PathBuf>,
+    /// With --replay, render the last frame to this PNG.
+    #[arg(long, value_name = "PNG", requires = "replay")]
+    replay_out: Option<PathBuf>,
+    /// With --replay, render every frame into this directory.
+    #[arg(long, value_name = "DIR", requires = "replay")]
+    replay_frames: Option<PathBuf>,
     /// Print the licences of the third-party software in this runtime, and so
     /// in every app built from it, then exit.
     #[arg(long, exclusive = true)]
@@ -73,6 +91,9 @@ impl Args {
             }
             if self.test_control.is_some() {
                 return Err("this app was built with --test-control disabled");
+            }
+            if self.record_journal.is_some() || self.replay.is_some() {
+                return Err("this app was built with journal recording and replay disabled");
             }
         }
         Ok(())
@@ -100,7 +121,10 @@ pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let automated = args.screenshot || args.test_control.is_some() || args.exit_after_first_frame;
+    let automated = args.screenshot
+        || args.test_control.is_some()
+        || args.exit_after_first_frame
+        || args.replay.is_some();
     match run(args, native, automated) {
         Ok(()) => match crate::requested_exit_code() {
             0 => ExitCode::SUCCESS,
@@ -206,12 +230,28 @@ fn bundle_pack(input: &Path) -> Option<PathBuf> {
 }
 
 fn run(
-    args: Args,
+    mut args: Args,
     native: Option<Arc<dyn NativeDispatcher>>,
     automated: bool,
 ) -> Result<(), RunError> {
-    args.validate_hooks(RuntimeHooks::current())
+    let policy = RuntimeHooks::current();
+    args.validate_hooks(policy)
         .map_err(|reason| RunError::Other(reason.into()))?;
+    if let Some(path) = args.replay.take() {
+        return replay(
+            &path,
+            args.replay_out,
+            args.replay_frames,
+            args.gpu_adapter.unwrap_or(GpuAdapter::Auto),
+        );
+    }
+    // The environment variable is a developer hook like the flag, so a
+    // runtime built with hooks disabled ignores it.
+    let record_journal = record_target(
+        args.record_journal.take(),
+        policy,
+        env::var_os("OXREACT_RECORD_JOURNAL"),
+    );
     if !args.activation.is_empty() && (args.headless || args.screenshot) {
         return Err(RunError::Other(
             "desktop activation requires a window".into(),
@@ -245,7 +285,7 @@ fn run(
         })?;
         fs::write(out, png)?;
     } else if args.headless {
-        run_headless_control(
+        run_headless_control_recorded(
             ScreenshotRequest {
                 input,
                 width: args.width.unwrap_or(800),
@@ -257,6 +297,7 @@ fn run(
             args.test_control
                 .as_deref()
                 .expect("clap requires --test-control"),
+            record_journal.as_deref(),
         )?;
     } else {
         run_window_detailed(
@@ -268,7 +309,7 @@ fn run(
                 gpu_adapter,
                 exit_after_first_frame: args.exit_after_first_frame,
                 test_control: args.test_control,
-                record_journal: None,
+                record_journal,
                 native,
             },
             args.activation,
@@ -291,6 +332,75 @@ fn run(
     Ok(())
 }
 
+/// Where to record: the flag, else the environment variable. A runtime built
+/// with hooks disabled ignores the variable; the flag is already rejected.
+fn record_target(
+    flag: Option<PathBuf>,
+    policy: RuntimeHooks,
+    variable: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    flag.or_else(|| {
+        variable
+            .filter(|value| !value.is_empty() && policy != RuntimeHooks::Disabled)
+            .map(PathBuf::from)
+    })
+}
+
+/// Replay a recording and print what it holds. A recording that was cut
+/// short is replayed up to the cut and then fails the command.
+fn replay(
+    path: &Path,
+    last: Option<PathBuf>,
+    all: Option<PathBuf>,
+    gpu_adapter: GpuAdapter,
+) -> Result<(), RunError> {
+    use crate::{ReplayFrames, ReplayRequest, replay_journal};
+    let frames = match (&last, &all) {
+        (_, Some(_)) => ReplayFrames::All,
+        (Some(_), None) => ReplayFrames::Last,
+        (None, None) => ReplayFrames::None,
+    };
+    if let Some(dir) = &all {
+        fs::create_dir_all(dir)?;
+    }
+    let output = replay_journal(ReplayRequest {
+        input: path.to_owned(),
+        frames,
+        gpu_adapter,
+        frames_dir: all,
+    })
+    .map_err(|error| RunError::Other(Box::new(error)))?;
+    if let (Some(png), Some(path)) = (&output.last_png, &last) {
+        fs::write(path, png)?;
+    }
+    let mut text = String::new();
+    let summary = &output.summary;
+    text.push_str(&format!(
+        "journal {} on {}: {} batches, {} records, {} frames\n",
+        summary.header.runtime_version,
+        summary.header.platform,
+        summary.batches,
+        summary.records,
+        summary.frames
+    ));
+    for line in &output.frames {
+        text.push_str(&format!(
+            "frame {}: {} fragments, {}x{} device pixels\n",
+            line.sequence, line.fragments, line.device[0], line.device[1]
+        ));
+    }
+    for gap in summary.gaps() {
+        text.push_str(&format!("note: {gap}\n"));
+    }
+    let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), text.as_bytes());
+    match &summary.cut {
+        Some(error) => Err(RunError::Other(
+            format!("the recording is cut short: {error}").into(),
+        )),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +411,8 @@ mod tests {
             vec!["app", "another.oxpak"],
             vec!["app", "--test-control", "endpoint"],
             vec!["app", "--headless", "--test-control", "endpoint"],
+            vec!["app", "--record-journal", "session.oxjtap"],
+            vec!["app", "--replay", "session.oxjtap"],
         ] {
             let args = Args::try_parse_from(argv).unwrap();
             assert!(args.validate_hooks(RuntimeHooks::Disabled).is_err());
@@ -310,6 +422,40 @@ mod tests {
         }
         let normal = Args::try_parse_from(["app"]).unwrap();
         assert!(normal.validate_hooks(RuntimeHooks::Disabled).is_ok());
+    }
+
+    #[test]
+    fn the_recording_variable_is_a_hook_like_the_flag() {
+        let variable = || Some("env.oxjtap".into());
+        for policy in [RuntimeHooks::Template, RuntimeHooks::Enabled] {
+            assert_eq!(
+                record_target(None, policy, variable()),
+                Some(PathBuf::from("env.oxjtap"))
+            );
+            assert_eq!(
+                record_target(Some("flag.oxjtap".into()), policy, variable()),
+                Some(PathBuf::from("flag.oxjtap")),
+                "the flag wins"
+            );
+            assert_eq!(record_target(None, policy, Some("".into())), None);
+        }
+        assert_eq!(
+            record_target(None, RuntimeHooks::Disabled, variable()),
+            None
+        );
+    }
+
+    #[test]
+    fn replay_stands_alone_and_recording_cannot_join_a_screenshot() {
+        assert!(Args::try_parse_from(["app", "--replay", "a", "--replay-out", "o.png"]).is_ok());
+        assert!(
+            Args::try_parse_from(["app", "--replay", "a", "--screenshot", "--out", "o"]).is_err()
+        );
+        assert!(Args::try_parse_from(["app", "--replay-out", "o.png"]).is_err());
+        assert!(
+            Args::try_parse_from(["app", "--record-journal", "a", "--screenshot", "--out", "o"])
+                .is_err()
+        );
     }
 
     #[test]
