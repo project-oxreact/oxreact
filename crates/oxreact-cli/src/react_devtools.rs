@@ -68,12 +68,14 @@ impl Endpoint {
             (Some(value.to_owned()), None)
         };
         let host = host.unwrap_or_else(|| "127.0.0.1".to_owned());
-        if host.is_empty()
-            || host.bytes().any(|b| {
-                !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'))
-            })
-        {
-            return Err(bad("the host has characters a host name cannot"));
+        if host.starts_with('[') {
+            // Already checked as an IPv6 address.
+        } else if host.contains([':', '[', ']']) {
+            return Err(bad(
+                "expected one HOST:PORT (an IPv6 address goes in brackets, as in [::1]:8097)",
+            ));
+        } else if !is_host_name(&host) {
+            return Err(bad("the host is not a host name or an IPv4 address"));
         }
         let port = match port {
             None => DEFAULT_PORT,
@@ -100,6 +102,25 @@ impl Endpoint {
     pub fn origin(&self) -> String {
         format!("ws://{}:{}", self.host, self.port)
     }
+}
+
+/// Whether `host` is an IPv4 address or a name made of dot-separated labels of
+/// letters, digits and hyphens that neither start nor end with a hyphen.
+fn is_host_name(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    let well_formed = labels.iter().all(|label| {
+        (1..=63).contains(&label.len())
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    });
+    // A name never ends in digits alone: that would be an IPv4 address.
+    let numeric = labels
+        .last()
+        .is_some_and(|label| label.bytes().all(|byte| byte.is_ascii_digit()));
+    well_formed && (!numeric || host.parse::<std::net::Ipv4Addr>().is_ok())
 }
 
 /// The backend found in an app's `node_modules`.
@@ -240,7 +261,30 @@ mod tests {
     #[test]
     fn a_bad_value_names_what_is_wrong() {
         for bad in [
-            "0", "70000", "host:x", "[::1", "[nope]:1", "a b", "a/b:1", ":8097",
+            "0",
+            "70000",
+            "host:x",
+            "[::1",
+            "[nope]:1",
+            "a b",
+            "a/b:1",
+            ":8097",
+            // More than one colon outside brackets is not HOST:PORT.
+            "127.0.0.1:8097:42",
+            "::1",
+            "::1:8097",
+            "a:b:8097",
+            // Brackets belong to IPv6 addresses alone.
+            "[127.0.0.1]:8097",
+            "host]:1",
+            "[host:1",
+            // Host names are dot-separated labels of letters, digits and hyphens.
+            "a..b:1",
+            ".local:1",
+            "-a.example:1",
+            "a-.example:1",
+            "999.1.1.1:1",
+            "1.2.3:1",
         ] {
             let error = Endpoint::parse(bad).unwrap_err().to_string();
             assert!(error.contains("--react-devtools"), "{bad}: {error}");
