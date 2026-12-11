@@ -616,7 +616,7 @@ impl CrashReports {
         let pid = process::id();
         let id = format!(
             "crash-{time}-{pid}-{}",
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            SEQUENCE.fetch_add(2, Ordering::Relaxed)
         );
         CrashReport {
             version: 1,
@@ -727,6 +727,25 @@ impl CrashReports {
         annotations: &Path,
         dump: tempfile::NamedTempFile,
     ) -> io::Result<()> {
+        self.publish_fault(pid, started_at, annotations, Some((thread_id, code, dump)))
+    }
+    /// Publish the native fault even when the monitor cannot produce a minidump.
+    #[doc(hidden)]
+    pub fn publish_minimal_fault(
+        &self,
+        pid: u32,
+        started_at: u64,
+        annotations: &Path,
+    ) -> io::Result<()> {
+        self.publish_fault(pid, started_at, annotations, None)
+    }
+    fn publish_fault(
+        &self,
+        pid: u32,
+        started_at: u64,
+        annotations: &Path,
+        dump: Option<(u32, u32, tempfile::NamedTempFile)>,
+    ) -> io::Result<()> {
         let dir = self.output_dir()?;
         let _lock = self.lock_store(dir)?;
         private_dir(dir)?;
@@ -743,9 +762,16 @@ impl CrashReports {
             }
             if owner == pid
                 && let Some(report) = self.read(&id)?
+                && report
+                    .process
+                    .run_started_at
+                    .is_none_or(|start| start == started_at)
                 && !report.recovered
                 && matches!(report.kind.as_str(), "v8-oom" | "v8-fatal")
             {
+                if dump.is_none() {
+                    return Ok(());
+                }
                 prior = Some(report);
                 break;
             }
@@ -754,7 +780,8 @@ impl CrashReports {
             version: 1,
             id: format!(
                 "crash-{time}-{pid}-{}",
-                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+                // Helpers and parent threads share the PID in the public ID.
+                SEQUENCE.fetch_add(2, Ordering::Relaxed) + 1
             ),
             kind: if cfg!(target_os = "linux") {
                 "signal"
@@ -777,14 +804,19 @@ impl CrashReports {
             },
             thread: CrashThread {
                 name: None,
-                kind: if cfg!(target_os = "linux") && thread_id == pid {
+                kind: if cfg!(target_os = "linux")
+                    && dump.as_ref().is_some_and(|(tid, _, _)| *tid == pid)
+                {
                     "main"
                 } else {
                     "unknown"
                 }
                 .into(),
             },
-            message: format!("Native crash {code:#x} on thread {thread_id}"),
+            message: dump.as_ref().map_or_else(
+                || "Native crash".into(),
+                |(tid, code, _)| format!("Native crash {code:#x} on thread {tid}"),
+            ),
             location: None,
             stack_pending: false,
             backtrace: String::new(),
@@ -796,6 +828,10 @@ impl CrashReports {
                 .unwrap_or_default(),
             minidump: None,
         });
+        let Some((_, _, dump)) = dump else {
+            report.backtrace = "Stack unavailable: native minidump could not be saved".into();
+            return self.publish_locked(&mut report, dir);
+        };
         let name = format!("{}.dmp", report.id);
         let output = dir.join(&name);
         dump.persist_noclobber(&output)?;
@@ -1098,6 +1134,40 @@ mod tests {
                 assert!(reports[0].backtrace.contains("0x"));
             }
         }
+    }
+
+    #[test]
+    fn minimal_native_fault_preserves_a_published_fatal_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reports");
+        let annotations = tmp.path().join("annotations");
+        fs::write(&annotations, br#"{"tag":"native"}"#).unwrap();
+        let store = test_store(&dir);
+        let (pid, start) = (process::id(), store.started_at());
+        store
+            .publish_minimal_fault(pid, start, &annotations)
+            .unwrap();
+        let ids = store.ids().unwrap();
+        let minimal = store.read(&ids[0]).unwrap().unwrap();
+        assert_eq!(minimal.process.run_started_at, Some(start));
+        assert_eq!(minimal.process.pid, pid);
+        assert_eq!(minimal.thread.kind, "unknown");
+        assert_eq!(minimal.extra["tag"], "native");
+        assert_eq!(minimal.message, "Native crash");
+        assert!(minimal.minidump.is_none());
+        assert!(!minimal.stack_pending);
+        store.acknowledge(&ids[0]).unwrap();
+        let mut fatal = store.capture("v8-fatal", "original location", Some("v8.cc:16"));
+        store.publish(&mut fatal).unwrap();
+        let before = fs::read(dir.join(format!("{}.json", fatal.id))).unwrap();
+        store
+            .publish_minimal_fault(pid, start, &annotations)
+            .unwrap();
+        assert_eq!(store.ids().unwrap(), vec![fatal.id.clone()]);
+        assert_eq!(
+            fs::read(dir.join(format!("{}.json", fatal.id))).unwrap(),
+            before
+        );
     }
 
     #[test]
