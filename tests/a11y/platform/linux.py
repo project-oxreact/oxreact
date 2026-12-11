@@ -166,6 +166,11 @@ def inspect_window(pid, *, events, chromium):
         field = observe("Display name", lambda: find_node(Atspi.Role.ENTRY, "Display name"))
         focus(field)
         observe("field focus signal", lambda: field in focused)
+        # AccessKit maps SetTextContents to the same SetValue action as UIA.
+        # Chromium 159's ATK text field does not implement EditableText.
+        if not chromium or "EditableText" in field.get_interfaces():
+            assert Atspi.EditableText.set_text_contents(field, "Robin"), "SetTextContents failed"
+            observe("edited field value", lambda: Atspi.Text.get_text(field, 0, -1) == "Robin")
         focused.clear()
         focus(button)
         observe("button focus signal", lambda: button in focused)
