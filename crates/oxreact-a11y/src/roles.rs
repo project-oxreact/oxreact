@@ -106,8 +106,22 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
         "aside" => Role::Complementary,
         "section" if named() => Role::Region,
         "form" if named() => Role::Form,
-        "header" => Role::Header,
-        "footer" => Role::Footer,
+        "header" | "footer" => {
+            let scoped =
+                std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n)).any(|n| {
+                    matches!(
+                        doc.html_element(n),
+                        Some("article" | "aside" | "main" | "nav" | "section")
+                    )
+                });
+            match (doc.html_element(id), scoped) {
+                (Some("header"), false) => Role::Banner,
+                (Some("footer"), false) => Role::ContentInfo,
+                (Some("header"), true) => Role::SectionHeader,
+                _ => Role::SectionFooter,
+            }
+        }
+
         "dialog" => Role::Dialog,
         "fieldset" => Role::Group,
         "iframe" => Role::Iframe,

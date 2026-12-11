@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Build the document's AccessKit subtree from the mirror and finalized layout.
 
+mod names;
+mod properties;
 mod roles;
+use names::Names;
 
 use oxreact_mirror::Document;
 use oxreact_types::{
@@ -24,7 +27,10 @@ fn excluded(doc: &Document, id: NodeId) -> bool {
         doc.html_element(id),
         Some("head" | "script" | "style" | "template")
     ) || doc.attribute_str(id, "inert").is_some()
-        || attr_true(doc, id, "aria-hidden")
+        || (attr_true(doc, id, "aria-hidden")
+            && !doc.focused().is_some_and(|focused| {
+                std::iter::successors(Some(focused), |&n| doc.flat_parent(n)).any(|n| n == id)
+            }))
         || doc
             .computed_style(id)
             .is_some_and(|css| css.get_display().is_none())
@@ -34,53 +40,19 @@ fn excluded(doc: &Document, id: NodeId) -> bool {
                 .is_some_and(|v| v.eq_ignore_ascii_case("hidden"))
 }
 
-fn content(doc: &Document, id: NodeId) -> String {
-    let mut text = String::new();
-    let mut stack = vec![id];
-    while let Some(next) = stack.pop() {
-        if excluded(doc, next) {
-            continue;
-        }
-        if doc.is_text(next) {
-            text.push_str(&String::from_utf16_lossy(
-                doc.text(next).unwrap_or_default(),
-            ));
-        } else {
-            stack.extend(doc.flat_children(next).iter().rev().copied());
-        }
-    }
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn properties(doc: &Document, id: NodeId, role: Role, base: &url::Url) -> Node {
+fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url::Url) -> Node {
     let attr = |name| doc.attribute_str(id, name);
     let tag = doc.html_element(id);
     let state = doc.control_state(id);
     let has = |bit: ElementState| state.bits() & bit.bits() != 0;
     let mut node = Node::new(role);
-    let name = attr("aria-label")
-        .filter(|v| !v.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            (role == Role::Image)
-                .then(|| attr("alt").map(str::to_owned))
-                .flatten()
-        })
-        .or_else(|| {
-            roles::name_from_content(role)
-                .then(|| content(doc, id))
-                .filter(|v| !v.is_empty())
-        })
-        .or_else(|| {
-            attr("title")
-                .or_else(|| attr("placeholder"))
-                .map(str::to_owned)
-        });
-    if let Some(name) = name {
+    let (name, used_title) = names.name(id, role);
+    if !name.is_empty() {
         node.set_label(name);
     }
-    if let Some(value) = attr("aria-description") {
-        node.set_description(value);
+    let description = names.description(id, used_title);
+    if !description.is_empty() {
+        node.set_description(description);
     }
     if let Some(value) = attr("id") {
         node.set_author_id(value);
@@ -176,25 +148,12 @@ fn properties(doc: &Document, id: NodeId, role: Role, base: &url::Url) -> Node {
             | Role::UrlInput
             | Role::MultilineTextInput
     ) {
-        let value = doc
-            .live_value(id)
-            .map(String::from_utf16_lossy)
-            .unwrap_or_else(|| {
-                if tag == Some("textarea") {
-                    content(doc, id)
-                } else {
-                    attr("value").unwrap_or_default().to_owned()
-                }
-            });
-        node.set_value(if role == Role::PasswordInput {
-            "•".repeat(value.encode_utf16().count())
-        } else {
-            value
-        });
+        node.set_value(names::control_value(doc, id));
         if !disabled && !readonly {
             node.add_action(Action::SetValue);
         }
     }
+    properties::apply(doc, id, &mut node);
     node
 }
 
@@ -212,7 +171,13 @@ pub fn build(
             .ok_or_else(|| EngineError::Resource("accessibility node IDs exhausted".into()))
     };
     let root = allocate(doc.root())?;
-    let mut nodes = vec![(root, Node::new(Role::RootWebArea))];
+    let names = Names::index(doc);
+    let mut web = Node::new(Role::RootWebArea);
+    if !names.title.is_empty() {
+        web.set_label(names.title.clone());
+    }
+    let mut nodes = vec![(root, web)];
+    let mut exposed = std::collections::BTreeMap::new();
     let mut stack: Vec<_> = doc
         .flat_children(doc.root())
         .iter()
@@ -220,6 +185,7 @@ pub fn build(
         .map(|&id| (id, 0, true))
         .collect();
     let mut focus = None;
+    let mut live_relevant = std::collections::BTreeMap::new();
     while let Some((id, parent, parent_visible)) = stack.pop() {
         if excluded(doc, id) {
             continue;
@@ -239,12 +205,15 @@ pub fn build(
                 node
             })
         } else if doc.html_element(id).is_some() || doc.is_svg_root(id) {
-            Some(properties(doc, id, role, base))
+            Some(properties(doc, &names, id, role, base))
         } else {
             None
         };
         if let Some(mut node) = node {
             let ax = allocate(id)?;
+            if let Some(v) = properties::relevant(doc, id) {
+                live_relevant.insert(ax, v);
+            }
             let rect = bounds(id);
             node.set_bounds(ax::Rect::new(
                 rect.origin.x.into(),
@@ -257,6 +226,7 @@ pub fn build(
             }
             nodes[parent].1.push_child(ax);
             children_parent = nodes.len();
+            exposed.insert(id, (ax, children_parent));
             nodes.push((ax, node));
         }
         if !matches!(doc.html_element(id), Some("textarea" | "input")) {
@@ -268,7 +238,119 @@ pub fn build(
             );
         }
     }
-    Ok(AccessibleDocument { root, focus, nodes })
+    let mut parents: std::collections::BTreeMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .flat_map(|(index, (_, node))| node.children().iter().map(move |&child| (child, index)))
+        .collect();
+    let mut claimed = std::collections::BTreeSet::new();
+    let mut order: Vec<_> = exposed
+        .iter()
+        .map(|(&id, &(_, index))| (index, id))
+        .collect();
+    order.sort_unstable();
+    // Native selects expose their displayed option label, including the
+    // initial default selection before the first live form-state journal.
+    let mut options = std::collections::BTreeMap::<_, Vec<usize>>::new();
+    for &(index, id) in &order {
+        if doc.html_element(id) == Some("option")
+            && let Some(select) =
+                std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n))
+                    .find(|&n| doc.html_element(n) == Some("select"))
+        {
+            options.entry(select).or_default().push(index);
+        }
+    }
+    for (select, options) in options {
+        let Some(&(_, index)) = exposed.get(&select) else {
+            continue;
+        };
+        if nodes[index].1.role() != Role::ComboBox {
+            continue;
+        }
+        let chosen = options
+            .iter()
+            .copied()
+            .rfind(|&i| nodes[i].1.is_selected() == Some(true))
+            .or_else(|| {
+                doc.live_value(select)
+                    .is_none()
+                    .then(|| options.iter().copied().find(|&i| !nodes[i].1.is_disabled()))
+                    .flatten()
+            });
+        for i in options {
+            nodes[i].1.set_selected(chosen == Some(i));
+        }
+        let value = chosen
+            .and_then(|i| nodes[i].1.label())
+            .unwrap_or_default()
+            .to_owned();
+        nodes[index].1.set_value(value);
+    }
+    for (index, id) in order {
+        let resolve = |target: NodeId| exposed.get(&target).map(|&(ax, _)| ax);
+        let targets = |attr| {
+            names
+                .targets(id, attr)
+                .into_iter()
+                .filter_map(resolve)
+                .collect::<Vec<_>>()
+        };
+        let labels = if doc.attribute_str(id, "aria-labelledby").is_some() {
+            targets("aria-labelledby")
+        } else {
+            names
+                .labels(id)
+                .iter()
+                .copied()
+                .filter_map(resolve)
+                .collect()
+        };
+        if !labels.is_empty() {
+            nodes[index].1.set_labelled_by(labels);
+        }
+        let described = targets("aria-describedby");
+        if !described.is_empty() {
+            nodes[index].1.set_described_by(described);
+        }
+        let controls = targets("aria-controls");
+        if !controls.is_empty() {
+            nodes[index].1.set_controls(controls);
+        }
+        if let Some(target) = targets("aria-activedescendant").first() {
+            nodes[index].1.set_active_descendant(*target);
+        }
+        for owned in targets("aria-owns") {
+            let Some(&old_parent) = parents.get(&owned) else {
+                continue;
+            };
+            if claimed.contains(&owned)
+                || std::iter::successors(Some(index), |&p| parents.get(&nodes[p].0).copied())
+                    .any(|p| nodes[p].0 == owned)
+            {
+                continue;
+            }
+            claimed.insert(owned);
+            if old_parent != index {
+                let children = nodes[old_parent]
+                    .1
+                    .children()
+                    .iter()
+                    .copied()
+                    .filter(|&n| n != owned)
+                    .collect::<Vec<_>>();
+                nodes[old_parent].1.set_children(children);
+                nodes[index].1.push_child(owned);
+                parents.insert(owned, index);
+            }
+        }
+    }
+    Ok(AccessibleDocument {
+        root,
+        focus,
+        nodes,
+        live_relevant,
+    })
 }
 
 #[cfg(test)]

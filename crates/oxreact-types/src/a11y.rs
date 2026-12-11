@@ -57,6 +57,8 @@ pub struct AccessibleDocument {
     pub root: NodeId,
     pub focus: Option<NodeId>,
     pub nodes: Vec<(NodeId, accesskit::Node)>,
+    /// Effective ARIA live-event classes for inspection. AccessKit has no matching property.
+    pub live_relevant: BTreeMap<NodeId, String>,
 }
 
 /// Identity on the document thread. A DOM identity includes the document and
