@@ -276,7 +276,9 @@ jobs:
       ${{ !cancelled() && needs.native-consumer.result == 'success' &&
           (needs.source-assets.result == 'success' || needs.source-assets.result == 'skipped') &&
           (needs.crates.result == 'success' || needs.crates.result == 'skipped') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # npm accepts provenance and trusted publishing only from GitHub-hosted
+    # runners, so this job stays off Blacksmith.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
