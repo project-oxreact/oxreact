@@ -19,6 +19,7 @@ clap = { version = "4", features = ["derive"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 oxreact-assets = { version = "=0.5.2", path = "../oxreact-assets" }
 oxreact-compositor = { version = "=0.5.2", path = "../oxreact-compositor" }
+oxreact-journal.workspace = true
 oxreact-js = { version = "=0.5.2", path = "../oxreact-js" }
 oxreact-layout = { version = "=0.5.2", path = "../oxreact-layout" }
 oxreact-net = { version = "=0.5.2", path = "../oxreact-net" }

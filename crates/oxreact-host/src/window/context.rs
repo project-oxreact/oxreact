@@ -365,6 +365,7 @@ mod tests {
                 canvas: None,
                 native: None,
                 updater: false,
+                tap: None,
             },
             tick(),
             true,

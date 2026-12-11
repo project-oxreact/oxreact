@@ -169,6 +169,24 @@ impl RenderPipeline {
         let _ = request.reply.send(pixels);
     }
 
+    /// Adopt the newest commit without a renderer, for tests that compare
+    /// what the painter built. It drains the resource stream, so a renderer
+    /// that needs the resources must not follow.
+    #[cfg(test)]
+    pub(crate) fn adopt_without_renderer(
+        &mut self,
+        viewport: oxreact_types::render::Viewport,
+    ) -> Option<&CommittedFrame> {
+        let applied = self
+            .receiver
+            .try_iter()
+            .last()
+            .map(|message| message.seq)
+            .unwrap_or_default();
+        self.compositor.adopt_latest(viewport, applied)?;
+        self.compositor.current()
+    }
+
     pub fn current(&self) -> Option<&CommittedFrame> {
         self.compositor.current()
     }

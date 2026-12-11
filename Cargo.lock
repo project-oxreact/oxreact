@@ -3474,6 +3474,7 @@ dependencies = [
  "oxreact-cli",
  "oxreact-compositor",
  "oxreact-gpu",
+ "oxreact-journal",
  "oxreact-js",
  "oxreact-layout",
  "oxreact-native",

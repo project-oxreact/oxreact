@@ -1766,6 +1766,7 @@ impl Threads {
                     window: window_sink,
                     native,
                     updater,
+                    tap: None,
                 },
                 DocumentControl {
                     frame_demand: demand,
