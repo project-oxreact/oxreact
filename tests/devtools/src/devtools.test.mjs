@@ -76,6 +76,7 @@ test("props, state and hooks are read, and follow the page", options, async () =
     assert.deepEqual(first.value.hooks.data.map((hook) => [hook.name, hook.value]), [
       ["State", 0],
       ["State", 0],
+      ["State", false],
     ]);
     assert.equal(first.value.rendererPackageName, "react-dom");
     assert.match(first.value.rendererVersion, /^19\./);
@@ -90,7 +91,7 @@ test("props, state and hooks are read, and follow the page", options, async () =
     await driver.click("#inc");
     await until(async () => (await driver.queryText("#inc")) === "count 1", "the click to render");
     const after = await frontend.inspect(app);
-    assert.deepEqual(after.value.hooks.data.map((hook) => hook.value), [1, 0]);
+    assert.deepEqual(after.value.hooks.data.map((hook) => hook.value), [1, 0, false]);
     assert.deepEqual((await frontend.inspect(tag)).value.props.data, { text: "seen 1" });
   } finally {
     await session.close();
