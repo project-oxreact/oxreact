@@ -249,6 +249,9 @@ test(
       const directory = await query(driver, `${api}.directory()`);
       const file = path.join(directory, report.minidump);
       const dump = fs.readFileSync(file);
+      console.log(`minidump bytes: ${dump.length}`);
+      assert.ok(dump.length <= 64 * 1024 * 1024);
+      if (process.platform === "win32") assert.equal(dump.readBigUInt64LE(24), 0n, "MiniDumpNormal");
       assert.equal(dump.toString("ascii", 0, 4), "MDMP");
       const count = dump.readUInt32LE(8),
         table = dump.readUInt32LE(12);

@@ -464,6 +464,7 @@ impl Server {
                 let mut writer =
                     minidump_writer::minidump_writer::MinidumpWriterConfig::new(crash_context.inner.pid, crash_context.inner.tid);
 
+                writer.set_minidump_size_limit(64 * 1024 * 1024);
                 writer.set_crash_context(crash_context);
                 let result = writer.write(&mut minidump_file);
             } else if #[cfg(target_os = "windows")] {

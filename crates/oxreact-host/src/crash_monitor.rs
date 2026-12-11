@@ -227,8 +227,18 @@ impl ServerHandler for Handler {
         let status = match result {
             Ok(()) => minidumper::Publication::Dump,
             Err(e) => {
-                eprintln!("oxreact: could not save native crash: {e}");
-                minidumper::Publication::Failed
+                eprintln!("oxreact: could not save native dump: {e}");
+                drop(self.pending.lock().unwrap().take());
+                match self
+                    .store
+                    .publish_minimal_fault(self.pid, self.started_at, &self.annotations)
+                {
+                    Ok(()) => minidumper::Publication::Minimal,
+                    Err(error) => {
+                        eprintln!("oxreact: could not publish minimal native report: {error}");
+                        minidumper::Publication::Failed
+                    }
+                }
             }
         };
         (LoopAction::Exit, status)
@@ -313,5 +323,44 @@ impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.0.join("annotations.json"));
         let _ = fs::remove_dir(self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_dump_is_deleted_and_acknowledged_as_a_minimal_report() {
+        let root = tempfile::tempdir().unwrap();
+        let app = CrashApp {
+            name: "fixture".into(),
+            identifier: "test.limit".into(),
+            version: None,
+        };
+        let store = CrashReports::new(Some(root.path().to_owned()), app.clone(), Instant::now());
+        let temp = NamedTempFile::new_in(store.prepare_directory().unwrap()).unwrap();
+        let path = temp.path().to_owned();
+        let file = temp.reopen().unwrap();
+        file.set_len(MAX_DUMP + 1).unwrap();
+        let handler = Handler {
+            started_at: store.started_at(),
+            store,
+            pid: std::process::id(),
+            annotations: root.path().join("annotations.json"),
+            pending: Mutex::new(Some(temp)),
+        };
+        let (_, status) = handler.publish(Ok(minidumper::MinidumpBinary {
+            file,
+            path: path.clone(),
+            contents: None,
+        }));
+        assert_eq!(status, minidumper::Publication::Minimal);
+        assert!(!path.exists());
+        drop(handler);
+        let reader = CrashReports::new(Some(root.path().to_owned()), app, Instant::now());
+        let reports = reader.pending().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].minidump.is_none());
     }
 }

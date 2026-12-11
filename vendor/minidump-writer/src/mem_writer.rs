@@ -36,14 +36,20 @@ macro_rules! size {
     };
 }
 
+pub const MAX_DUMP_BYTES: usize = 64 * 1024 * 1024;
+
 pub struct Buffer {
+    limit: usize,
+    pub(crate) exceeded: bool,
     inner: Vec<u8>,
 }
 
 impl Buffer {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
-            inner: Vec::with_capacity(cap),
+            inner: Vec::with_capacity(cap.min(MAX_DUMP_BYTES)),
+            limit: MAX_DUMP_BYTES,
+            exceeded: false,
         }
     }
 
@@ -52,12 +58,24 @@ impl Buffer {
         self.inner.len() as u64
     }
 
-    #[inline]
-    #[must_use]
-    fn reserve(&mut self, len: usize) -> usize {
+    fn end(&mut self, start: usize, len: usize) -> Result<usize, scroll::Error> {
+        if !self.exceeded && let Some(end) = start.checked_add(len).filter(|end| *end <= self.limit) {
+            if end > self.inner.capacity() {
+                let capacity = self.inner.capacity().saturating_mul(2).max(end).min(self.limit);
+                self.inner.reserve_exact(capacity - self.inner.len());
+            }
+            Ok(end)
+        } else {
+            self.exceeded = true;
+            Err(scroll::Error::BadInput { size: len, msg: "minidump exceeds capture budget" })
+        }
+    }
+
+    fn reserve(&mut self, count: usize, size: usize) -> WriteResult<usize> {
         let mark = self.inner.len();
-        self.inner.resize(self.inner.len() + len, 0);
-        mark
+        let end = self.end(mark, count.saturating_mul(size))?;
+        self.inner.resize(end, 0);
+        Ok(mark)
     }
 
     #[inline]
@@ -75,10 +93,9 @@ impl Buffer {
         E: From<scroll::Error>,
     {
         let to_write = size!(N);
-        let remainder = self.inner.len() - offset;
-        if remainder < to_write {
-            self.inner
-                .resize(self.inner.len() + to_write - remainder, 0);
+        let end = self.end(offset, to_write)?;
+        if end > self.inner.len() {
+            self.inner.resize(end, 0);
         }
 
         let dst = &mut self.inner[offset..offset + to_write];
@@ -87,7 +104,9 @@ impl Buffer {
 
     #[inline]
     pub fn write_all(&mut self, buffer: &[u8]) {
-        self.inner.extend_from_slice(buffer);
+        if self.end(self.inner.len(), buffer.len()).is_ok() {
+            self.inner.extend_from_slice(buffer);
+        }
     }
 }
 
@@ -132,7 +151,7 @@ where
     /// Create a slot for a type T in the buffer, we can fill later with real values.
     pub fn alloc(buffer: &mut Buffer) -> WriteResult<Self> {
         let size = size!(T);
-        let position = buffer.reserve(size) as u32;
+        let position = buffer.reserve(1, size)? as u32;
 
         Ok(Self {
             position,
@@ -184,7 +203,7 @@ where
 {
     pub fn alloc_from_array(buffer: &mut Buffer, array: &[T]) -> WriteResult<Self> {
         let array_size = array.len();
-        let position = buffer.reserve(array_size * size!(T));
+        let position = buffer.reserve(array_size, size!(T))?;
 
         for (idx, val) in array.iter().enumerate() {
             buffer.write_at(position + idx * size!(T), *val)?;
@@ -213,7 +232,7 @@ where
         let iter = iter.into_iter();
         let array_size = iter.len();
         let size = size!(T);
-        let position = buffer.reserve(array_size * size);
+        let position = buffer.reserve(array_size, size)?;
 
         for (idx, val) in iter.enumerate() {
             buffer.write_at(position + idx * size, val)?;
@@ -230,7 +249,7 @@ where
     /// This function fills it with `Default::default()`, which is less performant than
     /// using uninitialized memory, but safe.
     pub fn alloc_array(buffer: &mut Buffer, array_size: usize) -> WriteResult<Self> {
-        let position = buffer.reserve(array_size * size!(T));
+        let position = buffer.reserve(array_size, size!(T))?;
 
         Ok(Self {
             position: position as u32,
@@ -286,4 +305,18 @@ pub fn write_string_to_location(
     location.data_size += text_section.location().data_size;
 
     Ok(location)
+}
+
+#[cfg(test)]
+#[test]
+fn rejects_oversize_minidumps_before_growing_the_buffer() {
+    let mut buffer = Buffer::with_capacity(0);
+    buffer.limit = 8;
+    buffer.write_all(&[1; 8]);
+    buffer.write_all(&[2]);
+    assert!(buffer.exceeded);
+    assert_eq!(&*buffer, &[1; 8]);
+    let mut buffer = Buffer::with_capacity(0);
+    assert!(buffer.reserve(usize::MAX, 2).is_err());
+    assert!(buffer.is_empty());
 }

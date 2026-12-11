@@ -98,6 +98,9 @@ where
         buffer: &mut DumpBuf,
         dirent: Option<MDRawDirectory>,
     ) -> std::result::Result<(), FileWriterError> {
+        if buffer.exceeded {
+            return Err(Error::new(std::io::ErrorKind::FileTooLarge, "minidump exceeds capture budget").into());
+        }
         if let Some(dirent) = dirent {
             self.dump_dir_entry(buffer, dirent)?;
         }
