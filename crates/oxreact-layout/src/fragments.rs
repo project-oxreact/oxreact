@@ -367,7 +367,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             bottom: layout_border.bottom - gutter.bottom,
         };
         let padding = edges(layout.padding);
-        self.margins.insert(id, edges(layout.margin));
+        let margin = edges(layout.margin);
+        self.margins.insert(id, margin);
         let scrollport = inset(rect, layout_border);
         let content_box = inset(scrollport, padding);
         let overflow_rect = self.tree.overflow_rect(node);
@@ -598,6 +599,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 border_box: rect,
                 padding,
                 border,
+                margin,
                 first_baseline: baseline.first.map(|baseline| origin.y + baseline),
                 last_baseline: baseline.last.map(|baseline| origin.y + baseline),
                 scrollable_overflow: overflow,
@@ -1173,6 +1175,7 @@ fn simple_fragment(
         border_box: rect,
         border: Edges::default(),
         padding: Edges::default(),
+        margin: Edges::default(),
         first_baseline: Some(baseline),
         last_baseline: Some(baseline),
         scrollable_overflow: rect,

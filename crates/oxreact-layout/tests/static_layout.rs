@@ -9,8 +9,8 @@ use oxreact_types::{
     NodeId, Rect, Size,
     engine::{DecodedBatch, DocumentEngine},
     fragment::{
-        BackgroundImage, DecorationKind, DecorationStyle, Fragment, FragmentContent, FragmentKind,
-        FragmentTree, PaintColor,
+        BackgroundImage, DecorationKind, DecorationStyle, Edges, Fragment, FragmentContent,
+        FragmentKind, FragmentTree, PaintColor,
     },
     journal::{AtomKind, Opcode},
     pack::{
@@ -855,6 +855,57 @@ fn paints_both_slices_of_a_wrapped_inline_box() {
         slices
             .iter()
             .all(|node| node.style.art.background_color == PaintColor::srgb(1.0, 1.0, 0.0, 1.0))
+    );
+}
+
+#[test]
+fn fragments_carry_their_used_margins() {
+    let mut fixture = Fixture::new(
+        "
+        body { margin: 0; font: 20px/24px monospace }
+        #a { margin: 5px 7px 9px 11px; width: 100px; height: 30px; padding: 2px; border: 3px solid }
+        #b { margin: 0 auto; width: 100px; height: 10px }
+        #c { position: absolute; top: 0; left: 0; margin: 4px; width: 10px; height: 10px }
+    ",
+    );
+    let a = fixture.element(BODY, "div", &[("id", "a")]);
+    let b = fixture.element(BODY, "div", &[("id", "b")]);
+    let c = fixture.element(BODY, "div", &[("id", "c")]);
+
+    let tree = layout(&fixture.pack());
+    let margin = |owner| find(&tree, owner).margin;
+    // Declared lengths come through per side, in physical order.
+    let a_margin = margin(a);
+    assert_eq!(
+        [a_margin.top, a_margin.right, a_margin.bottom, a_margin.left],
+        [5.0, 7.0, 9.0, 11.0]
+    );
+    // The margin is outside the border box: the box starts at the left margin.
+    assert_eq!(find(&tree, a).border_box.origin.x, 11.0);
+    // `auto` resolves to the used value, not zero.
+    let b_margin = margin(b);
+    assert_eq!(b_margin.left, b_margin.right);
+    assert!(
+        b_margin.left > 0.0,
+        "auto margins are resolved: {b_margin:?}"
+    );
+    assert_eq!(b_margin.top, 0.0);
+    // Out-of-flow boxes keep theirs.
+    assert_eq!(
+        margin(c),
+        Edges {
+            top: 4.0,
+            right: 4.0,
+            bottom: 4.0,
+            left: 4.0
+        }
+    );
+    // Anonymous and text fragments have none.
+    assert!(
+        tree.nodes
+            .values()
+            .filter(|fragment| !matches!(fragment.kind, FragmentKind::Box | FragmentKind::Replaced))
+            .all(|fragment| fragment.margin == Edges::default())
     );
 }
 

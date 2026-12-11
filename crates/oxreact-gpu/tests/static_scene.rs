@@ -207,6 +207,7 @@ fn fragment(
         border_box: rect,
         padding: Edges::default(),
         border: Edges::default(),
+        margin: Edges::default(),
         first_baseline: None,
         last_baseline: None,
         scrollable_overflow: rect,
