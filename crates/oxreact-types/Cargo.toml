@@ -9,8 +9,12 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+accesskit.workspace = true
 crc32fast = "1.5"
 oxreact-native = { version = "=0.5.2", path = "../oxreact-native", default-features = false }
+
+[dev-dependencies]
+accesskit_consumer.workspace = true
 
 [lints]
 workspace = true

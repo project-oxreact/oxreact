@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a11y;
 pub mod engine;
 pub mod fragment;
 pub mod geometry;
