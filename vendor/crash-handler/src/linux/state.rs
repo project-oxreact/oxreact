@@ -260,7 +260,10 @@ pub unsafe fn install_handlers() {
     }
 }
 
-pub(super) fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<(), Error> {
+pub(super) fn attach(
+    on_crash: Box<dyn crate::CrashEvent>,
+    dump_process: Option<u32>,
+) -> Result<(), Error> {
     let mut registration = registration().ok_or(Error::HandlerAlreadyInstalled)?;
     if registration.handler.is_some() {
         return Err(Error::HandlerAlreadyInstalled);
@@ -272,7 +275,10 @@ pub(super) fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<(), Error> 
         install_handlers();
     }
 
-    *registration.handler = Some(HandlerInner::new(on_crash));
+    *registration.handler = Some(HandlerInner {
+        handler: on_crash,
+        dump_process,
+    });
 
     Ok(())
 }
@@ -465,13 +471,6 @@ pub(super) struct HandlerInner {
 
 impl HandlerInner {
     #[inline]
-    pub(super) fn new(handler: Box<dyn crate::CrashEvent>) -> Self {
-        Self {
-            handler,
-            dump_process: None,
-        }
-    }
-
     pub(super) unsafe fn handle_signal(
         &self,
         info: &mut libc::siginfo_t,

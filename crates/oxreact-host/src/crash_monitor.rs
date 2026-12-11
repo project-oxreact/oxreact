@@ -270,11 +270,12 @@ fn attach(store: &'static CrashReports, shutdown: Arc<OnceLock<Instant>>) -> io:
     if shutdown.get().is_some() {
         return Err(io::Error::from(io::ErrorKind::Interrupted));
     }
-    let handler = CrashHandler::attach(Box::new(crate::crash_signal::Event(client)))
-        .map_err(io::Error::other)?;
+    let event = Box::new(crate::crash_signal::Event(client));
     #[cfg(target_os = "linux")]
-    handler.set_ptracer(Some(monitor.child.lock().unwrap().id()));
-    monitor.handler = Some(handler);
+    let handler = CrashHandler::attach_with_ptracer(event, monitor.child.lock().unwrap().id());
+    #[cfg(not(target_os = "linux"))]
+    let handler = CrashHandler::attach(event);
+    monitor.handler = Some(handler.map_err(io::Error::other)?);
     Ok(monitor)
 }
 
@@ -486,5 +487,17 @@ mod tests {
         let reports = reader.pending().unwrap();
         assert_eq!(reports.len(), 1);
         assert!(reports[0].minidump.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helper_registration_rejects_the_any_ptracer_sentinel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ipc");
+        let _server = Server::with_name(path.as_path().into()).unwrap();
+        let client = Client::with_name(path.as_path().into()).unwrap();
+        let event = Box::new(crate::crash_signal::Event(client));
+        assert!(matches!(CrashHandler::attach_with_ptracer(event, u32::MAX),
+            Err(crash_handler::Error::Io(e)) if e.kind() == io::ErrorKind::InvalidInput));
     }
 }

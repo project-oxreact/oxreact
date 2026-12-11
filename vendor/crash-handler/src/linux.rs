@@ -40,7 +40,19 @@ impl CrashHandler {
     /// or is a symptom of the original signal. This includes doing heap
     /// allocations from the same allocator as the crashing code.
     pub fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<Self, Error> {
-        state::attach(on_crash)?;
+        state::attach(on_crash, None)?;
+        Ok(Self)
+    }
+
+    /// Register the crash callback with a specific helper from its first invocation.
+    pub fn attach_with_ptracer(
+        on_crash: Box<dyn crate::CrashEvent>,
+        pid: u32,
+    ) -> Result<Self, Error> {
+        if !(1..=i32::MAX as u32).contains(&pid) {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
+        }
+        state::attach(on_crash, Some(pid))?;
         Ok(Self)
     }
 
