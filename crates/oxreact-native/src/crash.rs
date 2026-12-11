@@ -16,14 +16,52 @@ use std::{
     sync::{
         Mutex, Once, OnceLock,
         atomic::{AtomicU64, Ordering},
+        mpsc,
     },
     thread,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const LIMIT: usize = 65536;
 const COUNT: usize = 20;
 static REPORTS: OnceLock<CrashReports> = OnceLock::new();
+// A failing thread only waits for local symbol and filesystem work up to this
+// deadline. Recovery updates use the same FIFO so they follow publication.
+const WRITE_BUDGET: Duration = Duration::from_secs(3);
+type Job = Box<dyn FnOnce() + Send>;
+static WRITER: OnceLock<io::Result<mpsc::SyncSender<Job>>> = OnceLock::new();
+
+fn submit(job: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
+    let writer = WRITER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::sync_channel::<Job>(32);
+            thread::Builder::new()
+                .name("oxreact-crash-writer".into())
+                .spawn(move || {
+                    RECORDING.set(true);
+                    for job in rx {
+                        job();
+                    }
+                })?;
+            Ok(tx)
+        })
+        .as_ref()
+        .map_err(io::Error::other)?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    writer
+        .try_send(Box::new(move || {
+            let _ = tx.send(job());
+        }))
+        .map_err(|_| io::Error::other("crash writer unavailable"))?;
+    match rx.recv_timeout(WRITE_BUDGET) {
+        Ok(result) => result,
+        // Already queued. If the app recovers, it may now mark this ID as
+        // recovered before the writer has finished the original report.
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other("crash writer stopped")),
+    }
+}
+
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
@@ -278,7 +316,7 @@ impl CrashReports {
     }
     #[doc(hidden)]
     pub fn record(
-        &self,
+        &'static self,
         kind: &str,
         message: &str,
         location: Option<&str>,
@@ -286,6 +324,19 @@ impl CrashReports {
         if self.directory.is_none() {
             return Ok(None);
         }
+        let (report, trace) = self.capture(kind, message, location);
+        let id = report.id.clone();
+        submit(move || self.finish(report, trace))?;
+        Ok(Some(id))
+    }
+    // Capture the failing thread's identity and raw stack on that thread.
+    // Resolving symbols and accessing the executable or disk can block.
+    fn capture(
+        &self,
+        kind: &str,
+        message: &str,
+        location: Option<&str>,
+    ) -> (CrashReport, Backtrace) {
         let current = thread::current();
         let name = current.name();
         let time = now();
@@ -294,11 +345,9 @@ impl CrashReports {
             "crash-{time}-{pid}-{}",
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
-        let mut trace = LimitedText(String::new());
-        let _ = write!(trace, "{:#}", Backtrace::force_capture());
-        let mut report = CrashReport {
+        let report = CrashReport {
             version: 1,
-            id: id.clone(),
+            id,
             kind: kind.into(),
             time,
             app: self.app.clone(),
@@ -306,7 +355,7 @@ impl CrashReports {
                 version: env!("CARGO_PKG_VERSION").into(),
                 os: env::consts::OS.into(),
                 arch: env::consts::ARCH.into(),
-                build_id: build_id(),
+                build_id: None,
             },
             process: CrashProcess {
                 pid,
@@ -321,14 +370,20 @@ impl CrashReports {
             },
             message: self.clean(message, 2048),
             location: location.map(|v| self.clean(v, 1024)),
-            backtrace: self.clean(&trace.0, 24576),
+            backtrace: String::new(),
             window: WINDOW.with_borrow(|window| window.clone()),
             recovered: false,
             extra: self.extra.try_lock().map(|e| e.clone()).unwrap_or_default(),
             minidump: None,
         };
-        self.publish(&mut report)?;
-        Ok(Some(id))
+        (report, Backtrace::force_capture())
+    }
+    fn finish(&self, mut report: CrashReport, trace: Backtrace) -> io::Result<()> {
+        let mut text = LimitedText(String::new());
+        let _ = write!(text, "{trace:#}");
+        report.backtrace = self.clean(&text.0, 24576);
+        report.runtime.build_id = build_id();
+        self.publish(&mut report)
     }
     fn publish(&self, report: &mut CrashReport) -> io::Result<()> {
         // Escaped control characters can expand sixfold in JSON.
@@ -559,10 +614,14 @@ pub fn take_panic_id() -> Option<String> {
 pub fn mark_recovered(id: Option<String>) {
     if let Some(id) = id
         && let Some(reports) = current()
-        && let Ok(Some(mut report)) = reports.read(&id)
     {
-        report.recovered = true;
-        let _ = reports.write(&report);
+        let _ = submit(move || {
+            if let Some(mut report) = reports.read(&id)? {
+                report.recovered = true;
+                reports.write(&report)?;
+            }
+            Ok(())
+        });
     }
 }
 
@@ -608,6 +667,21 @@ mod tests {
             assert!(caught(|| panic!("nested")).is_err());
             assert_eq!(store.ids().unwrap().len(), 1);
             assert_eq!(PREVIOUS.load(Ordering::Relaxed), 2);
+
+            // The hook must return even when local report I/O stalls. Queue a
+            // stand-in for slow I/O, release it after the hook's deadline, and
+            // use a second job to verify the writer remains available.
+            let (release, stalled) = mpsc::channel();
+            let started = Instant::now();
+            submit(move || {
+                stalled
+                    .recv_timeout(Duration::from_secs(15))
+                    .map_err(io::Error::other)
+            })
+            .unwrap();
+            assert!(started.elapsed() >= WRITE_BUDGET);
+            release.send(()).unwrap();
+            submit(|| Ok(())).unwrap();
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -636,8 +710,8 @@ mod tests {
             },
             Instant::now(),
         );
-        let id = store.record("panic", "failure", None).unwrap().unwrap();
-        let mut report = store.read(&id).unwrap().unwrap();
+        let (mut report, _) = store.capture("panic", "failure", None);
+        let id = report.id.clone();
         report.backtrace = "é".repeat(12000);
         // Include an oversized annotation snapshot from a monitor so even a
         // fully trimmed stack cannot make the first serialization fit.
@@ -678,9 +752,9 @@ mod tests {
         assert!(store.acknowledge("../unrelated").is_err());
         assert!(store.set_extra("big", &"x".repeat(257)).is_err());
         for _ in 0..COUNT + 1 {
-            store
-                .record("panic", "/home/test/image", Some("/home/test/file:2"))
-                .unwrap();
+            let (report, trace) =
+                store.capture("panic", "/home/test/image", Some("/home/test/file:2"));
+            store.finish(report, trace).unwrap();
         }
         assert!(store.pending().unwrap().is_empty());
         store.since = u64::MAX; // Read the directory as the next launch.
