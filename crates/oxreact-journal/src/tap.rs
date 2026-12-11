@@ -775,11 +775,19 @@ struct Shared {
     noted: AtomicU32,
 }
 
+/// The writer thread, then its one outcome. `finish` joins under this lock, so
+/// a second caller waits for the join and gets what the first got, instead of
+/// seeing an empty handle and reporting success early.
+enum Completion {
+    Running(Option<JoinHandle<io::Result<()>>>),
+    Done(Result<(), (io::ErrorKind, String)>),
+}
+
 /// Writes a tap file on its own thread.
 pub struct TapRecorder {
     sender: Mutex<Option<mpsc::SyncSender<Event>>>,
     shared: Arc<Shared>,
-    thread: Mutex<Option<JoinHandle<io::Result<()>>>>,
+    thread: Mutex<Completion>,
     /// Only the root document is recorded.
     root: DocumentId,
 }
@@ -804,7 +812,7 @@ impl TapRecorder {
         let recorder = Arc::new(Self {
             sender: Mutex::new(Some(sender)),
             shared: Arc::clone(&shared),
-            thread: Mutex::new(None),
+            thread: Mutex::new(Completion::Running(None)),
             root: DocumentId::ROOT,
         });
         let handle = thread::Builder::new()
@@ -835,7 +843,8 @@ impl TapRecorder {
                 let finished = writer.finish(flags).map(drop);
                 result.and(finished)
             })?;
-        *recorder.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        *recorder.thread.lock().unwrap_or_else(|e| e.into_inner()) =
+            Completion::Running(Some(handle));
         Ok(recorder)
     }
 
@@ -856,15 +865,23 @@ impl TapRecorder {
         self.shared.stopped.load(Ordering::Acquire)
     }
 
-    /// Ends the file and waits for the writer. Idempotent.
+    /// Ends the file and waits for the writer. Every caller, concurrent or
+    /// later, gets the writer's one result.
     pub fn finish(&self) -> io::Result<()> {
         self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match handle {
-            Some(handle) => handle
-                .join()
-                .unwrap_or_else(|_| Err(io::Error::other("the tap writer panicked"))),
-            None => Ok(()),
+        let mut state = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if let Completion::Running(handle) = &mut *state {
+            let outcome = match handle.take() {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|_| Err(io::Error::other("the tap writer panicked"))),
+                None => Ok(()),
+            };
+            *state = Completion::Done(outcome.map_err(|error| (error.kind(), error.to_string())));
+        }
+        match &*state {
+            Completion::Done(Err((kind, message))) => Err(io::Error::new(*kind, message.clone())),
+            _ => Ok(()),
         }
     }
 }
@@ -1267,5 +1284,70 @@ mod tests {
             Some(flags::REMOTE_ASSETS),
             "a recorder dropped without `finish` still ends its file, complete"
         );
+    }
+
+    /// A sink whose flush blocks, once armed, until released and then fails.
+    struct FailingFlush {
+        armed: Arc<AtomicBool>,
+        entered: mpsc::Sender<()>,
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl Write for FailingFlush {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if !self.armed.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let _ = self.entered.send(());
+            let (lock, wake) = &*self.release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = wake.wait(released).unwrap();
+            }
+            Err(io::Error::other("the final flush failed"))
+        }
+    }
+
+    #[test]
+    fn every_finisher_gets_the_one_completion_result() {
+        let armed = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let (entered, blocked) = mpsc::channel();
+        let recorder = TapRecorder::start(
+            FailingFlush {
+                armed: Arc::clone(&armed),
+                entered,
+                release: Arc::clone(&release),
+            },
+            &header(),
+            [],
+        )
+        .unwrap();
+        armed.store(true, Ordering::Release);
+        let first = {
+            let recorder = Arc::clone(&recorder);
+            thread::spawn(move || recorder.finish())
+        };
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second = {
+            let recorder = Arc::clone(&recorder);
+            thread::spawn(move || recorder.finish())
+        };
+        thread::sleep(Duration::from_millis(300));
+        assert!(
+            !second.is_finished(),
+            "a second finisher returned before the writer finished"
+        );
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        let first = first.join().unwrap();
+        let second = second.join().unwrap();
+        assert_eq!(first.unwrap_err().to_string(), "the final flush failed");
+        assert_eq!(second.unwrap_err().to_string(), "the final flush failed");
+        // And later callers see the same outcome.
+        assert!(recorder.finish().is_err());
     }
 }
