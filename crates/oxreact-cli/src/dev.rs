@@ -62,6 +62,9 @@ pub struct DevOptions {
     pub inspector: Option<DevInspector>,
     /// Developer overlays to start with: a comma list such as `layout,tiles`.
     pub debug_overlays: Option<String>,
+    /// Connect React DevTools' backend: `""` for 127.0.0.1:8097, or `PORT`,
+    /// `HOST` or `HOST:PORT`.
+    pub react_devtools: Option<String>,
     /// Start Vite, write the dev pack, and stop without launching the runtime.
     pub prepare_only: bool,
 }
@@ -189,6 +192,11 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         source,
     })?;
 
+    let devtools = match &options.react_devtools {
+        Some(value) => Some(react_devtools_prelude(&project.dir, value)?),
+        None => None,
+    };
+
     let launcher = find_dev_launcher(&project.dir)?;
     let mut vite = spawn_launcher(&launcher, &project, &work_dir, &host, port)?;
 
@@ -238,9 +246,18 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
                 height,
                 ..project.pack_window()
             },
-            network_allow: project.raw.network.allow.clone(),
+            network_allow: project
+                .raw
+                .network
+                .allow
+                .iter()
+                .cloned()
+                .chain(devtools.iter().map(|(endpoint, _)| endpoint.origin()))
+                .collect(),
             native_modules: project.raw.native.modules.clone(),
-            prelude: match crate::native::preludes(&project.dir, &project.raw.preludes) {
+            prelude: match crate::native::preludes(&project.dir, &project.raw.preludes)
+                .map(|prelude| with_devtools(devtools.map(|(_, prelude)| prelude), prelude))
+            {
                 Ok(prelude) => prelude,
                 Err(error) => {
                     stop(&mut vite);
@@ -382,6 +399,44 @@ fn free_port(host: &str) -> Result<u16, CliError> {
         })?
         .port();
     Ok(port)
+}
+
+/// The endpoint and prelude for `--react-devtools`, checked before anything
+/// is started so a missing package or a bad value fails at once.
+fn react_devtools_prelude(
+    app_dir: &Path,
+    value: &str,
+) -> Result<(crate::react_devtools::Endpoint, crate::pack::Prelude), CliError> {
+    use crate::react_devtools::{Endpoint, find_backend, prelude};
+    let endpoint = Endpoint::parse(value)?;
+    let backend = find_backend(app_dir)?;
+    if let Some(warning) = backend.version_warning() {
+        eprintln!("{warning}");
+    }
+    if !endpoint.is_loopback() {
+        eprintln!(
+            "oxreact dev: React DevTools will connect to {}, which is not this machine. \
+             The frontend can read and change this app's state.",
+            endpoint.origin()
+        );
+    }
+    let prelude = prelude(&endpoint, &backend);
+    Ok((endpoint, prelude))
+}
+
+/// The DevTools prelude runs first, then the app's own preludes.
+fn with_devtools(
+    devtools: Option<crate::pack::Prelude>,
+    app: Option<crate::pack::Prelude>,
+) -> Option<crate::pack::Prelude> {
+    match (devtools, app) {
+        (Some(mut devtools), Some(app)) => {
+            devtools.source.push(b'\n');
+            devtools.source.extend(app.source);
+            Some(devtools)
+        }
+        (devtools, app) => devtools.or(app),
+    }
 }
 
 /// Finds `@oxreact/vite-plugin`'s long-running launcher.
@@ -868,6 +923,24 @@ mod tests {
             serde_json::json!(["http://127.0.0.1:5173", "ws://127.0.0.1:5173"])
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_devtools_prelude_runs_before_the_apps_own() {
+        let prelude = |source: &str| crate::pack::Prelude {
+            path: "/p.js".into(),
+            source: source.as_bytes().to_vec(),
+        };
+        let both = with_devtools(Some(prelude("devtools();")), Some(prelude("app();"))).unwrap();
+        assert_eq!(
+            String::from_utf8(both.source).unwrap(),
+            "devtools();\napp();"
+        );
+        assert_eq!(
+            with_devtools(None, Some(prelude("app();"))).unwrap().source,
+            b"app();"
+        );
+        assert!(with_devtools(None, None).is_none());
     }
 
     #[test]

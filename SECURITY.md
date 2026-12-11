@@ -63,5 +63,10 @@ provide the following hooks:
 - **`OXREACT_OPEN_EXTERNAL_COMMAND`** replaces the program that opens
   external links.
 
+`oxreact dev --react-devtools` (or `OXREACT_REACT_DEVTOOLS`) adds one more, to
+the dev pack only: the page connects out to a React DevTools frontend, which can
+read and edit the app's component state. It connects to this machine unless you
+name another host, and says so when you do. `oxreact build` never includes it.
+
 Please report unexpected access to these hooks through private vulnerability
 reporting as described above.

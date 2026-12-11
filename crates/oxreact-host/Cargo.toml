@@ -95,6 +95,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+# Canonical payload size for the opt-in accessibility publication benchmark.
+accesskit = { workspace = true, features = ["serde"] }
+
 # The Wayland IME test drives a compositor over a Unix socket.
 [target.'cfg(unix)'.dev-dependencies]
 wayland-client = "0.31"

@@ -20,6 +20,7 @@ pub mod native;
 mod nsis;
 pub mod pack;
 pub mod pe_icon;
+pub mod react_devtools;
 pub mod replay;
 mod runtime_hooks;
 pub mod screenshot;

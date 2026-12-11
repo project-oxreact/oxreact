@@ -20,6 +20,7 @@ pub(crate) struct Names<'a> {
     ids: BTreeMap<NodeId, BTreeMap<&'a str, NodeId>>,
     labels: BTreeMap<NodeId, Vec<NodeId>>,
     pub title: String,
+    pub modal: Option<NodeId>,
 }
 
 pub(crate) fn normalize(value: &str) -> String {
@@ -63,44 +64,89 @@ pub(crate) fn pseudo_text(doc: &Document, id: NodeId, pseudo: PseudoElement) -> 
         .collect()
 }
 
+// Compared only within one DOM tree scope when a name source is ambiguous.
+fn tree_position(doc: &Document, mut id: NodeId) -> Vec<usize> {
+    let mut path = Vec::new();
+    while let Some(parent) = doc.parent(id) {
+        path.push(
+            doc.children(parent)
+                .unwrap_or_default()
+                .iter()
+                .position(|&c| c == id)
+                .unwrap(),
+        );
+        id = parent;
+    }
+    path.reverse();
+    path
+}
+
 impl<'a> Names<'a> {
-    pub fn index(doc: &'a Document, mut visit: impl FnMut(NodeId)) -> Self {
+    pub fn index(doc: &'a Document, sparse: bool, mut visit: impl FnMut(NodeId)) -> Self {
         let mut index = Self {
             doc,
             ids: BTreeMap::new(),
             labels: BTreeMap::new(),
             title: String::new(),
+            modal: None,
         };
         let mut labels = Vec::new();
-        let mut stack = vec![(doc.root(), doc.root())];
-        while let Some((id, scope)) = stack.pop() {
-            visit(id);
+        let mut titles = Vec::new();
+        let mut record = |id, scope| {
             if let Some(value) = doc.attribute_str(id, "id").filter(|s| !s.is_empty()) {
-                index
-                    .ids
-                    .entry(scope)
-                    .or_default()
-                    .entry(value)
+                let ids = index.ids.entry(scope).or_default();
+                ids.entry(value)
+                    .and_modify(|existing| {
+                        if sparse && tree_position(doc, id) < tree_position(doc, *existing) {
+                            *existing = id;
+                        }
+                    })
                     .or_insert(id);
             }
             match doc.html_element(id) {
                 Some("label") => labels.push(id),
-                Some("title") if scope == doc.root() && index.title.is_empty() => {
-                    index.title = normalize(&raw_text(doc, id))
+                Some("title") if scope == doc.root() => titles.push(id),
+                Some("dialog")
+                    if doc.control_state(id).bits()
+                        & oxreact_types::journal::ElementState::TOPMOST_MODAL.bits()
+                        != 0 =>
+                {
+                    index.modal = Some(id)
                 }
                 _ => {}
             }
-            stack.extend(
-                doc.children(id)
-                    .unwrap_or_default()
-                    .iter()
-                    .rev()
-                    .map(|&c| (c, scope)),
-            );
-            if let Some(shadow) = doc.shadow_root(id) {
-                stack.push((shadow, shadow));
+        };
+        if let Some(candidates) = doc.accessibility_name_candidates().filter(|_| sparse) {
+            for &id in candidates {
+                if doc.is_connected(id) {
+                    record(id, doc.containing_shadow_root(id).unwrap_or(doc.root()));
+                }
+            }
+        } else {
+            let mut stack = vec![(doc.root(), doc.root())];
+            while let Some((id, scope)) = stack.pop() {
+                visit(id);
+                record(id, scope);
+                stack.extend(
+                    doc.children(id)
+                        .unwrap_or_default()
+                        .iter()
+                        .rev()
+                        .map(|&c| (c, scope)),
+                );
+                if let Some(shadow) = doc.shadow_root(id) {
+                    stack.push((shadow, shadow));
+                }
             }
         }
+        if sparse && titles.len() > 1 {
+            titles.sort_by_cached_key(|&id| tree_position(doc, id));
+        }
+        index.title = titles
+            .into_iter()
+            .map(|id| normalize(&raw_text(doc, id)))
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
         for label in labels {
             let control = if let Some(target) = doc.attribute_str(label, "for") {
                 index.by_id(label, target).filter(|&id| labelable(doc, id))
@@ -116,6 +162,11 @@ impl<'a> Names<'a> {
             };
             if let Some(control) = control {
                 index.labels.entry(control).or_default().push(label);
+            }
+        }
+        if sparse {
+            for labels in index.labels.values_mut().filter(|ids| ids.len() > 1) {
+                labels.sort_by_cached_key(|&id| tree_position(doc, id));
             }
         }
         index

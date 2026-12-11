@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { findChromiumPath, chromiumRenderOptions } from "../../../scripts/chromium-path.mjs";
+import { Client } from "../../../crates/oxreact-js/tests/fixtures/cdp.mjs";
 import { OxreactDriver } from "./oxreact-driver.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -97,6 +98,8 @@ async function compareWindowTree(dpr) {
       const rect = await page.locator("#save").boundingBox();
       for (const key of Object.keys(rect)) assert.ok(Math.abs(actual[key] - rect[key]) <= 1, key);
     }
+    await compareRoleContexts(page, cdp, driver);
+    await compareDialogs(page, cdp, driver);
     await compareComposedNames(page, cdp, driver);
     const makeFrames = `
       const outer = document.createElement("iframe");
@@ -149,8 +152,26 @@ async function compareWindowTree(dpr) {
     });
     await page.keyboard.press("ArrowRight");
     assert.equal(await frame.locator("#child-field").evaluate(el => el.selectionStart), caret);
+    const observer = `
+      const owner = document.getElementById("outer");
+      const observed = new ResizeObserver(() => {
+        const child = owner.contentDocument.getElementById("inner").contentDocument;
+        child.querySelector("textarea").setAttribute("aria-label", "Resized child " + owner.clientWidth);
+      });
+      observed.observe(owner);
+      owner.style.width = "202px";
+    `;
+    await driver.eval(observer);
+    await page.evaluate(observer);
+    await frame.locator("textarea[aria-label='Resized child 202']").waitFor();
+    const observedTree = await driver.accessibilityTree();
+    const frameTree = (await cdp.send("Page.getFrameTree")).frameTree.childFrames[0].childFrames[0];
+    const chromeChild = (await cdp.send("Accessibility.getFullAXTree", { frameId: frameTree.frame.id })).nodes
+      .find(n => n.role.value === "textbox");
+    assert.equal(observedTree.nodes.find(n => n.authorId === "child-field").name, chromeChild.name.value);
     await driver.eval('document.getElementById("outer").remove()');
     assert.ok(!(await driver.accessibilityTree()).nodes.some(n => n.authorId === "child-field"));
+    await compareEditingEdges(page, cdp, driver);
   } finally {
     await driver?.close();
     await browser?.close();
@@ -193,3 +214,198 @@ async function compareComposedNames(page, cdp, driver) {
     }
   }
 }
+
+async function compareDialogs(page, cdp, driver) {
+  const setup = `
+    document.title = 'Dialog comparisons';
+    const mount = document.createElement("section");
+    mount.id = "dialogs";
+    mount.innerHTML = '<button id="background">Background probe</button>' +
+      '<div role="dialog" aria-modal="true" aria-label="ARIA probe"><button id="ariaButton">ARIA button</button></div>' +
+      '<dialog id="firstDialog" aria-label="First probe"><button>First button</button></dialog>' +
+      '<dialog id="lastDialog" aria-label="Last probe"><button>Last button</button></dialog>';
+    document.body.appendChild(mount);
+  `;
+  const names = ["Background probe", "ARIA probe", "ARIA button", "First probe", "First button", "Last probe", "Last button"];
+  for (const change of [setup, 'document.querySelector("#ariaButton").focus()',
+    'document.querySelector("#lastDialog").showModal()', 'document.querySelector("#firstDialog").showModal()',
+    'document.querySelector("#firstDialog").close()', 'document.querySelector("#lastDialog").removeAttribute("open")',
+    'document.querySelector("#lastDialog").remove()', 'document.querySelector("#firstDialog").show()', 'document.querySelector("#firstDialog").close()',
+    'document.querySelector("#firstDialog").showModal()', 'document.querySelector("#firstDialog").remove()']) {
+    await page.evaluate(change);
+    await driver.eval(change);
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    const tree = await driver.accessibilityTree();
+    const title = nodes.find(n => n.role.value === "RootWebArea").name.value;
+    assert.equal(tree.nodes.find(n => n.role === "Window").name, title);
+    for (const name of names) {
+      const expected = nodes.find(n => !n.ignored && n.name.value === name && ["button", "dialog"].includes(n.role.value));
+      const actual = tree.nodes.find(n => n.name === name && ["Button", "Dialog"].includes(n.role));
+      assert.equal(!!actual, !!expected, change + " / " + name);
+      if (actual) {
+        assert.equal(actual.modal, !!expected.properties.find(p => p.name === "modal")?.value.value, name);
+        assert.equal(tree.focus === actual.id, !!expected.properties.find(p => p.name === "focused")?.value.value, name);
+      }
+    }
+  }
+}
+
+async function compareRoleContexts(page, cdp, driver) {
+  const markup = `<section id="role-fixture"><ul role="presentation" id="present-list"><li id="present-item">one</li>
+    <li id="explicit-item" role="listitem">two</li><li><ul><li id="nested-item">three</li></ul></li></ul>
+    <table role="none" id="present-table"><caption id="part-caption">Scores</caption>
+    <thead id="part-head"><tr id="part-row"><th id="part-header">Time</th></tr></thead>
+    <tbody id="part-body"><tr role="row" id="explicit-row"><td id="part-cell">10</td>
+    <td role="cell" id="explicit-cell">20</td></tr></tbody></table>
+    <div role="list" id="context-list" aria-owns="owned-item"></div><div role="listitem" id="owned-item">item</div>
+    <div role="option" id="orphan-option">option</div><div role="treeitem" id="orphan-tree">tree</div>
+    <div role="group"><div role="treeitem" id="group-tree">member</div></div></section>`;
+  const roles = new Map(Object.entries({ generic: "GenericContainer", listitem: "ListItem", caption: "Caption",
+    row: "Row", cell: "Cell", rowgroup: "RowGroup", columnheader: "ColumnHeader", treeitem: "TreeItem" }));
+  for (const change of [`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(markup)});
+    const box = document.getElementById("role-fixture");
+    for (const tag of ["tr", "td", "tbody"]) {
+      const part = document.createElement(tag); part.id = "orphan-" + tag; part.textContent = tag;
+      box.appendChild(part);
+    }`,
+    `document.getElementById('present-list').removeAttribute('role');
+     document.getElementById('present-table').removeAttribute('role');
+     document.getElementById('context-list').removeAttribute('aria-owns');
+     const orphan = document.getElementById('owned-item'); orphan.replaceWith(orphan.cloneNode(true))`]) {
+    await page.evaluate(change);
+    await driver.eval(change);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const tree = await driver.accessibilityTree();
+    const { root } = await cdp.send("DOM.getDocument");
+    for (const id of ["orphan-tr","orphan-td","orphan-tbody","present-item","explicit-item","nested-item","part-caption","part-head","part-row",
+      "part-header","part-body","explicit-row","part-cell","explicit-cell","owned-item","orphan-option","orphan-tree","group-tree"]) {
+      const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#" + id });
+      const { node } = await cdp.send("DOM.describeNode", { nodeId });
+      const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { backendNodeId: node.backendNodeId });
+      const expected = nodes.find(n => n.backendDOMNodeId === node.backendNodeId);
+      const actual = tree.nodes.find(n => n.authorId === id);
+      assert.ok(expected && (expected.ignored || roles.has(expected.role.value)), id + " " + expected?.role.value);
+      assert.equal(actual?.role, expected.ignored ? undefined : roles.get(expected.role.value), id + " after " + change);
+    }
+  }
+  const cleanup = "document.getElementById('role-fixture').remove()";
+  await page.evaluate(cleanup);
+  await driver.eval(cleanup);
+}
+
+async function compareEditingEdges(page, cdp, driver) {
+  async function change(script) {
+    await page.evaluate(script);
+    await driver.eval(script);
+  }
+  await change(`window.edgeField = document.body.appendChild(document.createElement("textarea"));
+    edgeField.id = "edge-field"; edgeField.setAttribute("aria-label", "Edge field");
+    edgeField.style.cssText = "position:fixed;top:0;left:0;width:250px;height:90px;font:16px monospace";
+    edgeField.focus(); edgeField.value = "a"; edgeField.setSelectionRange(1,1)`);
+  async function compare() {
+    const native = await driver.accessibilityTree();
+    const field = native.nodes.find(n => n.authorId === "edge-field");
+    const chrome = (await cdp.send("Accessibility.getFullAXTree")).nodes.find(n => n.name?.value === "Edge field");
+    assert.equal(field.value, chrome.value?.value ?? "");
+    const runs = field.children.map(id => native.nodes.find(n => n.id === id));
+    const position = endpoint => {
+      let offset = 0;
+      for (const run of runs) {
+        if (run.id === endpoint.run) {
+          const bytes = run.characterLengths.slice(0, endpoint.index).reduce((a,b) => a+b, 0);
+          return offset + Buffer.from(run.value).subarray(0, bytes).toString().length;
+        }
+        offset += run.value.length;
+      }
+      assert.fail("endpoint outside the current runs");
+    };
+    const [start, end, direction] = await page.evaluate(() => [edgeField.selectionStart, edgeField.selectionEnd, edgeField.selectionDirection]);
+    assert.deepEqual([position(field.selection.anchor), position(field.selection.focus)],
+      direction === "backward" ? [end, start] : [start, end]);
+    return runs;
+  }
+  async function compose(text) {
+    await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    const bytes = Buffer.byteLength(text);
+    await driver.request("input.ime", { kind:"preedit", text, cursor:[bytes, bytes] });
+  }
+  await driver.nextPresented();
+  await compare();
+  await compose("に");
+  await compare();
+  await cdp.send("Input.insertText", { text:"日本" });
+  await driver.request("input.ime", { kind:"commit", text:"日本" });
+  await compare();
+  await compose("仮");
+  await compare();
+  await cdp.send("Input.imeSetComposition", { text:"", selectionStart:0, selectionEnd:0 });
+  await driver.request("input.ime", { kind:"end", text:"" });
+  await compare();
+  await change(`edgeField.value = "one " + "x" + "\u0301".repeat(150) + " three four five six seven";
+    edgeField.setSelectionRange(edgeField.value.length, edgeField.value.length)`);
+  const wide = await compare();
+  for (let i = 0; i < 6; i++) {
+    const mac = process.platform === "darwin";
+    await page.keyboard.press((mac ? "Alt" : "Control") + "+Shift+ArrowLeft");
+    await driver.press("ArrowLeft", { ctrl:!mac, alt:mac, shift:true });
+    await compare();
+  }
+  await change('edgeField.style.width="72px"');
+  const narrow = await compare();
+  assert.ok(narrow.length > wide.length, "narrowing the field splits lines and preserves UTF-16 endpoints");
+}
+
+test("accessibility dumps report an inspector pause and observe the resumed checkpoint", {
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 60_000,
+}, async () => {
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), "oxreact-a11y-pause-"));
+  let driver, browser, client;
+  try {
+    const markup = '<button id="pause-target">Before</button><script type="module" src="./start.js"></script>';
+    await fs.writeFile(path.join(work, "index.html"), markup);
+    await fs.writeFile(path.join(work, "start.js"), 'globalThis.started = true;');
+    const pack = path.join(work, "inspect.oxpak");
+    execFileSync(process.env.OXREACT_BIN ?? bin("oxreact"), ["pack", work, "--html", path.join(work,"index.html"), "--out", pack], {timeout:15_000});
+    driver = await OxreactDriver.launch({ binaryPath:process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
+      args:[pack, "--inspect-brk=0"], gpuAdapter:process.env.OXREACT_GPU_ADAPTER, width:320, height:200 });
+    const endpoint = driver.stderrText().match(/Inspector listening on (http:\/\/\S+)/)?.[1];
+    assert.ok(endpoint, driver.stderrText());
+    const targets = await (await fetch(endpoint+"/json/list",{signal:AbortSignal.timeout(5000)})).json();
+    client = await Client.open(targets.find(t => t.type === "page").webSocketDebuggerUrl);
+    await client.call("Runtime.enable");
+    await client.call("Debugger.enable");
+    await client.call("Runtime.runIfWaitingForDebugger");
+    await client.event("Debugger.paused");
+    await client.call("Debugger.resume");
+    const initial = await driver.accessibilityTree();
+    assert.equal(initial.nodes.find(n => n.authorId === "pause-target").name, "Before");
+
+    const edit = `document.querySelector("button").textContent = "During"; debugger;
+      document.querySelector("button").textContent = "Resumed"; 0`;
+    const evaluation = client.eval(edit);
+    await client.event("Debugger.paused");
+    await assert.rejects(driver.accessibilityTree(), /debugger paused this document/);
+    await client.call("Debugger.resume");
+    await evaluation;
+    const actual = (await driver.accessibilityTree()).nodes.find(n => n.authorId === "pause-target");
+
+    browser = await chromium.launch({executablePath:findChromiumPath(), ...chromiumRenderOptions()});
+    const page = await browser.newPage();
+    await page.setContent('<button>Before</button>');
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Debugger.enable");
+    const stopped = new Promise(resolve => cdp.once("Debugger.paused", resolve));
+    const editing = cdp.send("Runtime.evaluate", {expression:edit});
+    await stopped;
+    await cdp.send("Debugger.resume");
+    await editing;
+    const expected = (await cdp.send("Accessibility.getFullAXTree")).nodes.find(n => n.role.value === "button");
+    assert.equal(actual.name, expected.name.value);
+    assert.equal(actual.name, "Resumed");
+  } finally {
+    client?.socket.close();
+    await driver?.close();
+    await browser?.close();
+    await fs.rm(work, { recursive:true, force:true });
+  }
+});

@@ -204,6 +204,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
 
   installPlatformActions(document, {
     mac: host.os === "macos",
+    windows: host.os === "windows",
     clipboard: editing === undefined ? undefined : (target, key, time) => {
       if (key === "c") copyOrCut(target, "copy", time);
       else if (key === "x") copyOrCut(target, "cut", time);

@@ -463,10 +463,17 @@ fn initial_hover_media_matches_before_startup_and_on_the_first_frame() {
         color_scheme: ColorScheme::Dark,
         ..Default::default()
     };
+    tasks
+        .send(DocumentTask::WindowTitle("Initial".into()))
+        .unwrap();
     tasks.send(DocumentTask::Media(provisions)).unwrap();
+    tasks
+        .send(DocumentTask::WindowTitle("Final".into()))
+        .unwrap();
     tasks.send(tick(origin, 1, 0).into()).unwrap();
     tasks.send(DocumentTask::Shutdown).unwrap();
-    let initial = InitialViewport::receive(&pending).unwrap();
+    let (initial, title) = InitialViewport::receive_with_title(&pending).unwrap();
+    assert_eq!(title.as_deref(), Some("Final"));
     assert_eq!(initial.media, provisions);
     assert!(matches!(
         pending.try_recv().unwrap(),

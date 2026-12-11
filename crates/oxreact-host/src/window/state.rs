@@ -126,6 +126,7 @@ impl WindowState {
         lease: super::context::Lease,
         window_state: crate::window_state::Tracker,
     ) -> Self {
+        let _ = threads.tasks.send(DocumentTask::WindowTitle(title.clone()));
         let size = window.inner_size();
         let scale = window.scale_factor();
         let mut state = Self {
@@ -264,6 +265,10 @@ impl WindowState {
             WindowOp::Focus => self.focus(),
             WindowOp::SetTitle(title) => {
                 self.window.set_title(&title);
+                let _ = self
+                    .threads
+                    .tasks
+                    .send(DocumentTask::WindowTitle(title.clone()));
                 self.title = title;
             }
             WindowOp::SetZoom(zoom) => {
