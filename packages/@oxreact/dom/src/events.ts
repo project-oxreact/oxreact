@@ -238,6 +238,11 @@ function remove(target: EventTarget, type: string, list: Listener[], listener: L
   updateListenerFlags(target, type);
 }
 
+// The runtime calls a listener itself and reports a throw from where it
+// happened (a catch here runs after that frame is gone); without a runtime,
+// the catch in dispatch reports it from here. Read once: dispatch is hot.
+const callListener = (globalThis as { __oxreact?: { callListener?(fn: Function, receiver: unknown, event: Event): void } }).__oxreact?.callListener;
+
 function report(error: unknown): void {
   const host = globalThis as { reportError?: (error: unknown) => void; console?: { error(error: unknown): void } };
   if (host.reportError !== undefined) host.reportError(error);
@@ -298,9 +303,7 @@ function invoke(path: readonly PathStruct[], index: number, event: Event, state:
     listenerDepth++;
     try {
       const callback = listener.callback;
-      // The runtime calls the listener itself and reports a throw from where
-      // it happened; without one, the catch below reports it from here.
-      const call = (globalThis as { __oxreact?: { callListener?(fn: Function, receiver: unknown, event: Event): void } }).__oxreact?.callListener;
+      const call = callListener;
       if (typeof callback === "function") {
         if (call !== undefined) call(callback, target, event);
         else callback.call(target, event);
