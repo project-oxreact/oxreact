@@ -8,7 +8,7 @@ use std::{
     collections::BTreeMap,
     env,
     fmt::{self, Write as _},
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{self, Read, Write},
     panic,
     path::{Path, PathBuf},
@@ -131,6 +131,13 @@ pub struct CrashReport {
     pub minidump: Option<String>,
 }
 
+// Drop the lease before removing the directory (also works on Windows).
+#[derive(Debug)]
+struct DumpStage {
+    _lease: File,
+    directory: tempfile::TempDir,
+}
+
 #[derive(Debug)]
 pub struct CrashReports {
     directory: Option<PathBuf>,
@@ -140,6 +147,7 @@ pub struct CrashReports {
     extra: Mutex<BTreeMap<String, String>>,
     monitor_annotations: Mutex<Option<PathBuf>>,
     home: Option<String>,
+    stage: OnceLock<DumpStage>,
 }
 
 fn now() -> u64 {
@@ -178,6 +186,7 @@ impl CrashReports {
             since: now().saturating_sub(start.elapsed().as_millis() as u64),
             extra: Mutex::default(),
             monitor_annotations: Mutex::default(),
+            stage: OnceLock::new(),
             home: env::home_dir()
                 .and_then(|p| p.into_os_string().into_string().ok())
                 .filter(|p| p.len() > 1),
@@ -293,6 +302,11 @@ impl CrashReports {
             .filter(|r| r.version == 1 && r.id == id))
     }
     pub fn pending(&self) -> io::Result<Vec<CrashReport>> {
+        let Some(dir) = self.directory().filter(|p| p.exists()) else {
+            return Ok(Vec::new());
+        };
+        let _lock = self.lock_store(dir)?;
+        self.reconcile(dir)?;
         let mut reports = Vec::new();
         for id in self.ids()? {
             if let Some(report) = self.read(&id)?
@@ -308,9 +322,99 @@ impl CrashReports {
     }
     pub fn acknowledge(&self, id: &str) -> io::Result<()> {
         parts(id).ok_or_else(|| invalid("invalid crash report id"))?;
-        if let Some(dir) = self.directory() {
-            for extension in ["dmp", "json"] {
-                if let Err(e) = fs::remove_file(dir.join(format!("{id}.{extension}")))
+        if let Some(dir) = self.directory().filter(|p| p.exists()) {
+            let _lock = self.lock_store(dir)?;
+            Self::remove_pair(dir, id)?;
+        }
+        Ok(())
+    }
+    fn remove_pair(dir: &Path, id: &str) -> io::Result<()> {
+        for extension in ["json", "dmp"] {
+            remove_file(&dir.join(format!("{id}.{extension}")))?;
+        }
+        Ok(())
+    }
+    fn output_dir(&self) -> io::Result<&Path> {
+        self.directory()
+            .ok_or_else(|| io::Error::other("crash reporting disabled"))
+    }
+    // A persistent lock outside the public report listing. Unlinking a lock
+    // while there are waiters would let another writer lock a different inode.
+    fn lock_store(&self, dir: &Path) -> io::Result<File> {
+        private_dir(dir)?;
+        let state = dir.with_added_extension("state");
+        private_dir(&state)?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(state.join("store.lock"))?;
+        // A fault can interrupt the parent while it owns this lock. The monitor
+        // must be able to report failure to that parent instead of waiting on it.
+        let deadline = Instant::now() + WRITE_BUDGET;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    // All writers hold the store lock while publishing or deleting an index.
+    // The monitor holds a separate lease throughout the much longer dump write.
+    fn reconcile(&self, dir: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let ty = match entry.file_type() {
+                Ok(ty) => ty,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let path = entry.path();
+            if ty.is_file() && name.starts_with(".ox-index-") {
+                remove_file(&path)?;
+            } else if let Some(id) = name.strip_suffix(".json")
+                && ty.is_file()
+                && parts(id).is_some()
+            {
+                // Repair a pair interrupted by an older dump-first deletion.
+                // Resolve only the canonical filename derived from the index.
+                if let Some(mut report) = self.read(id)?
+                    && let Some(dump) = &report.minidump
+                    && (dump != &format!("{id}.dmp") || !dir.join(dump).try_exists()?)
+                {
+                    report.minidump = None;
+                    if report.backtrace.is_empty() {
+                        report.backtrace = "Dump unavailable".into();
+                    }
+                    self.write(&report)?;
+                }
+            } else if let Some(id) = name.strip_suffix(".dmp")
+                && ty.is_file()
+                && parts(id).is_some()
+                && self.read(id)?.as_ref().and_then(|r| r.minidump.as_deref()) != Some(name)
+            {
+                remove_file(&path)?;
+            } else if ty.is_dir() && name.starts_with(".ox-dump-") {
+                match File::options()
+                    .read(true)
+                    .write(true)
+                    .open(path.join("lease"))
+                {
+                    Ok(lease) => match lease.try_lock() {
+                        Ok(()) => drop(lease),
+                        Err(TryLockError::WouldBlock) => continue,
+                        Err(TryLockError::Error(e)) => return Err(e),
+                    },
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
+                if let Err(e) = fs::remove_dir_all(&path)
                     && e.kind() != io::ErrorKind::NotFound
                 {
                     return Err(e);
@@ -319,23 +423,32 @@ impl CrashReports {
         }
         Ok(())
     }
+    /// Scratch space on the report volume for this monitor's minidump writer.
     #[doc(hidden)]
     pub fn prepare_directory(&self) -> io::Result<&Path> {
-        let dir = self
-            .directory()
-            .ok_or_else(|| io::Error::other("crash reporting disabled"))?;
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+        let dir = self.output_dir()?;
+        let _lock = self.lock_store(dir)?;
+        if self.stage.get().is_none() {
+            self.reconcile(dir)?;
+            let directory = tempfile::Builder::new()
+                .prefix(".ox-dump-")
+                .tempdir_in(dir)?;
+            let lease = File::create_new(directory.path().join("lease"))?;
+            lease.lock()?;
+            self.stage
+                .set(DumpStage {
+                    directory,
+                    _lease: lease,
+                })
+                .expect("store locked");
         }
-        builder.recursive(true).create(dir)?;
-        Ok(dir)
+        Ok(self.stage.get().expect("initialized").directory.path())
     }
     fn write(&self, report: &CrashReport) -> io::Result<()> {
-        let dir = self.prepare_directory()?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        let dir = self.output_dir()?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".ox-index-")
+            .tempfile_in(dir)?;
         let bytes = serde_json::to_vec(report)?;
         if bytes.len() > LIMIT {
             return Err(invalid("crash report is too large"));
@@ -433,6 +546,12 @@ impl CrashReports {
         self.publish(&mut report)
     }
     fn publish(&self, report: &mut CrashReport) -> io::Result<()> {
+        let dir = self.output_dir()?;
+        let _lock = self.lock_store(dir)?;
+        self.reconcile(dir)?;
+        self.publish_locked(report, dir)
+    }
+    fn publish_locked(&self, report: &mut CrashReport, dir: &Path) -> io::Result<()> {
         // Escaped control characters can expand sixfold in JSON.
         while serde_json::to_vec(&report)?.len() > LIMIT {
             if !report.backtrace.is_empty() {
@@ -450,7 +569,7 @@ impl CrashReports {
         // failure must not roll back a minidump that a reader can already open.
         if let Ok(ids) = self.ids() {
             for old in ids.into_iter().skip(COUNT) {
-                let _ = self.acknowledge(&old);
+                let _ = Self::remove_pair(dir, &old);
             }
         }
         Ok(())
@@ -467,6 +586,9 @@ impl CrashReports {
         annotations: &Path,
         dump: tempfile::NamedTempFile,
     ) -> io::Result<()> {
+        let dir = self.output_dir()?;
+        let _lock = self.lock_store(dir)?;
+        self.reconcile(dir)?;
         let time = now();
         let mut prior = None;
         for id in self.ids()? {
@@ -530,15 +652,32 @@ impl CrashReports {
             minidump: None,
         });
         let name = format!("{}.dmp", report.id);
-        let output = self.prepare_directory()?.join(&name);
+        let output = dir.join(&name);
         dump.persist_noclobber(&output)?;
         report.minidump = Some(name);
-        if let Err(e) = self.publish(&mut report) {
+        if let Err(e) = self.publish_locked(&mut report, dir) {
             let _ = fs::remove_file(output);
             return Err(e);
         }
         Ok(())
     }
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)
 }
 
 fn sync_annotations(path: &Path, extra: &BTreeMap<String, String>) -> io::Result<()> {
@@ -708,6 +847,43 @@ mod tests {
             },
             Instant::now(),
         )
+    }
+
+    #[test]
+    fn interrupted_dump_transactions_leave_no_visible_broken_pairs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("crashes");
+        let producer = test_store(&dir);
+        let consumer = test_store(&dir);
+        let live = tempfile::NamedTempFile::new_in(producer.prepare_directory().unwrap()).unwrap();
+        let orphan = dir.join("crash-1-2-3.dmp");
+        fs::write(&orphan, b"unfinished pair").unwrap();
+        let abandoned = dir.join(".ox-dump-abandoned");
+        fs::create_dir(&abandoned).unwrap();
+        fs::write(abandoned.join("partial"), []).unwrap();
+        consumer.pending().unwrap();
+        assert!(!orphan.exists());
+        assert!(!abandoned.exists());
+        assert!(live.path().exists());
+
+        // An older writer could remove the dump before removing its index.
+        let old = test_store(&dir);
+        let file = tempfile::NamedTempFile::new_in(old.prepare_directory().unwrap()).unwrap();
+        old.publish_dump(7, 1, 7, 11, &dir.join("annotations"), file)
+            .unwrap();
+        drop(old);
+        let report = consumer.pending().unwrap().pop().unwrap();
+        fs::remove_file(dir.join(report.minidump.unwrap())).unwrap();
+        let repaired = consumer.pending().unwrap().pop().unwrap();
+        assert_eq!(repaired.id, report.id);
+        assert!(repaired.minidump.is_none());
+
+        // A failed dump removal must already have unpublished its index.
+        fs::create_dir(&orphan).unwrap();
+        let index = dir.join("crash-1-2-3.json");
+        fs::write(&index, []).unwrap();
+        assert!(consumer.acknowledge("crash-1-2-3").is_err());
+        assert!(!index.exists());
     }
 
     #[test]
