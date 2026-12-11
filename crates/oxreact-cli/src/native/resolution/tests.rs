@@ -22,7 +22,10 @@ fn fixture(source: &Path, app: &Path) -> RawNativeConfig {
         "oxreact-host",
         "0.5.0",
         "",
-        "pub fn runtime_main<T>(_: Option<T>) -> std::process::ExitCode { std::process::ExitCode::SUCCESS }",
+        r#"pub fn runtime_main<T>(native: Option<T>) -> std::process::ExitCode {
+            assert_eq!(native.is_none(), std::env::args().nth(1).as_deref() == Some("--crash-monitor"));
+            std::process::ExitCode::SUCCESS
+        }"#,
     );
     write_crate(
         &crates.join("oxreact-native"),
@@ -97,10 +100,21 @@ fn registry_dependency_uses_the_selected_api_and_concurrent_builds_share_the_loc
             .unwrap()
             .unwrap()
     };
-    std::thread::scope(|s| {
+    let binary = std::thread::scope(|s| {
         let a = s.spawn(build);
-        assert_eq!(build(), a.join().unwrap());
+        let binary = build();
+        assert_eq!(binary, a.join().unwrap());
+        binary
     });
+    for args in [&[][..], &["--crash-monitor", "fixture"]] {
+        assert!(
+            std::process::Command::new(&binary)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let saved_path = dir.join(".oxreact-resolved.json");
     let saved = read(&saved_path).unwrap();
     let merged = read(&dir.join("Cargo.lock")).unwrap();

@@ -1,0 +1,822 @@
+// SPDX-License-Identifier: MIT
+//! Local crash reports shared by native modules, V8 and the desktop host.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    backtrace::Backtrace,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    env,
+    fmt::{self, Write as _},
+    fs::{self, File},
+    io::{self, Read, Write},
+    panic,
+    path::{Path, PathBuf},
+    process,
+    sync::{
+        Mutex, Once, OnceLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const LIMIT: usize = 65536;
+const COUNT: usize = 20;
+static REPORTS: OnceLock<CrashReports> = OnceLock::new();
+// A failing thread only waits for local symbol and filesystem work up to this
+// deadline. Recovery updates use the same FIFO so they follow publication.
+const WRITE_BUDGET: Duration = Duration::from_secs(3);
+type Job = Box<dyn FnOnce() + Send>;
+type JobQueue = OnceLock<io::Result<mpsc::SyncSender<Job>>>;
+static WRITER: JobQueue = OnceLock::new();
+static SYMBOLIZER: JobQueue = OnceLock::new();
+
+fn enqueue(
+    queue: &'static JobQueue,
+    name: &'static str,
+    capacity: usize,
+    job: Job,
+) -> io::Result<()> {
+    queue
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::sync_channel::<Job>(capacity);
+            thread::Builder::new().name(name.into()).spawn(move || {
+                RECORDING.set(true);
+                for job in rx {
+                    job();
+                }
+            })?;
+            Ok(tx)
+        })
+        .as_ref()
+        .map_err(io::Error::other)?
+        .try_send(job)
+        .map_err(|_| io::Error::other("crash reporting queue unavailable"))
+}
+
+fn submit(job: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    enqueue(
+        &WRITER,
+        "oxreact-crash-writer",
+        32,
+        Box::new(move || {
+            let _ = tx.send(job());
+        }),
+    )?;
+    match rx.recv_timeout(WRITE_BUDGET) {
+        Ok(result) => result,
+        // Already queued. If the app recovers, it may now mark this ID as
+        // recovered before the writer has finished the original report.
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other("crash writer stopped")),
+    }
+}
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static RECORDING: Cell<bool> = const { Cell::new(false) };
+    static LAST: RefCell<Option<String>> = const { RefCell::new(None) };
+    static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
+    static KIND: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashApp {
+    pub name: String,
+    pub identifier: String,
+    pub version: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashRuntime {
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub build_id: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashProcess {
+    pub pid: u32,
+    pub uptime_ms: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashThread {
+    pub name: Option<String>,
+    pub kind: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Window {
+    pub id: String,
+    pub url: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashReport {
+    pub version: u8,
+    pub id: String,
+    pub kind: String,
+    pub time: u64,
+    pub app: CrashApp,
+    pub runtime: CrashRuntime,
+    pub process: CrashProcess,
+    pub thread: CrashThread,
+    pub message: String,
+    pub location: Option<String>,
+    pub backtrace: String,
+    pub window: Option<Window>,
+    pub recovered: bool,
+    pub extra: BTreeMap<String, String>,
+    pub minidump: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct CrashReports {
+    directory: Option<PathBuf>,
+    app: CrashApp,
+    start: Instant,
+    since: u64,
+    extra: Mutex<BTreeMap<String, String>>,
+    monitor_annotations: OnceLock<PathBuf>,
+    home: Option<String>,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn parts(id: &str) -> Option<(u64, u32, u64)> {
+    let mut fields = id.strip_prefix("crash-")?.split('-');
+    let result = (
+        fields.next()?.parse().ok()?,
+        fields.next()?.parse().ok()?,
+        fields.next()?.parse().ok()?,
+    );
+    (fields.next().is_none() && id == format!("crash-{}-{}-{}", result.0, result.1, result.2))
+        .then_some(result)
+}
+
+fn bounded(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit.min(text.len()))]
+}
+
+impl CrashReports {
+    #[doc(hidden)]
+    pub fn new(directory: Option<PathBuf>, app: CrashApp, start: Instant) -> Self {
+        let mut store = Self {
+            directory,
+            app,
+            start,
+            since: now().saturating_sub(start.elapsed().as_millis() as u64),
+            extra: Mutex::default(),
+            monitor_annotations: OnceLock::new(),
+            home: env::home_dir()
+                .and_then(|p| p.into_os_string().into_string().ok())
+                .filter(|p| p.len() > 1),
+        };
+        store.app.name = store.clean(&store.app.name, 256);
+        store.app.identifier = store.clean(&store.app.identifier, 256);
+        store.app.version = store.app.version.as_ref().map(|s| store.clean(s, 128));
+        store
+    }
+    pub fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
+    }
+    fn clean(&self, text: &str, limit: usize) -> String {
+        let text = bounded(text, limit);
+        self.home
+            .as_ref()
+            .map_or_else(|| text.to_owned(), |home| text.replace(home, "~"))
+    }
+    pub fn set_extra(&self, key: &str, value: &str) -> io::Result<()> {
+        self.annotation(key, Some(value))
+    }
+    pub fn remove_extra(&self, key: &str) -> io::Result<()> {
+        self.annotation(key, None)
+    }
+    fn annotation(&self, key: &str, value: Option<&str>) -> io::Result<()> {
+        if key.is_empty() || key.len() > 64 || value.as_ref().is_some_and(|v| v.len() > 256) {
+            return Err(invalid("crash annotation exceeds size limit"));
+        }
+        let mut extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+        let key = self.clean(key, 64);
+        if let Some(value) = value {
+            if extra.len() >= 16 && !extra.contains_key(&key) {
+                return Err(invalid("too many crash annotations"));
+            }
+            extra.insert(key, self.clean(value, 256));
+        } else {
+            extra.remove(&key);
+        }
+        if let Some(path) = self.monitor_annotations.get() {
+            sync_annotations(path, &extra)?;
+        }
+        Ok(())
+    }
+    /// Publish a consistent annotation snapshot for the out-of-process monitor.
+    #[doc(hidden)]
+    pub fn monitor_annotations(&self, path: PathBuf) -> io::Result<()> {
+        let extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+        sync_annotations(&path, &extra)?;
+        self.monitor_annotations
+            .set(path)
+            .map_err(|_| io::Error::other("monitor already installed"))
+    }
+    #[doc(hidden)]
+    pub fn app(&self) -> &CrashApp {
+        &self.app
+    }
+    #[doc(hidden)]
+    pub fn started_at(&self) -> u64 {
+        self.since
+    }
+    fn ids(&self) -> io::Result<Vec<String>> {
+        let Some(dir) = self.directory() else {
+            return Ok(Vec::new());
+        };
+        let entries = match fs::read_dir(dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            other => other?,
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
+                && let Some(key) = parts(id)
+                && entry.file_type()?.is_file()
+            {
+                ids.push((key, id.to_owned()));
+            }
+        }
+        ids.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        Ok(ids.into_iter().map(|(_, id)| id).collect())
+    }
+    fn read(&self, id: &str) -> io::Result<Option<CrashReport>> {
+        let Some(dir) = self.directory() else {
+            return Ok(None);
+        };
+        let file = match File::open(dir.join(format!("{id}.json"))) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        let mut data = Vec::new();
+        file.take(LIMIT as u64 + 1).read_to_end(&mut data)?;
+        Ok((data.len() <= LIMIT)
+            .then(|| serde_json::from_slice::<CrashReport>(&data).ok())
+            .flatten()
+            .filter(|r| r.version == 1 && r.id == id))
+    }
+    pub fn pending(&self) -> io::Result<Vec<CrashReport>> {
+        let mut reports = Vec::new();
+        for id in self.ids()? {
+            if let Some(report) = self.read(&id)?
+                && !(report.process.pid == process::id() && report.time >= self.since)
+            {
+                reports.push(report);
+                if reports.len() == COUNT {
+                    break;
+                }
+            }
+        }
+        Ok(reports)
+    }
+    pub fn acknowledge(&self, id: &str) -> io::Result<()> {
+        parts(id).ok_or_else(|| invalid("invalid crash report id"))?;
+        if let Some(dir) = self.directory() {
+            for extension in ["dmp", "json"] {
+                if let Err(e) = fs::remove_file(dir.join(format!("{id}.{extension}")))
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+    #[doc(hidden)]
+    pub fn prepare_directory(&self) -> io::Result<&Path> {
+        let dir = self
+            .directory()
+            .ok_or_else(|| io::Error::other("crash reporting disabled"))?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(dir)?;
+        Ok(dir)
+    }
+    fn write(&self, report: &CrashReport) -> io::Result<()> {
+        let dir = self.prepare_directory()?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        let bytes = serde_json::to_vec(report)?;
+        if bytes.len() > LIMIT {
+            return Err(invalid("crash report is too large"));
+        }
+        tmp.write_all(&bytes)?;
+        tmp.persist(dir.join(format!("{}.json", report.id)))?;
+        Ok(())
+    }
+    #[doc(hidden)]
+    pub fn record(
+        &'static self,
+        kind: &str,
+        message: &str,
+        location: Option<&str>,
+    ) -> io::Result<Option<String>> {
+        if self.directory.is_none() {
+            return Ok(None);
+        }
+        let (report, trace) = self.capture(kind, message, location);
+        let id = report.id.clone();
+        submit(move || self.finish(report, trace))?;
+        Ok(Some(id))
+    }
+    // Capture the failing thread's identity and raw stack on that thread.
+    // Resolving symbols and accessing the executable or disk can block.
+    fn capture(
+        &self,
+        kind: &str,
+        message: &str,
+        location: Option<&str>,
+    ) -> (CrashReport, Backtrace) {
+        let current = thread::current();
+        let name = current.name();
+        let time = now();
+        let pid = process::id();
+        let id = format!(
+            "crash-{time}-{pid}-{}",
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        let report = CrashReport {
+            version: 1,
+            id,
+            kind: kind.into(),
+            time,
+            app: self.app.clone(),
+            runtime: CrashRuntime {
+                version: env!("CARGO_PKG_VERSION").into(),
+                os: env::consts::OS.into(),
+                arch: env::consts::ARCH.into(),
+                build_id: None,
+            },
+            process: CrashProcess {
+                pid,
+                uptime_ms: self.start.elapsed().as_millis() as u64,
+            },
+            thread: CrashThread {
+                name: name.map(|v| self.clean(v, 128)),
+                kind: KIND
+                    .with(Cell::get)
+                    .unwrap_or_else(|| thread_kind(name))
+                    .into(),
+            },
+            message: self.clean(message, 2048),
+            location: location.map(|v| self.clean(v, 1024)),
+            backtrace: String::new(),
+            window: WINDOW.with_borrow(|window| window.clone()),
+            recovered: false,
+            extra: self.extra.try_lock().map(|e| e.clone()).unwrap_or_default(),
+            minidump: None,
+        };
+        (report, Backtrace::force_capture())
+    }
+    fn finish(&self, mut report: CrashReport, trace: Backtrace) -> io::Result<()> {
+        // Loading cold debug symbols can take longer than the entire panic
+        // budget. Leave time for the JSON write even if symbol lookup stalls.
+        let (tx, rx) = mpsc::sync_channel(1);
+        let resolve = Box::new(move || {
+            let mut text = LimitedText(String::new());
+            let _ = write!(text, "{trace:#}");
+            let _ = tx.send(text.0);
+        });
+        report.backtrace = if enqueue(&SYMBOLIZER, "oxreact-crash-symbols", 1, resolve).is_ok()
+            && let Ok(text) = rx.recv_timeout(Duration::from_secs(1))
+        {
+            self.clean(&text, 24576)
+        } else {
+            "Stack symbols unavailable within the crash reporting deadline".into()
+        };
+        report.runtime.build_id = build_id();
+        self.publish(&mut report)
+    }
+    fn publish(&self, report: &mut CrashReport) -> io::Result<()> {
+        // Escaped control characters can expand sixfold in JSON.
+        while serde_json::to_vec(&report)?.len() > LIMIT {
+            if !report.backtrace.is_empty() {
+                report.backtrace.truncate(
+                    report
+                        .backtrace
+                        .floor_char_boundary(report.backtrace.len() / 2),
+                );
+            } else if report.extra.pop_last().is_none() {
+                return Err(invalid("crash metadata exceeds size limit"));
+            }
+        }
+        self.write(report)?;
+        // Publication has committed. Concurrent acknowledgement or a cleanup
+        // failure must not roll back a minidump that a reader can already open.
+        if let Ok(ids) = self.ids() {
+            for old in ids.into_iter().skip(COUNT) {
+                let _ = self.acknowledge(&old);
+            }
+        }
+        Ok(())
+    }
+    /// Publish the dump before its index so readers can open both. Prefer
+    /// the originating V8 report when abort follows an OOM or fatal callback.
+    #[doc(hidden)]
+    pub fn publish_dump(
+        &self,
+        pid: u32,
+        started_at: u64,
+        thread_id: u32,
+        code: u32,
+        annotations: &Path,
+        dump: tempfile::NamedTempFile,
+    ) -> io::Result<()> {
+        let time = now();
+        let mut prior = None;
+        for id in self.ids()? {
+            let Some((when, owner, _)) = parts(&id) else {
+                continue;
+            };
+            if when < started_at {
+                break;
+            }
+            if owner == pid
+                && let Some(report) = self.read(&id)?
+                && !report.recovered
+                && matches!(report.kind.as_str(), "v8-oom" | "v8-fatal")
+            {
+                prior = Some(report);
+                break;
+            }
+        }
+        let mut report = prior.unwrap_or_else(|| CrashReport {
+            version: 1,
+            id: format!(
+                "crash-{time}-{pid}-{}",
+                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ),
+            kind: if cfg!(target_os = "linux") {
+                "signal"
+            } else {
+                "exception"
+            }
+            .into(),
+            time,
+            app: self.app.clone(),
+            runtime: CrashRuntime {
+                version: env!("CARGO_PKG_VERSION").into(),
+                os: env::consts::OS.into(),
+                arch: env::consts::ARCH.into(),
+                build_id: build_id(),
+            },
+            process: CrashProcess {
+                pid,
+                uptime_ms: time.saturating_sub(started_at),
+            },
+            thread: CrashThread {
+                name: None,
+                kind: if cfg!(target_os = "linux") && thread_id == pid {
+                    "main"
+                } else {
+                    "unknown"
+                }
+                .into(),
+            },
+            message: format!("Native crash {code:#x} on thread {thread_id}"),
+            location: None,
+            backtrace: String::new(),
+            window: None,
+            recovered: false,
+            extra: File::open(annotations)
+                .ok()
+                .and_then(|f| serde_json::from_reader(f.take(LIMIT as u64)).ok())
+                .unwrap_or_default(),
+            minidump: None,
+        });
+        let name = format!("{}.dmp", report.id);
+        let output = self.prepare_directory()?.join(&name);
+        dump.persist_noclobber(&output)?;
+        report.minidump = Some(name);
+        if let Err(e) = self.publish(&mut report) {
+            let _ = fs::remove_file(output);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+fn sync_annotations(path: &Path, extra: &BTreeMap<String, String>) -> io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(
+        path.parent()
+            .ok_or_else(|| invalid("missing monitor directory"))?,
+    )?;
+    serde_json::to_writer(file.as_file_mut(), extra)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+struct LimitedText(String);
+impl fmt::Write for LimitedText {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let part = bounded(s, 24576 - self.0.len());
+        self.0.push_str(part);
+        if part.len() == s.len() {
+            Ok(())
+        } else {
+            Err(fmt::Error)
+        }
+    }
+}
+
+fn build_id() -> Option<String> {
+    use object::Object;
+    let data = object::read::ReadCache::new(File::open(env::current_exe().ok()?).ok()?);
+    let obj = object::File::parse(&data).ok()?;
+    let hex = |v: &[u8]| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    if let Ok(Some(id)) = obj.build_id() {
+        return Some(hex(id));
+    }
+    if let Ok(Some(id)) = obj.mach_uuid() {
+        return Some(hex(&id));
+    }
+    obj.pdb_info()
+        .ok()
+        .flatten()
+        .map(|p| format!("{}-{}", hex(&p.guid()), p.age()))
+}
+
+fn thread_kind(name: Option<&str>) -> &'static str {
+    match name.unwrap_or("") {
+        "main" => "main",
+        "oxreact-document" => "document",
+        "oxreact" => "render",
+        "oxreact-worker" => "web-worker",
+        "oxreact-net" | "oxreact-host-services" => "io",
+        n if n.starts_with("oxreact-render") => "render",
+        n if n.starts_with("oxreact-layout") || n.starts_with("oxreact-style") => "worker-pool",
+        _ => "native",
+    }
+}
+
+#[doc(hidden)]
+pub fn set_window(id: String, url: &str) {
+    if let Some(r) = REPORTS.get() {
+        WINDOW.with_borrow_mut(|v| {
+            *v = Some(Window {
+                id,
+                url: r.clean(url, 1024),
+            })
+        });
+    }
+}
+#[doc(hidden)]
+pub fn in_thread<R>(kind: &'static str, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<&'static str>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            KIND.set(self.0);
+        }
+    }
+    let _reset = Reset(KIND.replace(Some(kind)));
+    f()
+}
+#[doc(hidden)]
+pub fn configure(reports: CrashReports) {
+    let _ = REPORTS.set(reports);
+}
+pub fn current() -> Option<&'static CrashReports> {
+    REPORTS.get()
+}
+#[doc(hidden)]
+pub fn install_hook() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            if let Some(reports) = current()
+                && !RECORDING.replace(true)
+            {
+                let message = info.payload_as_str().unwrap_or("Rust panic");
+                let location = info.location().map(|v| v.to_string());
+                let id = reports
+                    .record("panic", message, location.as_deref())
+                    .ok()
+                    .flatten();
+                LAST.with_borrow_mut(|last| *last = id);
+                RECORDING.set(false);
+            }
+            previous(info);
+        }));
+    });
+}
+#[doc(hidden)]
+pub fn caught<F: FnOnce() -> R + panic::UnwindSafe, R>(f: F) -> thread::Result<R> {
+    let result = panic::catch_unwind(f);
+    if result.is_err() {
+        mark_recovered(take_panic_id());
+    }
+    result
+}
+#[doc(hidden)]
+pub fn take_panic_id() -> Option<String> {
+    LAST.take()
+}
+#[doc(hidden)]
+pub fn mark_recovered(id: Option<String>) {
+    if let Some(id) = id
+        && let Some(reports) = current()
+    {
+        let _ = submit(move || {
+            if let Some(mut report) = reports.read(&id)? {
+                report.recovered = true;
+                reports.write(&report)?;
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Exercise the real panic hook on a test-control-selected thread. Exit during
+/// the unwind so a pool's catch boundary cannot keep the fixture alive.
+#[doc(hidden)]
+pub fn panic_for_test() -> ! {
+    struct Exit;
+    impl Drop for Exit {
+        fn drop(&mut self) {
+            std::process::exit(101)
+        }
+    }
+    let _exit = Exit;
+    panic!("panic requested by test control");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caught_hook_reports_recovery_and_chains_the_previous_hook() {
+        const CHILD: &str = "OXREACT_TEST_CAUGHT_PANIC";
+        if let Some(path) = env::var_os(CHILD) {
+            static PREVIOUS: AtomicU64 = AtomicU64::new(0);
+            panic::set_hook(Box::new(|_| {
+                PREVIOUS.fetch_add(1, Ordering::Relaxed);
+            }));
+            let app = CrashApp {
+                name: "test".into(),
+                identifier: "test".into(),
+                version: None,
+            };
+            configure(CrashReports::new(Some(path.into()), app, Instant::now()));
+            install_hook();
+            assert!(caught(|| panic!("caught inside module")).is_err());
+            let store = current().unwrap();
+            let ids = store.ids().unwrap();
+            assert_eq!(ids.len(), 1);
+            assert!(store.read(&ids[0]).unwrap().unwrap().recovered);
+            RECORDING.set(true);
+            assert!(caught(|| panic!("nested")).is_err());
+            assert_eq!(store.ids().unwrap().len(), 1);
+            assert_eq!(PREVIOUS.load(Ordering::Relaxed), 2);
+
+            let (release, stalled) = mpsc::channel();
+            enqueue(
+                &SYMBOLIZER,
+                "oxreact-crash-symbols",
+                1,
+                Box::new(move || {
+                    let _ = stalled.recv_timeout(Duration::from_secs(15));
+                }),
+            )
+            .unwrap();
+            let id = store.record("v8-oom", "exhausted", None).unwrap().unwrap();
+            let saved = store.read(&id).unwrap().unwrap();
+            assert_eq!(saved.kind, "v8-oom");
+            assert!(saved.backtrace.contains("deadline"));
+            release.send(()).unwrap();
+
+            // The hook must return even when local report I/O stalls. Queue a
+            // stand-in for slow I/O, release it after the hook's deadline, and
+            // use a second job to verify the writer remains available.
+            let (release, stalled) = mpsc::channel();
+            let started = Instant::now();
+            submit(move || {
+                stalled
+                    .recv_timeout(Duration::from_secs(15))
+                    .map_err(io::Error::other)
+            })
+            .unwrap();
+            assert!(started.elapsed() >= WRITE_BUDGET);
+            release.send(()).unwrap();
+            submit(|| Ok(())).unwrap();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "crash::tests::caught_hook_reports_recovery_and_chains_the_previous_hook"
+                ])
+                .env(CHILD, dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[test]
+    fn escaped_annotations_and_stack_stay_within_the_json_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CrashReports::new(
+            Some(root.path().into()),
+            CrashApp {
+                name: "test".into(),
+                identifier: "test".into(),
+                version: None,
+            },
+            Instant::now(),
+        );
+        let (mut report, _) = store.capture("panic", "failure", None);
+        let id = report.id.clone();
+        report.backtrace = "é".repeat(12000);
+        // Include an oversized annotation snapshot from a monitor so even a
+        // fully trimmed stack cannot make the first serialization fit.
+        for key in 0..40 {
+            report.extra.insert(key.to_string(), "\0".repeat(256));
+        }
+        report.message = "\0".repeat(2048);
+        store.publish(&mut report).unwrap();
+        let saved = store.read(&id).unwrap().unwrap();
+        assert_eq!(saved.message, report.message);
+        assert!(saved.extra.len() < 40);
+        assert!(
+            root.path()
+                .join(format!("{id}.json"))
+                .metadata()
+                .unwrap()
+                .len()
+                <= LIMIT as u64
+        );
+    }
+
+    #[test]
+    fn store_is_lazy_bounded_private_and_acknowledges_the_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("crashes");
+        let mut store = CrashReports::new(
+            Some(root.clone()),
+            CrashApp {
+                name: "Photo".into(),
+                identifier: "example.photo".into(),
+                version: Some("1.0".into()),
+            },
+            Instant::now(),
+        );
+        store.home = Some("/home/test".into());
+        store.set_extra("channel", "beta").unwrap();
+        assert!(!root.exists());
+        assert!(store.acknowledge("../unrelated").is_err());
+        assert!(store.set_extra("big", &"x".repeat(257)).is_err());
+        for _ in 0..COUNT + 1 {
+            let (report, trace) =
+                store.capture("panic", "/home/test/image", Some("/home/test/file:2"));
+            store.finish(report, trace).unwrap();
+        }
+        assert!(store.pending().unwrap().is_empty());
+        store.since = u64::MAX; // Read the directory as the next launch.
+        let reports = store.pending().unwrap();
+        assert_eq!(reports.len(), COUNT);
+        let r = &reports[0];
+        assert_eq!(r.message, "~/image");
+        assert_eq!(r.extra["channel"], "beta");
+        assert!(r.backtrace.contains("0x"));
+        assert!(r.runtime.build_id.is_some());
+        assert!(
+            root.join(format!("{}.json", r.id))
+                .metadata()
+                .unwrap()
+                .len()
+                <= LIMIT as u64
+        );
+        let dump = root.join(format!("{}.dmp", r.id));
+        fs::write(&dump, []).unwrap();
+        store.acknowledge(&r.id).unwrap();
+        assert!(!dump.exists());
+        assert_eq!(store.pending().unwrap().len(), COUNT - 1);
+    }
+}

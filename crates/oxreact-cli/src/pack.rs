@@ -408,6 +408,8 @@ struct PackUpdaterManifest<'a> {
 
 #[derive(Serialize)]
 struct PackManifest<'a> {
+    #[serde(rename = "crashReports", skip_serializing_if = "Option::is_none")]
+    crash_reports: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     distribution: Option<&'a crate::distribution::AppIdentity>,
     version: u32,
@@ -427,7 +429,7 @@ struct PackManifest<'a> {
 
 /// Packs a web directory into an `.oxpak` archive and optionally appends it to a runtime binary.
 pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
-    pack_directory_with(options, None, None, None, false, None).map(|(pack, _)| pack)
+    pack_directory_with(options, None, None, None, false, None, None).map(|(pack, _)| pack)
 }
 
 /// Packs with the project's shell settings and, for `oxreact build`, the
@@ -440,6 +442,7 @@ pub(crate) fn pack_directory_with(
     distribution: Option<&crate::distribution::Distribution>,
     installer: bool,
     updater: Option<&crate::config::RawUpdaterConfig>,
+    crash_reports: Option<bool>,
 ) -> Result<(PackSummary, Vec<crate::installer::FinalArtifact>), CliError> {
     if options.out_binary.is_some() && options.runtime_binary.is_none() {
         return Err(CliError::Usage(
@@ -499,6 +502,7 @@ pub(crate) fn pack_directory_with(
         None => None,
     };
     let manifest_bytes = serde_json::to_vec_pretty(&PackManifest {
+        crash_reports,
         distribution: distribution.map(|d| &d.identity),
         version: 1,
         app_name: &app_name,
@@ -1046,6 +1050,7 @@ mod updater_tests {
             None,
             false,
             Some(updater),
+            None,
         )?;
         Ok(fs::read(out).unwrap())
     }

@@ -524,7 +524,7 @@ enum Event {
         mpsc::Sender<Result<WindowSurface, String>>,
     ),
     Update(WindowAddress, WindowUpdate),
-    Failed(WindowAddress, HostError),
+    Failed(WindowAddress, HostError, Option<String>),
     GraphicsFailed(WindowAddress, GraphicsError),
     DeviceLost(String),
     RenderStopped(WindowAddress),
@@ -616,6 +616,7 @@ enum WindowUpdate {
 
 #[derive(Debug)]
 enum Command {
+    CrashForTest,
     DebuggerPaused(bool),
     Viewport(Option<Viewport>),
     Redraw {
@@ -1512,6 +1513,7 @@ impl ApplicationHandler<Event> for App {
                     }
                 }
                 window.show();
+                crate::crash_monitor::after_first_frame();
                 if let Some(reply) = self.opening.remove(&address) {
                     reply.finish(Ok(address.id()));
                 }
@@ -1556,7 +1558,7 @@ impl ApplicationHandler<Event> for App {
                     events.exit();
                 }
             }
-            Event::Failed(address, error) => {
+            Event::Failed(address, error, report) => {
                 if let Some(reply) = self.opening.remove(&address) {
                     reply.finish(Err(error));
                     self.close(address);
@@ -1568,6 +1570,9 @@ impl ApplicationHandler<Event> for App {
                     } else {
                         eprintln!("oxreact-runtime: window {}: {error}", address.id());
                     }
+                }
+                if !self.windows.is_empty() {
+                    oxreact_native::crash::mark_recovered(report);
                 }
             }
             Event::GraphicsFailed(address, error) => {
@@ -1994,18 +1999,25 @@ fn spawn(
     thread::Builder::new()
         .name(name.into())
         .spawn(move || {
+            let mut report = None;
             let error =
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&proxy))) {
                     Ok(result) => result.err(),
-                    Err(_) => Some(WorkerError::Host(failure(
-                        "ThreadError",
-                        format_args!("{name} panicked"),
-                    ))),
+                    Err(_) => {
+                        report = oxreact_native::crash::take_panic_id();
+                        Some(WorkerError::Host(failure(
+                            "ThreadError",
+                            format_args!("{name} panicked"),
+                        )))
+                    }
                 };
             if let Some(error) = error {
                 match error {
                     WorkerError::Host(error) => {
-                        let _ = proxy.events.send_event(Event::Failed(proxy.address, error));
+                        let _ =
+                            proxy
+                                .events
+                                .send_event(Event::Failed(proxy.address, error, report));
                     }
                     WorkerError::Graphics(error) => {
                         let _ = proxy
@@ -2165,6 +2177,7 @@ fn run_render(
         #[cfg(windows)]
         let deadline_wake = matches!(&request, Ok(Command::WakeRender));
         match request {
+            Ok(Command::CrashForTest) => oxreact_native::crash::panic_for_test(),
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Command::DebuggerPaused(paused)) => {
                 debugger_paused = paused;

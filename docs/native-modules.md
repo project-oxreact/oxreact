@@ -794,3 +794,7 @@ version as `@oxreact/cli` (`npm install -D @oxreact/tauri`).
   stock runtime.
 - An app runtime is built for the machine it is built on. Build on each
   platform you ship for.
+
+## Crash reports
+
+Use `app.crash_reports().pending()?` during app startup to read earlier reports, newest first. Call `app.crash_reports().acknowledge(&report.id)?` when the app has finished handling a report. `set_extra("channel", "beta")?` adds an annotation to future reports. `remove_extra("channel")?` clears it. See [Crash reports](debugging.md#crash-reports) for the storage and privacy details.

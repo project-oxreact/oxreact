@@ -126,6 +126,8 @@ struct DevNativeManifest {
 
 #[derive(Debug, Serialize)]
 struct DevPackManifest<'a> {
+    #[serde(rename = "crashReports", skip_serializing_if = "Option::is_none")]
+    crash_reports: Option<bool>,
     distribution: crate::distribution::AppIdentity,
     #[serde(skip_serializing_if = "Option::is_none")]
     shell: Option<&'a crate::config::shell::ShellConfig>,
@@ -232,6 +234,7 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         &pack_path,
         &html,
         DevPackInput {
+            crash_reports: project.raw.crash_reports,
             distribution: distribution.identity,
             shell: project.raw.shell.as_ref(),
             project: project_url.as_ref().map(url::Url::as_str),
@@ -595,6 +598,7 @@ fn read_launcher_report(work_dir: &Path) -> Result<LauncherReport, CliError> {
 }
 
 struct DevPackInput<'a> {
+    crash_reports: Option<bool>,
     distribution: crate::distribution::AppIdentity,
     shell: Option<&'a crate::config::shell::ShellConfig>,
     project: Option<&'a str>,
@@ -636,6 +640,7 @@ fn write_dev_pack(
     }
 
     let manifest = DevPackManifest {
+        crash_reports: input.crash_reports,
         distribution: input.distribution,
         shell: input.shell,
         version: 1,
@@ -742,6 +747,7 @@ mod tests {
 
     fn input<'a>(origin: &'a str, allow: Vec<String>) -> DevPackInput<'a> {
         DevPackInput {
+            crash_reports: None,
             distribution: crate::distribution::AppIdentity {
                 identifier: "org.example.counter".into(),
                 version: "1.2.3".into(),

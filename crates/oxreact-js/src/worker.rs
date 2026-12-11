@@ -91,6 +91,7 @@ enum Command {
     Wake,
     Terminate,
     InspectorReady,
+    CrashForTest,
 }
 
 struct Handle {
@@ -256,6 +257,13 @@ pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>>
 
 /// Stops every worker when the document closes. Waits a bounded time for
 /// their threads, so their isolates are gone before the document's.
+pub(crate) fn panic_for_test(scope: &mut PinScope<'_, '_>) -> bool {
+    workers(scope)
+        .handles
+        .values()
+        .next()
+        .is_some_and(|worker| worker.commands.send(Command::CrashForTest).is_ok())
+}
 pub(crate) fn close_all(scope: &mut PinScope<'_, '_>) {
     workers(scope).close();
 }
@@ -374,7 +382,7 @@ impl Spawn {
             inbox,
             commands,
         } = self;
-        let mut isolate = v8::Isolate::new(crate::isolate_params());
+        let mut isolate = crate::crash::new_isolate(crate::isolate_params());
         crate::errors::install_isolate(&mut isolate);
         if control.attach(isolate.thread_safe_handle()).is_ok() {
             let inspector = if let Some(registry) = &sources.inspector_registry {
@@ -653,6 +661,7 @@ impl Realm {
                         }
                     }
                     Ok(Command::Message(message)) => pending.push_back(message),
+                    Ok(Command::CrashForTest) => oxreact_native::crash::panic_for_test(),
                     Ok(Command::Wake) => self.network_queued.store(false, Ordering::Release),
                     Ok(Command::Terminate) | Err(RecvTimeoutError::Disconnected) => return,
                     Err(RecvTimeoutError::Timeout) => break,

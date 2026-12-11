@@ -32,6 +32,7 @@ pub struct RawAssetConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawOxreactConfig {
+    pub crash_reports: Option<bool>,
     #[serde(default)]
     pub distribution: crate::distribution::DistributionConfig,
     #[serde(default, deserialize_with = "shell::present")]

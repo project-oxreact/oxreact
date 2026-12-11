@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+oxreact-native = { version = "=0.5.2", path = "../oxreact-native", default-features = false, features = ["crash-reports", "io-runtime"] }
 base64 = "0.22"
 encoding_rs = "0.8"
 futures-util = { version = "0.3", features = ["sink"] }
@@ -37,6 +38,7 @@ name = "v8_embedding"
 path = "tests/v8_embedding.rs"
 
 [dev-dependencies]
+tempfile = "3"
 oxreact-style = { version = "=0.5.2", path = "../oxreact-style" }
 oxreact-compositor = { version = "=0.5.2", path = "../oxreact-compositor" }
 oxreact-layout = { version = "=0.5.2", path = "../oxreact-layout" }

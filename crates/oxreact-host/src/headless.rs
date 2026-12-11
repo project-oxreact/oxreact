@@ -383,6 +383,13 @@ impl Session {
                 self.dispatch_ime(edit)?;
             }
             match request {
+                Request::CrashSignal {} => {
+                    control::send(reply, crate::crash_monitor::forced_fault())
+                }
+                Request::CrashPanic { thread } => {
+                    let result = crate::crash::inject(thread, &self.tasks);
+                    control::send(reply, result);
+                }
                 Request::ClipboardRead {} => {
                     control::send(reply, Ok(control::clipboard_read(&self.clipboard)));
                 }
@@ -688,6 +695,7 @@ impl Session {
         let presented =
             self.render
                 .mark_presented(tick.sequence, monotonic_now(&self.floor), &self.tasks)?;
+        crate::crash_monitor::after_first_frame();
         let wheel_scrolled = self.render.input.poll();
         let status = IdleFrame {
             wheel_scrolled,

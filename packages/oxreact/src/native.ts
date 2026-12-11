@@ -16,7 +16,40 @@ type NativeCall = {
   }[CommandName<M>]
 }[ModuleName];
 
+export interface CrashReport {
+  version: 1;
+  id: string;
+  kind: "panic" | "v8-oom" | "v8-fatal" | "signal" | "exception";
+  time: number;
+  app: { name: string; identifier: string; version: string | null };
+  runtime: { version: string; os: string; arch: string; build_id: string | null };
+  process: { pid: number; uptime_ms: number };
+  thread: { name: string | null; kind: string };
+  message: string;
+  location: string | null;
+  backtrace: string;
+  window: { id: string; url: string } | null;
+  recovered: boolean;
+  extra: Record<string, string>;
+  minidump: string | null;
+}
+
+interface CrashReporter {
+  pending(): Promise<CrashReport[]>;
+  acknowledge(id: string | string[]): Promise<void>;
+  directory(): Promise<string | null>;
+  setExtra(key: string, value: string | null): Promise<void>;
+}
+
+export const crashReporter: CrashReporter = {
+  pending: () => binding().crashReporter.pending(),
+  acknowledge: id => binding().crashReporter.acknowledge(id),
+  directory: () => binding().crashReporter.directory(),
+  setExtra: (key, value) => binding().crashReporter.setExtra(key, value),
+};
+
 interface Binding {
+  crashReporter: CrashReporter;
   invoke(module: string, command: string, args?: unknown): Promise<unknown>;
   listen(event: string, callback: (payload: unknown) => void): () => void;
 }

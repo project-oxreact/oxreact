@@ -9,11 +9,11 @@ pub fn configure_worker_pool(available_cpus: usize) {
     let configured = ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"]
         .iter()
         .any(|key| env::var(key).is_ok_and(|value| value.parse::<usize>().is_ok()));
+    let mut pool = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("oxreact-layout-{i}"));
     if !configured {
-        let _ = rayon::ThreadPoolBuilder::new()
-            .num_threads(available_cpus.clamp(1, 4))
-            .build_global();
+        pool = pool.num_threads(available_cpus.clamp(1, 4));
     }
+    let _ = pool.build_global();
 }
 
 #[cfg(test)]

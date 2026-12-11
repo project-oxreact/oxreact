@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: MIT
+//! Out-of-process native dump capture. The helper owns its private IPC
+//! directory. An inherited pipe ties its lifetime to the monitored process.
+
+use crash_handler::CrashHandler;
+use minidumper::{Client, LoopAction, Server, ServerHandler, SocketName};
+use oxreact_native::crash::{self, CrashApp, CrashReports};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{self, BufRead, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex, Once,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::NamedTempFile;
+
+const MAX_DUMP: u64 = 64 * 1024 * 1024;
+static SETUP: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+static MONITOR: Mutex<Option<Monitor>> = Mutex::new(None);
+
+#[derive(Serialize, Deserialize)]
+struct Parent {
+    pid: u32,
+    started_at: u64,
+    app: CrashApp,
+    directory: PathBuf,
+}
+
+/// Inherited stdin is held open until the signal handler has detached.
+struct Monitor {
+    handler: Option<CrashHandler>,
+    pipe: Option<ChildStdin>,
+    child: Child,
+}
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        drop(self.handler.take());
+        drop(self.pipe.take());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+pub(crate) struct Lifetime;
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        if let Some(start) = SETUP.lock().unwrap().take() {
+            let _ = start.join();
+        }
+        drop(MONITOR.lock().unwrap().take());
+    }
+}
+
+pub(crate) fn after_first_frame() {
+    static FIRST: Once = Once::new();
+    FIRST.call_once(|| {
+        let Some(store) = crash::current().filter(|s| s.directory().is_some()) else {
+            return;
+        };
+        let start = thread::Builder::new()
+            .name("oxreact-crash-setup".into())
+            .spawn(move || {
+                let _span = oxreact_gpu::StartupSpan::new("crash-monitor-ready");
+                match attach(store) {
+                    Ok(monitor) => *MONITOR.lock().unwrap() = Some(monitor),
+                    Err(e) => eprintln!("oxreact: native crash monitor unavailable: {e}"),
+                }
+            });
+        match start {
+            Ok(start) => *SETUP.lock().unwrap() = Some(start),
+            Err(e) => eprintln!("oxreact: crash helper setup: {e}"),
+        }
+    });
+}
+
+fn ipc_dir(token: &str) -> io::Result<PathBuf> {
+    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::other("invalid crash monitor endpoint"));
+    }
+    #[cfg(unix)]
+    let base = PathBuf::from("/tmp");
+    #[cfg(windows)]
+    let base = std::env::temp_dir();
+    Ok(base.join(format!("oxc-{token}")))
+}
+
+fn attach(store: &CrashReports) -> io::Result<Monitor> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| io::Error::other("system randomness unavailable"))?;
+    let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let dir = ipc_dir(&token)?;
+    let mut child = Command::new(std::env::current_exe()?)
+        .args(["--crash-monitor", &token])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let pipe = child.stdin.take();
+    let mut monitor = Monitor {
+        handler: None,
+        pipe,
+        child,
+    };
+    let pipe = monitor
+        .pipe
+        .as_mut()
+        .ok_or_else(|| io::Error::other("missing helper pipe"))?;
+    serde_json::to_writer(
+        &mut *pipe,
+        &Parent {
+            pid: std::process::id(),
+            started_at: store.started_at(),
+            app: store.app().clone(),
+            directory: store.directory().unwrap().into(),
+        },
+    )?;
+    pipe.write_all(b"\n")?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let socket = dir.join("ipc");
+    let client = loop {
+        match Client::with_name(SocketName::from(socket.as_path())) {
+            Ok(client) => break client,
+            Err(e) if Instant::now() >= deadline || monitor.child.try_wait()?.is_some() => {
+                return Err(io::Error::other(e));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    store.monitor_annotations(dir.join("annotations.json"))?;
+    let handler = CrashHandler::attach(Box::new(crate::crash_signal::Event(client)))
+        .map_err(io::Error::other)?;
+    #[cfg(target_os = "linux")]
+    handler.set_ptracer(Some(monitor.child.id()));
+    monitor.handler = Some(handler);
+    Ok(monitor)
+}
+
+pub(crate) fn forced_fault() -> Result<serde_json::Value, crate::HostError> {
+    // Test control may have opened before the asynchronous installation finished.
+    if let Some(start) = SETUP.lock().unwrap().take() {
+        let _ = start.join();
+    }
+    let monitor = MONITOR.lock().unwrap();
+    let Some(_handler) = monitor.as_ref().and_then(|m| m.handler.as_ref()) else {
+        return Err(crate::failure(
+            "ControlError",
+            "native crash capture is not ready",
+        ));
+    };
+    #[cfg(target_os = "linux")]
+    {
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::SEGV)
+            .map_err(|e| crate::failure("ControlError", e))?;
+    }
+    // macOS forwards SIGABRT through its installed Mach exception handler.
+    #[cfg(target_os = "macos")]
+    std::process::abort();
+    #[cfg(windows)]
+    {
+        _handler.simulate_exception(Some(crash_handler::ExceptionCode::Segv as i32));
+        std::process::exit(101);
+    }
+    #[cfg(target_os = "linux")]
+    Ok(serde_json::json!({"ok":true}))
+}
+
+struct Handler {
+    store: CrashReports,
+    pid: u32,
+    started_at: u64,
+    annotations: PathBuf,
+    pending: Mutex<Option<NamedTempFile>>,
+}
+impl ServerHandler for Handler {
+    fn create_minidump_file(&self) -> io::Result<(File, PathBuf)> {
+        let tmp = NamedTempFile::new_in(self.store.prepare_directory()?)?;
+        let out = (tmp.reopen()?, tmp.path().to_owned());
+        *self.pending.lock().unwrap() = Some(tmp);
+        Ok(out)
+    }
+    fn on_minidump_created(
+        &self,
+        result: Result<minidumper::MinidumpBinary, minidumper::Error>,
+    ) -> LoopAction {
+        let result = (|| {
+            let mut dump = result.map_err(io::Error::other)?;
+            if dump.file.metadata()?.len() > MAX_DUMP {
+                return Err(io::Error::other("minidump exceeds 64 MiB"));
+            }
+            let (tid, code) = exception(&mut dump.file)?;
+            drop(dump);
+            let file = self
+                .pending
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| io::Error::other("missing minidump"))?;
+            self.store.publish_dump(
+                self.pid,
+                self.started_at,
+                tid,
+                code,
+                &self.annotations,
+                file,
+            )
+        })();
+        if let Err(e) = result {
+            eprintln!("oxreact: could not save native crash: {e}");
+        }
+        LoopAction::Exit
+    }
+    fn on_message(&self, _: u32, _: Vec<u8>) {}
+    fn on_client_disconnected(&self, n: usize) -> LoopAction {
+        if n == 0 {
+            LoopAction::Exit
+        } else {
+            LoopAction::Continue
+        }
+    }
+}
+
+// MINIDUMP_HEADER points to 12-byte MINIDUMP_DIRECTORY entries. The exception
+// stream starts with the faulting thread ID, alignment, then the exception code.
+fn exception(file: &mut File) -> io::Result<(u32, u32)> {
+    fn word(b: &[u8]) -> u32 {
+        u32::from_le_bytes(b[..4].try_into().unwrap())
+    }
+    file.rewind()?;
+    let mut header = [0; 32];
+    file.read_exact(&mut header)?;
+    if &header[..4] != b"MDMP" {
+        return Err(io::Error::other("invalid dump header"));
+    }
+    file.seek(SeekFrom::Start(word(&header[12..]) as u64))?;
+    let mut entry = [0; 12];
+    for _ in 0..word(&header[8..]).min(256) {
+        file.read_exact(&mut entry)?;
+        if word(&entry) == 6 && word(&entry[4..]) >= 12 {
+            file.seek(SeekFrom::Start(word(&entry[8..]) as u64))?;
+            file.read_exact(&mut entry)?;
+            return Ok((word(&entry), word(&entry[8..])));
+        }
+    }
+    Err(io::Error::other("missing minidump exception stream"))
+}
+
+pub(crate) fn serve(token: &str) -> io::Result<()> {
+    let dir = ipc_dir(token)?;
+    let mut line = String::new();
+    io::stdin().lock().take(32 * 1024).read_line(&mut line)?;
+    if !line.ends_with('\n') {
+        return Err(io::Error::other("missing crash monitor owner"));
+    }
+    let parent: Parent = serde_json::from_str(&line)?;
+    let builder = &mut fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    // Exclusive creation keeps the server's socket cleanup inside this helper's own directory.
+    builder.create(&dir)?;
+    let _cleanup = Cleanup(&dir);
+    let socket = dir.join("ipc");
+    let mut server =
+        Server::with_name(SocketName::from(socket.as_path())).map_err(io::Error::other)?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let owner = shutdown.clone();
+    thread::Builder::new()
+        .name("oxreact-monitor-owner".into())
+        .spawn(move || {
+            let mut byte = [0];
+            let _ = io::stdin().read(&mut byte);
+            owner.store(true, Ordering::Release);
+        })?;
+    let handler = Handler {
+        store: CrashReports::new(Some(parent.directory), parent.app, Instant::now()),
+        pid: parent.pid,
+        started_at: parent.started_at,
+        annotations: dir.join("annotations.json"),
+        pending: Mutex::default(),
+    };
+    server
+        .run(Box::new(handler), &shutdown, None)
+        .map_err(io::Error::other)
+}
+struct Cleanup<'a>(&'a Path);
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.join("annotations.json"));
+        let _ = fs::remove_dir(self.0);
+    }
+}

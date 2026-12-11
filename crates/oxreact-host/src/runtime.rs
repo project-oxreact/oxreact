@@ -26,6 +26,8 @@ use crate::{
 #[derive(Debug, Parser)]
 #[command(name = "oxreact-runtime", version)]
 struct Args {
+    #[arg(long, hide = true, exclusive = true)]
+    crash_monitor: Option<String>,
     /// Standalone pack or executable with a pack trailer. Defaults to this
     /// executable. An app bundle, or the executable inside one, runs the
     /// bundle's pack.
@@ -136,8 +138,20 @@ const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES.txt
 /// runtime passes `None`.
 pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
     crate::process_start();
+    crate::crash::start();
+
     crate::memory::configure_arenas();
     let args = Args::parse();
+    if let Some(token) = &args.crash_monitor {
+        return match crate::crash_monitor::serve(token) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("oxreact crash monitor: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let _monitor = crate::crash_monitor::Lifetime;
     if args.third_party_notices {
         // A closed pipe or, for a Windows GUI app run without a redirect, a
         // missing stdout is not an error worth reporting.

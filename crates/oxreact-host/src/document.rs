@@ -174,8 +174,10 @@ pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
 pub(crate) fn open_pack(path: &Path) -> Result<Pack, HostError> {
     let file = File::open(path)
         .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))?;
-    Pack::open_file(file)
-        .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))
+    let pack = Pack::open_file(file)
+        .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))?;
+    crate::crash::configure(&pack)?;
+    Ok(pack)
 }
 
 fn v8_worker_count(available_cpus: usize) -> u32 {
@@ -188,6 +190,7 @@ pub(crate) fn initialize_v8() {
         let cpus = thread::available_parallelism().map_or(1, |n| n.get());
         let platform = v8::new_default_platform(v8_worker_count(cpus), false);
         v8::V8::initialize_platform(platform.make_shared());
+        oxreact_js::install_fatal_handler();
         v8::V8::initialize();
         oxreact_layout::configure_worker_pool(cpus);
     });
@@ -277,6 +280,15 @@ pub(crate) fn runner<'pack>(
         Some(window) => (window.location, Some(window.context), window.origins),
         None => (entry, None, Default::default()),
     };
+    oxreact_native::crash::set_window(
+        context
+            .as_ref()
+            .map_or(oxreact_types::host::AppWindowId::PRIMARY, |w| {
+                w.current().id()
+            })
+            .to_string(),
+        url.as_str(),
+    );
     let registry = origins.blobs.for_document(&url);
     let engine_registry = registry.clone();
     let resolver: Arc<oxreact_assets::BlobResolver> = Arc::new(move |url| {

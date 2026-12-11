@@ -255,3 +255,26 @@ to the terminal.
 A native module can hear the same failures with no JavaScript, which is the
 way to reach them when the page itself is what broke:
 [`app.on_script_error`](native-modules.md#script-errors).
+
+### Crash reports
+
+Oxreact saves Rust panics and fatal V8 errors, including an exhausted JavaScript heap, in the app data directory under `crashes/`. Reports work in shipped apps. Set the top-level `crashReports` option to `false` to disable capture. No report is uploaded by the runtime.
+
+```ts
+import { crashReporter } from "@oxreact/cli/native";
+
+await crashReporter.setExtra("channel", "beta");
+for (const report of await crashReporter.pending()) {
+  console.log(report.kind, report.thread.kind, report.message);
+  // Acknowledge after the app has finished handling the report.
+  await crashReporter.acknowledge(report.id);
+}
+```
+
+`pending()` returns earlier runs' reports, newest first. Each version-1 JSON file includes the app and runtime identity, process uptime, thread, failure location and stack, known window, annotations and recovery status. Stack addresses and the executable build ID help resolve stripped frames if you retain symbols for your build. If symbol lookup exceeds one second, the runtime saves the report with an availability message in the stack field. Oxreact 0.6 does not publish symbol files.
+
+The store keeps the newest 20 reports and limits each JSON file to 64 KiB. `directory()` gives its path, or `null` when unavailable. `acknowledge()` accepts one ID or an array. Clear an annotation with `setExtra(key, null)`. Keep credentials and personal information out of annotations. Ask for the user's consent before sending crash data.
+
+After the first frame, the runtime starts a local helper and installs native crash capture. On Linux it handles fatal signals such as SIGSEGV, on Windows structured exceptions, and on macOS Mach exceptions. The helper writes the minidump and the JSON report as a pair. The `minidump` field names the file beside the JSON. Acknowledging the report removes both files. The store accepts dumps up to 64 MiB.
+
+The JSON replaces the home directory in text fields with `~`. A minidump contains raw process memory and may contain paths, credentials or document text. Treat it as sensitive when offering to share a report. Native faults before the helper attaches, power loss and forced termination can leave no dump.
