@@ -22,6 +22,11 @@ function Item({ name }) {
 }
 
 function Box() {
+  // Renders alone when the highlight test asks, so that one node is traced.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    window.__tickBox = () => tick((value) => value + 1);
+  }, []);
   return <div id="box">box</div>;
 }
 

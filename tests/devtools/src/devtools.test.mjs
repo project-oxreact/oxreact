@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import zlib from "node:zlib";
 
 import { Frontend, sleep } from "./bridge.mjs";
 import { enabled, fixture, oxreactBin, start } from "./session.mjs";
@@ -331,6 +332,230 @@ test("the picker highlights what is hovered and selects the component that owns 
     await session.close();
   }
 });
+
+/** Decodes an 8-bit, non-interlaced RGB or RGBA PNG, which is what the runtime's screenshots are. */
+function decodePng(buffer) {
+  assert.equal(buffer.subarray(1, 4).toString("latin1"), "PNG");
+  let width = 0;
+  let height = 0;
+  let channels = 0;
+  const parts = [];
+  for (let at = 8; at < buffer.length; ) {
+    const length = buffer.readUInt32BE(at);
+    const type = buffer.subarray(at + 4, at + 8).toString("latin1");
+    const body = buffer.subarray(at + 8, at + 8 + length);
+    if (type === "IHDR") {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      assert.equal(body[8], 8, "8-bit PNG");
+      assert.equal(body[12], 0, "not interlaced");
+      channels = { 2: 3, 6: 4 }[body[9]];
+      assert.ok(channels, `colour type ${body[9]}`);
+    } else if (type === "IDAT") {
+      parts.push(body);
+    }
+    at += 12 + length;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(parts));
+  const stride = width * channels;
+  const out = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let x = 0; x < stride; x++) {
+      const left = x >= channels ? out[y * stride + x - channels] : 0;
+      const up = y > 0 ? out[(y - 1) * stride + x] : 0;
+      const upLeft = y > 0 && x >= channels ? out[(y - 1) * stride + x - channels] : 0;
+      let predictor = 0;
+      if (filter === 1) predictor = left;
+      else if (filter === 2) predictor = up;
+      else if (filter === 3) predictor = (left + up) >> 1;
+      else if (filter === 4) {
+        const estimate = left + up - upLeft;
+        const [dl, du, dul] = [Math.abs(estimate - left), Math.abs(estimate - up), Math.abs(estimate - upLeft)];
+        predictor = dl <= du && dl <= dul ? left : du <= dul ? up : upLeft;
+      }
+      out[y * stride + x] = (line[x] + predictor) & 255;
+    }
+  }
+  return { width, height, channels, pixel: (x, y) => [...out.subarray(y * stride + x * channels, y * stride + x * channels + 3)] };
+}
+
+test("highlight updates draws a click-through popover canvas over the page, at the updated node", options, async () => {
+  const session = await start();
+  try {
+    const { frontend, driver } = session;
+    await frontend.ready();
+    // Real input must still reach the page through the canvas.
+    await driver.eval(
+      `window.__trusted = 0; document.getElementById("inc").addEventListener("click", (e) => { if (e.isTrusted) window.__trusted += 1; }); 0`,
+    );
+    frontend.send("setTraceUpdatesEnabled", true);
+    await sleep(300);
+    // A highlight lasts a quarter of a second, so keep rendering while it is looked at. Only Box
+    // renders on a tick, so its div is the one node that is highlighted.
+    await driver.eval(`window.__pump = setInterval(() => window.__tickBox(), 80); 0`);
+    const shown = `(() => { const c = document.documentElement.firstElementChild; return !!c && c.localName === "canvas" && c.matches(":popover-open"); })()`;
+    await until(async () => (await driver.eval(shown)) === true, "the highlight canvas to be showing");
+    // The pump keeps the page busy, so there is no idle frame to wait for: give it a few.
+    await sleep(400);
+
+    const state = await json(
+      driver,
+      `(() => {
+        const canvas = document.documentElement.firstElementChild;
+        const style = getComputedStyle(canvas);
+        const rect = canvas.getBoundingClientRect();
+        const node = document.getElementById("box").getBoundingClientRect();
+        const at = document.elementsFromPoint(node.left + node.width / 2, node.top + node.height / 2);
+        return {
+          popover: canvas.getAttribute("popover"),
+          position: style.position,
+          pointerEvents: style.pointerEvents,
+          rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          viewport: { width: innerWidth, height: innerHeight },
+          client: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
+          padding: parseFloat(style.paddingLeft),
+          open: document.querySelectorAll(":popover-open").length,
+          hitCanvas: at.includes(canvas),
+          hitNode: at[0] === document.getElementById("box"),
+          node: { x: node.left, y: node.top, width: node.width, height: node.height },
+        };
+      })()`,
+    );
+    assert.equal(state.popover, "manual");
+    assert.equal(state.position, "fixed");
+    assert.equal(state.pointerEvents, "none");
+    // The backend sizes the canvas to the window in CSS pixels, and the user-agent style of a popover
+    // adds its 0.25em padding (4px) around the content and centres it with auto margins in the fixed
+    // containing block, which excludes scrollbars. Chromium lays the same markup out the same way
+    // (900x613 viewport: 908x621 at x 0, y -4), so the canvas covers the viewport and runs over it.
+    assert.equal(state.padding, 4);
+    const width = state.viewport.width + 2 * state.padding;
+    const height = state.viewport.height + 2 * state.padding;
+    assert.deepEqual(state.rect, {
+      // With negative free space an auto left margin is 0 (left to right), as in Chromium's x 0.
+      x: Math.max(0, (state.client.width - width) / 2),
+      y: (state.client.height - height) / 2,
+      width,
+      height,
+    });
+    assert.ok(state.rect.x <= 0 && state.rect.y <= 0, "the canvas starts at or above the viewport's corner");
+    assert.ok(state.rect.x + width >= state.client.width && state.rect.y + height >= state.client.height, "and reaches its far edges");
+    assert.equal(state.open, 1, "only the highlight canvas is a showing popover");
+    assert.equal(state.hitCanvas, false, "the canvas is not hit at a point inside the highlight");
+    assert.equal(state.hitNode, true, "the page's own element is hit there");
+
+    // The frame shows the highlight. Compare it with the frame after the highlight has expired.
+    const withHighlight = decodePng(await driver.screenshot());
+    assert.equal(await driver.eval(shown), true, "the highlight was still showing for the screenshot");
+    await driver.eval(`clearInterval(window.__pump); 0`);
+    await until(
+      async () => (await driver.eval(`!document.documentElement.firstElementChild.matches(":popover-open")`)) === true,
+      "the highlight to expire and hide the canvas",
+      8000,
+    );
+    await driver.waitForIdle(3);
+    const without = decodePng(await driver.screenshot());
+    assert.equal(withHighlight.width, without.width);
+    assert.equal(withHighlight.width, state.viewport.width, "screenshots are in CSS pixels");
+    const differs = (x, y) => {
+      const [a, b] = [withHighlight.pixel(x, y), without.pixel(x, y)];
+      return Math.max(...a.map((value, index) => Math.abs(value - b[index]))) > 40;
+    };
+    // The backend draws in the canvas's coordinates, so its outline lies where the node is plus
+    // the canvas's content origin: this canvas is not at the window's corner, in Chromium either.
+    const origin = { x: state.rect.x + state.padding, y: state.rect.y + state.padding };
+    const left = Math.round(state.node.x + origin.x);
+    const top = Math.round(state.node.y + origin.y);
+    const right = Math.round(state.node.x + state.node.width - 1 + origin.x);
+    const bottom = Math.round(state.node.y + state.node.height - 1 + origin.y);
+    const near = (check) => {
+      let found = 0;
+      let samples = 0;
+      for (const [along, across] of check) {
+        samples++;
+        if (across.some(([x, y]) => differs(x, y))) found++;
+      }
+      return [found, samples];
+    };
+    const edges = {
+      top: [], bottom: [], left: [], right: [],
+    };
+    for (let x = left + Math.floor((right - left) / 4); x < right - Math.floor((right - left) / 4); x++) {
+      edges.top.push([x, [-1, 0, 1].map((d) => [x, top + d])]);
+      edges.bottom.push([x, [-1, 0, 1].map((d) => [x, bottom + d])]);
+    }
+    for (let y = top + Math.floor((bottom - top) / 4); y < bottom - Math.floor((bottom - top) / 4); y++) {
+      edges.left.push([y, [-1, 0, 1].map((d) => [left + d, y])]);
+      edges.right.push([y, [-1, 0, 1].map((d) => [right + d, y])]);
+    }
+    for (const [name, samples] of Object.entries(edges)) {
+      const [found, total] = near(samples);
+      assert.ok(total > 0 && found >= total * 0.9, `the outline is drawn along the ${name} edge, offset by the canvas origin (${found} of ${total})`);
+    }
+    // Nothing else changed: above the box's top left corner is the name label, and the rest of the
+    // frame is the page as it was.
+    const inside = (x, y) => x >= left - 3 && x <= right + 3 && y >= top - 3 && y <= bottom + 3;
+    const label = (x, y) => x >= left - 3 && x <= left + 200 && y >= top - 20 && y <= top + 3;
+    // The scrollbars are left out: a fixed box larger than the window, as this canvas is by its
+    // padding, makes the root scroll here and not in Chromium (see the todo test below).
+    const gutter = (x, y) => x >= state.client.width || y >= state.client.height;
+    let stray = 0;
+    for (let y = 0; y < withHighlight.height; y++) {
+      for (let x = 0; x < withHighlight.width; x++) if (!inside(x, y) && !label(x, y) && !gutter(x, y) && differs(x, y)) stray++;
+    }
+    assert.equal(stray, 0, "the highlight draws only the outline and its label");
+    let labelPixels = 0;
+    for (let y = top - 12; y < top - 2; y++) for (let x = left + 2; x < left + 14; x++) if (differs(x, y)) labelPixels++;
+    assert.ok(labelPixels > 60, `the label is drawn above the node's top left corner (${labelPixels} of 100 pixels differ)`);
+
+    // Real input goes through the canvas to the page, which renders App and so highlights what it
+    // renders, with the canvas showing.
+    await driver.click("#inc");
+    await until(async () => (await driver.eval("window.__trusted")) >= 1, "a real click to reach the page through the canvas");
+    await until(async () => (await driver.eval(shown)) === true, "the highlight canvas to show again after the click");
+
+    // Turning it off removes the canvas from the page.
+    frontend.send("setTraceUpdatesEnabled", false);
+    await until(
+      async () => (await driver.eval(`document.documentElement.firstElementChild.localName !== "canvas"`)) === true,
+      "the highlight canvas to be removed",
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test(
+  "highlight updates leaves the page's scrolling alone, as in Chromium",
+  {
+    ...options,
+    // A position: fixed box larger than the window adds scrollbars to the root here (908x708 in a
+    // 900x700 window, with or without popover) and does not in Chromium, where fixed boxes are not
+    // part of the root's scrollable overflow. The canvas is that large by the popover's padding.
+    todo: "the layout engine counts fixed-position boxes in the root's scrollable overflow",
+  },
+  async () => {
+    const session = await start();
+    try {
+      const { frontend, driver } = session;
+      await frontend.ready();
+      const metrics = `(() => { const e = document.documentElement; return { sw: e.scrollWidth, sh: e.scrollHeight, cw: e.clientWidth, ch: e.clientHeight }; })()`;
+      const before = await json(driver, metrics);
+      frontend.send("setTraceUpdatesEnabled", true);
+      await sleep(300);
+      await driver.eval(`window.__pump = setInterval(() => window.__tickBox(), 80); 0`);
+      await until(
+        async () => (await driver.eval(`document.documentElement.firstElementChild.matches(":popover-open")`)) === true,
+        "the highlight canvas to be showing",
+      );
+      assert.deepEqual(await json(driver, metrics), before, "showing the highlight changes the root's scroll size or client size");
+    } finally {
+      await session.close();
+    }
+  },
+);
 
 test("without the flag there is no hook, no backend and no connection", options, async () => {
   const frontend = await Frontend.listen();
