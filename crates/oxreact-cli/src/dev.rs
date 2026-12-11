@@ -47,6 +47,8 @@ pub struct DevOptions {
     pub work_dir: Option<PathBuf>,
     pub test_control: Option<PathBuf>,
     pub headless: bool,
+    /// Record the session's journal and frames to this file, for `oxreact replay`.
+    pub record_journal: Option<PathBuf>,
     /// Start Vite, write the dev pack, and stop without launching the runtime.
     pub prepare_only: bool,
 }
@@ -638,6 +640,9 @@ fn spawn_runtime(
     }
     if options.headless {
         cmd.arg("--headless");
+    }
+    if let Some(file) = &options.record_journal {
+        cmd.arg("--record-journal").arg(file);
     }
     cmd.spawn().map_err(|source| CliError::CommandFailed {
         command: runtime_path.display().to_string(),

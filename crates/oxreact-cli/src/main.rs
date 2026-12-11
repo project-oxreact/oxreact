@@ -9,7 +9,9 @@ use oxreact_cli::build::{BuildOptions, build_app};
 use oxreact_cli::dev::{DevOptions, run_dev};
 use oxreact_cli::error::CliError;
 use oxreact_cli::inspect::{format_inspection, inspect_path};
+use oxreact_cli::journal::{format_journal, inspect_journal};
 use oxreact_cli::pack::{PackOptions, pack_directory};
+use oxreact_cli::replay::{ReplayOptions, run_replay};
 use oxreact_cli::screenshot::{ScreenshotOptions, run_screenshot};
 use oxreact_cli::update::{
     ArchiveOptions, KeygenOptions, ManifestOptions, SignArtifactsOptions, SignOptions,
@@ -42,6 +44,8 @@ enum Command {
     Types(TypesArgs),
     /// Render an HTML file, directory, .oxpak, or packed binary headlessly to PNG
     Screenshot(ScreenshotArgs),
+    /// Replay a journal recording (from --record-journal) without JavaScript
+    Replay(ReplayArgs),
     /// Generate keys, archive macOS bundles, sign release artifacts, and build update manifests
     Update(UpdateArgs),
 }
@@ -108,6 +112,10 @@ struct DevArgs {
     /// Write the dev pack and stop without launching the runtime
     #[arg(long = "prepare-only")]
     prepare_only: bool,
+    /// Record the session's journal and frames to this file. The file holds the
+    /// app's text and assets; replay it with `oxreact replay`
+    #[arg(long = "record-journal", value_name = "FILE")]
+    record_journal: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -194,10 +202,34 @@ struct ScreenshotArgs {
 }
 
 #[derive(Debug, Args)]
+struct ReplayArgs {
+    /// Journal recording written by --record-journal
+    input: PathBuf,
+    /// Render the last frame to this PNG (needs a GPU adapter)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Render every frame into this directory as frame-<n>.png (needs a GPU adapter)
+    #[arg(long = "frames-dir")]
+    frames_dir: Option<PathBuf>,
+    /// Timeout in seconds before aborting the replay
+    #[arg(long, default_value_t = 120)]
+    timeout: u64,
+    /// GPU adapter preference: auto, software, or hardware
+    #[arg(long = "gpu-adapter", default_value = "auto")]
+    gpu_adapter: String,
+    /// Path to oxreact-runtime binary (or set OXREACT_RUNTIME_BIN)
+    #[arg(long)]
+    runtime: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 struct InspectArgs {
     /// Dump and validate an .oxpak archive, appended runtime binary, or document.bin
     #[arg(long = "dump-pack")]
     dump_pack: Option<PathBuf>,
+    /// Summarize a journal recording: header, assets, batches and frames
+    #[arg(long, conflicts_with = "dump_pack")]
+    journal: Option<PathBuf>,
     /// Emit JSON instead of human-readable text
     #[arg(long)]
     json: bool,
@@ -327,9 +359,18 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Command::Inspect(args) => {
+            if let Some(path) = args.journal {
+                let info = inspect_journal(&path)?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&info)?);
+                } else {
+                    print!("{}", format_journal(&info));
+                }
+                return Ok(());
+            }
             let Some(path) = args.dump_pack else {
                 return Err(CliError::Usage(
-                    "pass --dump-pack <file> (runtime overlays arrive in a later phase)".to_owned(),
+                    "pass --dump-pack <file> or --journal <file>".to_owned(),
                 ));
             };
             let info = inspect_path(&path)?;
@@ -353,6 +394,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 test_control: args.test_control,
                 headless: args.headless,
                 prepare_only: args.prepare_only,
+                record_journal: args.record_journal,
             })?;
             if args.prepare_only {
                 println!(
@@ -442,6 +484,21 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 timeout_secs: args.timeout,
             })?;
             println!("wrote screenshot {}", args.out.display());
+            Ok(())
+        }
+        Command::Replay(args) => {
+            let summary = run_replay(&ReplayOptions {
+                input: args.input,
+                out: args.out.clone(),
+                frames_dir: args.frames_dir,
+                gpu_adapter: args.gpu_adapter,
+                runtime_binary: args.runtime,
+                timeout_secs: args.timeout,
+            })?;
+            print!("{summary}");
+            if let Some(out) = args.out {
+                println!("wrote last frame {}", out.display());
+            }
             Ok(())
         }
         Command::Update(args) => match args.command {
