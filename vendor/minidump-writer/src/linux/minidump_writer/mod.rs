@@ -1036,17 +1036,26 @@ fn write_file(
     buffer: &mut DumpBuf,
     filename: &str,
 ) -> std::result::Result<MDLocationDescriptor, MemoryWriterError> {
-    let content = process_inspector
+    let mut file = process_inspector
         .read_file(filename)
-        .map_err(std::io::Error::other)
-        .and_then(|mut file| {
-            let mut v = Vec::new();
-            file.read_to_end(&mut v)?;
-            Ok(v)
-        })?;
-
-    let section = MemoryArrayWriter::write_bytes(buffer, &content);
-    Ok(section.location())
+        .map_err(std::io::Error::other)?;
+    let start = buffer.len();
+    let mut chunk = [0; 8192];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buffer.output_range(n)?.copy_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                buffer.truncate(start);
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(MDLocationDescriptor {
+        rva: start as u32,
+        data_size: (buffer.len() - start) as u32,
+    })
 }
 
 fn write_soft_errors(

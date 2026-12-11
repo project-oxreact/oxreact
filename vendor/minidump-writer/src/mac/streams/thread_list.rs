@@ -76,17 +76,33 @@ impl MinidumpWriter {
         // stack eg. InvalidAddress in which case we use a different borked
         // value to indicate the different failure
         let stack_location = if stack_size != 0 {
-            dumper
-                .read_task_memory(start, stack_size)
-                .map(|stack_buffer| {
-                    let stack_location = MDLocationDescriptor {
-                        data_size: stack_buffer.len() as u32,
-                        rva: buffer.position() as u32,
-                    };
-                    buffer.write_all(&stack_buffer);
-                    stack_location
+            let mark = buffer.len();
+            let mut copied = 0;
+            let mut readable = true;
+            for chunk in buffer.output_range(stack_size)?.chunks_mut(64 * 1024) {
+                match dumper.read_task_memory::<u8>(start + copied as u64, chunk.len()) {
+                    Ok(bytes) => {
+                        chunk.copy_from_slice(&bytes);
+                        copied += bytes.len();
+                    }
+                    Err(crate::mac::task_dumper::TaskDumpError::Allocation) => {
+                        return Err(crate::mac::task_dumper::TaskDumpError::Allocation.into());
+                    }
+                    Err(_) => {
+                        readable = false;
+                        break;
+                    }
+                }
+            }
+            if readable {
+                Some(MDLocationDescriptor {
+                    data_size: copied as u32,
+                    rva: mark as u32,
                 })
-                .ok()
+            } else {
+                buffer.truncate(mark);
+                None
+            }
         } else {
             None
         };

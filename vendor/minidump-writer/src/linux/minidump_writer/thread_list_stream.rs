@@ -211,12 +211,13 @@ impl MinidumpWriter {
                 stack_len
             };
 
-            let mut stack_bytes = MinidumpWriter::copy_from_process(
-                &self.process_inspector,
-                valid_stack_ptr,
-                stack_len,
-            )
-            .map_err(SectionThreadListError::CopyFromProcessError)?;
+            let mark = buffer.len();
+            let reader = self.process_inspector.process_reader();
+            let stack_bytes = buffer.read_stack(stack_len, |offset, dst| {
+                reader
+                    .read(valid_stack_ptr + offset, dst)
+                    .map_err(std::io::Error::other)
+            })?;
             let stack_pointer_offset = stack_ptr.saturating_sub(valid_stack_ptr);
             if self.skip_stacks_if_mapping_unreferenced {
                 if let Some(principal_mapping) = &self.principal_mapping {
@@ -224,25 +225,26 @@ impl MinidumpWriter {
                     let high_addr = principal_mapping.system_mapping_info.end_address;
                     if (instruction_ptr < low_addr || instruction_ptr > high_addr)
                         && !principal_mapping
-                            .stack_has_pointer_to_mapping(&stack_bytes, stack_pointer_offset)
+                            .stack_has_pointer_to_mapping(stack_bytes, stack_pointer_offset)
                     {
+                        buffer.truncate(mark);
                         return Ok(());
                     }
                 } else {
+                    buffer.truncate(mark);
                     return Ok(());
                 }
             }
 
             if self.sanitize_stack {
-                self.sanitize_stack_copy(&mut stack_bytes, stack_ptr, stack_pointer_offset)
+                self.sanitize_stack_copy(stack_bytes, stack_ptr, stack_pointer_offset)
                     .map_err(|e| SectionThreadListError::SanitizeStackCopyFailed(Box::new(e)))?;
             }
 
             let stack_location = MDLocationDescriptor {
                 data_size: stack_bytes.len() as u32,
-                rva: buffer.position() as u32,
+                rva: mark as u32,
             };
-            buffer.write_all(&stack_bytes);
             thread.stack.start_of_memory_range = valid_stack_ptr as u64;
             thread.stack.memory = stack_location;
             self.memory_blocks.push(thread.stack);
