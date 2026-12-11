@@ -369,7 +369,12 @@ export class LayoutTracer {
   #forcedInTask = 0;
   #thrashReported = false;
 
+  #render: { inRender(): boolean; component(): string | undefined } | undefined;
+
   attach(generation: () => number): void { this.#generation = generation; }
+
+  // Where React's render phase is told from; see render-hook.ts.
+  attachRender(probe: { inRender(): boolean; component(): string | undefined }): void { this.#render = probe; }
 
   noteWrite(): void {
     if (this.#write !== undefined) return;
@@ -385,23 +390,25 @@ export class LayoutTracer {
     // A frame laid the page out since the write, so the write is spent.
     if (this.#write !== undefined && before !== this.#writeGeneration) this.#write = undefined;
     const write = this.#write;
+    const rendering = this.#render?.inRender() === true;
+    const component = rendering ? this.#render?.component() : undefined;
     try {
       return perform();
     } finally {
       if (generation() !== before) {
         this.#write = undefined;
-        if (write !== undefined) this.#forced(write, new Error().stack);
+        if (write !== undefined) this.#forced(write, new Error().stack, rendering, component);
       }
     }
   }
 
-  #forced(write: string, read: string | undefined): void {
+  #forced(write: string, read: string | undefined, rendering: boolean, component: string | undefined): void {
     const at = appFrames(read).slice(0, 3);
     // A read the runtime itself made, such as revealing the caret, is not the page's.
     if (at.length === 0) return;
     const after = appFrames(write).slice(0, 3);
     if (after.length === 0) after.push("    (the runtime, for example while delivering an input event)");
-    const key = at[0] + "|" + after[0];
+    const key = (rendering ? "render|" : "") + at[0] + "|" + after[0];
     if (this.#forcedInTask++ === 0) void Promise.resolve().then(() => { this.#forcedInTask = 0; this.#thrashReported = false; });
     if (this.#forcedInTask >= THRASH_THRESHOLD && !this.#thrashReported) {
       this.#thrashReported = true;
@@ -409,7 +416,10 @@ export class LayoutTracer {
     }
     if (this.#reported.has(key) || this.#reported.size >= MAX_REPORTS) return;
     this.#reported.add(key);
-    this.#warn(`Forced synchronous layout: a layout read made the engine lay out because the DOM changed after the last layout.\nread:\n${at.join("\n")}\nafter this change:\n${after.join("\n")}`);
+    const headline = rendering
+      ? `Forced synchronous layout during render${component === undefined ? "" : ` of ${component}`}: a component read layout after the DOM changed. Measure in a layout effect instead.`
+      : "Forced synchronous layout: a layout read made the engine lay out because the DOM changed after the last layout.";
+    this.#warn(`${headline}\nread:\n${at.join("\n")}\nafter this change:\n${after.join("\n")}`);
     if (this.#reported.size === MAX_REPORTS) this.#warn(`Forced synchronous layout: ${MAX_REPORTS} distinct sites reported; later ones are not shown.`);
   }
 

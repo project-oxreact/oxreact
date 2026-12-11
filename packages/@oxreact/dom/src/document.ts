@@ -36,6 +36,7 @@ import {
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
   lookupDefinition, markCustom, markFailed, reportException,
 } from "./custom-elements.js";
+import { createRenderProbe, installRenderSignal } from "./render-hook.js";
 import type { CustomElementDefinition } from "./custom-elements.js";
 
 import {
@@ -5953,7 +5954,13 @@ function method(prototype: object, name: string, value: Function): void {
 export function installDocumentBindings(global: Record<PropertyKey, unknown>, document: Document, bindings: DocumentBindings): void {
   documents.get(document)!.bindings = bindings;
   const generation = bindings.layoutGeneration;
-  if (typeof generation === "function") journalFor(document)?.layoutTracer?.attach(() => generation.call(bindings));
+  const tracer = journalFor(document)?.layoutTracer;
+  if (tracer !== undefined && typeof generation === "function") {
+    tracer.attach(() => generation.call(bindings));
+    const probe = createRenderProbe();
+    tracer.attachRender(probe);
+    installRenderSignal(global, probe);
+  }
   global.DOMRect = DOMRect;
   installRangeGeometry(global);
   global.getComputedStyle = function getComputedStyle(element: Element, pseudo: string | null = null): CSSStyleDeclaration {
