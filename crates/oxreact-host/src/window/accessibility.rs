@@ -120,10 +120,36 @@ impl WindowAdapter {
                 window.id()
             );
         }
+        #[cfg(target_os = "macos")]
+        if matches!(event, WindowEvent::Focused(_)) {
+            self.sync_appkit_focus(window);
+            return;
+        }
         self.adapter.process_event(window, event);
     }
 
+    #[cfg(target_os = "macos")]
+    fn sync_appkit_focus(&mut self, window: &Window) {
+        // winit queues an initial Focused(false). By delivery, our Metal
+        // window may already be key. AppKit's isKeyWindow is authoritative.
+        let focused = window.has_focus();
+        if self.trace {
+            eprintln!(
+                "oxreact-accessibility host window={:?} AppKit key={focused}",
+                window.id()
+            );
+        }
+        self.adapter
+            .process_event(window, &WindowEvent::Focused(focused));
+    }
+
     pub(super) fn receive(&mut self, window: &Window, request: A11yRequest) {
+        // Seed AccessKit's placeholder with the current window focus before
+        // the document publishes its first tree, including for a late client.
+        #[cfg(target_os = "macos")]
+        if matches!(request, A11yRequest::Activate { .. }) {
+            self.sync_appkit_focus(window);
+        }
         if self.trace {
             let id = window.id();
             let focused = window.has_focus();
