@@ -50,7 +50,7 @@ test("the window accessibility tree follows finalized layout, control state and 
         if (id === "heading") assert.equal(actual.level, props.level);
       }
       const byAuthor = id => tree.nodes.find(n => n.authorId === id);
-      for (const [id, role] of [["named","heading"],["email","textbox"],["notes","textbox"],["self","button"],["decorated","button"],["range","slider"]]) {
+      for (const [id, role] of [["named","heading"],["email","textbox"],["notes","textbox"],["self","button"],["decorated","button"],["range","slider"],["from-value","button"],["star","image"]]) {
         const actual = byAuthor(id);
         const expected = nodes.find(n => !n.ignored && n.role.value === role && n.name.value === actual.name);
         assert.ok(expected, id + " AX name: " + actual.name);
@@ -70,6 +70,8 @@ test("the window accessibility tree follows finalized layout, control state and 
       assert.equal(byAuthor("score").table.column, 1);
       assert.equal(byAuthor("score").table.row, 1);
       assert.equal(byAuthor("notes").value, "one\ntwo");
+      assert.equal(byAuthor("from-value").name, "3");
+      assert.deepEqual(byAuthor("owner").children, ["unlisted","second","external","first"].map(id => byAuthor(id).id));
       assert.equal(byAuthor("range").numericValue, 2);
       assert.ok(byAuthor("range").actions.includes("Increment"));
       assert.ok(!byAuthor("range").actions.includes("SetValue"));
