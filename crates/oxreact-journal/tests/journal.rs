@@ -340,8 +340,8 @@ fn rejects_invalid_operands_atom_kinds_and_reserved_bits() {
         (11, 4, 0x01000001), // invalid root generation
         (15, 8, 1),          // tag used as an attribute name
         (19, 8, 3),          // attribute name used as a CSS property
-        (20, 8, 0x2000),     // reserved state bit
-        (20, 12, 0x2000),    // reserved mask bit
+        (20, 8, 0x4000),     // reserved state bit
+        (20, 12, 0x4000),    // reserved mask bit
         (22, 4, 0x01000002), // stale stylesheet owner
         (25, 8, 4),          // reserved focus bit
         (31, 8, 4),          // reserved listener bit
