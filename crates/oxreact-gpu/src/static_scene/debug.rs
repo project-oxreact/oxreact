@@ -28,6 +28,9 @@ const SHIFTED: [f32; 4] = [1.0, 0.85, 0.0, 0.25];
 const SCROLL_LAYER: [f32; 4] = [0.15, 0.4, 1.0, 0.9];
 const EFFECT_LAYER: [f32; 4] = [0.6, 0.2, 0.9, 0.9];
 const FLASH: [f32; 3] = [1.0, 0.0, 0.0];
+const ATLAS_TRACK: [f32; 4] = [0.1, 0.1, 0.1, 0.9];
+const ATLAS_USED: [f32; 4] = [0.2, 0.75, 0.3, 1.0];
+const ATLAS_FULL: [f32; 4] = [0.9, 0.2, 0.2, 1.0];
 
 /// Item slots of the synthetic list, away from the page's.
 const SLOT: u32 = 1 << 29;
@@ -57,6 +60,7 @@ fn outline(rect: Rect, width: f32, color: [f32; 4]) -> Primitive {
 pub(super) fn synthetic_items(
     frame: &CommittedFrame,
     tiles: &[(PixelRect, TileMark)],
+    atlas: &[super::atlas::Panel],
 ) -> Vec<DisplayItem> {
     let Some(view) = frame.debug.as_deref() else {
         return Vec::new();
@@ -99,6 +103,35 @@ pub(super) fn synthetic_items(
             push(rect, fill(rect, TILE_LINE));
         }
     }
+    for panel in atlas {
+        let css = |area: PixelRect| {
+            Rect::new(
+                area[0] as f32 / scale,
+                area[1] as f32 / scale,
+                area[2] as f32 / scale,
+                area[3] as f32 / scale,
+            )
+        };
+        let track = css(panel.bar);
+        push(track, fill(track, ATLAS_TRACK));
+        let used = Rect::new(
+            track.origin.x,
+            track.origin.y,
+            track.size.width * panel.used,
+            track.size.height,
+        );
+        push(
+            used,
+            fill(
+                used,
+                if panel.used > 0.9 {
+                    ATLAS_FULL
+                } else {
+                    ATLAS_USED
+                },
+            ),
+        );
+    }
     for (rect, alpha) in view.flashes.iter() {
         if *alpha > 0.0 {
             push(*rect, fill(*rect, [FLASH[0], FLASH[1], FLASH[2], *alpha]));
@@ -119,6 +152,7 @@ pub(super) fn synthetic_items(
 pub(super) fn lists(
     frame: &CommittedFrame,
     tiles: &[(PixelRect, TileMark)],
+    atlas: &[super::atlas::Panel],
 ) -> Vec<CommittedFrame> {
     let mut lists = Vec::new();
     let page = frame
@@ -126,7 +160,7 @@ pub(super) fn lists(
         .overlay_items
         .clone()
         .filter(|items| !items.is_empty());
-    let synthetic = synthetic_items(frame, tiles);
+    let synthetic = synthetic_items(frame, tiles, atlas);
     let synthetic = (!synthetic.is_empty()).then(|| Arc::new(synthetic));
     for items in [page, synthetic].into_iter().flatten() {
         lists.push(CommittedFrame {

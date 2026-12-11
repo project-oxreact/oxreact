@@ -17,7 +17,10 @@ use oxreact_types::{
         FragmentTree, Links, MirrorRead, NodeKind, NodeRead, PaintColor, PaintValues,
     },
     journal::ElementState,
-    render::{DebugOverlays, FrameFocus, FrameId, ResourceSeq, Viewport},
+    render::{
+        Bitmap, BitmapFormat, DebugOverlays, FrameFocus, FrameId, GlyphKey, ImageKey,
+        ResourceMessage, ResourceSeq, ResourceUpdate, Viewport,
+    },
 };
 
 const ROOT: FragmentId = FragmentId(1);
@@ -495,6 +498,81 @@ fn overdraw_colours_pixels_by_how_many_draws_touch_them() {
         }
     }
     // Turning it off again leaves exactly the plain render.
+    let off = render(&mut gpu, &scene, &scene.frame(DebugOverlays::NONE, None));
+    assert_eq!(off.data, plain.data);
+}
+
+#[test]
+fn atlas_shows_each_page_with_an_occupancy_bar_only_while_it_is_on() {
+    let Some(mut gpu) = gpu() else { return };
+    let scene = Scene::new([400, 300]);
+    let plain = render(&mut gpu, &scene, &scene.frame(DebugOverlays::NONE, None));
+    let atlas = || scene.frame(DebugOverlays::NONE, Some(view(DebugOverlays::ATLAS)));
+
+    // No page exists yet, so there is nothing to show.
+    assert_eq!(render(&mut gpu, &scene, &atlas()).data, plain.data);
+
+    // A colour image and a glyph land on one atlas page each.
+    let image = Bitmap {
+        size: [2, 2],
+        stride: 8,
+        format: BitmapFormat::Rgba8SrgbPremultiplied,
+        pixels: [255, 0, 0, 255].repeat(4).into(),
+    };
+    let glyph = Bitmap {
+        size: [2, 2],
+        stride: 2,
+        format: BitmapFormat::R8Coverage,
+        pixels: [255; 4].into(),
+    };
+    gpu.apply_resources([
+        ResourceMessage {
+            document: oxreact_types::DocumentId::ROOT,
+            seq: ResourceSeq(1),
+            update: ResourceUpdate::PutImage {
+                key: ImageKey(1),
+                bitmap: image,
+            },
+        },
+        ResourceMessage {
+            document: oxreact_types::DocumentId::ROOT,
+            seq: ResourceSeq(2),
+            update: ResourceUpdate::PutGlyph {
+                key: GlyphKey {
+                    font: oxreact_types::render::FontInstanceId(1),
+                    glyph_id: 1,
+                    phase: [0, 0],
+                    scale: 1,
+                },
+                bitmap: glyph,
+                bearing: [0, 0],
+            },
+        },
+    ])
+    .unwrap();
+    let plain = render(&mut gpu, &scene, &scene.frame(DebugOverlays::NONE, None));
+    let on = render(&mut gpu, &scene, &atlas());
+    // Two 128 px thumbnails along the bottom right, 8 px from the edge and
+    // from each other, each with a 6 px bar under it.
+    for left in [264, 128] {
+        let inside = on.at(left + 64, 154 + 64);
+        assert_ne!(inside, WHITE, "the page at x = {left} is drawn");
+        let bar = on.at(left + 100, 288);
+        assert!(
+            bar[0] < 60 && bar[1] < 60,
+            "the bar's empty track is dark: {bar:?}"
+        );
+    }
+    // Everything else is the plain scene.
+    for (x, y) in [(5, 5), (200, 100), (100, 220), (399, 10), (260, 220)] {
+        assert_eq!(on.at(x, y), plain.at(x, y), "({x}, {y})");
+    }
+    // The tiny images fill a sliver of their pages: the bar shows green at the
+    // start of the track only if at least a pixel of it is used, otherwise it
+    // stays dark. Either way it is never the full-page red.
+    let used = on.at(264, 288);
+    assert!(used[0] < 120, "{used:?}");
+    // Off again: byte-identical to the render before the overlay.
     let off = render(&mut gpu, &scene, &scene.frame(DebugOverlays::NONE, None));
     assert_eq!(off.data, plain.data);
 }

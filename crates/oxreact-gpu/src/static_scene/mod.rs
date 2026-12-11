@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod atlas;
 mod background;
 mod color;
 mod debug;
@@ -55,6 +56,7 @@ pub struct StaticRenderer {
     debug_tiles: Vec<(PixelRect, debug::TileMark)>,
     /// Built on first use by the overdraw overlay and dropped when it is off.
     overdraw: Option<overdraw::Overdraw>,
+    atlas_view: Option<atlas::AtlasView>,
     in_flight: Option<wgpu::SubmissionIndex>,
 }
 
@@ -185,6 +187,7 @@ impl StaticRenderer {
             drag_cache: None,
             debug_tiles: Vec::new(),
             overdraw: None,
+            atlas_view: None,
             in_flight: None,
         }
     }
@@ -398,7 +401,18 @@ impl StaticRenderer {
     ) -> Result<(), Error> {
         // The tile marks belong to one frame.
         let tiles = std::mem::take(&mut self.debug_tiles);
-        let lists = debug::lists(frame, &tiles);
+        let atlas_on = frame
+            .debug
+            .as_deref()
+            .is_some_and(|view| view.mask.contains(DebugOverlays::ATLAS));
+        let pages = if atlas_on {
+            self.resources.atlas_pages()
+        } else {
+            self.atlas_view = None;
+            Vec::new()
+        };
+        let panels = atlas::layout(&pages, frame.viewport.device, frame.viewport.scale as f32);
+        let lists = debug::lists(frame, &tiles, &panels);
         let overdraw = frame
             .debug
             .as_deref()
@@ -406,11 +420,28 @@ impl StaticRenderer {
         if !overdraw {
             self.overdraw = None;
         }
-        if lists.is_empty() && !overdraw {
+        if lists.is_empty() && !overdraw && panels.is_empty() {
             return Ok(());
         }
         let size = frame.viewport.device;
         let scale = frame.viewport.scale as f32;
+        if !panels.is_empty() {
+            let view = self
+                .atlas_view
+                .get_or_insert_with(|| atlas::AtlasView::new(&self.device));
+            let thumbnails = Target::new(&self.device, size);
+            drop(thumbnails.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+            view.draw(&self.device, encoder, &thumbnails, size, &pages, &panels);
+            self.effects.draw_in(
+                &self.device,
+                encoder,
+                target,
+                [&thumbnails.view, &self.placeholder, &self.placeholder],
+                Params::overlay(1.0, [0, 0]),
+                true,
+                None,
+            );
+        }
         if overdraw {
             let data = self.prepare(frame)?;
             if !data.instances.is_empty() {
