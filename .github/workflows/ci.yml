@@ -735,7 +735,7 @@ jobs:
   # continue-on-error once the ports are green.
   macos-intel-jit:
     name: Intel macOS hardened V8 render with allow-jit only
-    runs-on: blacksmith-6vcpu-macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -851,7 +851,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [blacksmith-4vcpu-windows-2025, blacksmith-4vcpu-windows-2025]
+        runner: [blacksmith-4vcpu-windows-2025, windows-11-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26

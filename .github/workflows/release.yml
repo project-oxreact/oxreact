@@ -65,10 +65,10 @@ jobs:
           - { id: darwin-x64, runner: blacksmith-6vcpu-macos-15, triple: x86_64-apple-darwin, smoke: false }
           # Linux builds on Ubuntu 22.04, so the binaries need glibc 2.35 at
           # most (Ubuntu 22.04, Debian 12 and newer); see the glibc check.
-          - { id: linux-x64, runner: blacksmith-4vcpu-ubuntu-2404, triple: x86_64-unknown-linux-gnu, smoke: true }
-          - { id: linux-arm64, runner: blacksmith-4vcpu-ubuntu-2404-arm, triple: aarch64-unknown-linux-gnu, smoke: true }
+          - { id: linux-x64, runner: blacksmith-4vcpu-ubuntu-2204, triple: x86_64-unknown-linux-gnu, smoke: true }
+          - { id: linux-arm64, runner: blacksmith-4vcpu-ubuntu-2204-arm, triple: aarch64-unknown-linux-gnu, smoke: true }
           - { id: win32-x64, runner: blacksmith-4vcpu-windows-2025, triple: x86_64-pc-windows-msvc, smoke: true }
-          - { id: win32-arm64, runner: blacksmith-4vcpu-windows-2025, triple: aarch64-pc-windows-msvc, smoke: true }
+          - { id: win32-arm64, runner: windows-11-arm, triple: aarch64-pc-windows-msvc, smoke: true }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
