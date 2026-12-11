@@ -355,13 +355,7 @@ fn dev_module_graph_loads_from_vite_and_applies_hmr() {
 
 #[test]
 fn storage_is_atomic_persistent_and_namespaced_by_app_name() {
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let path = key(&format!(
-        "target/dom-storage-test-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&path).unwrap();
+    let root = tempfile::tempdir().unwrap();
     let make_runner = |app: &str| {
         let manifest = serde_json::json!({"app_name":app}).to_string().into_bytes();
         runner(
@@ -369,7 +363,7 @@ fn storage_is_atomic_persistent_and_namespaced_by_app_name() {
                 (name == oxreact_types::pack::MANIFEST_PATH)
                     .then(|| ("application/json".to_owned(), manifest.clone()))
             })
-            .with_storage_root(path.clone()),
+            .with_storage_root(root.path().to_owned()),
             URL,
             &[],
         )
@@ -434,7 +428,6 @@ fn storage_is_atomic_persistent_and_namespaced_by_app_name() {
             .unwrap(),
         r#"[1,"fresh",null]"#
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
