@@ -87,6 +87,7 @@ pub struct CrashReports {
     start: Instant,
     since: u64,
     extra: Mutex<BTreeMap<String, String>>,
+    monitor_annotations: OnceLock<PathBuf>,
     home: Option<String>,
 }
 
@@ -125,6 +126,7 @@ impl CrashReports {
             start,
             since: now().saturating_sub(start.elapsed().as_millis() as u64),
             extra: Mutex::default(),
+            monitor_annotations: OnceLock::new(),
             home: env::home_dir()
                 .and_then(|p| p.into_os_string().into_string().ok())
                 .filter(|p| p.len() > 1),
@@ -163,7 +165,27 @@ impl CrashReports {
         } else {
             extra.remove(&key);
         }
+        if let Some(path) = self.monitor_annotations.get() {
+            sync_annotations(path, &extra)?;
+        }
         Ok(())
+    }
+    /// Publish a consistent annotation snapshot for the out-of-process monitor.
+    #[doc(hidden)]
+    pub fn monitor_annotations(&self, path: PathBuf) -> io::Result<()> {
+        let extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+        sync_annotations(&path, &extra)?;
+        self.monitor_annotations
+            .set(path)
+            .map_err(|_| io::Error::other("monitor already installed"))
+    }
+    #[doc(hidden)]
+    pub fn app(&self) -> &CrashApp {
+        &self.app
+    }
+    #[doc(hidden)]
+    pub fn started_at(&self) -> u64 {
+        self.since
     }
     fn ids(&self) -> io::Result<Vec<String>> {
         let Some(dir) = self.directory() else {
@@ -229,10 +251,11 @@ impl CrashReports {
         }
         Ok(())
     }
-    fn write(&self, report: &CrashReport) -> io::Result<()> {
-        let Some(dir) = self.directory() else {
-            return Ok(());
-        };
+    #[doc(hidden)]
+    pub fn prepare_directory(&self) -> io::Result<&Path> {
+        let dir = self
+            .directory()
+            .ok_or_else(|| io::Error::other("crash reporting disabled"))?;
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -240,6 +263,10 @@ impl CrashReports {
             builder.mode(0o700);
         }
         builder.recursive(true).create(dir)?;
+        Ok(dir)
+    }
+    fn write(&self, report: &CrashReport) -> io::Result<()> {
+        let dir = self.prepare_directory()?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         let bytes = serde_json::to_vec(report)?;
         if bytes.len() > LIMIT {
@@ -300,6 +327,10 @@ impl CrashReports {
             extra: self.extra.try_lock().map(|e| e.clone()).unwrap_or_default(),
             minidump: None,
         };
+        self.publish(&mut report)?;
+        Ok(Some(id))
+    }
+    fn publish(&self, report: &mut CrashReport) -> io::Result<()> {
         // Escaped control characters can expand sixfold in JSON.
         while serde_json::to_vec(&report)?.len() > LIMIT && !report.backtrace.is_empty() {
             report.backtrace.truncate(
@@ -308,12 +339,106 @@ impl CrashReports {
                     .floor_char_boundary(report.backtrace.len() / 2),
             );
         }
-        self.write(&report)?;
+        self.write(report)?;
         for old in self.ids()?.into_iter().skip(COUNT) {
             self.acknowledge(&old)?;
         }
-        Ok(Some(id))
+        Ok(())
     }
+    /// Publish the dump before its index so readers can open both. Prefer
+    /// the originating V8 report when abort follows an OOM or fatal callback.
+    #[doc(hidden)]
+    pub fn publish_dump(
+        &self,
+        pid: u32,
+        started_at: u64,
+        thread_id: u32,
+        code: u32,
+        annotations: &Path,
+        dump: tempfile::NamedTempFile,
+    ) -> io::Result<()> {
+        let time = now();
+        let mut prior = None;
+        for id in self.ids()? {
+            let Some((when, owner, _)) = parts(&id) else {
+                continue;
+            };
+            if when < started_at {
+                break;
+            }
+            if owner == pid
+                && let Some(report) = self.read(&id)?
+                && !report.recovered
+                && matches!(report.kind.as_str(), "v8-oom" | "v8-fatal")
+            {
+                prior = Some(report);
+                break;
+            }
+        }
+        let mut report = prior.unwrap_or_else(|| CrashReport {
+            version: 1,
+            id: format!(
+                "crash-{time}-{pid}-{}",
+                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ),
+            kind: if cfg!(target_os = "linux") {
+                "signal"
+            } else {
+                "exception"
+            }
+            .into(),
+            time,
+            app: self.app.clone(),
+            runtime: CrashRuntime {
+                version: env!("CARGO_PKG_VERSION").into(),
+                os: env::consts::OS.into(),
+                arch: env::consts::ARCH.into(),
+                build_id: build_id(),
+            },
+            process: CrashProcess {
+                pid,
+                uptime_ms: time.saturating_sub(started_at),
+            },
+            thread: CrashThread {
+                name: None,
+                kind: if cfg!(target_os = "linux") && thread_id == pid {
+                    "main"
+                } else {
+                    "unknown"
+                }
+                .into(),
+            },
+            message: format!("Native crash {code:#x} on thread {thread_id}"),
+            location: None,
+            backtrace: String::new(),
+            window: None,
+            recovered: false,
+            extra: File::open(annotations)
+                .ok()
+                .and_then(|f| serde_json::from_reader(f.take(LIMIT as u64)).ok())
+                .unwrap_or_default(),
+            minidump: None,
+        });
+        let name = format!("{}.dmp", report.id);
+        let output = self.prepare_directory()?.join(&name);
+        dump.persist_noclobber(&output)?;
+        report.minidump = Some(name);
+        if let Err(e) = self.publish(&mut report) {
+            let _ = fs::remove_file(output);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+fn sync_annotations(path: &Path, extra: &BTreeMap<String, String>) -> io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(
+        path.parent()
+            .ok_or_else(|| invalid("missing monitor directory"))?,
+    )?;
+    serde_json::to_writer(file.as_file_mut(), extra)?;
+    file.persist(path)?;
+    Ok(())
 }
 
 struct LimitedText(String);
