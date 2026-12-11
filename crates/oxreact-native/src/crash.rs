@@ -349,11 +349,21 @@ impl CrashReports {
         parts(id).ok_or_else(|| invalid("invalid crash report id"))?;
         if let Some(dir) = self.directory().filter(|p| p.exists()) {
             let _lock = self.lock_store(dir)?;
-            Self::remove_pair(dir, id)?;
+            self.acknowledge_locked(dir, id)?;
         }
         Ok(())
     }
-    fn remove_pair(dir: &Path, id: &str) -> io::Result<()> {
+    fn acknowledge_locked(&self, dir: &Path, id: &str) -> io::Result<()> {
+        if let Some(report) = self.read(id)?
+            && let Some(started) = report.process.run_started_at
+            && self.is_live(dir, &report)?
+        {
+            let deleted = dir
+                .with_added_extension("state")
+                .join(format!("run-{}-{started}.deleted", report.process.pid));
+            private_dir(&deleted)?;
+            File::create(deleted.join(id))?;
+        }
         for extension in ["json", "dmp"] {
             remove_file(&dir.join(format!("{id}.{extension}")))?;
         }
@@ -401,6 +411,10 @@ impl CrashReports {
                         .is_some_and(|n| n.starts_with("run-"))
                     && !leased(&entry.path())?
                 {
+                    let deleted = entry.path().with_added_extension("deleted");
+                    if deleted.try_exists()? {
+                        fs::remove_dir_all(deleted)?;
+                    }
                     remove_file(&entry.path())?;
                 }
             }
@@ -511,6 +525,15 @@ impl CrashReports {
                 .expect("store locked");
         }
         Ok(self.stage.get().expect("initialized").directory.path())
+    }
+    fn amend(&self, id: &str, update: impl FnOnce(&mut CrashReport)) -> io::Result<()> {
+        let dir = self.output_dir()?;
+        let _lock = self.lock_store(dir)?;
+        if let Some(mut report) = self.read(id)? {
+            update(&mut report);
+            self.publish_locked(&mut report, dir)?;
+        }
+        Ok(())
     }
     fn write(&self, report: &CrashReport) -> io::Result<()> {
         let dir = self.output_dir()?;
@@ -623,6 +646,18 @@ impl CrashReports {
         self.publish_locked(report, dir)
     }
     fn publish_locked(&self, report: &mut CrashReport, dir: &Path) -> io::Result<()> {
+        if let Some(started) = report.process.run_started_at
+            && dir
+                .with_added_extension("state")
+                .join(format!("run-{}-{started}.deleted", report.process.pid))
+                .join(&report.id)
+                .try_exists()?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "crash report was acknowledged",
+            ));
+        }
         // Escaped control characters can expand sixfold in JSON.
         while serde_json::to_vec(&report)?.len() > LIMIT {
             if !report.backtrace.is_empty() {
@@ -644,7 +679,7 @@ impl CrashReports {
                 if matches!(self.read(&id), Ok(Some(_))) {
                     valid += 1;
                     if valid > COUNT {
-                        let _ = Self::remove_pair(dir, &id);
+                        let _ = self.acknowledge_locked(dir, &id);
                     }
                 }
             }
@@ -903,13 +938,7 @@ pub fn mark_recovered(id: Option<String>) {
     if let Some(id) = id
         && let Some(reports) = current()
     {
-        let _ = submit(move || {
-            if let Some(mut report) = reports.read(&id)? {
-                report.recovered = true;
-                reports.write(&report)?;
-            }
-            Ok(())
-        });
+        let _ = submit(move || reports.amend(&id, |report| report.recovered = true));
     }
 }
 
@@ -941,6 +970,21 @@ mod tests {
             },
             Instant::now(),
         )
+    }
+
+    #[test]
+    fn a_late_writer_cannot_republish_an_acknowledged_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reports");
+        let writer = test_store(&dir);
+        let reader = test_store(&dir);
+        let (mut report, _) = writer.capture("panic", "first", None);
+        writer.publish(&mut report).unwrap();
+        reader.acknowledge(&report.id).unwrap();
+        report.recovered = true;
+        let _ = writer.publish(&mut report);
+        assert!(writer.read(&report.id).unwrap().is_none());
+        reader.acknowledge(&report.id).unwrap();
     }
 
     #[test]
