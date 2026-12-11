@@ -5,6 +5,7 @@ Build target/debug/oxreact and oxreact-runtime first, then run
 OXREACT_WINDOW_TESTS=1 python tests/a11y/platform/linux.py
 Use --chromium for the reference browser, --x11 to exercise X11, or
 --events to check focus notifications, live updates and window teardown.
+Use --dist to pack the stripped target/dist/oxreact-runtime.
 """
 import argparse
 from contextlib import contextmanager, ExitStack
@@ -83,6 +84,14 @@ def inspect_window(pid, *, events, chromium):
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
 
+    context = GLib.MainContext.default()
+    def observe(description, read):
+        def poll():
+            while context.pending():
+                context.iteration(False)
+            return read()
+        return wait_for(description, poll)
+
     desktop = Atspi.get_desktop(0)
 
     def find_app():
@@ -92,7 +101,7 @@ def inspect_window(pid, *, events, chromium):
                 return app
         return None
 
-    app = wait_for("the launched process on AT-SPI", find_app)
+    app = observe("the launched process on AT-SPI", find_app)
 
     def find_node(role, name, root=app):
         pending = [root]
@@ -104,29 +113,21 @@ def inspect_window(pid, *, events, chromium):
                            if (child := node.get_child_at_index(i)))
         return None
 
-    wait_for("the named heading", lambda: find_node(Atspi.Role.HEADING, "Native accessibility"))
-    button = wait_for("the counter", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 0"))
+    observe("the named heading", lambda: find_node(Atspi.Role.HEADING, "Native accessibility"))
+    button = observe("the counter", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 0"))
     def activate(node):
         assert Atspi.Action.do_action(node, 0), "default action failed"
 
     def focus(node):
         assert Atspi.Component.grab_focus(node), "GrabFocus failed"
-        wait_for("document focus", lambda: node.get_state_set().contains(Atspi.StateType.FOCUSED))
+        observe("document focus", lambda: node.get_state_set().contains(Atspi.StateType.FOCUSED))
 
     if not events:
         focus(button)
         activate(button)
-        wait_for("one DOM activation", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
+        observe("one DOM activation", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
         print("PASS: AT-SPI exposed the heading and button, focused the button and activated it once")
         return
-
-    context = GLib.MainContext.default()
-    def observe(description, read):
-        def poll():
-            while context.pending():
-                context.iteration(False)
-            return read()
-        return wait_for(description, poll)
 
     focused = []
     messages = []
@@ -144,7 +145,7 @@ def inspect_window(pid, *, events, chromium):
         for kind in ("object:state-changed:focused", message_event):
             assert listener.register_with_app(kind, [], app), f"cannot subscribe to {kind}"
             subscriptions.callback(listener.deregister, kind)
-        field = wait_for("Display name", lambda: find_node(Atspi.Role.ENTRY, "Display name"))
+        field = observe("Display name", lambda: find_node(Atspi.Role.ENTRY, "Display name"))
         focus(field)
         observe("field focus signal", lambda: field in focused)
         focused.clear()
@@ -152,7 +153,7 @@ def inspect_window(pid, *, events, chromium):
         observe("button focus signal", lambda: button in focused)
         activate(button)
         observe("live counter update", lambda: "Count updated to 1" in messages)
-        opener = wait_for("second-window opener", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Open second window"))
+        opener = observe("second-window opener", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Open second window"))
         def top_window(node):
             while (parent := node.get_parent()) and parent != app:
                 node = parent
@@ -183,7 +184,7 @@ def inspect_window(pid, *, events, chromium):
         observe("focus on replacement after stale close", lambda: reopened_close in focused)
         activate(reopened_close)
         observe("reopened window to close", lambda: not find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
-        surviving = wait_for("original window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
+        surviving = observe("original window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
         focus(surviving)
         activate(surviving)
         observe("original window after child close", lambda: "Count updated to 2" in messages)
@@ -201,10 +202,15 @@ def run(args, tmp, launcher, registry):
                    f"--user-data-dir={tmp}/chrome", "--app=" + (FIXTURE / "web/index.html").as_uri()]
     else:
         app = tmp / "accessibility-fixture"
+        runtime = ROOT / "target" / ("dist" if args.dist else "debug") / "oxreact-runtime"
         subprocess.run([ROOT / "target/debug/oxreact", "build", "--no-installer",
-                        "--runtime", ROOT / "target/debug/oxreact-runtime",
+                        "--runtime", runtime,
                         "--config", FIXTURE / "oxreact.config.json", "--out", app, FIXTURE],
                        check=True, timeout=90)
+        endpoint = tmp / "test-control"
+        sealed = subprocess.run([app, "--test-control", endpoint], capture_output=True, text=True, timeout=10)
+        assert sealed.returncode == 1 and "--test-control disabled" in sealed.stderr, sealed.stderr
+        assert not endpoint.exists(), "the packaged app opened a test-control socket"
         command = [app]
 
     # The session daemon has no activation directories. Only the explicit
@@ -254,7 +260,9 @@ def run(args, tmp, launcher, registry):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--chromium", action="store_true")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--chromium", action="store_true")
+    target.add_argument("--dist", action="store_true", help="use the stripped shipping runtime")
     parser.add_argument("--x11", action="store_true")
     parser.add_argument("--events", action="store_true", help="also check notifications and closing a second window")
     parser.add_argument("--inspect-pid", type=int, help=argparse.SUPPRESS)
