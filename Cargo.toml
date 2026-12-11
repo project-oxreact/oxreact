@@ -32,6 +32,9 @@ fontique = "=0.13.0"
 vello = "=0.12.0"
 wgpu = "=30.0.2"
 winit = "=0.30.13"
+# The document tree and the native window adapters exchange these types.
+accesskit = { version = "=0.25.2", default-features = false }
+accesskit_consumer = "=0.39.3"
 v8 = "=158.0.0"
 html5ever = "=0.40.1"
 xml5ever = "=0.40.0"
