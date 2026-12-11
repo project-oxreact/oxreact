@@ -688,6 +688,8 @@ Direct mode and the devtools client (§5, §16) have no crate or package yet. Na
 
 ### Observability
 
+The runtime captures Rust panics and fatal V8 failures in the app data directory. Native modules and JavaScript share the same local report store. See [Crash reports](debugging.md#crash-reports).
+
 - **Frame timeline**: `OXREACT_FRAME_TIMELINE` records per-frame samples, including whether a frame drew new pixels, and each input with the last frame tick sent before it, so the first presented frame that can show an input is known. Debug builds write a puffin trace when `OXREACT_PUFFIN_TRACE` is set. One span per step in §3, and Tracy in profiling builds, are planned.
 
 - **Forced-layout detector**: `oxreact dev --forced-layout` warns in the console when a layout read makes the engine lay out because the DOM just changed, with the stacks of the read and of the write, and again for a read inside a function component's render. [Layout and paint](debugging.md#layout-and-paint) has the messages and limits.

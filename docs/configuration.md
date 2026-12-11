@@ -37,6 +37,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | --- | --- | --- | --- |
 | `name` | string | `package.json` `name` without its scope, else the directory name | The app's name: the binary's file name (`dist/<name>`, `dist/<name>.app`, `dist\<name>.exe`) and the default window title. Characters other than letters, digits, `.`, `_` and `-` become `-` |
 | `icon` | string | | App icon relative to the config file. Use a PNG (at least 512×512 recommended) for all three platforms, or a pre-authored `.icns` (macOS) or `.ico` (Windows) that passes through verbatim. SVG is not supported |
+| `crashReports` | boolean | `true` | Save local crash reports for this app. Set to `false` to disable capture |
 | `primaryWindowLabel` | string | `"main"` | Label of the initial native window. The Tauri config helper sets this from its `label` option |
 | `window` | object | | [The window](#window) |
 | `build` | object | | [How the app is built and packed](#build) |
