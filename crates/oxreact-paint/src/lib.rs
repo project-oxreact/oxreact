@@ -5,6 +5,7 @@ pub mod display_items;
 
 mod animation;
 mod damage;
+mod debug_overlay;
 mod drag_image;
 mod frame;
 mod gradient;
@@ -33,5 +34,6 @@ pub use scrollbar::{
 };
 pub use shared::{
     SelectionPaint, build_frame, build_frame_for_document, build_hit_test,
-    build_hit_test_for_document, build_window_frame, resolve_length, resolve_position,
+    build_hit_test_for_document, build_window_frame, build_window_frame_with_overlays,
+    resolve_length, resolve_position,
 };

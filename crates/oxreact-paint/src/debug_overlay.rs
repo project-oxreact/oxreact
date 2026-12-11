@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MIT
+//! The `layout` and `layout-all` developer overlays, as display items.
+//!
+//! They are built next to the page's display list but never enter it: the
+//! frame carries them separately, composited over the finished scene, so they
+//! cannot change hit testing, damage or the cached tiles. Each item reuses the
+//! property refs of the fragment it describes, so a box scrolls, transforms
+//! and clips with its element.
+
+use oxreact_types::{Rect, render::DebugOverlays};
+
+use crate::{
+    BorderSide, BorderStyle, DisplayItem, ItemId, PaintColor, Primitive, RoundedRect,
+    input::{FragmentKind, MirrorRead},
+    stacking::PaintFragment,
+};
+
+// Chrome's box model colours: content blue, padding green, border yellow,
+// margin orange.
+const CONTENT: [f32; 4] = [111.0 / 255.0, 168.0 / 255.0, 220.0 / 255.0, 0.66];
+const PADDING: [f32; 4] = [147.0 / 255.0, 196.0 / 255.0, 125.0 / 255.0, 0.55];
+const BORDER: [f32; 4] = [1.0, 229.0 / 255.0, 153.0 / 255.0, 0.66];
+const MARGIN: [f32; 4] = [246.0 / 255.0, 178.0 / 255.0, 107.0 / 255.0, 0.66];
+const OUTLINE: [f32; 4] = [0.85, 0.25, 0.85, 0.8];
+
+/// Item slots of the overlay list start here, away from the page's own.
+const SLOT: u32 = 1 << 30;
+
+fn boxes(kind: FragmentKind) -> bool {
+    matches!(
+        kind,
+        FragmentKind::Box
+            | FragmentKind::Replaced
+            | FragmentKind::EmbeddedDocument
+            | FragmentKind::Before
+            | FragmentKind::After
+            | FragmentKind::Marker
+    )
+}
+
+fn ring(rect: Rect, widths: [f32; 4], color: [f32; 4]) -> Primitive {
+    let side = |width: f32| BorderSide {
+        width: width.max(0.0),
+        style: BorderStyle::Solid,
+        color: PaintColor::srgb(color),
+        current_color: false,
+    };
+    let [top, right, bottom, left] = widths;
+    Primitive::Border {
+        shape: RoundedRect::new(rect, Default::default()),
+        sides: [side(top), side(right), side(bottom), side(left)],
+    }
+}
+
+fn grow(rect: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
+    Rect::new(
+        rect.origin.x - left,
+        rect.origin.y - top,
+        (rect.size.width + left + right).max(0.0),
+        (rect.size.height + top + bottom).max(0.0),
+    )
+}
+
+fn shrink(rect: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
+    Rect::new(
+        rect.origin.x + left,
+        rect.origin.y + top,
+        (rect.size.width - left - right).max(0.0),
+        (rect.size.height - top - bottom).max(0.0),
+    )
+}
+
+/// Appends the overlay items for one document. `fragments` is the document's
+/// prepared paint list.
+pub(crate) fn build(
+    mask: DebugOverlays,
+    document: oxreact_types::DocumentId,
+    fragments: &[PaintFragment<'_>],
+    mirror: &dyn MirrorRead,
+    out: &mut Vec<DisplayItem>,
+) {
+    let hovered = mask
+        .contains(DebugOverlays::LAYOUT)
+        .then(|| mirror.deepest_hovered())
+        .flatten();
+    let mut slot = SLOT;
+    let mut push = |paint: &PaintFragment<'_>, bounds: Rect, primitive: Primitive| {
+        if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
+            out.push(DisplayItem {
+                document,
+                id: ItemId(paint.fragment.id, slot),
+                bounds,
+                properties: paint.decoration,
+                primitive,
+            });
+        }
+        slot += 1;
+    };
+    for paint in fragments {
+        let fragment = paint.fragment;
+        if !boxes(fragment.kind) {
+            continue;
+        }
+        if mask.contains(DebugOverlays::LAYOUT_ALL) {
+            let rect = fragment.border_box;
+            push(paint, rect, ring(rect, [1.0; 4], OUTLINE));
+        }
+        if hovered == Some(fragment.owner) {
+            let border_box = fragment.border_box;
+            let margin_box = grow(border_box, fragment.margin);
+            let padding_box = shrink(border_box, fragment.border);
+            let content_box = shrink(padding_box, fragment.padding);
+            // Outside in, so the inner rings sit on top of nothing and the
+            // four regions tile without overlapping.
+            push(paint, margin_box, ring(margin_box, fragment.margin, MARGIN));
+            push(paint, border_box, ring(border_box, fragment.border, BORDER));
+            push(
+                paint,
+                padding_box,
+                ring(padding_box, fragment.padding, PADDING),
+            );
+            push(
+                paint,
+                content_box,
+                Primitive::RoundedRect {
+                    shape: RoundedRect::new(content_box, Default::default()),
+                    color: PaintColor::srgb(CONTENT),
+                },
+            );
+        }
+    }
+}

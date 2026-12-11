@@ -225,6 +225,7 @@ impl FramePainter for Painter {
                         Damage::Full
                     },
                     ime_area: built.ime_area,
+                    overlay_items: built.overlay_items.clone(),
                 }
             }
             previous => {

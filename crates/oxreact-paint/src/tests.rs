@@ -2,7 +2,9 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use crate::{ClipShape, Primitive, RoundedRect, build_resolved_frame, hit_test_tree, input::*};
+use crate::{
+    ClipShape, DisplayItem, Primitive, RoundedRect, build_resolved_frame, hit_test_tree, input::*,
+};
 use kurbo::Shape;
 use oxreact_types::{
     NodeId, Point, Rect, Size,
@@ -33,6 +35,7 @@ fn fragment(id: u64, parent: Option<u64>, children: &[u64], style: PaintValues) 
         border_box: Rect::new(0.0, 0.0, 100.0, 100.0),
         padding: [0.0; 4],
         border: [0.0; 4],
+        margin: [0.0; 4],
         scroll: None,
         sticky: None,
         content: FragmentContent::None,
@@ -62,6 +65,7 @@ fn tree(fragments: impl IntoIterator<Item = Fragment>) -> FragmentTree {
 struct Mirror {
     parent: BTreeMap<NodeId, NodeId>,
     listeners: BTreeMap<NodeId, ListenerFlags>,
+    hovered: Option<NodeId>,
 }
 
 impl MirrorRead for Mirror {
@@ -75,6 +79,10 @@ impl MirrorRead for Mirror {
 
     fn listeners(&self, id: NodeId) -> ListenerFlags {
         self.listeners.get(&id).copied().unwrap_or_default()
+    }
+
+    fn deepest_hovered(&self) -> Option<NodeId> {
+        self.hovered
     }
 }
 
@@ -809,6 +817,7 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
         BTreeMap::from([(root.node(node(2)), (contents, Mirror::default()))]),
         None,
         Default::default(),
+        Default::default(),
     )
     .unwrap();
     assert_eq!(
@@ -901,4 +910,302 @@ fn a_fixed_box_stays_in_the_document_viewport_while_an_absolute_sibling_scrolls(
     let hit = |y| hit_test_tree(&frame.hit_test, &frame.property_trees, point(5., y));
     assert_eq!(hit(10.), Some(node(2)));
     assert_eq!(hit(45.), Some(node(3)));
+}
+
+// The developer overlays: a box with every layer of the box model, placed at
+// (20, 20) 60x40 with a 2px border, 3px padding and a 5px margin.
+fn box_model_tree(style: PaintValues) -> FragmentTree {
+    let mut boxed = fragment(2, Some(1), &[], style);
+    boxed.border_box = Rect::new(20.0, 20.0, 60.0, 40.0);
+    boxed.border = [2.0; 4];
+    boxed.padding = [3.0; 4];
+    boxed.margin = [5.0; 4];
+    let mut other = fragment(3, Some(1), &[], ink());
+    other.border_box = Rect::new(0.0, 80.0, 10.0, 10.0);
+    tree([
+        fragment(1, None, &[2, 3], PaintValues::default()),
+        boxed,
+        other,
+    ])
+}
+
+fn build_with(
+    tree: &FragmentTree,
+    mirror: &Mirror,
+    overlays: oxreact_types::render::DebugOverlays,
+) -> crate::Frame {
+    crate::build_resolved_documents(
+        tree,
+        mirror,
+        ResourceSeq(0),
+        BTreeMap::<oxreact_types::DocumentNode, (FragmentTree, Mirror)>::new(),
+        None,
+        Default::default(),
+        overlays,
+    )
+    .unwrap()
+}
+
+fn ring_widths(item: &DisplayItem) -> [f32; 4] {
+    let Primitive::Border { sides, .. } = &item.primitive else {
+        panic!("not a ring: {item:?}");
+    };
+    sides.map(|side| side.width)
+}
+
+#[test]
+fn overlays_off_build_the_frame_the_old_way() {
+    use oxreact_types::render::DebugOverlays;
+    let tree = box_model_tree(ink());
+    let mirror = Mirror {
+        hovered: Some(node(2)),
+        ..Mirror::default()
+    };
+    let off = build_with(&tree, &mirror, DebugOverlays::NONE);
+    assert!(off.overlay_items.is_none());
+    // Overlays never enter the page's own display list, property trees or
+    // hit tree.
+    let on = build_with(
+        &tree,
+        &mirror,
+        DebugOverlays::LAYOUT.union(DebugOverlays::LAYOUT_ALL),
+    );
+    assert_eq!(*on.display_list, *off.display_list);
+    assert_eq!(on.property_trees, off.property_trees);
+    assert_eq!(on.hit_test.regions, off.hit_test.regions);
+    assert!(on.overlay_items.is_some());
+    // The other overlays are not paint's: asking for them builds nothing here.
+    assert!(
+        build_with(&tree, &mirror, DebugOverlays::TILES)
+            .overlay_items
+            .is_none()
+    );
+}
+
+#[test]
+fn layout_overlay_draws_the_hovered_boxes_four_layers() {
+    use oxreact_types::render::DebugOverlays;
+    let tree = box_model_tree(ink());
+    let mirror = Mirror {
+        hovered: Some(node(2)),
+        ..Mirror::default()
+    };
+    let frame = build_with(&tree, &mirror, DebugOverlays::LAYOUT);
+    let items = frame.overlay_items.unwrap();
+    assert_eq!(
+        items.len(),
+        4,
+        "margin, border, padding and content only: {items:#?}"
+    );
+    let rect = |item: &DisplayItem| match &item.primitive {
+        Primitive::Border { shape, .. } | Primitive::RoundedRect { shape, .. } => shape.rect,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        rect(&items[0]),
+        Rect::new(15.0, 15.0, 70.0, 50.0),
+        "margin box"
+    );
+    assert_eq!(ring_widths(&items[0]), [5.0; 4]);
+    assert_eq!(
+        rect(&items[1]),
+        Rect::new(20.0, 20.0, 60.0, 40.0),
+        "border box"
+    );
+    assert_eq!(ring_widths(&items[1]), [2.0; 4]);
+    assert_eq!(
+        rect(&items[2]),
+        Rect::new(22.0, 22.0, 56.0, 36.0),
+        "padding box"
+    );
+    assert_eq!(ring_widths(&items[2]), [3.0; 4]);
+    assert_eq!(
+        rect(&items[3]),
+        Rect::new(25.0, 25.0, 50.0, 30.0),
+        "content box"
+    );
+    // Four distinct colours, each translucent so the page shows through.
+    let colors: Vec<_> = items
+        .iter()
+        .map(|item| match &item.primitive {
+            Primitive::Border { sides, .. } => sides[0].color,
+            Primitive::RoundedRect { color, .. } => *color,
+            _ => unreachable!(),
+        })
+        .collect();
+    for (index, color) in colors.iter().enumerate() {
+        assert!(color.rgba[3] > 0.0 && color.rgba[3] < 1.0);
+        assert!(colors[..index].iter().all(|other| other.rgba != color.rgba));
+    }
+    // Item ids stay out of the page's slot range.
+    assert!(items.iter().all(|item| item.id.1 >= 1 << 30));
+}
+
+#[test]
+fn layout_overlay_without_a_hovered_element_is_an_empty_list() {
+    use oxreact_types::render::DebugOverlays;
+    let frame = build_with(
+        &box_model_tree(ink()),
+        &Mirror::default(),
+        DebugOverlays::LAYOUT,
+    );
+    assert_eq!(frame.overlay_items.unwrap().len(), 0);
+}
+
+#[test]
+fn layout_overlay_follows_the_hovered_elements_transform_and_scroll_parent() {
+    use oxreact_types::render::DebugOverlays;
+    let style = PaintValues {
+        transform: Some([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [50.0, 0.0, 0.0, 1.0],
+        ]),
+        ..ink()
+    };
+    let tree = box_model_tree(style);
+    let mirror = Mirror {
+        hovered: Some(node(2)),
+        ..Mirror::default()
+    };
+    let frame = build_with(&tree, &mirror, DebugOverlays::LAYOUT);
+    let owner = frame
+        .display_list
+        .iter()
+        .find(|item| item.id.0 == FragmentId(2))
+        .expect("the element paints its background");
+    assert_ne!(
+        owner.properties.transform,
+        Default::default(),
+        "the element is transformed"
+    );
+    for item in frame.overlay_items.unwrap().iter() {
+        assert_eq!(
+            item.properties, owner.properties,
+            "an overlay item uses the owning fragment's property refs"
+        );
+    }
+}
+
+#[test]
+fn layout_all_outlines_every_box_once() {
+    use oxreact_types::render::DebugOverlays;
+    let frame = build_with(
+        &box_model_tree(ink()),
+        &Mirror::default(),
+        DebugOverlays::LAYOUT_ALL,
+    );
+    let items = frame.overlay_items.unwrap();
+    // The viewport is not outlined; the two boxes are, with a 1px ring on
+    // their border box.
+    assert_eq!(items.len(), 2, "{items:#?}");
+    for item in items.iter() {
+        assert_eq!(ring_widths(item), [1.0; 4]);
+    }
+    let bounds: Vec<_> = items.iter().map(|item| item.bounds).collect();
+    assert!(bounds.contains(&Rect::new(20.0, 20.0, 60.0, 40.0)));
+    assert!(bounds.contains(&Rect::new(0.0, 80.0, 10.0, 10.0)));
+    // Both together: the outlines plus the hovered box's four layers.
+    let mirror = Mirror {
+        hovered: Some(node(2)),
+        ..Mirror::default()
+    };
+    let both = build_with(
+        &box_model_tree(ink()),
+        &mirror,
+        DebugOverlays::LAYOUT.union(DebugOverlays::LAYOUT_ALL),
+    );
+    assert_eq!(both.overlay_items.unwrap().len(), 6);
+}
+
+#[test]
+fn layout_overlay_clamps_negative_margins_and_collapsed_boxes() {
+    use oxreact_types::render::DebugOverlays;
+    let mut tree = box_model_tree(ink());
+    {
+        let boxed = tree.nodes.get_mut(&FragmentId(2)).unwrap();
+        boxed.margin = [-4.0, 5.0, 5.0, 5.0];
+        boxed.border_box = Rect::new(20.0, 20.0, 4.0, 4.0); // smaller than its padding
+    }
+    let mirror = Mirror {
+        hovered: Some(node(2)),
+        ..Mirror::default()
+    };
+    let items = build_with(&tree, &mirror, DebugOverlays::LAYOUT)
+        .overlay_items
+        .unwrap();
+    // No ring gets a negative width and nothing has negative size; empty
+    // boxes are dropped rather than drawn.
+    for item in items.iter() {
+        assert!(item.bounds.size.width > 0.0 && item.bounds.size.height > 0.0);
+        if let Primitive::Border { .. } = item.primitive {
+            assert!(ring_widths(item).iter().all(|width| *width >= 0.0));
+        }
+    }
+}
+
+#[test]
+fn the_deepest_hovered_element_comes_from_the_mirrors_hover_state() {
+    use crate::input::MirrorRead as _;
+    use oxreact_types::{
+        fragment::{AtomId, Links, MirrorRead as CssMirror, NodeKind, NodeRead},
+        journal::ElementState,
+    };
+
+    // document(1) > html(2) > [head(3), body(4) > [a(5), b(6) > c(7)]]; the
+    // hover chain is html, body, b, c, as the engine sets it (every ancestor
+    // of the element under the pointer is :hover).
+    struct Tree;
+    const HOVER: [u64; 4] = [2, 4, 6, 7];
+    impl CssMirror for Tree {
+        fn document(&self) -> NodeId {
+            node(1)
+        }
+        fn node(&self, id: NodeId) -> Option<NodeRead<'_>> {
+            let (parent, first, next) = match id.slot() {
+                1 => (None, Some(2), None),
+                2 => (Some(1), Some(3), None),
+                3 => (Some(2), None, Some(4)),
+                4 => (Some(2), Some(5), None),
+                5 => (Some(4), None, Some(6)),
+                6 => (Some(4), Some(7), None),
+                7 => (Some(6), None, None),
+                _ => return None,
+            };
+            let slot = |value: Option<u64>| value.map(node);
+            let hovered = HOVER.contains(&u64::from(id.slot()));
+            Some(NodeRead {
+                kind: if id.slot() == 1 {
+                    NodeKind::Document
+                } else {
+                    NodeKind::Element
+                },
+                links: Links {
+                    parent: slot(parent),
+                    first: slot(first),
+                    next: slot(next),
+                    ..Links::default()
+                },
+                name: None,
+                attrs: Vec::new(),
+                text: None,
+                state: if hovered {
+                    ElementState::HOVER
+                } else {
+                    ElementState::default()
+                },
+                own: Default::default(),
+                descendants: Default::default(),
+                listeners: Default::default(),
+            })
+        }
+        fn atom(&self, _: AtomId) -> Option<&[u16]> {
+            None
+        }
+    }
+    assert_eq!(
+        crate::shared::Mirror(&Tree).deepest_hovered(),
+        Some(node(7))
+    );
 }

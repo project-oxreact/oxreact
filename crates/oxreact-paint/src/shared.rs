@@ -64,6 +64,31 @@ pub fn build_window_frame(
     documents: oxreact_types::render::WindowDocuments<'_>,
     selection: SelectionPaint,
 ) -> Result<Frame, PaintError> {
+    build_window_frame_with_overlays(
+        document,
+        fragments,
+        mirror,
+        resource_updates,
+        dpr,
+        documents,
+        selection,
+        oxreact_types::render::DebugOverlays::NONE,
+    )
+}
+
+/// [`build_window_frame`] that also builds the `layout` and `layout-all`
+/// developer overlays named by `overlays` into [`Frame::overlay_items`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_window_frame_with_overlays(
+    document: DocumentId,
+    fragments: &css::FragmentTree,
+    mirror: &dyn css::MirrorRead,
+    resource_updates: ResourceSeq,
+    dpr: f64,
+    documents: oxreact_types::render::WindowDocuments<'_>,
+    selection: SelectionPaint,
+    overlays: oxreact_types::render::DebugOverlays,
+) -> Result<Frame, PaintError> {
     let focus = selection.focus;
     let active = |id| focus.window_active && id == focus.active_document;
     let children = documents.children;
@@ -113,6 +138,7 @@ pub fn build_window_frame(
             )
         }),
         focus,
+        overlays,
     )?;
     frame.hit_test.active_menu = documents.menu.filter(|m| m.active).map(|m| m.id);
     frame.ime_area = if active(document) {
@@ -148,7 +174,7 @@ pub fn build_hit_test_for_document(
     )
 }
 
-pub(crate) struct Mirror<'a>(&'a dyn css::MirrorRead);
+pub(crate) struct Mirror<'a>(pub(crate) &'a dyn css::MirrorRead);
 
 impl input::MirrorRead for Mirror<'_> {
     fn document_element(&self) -> Option<NodeId> {
@@ -171,6 +197,34 @@ impl input::MirrorRead for Mirror<'_> {
         self.0
             .node(id)
             .is_some_and(|node| node.kind == css::NodeKind::Element)
+    }
+
+    fn deepest_hovered(&self) -> Option<NodeId> {
+        let hover = |id: NodeId| {
+            self.0.node(id).is_some_and(|node| {
+                node.kind == css::NodeKind::Element
+                    && node.state.bits() & oxreact_types::journal::ElementState::HOVER.bits() != 0
+            })
+        };
+        let mut found = None;
+        let mut parent = self.0.document();
+        loop {
+            let mut child = self.0.node(parent)?.links.first;
+            let next = loop {
+                let Some(id) = child else { break None };
+                if hover(id) {
+                    break Some(id);
+                }
+                child = self.0.node(id)?.links.next;
+            };
+            match next {
+                Some(id) => {
+                    found = Some(id);
+                    parent = id;
+                }
+                None => return found,
+            }
+        }
     }
 
     fn listeners(&self, id: NodeId) -> ListenerFlags {
@@ -206,6 +260,7 @@ fn project(
                     border_box: fragment.border_box,
                     padding: edges(fragment.padding),
                     border: edges(fragment.border),
+                    margin: edges(fragment.margin),
                     scroll: fragment.scroll.map(|frame| input::ScrollFrame {
                         owner: frame.owner,
                         scrollport: frame.scrollport,

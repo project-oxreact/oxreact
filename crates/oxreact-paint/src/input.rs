@@ -34,6 +34,7 @@ pub struct Fragment {
     pub border_box: Rect,
     pub padding: [f32; 4],
     pub border: [f32; 4],
+    pub margin: [f32; 4],
     pub scroll: Option<ScrollFrame>,
     pub sticky: Option<StickyConstraints>,
     pub content: FragmentContent,
@@ -245,4 +246,9 @@ pub trait MirrorRead {
     fn parent(&self, id: NodeId) -> Option<NodeId>;
     fn is_element(&self, id: NodeId) -> bool;
     fn listeners(&self, id: NodeId) -> ListenerFlags;
+    /// The deepest element the pointer is over, from the mirror's hover
+    /// state, for the layout overlay.
+    fn deepest_hovered(&self) -> Option<NodeId> {
+        None
+    }
 }

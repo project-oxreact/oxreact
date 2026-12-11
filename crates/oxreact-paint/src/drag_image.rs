@@ -464,6 +464,7 @@ fn build_from_fallback(
         resource_updates,
         damage: Damage::Full,
         ime_area: None,
+        overlay_items: None,
     };
     Some(DragImage {
         id: next_id(),
