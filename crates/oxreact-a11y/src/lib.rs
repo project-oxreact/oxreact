@@ -152,9 +152,18 @@ fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url:
     }
     if role == Role::Heading {
         let level = attr("aria-level")
-            .and_then(|n| n.parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .or_else(|| tag.and_then(|t| t.strip_prefix('h')?.parse().ok()))
+            .filter(|v| !v.is_empty())
+            .map(|v| v.trim().parse::<i32>().unwrap_or(0).max(1) as usize)
+            .filter(|n| *n <= 9)
+            .or(match tag {
+                Some("h1") => Some(1),
+                Some("h2") => Some(2),
+                Some("h3") => Some(3),
+                Some("h4") => Some(4),
+                Some("h5") => Some(5),
+                Some("h6") => Some(6),
+                _ => None,
+            })
             .unwrap_or(2);
         node.set_level(level - 1);
     }

@@ -55,4 +55,12 @@ test("accessibility semantics match pinned Chromium", {
       assert.equal(tree.nodes.find(n => n.children.includes(actual.id)).name, parent.name.value);
     }
   });
+
+  await t.test("heading fallback uses only HTML heading tag names", async () => {
+    for (const [tag, level] of [["h7", ""], ["h0", ""], ["h01", ""], ["h5", ""], ["h3", "0"], ["h4", "10"], ["h0", "4"]]) {
+      await markup(`<${tag} id="h" role="heading" aria-level="${level}">Heading</${tag}>`);
+      const { actual, reference } = await compare("h");
+      assert.equal(actual.level, reference.properties.find(p => p.name === "level").value.value, tag);
+    }
+  });
 });

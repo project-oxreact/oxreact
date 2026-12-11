@@ -66,7 +66,9 @@ pub fn apply(doc: &Document, id: NodeId, node: &mut Node) {
     {
         node.set_multiselectable();
     }
-    if let Some(level) = integer("aria-level") {
+    if role != Role::Heading
+        && let Some(level) = integer("aria-level")
+    {
         node.set_level(level - 1);
     }
     for (name, setter) in [
