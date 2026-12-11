@@ -196,6 +196,12 @@ impl ServerHandler for Handler {
         &self,
         result: Result<minidumper::MinidumpBinary, minidumper::Error>,
     ) -> LoopAction {
+        self.publish(result).0
+    }
+    fn publish(
+        &self,
+        result: Result<minidumper::MinidumpBinary, minidumper::Error>,
+    ) -> (LoopAction, minidumper::Publication) {
         let result = (|| {
             let mut dump = result.map_err(io::Error::other)?;
             if dump.file.metadata()?.len() > MAX_DUMP {
@@ -218,10 +224,14 @@ impl ServerHandler for Handler {
                 file,
             )
         })();
-        if let Err(e) = result {
-            eprintln!("oxreact: could not save native crash: {e}");
-        }
-        LoopAction::Exit
+        let status = match result {
+            Ok(()) => minidumper::Publication::Dump,
+            Err(e) => {
+                eprintln!("oxreact: could not save native crash: {e}");
+                minidumper::Publication::Failed
+            }
+        };
+        (LoopAction::Exit, status)
     }
     fn on_message(&self, _: u32, _: Vec<u8>) {}
     fn on_client_disconnected(&self, n: usize) -> LoopAction {

@@ -29,6 +29,37 @@ pub enum LoopAction {
     Continue,
 }
 
+/// Publication result carried in the fixed-size crash acknowledgement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Publication {
+    Failed = 0,
+    Dump = 1,
+    Minimal = 2,
+}
+
+impl Publication {
+    fn decode(word: Option<u32>) -> Result<Self, Error> {
+        match word {
+            Some(1) => Ok(Self::Dump),
+            Some(2) => Ok(Self::Minimal),
+            Some(0) => Err(Error::PublicationFailed),
+            Some(_) => Err(Error::ProtocolError("invalid publication outcome")),
+            None => Err(Error::AcknowledgementTimeout),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_published_report_acknowledges_capture() {
+    assert_eq!(Publication::decode(Some(1)).unwrap(), Publication::Dump);
+    assert_eq!(Publication::decode(Some(2)).unwrap(), Publication::Minimal);
+    assert!(matches!(Publication::decode(Some(0)), Err(Error::PublicationFailed)));
+    assert!(matches!(Publication::decode(None), Err(Error::AcknowledgementTimeout)));
+    assert!(matches!(Publication::decode(Some(3)), Err(Error::ProtocolError(_))));
+}
+
 /// Allows user code to hook into the server to avoid hardcoding too many details
 pub trait ServerHandler: Send + Sync {
     /// Called when a crash request has been received and a backing file needs
@@ -40,6 +71,11 @@ pub trait ServerHandler: Send + Sync {
     /// A return value of true indicates that the message loop should exit and
     /// stop processing messages.
     fn on_minidump_created(&self, result: Result<MinidumpBinary, Error>) -> LoopAction;
+    /// Override when publication is separate from writing the dump file.
+    fn publish(&self, result: Result<MinidumpBinary, Error>) -> (LoopAction, Publication) {
+        let status = if result.is_ok() { Publication::Dump } else { Publication::Failed };
+        (self.on_minidump_created(result), status)
+    }
     /// Called when the client sends a user message sent from the client with
     /// `send_message`
     fn on_message(&self, kind: u32, buffer: Vec<u8>);

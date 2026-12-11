@@ -332,11 +332,11 @@ impl Server {
                                         }
                                     }
 
-                                    let action =
+                                    let (action, publication) =
                                         match Self::handle_crash_request(crash_ctx, handler.as_ref()) {
                                             Err(err) => {
                                                 log::error!("failed to capture minidump: {err}");
-                                                LoopAction::Continue
+                                                (LoopAction::Continue, crate::Publication::Failed)
                                             }
                                             Ok(action) => {
                                                 log::info!("captured minidump");
@@ -346,7 +346,7 @@ impl Server {
 
                                     let ack = Header {
                                         kind: super::CRASH_ACK,
-                                        size: 0,
+                                        size: publication as u32,
                                     };
 
                                     if let Err(err) = cc.socket.send(ack.as_bytes()) {
@@ -448,8 +448,11 @@ impl Server {
     fn handle_crash_request(
         crash_context: crash_context::CrashContext,
         handler: &dyn crate::ServerHandler,
-    ) -> Result<LoopAction, Error> {
-        let (mut minidump_file, minidump_path) = handler.create_minidump_file()?;
+    ) -> Result<(LoopAction, crate::Publication), Error> {
+        let (mut minidump_file, minidump_path) = match handler.create_minidump_file() {
+            Ok(file) => file,
+            Err(error) => return Ok(handler.publish(Err(error.into()))),
+        };
 
         cfg_if::cfg_if! {
             if #[cfg(any(target_os = "linux", target_os = "android"))] {
@@ -478,7 +481,7 @@ impl Server {
         }
 
         // Notify the user handler about the minidump, even if we failed to write it
-        Ok(handler.on_minidump_created(
+        Ok(handler.publish(
             result
                 .map(|_contents| crate::MinidumpBinary {
                     file: minidump_file,
@@ -512,10 +515,10 @@ impl Server {
                 .ok_or(Error::UnknownClientPid)?;
             let cc = clients.swap_remove(pos);
 
-            let action = match Self::handle_crash_request(rcc.crash_context, handler) {
+            let (action, publication) = match Self::handle_crash_request(rcc.crash_context, handler) {
                 Err(err) => {
                     log::error!("failed to capture minidump: {err}");
-                    LoopAction::Continue
+                    (LoopAction::Continue, crate::Publication::Failed)
                 }
                 Ok(action) => {
                     log::info!("captured minidump");
@@ -523,7 +526,7 @@ impl Server {
                 }
             };
 
-            if let Err(err) = rcc.acker.send_ack(1, Some(Duration::from_secs(2))) {
+            if let Err(err) = rcc.acker.send_ack(publication as u32, Some(Duration::from_secs(2))) {
                 log::error!("failed to send ack: {err}");
             }
 

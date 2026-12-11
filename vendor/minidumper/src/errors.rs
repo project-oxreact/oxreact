@@ -2,6 +2,12 @@
 /// or generating minidumps
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
+    /// The monitor did not acknowledge capture within the client deadline.
+    #[error("crash acknowledgement timed out")]
+    AcknowledgementTimeout,
+    /// The monitor received the context but could not publish a report.
+    #[error("crash report publication failed")]
+    PublicationFailed,
     /// The provided socket name or path was invalid
     #[error("the socket name is invalid")]
     InvalidName,

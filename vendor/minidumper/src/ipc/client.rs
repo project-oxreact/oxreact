@@ -99,6 +99,11 @@ impl Client {
     /// (apologies for the terrible documentation, blame Apple) before calling
     /// this method
     pub fn request_dump(&self, crash_context: &crash_context::CrashContext) -> Result<(), Error> {
+        self.request_dump_status(crash_context).map(|_| ())
+    }
+
+    /// Distinguish a committed dump from a minimal report and transport failure.
+    pub fn request_dump_status(&self, crash_context: &crash_context::CrashContext) -> Result<crate::Publication, Error> {
         cfg_if::cfg_if! {
             if #[cfg(any(target_os = "linux", target_os = "android"))] {
                 let crash_ctx_buffer = crash_context.as_bytes();
@@ -117,12 +122,12 @@ impl Client {
 
                 let crash_ctx_buffer = &buf[..written];
             } else if #[cfg(target_os = "macos")] {
-                self.port.send_crash_context(
+                let ack = self.port.send_crash_context(
                     crash_context,
                     Some(std::time::Duration::from_secs(2)),
                     Some(std::time::Duration::from_secs(5))
                 )?;
-                Ok(())
+                crate::Publication::decode(ack)
             }
         }
 
@@ -133,15 +138,18 @@ impl Client {
             // Wait for the server to send back an ack that it has finished
             // with the crash context
             let mut ack = [0u8; std::mem::size_of::<Header>()];
-            self.socket.recv(&mut ack)?;
-
-            let header = Header::from_bytes(&ack);
-
-            if header.filter(|hdr| hdr.kind == super::CRASH_ACK).is_none() {
-                return Err(Error::ProtocolError("received invalid response to crash"));
+            let received = match self.socket.recv(&mut ack) {
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) =>
+                    return Err(Error::AcknowledgementTimeout),
+                result => result?,
+            };
+            if received != ack.len() {
+                return Err(Error::ProtocolError("incomplete crash acknowledgement"));
             }
-
-            Ok(())
+            let header = Header::from_bytes(&ack)
+                .filter(|h| h.kind == super::CRASH_ACK)
+                .ok_or(Error::ProtocolError("invalid crash acknowledgement"))?;
+            crate::Publication::decode(Some(header.size))
         }
     }
 
