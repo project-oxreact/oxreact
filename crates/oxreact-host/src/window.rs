@@ -1486,7 +1486,6 @@ impl ApplicationHandler<Event> for App {
             }
             Event::FirstPresent(address) => {
                 self.graphics.mark_presented();
-                crate::crash_monitor::after_first_frame();
                 let _window_map = oxreact_gpu::StartupSpan::new("show-window");
                 let primary = self.windows.primary() == Some(address);
                 let Some(window) = self.windows.get_mut(address) else {
@@ -1514,6 +1513,7 @@ impl ApplicationHandler<Event> for App {
                     }
                 }
                 window.show();
+                crate::crash_monitor::after_first_frame();
                 if let Some(reply) = self.opening.remove(&address) {
                     reply.finish(Ok(address.id()));
                 }

@@ -137,12 +137,6 @@ const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES.txt
 /// modules) calls this from its own `main` with its modules; the stock
 /// runtime passes `None`.
 pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
-    runtime_main_with(|| native)
-}
-
-/// Construct app modules only in the app process. Re-executing the binary
-/// as its crash monitor must not start app code.
-pub fn runtime_main_with(native: impl FnOnce() -> Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
     crate::process_start();
     crate::crash::start();
 
@@ -171,7 +165,7 @@ pub fn runtime_main_with(native: impl FnOnce() -> Option<Arc<dyn NativeDispatche
         || args.test_control.is_some()
         || args.exit_after_first_frame
         || args.replay.is_some();
-    match run(args, native(), automated) {
+    match run(args, native, automated) {
         Ok(()) => match crate::requested_exit_code() {
             0 => ExitCode::SUCCESS,
             code => ExitCode::from(u8::try_from(code).unwrap_or(1)),
