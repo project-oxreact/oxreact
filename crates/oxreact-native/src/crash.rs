@@ -119,7 +119,7 @@ fn bounded(text: &str, limit: usize) -> &str {
 impl CrashReports {
     #[doc(hidden)]
     pub fn new(directory: Option<PathBuf>, app: CrashApp, start: Instant) -> Self {
-        Self {
+        let mut store = Self {
             directory,
             app,
             start,
@@ -128,7 +128,11 @@ impl CrashReports {
             home: env::home_dir()
                 .and_then(|p| p.into_os_string().into_string().ok())
                 .filter(|p| p.len() > 1),
-        }
+        };
+        store.app.name = store.clean(&store.app.name, 256);
+        store.app.identifier = store.clean(&store.app.identifier, 256);
+        store.app.version = store.app.version.as_ref().map(|s| store.clean(s, 128));
+        store
     }
     pub fn directory(&self) -> Option<&Path> {
         self.directory.as_deref()
@@ -409,20 +413,69 @@ pub fn install_hook() {
 #[doc(hidden)]
 pub fn caught<F: FnOnce() -> R + panic::UnwindSafe, R>(f: F) -> thread::Result<R> {
     let result = panic::catch_unwind(f);
-    if result.is_err()
+    if result.is_err() {
+        mark_recovered(take_panic_id());
+    }
+    result
+}
+#[doc(hidden)]
+pub fn take_panic_id() -> Option<String> {
+    LAST.take()
+}
+#[doc(hidden)]
+pub fn mark_recovered(id: Option<String>) {
+    if let Some(id) = id
         && let Some(reports) = current()
-        && let Some(id) = LAST.take()
         && let Ok(Some(mut report)) = reports.read(&id)
     {
         report.recovered = true;
         let _ = reports.write(&report);
     }
-    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caught_hook_reports_recovery_and_chains_the_previous_hook() {
+        const CHILD: &str = "OXREACT_TEST_CAUGHT_PANIC";
+        if let Some(path) = env::var_os(CHILD) {
+            static PREVIOUS: AtomicU64 = AtomicU64::new(0);
+            panic::set_hook(Box::new(|_| {
+                PREVIOUS.fetch_add(1, Ordering::Relaxed);
+            }));
+            let app = CrashApp {
+                name: "test".into(),
+                identifier: "test".into(),
+                version: None,
+            };
+            configure(CrashReports::new(Some(path.into()), app, Instant::now()));
+            install_hook();
+            assert!(caught(|| panic!("caught inside module")).is_err());
+            let store = current().unwrap();
+            let ids = store.ids().unwrap();
+            assert_eq!(ids.len(), 1);
+            assert!(store.read(&ids[0]).unwrap().unwrap().recovered);
+            RECORDING.set(true);
+            assert!(caught(|| panic!("nested")).is_err());
+            assert_eq!(store.ids().unwrap().len(), 1);
+            assert_eq!(PREVIOUS.load(Ordering::Relaxed), 2);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "crash::tests::caught_hook_reports_recovery_and_chains_the_previous_hook"
+                ])
+                .env(CHILD, dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
 
     #[test]
     fn store_is_lazy_bounded_private_and_acknowledges_the_pair() {

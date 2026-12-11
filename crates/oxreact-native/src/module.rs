@@ -1326,13 +1326,23 @@ impl NativeDispatcher for Dispatcher {
         match entry.command.invoke(self.app.clone(), call.args) {
             Invocation::Blocking(run) => {
                 runtime.spawn_blocking(move || {
-                    let result = crate::crash::caught(std::panic::AssertUnwindSafe(run))
-                        .unwrap_or_else(|_| Self::error(format_args!("command {name:?} panicked")));
+                    let result = crate::crash::in_thread("native", || {
+                        crate::crash::caught(std::panic::AssertUnwindSafe(run))
+                    })
+                    .unwrap_or_else(|_| Self::error(format_args!("command {name:?} panicked")));
                     reply(result);
                 });
             }
             Invocation::Async(future) => {
-                let task = runtime.spawn(future);
+                let mut future = future;
+                let task = runtime.spawn(std::future::poll_fn(move |cx| {
+                    crate::crash::in_thread("native", || {
+                        crate::crash::caught(std::panic::AssertUnwindSafe(|| {
+                            future.as_mut().poll(cx)
+                        }))
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    })
+                }));
                 runtime.spawn(async move {
                     reply(task.await.unwrap_or_else(|_| {
                         Self::error(format_args!("command {name:?} panicked"))
