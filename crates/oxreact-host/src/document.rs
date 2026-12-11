@@ -790,6 +790,39 @@ mod tests {
     }
 
     #[test]
+    fn native_selection_rejects_an_endpoint_after_line_reflow() {
+        use oxreact_types::a11y::accesskit::{Action, ActionData, ActionRequest, TreeId};
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, rx) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const f=document.body.appendChild(document.createElement('textarea')); f.style.width='260px'; f.value='one two three four five six seven'; f.focus(); f.setSelectionRange(4,22,'backward')").unwrap();
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let tree = rx.recv().unwrap().update;
+        let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let request = ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: node.0,
+            data: Some(ActionData::SetTextSelection(
+                *node.1.text_selection().unwrap(),
+            )),
+        };
+        assert!(
+            runner
+                .resolve_accessibility_selection(1, &request)
+                .is_some()
+        );
+        runner.eval("f.style.width='45px'").unwrap();
+        assert!(
+            runner
+                .resolve_accessibility_selection(1, &request)
+                .is_none()
+        );
+    }
+
+    #[test]
     #[ignore = "requires an Excalidraw pack in OXREACT_A11Y_EXCALIDRAW_PACK"]
     fn measure_accessibility_on_excalidraw() {
         let path = std::env::var_os("OXREACT_A11Y_EXCALIDRAW_PACK").unwrap();
