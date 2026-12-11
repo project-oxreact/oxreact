@@ -400,6 +400,37 @@ test(
   },
 );
 
+test(
+  "a noopener window, which has no opener and no name, is not taken for the first",
+  { timeout: 240_000, skip: process.env.OXREACT_WINDOW_TESTS === "1" ? false : "set OXREACT_WINDOW_TESTS=1 to run with real windows" },
+  async () => {
+    const session = await start({ headless: false });
+    try {
+      const { frontend, driver } = session;
+      await frontend.ready();
+      await driver.eval(
+        `document.querySelector("#open-window").addEventListener("click", (e) => { e.stopImmediatePropagation(); window.open(location.href, "_blank", "noopener"); }, { capture: true }); 0`,
+      );
+      const aux = await until(async () => {
+        await driver.click("#open-window");
+        await sleep(300);
+        return (await driver.request("window.list", {})).windows.find((window) => window.windowId !== "1" && window.ready);
+      }, "the noopener window");
+      const state = await driver.request(
+        "dom.eval",
+        { script: `JSON.stringify([window.name, window.opener === null, "rendererInterfaces" in (window.__REACT_DEVTOOLS_GLOBAL_HOOK__ ?? {})])` },
+        { windowId: aux.windowId },
+      );
+      assert.deepEqual(JSON.parse(state.value), ["", true, false], "nothing tells it apart but the host");
+      await sleep(2500);
+      assert.equal(frontend.connections, 1, "the first window keeps the frontend");
+      assert.equal(frontend.roots.size, 1);
+    } finally {
+      await session.close();
+    }
+  },
+);
+
 /** Runs `oxreact dev` until `stop(stderr)` says so, then ends it; returns what it wrote to stderr. */
 async function dev(args, { cwd, stop, binary = oxreactBin }) {
   const child = spawn(binary, ["dev", ...args], { cwd, stdio: ["ignore", "ignore", "pipe"] });

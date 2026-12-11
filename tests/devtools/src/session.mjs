@@ -19,21 +19,30 @@ export const fixture = path.join(root, "tests/devtools/app");
 export const enabled =
   process.env.OXREACT_GPU_TESTS === "1" || process.env.OXREACT_NATIVE_DEV_TESTS === "1";
 
+/**
+ * What the shared driver is launched with. `oxreact dev` is the executable, and
+ * its parser rejects the runtime's `--gpu-adapter`, so the adapter goes to the
+ * runtime it starts through the environment, which it inherits.
+ */
+export function launchOptions({ app, work, port, flags, headless, env = {} }) {
+  const adapter = process.env.OXREACT_GPU_ADAPTER;
+  return {
+    binaryPath: oxreactBin,
+    args: ["dev", app, "--port", "0", "--work-dir", work, ...(flags ?? [`--react-devtools=127.0.0.1:${port}`])],
+    width: 900,
+    height: 700,
+    headless,
+    env: { ...(adapter ? { OXREACT_GPU_ADAPTER: adapter } : {}), ...env },
+    timeoutMs: 120_000,
+  };
+}
+
 export async function start({ app = fixture, flags, frontend, env = {}, headless = true } = {}) {
   const front = frontend ?? (await Frontend.listen());
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-devtools-"));
   let driver;
   try {
-    driver = await OxreactDriver.launch({
-      binaryPath: oxreactBin,
-      args: ["dev", app, "--port", "0", "--work-dir", work, ...(flags ?? [`--react-devtools=127.0.0.1:${front.port}`])],
-      width: 900,
-      height: 700,
-      gpuAdapter: process.env.OXREACT_GPU_ADAPTER,
-      headless,
-      env,
-      timeoutMs: 120_000,
-    });
+    driver = await OxreactDriver.launch(launchOptions({ app, work, port: front.port, flags, headless, env }));
   } catch (error) {
     await front.close();
     fs.rmSync(work, { recursive: true, force: true });

@@ -2,10 +2,15 @@
 // React DevTools backend ({{VERSION}}), added by `oxreact dev --react-devtools`.
 (function () {
   // The standalone frontend serves one backend at a time and closes the older
-  // when another connects, so only the primary window is instrumented. A
-  // window that `window.open` made has an opener or a name; the first
-  // window has neither.
-  if (globalThis.opener != null || globalThis.name) return;
+  // when another connects, so only the primary window is instrumented. The
+  // host says which window that is; `opener` and `name` do not, because a
+  // `noopener` window has neither. Without a host, a window that
+  // `window.open` made has an opener or a name and the first has neither.
+  var host = globalThis.__oxreact;
+  var primary = host && typeof host.primaryWindow === "boolean"
+    ? host.primaryWindow
+    : globalThis.opener == null && !globalThis.name;
+  if (!primary) return;
 
   var module = { exports: {} };
   var exports = module.exports;

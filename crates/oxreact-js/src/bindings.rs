@@ -326,6 +326,10 @@ pub(crate) fn install(
             v8::Function::new(scope, crate::errors::locate_error),
         ),
         (
+            "callListener",
+            v8::Function::new(scope, crate::errors::call_listener),
+        ),
+        (
             "notifyScriptError",
             v8::Function::new(scope, crate::errors::notify_script_error),
         ),

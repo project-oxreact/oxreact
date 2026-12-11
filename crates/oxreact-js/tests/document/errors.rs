@@ -606,3 +606,26 @@ fn an_error_reported_inside_an_error_listener_still_reaches_the_observers() {
     texts.sort_unstable();
     assert_eq!(texts, ["Uncaught Error: first", "Uncaught Error: second"]);
 }
+
+#[test]
+fn a_listener_that_throws_a_primitive_is_located_at_the_throw() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            "globalThis.lines = [];\n\
+             addEventListener('error', e => { lines.push(e.lineno); e.preventDefault(); });\n\
+             document.body.addEventListener('click', () => {\n\
+               throw 'primitive';\n\
+             });\n\
+             \n\
+             document.body.click();\n\
+             0",
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    // Line 4 is the `throw`; line 7 is the `click()` that dispatched it.
+    assert_eq!(runner.eval("lines.join(',')").unwrap(), r#""4""#);
+    let seen = recorder.0.lock().unwrap();
+    assert_eq!((seen[0].2.as_str(), seen[0].3), ("Uncaught primitive", 4));
+}

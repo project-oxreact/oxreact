@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use oxreact_types::host::ActivationReceiver;
+use oxreact_types::host::{ActivationReceiver, AppWindowId};
 use oxreact_types::native::{
     Activation, ActivationSource, NativeCall, NativeDispatcher, NativeEvents, NativeResult,
     OpenTarget,
@@ -149,6 +149,10 @@ pub(crate) fn install(
         window.attach_events(inbox.clone());
         let label = v8::String::new(scope, window.label())?;
         set(scope, host, "windowLabel", label.into())?;
+        // Which window this is, for code that must run in one window only. A
+        // window's `opener` and `name` do not say: `noopener` drops both.
+        let primary = v8::Boolean::new(scope, window.current().id() == AppWindowId::PRIMARY);
+        set(scope, host, "primaryWindow", primary.into())?;
         let window_state = v8::Boolean::new(scope, window.window_state_enabled());
         set(scope, host, "windowState", window_state.into())?;
         let command = v8::Function::new(scope, window_command)?;
