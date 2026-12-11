@@ -286,7 +286,7 @@ For a native fault, the stacks are in the minidump named by the JSON record's `m
 
 If the app exits abruptly between creating its private IPC directory and handing ownership to the helper, an empty temporary directory named `oxc-<32 hex digits>` can remain. Crash reports are stored in the app data directory.
 
-In three runs of the native crash fixture, median dump size was 448,268 bytes on Linux x86-64 and 690,623 bytes on macOS arm64. Windows size is measured in CI. Actual sizes depend on the process and thread state.
+In three runs of the native crash fixture, median dump size was 448,268 bytes on Linux x86-64 and 690,623 bytes on macOS arm64. On Windows, one run of the fixture on a CI runner wrote 286,705 bytes. Actual sizes depend on the process and thread state.
 
 The JSON replaces the home directory in text fields with `~`. A minidump contains exception and thread information, stacks and loaded module details. On Linux the writer omits the process command line and environment streams. Captured memory can still contain paths, credentials, arguments, environment values or document text. Treat it as sensitive when offering to share a report. Native faults before the helper attaches, power loss and forced termination can leave no dump.
 

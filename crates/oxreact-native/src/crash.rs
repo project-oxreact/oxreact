@@ -1341,7 +1341,10 @@ mod tests {
         const CHILD: &str = "OXREACT_TEST_CAUGHT_PANIC";
         if let Some(path) = env::var_os(CHILD) {
             static PREVIOUS: AtomicU64 = AtomicU64::new(0);
-            panic::set_hook(Box::new(|_| {
+            panic::set_hook(Box::new(|info| {
+                // Count, and say what panicked, so a failing child explains itself
+                // to the parent that prints its stderr.
+                eprintln!("panic in the chained hook: {info}");
                 PREVIOUS.fetch_add(1, Ordering::Relaxed);
             }));
             let app = CrashApp {
@@ -1362,15 +1365,22 @@ mod tests {
             assert_eq!(PREVIOUS.load(Ordering::Relaxed), 2);
 
             let (release, stalled) = mpsc::channel();
+            let (running, started) = mpsc::channel();
             enqueue(
                 &SYMBOLIZER,
                 "oxreact-crash-symbols",
                 1,
                 Box::new(move || {
+                    let _ = running.send(());
                     let _ = stalled.recv_timeout(Duration::from_secs(15));
                 }),
             )
             .unwrap();
+            // The queue holds one job, and try_send returns once the job is in
+            // that slot, which the worker frees only when it takes the job. Wait
+            // until it has, or a loaded machine can leave the slot full when the
+            // report below queues its symbolization, which is then given up.
+            started.recv_timeout(Duration::from_secs(10)).unwrap();
             let id = store.record("v8-oom", "exhausted", None).unwrap().unwrap();
             let saved = store.read(&id).unwrap().unwrap();
             assert_eq!(saved.kind, "v8-oom");
@@ -1404,16 +1414,23 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let child = process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "crash::tests::caught_hook_reports_recovery_and_chains_the_previous_hook",
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .output()
+            .unwrap();
         assert!(
-            process::Command::new(env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "crash::tests::caught_hook_reports_recovery_and_chains_the_previous_hook"
-                ])
-                .env(CHILD, dir.path())
-                .status()
-                .unwrap()
-                .success()
+            child.status.success(),
+            "child {} after {:?}\nstdout:\n{}\nstderr:\n{}",
+            child.status,
+            started.elapsed(),
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr),
         );
     }
 
