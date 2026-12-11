@@ -32,7 +32,7 @@ test("the window accessibility tree follows finalized layout, control state and 
     await cdp.send("Accessibility.enable");
     for (const mutation of [
       "document.getElementById('save').focus()",
-      "document.getElementById('save').setAttribute('aria-label','Apply'); document.getElementById('notify').checked=false; document.getElementById('notify').focus()",
+      "document.getElementById('save').setAttribute('aria-label','Apply'); document.getElementById('drink').selectedIndex=1; document.getElementById('notify').checked=false; document.getElementById('notify').focus()",
     ]) {
       await page.evaluate(mutation);
       await driver.eval(mutation);
@@ -49,6 +49,25 @@ test("the window accessibility tree follows finalized layout, control state and 
         if (id === "notify") assert.equal(actual.checked.toLowerCase(), props.checked);
         if (id === "heading") assert.equal(actual.level, props.level);
       }
+      const byAuthor = id => tree.nodes.find(n => n.authorId === id);
+      for (const [id, role] of [["named","heading"],["email","textbox"],["notes","textbox"],["self","button"],["decorated","button"],["range","slider"]]) {
+        const actual = byAuthor(id);
+        const expected = nodes.find(n => !n.ignored && n.role.value === role && n.name.value === actual.name);
+        assert.ok(expected, id + " AX name: " + actual.name);
+        assert.equal(actual.description ?? "", expected.description?.value ?? "", id);
+      }
+      const drink = nodes.find(n => n.role.value === "combobox" && n.name.value === "Drink");
+      assert.equal(byAuthor("drink").value, drink.value.value);
+      assert.equal(byAuthor("tea").selected, drink.value.value === "Tea");
+      assert.equal(byAuthor("notes").value, "one\ntwo");
+      assert.equal(byAuthor("range").numericValue, 2);
+      assert.equal(byAuthor("range").value, "Medium");
+      assert.deepEqual(byAuthor("choices").controls, [byAuthor("status").id]);
+      assert.ok(byAuthor("choices").children.includes(byAuthor("opt").id));
+      assert.equal(byAuthor("choices").activeDescendant, byAuthor("opt").id);
+      assert.equal(byAuthor("status").live, "Polite");
+      assert.equal(byAuthor("status").busy, true);
+      assert.equal(byAuthor("status").relevant, "removals");
       assert.ok(!tree.nodes.some(n => n.authorId === "hidden"));
       assert.ok(!JSON.stringify(tree).includes("private123"));
       const actual = tree.nodes.find(n => n.authorId === "save").bounds;

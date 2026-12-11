@@ -14,3 +14,19 @@
   <button id="disabled" disabled>Unavailable</button>
   <button id="hidden" aria-hidden="true">Hidden</button>
 </main>
+<h3 id="named" aria-labelledby="surname missing firstname surname" aria-describedby="hint">
+  Fallback heading
+</h3>
+<span id="firstname">Ada</span><span id="surname" hidden>Lovelace</span>
+<p id="hint" hidden>Full name</p>
+<label for="email">Contact email</label><input id="email" type="email" title="Delivery address">
+<label>Notes <textarea id="notes">one
+two</textarea></label>
+<button id="self" aria-labelledby="self firstname" aria-label="Send">Ignored text</button>
+<button id="range" role="slider" aria-label="Scale" aria-valuenow="2" aria-valuemin="1" aria-valuemax="5" aria-valuetext="Medium"></button>
+<div role="status" id="status" aria-relevant="removals" aria-busy="true">Ready</div>
+<div role="listbox" id="choices" aria-label="Choices" aria-controls="status" aria-activedescendant="opt" aria-owns="opt"></div>
+<div role="option" id="opt" aria-selected="true">Yes</div>
+<style>#decorated::before { content: "Open " } #decorated::after { content: " window" }</style>
+<button id="decorated">new</button>
+<select id="drink" aria-label="Drink"><option id="water">Water</option><option id="tea" label="Tea">tea</option></select>
