@@ -498,12 +498,9 @@ test("highlight updates draws a click-through popover canvas over the page, at t
     // frame is the page as it was.
     const inside = (x, y) => x >= left - 3 && x <= right + 3 && y >= top - 3 && y <= bottom + 3;
     const label = (x, y) => x >= left - 3 && x <= left + 200 && y >= top - 20 && y <= top + 3;
-    // The scrollbars are left out: a fixed box larger than the window, as this canvas is by its
-    // padding, makes the root scroll here and not in Chromium (see the todo test below).
-    const gutter = (x, y) => x >= state.client.width || y >= state.client.height;
     let stray = 0;
     for (let y = 0; y < withHighlight.height; y++) {
-      for (let x = 0; x < withHighlight.width; x++) if (!inside(x, y) && !label(x, y) && !gutter(x, y) && differs(x, y)) stray++;
+      for (let x = 0; x < withHighlight.width; x++) if (!inside(x, y) && !label(x, y) && differs(x, y)) stray++;
     }
     assert.equal(stray, 0, "the highlight draws only the outline and its label");
     let labelPixels = 0;
@@ -531,10 +528,8 @@ test(
   "highlight updates leaves the page's scrolling alone, as in Chromium",
   {
     ...options,
-    // A position: fixed box larger than the window adds scrollbars to the root here (908x708 in a
-    // 900x700 window, with or without popover) and does not in Chromium, where fixed boxes are not
-    // part of the root's scrollable overflow. The canvas is that large by the popover's padding.
-    todo: "the layout engine counts fixed-position boxes in the root's scrollable overflow",
+    // The canvas is a position: fixed box larger than the window by the popover's padding. Fixed
+    // boxes are not part of the root's scrollable overflow in Chromium, so no scrollbars appear.
   },
   async () => {
     const session = await start();
