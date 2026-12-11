@@ -9,7 +9,7 @@ impl DocumentRunner<'_> {
     pub(super) fn accessibility_request(
         &mut self,
         request: A11yRequest,
-    ) -> Result<(), DocumentError> {
+    ) -> Result<bool, DocumentError> {
         match request {
             A11yRequest::Activate { epoch } => self.activate_accessibility(epoch),
             A11yRequest::Deactivate { epoch } => self.deactivate_accessibility(epoch),
@@ -20,15 +20,30 @@ impl DocumentRunner<'_> {
                     self.resolve_accessibility_selection(epoch, &request)
                 {
                     self.dispatch_dom_action(field, &request, Some((anchor, focus)))?;
+                    return Ok(true);
                 }
             }
             A11yRequest::Action { epoch, request } => {
                 if let Some(target) = self.resolve_accessibility_action(epoch, &request) {
                     self.dispatch_accessibility_action(target, &request)?;
+                    return Ok(true);
                 }
             }
         }
-        Ok(())
+        Ok(false)
+    }
+
+    /// Publish an assistive edit even while the renderer is waiting to present.
+    /// Use the current viewport and flushed layout without advancing rAF or paint.
+    pub(super) fn flush_accessibility_actions(&mut self) -> Result<(), DocumentError> {
+        self.enter(|scope, realm| realm.layout(scope))?;
+        for child in &mut self.children {
+            self.isolate
+                .enter(child, |scope, realm| realm.layout(scope))?;
+        }
+        let tick = self.window_viewport.tick;
+        let focused = self.active_document()?;
+        self.accessibility_checkpoint(&tick, focused)
     }
 
     /// Dispatch a resolved native action in the live realm that owns its DOM node.

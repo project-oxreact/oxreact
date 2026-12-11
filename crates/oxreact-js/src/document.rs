@@ -631,6 +631,7 @@ impl<'engine> DocumentRunner<'engine> {
                 self.update_viewport(tick, media)?;
             }
             let mut only_hints = true;
+            let mut accessibility_action = false;
             while !messages.is_empty() {
                 self.shutdown.check()?;
                 let message = messages.pop_front().unwrap();
@@ -737,7 +738,9 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::Eval { script, reply } => {
                         let _ = reply.send(self.eval(&script));
                     }
-                    DocumentTask::Accessibility(request) => self.accessibility_request(request)?,
+                    DocumentTask::Accessibility(request) => {
+                        accessibility_action |= self.accessibility_request(request)?;
+                    }
                     DocumentTask::AccessibilityDump(reply) => {
                         self.request_accessibility_dump(reply)
                     }
@@ -769,6 +772,9 @@ impl<'engine> DocumentRunner<'engine> {
                     self.realm.demand.request_frame();
                 }
                 self.run_ready()?;
+                if accessibility_action && self.accessibility.requested() {
+                    self.flush_accessibility_actions()?;
+                }
             }
             idle_pumps = memory::IdlePumps::after(Instant::now());
         }
