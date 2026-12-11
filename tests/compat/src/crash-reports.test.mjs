@@ -55,6 +55,33 @@ async function query(driver, expression) {
 }
 
 test(
+  "a host with crash reporting navigates an iframe from its initial blank document",
+  { skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 30000 },
+  async () => {
+    const driver = await OxreactDriver.launch({ binaryPath: runtime, args: [fixture] });
+    try {
+      assert.equal(await driver.eval(`typeof ${api}.pending`), "function");
+      const child = await query(driver, `(async () => {
+        const frame = document.createElement("iframe");
+        frame.srcdoc = "<p id='result'>loaded</p>";
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.body.appendChild(frame);
+        const initialWindow = frame.contentWindow;
+        await loaded;
+        return [
+          frame.contentDocument?.getElementById("result")?.textContent ?? null,
+          frame.contentWindow === initialWindow,
+        ];
+      })()`);
+      assert.deepEqual(child, ["loaded", true]);
+      assert.equal(await driver.eval('Object.hasOwn(frames[0], Symbol.for("oxreact.native"))'), false);
+    } finally {
+      await driver.close();
+    }
+  }
+);
+
+test(
   "panics on runtime threads leave reports the next launch can read",
   {
     skip: process.env.OXREACT_GPU_TESTS !== "1",

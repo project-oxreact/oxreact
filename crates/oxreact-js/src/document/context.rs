@@ -314,17 +314,17 @@ impl<'engine> RealmInit<'_, 'engine> {
         platform::install(scope, host, sources.host_requests.take(), sources.updater)
             .ok_or_else(|| setup("failed to install host services"))?;
         let dev = sources.dev;
-        native::install(
-            scope,
-            host,
-            sources.native.take(),
-            if child {
-                None
-            } else {
-                sources.window_context.clone()
-            },
-        )
-        .ok_or_else(|| setup("failed to install native module bindings"))?;
+        // Each native window owns its app bindings. A child may reuse its
+        // initial about:blank global on navigation.
+        if !child {
+            native::install(
+                scope,
+                host,
+                sources.native.take(),
+                sources.window_context.clone(),
+            )
+            .ok_or_else(|| setup("failed to install native module bindings"))?;
+        }
         // Detection reports through the page's console, so it turns that on.
         let forced_layout = sources.forced_layout && !child;
         let console = bindings::console_enabled(dev || forced_layout, options.test_control);
