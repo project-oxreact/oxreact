@@ -55,8 +55,17 @@ pub(crate) struct ChordKeys(Vec<KeyCode>);
 
 impl ChordKeys {
     /// A key press. Returns the chord when it is one, and remembers the key
-    /// so its release is swallowed too.
-    pub(crate) fn press(&mut self, modifiers: ModifiersState, key: PhysicalKey) -> Option<Chord> {
+    /// so its release is swallowed too. While an input method is composing,
+    /// the digit belongs to it and to the page, so nothing is a chord.
+    pub(crate) fn press(
+        &mut self,
+        modifiers: ModifiersState,
+        key: PhysicalKey,
+        composing: bool,
+    ) -> Option<Chord> {
+        if composing {
+            return None;
+        }
         let chord = overlay_chord(modifiers, key)?;
         if let PhysicalKey::Code(code) = key
             && !self.0.contains(&code)
@@ -146,9 +155,12 @@ mod tests {
         let mut keys = ChordKeys::default();
         let one = PhysicalKey::Code(KeyCode::Digit1);
         let two = PhysicalKey::Code(KeyCode::Digit2);
-        assert!(keys.press(ALL_THREE, one).is_some());
-        assert!(keys.press(ALL_THREE, two).is_some(), "overlapping chord");
-        assert!(keys.press(ALL_THREE, two).is_some(), "key repeat");
+        assert!(keys.press(ALL_THREE, one, false).is_some());
+        assert!(
+            keys.press(ALL_THREE, two, false).is_some(),
+            "overlapping chord"
+        );
+        assert!(keys.press(ALL_THREE, two, false).is_some(), "key repeat");
         assert!(
             keys.release(one),
             "1's release was swallowed with its press"
@@ -159,11 +171,24 @@ mod tests {
     }
 
     #[test]
+    fn a_digit_pressed_while_composing_is_not_the_chord() {
+        let mut keys = ChordKeys::default();
+        let two = PhysicalKey::Code(KeyCode::Digit2);
+        assert_eq!(keys.press(ALL_THREE, two, true), None);
+        assert!(!keys.release(two), "the page saw this key go down");
+        // A key already swallowed when composition starts still has its
+        // release swallowed.
+        assert!(keys.press(ALL_THREE, two, false).is_some());
+        assert_eq!(keys.press(ALL_THREE, two, true), None);
+        assert!(keys.release(two));
+    }
+
+    #[test]
     fn a_release_of_a_key_that_was_not_swallowed_goes_to_the_page() {
         let mut keys = ChordKeys::default();
         let one = PhysicalKey::Code(KeyCode::Digit1);
         // Without the modifiers the press is the page's, so the release is.
-        assert!(keys.press(ModifiersState::empty(), one).is_none());
+        assert!(keys.press(ModifiersState::empty(), one, false).is_none());
         assert!(!keys.release(one));
         assert!(!keys.release(PhysicalKey::Code(KeyCode::KeyA)));
     }

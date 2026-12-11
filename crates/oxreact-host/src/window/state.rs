@@ -739,7 +739,10 @@ impl WindowState {
         }
         match key.state {
             ElementState::Pressed => {
-                let Some(chord) = self.chord_keys.press(self.modifiers, key.physical_key) else {
+                let Some(chord) =
+                    self.chord_keys
+                        .press(self.modifiers, key.physical_key, self.ime.composing())
+                else {
                     return false;
                 };
                 if !key.repeat {
