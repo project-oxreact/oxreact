@@ -279,7 +279,9 @@ jobs:
     # npm accepts provenance and trusted publishing only from GitHub-hosted
     # runners, so this job stays off Blacksmith.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # publish.mjs waits up to 20 minutes for the registry after each of its two
+    # batches of publishes (the registry serves a new version 3-5 minutes late).
+    timeout-minutes: 60
     permissions:
       contents: read
       # npm provenance attests the build with this workflow's OIDC token.

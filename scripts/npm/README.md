@@ -200,7 +200,20 @@ Make sure you are authenticated (`npm whoami`), then publish the staged
 packages. The script publishes the six platform packages before
 `@oxreact/vite-plugin` and `@oxreact/cli`, so its
 `optionalDependencies` resolve as soon as it appears, then
-`@oxreact/tauri`, and it skips any version npm already has:
+`@oxreact/tauri`, and it skips any version npm already has. The registry
+serves a new version a few minutes after `npm publish` returns, and `npm
+publish` can exit 0 and print `+ name@version` for a version npm only staged,
+while `@oxreact/cli` pins its platform packages exactly. So the script
+publishes every package before `@oxreact/cli` (the six platform packages and
+`@oxreact/vite-plugin`), then polls `npm view <name>@<version> --prefer-online`
+every 15 s until the registry serves all of them, against one shared deadline of
+20 minutes. If any is missing at the deadline it stops before publishing
+`@oxreact/cli`, and names every missing package; run `npm stage list <name>`
+and `npm stage approve <id>` (needs 2FA) for each, or check the package on
+npmjs.com, then run the release again. Then it publishes `@oxreact/cli` and
+`@oxreact/tauri` and waits for them the same way. An `E409 ... previously
+staged version` from `npm publish` fails the same way. A dry run does not wait.
+The workflow's publish job allows 60 minutes for the two waits.
 
 ```sh
 node scripts/npm/publish.mjs --dry-run --no-provenance   # check first

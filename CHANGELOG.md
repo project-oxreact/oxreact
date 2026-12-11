@@ -12,6 +12,18 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+### Fixed
+
+- The npm publish script waits until the registry serves every package it
+  published before `@oxreact/cli` (one shared 20-minute deadline, not one wait
+  per package), and stops before `@oxreact/cli`, naming each missing package,
+  if npm only staged one (`npm publish` can exit 0 for a staged version). It
+  waits for `@oxreact/cli` and `@oxreact/tauri` the same way, and reports an
+  `E409 previously staged` clearly. Before, a staged
+  `@oxreact/cli-linux-arm64@0.6.0` went unnoticed and `@oxreact/cli@0.6.0`,
+  which pins it, was published. The release workflow's publish job now allows
+  60 minutes.
+
 ## [0.6.0] - 2026-12-11
 
 Each native window now exposes its document and controls to the desktop
