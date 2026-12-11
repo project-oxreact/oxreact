@@ -78,7 +78,7 @@ These are not implemented, and each has an entry in
 ## Web platform tests
 
 The native lane runs 79 pages from `html/semantics/popovers/` at the pinned
-revision, the ones Chromium itself passes. 518 of their 608 subtests pass, and 32
+revision, the ones Chromium itself passes. 519 of their 608 subtests pass, and 33
 of the 79 pages pass completely. The remaining subtests are listed with the
 reason, either one of the missing features above or an open failure with its
 symptom. Run them with:

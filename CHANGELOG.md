@@ -120,7 +120,7 @@ checklist also covers manual checks of the debugging tools on macOS and Windows.
   popovers and modal dialogs share one top layer, ordered by when each joined,
   above any `z-index`; opening a dialog closes the popovers it is not inside.
   `document.elementsFromPoint()` is new. React DevTools' "Highlight updates
-  when components render" works. The web-platform-tests popover pages pass 518
+  when components render" works. The web-platform-tests popover pages pass 519
   of 608 subtests, and the comparison with Chromium covers stacking, events,
   invokers, dialogs and the DevTools canvas. See
   [docs/popover.md](docs/popover.md).
