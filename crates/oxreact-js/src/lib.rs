@@ -25,6 +25,7 @@ pub mod document;
 mod fonts;
 mod idb_coordinator;
 mod input;
+pub mod inspector;
 mod loader;
 mod menu;
 mod module_cache;
