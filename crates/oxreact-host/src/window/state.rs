@@ -854,8 +854,8 @@ impl WindowState {
     }
 
     pub(super) fn accessibility_output(&mut self, output: super::accessibility::DocumentOutput) {
-        if let Some(adapter) = &mut self.accessibility {
-            adapter.document_output(&self.window, output);
+        if let (Some(adapter), Some(lease)) = (&mut self.accessibility, &self.lease) {
+            adapter.document_output(&self.window, output, &lease.handle);
         }
     }
 

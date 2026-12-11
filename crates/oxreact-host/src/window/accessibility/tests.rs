@@ -339,3 +339,34 @@ mod atspi {
         );
     }
 }
+
+#[test]
+fn stalled_window_keeps_one_ordered_burst_then_requests_a_fresh_tree() {
+    let (send, requests) = mpsc::channel();
+    let mut handlers = Handlers::new(move |request| send.send(request).unwrap());
+    handlers.request_initial_tree();
+    assert_eq!(requests.try_recv(), Ok(A11yRequest::Activate { epoch: 1 }));
+    let mut pending = PendingPublications::default();
+    let mut document = DocumentConnection::default();
+    for sequence in 0..1_000 {
+        assert_eq!(pending.push(publication(1, sequence)), sequence == 0);
+    }
+    let mut delivered = vec![];
+    std::mem::take(&mut pending).deliver(&handlers, |update| {
+        let sequence = update.sequence;
+        document.apply(&handlers, update, |_| delivered.push(sequence));
+    });
+    assert_eq!(delivered, (0..MAX_PENDING as u64).collect::<Vec<_>>());
+    assert_eq!(requests.try_recv(), Ok(A11yRequest::Activate { epoch: 2 }));
+    assert!(requests.try_recv().is_err());
+
+    // The producer can still be finishing the old epoch when the wake rearms.
+    assert!(pending.push(publication(1, 1_000)));
+    assert!(!pending.push(publication(2, 0)));
+    assert!(!pending.push(publication(1, 1_001)));
+    pending.deliver(&handlers, |update| {
+        document.apply(&handlers, update, |tree| assert!(tree.tree.is_some()));
+    });
+    assert_eq!(document.applied, Some((2, 0)));
+    assert!(requests.try_recv().is_err());
+}
