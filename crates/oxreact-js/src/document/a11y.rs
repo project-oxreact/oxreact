@@ -600,6 +600,9 @@ fn dump(update: &TreeUpdate, live_relevant: &BTreeMap<NodeId, String>) -> Value 
             "labelledBy":links(node.labelled_by()),"describedBy":links(node.described_by()),"controls":links(node.controls()),"activeDescendant":node.active_descendant().map(|n|n.0.to_string()),
             "focusable":node.supports_action(ax::Action::Focus), "url":node.url(),
         });
+        if !node.details().is_empty() {
+            entry["details"] = json!(links(node.details()));
+        }
         if let Some(size) = node.size_of_set() {
             entry["setSize"] = json!(size);
         }

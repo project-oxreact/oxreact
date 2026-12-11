@@ -5,6 +5,7 @@ import {
   nativeRead, replaceAccessibleText, setAccessibleSelection, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
 import { dispatchTrustedEvent, runNativeTask, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
+import { canSetPopoverExpanded } from "./popover.js";
 import { scrollAccessibility } from "./scroll.js";
 import { isEditingHost } from "./editing/host.js";
 import { replaceHostText } from "./editing/paste.js";
@@ -56,9 +57,14 @@ function applyAction(document: Document, id: number, action: string, time: numbe
   }
   if (action === "expand" || action === "collapse") {
     if (target.localName === "select") return;
-    const details = detailsForSummary(target);
-    const state = details ? String(details.hasAttribute("open")) : target.getAttribute("aria-expanded");
-    if ((state !== "true" && state !== "false") || (state === "true") === (action === "expand")) return;
+    const expand = action === "expand";
+    const popover = canSetPopoverExpanded(target, expand);
+    if (popover === false) return;
+    if (popover === undefined) {
+      const details = detailsForSummary(target);
+      const state = details ? String(details.hasAttribute("open")) : target.getAttribute("aria-expanded");
+      if ((state !== "true" && state !== "false") || (state === "true") === expand) return;
+    }
     if (target.getAttribute("role") === "treeitem") {
       arrowKey(target, action === "expand" ? "ArrowRight" : "ArrowLeft", time);
       return;
