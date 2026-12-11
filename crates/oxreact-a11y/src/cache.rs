@@ -18,6 +18,7 @@ pub struct ProjectionCache {
     dirty: BTreeSet<NodeId>,
     rescan: bool,
     pub pending: bool,
+    pub measure_timings: bool,
 }
 
 #[derive(Debug, PartialEq)]

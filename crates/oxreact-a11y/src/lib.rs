@@ -233,6 +233,10 @@ pub fn build(
             .ok_or_else(|| EngineError::Resource("accessibility node IDs exhausted".into()))
     };
     let root = allocate(doc.root())?;
+    let scan_start = cache
+        .as_ref()
+        .is_some_and(|c| c.measure_timings)
+        .then(std::time::Instant::now);
     if let Some(cache) = cache.as_deref_mut() {
         // Structural edits may have detached an entire scope.
         cache.begin_pass();
@@ -250,6 +254,12 @@ pub fn build(
     });
     if let Some(cache) = cache.as_deref_mut() {
         cache.invalidate(doc);
+    }
+    if let Some(start) = scan_start {
+        eprintln!(
+            "oxreact-accessibility index_and_invalidation_us={}",
+            start.elapsed().as_micros()
+        );
     }
     let mut web = Node::new(Role::RootWebArea);
     if !names.title.is_empty() {
