@@ -12,6 +12,180 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-DD
+
+This release is about the two things an app author needs once the app runs:
+people who use a screen reader can use it, and the developer can see inside
+it. Each window now has an accessibility tree that Linux, macOS and Windows
+screen readers can read and drive. You can debug an app's JavaScript from
+Chrome DevTools or VS Code, its components from React DevTools, and its
+layout and painting with overlays. Uncaught errors reach the page the way
+they do in a browser, and an app can read its own crash reports.
+
+Accessibility was checked against Chromium's tree on the shared fixtures and
+with scripted drivers: AT-SPI on Linux, and NSAccessibility on macOS and UI
+Automation on Windows on builders that had a desktop session. Manual passes
+with real screen readers on each system are on the release checklist, as are
+the manual steps for the debugging tools on macOS and Windows.
+
+### Added
+
+- **Screen-reader support on every desktop platform.** Each native window
+  publishes one accessibility tree, built from the same document the page
+  draws, through AccessKit: AT-SPI on Linux, NSAccessibility on macOS and
+  UI Automation on Windows. Screen readers can navigate headings, controls,
+  tables, lists and labelled regions, including controls inside same-origin
+  iframes. The tree follows focus, scrolling, live form values, live
+  regions and ARIA relationships, and names come from the same sources
+  Chromium uses (labels, `aria-labelledby`, content, `title`). Editable fields
+  expose the caret and selection across wrapped and mixed-direction text;
+  password values stay masked. A modal `<dialog>` or `aria-modal` dialog
+  confines the tree to itself, and screen readers hear the window's title,
+  including when the page changes it. See
+  [docs/accessibility.md](docs/accessibility.md).
+- **Assistive actions reach the page.** A screen reader or switch device can
+  focus and activate controls, change text and numeric fields, replace
+  selected text, move the caret or set a selection (in read-only fields too),
+  step sliders, open and close disclosures, scroll a target into view and
+  open an app context menu. Each action runs as a trusted event in the
+  document that owns the control, so React sees what it sees for a real user.
+  Actions for a window or frame that has gone are dropped. Menus on Linux
+  expose their focused row, label, submenu and checked state.
+- **`a11y.dump` for tests.** The test-control command reports names, roles,
+  states, relationships, selections and bounds (in window CSS pixels) for a
+  window, so an app's accessibility can be checked in CI without a screen
+  reader.
+- **Debug with Chrome DevTools and VS Code.** `oxreact dev --inspect` prints a
+  `devtools://` URL (or attach VS Code), and `--inspect-brk` stops before the
+  first statement. Set breakpoints in authored files, with source maps from
+  Vite or a pack; inspect console objects, locals and uncaught exceptions;
+  pick an iframe's context; attach to a worker; record CPU profiles and take
+  heap snapshots. A paused window keeps its input in order while other
+  windows keep presenting. The same flags work in a runtime built with
+  developer hooks. See [docs/debugging.md](docs/debugging.md#chrome-devtools).
+- **React DevTools.** `oxreact dev --react-devtools` connects the standalone
+  React DevTools to the app: component tree, props, state and hooks, editing
+  them, the Profiler, hover highlights and the element picker. Install
+  `react-devtools-core@8` in the app and run `npx react-devtools@8`; nothing is
+  added to the app unless the flag is on, and `oxreact build` never includes
+  it. Only the first window is instrumented, whatever the other windows were
+  opened with. "Highlight updates when components render" and "reload and
+  profile" are not available. See
+  [docs/debugging.md](docs/debugging.md#react-devtools).
+- **Developer overlays.** Draw the box model of the element under the pointer,
+  an outline of every box, repaint flashes, scroll and effect layers, the
+  tile grid, an overdraw heat map and the glyph and image atlases on top of
+  the window, without changing the page's layout, hit testing or pixels
+  underneath. Turn them on with `oxreact dev --debug-overlays`,
+  `OXREACT_DEBUG_OVERLAYS`, Ctrl+Alt+Shift with a digit (Control+Option+Shift
+  on macOS), or `oxreact screenshot --overlays`. They are a developer hook,
+  so a shipped build has none.
+- **Forced-layout warnings.** `oxreact dev --forced-layout` reports a layout
+  read (`getBoundingClientRect()`, `offsetHeight`, `getComputedStyle`) that
+  made the engine lay out because the DOM changed, with the read's stack and
+  the write that caused it. A read during a function component's render is
+  reported with the component's name, with React 18 and 19, in development and
+  production builds, and with the React DevTools backend attached.
+- **Record and replay a session.** `oxreact dev --record-journal` (or the
+  runtime's `--record-journal`) writes the primary window's DOM-to-engine
+  journal to a file; `oxreact replay` plays it back through the engine
+  without running JavaScript, and `oxreact inspect --journal` summarizes it.
+  It is meant for reproducing a rendering problem without the app.
+- **Script errors behave like a browser.** `PromiseRejectionEvent`,
+  `unhandledrejection` and `rejectionhandled` exist, with `onunhandledrejection`
+  and `onrejectionhandled`, on the window, in same-origin iframes and in
+  workers. An `ErrorEvent`'s `message` starts with `Uncaught`, as in Chromium,
+  with the filename, line and column. Errors thrown in timers, animation
+  frames, microtasks, observer callbacks and event listeners are reported
+  where they ran, and `reportError()` with a value that is not an `Error`
+  keeps its location. An error with no handler is printed with its stack.
+  Libraries that report failures from these events, such as error-tracking
+  SDKs, work as in a browser.
+- **Native modules hear script errors.** `app.on_script_error(|app, report| ..)`
+  returns a `Subscription`, and `NativeDispatcher` has a default
+  `script_error` method, so a Rust module can record a failure even when the
+  page itself is what broke. See
+  [docs/native-modules.md](docs/native-modules.md#script-errors).
+- **Crash reports.** Shipped apps can read and acknowledge local reports of
+  Rust panics, V8 fatal errors and out-of-memory failures through the
+  JavaScript `crashReporter` or the Rust `app.crash_reports()`. After the first
+  frame, native faults can also leave a minidump. Reports stay on the device
+  unless the app sends them; set `crashReports: false` to turn capture off.
+  See [docs/debugging.md](docs/debugging.md#crash-reports).
+  <!-- Placeholder: expand when the crash-report work is final. -->
+- **Popover API.** `popover`, `showPopover()`, `hidePopover()` and
+  `togglePopover()`, `:popover-open`, `beforetoggle` and `toggle` events, and
+  the top layer.
+  <!-- Placeholder: replace with the final entry when Popover lands. -->
+- **Word selection in fields.** Extending a field's selection by word with the
+  platform's shortcut keeps the anchor across wrapped text and long
+  combining sequences.
+- **A debugging guide.** [docs/debugging.md](docs/debugging.md) says which
+  tool answers which question and how to turn each on.
+
+### Changed
+
+- `oxreact build` includes external source maps only when both developer
+  hooks and source-map inclusion are enabled. Inline maps stay in their
+  JavaScript files. The inspector prints a diagnostic when a packed source map
+  refers to a missing original source.
+- Built apps also disable the debugger (`--inspect`, `--inspect-brk`),
+  journal recording and replay, forced-layout detection and developer overlays
+  by default, as they do the 0.5 hooks. Pass `--developer-hooks` or set
+  `build.developerHooks` for a build that needs them.
+- An uncaught error with no listener is printed as `Uncaught Error: ...` with
+  its stack, where 0.5 printed `JavaScript error: ...` without one. Scripts
+  that parse the runtime's stderr need the new form.
+- `HTMLDialogElement` and `PromiseRejectionEvent` are now defined, so feature
+  detection takes the browser path for them; the generated support table lists
+  both.
+
+### Fixed
+
+- Every failing callback of a batch of timers is reported where it ran. Only
+  the first used to be, as a string without its location.
+- Errors thrown in microtasks (`queueMicrotask`) were lost; they are reported.
+- A module worker that throws at top level is reported once, with its
+  location, not also as an unhandled rejection.
+- A value thrown by an event listener that is not an `Error` is located at
+  the `throw`, as in Chromium; it used to be located at the code that
+  dispatched the event.
+- Rejections are reported in the order they happened when an earlier one is
+  handled in the same turn. A rejection that gains a `catch()` while another
+  rejection's event runs is no longer reported, and the page's own `toString`
+  on a rejection reason is never called to describe it.
+- An error reported from inside an `error` listener reaches the debugger and
+  native modules, though it fires no second `error` event.
+- The debugger no longer keeps a record for every unhandled rejection of a
+  long-lived window.
+
+### Known limitations
+
+- The runtime installs no callback for a V8 isolate's fatal errors or for
+  the process-wide out-of-memory failure, because the V8 bindings do not
+  expose those setters. A failure that only they would catch can end the
+  process without a V8 report, leaving only a native-fault report when the
+  crash helper is running. The fix needs V8 binding changes planned for 0.7.
+- On Windows the 64 MiB limit on a minidump is checked after the helper has
+  written the dump, so a dump over the limit is written in full before it is
+  refused.
+- Popover has no `::backdrop`, anchor positioning, `command` and `commandfor`
+  invokers, or `popover` on SVG elements.
+- A recording holds only the first window's top-level document: iframes, child
+  documents and other windows are flagged in the file, assets that come from a
+  dev server are not in it, and a scroll caused by a layout read (revealing
+  the caret, moving focus) is not replayed. A run that is killed leaves a file
+  that replays up to the cut and exits with an error.
+- The developer overlays show scroll frames and effect groups as layers, draw
+  no text labels, and mark tiles only on the retained-scene path. In a
+  build with developer hooks, the Ctrl+Alt+Shift chord also catches
+  AltGr+Shift with a digit, so those keyboard layouts cannot type that
+  combination.
+- React DevTools instruments the first window only, and "highlight updates"
+  and "reload and profile" are unavailable.
+- Screen-reader support was checked with scripted drivers, not yet by hand with
+  each platform's screen readers.
+
 ## [0.5.2] - 2026-12-09
 
 This release completes the rename. npm refused to publish 0.5.1's main
@@ -739,7 +913,8 @@ Windows (x64, arm64).
 - `--third-party-notices` on every runtime and app, and
   `THIRD_PARTY_NOTICES.txt` in every binary package.
 
-[Unreleased]: https://github.com/project-oxreact/oxreact/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/project-oxreact/oxreact/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/project-oxreact/oxreact/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/project-oxreact/oxreact/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/project-oxreact/oxreact/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/project-oxreact/oxreact/compare/v0.4.0...v0.5.0

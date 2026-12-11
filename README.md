@@ -65,6 +65,13 @@ replaces the browser.
   notifications, global shortcuts, deep links, file associations and signed
   updates, and Rust native modules when you need the file system, a PTY or
   SQLite.
+- **Usable with a screen reader.** Each window publishes an accessibility
+  tree through AccessKit: AT-SPI on Linux, NSAccessibility on macOS and UI
+  Automation on Windows. Names, roles and states are checked against
+  Chromium's tree.
+- **Debuggable.** Chrome DevTools or VS Code for your JavaScript, React
+  DevTools for your components, and overlays for layout and painting. See
+  [Debugging](docs/debugging.md).
 - **Checked against Chromium.** Every library app in [`apps/`](apps/) runs
   the same interaction script in Oxreact and in the pinned Chromium, and the
   DOM must match at every checkpoint. See [Results](#results).
@@ -206,6 +213,7 @@ The [Architecture](docs/architecture.md) document covers each module.
 | Live reload + React Fast Refresh (`oxreact dev` with Vite 6, 7, and 8) | **WebGL / three.js** (a native GPU view is planned instead) |
 | Optional Rust **native modules** (file system, PTY, SQLite, or a Tauri 2 backend), several app windows, and menu bars on Linux, macOS and Windows | **`contenteditable` rich-text editors** (Lexical, Slate, ProseMirror, TipTap) and service workers |
 | Same-origin iframes for React portals, inline previews and packaged HTML pages | External pages and sandboxed iframe content |
+| **Screen readers** through AccessKit: AT-SPI on Linux, NSAccessibility on macOS, UI Automation on Windows | Checks with Orca, VoiceOver, NVDA, JAWS and Narrator (the trees are checked with scripted drivers and against Chromium so far) |
 
 Each library below is exercised by an app in [`apps/`](apps/) whose interaction
 script runs unchanged in Oxreact and in the pinned Chromium. DOM state at
@@ -253,6 +261,15 @@ at-rule, and Web API interface against the pinned Chromium.
   other apps, app and window icons from `oxreact.config`, tray items,
   notifications, global shortcuts, deep links and file associations,
   single-instance apps and saved window state.
+- **Accessibility:** one AccessKit tree per window for AT-SPI,
+  NSAccessibility and UI Automation, covering headings, controls, tables,
+  lists, editable text and its caret, and same-origin iframes; assistive
+  actions reach the page as trusted events; `a11y.dump` reports the tree for
+  tests. See [Accessibility](docs/accessibility.md).
+- **Developer tools:** `oxreact dev` can attach Chrome DevTools or VS Code to
+  your JavaScript, React DevTools to your components, and draw overlays or
+  report forced layouts; sessions can be recorded and replayed. See
+  [Debugging](docs/debugging.md).
 - **Distribution:** an installer for each platform (AppImage, DMG, per-user
   NSIS installer), a documented signing and notarization path, and updates
   from releases signed with the app's own keys.
@@ -286,8 +303,15 @@ re-signed and notarized with your own identity (`open dist/<name>.app`).
 | `oxreact pack <web-dir>` | Pack a built directory without running a build: an `.oxpak` (`--out`) or a standalone app (`--binary`) |
 | `oxreact types [dir]` | Generate `oxreact-native.d.ts` for the app's native modules (`--check` fails when it is stale) |
 | `oxreact update keygen` / `archive` / `sign` / `manifest` | Make an update signing key, sign release files and write the update manifest |
-| `oxreact screenshot <input> --out <png>` | Render an HTML file, a directory, an `.oxpak` or a packed app headlessly to a PNG |
+| `oxreact dev --inspect[=HOST:PORT]` | Debug the app's JavaScript from Chrome DevTools or VS Code on loopback (default port 9229); `--inspect-brk` also stops before the first statement |
+| `oxreact dev --react-devtools[=HOST:PORT]` | Connect the standalone React DevTools (`npx react-devtools`, same version as `react-devtools-core` in the app) to the first window; dev only |
+| `oxreact dev --debug-overlays=<list>` | Draw developer overlays (`layout`, `layout-all`, `paint-flash`, `layers`, `tiles`, `overdraw`, `atlas`, or `all`) over the window |
+| `oxreact dev --forced-layout` | Warn when a layout read forces the engine to lay out because the DOM just changed, with both code sites |
+| `oxreact dev --record-journal <file>` | Record the session's journal and frames to a file for `oxreact replay` |
+| `oxreact replay <file>` | Play a recording back through the engine without running JavaScript; `--out` writes the last frame and `--frames-dir` every frame as PNGs |
+| `oxreact screenshot <input> --out <png>` | Render an HTML file, a directory, an `.oxpak` or a packed app headlessly to a PNG (`--overlays` draws developer overlays) |
 | `oxreact inspect --dump-pack <file>` | List and validate what is in an `.oxpak` or a packed app |
+| `oxreact inspect --journal <file>` | Summarize a journal recording |
 
 Run them through your project (`npx oxreact ...`) so they find the installed
 runtime. Every command prints its options with `--help`, and the
@@ -363,6 +387,8 @@ Full docs are published at
 
 - [Configuration and CLI reference](docs/configuration.md) — `oxreact.config.ts`, commands, flags, and environment variables.
 - [Support table](docs/support.md) — every CSS property, at-rule, and Web API interface generated from the code.
+- [Accessibility](docs/accessibility.md) — the accessibility tree, platform adapters, assistive actions, and `a11y.dump`.
+- [Debugging](docs/debugging.md) — Chrome DevTools and VS Code, React DevTools, overlays, forced-layout warnings, and error reporting.
 - [Native modules](docs/native-modules.md) — calling Rust from JavaScript, menus, window control, and Tauri 2 compatibility.
 - [Migrating an existing app](docs/migrating.md) — porting a Next.js, Remix, TanStack Start, Electron, Tauri, or Electrobun app.
 - [Architecture](docs/architecture.md) — module-by-module design.
