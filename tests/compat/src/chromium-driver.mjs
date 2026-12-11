@@ -150,6 +150,26 @@ export class ChromiumDriver extends AppDriver {
     }
   }
 
+  /** CDP reports a separate AX tree for each document, including same-origin frames. */
+  async accessibilityTree() {
+    const client = await this._context.newCDPSession(this._page);
+    try {
+      await client.send("Accessibility.enable");
+      const { frameTree } = await client.send("Page.getFrameTree");
+      const frames = [];
+      async function visit({ frame, childFrames = [] }) {
+        const { nodes } = await client.send("Accessibility.getFullAXTree", { frameId: frame.id });
+        const owner = frame.parentId && await client.send("DOM.getFrameOwner", { frameId: frame.id });
+        frames.push({ id: frame.id, parent: frame.parentId, owner: owner?.backendNodeId, nodes });
+        for (const child of childFrames) await visit(child);
+      }
+      await visit(frameTree);
+      return { version: this._browser.version(), frames };
+    } finally {
+      await client.detach();
+    }
+  }
+
   async click(target) {
     if (typeof target === "string") {
       await this._page.locator(target).first().click();

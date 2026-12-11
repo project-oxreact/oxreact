@@ -753,14 +753,8 @@ mod tests {
         };
         tick.viewport.scale = 1.;
         tick.viewport.device = [1280, 800];
-        runner.set_accessibility_sink(|update| {
-            eprintln!(
-                "accessibility {:?} sequence={} emitted={}",
-                update.kind,
-                update.sequence,
-                update.update.nodes.len()
-            )
-        });
+        let (send, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| send.send((Instant::now(), update)).unwrap());
         for _ in 0..30 {
             tick.sequence += 1;
             runner.frame(tick).unwrap();
@@ -772,27 +766,68 @@ mod tests {
             count.parse::<usize>().unwrap() >= 5,
             "app toolbar did not mount: {count}"
         );
+        let mut sample = |runner: &mut DocumentRunner<'_>, operation: &str| {
+            tick.sequence += 1;
+            let start = Instant::now();
+            runner.frame(tick).unwrap();
+            let (published, update) = updates.try_recv().expect("changed frame should publish");
+            let nodes = &update.update.nodes;
+            let runs = nodes
+                .iter()
+                .filter(|(_, node)| node.role() == oxreact_types::a11y::accesskit::Role::TextRun)
+                .count();
+            eprintln!(
+                "accessibility operation={operation} frame={} frame_to_sink_us={} emitted={} emitted_runs={runs}",
+                tick.sequence,
+                published.duration_since(start).as_micros(),
+                nodes.len()
+            );
+        };
         runner.activate_accessibility(1);
-        tick.sequence += 1;
-        runner.frame(tick).unwrap();
+        sample(&mut runner, "activate");
         for seq in 0..12 {
             runner
                 .eval(&format!(
                     "document.querySelector('button').setAttribute('aria-label', 'Tool {seq}')"
                 ))
                 .unwrap();
-            tick.sequence += 1;
-            runner.frame(tick).unwrap();
+            sample(&mut runner, "label");
         }
-        // Mount a normal textarea on the loaded editor page to repeatedly
-        // exercise its scoped layout path without replaying pointer gestures.
-        runner.eval("globalThis.axBenchField = document.body.appendChild(document.createElement('textarea')); axBenchField.focus()").unwrap();
-        tick.sequence += 1;
-        runner.frame(tick).unwrap();
+        // Mount a normal field on the loaded editor page so value, selection
+        // and scroll changes can be measured independently of pointer input.
+        runner.eval("const field = document.body.appendChild(document.createElement('textarea')); field.focus()").unwrap();
+        sample(&mut runner, "mount");
         for _ in 0..12 {
-            runner.eval("axBenchField.value += 'x'").unwrap();
-            tick.sequence += 1;
-            runner.frame(tick).unwrap();
+            runner.eval("field.value += 'x'").unwrap();
+            sample(&mut runner, "value");
+        }
+        for offset in 0..12 {
+            runner
+                .eval(&format!("field.setSelectionRange({offset}, {offset})"))
+                .unwrap();
+            sample(&mut runner, "caret");
+        }
+        runner.eval("const scroller = document.body.appendChild(document.createElement('div')); scroller.style.cssText = 'position:fixed;top:0;left:0;width:80px;height:30px;overflow:auto'; scroller.appendChild(document.createElement('div')).style.height = '500px'").unwrap();
+        sample(&mut runner, "mount-scroll");
+        for step in 1..=12 {
+            runner
+                .eval(&format!("scroller.scrollTop = {}", step * 5))
+                .unwrap();
+            sample(&mut runner, "scroll");
+        }
+        for i in 0..12 {
+            runner
+                .eval(r#"document.querySelector('[data-testid="main-menu-trigger"]').click()"#)
+                .unwrap();
+            let open = runner
+                .eval(r#"!!document.querySelector('[data-testid="image-export-button"]')"#)
+                .unwrap();
+            let opening = i % 2 == 0;
+            assert_eq!(open, opening.to_string());
+            sample(
+                &mut runner,
+                if opening { "menu-open" } else { "menu-close" },
+            );
         }
     }
 

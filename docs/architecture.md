@@ -178,13 +178,13 @@ Owns the window and everything the OS sends to it.
 
 Document → main
 
-oxreact-a11y (planned, not built)
+oxreact-a11y
 
-Exposes the document to screen readers and other assistive technology. Neither the crate nor the AccessKit integration exists yet.
+Each window exposes one AccessKit tree. The document thread owns its node IDs and computes names, relationships and control state from the mirror. It reads bounds and shaped text runs from the same layout used for painting and editing. Each iframe's document attaches beneath its owner in the window tree.
 
-- **Does:** Builds an AccessKit tree from element semantics, ARIA attributes, label relationships and layout bounds on the document thread, then sends incremental updates to the adapter on the main thread. Assistive-technology actions (focus, click, set value, scroll into view) come back as DOM events.
+A native activation requests a full tree. At the end of the layout and observer loop, the document thread publishes it with focus, then sends complete replacements for changed nodes. Mirror replay records invalidation after a successful transaction while the tree is active. A clean checkpoint skips projection. Deactivation releases the window registry entries and document caches.
 
-- **Built on:** AccessKit adapters for UI Automation, NSAccessibility, AT-SPI and Android.
+The main thread applies updates in sequence through the window's adapter. Each activation has its own generation so a delayed action cannot target an earlier tree. For text selection, the document thread resolves both run positions to UTF-16 offsets in the same live field before dispatch. See the [desktop accessibility guide](accessibility.md) for authoring and native interfaces.
 
 ### Assets
 
@@ -442,7 +442,7 @@ Consider a click on a span inside a button, on a 2× display. Release produces p
 | Thread | Runs | Owns | Talks to others through |
 | --- | --- | --- | --- |
 | Main | winit event loop, input routing, hit testing, IME, clipboard, AccessKit callbacks | Window handles, per-window accessibility adapters, input state | Document task queue, ordered accessibility updates from the document, scroll channel to render |
-| Document | JS engine, oxreact-dom, journal, mirror, style, layout, paint | JS heap, node arena, stylesheets, computed values, fragment tree | Frame mailbox to the render thread; rayon scopes and channels to the pools |
+| Document | JS engine, oxreact-dom, journal, mirror, style, layout, paint, accessibility tree | JS heap, node arena, stylesheets, computed values, fragments, accessibility node IDs and text ranges | Frame mailbox to render, ordered accessibility updates to main, rayon scopes and channels to the pools |
 | Render | Compositor, GPU renderer, present | Layer tree, scroll offsets, compositor animations, every GPU resource | Hit-test data to the main thread; scroll offsets and animation-finished events to the document thread |
 | Worker pool | Parallel restyle, image decode, glyph rasterization, CPU path fallback | Nothing between tasks | Results as resource updates |
 | IO pool | fetch, WebSocket, EventSource, file reads (tokio, 2 threads) | Sockets, file handles | Task queue to the document thread |
@@ -630,6 +630,7 @@ oxreact/
 │  ├─ oxreact-mirror/       node arena, dirty bits, Stylo DOM traits
 │  ├─ oxreact-style/        Stylo integration, UA stylesheet, CSS warnings
 │  ├─ oxreact-layout/       Taffy integration, inline formatting, positioning
+│  ├─ oxreact-a11y/         AccessKit roles, names, relationships and tree projection
 │  ├─ oxreact-text/         fonts, shaping, glyph raster, text editing
 │  ├─ oxreact-paint/        display list, property trees, hit testing, damage
 │  ├─ oxreact-compositor/   frame mailbox, scroll offsets, compositor animations
@@ -659,7 +660,7 @@ oxreact/
    └─ excalidraw/  Excalidraw end-to-end flow and scenes
 ```
 
-Direct mode, accessibility and the devtools client (§5, §16) have no crate or package yet. Native modules (§13) live in `oxreact-native` and `oxreact-native-macros`; Tauri compatibility is the optional `oxreact-tauri` crate and `@oxreact/tauri` package, which core crates never reference.
+Direct mode and the devtools client (§5, §16) have no crate or package yet. Native modules (§13) live in `oxreact-native` and `oxreact-native-macros`; Tauri compatibility is the optional `oxreact-tauri` crate and `@oxreact/tauri` package, which core crates never reference.
 
 ## §16 Testing and observability
 
@@ -702,7 +703,7 @@ Direct mode, accessibility and the devtools client (§5, §16) have no crate or 
 | 2D rendering | Instanced primitive renderer, with Vello for paths | Vello for everything; Skia; WebRender | UI frames are mostly boxes and text, which are cheap as instanced quads. Vello excels at paths but needs compute shaders. Skia adds a C++ build and a GPU backend outside wgpu. |
 | Threads | Main, document and render, plus pools | One thread; a separate layout thread | Meets the main-thread rule on Apple platforms, answers layout reads on the asking thread, and isolates scrolling from long JS tasks. |
 | Blending | sRGB-encoded space | Linear-light blending | Matches browser output, so designs look as they do in Chrome. |
-| Accessibility | AccessKit (planned) | Per-platform bridges | One tree format, existing adapters for Windows, macOS, Linux and Android. |
+| Accessibility | AccessKit | Per-platform bridges | One tree format with desktop adapters for UI Automation, NSAccessibility and AT-SPI. |
 | Native app code | Rust native modules linked into an app runtime that `oxreact build` compiles (§13) | A sidecar process; a JavaScript backend on host APIs; Wasm modules; dynamically loaded libraries | Smallest binary and memory growth: no duplicated runtime libraries, second process or extra isolate. Dynamic loading needs `unsafe` and duplicates std per library. |
 | Menu accelerators | Run after the page lets the key through | Matched before the page sees the key | Chromium handles non-reserved shortcuts this way, and Electron does on Linux and Windows. A terminal keeps Ctrl+C, and a shortcut the page already handles runs once. |
 | Shell compatibility (Tauri) | Optional crate and package an app opts into (§13) | Tauri's API in Oxreact's own crates | Oxreact's API stays its own; apps that do not need the shim never link it. |
