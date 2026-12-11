@@ -3,7 +3,8 @@
 import { DragController, dragSource } from "./drag.js";
 import { beginDocumentPress, updateDocumentPress } from "./editing/pointer.js";
 import type { DocumentPress } from "./editing/pointer.js";
-import { editingHostFor } from "./editing/host.js";
+import { replaceHostText } from "./editing/paste.js";
+import { editingHostFor, isEditingHost } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
 import { movementKeybinding } from "./editing/keybindings.js";
 import { moveDocumentSelection } from "./selection.js";
@@ -11,7 +12,7 @@ import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, HTMLElement, elementChain, flatTreeContains,
   flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nativeRead, nodeId, noteKeyboardModality,
-  notePointerModality, onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
+  notePointerModality, onInputDetach, onInputWindowBlur, replaceAccessibleText, setAccessibleValue, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
@@ -585,9 +586,20 @@ function activates(message: InputMessage): boolean {
 }
 
 /** Native accessibility actions target a specific live node without moving the mouse. */
-function performAccessibility(document: Document, id: number, action: string, time: number): void {
+function performAccessibility(document: Document, id: number, action: string, time: number, data?: unknown): void {
   const target = connectedInputTarget(document, id);
   if (!(target instanceof Element) || disabledControl(target)) return;
+  if (action === "setValue" && (typeof data === "string" || typeof data === "number")) {
+    setAccessibleValue(target, data, time);
+    return;
+  }
+  if (action === "replaceSelectedText" && typeof data === "string") {
+    if (target instanceof HTMLElement && isEditingHost(target) && target.getAttribute("aria-readonly") !== "true") {
+      HTMLElement.prototype.focus.call(target);
+      if (target.isConnected && target.ownerDocument === document) replaceHostText(target, data, time);
+    } else replaceAccessibleText(target, data, time);
+    return;
+  }
   if (action === "blur") {
     if (target instanceof HTMLElement) HTMLElement.prototype.blur.call(target);
     return;
@@ -669,8 +681,8 @@ export function installInput(document: Document, host: {
     host.inputResult(message.id, prevented);
   };
   return Object.assign(dispatch, {
-    performAccessibility: (id: number, action: string, time: number) => {
-      const run = () => performAccessibility(document, id, action, time);
+    performAccessibility: (id: number, action: string, time: number, data?: unknown) => {
+      const run = () => performAccessibility(document, id, action, time, data);
       if (checkpoint) runNativeTask(checkpoint, run);
       else run();
     },

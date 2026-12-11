@@ -397,3 +397,37 @@ test("native focus runs focus steps before granting activation and rechecks a cl
   performAccessibility(nodeId(button), "click", 4);
   assert.deepEqual(events, [["focus", true, false], ["blur", true, true], ["focus", true, true]]);
 });
+
+test("accessible whole-value writes and selection edits follow separate native event paths", () => {
+  // Pinned Chromium 159, AXNodeObject::OnNativeSetValueAction. Its Linux text
+  // field lacks AT-SPI EditableText. Compare the whole-field setter with Blink.
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const field = body.appendChild(document.createElement("textarea"));
+  const dispatch = installInput(document, { inputResult() {} }).performAccessibility;
+  const apply = (action, data) => dispatch(nodeId(field), action, 2, data);
+  const events = [];
+  for (const type of ["beforeinput", "input", "change"]) {
+    field.addEventListener(type, e => events.push([e.type, e.isTrusted, e.cancelable]));
+  }
+  const prototype = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value");
+  Object.defineProperty(field, "value", { get: prototype.get, set() { assert.fail("hit the app value tracker"); } });
+  apply("setValue", "A😀\r\nB");
+  assert.equal(field.value, "A😀\nB");
+  assert.equal(field.selectionStart, 5);
+  apply("setValue", field.value);
+  assert.deepEqual(events.splice(0), [["input", true, false], ["change", true, false]]);
+  field.focus();
+  field.setSelectionRange(1, 3, "backward");
+  field.addEventListener("beforeinput", e => e.preventDefault(), { once: true });
+  apply("replaceSelectedText", "X");
+  assert.equal(field.value, "A😀\nB");
+  apply("replaceSelectedText", "X");
+  assert.equal(field.value, "AX\nB");
+  assert.equal(field.selectionStart, 2);
+  assert.deepEqual(events.splice(0), [["beforeinput", true, true], ["beforeinput", true, true], ["input", true, false]]);
+  field.readOnly = true;
+  apply("setValue", "ignored");
+  apply("replaceSelectedText", "ignored");
+  assert.equal(events.length, 0);
+});

@@ -3033,6 +3033,28 @@ function editText(control: TextControl, range: { start: number; end: number }, d
   return false;
 }
 
+/** Native setters bypass an application-installed value setter, as user input does. */
+export function setAccessibleValue(target: Element, value: string | number, time: number): void {
+  if (target.getAttribute("aria-readonly") === "true") return;
+  if (target instanceof HTMLElement && isEditingHost(target) && typeof value === "string") {
+    target.innerText = value;
+    return;
+  }
+  const numeric = target instanceof HTMLInputElement && (target.type === "range" || target.type === "number");
+  if (!textControl(target) && !numeric || typeof value === "number" && (!numeric || !Number.isFinite(value))) return;
+  if (target.readOnly || disabledControl(target) || !target[userValue](String(value))) return;
+  editingHistory.delete(target);
+  dispatchTrustedEvent(target, new Event("input", { bubbles: true, composed: true }), time);
+  dispatchTrustedEvent(target, new Event("change", { bubbles: true }), time);
+}
+
+export function replaceAccessibleText(target: Element, value: string, time: number): void {
+  if (!textControl(target) || target.readOnly || disabledControl(target) || target.getAttribute("aria-readonly") === "true") return;
+  const document = target.ownerDocument;
+  focus(document, target, false, time);
+  if (target.ownerDocument === document && editable(target)) editText(target, selectionFor(target), value, "insertText", time);
+}
+
 /** Whether copy and cut at `target` act on its own text rather than the document selection. */
 export function clipboardControl(document: Document, target: Element): boolean {
   return target === focusedElement(document) && textControl(target);

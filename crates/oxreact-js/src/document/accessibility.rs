@@ -2,7 +2,7 @@
 use super::*;
 use oxreact_types::a11y::{
     A11yNode,
-    accesskit::{Action, ActionRequest},
+    accesskit::{Action, ActionData, ActionRequest},
 };
 
 impl DocumentRunner<'_> {
@@ -19,6 +19,11 @@ impl DocumentRunner<'_> {
             (Action::Click, None) => "click",
             (Action::Focus, None) => "focus",
             (Action::Blur, None) => "blur",
+            (Action::SetValue, Some(ActionData::Value(_))) => "setValue",
+            (Action::SetValue, Some(ActionData::NumericValue(value))) if value.is_finite() => {
+                "setValue"
+            }
+            (Action::ReplaceSelectedText, Some(ActionData::Value(_))) => "replaceSelectedText",
             _ => return Ok(()),
         };
         let Some(realm) = std::iter::once(&mut self.realm)
@@ -37,7 +42,19 @@ impl DocumentRunner<'_> {
             let method =
                 v8::String::new(scope, method).ok_or_else(|| setup("accessibility action"))?;
             let time = v8::Number::new(scope, millis((realm.clock)(), realm.origin));
-            call(scope, dispatch, &[node.into(), method.into(), time.into()]).map_err(js_error)?;
+            let data: Local<v8::Value> = match &request.data {
+                Some(ActionData::Value(value)) => v8::String::new(scope, value)
+                    .ok_or_else(|| setup("accessibility value"))?
+                    .into(),
+                Some(ActionData::NumericValue(value)) => v8::Number::new(scope, *value).into(),
+                _ => v8::undefined(scope).into(),
+            };
+            call(
+                scope,
+                dispatch,
+                &[node.into(), method.into(), time.into(), data],
+            )
+            .map_err(js_error)?;
             if realm.is_active(scope) {
                 realm.tasks.checkpoint_after_startup(scope);
                 realm.request_frame_if_needed(scope);
