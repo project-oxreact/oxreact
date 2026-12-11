@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { PLATFORM_TARGETS } from "../../../scripts/npm/platforms.mjs";
-import { distTag, isPublished, publishAll } from "../../../scripts/npm/publish.mjs";
+import { VISIBLE_TIMEOUT_MS, distTag, isPublished, publishAll } from "../../../scripts/npm/publish.mjs";
 
 function stage(version) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-npm-publish-"));
@@ -174,7 +174,7 @@ test("a version that becomes visible after a delay is waited for, then the relea
   }
 });
 
-test("a version npm only staged stops the release before anything else is published", () => {
+test("a version npm only staged stops the release before @oxreact/cli is published", () => {
   const stageDir = stage("0.1.0");
   try {
     const second = PLATFORM_TARGETS[1];
@@ -182,7 +182,7 @@ test("a version npm only staged stops the release before anything else is publis
     const npm = fakeNpm(new Set(), { delays: { [second.packageName]: Infinity } });
     assert.throws(
       () =>
-        publishAll({ stageDir, run: npm.run, ...quiet, ...clock, pollMs: 15_000, timeoutMs: 600_000 }),
+        publishAll({ stageDir, run: npm.run, ...quiet, ...clock, pollMs: 15_000, timeoutMs: 1_200_000 }),
       (error) => {
         assert.ok(error.message.includes(`${second.packageName}@0.1.0`), error.message);
         assert.match(error.message, /may have staged it/);
@@ -192,10 +192,83 @@ test("a version npm only staged stops the release before anything else is publis
         return true;
       },
     );
-    // It gave the registry the full ten minutes, then published nothing more:
-    // in particular not @oxreact/cli, which pins the missing package.
-    assert.equal(clock.time, 600_000);
-    assert.deepEqual(publishedNames(npm), PLATFORM_TARGETS.slice(0, 2).map((t) => `cli-${t.id}`));
+    // The registry got the full twenty minutes. Every package before
+    // @oxreact/cli was published (their waits run together), @oxreact/cli
+    // and @oxreact/tauri were not.
+    assert.equal(clock.time, 1_200_000);
+    assert.deepEqual(publishedNames(npm), [
+      ...PLATFORM_TARGETS.map((t) => `cli-${t.id}`),
+      "vite-plugin",
+    ]);
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
+});
+
+test("two staged packages are named together, and @oxreact/cli is not published", () => {
+  const stageDir = stage("0.1.0");
+  try {
+    const [first, , third] = PLATFORM_TARGETS;
+    const clock = fakeClock();
+    const npm = fakeNpm(new Set(), {
+      delays: { [first.packageName]: Infinity, [third.packageName]: Infinity },
+    });
+    assert.throws(
+      () => publishAll({ stageDir, run: npm.run, ...quiet, ...clock }),
+      (error) => {
+        for (const target of [first, third]) {
+          assert.ok(error.message.includes(`${target.packageName}@0.1.0`), error.message);
+          assert.ok(error.message.includes(`npm stage list ${target.packageName}`), error.message);
+        }
+        // The packages that did appear are not blamed.
+        assert.ok(!error.message.includes(PLATFORM_TARGETS[1].packageName), error.message);
+        return true;
+      },
+    );
+    assert.equal(clock.time, VISIBLE_TIMEOUT_MS);
+    assert.ok(!publishedNames(npm).includes("oxreact"));
+    assert.ok(!publishedNames(npm).includes("tauri"));
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
+});
+
+test("the registry delays of several packages overlap: the wait is the longest one, not the sum", () => {
+  const stageDir = stage("0.1.0");
+  try {
+    const clock = fakeClock();
+    // Each of the six platform packages takes 12 polls (3 min) to appear.
+    const delays = Object.fromEntries(PLATFORM_TARGETS.map((t) => [t.packageName, 12]));
+    delays["@oxreact/cli"] = 12;
+    const npm = fakeNpm(new Set(), { delays });
+    // @oxreact/cli may only go out once every package before it is live.
+    const run = (args, options = {}) => {
+      if (args[0] === "publish" && path.basename(options.cwd) === "oxreact") {
+        for (const target of PLATFORM_TARGETS) {
+          assert.equal(npm.run(["view", `${target.packageName}@0.1.0`]).status, 0, target.packageName);
+        }
+      }
+      return npm.run(args, options);
+    };
+    publishAll({ stageDir, run, ...quiet, ...clock, pollMs: 15_000 });
+    // Platform batch: 3 min. cli + tauri batch: 3 min. Not 8 x 3 min.
+    assert.equal(clock.time, 2 * 12 * 15_000);
+    assert.equal(publishedNames(npm).length, 9);
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
+});
+
+test("a staged @oxreact/tauri is reported after @oxreact/cli went out", () => {
+  const stageDir = stage("0.1.0");
+  try {
+    const clock = fakeClock();
+    const npm = fakeNpm(new Set(), { delays: { "@oxreact/tauri": Infinity } });
+    assert.throws(
+      () => publishAll({ stageDir, run: npm.run, ...quiet, ...clock }),
+      /@oxreact\/tauri@0\.1\.0/,
+    );
+    assert.ok(publishedNames(npm).includes("oxreact"));
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }
@@ -227,14 +300,15 @@ test("a failed npm view while waiting is retried, and named if the version never
   const stageDir = stage("0.1.0");
   try {
     const clock = fakeClock();
-    const name = staged(PLATFORM_TARGETS[0].id);
-    let published = false;
-    const run = (args, options = {}) => {
+    let publishes = 0;
+    const run = (args) => {
       if (args[0] === "publish") {
-        published = true;
-        return { status: 0, stdout: `+ ${name}@0.1.0\n`, stderr: "" };
+        publishes += 1;
+        return { status: 0, stdout: "", stderr: "" };
       }
-      return published
+      // Nothing is visible before the first publish; after the last package
+      // before @oxreact/cli, the registry answers 503.
+      return publishes === PLATFORM_TARGETS.length + 1
         ? { status: 1, stdout: "", stderr: "npm error code E503\nnpm error 503 Service Unavailable" }
         : { status: 1, stdout: "", stderr: "npm error code E404\nnpm error 404 Not Found" };
     };
