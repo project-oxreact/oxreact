@@ -579,3 +579,30 @@ fn observers_hear_when_an_old_rejection_stops_being_tracked() {
     runner.run_ready().unwrap();
     assert_eq!(*ledger.handled.lock().unwrap(), [reported[1002]]);
 }
+
+#[test]
+fn an_error_reported_inside_an_error_listener_still_reaches_the_observers() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.heard = [];
+            addEventListener("error", e => {
+              heard.push(e.message);
+              reportError(new Error("second"));
+            }, { once: true });
+            reportError(new Error("first"));
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    // The page's own listener is not re-entered by the nested report...
+    assert_eq!(
+        runner.eval("heard.join('|')").unwrap(),
+        r#""Uncaught Error: first""#
+    );
+    // ...but the observers (the debugger, native modules) hear both.
+    let mut texts = recorder.texts();
+    texts.sort_unstable();
+    assert_eq!(texts, ["Uncaught Error: first", "Uncaught Error: second"]);
+}
