@@ -5,11 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oxreact_mirror::Document;
-use oxreact_types::{
-    NodeId,
-    a11y::accesskit::Node,
-    journal::{Opcode, Record},
-};
+use oxreact_types::{NodeId, a11y::accesskit::Node};
 use style::{selector_parser::PseudoElement, values::specified::box_::DisplayOutside};
 
 use crate::names::pseudo_text;
@@ -34,27 +30,10 @@ struct StyleInputs {
 }
 
 impl ProjectionCache {
-    /// Called only after successful mirror replay. Re-index both sides of
-    /// structural, ID, slot and ownership changes on the next projection.
-    pub fn record(&mut self, record: &Record) {
-        match record.op {
-            Opcode::Listeners | Opcode::CanvasSubmit | Opcode::DefineAtom => return,
-            Opcode::SetValue | Opcode::SetText | Opcode::SetState => {
-                self.dirty.insert(NodeId::from_raw(record.a));
-            }
-            Opcode::SetPreedit
-            | Opcode::SetSelection
-            | Opcode::ScrollTo
-            | Opcode::SetStyle
-            | Opcode::SheetInsert
-            | Opcode::SheetDelete
-            | Opcode::AdoptSheet
-            | Opcode::DocumentSelection
-            | Opcode::FontFace
-            | Opcode::CanvasSize => {}
-            _ => self.rescan = true,
-        }
-        self.pending = true;
+    pub fn apply_changes(&mut self, changes: oxreact_mirror::AccessibilityChanges) {
+        self.dirty.extend(changes.nodes);
+        self.rescan |= changes.rebuild_scope;
+        self.pending |= changes.pending;
     }
 
     pub(crate) fn begin_pass(&mut self) {

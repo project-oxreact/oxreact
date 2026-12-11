@@ -51,12 +51,21 @@ pub struct Document {
     restyled_elements: usize,
     /// Whether the last applied batch changed what the document renders.
     batch_rendered: bool,
+    accessibility: Option<Box<AccessibilityChanges>>,
     motion: motion::Motion,
     /// The cascade data of each shadow root's stylesheets, which oxreact-style
     /// builds and Stylo reads for the elements of that shadow tree.
     shadow_styles: BTreeMap<NodeId, Arc<CascadeData>>,
 }
 
+/// Dirty state accumulated across successful transactions until the window
+/// consumes the finalized document. Absent while the tree is inactive.
+#[derive(Debug, Default)]
+pub struct AccessibilityChanges {
+    pub nodes: BTreeSet<NodeId>,
+    pub rebuild_scope: bool,
+    pub pending: bool,
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollCommand {
     To(NodeId, oxreact_types::Point),
@@ -313,6 +322,7 @@ impl Document {
             selector_pending: BTreeSet::new(),
             restyled_elements: 0,
             batch_rendered: false,
+            accessibility: None,
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
         })
@@ -559,6 +569,22 @@ impl Document {
 
     pub fn restyled_elements(&self) -> usize {
         self.restyled_elements
+    }
+
+    pub fn set_accessibility_tracking(&mut self, active: bool) {
+        if active {
+            self.accessibility.get_or_insert_with(Default::default);
+        } else {
+            self.accessibility = None;
+        }
+    }
+
+    pub fn accessibility_changes(&self) -> Option<&AccessibilityChanges> {
+        self.accessibility.as_deref()
+    }
+
+    pub fn take_accessibility_changes(&mut self) -> Option<AccessibilityChanges> {
+        self.accessibility.as_deref_mut().map(std::mem::take)
     }
 
     /// Whether the last applied batch changed what the document renders: a

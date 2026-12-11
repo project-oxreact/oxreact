@@ -800,11 +800,6 @@ impl DocumentEngine for StaticDocument<'_> {
         // A batch that only touched detached nodes, or reverted its own
         // writes, leaves style and layout as they were. Font faces change
         // the engine's fonts rather than the mirror.
-        if let Some(cache) = &mut self.accessibility {
-            for record in batch.records {
-                cache.record(record);
-            }
-        }
         let rendered = self.document.batch_rendered();
         let focused = self.document.focused();
         let focused_host = focused.filter(|&node| {
@@ -969,17 +964,26 @@ impl DocumentEngine for StaticDocument<'_> {
     }
 
     fn clear_accessibility_cache(&mut self) {
+        self.document.set_accessibility_tracking(false);
         self.accessibility = None;
     }
     fn accessibility_dirty(&self) -> bool {
         self.accessibility.as_ref().is_none_or(|c| c.pending)
+            || self
+                .document
+                .accessibility_changes()
+                .is_some_and(|c| c.pending)
     }
     fn project_accessibility(
         &mut self,
         id: oxreact_types::DocumentId,
         ids: &mut oxreact_types::a11y::A11yNodeIds,
     ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
+        self.document.set_accessibility_tracking(true);
         let mut cache = self.accessibility.take().unwrap_or_default();
+        if let Some(changes) = self.document.take_accessibility_changes() {
+            cache.apply_changes(changes);
+        }
         let result = self.build_accessibility(id, ids, Some(&mut cache));
         if result.is_ok() {
             self.accessibility = Some(cache);

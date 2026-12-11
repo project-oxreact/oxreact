@@ -96,6 +96,10 @@ impl Document {
         records: impl ExactSizeIterator<Item = Record>,
         string: impl Fn(u32) -> Option<Box<[u16]>>,
     ) -> Result<FlushReport, ReplayError> {
+        let mut accessibility = self
+            .accessibility
+            .as_ref()
+            .map(|_| super::AccessibilityChanges::default());
         let mut changes = Changes {
             document: self,
             slots: BTreeMap::new(),
@@ -114,6 +118,61 @@ impl Document {
         let mut recheck_selection = false;
         for record in records {
             changes.apply(record, &string)?;
+            if let Some(ax) = &mut accessibility {
+                match record.op {
+                    Opcode::Listeners | Opcode::CanvasSubmit | Opcode::DefineAtom => {}
+                    Opcode::SetValue | Opcode::SetText | Opcode::SetState => {
+                        ax.nodes.insert(NodeId::from_raw(record.a));
+                        ax.pending = true;
+                    }
+                    Opcode::SetAttr | Opcode::RemoveAttr => {
+                        let atom = changes
+                            .atoms
+                            .get(&record.b)
+                            .or_else(|| self.atoms.get(&record.b));
+                        let local = atom.is_some_and(|atom| {
+                            matches!(
+                                String::from_utf16_lossy(&atom.value).as_str(),
+                                "aria-label"
+                                    | "aria-description"
+                                    | "aria-checked"
+                                    | "aria-pressed"
+                                    | "aria-valuenow"
+                                    | "aria-valuetext"
+                                    | "aria-valuemin"
+                                    | "aria-valuemax"
+                                    | "aria-invalid"
+                                    | "aria-required"
+                                    | "aria-level"
+                                    | "aria-expanded"
+                                    | "alt"
+                                    | "title"
+                                    | "placeholder"
+                            )
+                        });
+                        if local {
+                            ax.nodes.insert(NodeId::from_raw(record.a));
+                        } else {
+                            ax.rebuild_scope = true;
+                        }
+                        ax.pending = true;
+                    }
+                    Opcode::SetSelection
+                    | Opcode::SetPreedit
+                    | Opcode::ScrollTo
+                    | Opcode::SetStyle
+                    | Opcode::SheetInsert
+                    | Opcode::SheetDelete
+                    | Opcode::AdoptSheet
+                    | Opcode::DocumentSelection
+                    | Opcode::FontFace
+                    | Opcode::CanvasSize => ax.pending = true,
+                    _ => {
+                        ax.rebuild_scope = true;
+                        ax.pending = true;
+                    }
+                }
+            }
             match record.op {
                 Opcode::DocumentSelection => recheck_selection = false,
                 Opcode::Remove | Opcode::Insert | Opcode::SetText | Opcode::Release => {
@@ -146,6 +205,11 @@ impl Document {
             relocated,
             ..
         } = changes;
+        if let (Some(accumulated), Some(batch)) = (&mut self.accessibility, accessibility) {
+            accumulated.nodes.extend(batch.nodes);
+            accumulated.rebuild_scope |= batch.rebuild_scope;
+            accumulated.pending |= batch.pending;
+        }
         self.batch_rendered = !sheets.is_empty()
             || selection != self.document_selection
             || focused != self.focused
@@ -1104,6 +1168,46 @@ mod tests {
             writer.record(op, 0, a, b, c).unwrap();
         }
         doc.apply_journal(decoder, &writer.finish()[0])
+    }
+
+    #[test]
+    fn accessibility_invalidation_only_tracks_successful_active_transactions() {
+        let (mut doc, mut decoder) = setup();
+        flush(
+            &mut doc,
+            &mut decoder,
+            &[
+                (Opcode::CreateText, TEXT, "a".into(), 0),
+                (Opcode::Insert, ROOT, TEXT.into(), 0),
+            ],
+        )
+        .unwrap();
+        assert!(doc.accessibility_changes().is_none());
+        doc.set_accessibility_tracking(true);
+        let record = Record {
+            op: Opcode::SetText,
+            flags: 0,
+            a: TEXT,
+            b: 0,
+            c: 0,
+        };
+        let bad = Record { a: CHILD, ..record };
+        let apply = |doc: &mut Document, records: &[Record]| {
+            doc.apply_decoded(oxreact_types::engine::DecodedBatch {
+                records,
+                strings: &[&[98u16]],
+                staged_bytes: &[],
+            })
+        };
+        assert!(apply(&mut doc, &[record, bad]).is_err());
+        assert!(!doc.accessibility_changes().unwrap().pending);
+        apply(&mut doc, &[record]).unwrap();
+        let dirt = doc.take_accessibility_changes().unwrap();
+        assert_eq!(dirt.nodes, BTreeSet::from([NodeId::from_raw(TEXT)]));
+        assert!(!dirt.rebuild_scope);
+        assert!(!doc.accessibility_changes().unwrap().pending);
+        doc.set_accessibility_tracking(false);
+        assert!(doc.accessibility_changes().is_none());
     }
 
     #[test]
