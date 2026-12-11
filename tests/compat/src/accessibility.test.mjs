@@ -32,7 +32,7 @@ test("the window accessibility tree follows finalized layout, control state and 
     await cdp.send("Accessibility.enable");
     for (const mutation of [
       "document.getElementById('save').focus()",
-      "document.getElementById('save').setAttribute('aria-label','Apply'); document.getElementById('drink').selectedIndex=1; document.getElementById('notify').checked=false; document.getElementById('notify').focus()",
+      "document.getElementById('save').setAttribute('aria-label','Apply'); document.getElementById('scroller').scrollTop=30; document.getElementById('drink').selectedIndex=1; document.getElementById('notify').checked=false; document.getElementById('notify').focus()",
     ]) {
       await page.evaluate(mutation);
       await driver.eval(mutation);
@@ -85,6 +85,10 @@ test("the window accessibility tree follows finalized layout, control state and 
       assert.equal(byAuthor("status").relevant, "removals");
       assert.ok(!tree.nodes.some(n => n.authorId === "hidden"));
       assert.ok(!JSON.stringify(tree).includes("private123"));
+      const scroll = await page.locator("#scroller").evaluate(el => [el.scrollTop, el.scrollHeight - el.clientHeight]);
+      assert.deepEqual([byAuthor("scroller").scroll.y, byAuthor("scroller").scroll.maxY], scroll);
+      const more = await page.locator("#offscreen").boundingBox();
+      assert.ok(Math.abs(byAuthor("offscreen").bounds.y - more.y) <= 1, "scrolled offscreen content");
       const actual = tree.nodes.find(n => n.authorId === "save").bounds;
       const rect = await page.locator("#save").boundingBox();
       for (const key of Object.keys(rect)) assert.ok(Math.abs(actual[key] - rect[key]) <= 1, key);
