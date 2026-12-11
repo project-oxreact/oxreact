@@ -123,7 +123,8 @@ function programmaticallyScrollable(overflow: string): boolean {
   return overflow === "auto" || overflow === "scroll" || overflow === "hidden";
 }
 
-function scrollIntoView(target: Element, arg: boolean | IntoView = true): void {
+function scrollIntoView(target: Element, arg: boolean | IntoView = true,
+                        point?: readonly number[], physical = false): void {
   const options: IntoView = typeof arg === "boolean" ? { block: arg ? "start" : "end" } : arg;
   const block = alignment(options?.block, "start");
   const inline = alignment(options?.inline, "nearest");
@@ -139,7 +140,7 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true): void {
   const view = document.defaultView as unknown as View | null;
   if (scroller === null || view === null || element.getClientRects().length === 0) return;
   const targetBox = element.getBoundingClientRect();
-  let movedX = 0, movedY = 0;
+  let movedX = point?.[0] ?? 0, movedY = point?.[1] ?? 0;
 
   for (let node = element.parentElement as ScrollElement | null; node !== null;
        node = node.parentElement as ScrollElement | null) {
@@ -152,7 +153,7 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true): void {
     const port = nativeRead(owner, 16) as { x: number; y: number; width: number; height: number } | undefined;
     if (port === undefined) continue;
     const rtl = style.getPropertyValue("direction") === "rtl";
-    const horizontal = rtl && inline === "start" ? "end" : rtl && inline === "end" ? "start" : inline;
+    const horizontal = !physical && rtl && inline === "start" ? "end" : !physical && rtl && inline === "end" ? "start" : inline;
     const current = offset(owner);
     const dx = axisX ? delta(targetBox.left - movedX, targetBox.right - movedX, port.x, port.x + port.width, horizontal) : 0;
     const dy = axisY ? delta(targetBox.top - movedY, targetBox.bottom - movedY, port.y, port.y + port.height, block) : 0;
@@ -165,6 +166,53 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true): void {
     }
     if (viewport || options?.container === "nearest") break;
   }
+}
+
+/** Programmatic native scrolling shares the CSSOM offset cache and scroll-event queue. */
+export function scrollAccessibility(target: Element | Document, action: string, data: unknown): void {
+  const document = documentOf(target);
+  const owner = target instanceof Document ? document : scrollOwner(target);
+  if (action === "scrollIntoView" || action === "scrollToPoint") {
+    const element = target instanceof Document ? document.scrollingElement : target;
+    if (!element) return;
+    const point = action === "scrollToPoint" && Array.isArray(data) ? data : undefined;
+    const block = point || data === "top" || data === "topLeft" ? "start" :
+      data === "bottom" || data === "bottomRight" ? "end" : "nearest";
+    const inline = point || data === "left" || data === "topLeft" ? "start" :
+      data === "right" || data === "bottomRight" ? "end" : "nearest";
+    scrollIntoView(element, { block, inline }, point, true);
+    // Each outer frame owns its own scroll state and installed CSSOM methods.
+    let view = document.defaultView;
+    while (view) {
+      const frame = (view as unknown as { frameElement?: ScrollElement & {
+        scrollIntoView(arg: IntoView): void;
+      } }).frameElement;
+      if (!frame?.isConnected) break;
+      frame.scrollIntoView({ block: "nearest", inline: "nearest" });
+      view = frame.ownerDocument.defaultView;
+    }
+    return;
+  }
+  if (action === "setScrollOffset") {
+    if (Array.isArray(data) && data.length === 2 && data.every(Number.isFinite)) write(owner, { left: data[0], top: data[1] });
+    return;
+  }
+  const horizontal = action === "scrollLeft" || action === "scrollRight";
+  if (!horizontal && action !== "scrollUp" && action !== "scrollDown") return;
+  const port = nativeRead(owner, 16) as { width: number; height: number } | undefined;
+  if (!port) return;
+  const size = horizontal ? port.width : port.height;
+  if (size <= 0) return;
+  let step = Math.max(1, Math.round(size * 4 / 5));
+  if (data === "item") {
+    const element = target instanceof Document ? target.scrollingElement : target;
+    const style = element && (document.defaultView as unknown as View)?.getComputedStyle(element);
+    const font = parseFloat(style?.getPropertyValue("font-size") ?? "") || 16;
+    step = horizontal ? font / 2 : parseFloat(style?.getPropertyValue("line-height") ?? "") || font * 1.2;
+  }
+  const change = action === "scrollLeft" || action === "scrollUp" ? -step : step;
+  const current = offset(owner);
+  write(owner, horizontal ? { left: current.left + change } : { top: current.top + change });
 }
 
 export function installScroll(global: Record<PropertyKey, unknown>, document: Document) {

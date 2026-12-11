@@ -5,6 +5,7 @@ import {
   nativeRead, replaceAccessibleText, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
 import { dispatchTrustedEvent, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
+import { scrollAccessibility } from "./scroll.js";
 import { isEditingHost } from "./editing/host.js";
 import { replaceHostText } from "./editing/paste.js";
 
@@ -33,6 +34,10 @@ function targetCenter(target: Element, clip: boolean): { clientX: number; client
 /** Native accessibility actions target a specific live node without moving the mouse. */
 export function performAccessibility(document: Document, id: number, action: string, time: number, data?: unknown): void {
   const target = connectedInputTarget(document, id);
+  if ((action.startsWith("scroll") || action === "setScrollOffset") && (target instanceof Element || target instanceof Document)) {
+    scrollAccessibility(target, action, data);
+    return;
+  }
   if (!(target instanceof Element) || disabledControl(target) || target.getAttribute("aria-disabled") === "true") return;
   if (action === "showContextMenu") {
     dispatchTrustedEvent(target, new PointerEvent("contextmenu", {

@@ -1484,3 +1484,109 @@ fn host_navigation_keys_apply_after_dispatch_without_editing() {
     press(&mut runner, "ArrowLeft", Default::default(), false, true);
     assert_eq!(runner.eval("[s.focusOffset,events]").unwrap(), "[13,[]]");
 }
+
+#[test]
+fn native_scroll_actions_use_the_dom_scrollport_and_window_coordinates() {
+    use oxreact_types::{
+        DocumentId,
+        a11y::{A11yNode, accesskit as ax},
+    };
+    let pack = fixture_pack();
+    let now = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, now);
+    runner.eval(r#"
+        document.body.innerHTML = '';
+        document.body.style.margin = '0px';
+        const pane = document.body.appendChild(document.createElement('div'));
+        pane.id = 'pane';
+        pane.style.cssText = 'position:relative;width:120px;height:100px;overflow:scroll;font-size:12px;line-height:18px';
+        const filler = pane.appendChild(document.createElement('div'));
+        filler.style.cssText = 'width:600px;height:600px';
+        const item = filler.appendChild(document.createElement('div'));
+        item.id = 'item';
+        item.style.cssText = 'position:absolute;left:200px;top:300px;width:8px;height:8px';
+        let wheel = 0; pane.onwheel = () => ++wheel;
+    "#).unwrap();
+    let mut tick = tick(now, 1, 16);
+    tick.viewport.scale = 2.;
+    tick.viewport.device = [640, 480];
+    runner.frame(tick).unwrap();
+    let pane = get_node(&mut runner, &pack, "pane");
+    let item = get_node(&mut runner, &pack, "item");
+    let send = |runner: &mut DocumentRunner, node, action, data| {
+        runner
+            .dispatch_accessibility_action(
+                A11yNode::Dom(DocumentId::ROOT.node(node)),
+                &ax::ActionRequest {
+                    action,
+                    data,
+                    target_tree: ax::TreeId::ROOT,
+                    target_node: ax::NodeId(1),
+                },
+            )
+            .unwrap();
+    };
+    // Chromium 159 AXObject::Scroll moves 4/5ths of a page; scroll offsets
+    // use local pixels, whereas the native destination uses window coordinates.
+    send(
+        &mut runner,
+        pane,
+        ax::Action::ScrollDown,
+        Some(ax::ActionData::ScrollUnit(ax::ScrollUnit::Page)),
+    );
+    assert_eq!(
+        runner
+            .eval("Math.abs(pane.scrollTop - Math.round(pane.clientHeight * .8)) <= 1")
+            .unwrap(),
+        "true"
+    );
+    send(
+        &mut runner,
+        pane,
+        ax::Action::ScrollUp,
+        Some(ax::ActionData::ScrollUnit(ax::ScrollUnit::Item)),
+    );
+    assert_eq!(
+        runner
+            .eval("Math.abs(pane.scrollTop + 18 - Math.round(pane.clientHeight * .8)) <= 1")
+            .unwrap(),
+        "true"
+    );
+    send(&mut runner, pane, ax::Action::ScrollRight, None);
+    send(&mut runner, pane, ax::Action::ScrollLeft, None);
+    assert_eq!(runner.eval("pane.scrollLeft").unwrap(), "0");
+    send(
+        &mut runner,
+        pane,
+        ax::Action::SetScrollOffset,
+        Some(ax::ActionData::SetScrollOffset(ax::Point::new(36., 22.))),
+    );
+    assert_eq!(
+        runner.eval("[pane.scrollLeft,pane.scrollTop]").unwrap(),
+        "[36,22]"
+    );
+    send(
+        &mut runner,
+        item,
+        ax::Action::ScrollIntoView,
+        Some(ax::ActionData::ScrollHint(ax::ScrollHint::TopLeft)),
+    );
+    assert_eq!(
+        runner
+            .eval("[item.getBoundingClientRect().x,item.getBoundingClientRect().y]")
+            .unwrap(),
+        "[0,0]"
+    );
+    send(
+        &mut runner,
+        item,
+        ax::Action::ScrollToPoint,
+        Some(ax::ActionData::ScrollToPoint(ax::Point::new(32., 44.))),
+    );
+    assert_eq!(
+        runner
+            .eval("[item.getBoundingClientRect().x,item.getBoundingClientRect().y,wheel]")
+            .unwrap(),
+        "[16,22,0]"
+    );
+}
