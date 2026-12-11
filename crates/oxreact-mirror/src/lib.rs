@@ -509,12 +509,13 @@ impl Document {
         (element.namespace == ns!(html)).then_some(&element.name)
     }
 
+    pub fn svg_element(&self, id: NodeId) -> Option<&str> {
+        let element = self.node(id)?.element()?;
+        (element.namespace == ns!(svg)).then_some(&element.name)
+    }
+
     pub fn is_svg_root(&self, id: NodeId) -> bool {
-        self.node(id)
-            .and_then(|node| node.element())
-            .is_some_and(|element| {
-                element.namespace == ns!(svg) && element.name == markup5ever::local_name!("svg")
-            })
+        self.svg_element(id) == Some("svg")
     }
 
     /// Canvas bitmap dimensions from the resize record or initial HTML.

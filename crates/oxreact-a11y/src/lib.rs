@@ -42,7 +42,8 @@ fn excluded(doc: &Document, id: NodeId) -> bool {
     matches!(
         doc.html_element(id),
         Some("head" | "script" | "style" | "template")
-    ) || doc.attribute_str(id, "inert").is_some()
+    ) || matches!(doc.svg_element(id), Some("title" | "desc"))
+        || doc.attribute_str(id, "inert").is_some()
         || (attr_true(doc, id, "aria-hidden")
             && !doc.focused().is_some_and(|focused| {
                 std::iter::successors(Some(focused), |&n| doc.flat_parent(n)).any(|n| n == id)
@@ -424,18 +425,18 @@ pub fn build(
                 continue;
             }
             claimed.insert(owned);
-            if old_parent != index {
-                let children = nodes[old_parent]
-                    .1
-                    .children()
-                    .iter()
-                    .copied()
-                    .filter(|&n| n != owned)
-                    .collect::<Vec<_>>();
-                nodes[old_parent].1.set_children(children);
-                nodes[index].1.push_child(owned);
-                parents.insert(owned, index);
-            }
+            // Listed DOM children move behind the owner's unlisted native
+            // children, in the order given by aria-owns, just like transfers.
+            let children = nodes[old_parent]
+                .1
+                .children()
+                .iter()
+                .copied()
+                .filter(|&n| n != owned)
+                .collect::<Vec<_>>();
+            nodes[old_parent].1.set_children(children);
+            nodes[index].1.push_child(owned);
+            parents.insert(owned, index);
         }
     }
     collections::apply(&mut nodes);

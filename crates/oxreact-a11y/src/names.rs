@@ -152,13 +152,22 @@ impl<'a> Names<'a> {
 
     /// Compute a referenced alternative without following a second labelledby.
     /// A directly referenced hidden root permits its hidden descendants.
-    fn reference(&self, id: NodeId) -> String {
+    fn reference(&self, owner: NodeId, id: NodeId) -> String {
         let doc = self.doc;
+        let embedded = self.embedded_value(id);
+        if owner != id
+            && let Some(value) = embedded.as_ref().filter(|s| !s.is_empty())
+        {
+            return normalize(value);
+        }
         if let Some(label) = doc
             .attribute_str(id, "aria-label")
             .filter(|v| !v.trim().is_empty())
         {
             return normalize(label);
+        }
+        if let Some(value) = embedded.filter(|s| !s.is_empty()) {
+            return normalize(&value);
         }
         if doc.html_element(id) == Some("img")
             && let Some(alt) = doc.attribute_str(id, "alt")
@@ -170,6 +179,71 @@ impl<'a> Names<'a> {
             normalize(doc.attribute_str(id, "title").unwrap_or_default())
         } else {
             text
+        }
+    }
+
+    fn svg_text(&self, id: NodeId, tag: &str) -> Option<String> {
+        self.doc
+            .children(id)?
+            .iter()
+            .find(|&&n| self.doc.svg_element(n) == Some(tag))
+            .map(|&n| raw_text(self.doc, n))
+    }
+
+    fn embedded_value(&self, id: NodeId) -> Option<String> {
+        let doc = self.doc;
+        match (doc.html_element(id), roles::role(doc, id)) {
+            (
+                Some("textarea" | "input"),
+                Role::TextInput
+                | Role::MultilineTextInput
+                | Role::PasswordInput
+                | Role::SearchInput
+                | Role::EmailInput
+                | Role::PhoneNumberInput
+                | Role::UrlInput,
+            ) => Some(control_value(doc, id)),
+            (_, Role::Slider | Role::SpinButton) => Some(
+                doc.attribute_str(id, "aria-valuetext")
+                    .or_else(|| doc.attribute_str(id, "aria-valuenow"))
+                    .map_or_else(|| control_value(doc, id), str::to_owned),
+            ),
+            (Some("select"), role) => {
+                use oxreact_types::journal::ElementState;
+                let mut stack = doc.flat_children(id).into_owned();
+                stack.reverse();
+                let mut selected = Vec::new();
+                let mut first = None;
+                while let Some(n) = stack.pop() {
+                    match doc.html_element(n) {
+                        Some("option") => {
+                            let bits = doc.control_state(n).bits();
+                            if bits & ElementState::DISABLED.bits() == 0 {
+                                first.get_or_insert(n);
+                            }
+                            if bits & ElementState::SELECTED.bits() != 0 {
+                                selected.push(n);
+                            }
+                        }
+                        Some("select") => {}
+                        _ => stack.extend(doc.flat_children(n).iter().rev().copied()),
+                    }
+                }
+                if role == Role::ComboBox && selected.is_empty() && doc.live_value(id).is_none() {
+                    selected.extend(first);
+                }
+                Some(
+                    selected
+                        .into_iter()
+                        .map(|n| {
+                            doc.attribute_str(n, "label")
+                                .map_or_else(|| raw_text(doc, n), str::to_owned)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            }
+            _ => None,
         }
     }
 
@@ -208,7 +282,8 @@ impl<'a> Names<'a> {
                     .map(str::to_owned)
                     .or_else(|| match doc.html_element(id) {
                         Some("img") => doc.attribute_str(id, "alt").map(str::to_owned),
-                        Some("input" | "textarea") => Some(control_value(doc, id)),
+                        Some("input" | "textarea" | "select") => self.embedded_value(id),
+                        _ if doc.is_svg_root(id) => self.svg_text(id, "title"),
                         Some("br") => Some(" ".into()),
                         _ => None,
                     });
@@ -241,7 +316,7 @@ impl<'a> Names<'a> {
                 normalize(
                     &refs
                         .iter()
-                        .map(|&n| self.reference(n))
+                        .map(|&n| self.reference(id, n))
                         .collect::<Vec<_>>()
                         .join(" "),
                 ),
@@ -264,6 +339,7 @@ impl<'a> Names<'a> {
             }
         }
         let native = match doc.html_element(id) {
+            _ if doc.is_svg_root(id) => self.svg_text(id, "title"),
             Some("option") => attr("label").map(str::to_owned),
             Some("img" | "area") => attr("alt").map(str::to_owned),
             Some("input") => match attr("type")
@@ -327,12 +403,18 @@ impl<'a> Names<'a> {
             return normalize(
                 &refs
                     .iter()
-                    .map(|&n| self.reference(n))
+                    .map(|&n| self.reference(id, n))
                     .collect::<Vec<_>>()
                     .join(" "),
             );
         }
         let attr = |name| self.doc.attribute_str(id, name);
+        if attr("aria-description").is_none()
+            && self.doc.is_svg_root(id)
+            && let Some(desc) = self.svg_text(id, "desc")
+        {
+            return normalize(&desc);
+        }
         normalize(
             attr("aria-description")
                 .or_else(|| if used_title { None } else { attr("title") })
