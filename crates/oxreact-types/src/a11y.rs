@@ -51,6 +51,16 @@ impl A11yUpdate {
     }
 }
 
+/// Projection of one document in its own viewport's CSS pixels.
+#[derive(Clone, Debug)]
+pub struct AccessibleDocument {
+    pub root: NodeId,
+    pub focus: Option<NodeId>,
+    pub nodes: Vec<(NodeId, accesskit::Node)>,
+    /// Effective ARIA live-event classes for inspection. AccessKit has no matching property.
+    pub live_relevant: BTreeMap<NodeId, String>,
+}
+
 /// Identity on the document thread. A DOM identity includes the document and
 /// the mirror node's slot *and* generation. Synthetic nodes share the same
 /// AccessKit ID space. Text run indices are local to their owner; retire a run
@@ -86,6 +96,8 @@ pub struct A11yNodeIds {
     last: u64,
     forward: BTreeMap<A11yNode, NodeId>,
     reverse: BTreeMap<NodeId, A11yNode>,
+    // The displayed string and real DOM caret stops define endpoint identity.
+    text: BTreeMap<NodeId, (Box<str>, Box<[u32]>)>,
 }
 
 impl A11yNodeIds {
@@ -105,6 +117,68 @@ impl A11yNodeIds {
         }
     }
 
+    /// Reflow can leave a run at the same ordinal with different source text.
+    /// Retire that ID before the next update so queued selections fail closed.
+    pub fn text_run(
+        &mut self,
+        owner: DocumentNode,
+        index: usize,
+        value: &str,
+        offsets: &[u32],
+    ) -> Option<NodeId> {
+        let key = A11yNode::TextRun { owner, index };
+        if let Some(id) = self.forward.get(&key)
+            && self
+                .text
+                .get(id)
+                .is_some_and(|(s, stops)| &**s != value || &**stops != offsets)
+        {
+            self.retire(key);
+        }
+        let id = self.id_for(key)?;
+        self.text
+            .entry(id)
+            .or_insert_with(|| (value.into(), offsets.into()));
+        Some(id)
+    }
+
+    pub fn finish_text_runs(&mut self, owner: DocumentNode, count: usize) {
+        // Ordinals are consecutive within one owner's current text layout.
+        for index in count.. {
+            let key = A11yNode::TextRun { owner, index };
+            if !self.forward.contains_key(&key) {
+                break;
+            }
+            self.retire(key);
+        }
+    }
+
+    pub fn text_offset(
+        &self,
+        owner: DocumentNode,
+        position: accesskit::TextPosition,
+    ) -> Option<u32> {
+        match self.reverse.get(&position.node)? {
+            A11yNode::TextRun { owner: field, .. } if *field == owner => self
+                .text
+                .get(&position.node)?
+                .1
+                .get(position.character_index)
+                .copied(),
+            _ => None,
+        }
+    }
+
+    /// Compare the submitted run against a freshly projected private tree
+    /// without disturbing IDs in the published native epoch.
+    pub fn same_text_run(&self, id: NodeId, current: &Self) -> bool {
+        self.reverse
+            .get(&id)
+            .and_then(|key| current.forward.get(key))
+            .and_then(|id| current.text.get(id))
+            .is_some_and(|candidate| self.text.get(&id) == Some(candidate))
+    }
+
     /// Look up an action target or selection endpoint in the active tree.
     /// The dispatcher must also check epoch, current exposure and capability.
     pub fn resolve(&self, tree: TreeId, id: NodeId) -> Option<A11yNode> {
@@ -117,6 +191,7 @@ impl A11yNodeIds {
     pub fn retire(&mut self, node: A11yNode) {
         if let Some(id) = self.forward.remove(&node) {
             self.reverse.remove(&id);
+            self.text.remove(&id);
         }
     }
 
@@ -126,6 +201,7 @@ impl A11yNodeIds {
         self.forward.retain(|node, id| {
             if node.document() == Some(document) {
                 self.reverse.remove(id);
+                self.text.remove(id);
                 false
             } else {
                 true
@@ -136,6 +212,7 @@ impl A11yNodeIds {
     pub fn clear(&mut self) {
         self.forward.clear();
         self.reverse.clear();
+        self.text.clear();
     }
 }
 

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "oxreact-a11y"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+oxreact-types.workspace = true
+oxreact-mirror = { version = "=0.5.2", path = "../oxreact-mirror" }
+stylo.workspace = true
+url = "2.5"

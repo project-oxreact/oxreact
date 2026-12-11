@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 oxreact-assets = { path = "../oxreact-assets", version = "=0.5.2" }
+oxreact-a11y = { version = "=0.5.2", path = "../oxreact-a11y" }
 oxreact-style = { path = "../oxreact-style", version = "=0.5.2" }
 oxreact-text = { path = "../oxreact-text", version = "=0.5.2" }
 oxreact-mirror = { version = "=0.5.2", path = "../oxreact-mirror" }
@@ -26,6 +27,7 @@ url = "2.5"
 unicode-segmentation = "1.13"
 
 [dev-dependencies]
+accesskit_consumer.workspace = true
 tempfile = "3"
 oxreact-journal.workspace = true
 

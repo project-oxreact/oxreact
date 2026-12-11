@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+import { findChromiumPath, chromiumRenderOptions } from "../../../scripts/chromium-path.mjs";
+import { OxreactDriver } from "./oxreact-driver.mjs";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const fixture = path.join(root, "tests/a11y/basic.html");
+const bin = name => path.join(root, "target/debug", name + (process.platform === "win32" ? ".exe" : ""));
+
+test("the window accessibility tree follows finalized layout, control state and focus", {
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
+}, async () => {
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), "oxreact-a11y-"));
+  let driver, browser;
+  try {
+    const pack = path.join(work, "fixture.oxpak");
+    execFileSync(process.env.OXREACT_BIN ?? bin("oxreact"),
+      ["pack", path.dirname(fixture), "--html", fixture, "--out", pack], { timeout: 15_000 });
+    driver = await OxreactDriver.launch({ binaryPath: process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
+      args: [pack], width: 800, height: 600, gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
+    browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    await page.setContent(await fs.readFile(fixture, "utf8"));
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Accessibility.enable");
+    for (const mutation of [
+      "document.getElementById('save').focus()",
+      "document.getElementById('save').setAttribute('aria-label','Apply'); document.getElementById('scroller').scrollTop=30; document.getElementById('drink').selectedIndex=1; document.getElementById('notify').checked=false; document.getElementById('notify').focus()",
+    ]) {
+      await page.evaluate(mutation);
+      await driver.eval(mutation);
+      const tree = await driver.accessibilityTree();
+      const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+      for (const [id, role] of Object.entries({ heading: "Heading", save: "Button", disabled: "Button", notify: "CheckBox" })) {
+        const actual = tree.nodes.find(n => n.authorId === id);
+        const expected = nodes.find(n => !n.ignored && n.role.value === role.toLowerCase() && n.name.value === actual?.name);
+        assert.ok(expected, JSON.stringify(actual));
+        assert.equal(actual.role, role);
+        const props = Object.fromEntries(expected.properties.map(p => [p.name, p.value.value]));
+        assert.equal(actual.id === tree.focus, !!props.focused, id);
+        assert.equal(actual.disabled, !!props.disabled, id);
+        if (id === "notify") assert.equal(actual.checked.toLowerCase(), props.checked);
+        if (id === "heading") assert.equal(actual.level, props.level);
+      }
+      const byAuthor = id => tree.nodes.find(n => n.authorId === id);
+      for (const [id, role] of [["named","heading"],["email","textbox"],["notes","textbox"],["self","button"],["decorated","button"],["range","slider"],["from-value","button"],["star","image"]]) {
+        const actual = byAuthor(id);
+        const expected = nodes.find(n => !n.ignored && n.role.value === role && n.name.value === actual.name);
+        assert.ok(expected, id + " AX name: " + actual.name);
+        assert.equal(actual.description ?? "", expected.description?.value ?? "", id);
+      }
+      const drink = nodes.find(n => n.role.value === "combobox" && n.name.value === "Drink");
+      assert.equal(byAuthor("drink").value, drink.value.value);
+      assert.equal(byAuthor("tea").selected, drink.value.value === "Tea");
+      assert.ok(!byAuthor("skip-wrapper") && byAuthor("promoted"));
+      const marker = byAuthor("numbered").children.map(id => tree.nodes.find(n => n.id === id)).find(n => n.role === "ListMarker");
+      assert.equal(marker.value.trim(), "7.");
+      const generated = byAuthor("decorated").children.map(id => tree.nodes.find(n => n.id === id)?.value);
+      assert.deepEqual(generated.map(s => s.trim()), ["Open","new","window"]);
+      assert.ok(nodes.some(n => n.role.value === "table" && n.name.value === "Scores"));
+      assert.equal(byAuthor("grid").table.rows, 2);
+      assert.equal(byAuthor("grid").table.columns, 3);
+      assert.equal(byAuthor("score").table.column, 1);
+      assert.equal(byAuthor("score").table.row, 1);
+      assert.equal(byAuthor("notes").value, "one\ntwo");
+      assert.equal(byAuthor("from-value").name, "3");
+      assert.deepEqual(byAuthor("owner").children, ["unlisted","second","external","first"].map(id => byAuthor(id).id));
+      assert.equal(byAuthor("range").numericValue, 2);
+      assert.ok(byAuthor("range").actions.includes("Increment"));
+      assert.ok(!byAuthor("range").actions.includes("SetValue"));
+      assert.ok(byAuthor("notes").actions.includes("SetTextSelection"));
+      assert.equal(byAuthor("range").value, "Medium");
+      assert.deepEqual(byAuthor("choices").controls, [byAuthor("status").id]);
+      assert.ok(byAuthor("choices").children.includes(byAuthor("opt").id));
+      assert.equal(byAuthor("choices").activeDescendant, byAuthor("opt").id);
+      assert.equal(byAuthor("status").live, "Polite");
+      assert.equal(byAuthor("status").busy, true);
+      assert.equal(byAuthor("status").relevant, "removals");
+      assert.ok(!tree.nodes.some(n => n.authorId === "hidden"));
+      assert.ok(!JSON.stringify(tree).includes("private123"));
+      const scroll = await page.locator("#scroller").evaluate(el => [el.scrollTop, el.scrollHeight - el.clientHeight]);
+      assert.deepEqual([byAuthor("scroller").scroll.y, byAuthor("scroller").scroll.maxY], scroll);
+      const more = await page.locator("#offscreen").boundingBox();
+      assert.ok(Math.abs(byAuthor("offscreen").bounds.y - more.y) <= 1, "scrolled offscreen content");
+      const actual = tree.nodes.find(n => n.authorId === "save").bounds;
+      const rect = await page.locator("#save").boundingBox();
+      for (const key of Object.keys(rect)) assert.ok(Math.abs(actual[key] - rect[key]) <= 1, key);
+    }
+    const makeFrames = `
+      const outer = document.createElement("iframe");
+      outer.id = "outer";
+      outer.style.cssText = "position:absolute;left:170px;top:180px;width:220px;height:130px;border:3px solid;transform:translate(7px,9px)";
+      document.body.appendChild(outer);
+      const inner = outer.contentDocument.createElement("iframe");
+      inner.id = "inner";
+      inner.style.cssText = "position:absolute;left:12px;top:14px;width:160px;height:75px;border:2px solid";
+      outer.contentDocument.body.appendChild(inner);
+      const field = inner.contentDocument.createElement("textarea");
+      field.id = "child-field";
+      field.style.cssText = "position:absolute;box-sizing:border-box;padding:0;border:1px solid;left:8px;top:6px;width:110px;height:40px";
+      field.value = "A😀 abc אבג";
+      inner.contentDocument.body.appendChild(field);
+      field.focus();
+      field.setSelectionRange(1,3,"backward");
+    `;
+    await page.evaluate(makeFrames);
+    await driver.eval(makeFrames);
+    const embedded = await driver.accessibilityTree();
+    const child = embedded.nodes.find(n => n.authorId === "child-field");
+    assert.equal(embedded.focus, child.id);
+    assert.equal(child.value, "A😀 abc אבג");
+    const frame = page.frameLocator("#outer").frameLocator("#inner");
+    const rect = await frame.locator("#child-field").boundingBox();
+    for (const key of Object.keys(rect)) assert.ok(Math.abs(child.bounds[key] - rect[key]) <= 1,
+      `nested frame ${key}: ${child.bounds[key]} versus ${rect[key]}`);
+    const childRuns = child.children.map(id => embedded.nodes.find(n => n.id === id));
+    assert.equal(childRuns.map(n => n.value).join(""), child.value);
+    const offset = endpoint => {
+      let utf16 = 0;
+      for (const run of childRuns) {
+        if (run.id === endpoint.run) {
+          const bytes = run.characterLengths.slice(0, endpoint.index).reduce((n, l) => n + l, 0);
+          return utf16 + Buffer.from(run.value).subarray(0, bytes).toString().length;
+        }
+        utf16 += run.value.length;
+      }
+      throw Error("selection endpoint outside its field");
+    };
+    assert.equal(offset(child.selection.anchor), 3);
+    assert.equal(offset(child.selection.focus), 1);
+    // Blink's editing movement treats the 301-byte extended grapheme as one
+    // caret step. Our u8 schema may split the bytes but keeps those same stops.
+    const caret = await frame.locator("#child-field").evaluate(el => {
+      el.value = "x" + "\u0301".repeat(150);
+      el.setSelectionRange(0, 0);
+      return el.value.length;
+    });
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await frame.locator("#child-field").evaluate(el => el.selectionStart), caret);
+    await driver.eval('document.getElementById("outer").remove()');
+    assert.ok(!(await driver.accessibilityTree()).nodes.some(n => n.authorId === "child-field"));
+  } finally {
+    await driver?.close();
+    await browser?.close();
+    await fs.rm(work, { force: true, recursive: true });
+  }
+});

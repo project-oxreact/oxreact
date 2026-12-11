@@ -659,7 +659,7 @@ impl WindowState {
             | Request::CloseWindow {} => {
                 unreachable!("handled by the app")
             }
-            Request::Eval { .. } | Request::QueryRect { .. } => {
+            Request::AccessibilityDump(_) | Request::Eval { .. } | Request::QueryRect { .. } => {
                 control::dom_task(request, tasks, reply);
             }
             Request::MemorySample {} => self.send(Command::MemorySample(reply)),

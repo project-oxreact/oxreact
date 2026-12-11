@@ -434,42 +434,7 @@ impl Builder<'_, '_> {
     }
 
     fn marker(&mut self, owner: NodeId, css: &Css) -> Option<Id> {
-        use oxreact_types::fragment::MirrorRead;
-        use style::counter_style::CounterStyle;
-        let label = match &css.get_list_style_type().0 {
-            CounterStyle::None => return None,
-            CounterStyle::String(label) => label.as_str().to_owned(),
-            CounterStyle::Name(name) => match name.0.as_str() {
-                "disc" => "•".into(),
-                "circle" => "◦".into(),
-                "square" => "▪".into(),
-                _ => {
-                    let mirror: &dyn MirrorRead = self.document;
-                    let parent = mirror.node(owner)?.links.parent?;
-                    let start = self
-                        .attribute(parent, "start")
-                        .and_then(|n| n.parse::<i32>().ok())
-                        .unwrap_or(1);
-                    let mut number = start;
-                    for &sibling in self.document.children(parent)? {
-                        if let Some(value) = self
-                            .attribute(sibling, "value")
-                            .and_then(|n| n.parse::<i32>().ok())
-                        {
-                            number = value;
-                        }
-                        if sibling == owner {
-                            break;
-                        }
-                        if self.document.html_element(sibling) == Some("li") {
-                            number = number.saturating_add(1);
-                        }
-                    }
-                    format!("{number}.")
-                }
-            },
-            CounterStyle::Symbols { .. } => return None,
-        };
+        let label = marker_label(self.document, owner, css)?;
         let marker = self.generated_box(owner, FragmentKind::Marker, css, &label);
         // The marker's size comes from its own glyphs, independently of the list item's box.
         self.tree[marker].style = Style {
@@ -1034,5 +999,48 @@ fn bidi_controls(css: &Css) -> Option<(&'static str, &'static str)> {
         (Bidi::IsolateOverride, false) => ("\u{2066}\u{202d}", "\u{202c}\u{2069}"),
         (Bidi::IsolateOverride, true) => ("\u{2067}\u{202e}", "\u{202c}\u{2069}"),
         (Bidi::Plaintext, _) => ("\u{2068}", "\u{2069}"),
+    })
+}
+
+pub(crate) fn marker_label(
+    document: &oxreact_mirror::Document,
+    owner: NodeId,
+    css: &Css,
+) -> Option<String> {
+    use oxreact_types::fragment::MirrorRead;
+    use style::counter_style::CounterStyle;
+    Some(match &css.get_list_style_type().0 {
+        CounterStyle::None => return None,
+        CounterStyle::String(label) => label.as_str().to_owned(),
+        CounterStyle::Name(name) => match name.0.as_str() {
+            "disc" => "•".into(),
+            "circle" => "◦".into(),
+            "square" => "▪".into(),
+            _ => {
+                let mirror: &dyn MirrorRead = document;
+                let parent = mirror.node(owner)?.links.parent?;
+                let start = document
+                    .attribute_str(parent, "start")
+                    .and_then(|n| n.parse::<i32>().ok())
+                    .unwrap_or(1);
+                let mut number = start;
+                for &sibling in document.children(parent)? {
+                    if let Some(value) = document
+                        .attribute_str(sibling, "value")
+                        .and_then(|n| n.parse::<i32>().ok())
+                    {
+                        number = value;
+                    }
+                    if sibling == owner {
+                        break;
+                    }
+                    if document.html_element(sibling) == Some("li") {
+                        number = number.saturating_add(1);
+                    }
+                }
+                format!("{number}.")
+            }
+        },
+        CounterStyle::Symbols { .. } => return None,
     })
 }

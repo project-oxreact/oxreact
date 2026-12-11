@@ -3601,6 +3601,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxreact-a11y"
+version = "0.5.2"
+dependencies = [
+ "oxreact-mirror",
+ "oxreact-types",
+ "stylo",
+ "url",
+]
+
+[[package]]
 name = "oxreact-appimage"
 version = "0.5.2"
 dependencies = [
@@ -3807,8 +3817,10 @@ dependencies = [
 name = "oxreact-layout"
 version = "0.5.2"
 dependencies = [
+ "accesskit_consumer",
  "euclid",
  "html5ever",
+ "oxreact-a11y",
  "oxreact-assets",
  "oxreact-journal",
  "oxreact-mirror",

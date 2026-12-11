@@ -427,7 +427,9 @@ impl Session {
                     control::send(reply, Ok(json!({ "ok": true })));
                     break;
                 }
-                Request::Eval { .. } | Request::QueryRect { .. } => {
+                Request::AccessibilityDump(_)
+                | Request::Eval { .. }
+                | Request::QueryRect { .. } => {
                     control::dom_task(request, &self.tasks, reply);
                 }
                 Request::Screenshot { path } => match self.screenshot(path) {

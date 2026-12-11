@@ -1,0 +1,38 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<meta charset="utf-8">
+<title>Accessibility fixture</title>
+<style>
+  body { margin: 0 }
+  button { position: absolute; left: 16px; top: 42px; width: 160px; height: 32px }
+</style>
+<main>
+  <h2 id="heading">Settings</h2>
+  <button id="save" aria-label="Save settings">Save</button>
+  <input id="notify" type="checkbox" aria-label="Notifications" checked>
+  <input id="secret" type="password" aria-label="Password" value="private123">
+  <button id="disabled" disabled>Unavailable</button>
+  <button id="hidden" aria-hidden="true">Hidden</button>
+</main>
+<h3 id="named" aria-labelledby="surname missing firstname surname" aria-describedby="hint">
+  Fallback heading
+</h3>
+<span id="firstname">Ada</span><span id="surname" hidden>Lovelace</span>
+<p id="hint" hidden>Full name</p>
+<label for="email">Contact email</label><input id="email" type="email" title="Delivery address">
+<label>Notes <textarea id="notes">one
+two</textarea></label>
+<button id="self" aria-labelledby="self firstname" aria-label="Send">Ignored text</button>
+<button id="range" role="slider" aria-label="Scale" aria-valuenow="2" aria-valuemin="1" aria-valuemax="5" aria-valuetext="Medium"></button>
+<div role="status" id="status" aria-relevant="removals" aria-busy="true">Ready</div>
+<div role="listbox" id="choices" aria-label="Choices" aria-controls="status" aria-activedescendant="opt" aria-owns="opt"></div>
+<div role="option" id="opt" aria-selected="true">Yes</div>
+<style>#decorated::before { content: "Open " } #decorated::after { content: " window" }</style>
+<button id="decorated">new</button>
+<select id="drink" aria-label="Drink"><option id="water">Water</option><option id="tea" label="Tea">tea</option></select>
+<table id="grid"><caption>Scores</caption><tr><th scope="row" rowspan="2">Home</th><td>1</td></tr><tr><td id="score" colspan="2">2</td></tr></table>
+<ol start="7"><li id="numbered">Seventh</li></ol><div role="presentation" id="skip-wrapper"><button id="promoted">Continue</button></div>
+<div role="group" id="owner" aria-owns="second external first"><button id="first">First</button><button id="unlisted">Unlisted</button><button id="second">Second</button></div><button id="external">External</button>
+<input id="amount" value="3" aria-label="Units"><button id="from-value" aria-labelledby="amount">Fallback</button>
+<svg id="star" role="img"><title>Star</title><desc>Favorite item</desc></svg>
+<div id="scroller" style="position:absolute;left:420px;top:105px;width:120px;height:40px;overflow:auto"><div style="height:70px"></div><p id="offscreen" style="margin:0;height:20px">More</p></div>

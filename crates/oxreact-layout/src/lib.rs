@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Builds CSS boxes from the styled mirror, then emits unscrolled fragments.
 
+mod accessibility;
 mod boxes;
 mod canvas;
 mod controls;

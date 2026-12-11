@@ -1117,3 +1117,217 @@ fn textarea_edits_and_listboxes_use_their_resolved_gutters() {
         assert_eq!(scroll.scrollport.size.width, box_before.size.width - width);
     }
 }
+
+#[test]
+fn accessibility_cache_matches_fresh_projection_after_mutations() {
+    use oxreact_types::{DocumentId, a11y::A11yNodeIds};
+    let mut fixture = Fixture::new("button::before { content: 'Press ' }");
+    let source = fixture.element(BODY, "span", &[("id", "source"), ("hidden", "")]);
+    fixture.text(source, "Begin");
+    let text = fixture.next;
+    let button = fixture.element(BODY, "button", &[("aria-labelledby", "source")]);
+    let other = fixture.element(BODY, "textarea", &[("aria-label", "Notes")]);
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    for mutation in 0..6 {
+        let mut w = BatchWriter::new();
+        match mutation {
+            1 => w.record(Opcode::SetText, 0, text, "Proceed", 0).unwrap(),
+            2 => w
+                .record(Opcode::SetValue, 0, other, "New value", 0)
+                .unwrap(),
+            3 => w.record(Opcode::Focus, 0, button, 0, 0).unwrap(),
+            4 => w.record(Opcode::Remove, 0, BODY, source, 0).unwrap(),
+            5 => w.record(Opcode::Insert, 0, BODY, source, 0).unwrap(),
+            _ => (),
+        }
+        if mutation > 0 {
+            apply(&mut engine, &mut journal, w);
+        }
+        engine.update_layout(&frame()).unwrap();
+        assert!(engine.accessibility_dirty());
+        let actual = engine
+            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        let oracle = engine
+            .accessibility_document(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        assert_eq!(actual.nodes, oracle.nodes);
+        assert_eq!(actual.focus, oracle.focus);
+        assert_eq!(actual.live_relevant, oracle.live_relevant);
+        if mutation == 1 {
+            assert!(
+                actual
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Proceed"))
+            );
+        }
+        engine.update_layout(&frame()).unwrap();
+        assert!(!engine.accessibility_dirty());
+    }
+    engine.clear_accessibility_cache();
+    assert!(engine.accessibility_dirty());
+}
+
+#[test]
+fn accessible_ranges_preserve_shaping_direction_utf16_and_stale_endpoints() {
+    use oxreact_types::{
+        DocumentId,
+        a11y::{A11yNodeIds, accesskit as ax},
+    };
+    let mut fixture = Fixture::new("textarea { font: 18px monospace; width: 85px }");
+    let field = fixture.element(BODY, "textarea", &[]);
+    let empty = fixture.element(BODY, "input", &[("placeholder", "Example")]);
+    fixture.element(
+        BODY,
+        "input",
+        &[("type", "password"), ("value", "private123")],
+    );
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    let document = DocumentId::ROOT;
+    let owner = document.node(NodeId::from_raw(field));
+    let other = document.node(NodeId::from_raw(empty));
+    let value = "A😀 אבג hard
+soft wraps
+";
+    let mut w = BatchWriter::new();
+    w.record(Opcode::SetValue, 0, field, value, 0).unwrap();
+    w.record(Opcode::SetSelection, SELECTION_BACKWARD, field, 1, 3)
+        .unwrap();
+    w.record(Opcode::Focus, 0, field, 0, 0).unwrap();
+    apply(&mut engine, &mut journal, w);
+    engine.update_layout(&frame()).unwrap();
+    let tree = engine.project_accessibility(document, &mut ids).unwrap();
+    let focus = tree.focus.unwrap();
+    let selection = *tree
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == focus)
+        .unwrap()
+        .1
+        .text_selection()
+        .unwrap();
+    assert_eq!(ids.text_offset(owner, selection.anchor), Some(3));
+    assert_eq!(ids.text_offset(owner, selection.focus), Some(1));
+    assert_eq!(ids.text_offset(other, selection.focus), None);
+    for (_, node) in &tree.nodes {
+        assert!(!node.value().unwrap_or_default().contains("private123"));
+        if node.role() == ax::Role::TextRun {
+            assert_eq!(
+                node.character_lengths()
+                    .iter()
+                    .map(|&n| n as usize)
+                    .sum::<usize>(),
+                node.value().unwrap().len()
+            );
+        }
+    }
+    let consumer = accesskit_consumer::Tree::new(
+        ax::TreeUpdate {
+            nodes: tree.nodes,
+            tree: Some(ax::TreeInfo::new(tree.root)),
+            tree_id: ax::TreeId::ROOT,
+            focus,
+        },
+        true,
+    );
+    let node = consumer.state().focus().unwrap();
+    assert_eq!(node.document_range().text(), value);
+    assert_eq!(node.text_selection().unwrap().text(), "😀");
+    assert!(!node.text_selection().unwrap().bounding_boxes().is_empty());
+
+    let long = format!("x{}", "\u{301}".repeat(150));
+    let mut w = BatchWriter::new();
+    w.record(Opcode::SetValue, 0, field, long.as_str(), 0)
+        .unwrap();
+    apply(&mut engine, &mut journal, w);
+    engine.update_layout(&frame()).unwrap();
+    let tree = engine.project_accessibility(document, &mut ids).unwrap();
+    assert_eq!(ids.text_offset(owner, selection.anchor), None);
+    let field = tree.nodes.iter().find(|(id, _)| *id == focus).unwrap();
+    let runs: Vec<_> = field
+        .1
+        .children()
+        .iter()
+        .map(|id| tree.nodes.iter().find(|(i, _)| i == id).unwrap())
+        .collect();
+    let display: String = runs.iter().filter_map(|(_, n)| n.value()).collect();
+    assert_eq!(display, long);
+    for (id, n) in runs {
+        for index in 0..=n.character_lengths().len() {
+            let endpoint = ax::TextPosition {
+                node: *id,
+                character_index: index,
+            };
+            assert!(matches!(ids.text_offset(owner, endpoint), Some(0 | 151)));
+        }
+    }
+}
+
+#[test]
+fn accessible_preedit_uses_visual_caret_and_committed_source_offsets() {
+    use oxreact_types::{
+        DocumentId,
+        a11y::{A11yNodeIds, accesskit as ax},
+    };
+    let mut fixture = Fixture::new("textarea { width: 90px }");
+    let field = fixture.element(BODY, "textarea", &[]);
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    let document = DocumentId::ROOT;
+    let owner = document.node(NodeId::from_raw(field));
+    let mut w = BatchWriter::new();
+    w.record(Opcode::SetValue, 0, field, "A😀BC", 0).unwrap();
+    w.record(Opcode::Focus, 0, field, 0, 0).unwrap();
+    w.record(Opcode::SetSelection, 0, field, 1, 3).unwrap();
+    apply(&mut engine, &mut journal, w);
+    for (preedit, cursor, value) in [("xy", 1, "AxyBC"), ("z", 1, "AzBC"), ("", 0, "A😀BC")] {
+        let mut w = BatchWriter::new();
+        w.record(Opcode::SetPreedit, 0, field, preedit, cursor)
+            .unwrap();
+        apply(&mut engine, &mut journal, w);
+        engine.update_layout(&frame()).unwrap();
+        let tree = engine.project_accessibility(document, &mut ids).unwrap();
+        let oracle = engine.accessibility_document(document, &mut ids).unwrap();
+        assert_eq!(tree.nodes, oracle.nodes);
+        let focus = tree.focus.unwrap();
+        let raw = &tree.nodes.iter().find(|(id, _)| *id == focus).unwrap().1;
+        assert_eq!(raw.value(), Some(value));
+        let selection = *raw.text_selection().unwrap();
+        let consumer = accesskit_consumer::Tree::new(
+            ax::TreeUpdate {
+                nodes: tree.nodes,
+                tree: Some(ax::TreeInfo::new(tree.root)),
+                tree_id: ax::TreeId::ROOT,
+                focus,
+            },
+            true,
+        );
+        let field = consumer.state().focus().unwrap();
+        let selected = field.text_selection().unwrap();
+        if preedit.is_empty() {
+            assert_eq!(selected.text(), "😀");
+        } else {
+            assert_eq!(selection.anchor, selection.focus);
+            assert_eq!(selected.start().to_global_utf16_index(), 2);
+            assert_eq!(
+                ids.text_offset(owner, selection.focus),
+                Some(if preedit == "xy" { 1 } else { 3 })
+            );
+        }
+    }
+}
