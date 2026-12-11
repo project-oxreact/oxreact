@@ -7,7 +7,7 @@
 //! property refs of the fragment it describes, so a box scrolls, transforms
 //! and clips with its element.
 
-use oxreact_types::{Rect, render::DebugOverlays};
+use oxreact_types::{NodeId, Rect, render::DebugOverlays};
 
 use crate::{Frame, project_bounds, world_transforms};
 
@@ -78,6 +78,35 @@ fn shrink(rect: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
     )
 }
 
+/// The element the pointer is over: the hovered fragment owner that no other
+/// hovered owner has as its parent. The chain follows the mirror's event
+/// parents, which cross shadow boundaries (a shadow root's child leads to the
+/// root, and the root to its host); the walk skips the non-element nodes on
+/// the way. Searching the fragments instead of child links is what lets it
+/// find an element inside a shadow tree that its host's child links do not
+/// reach.
+fn deepest_hovered(fragments: &[PaintFragment<'_>], mirror: &dyn MirrorRead) -> Option<NodeId> {
+    let hovered: Vec<NodeId> = fragments
+        .iter()
+        .map(|paint| paint.fragment.owner)
+        .filter(|&owner| mirror.is_hovered(owner))
+        .collect();
+    let element_parent = |mut id: NodeId| {
+        while let Some(parent) = mirror.parent(id) {
+            if mirror.is_element(parent) {
+                return Some(parent);
+            }
+            id = parent;
+        }
+        None
+    };
+    let parents: std::collections::BTreeSet<NodeId> = hovered
+        .iter()
+        .filter_map(|&id| element_parent(id))
+        .collect();
+    hovered.into_iter().rev().find(|id| !parents.contains(id))
+}
+
 /// Appends the overlay items for one document. `fragments` is the document's
 /// prepared paint list.
 pub(crate) fn build(
@@ -94,7 +123,7 @@ pub(crate) fn build(
     }
     let hovered = mask
         .contains(DebugOverlays::LAYOUT)
-        .then(|| mirror.deepest_hovered())
+        .then(|| deepest_hovered(fragments, mirror))
         .flatten();
     let mut slot = SLOT;
     let mut push = |paint: &PaintFragment<'_>, bounds: Rect, primitive: Primitive| {

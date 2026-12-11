@@ -199,32 +199,11 @@ impl input::MirrorRead for Mirror<'_> {
             .is_some_and(|node| node.kind == css::NodeKind::Element)
     }
 
-    fn deepest_hovered(&self) -> Option<NodeId> {
-        let hover = |id: NodeId| {
-            self.0.node(id).is_some_and(|node| {
-                node.kind == css::NodeKind::Element
-                    && node.state.bits() & oxreact_types::journal::ElementState::HOVER.bits() != 0
-            })
-        };
-        let mut found = None;
-        let mut parent = self.0.document();
-        loop {
-            let mut child = self.0.node(parent)?.links.first;
-            let next = loop {
-                let Some(id) = child else { break None };
-                if hover(id) {
-                    break Some(id);
-                }
-                child = self.0.node(id)?.links.next;
-            };
-            match next {
-                Some(id) => {
-                    found = Some(id);
-                    parent = id;
-                }
-                None => return found,
-            }
-        }
+    fn is_hovered(&self, id: NodeId) -> bool {
+        self.0.node(id).is_some_and(|node| {
+            node.kind == css::NodeKind::Element
+                && node.state.bits() & oxreact_types::journal::ElementState::HOVER.bits() != 0
+        })
     }
 
     fn listeners(&self, id: NodeId) -> ListenerFlags {
