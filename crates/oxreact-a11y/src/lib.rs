@@ -297,6 +297,13 @@ pub fn build(
             })
         } else if doc.html_element(id).is_some() || doc.is_svg_root(id) {
             Some(if let Some(cache) = cache.as_deref_mut() {
+                if cache
+                    .properties
+                    .get(&id)
+                    .is_some_and(|node| node.role() != role)
+                {
+                    cache.properties.remove(&id);
+                }
                 cache
                     .properties
                     .entry(id)
@@ -456,6 +463,51 @@ pub fn build(
             nodes[old_parent].1.set_children(children);
             nodes[index].1.push_child(owned);
             parents.insert(owned, index);
+        }
+    }
+    // Resolve required ARIA contexts after ownership has established the
+    // accessible parent. Generic wrappers are transparent to this lookup.
+    for (&id, &(ax_id, index)) in &exposed {
+        let role = nodes[index].1.role();
+        if !matches!(role, Role::ListItem | Role::ListBoxOption | Role::TreeItem)
+            || doc.attribute_str(id, "role").is_none()
+            || matches!(
+                (doc.html_element(id), role),
+                (Some("li"), Role::ListItem) | (Some("option"), Role::ListBoxOption)
+            )
+        {
+            continue;
+        }
+        let context = std::iter::successors(parents.get(&ax_id).copied(), |&p| {
+            parents.get(&nodes[p].0).copied()
+        })
+        .map(|p| nodes[p].1.role())
+        .find(|&r| r != Role::GenericContainer);
+        let native_list = role == Role::ListItem
+            && std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n))
+                .take_while(|&p| {
+                    matches!(roles::role(doc, p), Role::GenericContainer | Role::Unknown)
+                })
+                .any(|p| matches!(doc.html_element(p), Some("ul" | "ol" | "menu")));
+        if native_list
+            || matches!(
+                (role, context),
+                (_, Some(Role::Group))
+                    | (Role::ListItem, Some(Role::List))
+                    | (Role::ListBoxOption, Some(Role::ListBox))
+                    | (Role::TreeItem, Some(Role::Tree))
+            )
+        {
+            continue;
+        }
+        let node = &mut nodes[index].1;
+        node.set_role(Role::GenericContainer);
+        node.remove_action(Action::Click);
+        let (label, _) = names.name(id, Role::GenericContainer);
+        if label.is_empty() {
+            node.clear_label();
+        } else {
+            node.set_label(label);
         }
     }
     collections::apply(&mut nodes);
