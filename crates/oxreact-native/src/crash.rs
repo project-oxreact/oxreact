@@ -346,6 +346,7 @@ fn thread_kind(name: Option<&str>) -> &'static str {
     match name.unwrap_or("") {
         "main" => "main",
         "oxreact-document" => "document",
+        "oxreact" => "render",
         "oxreact-worker" => "web-worker",
         "oxreact-net" | "oxreact-host-services" => "io",
         n if n.starts_with("oxreact-render") => "render",
@@ -468,4 +469,18 @@ mod tests {
         assert!(!dump.exists());
         assert_eq!(store.pending().unwrap().len(), COUNT - 1);
     }
+}
+
+/// Exercise the real panic hook on a test-control-selected thread. Exit during
+/// the unwind so a pool's catch boundary cannot keep the fixture alive.
+#[doc(hidden)]
+pub fn panic_for_test() -> ! {
+    struct Exit;
+    impl Drop for Exit {
+        fn drop(&mut self) {
+            std::process::exit(101)
+        }
+    }
+    let _exit = Exit;
+    panic!("panic requested by test control");
 }

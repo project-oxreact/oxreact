@@ -153,6 +153,11 @@ pub enum DocumentTask {
     WorkerReady,
     /// A debugger attached, disconnected or queued a command.
     InspectorReady,
+    /// Fault injection from the host test-control endpoint.
+    CrashForTest {
+        worker: bool,
+        accepted: std::sync::mpsc::Sender<bool>,
+    },
     ImageResult {
         target: NodeId,
         generation: u32,
@@ -696,6 +701,13 @@ impl<'engine> DocumentRunner<'engine> {
                     }
                     DocumentTask::NativeReady => {
                         self.realm.native_queued.store(false, Ordering::Release)
+                    }
+                    DocumentTask::CrashForTest { worker, accepted } => {
+                        if !worker {
+                            oxreact_native::crash::panic_for_test();
+                        }
+                        let sent = self.with_realm(|scope, _| crate::worker::panic_for_test(scope));
+                        let _ = accepted.send(sent);
                     }
                     DocumentTask::InspectorReady => self.with_realm(|scope, _| {
                         if let Some(inspector) = crate::inspector::InspectorSession::current(scope)
