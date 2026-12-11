@@ -6051,6 +6051,29 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
   };
   method(Document.prototype, "elementFromPoint", elementFromPoint);
   method(ShadowRoot.prototype, "elementFromPoint", elementFromPoint);
+  const elementsFromPoint = function elementsFromPoint(this: Document | ShadowRoot, x: number, y: number) {
+    x = Number(x);
+    y = Number(y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new TypeError("Failed to execute 'elementsFromPoint' on 'Document': The provided double value is non-finite.");
+    }
+    const owner = ownerOf(this);
+    const found: Element[] = [];
+    for (const id of nativeRead(owner, 21, { x, y }) as number[]) {
+      const hit = lookupElement(this, id);
+      const visible = hit === null ? null : retarget(hit, this) as Element;
+      if (visible !== null && !found.includes(visible)) found.push(visible);
+    }
+    // A point in the viewport always reaches the root element, last.
+    const view = owner.defaultView as unknown as { innerWidth: number; innerHeight: number } | null;
+    const root = owner.documentElement;
+    if (root !== null && view !== null && x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight && !found.includes(root)) {
+      found.push(root);
+    }
+    return found;
+  };
+  method(Document.prototype, "elementsFromPoint", elementsFromPoint);
+  method(ShadowRoot.prototype, "elementsFromPoint", elementsFromPoint);
   for (const [index, name] of [
     "offsetTop", "offsetLeft", "offsetWidth", "offsetHeight", "clientTop", "clientLeft",
     "clientWidth", "clientHeight", "scrollWidth", "scrollHeight",

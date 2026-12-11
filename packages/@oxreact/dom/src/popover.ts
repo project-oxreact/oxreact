@@ -308,7 +308,8 @@ popoverHooks.attributeChanged = (element: HTMLElement): void => {
     stateOn(element, ElementState.PopoverOpen, false);
     forget(element);
   }
-  state.type = next;
+  // A `beforetoggle` handler may have changed the attribute again; what it says now wins.
+  state.type = typeOfAttribute(element);
 };
 
 popoverHooks.removed = (document: Document, node: Node): void => {
@@ -451,7 +452,7 @@ define(HTMLElement.prototype, "popover", {
     return type;
   },
   set(this: HTMLElement, value: unknown) {
-    if (value === null) this.removeAttribute("popover");
+    if (value === null || value === undefined) this.removeAttribute("popover");
     else this.setAttribute("popover", String(value));
   },
 });
