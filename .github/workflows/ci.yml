@@ -871,7 +871,7 @@ jobs:
 
   windows-activation:
     name: Installed Windows file and URL activation
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -906,7 +906,7 @@ jobs:
   windows-port:
     name: Windows build and tests (port in progress)
     continue-on-error: true
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
