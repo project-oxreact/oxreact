@@ -128,15 +128,13 @@ try {
     $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $value.SetValue("Robin")
     $null = Wait-For "edited value" { $value.Current.Value -eq "Robin" }
-    $text = $null
-    if ($field.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$text)) {
-        $range = $text.DocumentRange
-        if ($range.GetText(-1).TrimEnd() -ne "Robin") { throw "TextPattern returned the wrong field value" }
-        $range.MoveEndpointByRange("End", $range, "Start")
-        $null = $range.MoveEndpointByUnit("End", "Character", 2)
-        $range.Select()
-        $null = Wait-For "selected text" { $text.GetSelection()[0].GetText(-1) -eq "Ro" }
-    } else { Write-Output "TextPattern unavailable" }
+    $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    $range = $text.DocumentRange
+    if ($range.GetText(-1).TrimEnd() -ne "Robin") { throw "TextPattern returned the wrong field value" }
+    $range.MoveEndpointByRange("End", $range, "Start")
+    $null = $range.MoveEndpointByUnit("End", "Character", 2)
+    $range.Select()
+    $null = Wait-For "selected text" { $text.GetSelection()[0].GetText(-1) -eq "Ro" }
     $toggle = (Control "Announce changes" $type::CheckBox).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
     if ($toggle.Current.ToggleState -ne "On") { throw "Checkbox initially off" }
     $toggle.Toggle()

@@ -814,6 +814,185 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_click_cannot_run_after_its_native_session_ends() {
+        use oxreact_types::a11y::{
+            A11yActionToken, A11yRequest,
+            accesskit::{Action, ActionRequest, TreeId},
+        };
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("let clicks=0; const b=document.body.appendChild(document.createElement('button')); b.onclick=()=>clicks++; b.focus()").unwrap();
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let tree = updates.try_recv().unwrap().update;
+        let session = Arc::new(());
+        let (tasks, incoming) = mpsc::channel();
+        tasks
+            .send(DocumentTask::Accessibility(A11yRequest::Action {
+                session: A11yActionToken::new(&session),
+                epoch: 1,
+                request: ActionRequest {
+                    target_tree: TreeId::ROOT,
+                    target_node: tree.focus,
+                    action: Action::Click,
+                    data: None,
+                },
+            }))
+            .unwrap();
+        // V8 is busy. The native session ends with its click still first in the queue.
+        drop(session);
+        tasks
+            .send(DocumentTask::Accessibility(A11yRequest::Deactivate {
+                epoch: 1,
+            }))
+            .unwrap();
+        let (reply, count) = mpsc::channel();
+        tasks
+            .send(DocumentTask::Eval {
+                script: "clicks".into(),
+                reply,
+            })
+            .unwrap();
+        drop(tasks);
+        runner.run(incoming, |_| {}).unwrap();
+        assert_eq!(count.try_recv().unwrap().unwrap(), "0");
+    }
+
+    #[test]
+    fn native_value_and_focus_reach_the_provider_while_presentation_is_stalled() {
+        use oxreact_types::a11y::{
+            A11yRequest,
+            accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
+        };
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const field = document.body.appendChild(document.createElement('input')); field.value='Ada'").unwrap();
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let full = updates.try_recv().unwrap().update;
+        let (field, _) = full
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::TextInput)
+            .unwrap();
+        let session = Arc::new(());
+        let (tasks, incoming) = mpsc::channel();
+        for (action, data) in [
+            (Action::Focus, None),
+            (Action::SetValue, Some(ActionData::Value("Robin".into()))),
+        ] {
+            tasks
+                .send(DocumentTask::Accessibility(A11yRequest::Action {
+                    session: oxreact_types::a11y::A11yActionToken::new(&session),
+                    epoch: 1,
+                    request: ActionRequest {
+                        action,
+                        data,
+                        target_tree: TreeId::ROOT,
+                        target_node: *field,
+                    },
+                }))
+                .unwrap();
+        }
+        let (reply, value) = mpsc::channel();
+        tasks
+            .send(DocumentTask::Eval {
+                script: "field.value".into(),
+                reply,
+            })
+            .unwrap();
+        drop(tasks);
+        runner
+            .run(incoming, |_| panic!("unexpected renderer tick"))
+            .unwrap();
+        assert_eq!(value.try_recv().unwrap().unwrap(), r#""Robin""#);
+        let delta = updates
+            .try_recv()
+            .expect("UIA readback needs a published delta");
+        assert!(delta.follows(1, Some(0)));
+        assert_eq!(delta.update.focus, *field);
+        assert!(
+            delta
+                .update
+                .nodes
+                .iter()
+                .any(|(id, node)| id == field && node.value() == Some("Robin"))
+        );
+    }
+
+    #[test]
+    fn queued_native_selection_preserves_backward_endpoints_and_rejects_old_ranges() {
+        use oxreact_types::a11y::{
+            A11yRequest,
+            accesskit::{Action, ActionData, ActionRequest, TreeId},
+        };
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, rx) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const field = document.body.appendChild(document.createElement('textarea')); field.value='A😀'; field.focus(); field.setSelectionRange(1,3,'backward')").unwrap();
+        runner.activate_accessibility(12);
+        runner.frame(tick).unwrap();
+        let tree = rx.recv().unwrap().update;
+        let (_, field) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let request = ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: tree.focus,
+            data: Some(ActionData::SetTextSelection(
+                *field.text_selection().unwrap(),
+            )),
+        };
+        runner.eval("field.setSelectionRange(0,0)").unwrap();
+        let (tasks, incoming) = mpsc::channel();
+        let (reply, replies) = mpsc::channel();
+        let session = Arc::new(());
+        let select = |epoch| {
+            tasks
+                .send(DocumentTask::Accessibility(A11yRequest::Action {
+                    session: oxreact_types::a11y::A11yActionToken::new(&session),
+                    epoch,
+                    request: request.clone(),
+                }))
+                .unwrap()
+        };
+        let read = || {
+            tasks
+                .send(DocumentTask::Eval {
+                    script: "[field.selectionStart, field.selectionEnd, field.selectionDirection]"
+                        .into(),
+                    reply: reply.clone(),
+                })
+                .unwrap()
+        };
+        select(11);
+        read();
+        select(12);
+        read();
+        tasks
+            .send(DocumentTask::Eval {
+                script: "field.value='edited'".into(),
+                reply: mpsc::channel().0,
+            })
+            .unwrap();
+        select(12);
+        read();
+        drop(tasks);
+        runner.run(incoming, |_| {}).unwrap();
+        for expected in [
+            r#"[0,0,"forward"]"#,
+            r#"[1,3,"backward"]"#,
+            r#"[6,6,"forward"]"#,
+        ] {
+            assert_eq!(replies.recv().unwrap().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn native_selection_checks_the_field_after_an_intervening_dom_edit() {
         use oxreact_types::a11y::accesskit::{Action, ActionData, ActionRequest, TreeId};
         let pack = fixture_pack();

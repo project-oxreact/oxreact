@@ -435,6 +435,58 @@ test("accessible whole-value writes and selection edits follow separate native e
   assert.equal(events.length, 0);
 });
 
+test("native field selection exposes UTF-16 endpoints at focus and queues trusted selection events", async () => {
+  // Chromium 159 AT-SPI reference in tests/a11y/platform/linux.py.
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const apply = installInput(document, { inputResult() {} }).performAccessibility;
+  const drain = () => new Promise(resolve => setTimeout(resolve, 10));
+  for (const tag of ["input", "textarea"]) {
+    const field = body.appendChild(document.createElement(tag));
+    field.readOnly = true;
+    field.value = tag === "input" ? "A😀e\u0301 BC" : "A😀e\u0301\nBC";
+    const value = field.value;
+    const select = offsets => apply(nodeId(field), "setTextSelection", 7, offsets);
+    await drain();
+    const trace = [];
+    for (const event of ["focus", "selectionchange", "select", "selectstart", "beforeinput", "input", "change"]) {
+      field.addEventListener(event, e => trace.push([e.type, e.isTrusted, field.selectionStart, field.selectionEnd, field.selectionDirection]));
+    }
+    assert.equal(select([1, 6]), true);
+    await drain();
+    assert.deepEqual(trace.splice(0), ["focus", "selectionchange", "select"].map(type => [type, true, 1, 6, "forward"]));
+    for (const [offsets, start, end, direction] of [[[6, 1], 1, 6, "backward"], [[3, 3], 3, 3, "forward"]]) {
+      assert.equal(select(offsets), true);
+      await drain();
+      assert.deepEqual(trace.splice(0), ["selectionchange", "select"].map(type => [type, true, start, end, direction]));
+    }
+    select([3, 3]);
+    for (const invalid of [null, [], [9, 1], [-1, 2], [0, 1.5]]) select(invalid);
+    field.disabled = true;
+    select([0, 2]);
+    field.remove();
+    select([0, 1]);
+    await drain();
+    assert.deepEqual(trace, []);
+    assert.equal(field.value, value);
+    assert.deepEqual([field.selectionStart, field.selectionEnd], [3, 3]);
+  }
+});
+
+test("an assistive selection respects a focus listener that moves the range or removes the field", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const apply = installInput(document, { inputResult() {} }).performAccessibility;
+  const field = body.appendChild(document.createElement("input"));
+  field.value = "abc";
+  field.onfocus = () => field.setSelectionRange(2, 2);
+  assert.equal(apply(nodeId(field), "setTextSelection", 7, [0, 1]), true);
+  assert.deepEqual([field.selectionStart, field.selectionEnd], [2, 2]);
+  field.blur();
+  field.onfocus = () => field.remove();
+  assert.equal(apply(nodeId(field), "setTextSelection", 8, [1, 0]), false);
+});
+
 test("assistive step actions use native numeric limits and direct ARIA keys to the slider", () => {
   // Blink AXNodeObject::AlterSliderOrSpinButtonValue and RangeInputType::CreateStepRange.
   const document = bootstrapDocument(new Journal(), 1, 0, []);

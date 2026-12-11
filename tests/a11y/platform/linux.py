@@ -4,7 +4,7 @@
 Build target/debug/oxreact and oxreact-runtime first, then run
 OXREACT_WINDOW_TESTS=1 python tests/a11y/platform/linux.py
 Use --chromium for the reference browser, --x11 to exercise X11, or
---events to check focus notifications, live updates and window teardown.
+--events to check selection, focus notifications, live updates and window teardown.
 Use --dist to pack the stripped target/dist/oxreact-runtime.
 """
 import argparse
@@ -79,6 +79,25 @@ def service_tool(name):
          if (p := Path(directory, name)).is_file()), None)
 
 
+def read_application(pid, read):
+    from gi.repository import Atspi, Gio, GLib
+
+    desktop = Atspi.get_desktop(0)
+    try:
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app and app.get_process_id() == pid:
+                return read(app)
+    except GLib.Error as error:
+        # libatspi can return the vanished object's path as its entire error.
+        missing = error.domain == "atspi_error" and error.code == 1 and (
+            error.message.startswith("/org/a11y/atspi/accessible/") or error.message == "defunct")
+        if not missing and not error.matches(Gio.dbus_error_quark(), Gio.DBusError.UNKNOWN_OBJECT):
+            raise
+        desktop.clear_cache()
+    return None
+
+
 def inspect_window(pid, *, events, chromium):
     import gi
     gi.require_version("Atspi", "2.0")
@@ -92,18 +111,11 @@ def inspect_window(pid, *, events, chromium):
             return read()
         return wait_for(description, poll)
 
-    desktop = Atspi.get_desktop(0)
+    app = observe("the launched process on AT-SPI", lambda: read_application(pid, lambda root: root))
 
-    def find_app():
-        for i in range(desktop.get_child_count()):
-            app = desktop.get_child_at_index(i)
-            if app and app.get_process_id() == pid:
-                return app
-        return None
-
-    app = observe("the launched process on AT-SPI", find_app)
-
-    def find_node(role, name, root=app):
+    def find_node(role, name, root=None):
+        if root is None:
+            return read_application(pid, lambda root: find_node(role, name, root))
         pending = [root]
         while pending:
             node = pending.pop()
@@ -145,9 +157,32 @@ def inspect_window(pid, *, events, chromium):
         for kind in ("object:state-changed:focused", message_event):
             assert listener.register_with_app(kind, [], app), f"cannot subscribe to {kind}"
             subscriptions.callback(listener.deregister, kind)
+        notes = observe("Notes", lambda: find_node(Atspi.Role.ENTRY, "Notes"))
+        # AT-SPI counts Unicode scalars. The DOM readback includes the second
+        # UTF-16 code unit of the emoji and the line break in the textarea.
+        assert Atspi.Text.set_selection(notes, 0, 1, 5), "SetSelection failed"
+        observe("DOM range and trusted select event", lambda: find_node(
+            Atspi.Role.PANEL, "Notes selection 1 6 forward"))
+        observe("selection focus", lambda: notes.get_state_set().contains(Atspi.StateType.FOCUSED))
+        observe("native selection and caret", lambda: Atspi.Text.get_n_selections(notes) == 1
+                and Atspi.Text.get_caret_offset(notes) == 5)
+        # GetText and the DOM include the newline. Chromium 159 converts the
+        # offsets twice in GetSelection, counting the emoji's surrogate pair twice.
+        assert Atspi.Text.get_text(notes, 1, 5) == "😀e\u0301\n"
+        selected = Atspi.Text.get_selection(notes, 0)
+        assert (selected.start_offset, selected.end_offset) == (1, 4 if chromium else 5)
+        assert Atspi.Text.set_caret_offset(notes, 2), "SetCaretOffset failed"
+        observe("collapsed DOM range", lambda: find_node(Atspi.Role.PANEL, "Notes selection 3 3 forward"))
+        observe("native caret", lambda: Atspi.Text.get_caret_offset(notes) == 2
+                and Atspi.Text.get_n_selections(notes) == 0)
         field = observe("Display name", lambda: find_node(Atspi.Role.ENTRY, "Display name"))
         focus(field)
         observe("field focus signal", lambda: field in focused)
+        # AccessKit maps SetTextContents to the same SetValue action as UIA.
+        # Chromium 159's ATK text field does not implement EditableText.
+        if not chromium or "EditableText" in field.get_interfaces():
+            assert Atspi.EditableText.set_text_contents(field, "Robin"), "SetTextContents failed"
+            observe("edited field value", lambda: Atspi.Text.get_text(field, 0, -1) == "Robin")
         focused.clear()
         focus(button)
         observe("button focus signal", lambda: button in focused)
@@ -165,14 +200,18 @@ def inspect_window(pid, *, events, chromium):
         close = observe("second window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
         second = top_window(close)
         assert second != primary and find_node(Atspi.Role.HEADING, "Second window", second)
+        def window_gone(window):
+            return read_application(pid, lambda root: all(
+                root.get_child_at_index(i) != window for i in range(root.get_child_count())))
+
         activate(close)
-        observe("second window to disappear", lambda: second not in [
-            app.get_child_at_index(i) for i in range(app.get_child_count())])
+        observe("second window to disappear", lambda: window_gone(second))
         # AccessKit may hold the old provider object past window destruction.
         # Open the same document again so a mistakenly reused close action has an observable effect.
         activate(opener)
         reopened_close = observe("reopened window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
-        assert top_window(reopened_close) != second and reopened_close != close
+        reopened = top_window(reopened_close)
+        assert reopened != second and reopened_close != close
         try:
             Atspi.Action.do_action(close, 0)
         except GLib.Error:
@@ -183,13 +222,13 @@ def inspect_window(pid, *, events, chromium):
         focus(reopened_close)
         observe("focus on replacement after stale close", lambda: reopened_close in focused)
         activate(reopened_close)
-        observe("reopened window to close", lambda: not find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
+        observe("reopened window to close", lambda: window_gone(reopened))
         surviving = observe("original window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
         focus(surviving)
         activate(surviving)
         observe("original window after child close", lambda: "Count updated to 2" in messages)
         assert messages.count("Count updated to 1") == messages.count("Count updated to 2") == 1, messages
-    print("PASS: focus signals, two live updates, child teardown and surviving window activation")
+    print("PASS: text selection and caret, focus signals, two live updates, child teardown and surviving window activation")
 
 
 def run(args, tmp, launcher, registry):
@@ -264,7 +303,7 @@ def main():
     target.add_argument("--chromium", action="store_true")
     target.add_argument("--dist", action="store_true", help="use the stripped shipping runtime")
     parser.add_argument("--x11", action="store_true")
-    parser.add_argument("--events", action="store_true", help="also check notifications and closing a second window")
+    parser.add_argument("--events", action="store_true", help="also check text selection, notifications and closing a second window")
     parser.add_argument("--inspect-pid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if sys.platform != "linux" or os.environ.get("OXREACT_WINDOW_TESTS") != "1":
