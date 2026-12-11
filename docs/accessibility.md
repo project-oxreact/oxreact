@@ -6,7 +6,29 @@ Oxreact 0.6 connects each native window to the operating system's accessibility 
 
 Use a button for a command, a link with an `href` for navigation, and a label associated with each form field. Give dialogs an accessible name, move focus inside when they open and restore focus to their trigger on dismissal. For a custom control, keep its ARIA state in sync with its actual behavior. For example, set `aria-expanded` when the panel opens and update it when Escape closes the panel.
 
-<!-- The semantic tree and ARIA coverage sections belong here. -->
+## How the window tree is built
+
+Each native window has one accessibility tree. A screen reader can follow an iframe into its document and reach the control that has focus there. A React portal appears where its DOM renders. Slotted content follows the order in the shadow tree. Scrolling changes the reported position of a control, and content outside the viewport stays available for navigation.
+
+The tree uses the final layout for each frame. It omits elements hidden by `display: none` and inert subtrees. A presentational wrapper can expose its children. A descendant that restores `visibility: visible` can appear under a hidden ancestor. Keep the focused control outside any subtree marked `aria-hidden="true"`.
+
+Text inputs and textareas expose their displayed value, caret and selection, including backward selections across wrapped lines. Text runs use the same shaping data as the editor for mixed-direction text and character boundaries. Password fields expose masked text. During IME composition the displayed text and caret include the provisional edit.
+
+## HTML and ARIA support
+
+A native element supplies its implicit role. For a custom element, Oxreact uses the first supported role token in its `role` attribute. Keep the control focusable and implement the input behavior its role implies.
+
+| What the reader needs | What to put in the app |
+| --- | --- |
+| A name and a description | Associate a field with a `label` using `for` and `id` or wrap it in the label. Use `aria-labelledby` for visible naming text, or `aria-label` for an icon-only button. A valid `aria-labelledby` reference takes precedence over `aria-label`. Put instructions in `aria-describedby` or `aria-description`. |
+| Control state and value | Native form controls supply their current state and value. Custom controls can expose `aria-checked`, `aria-pressed` (including `mixed`), `aria-selected`, `aria-expanded`, `aria-required`, `aria-invalid`, `aria-disabled` and `aria-readonly`. Range controls can supply numeric bounds and a value through `aria-valuemin`, `aria-valuemax` and `aria-valuenow`, plus a spoken label through `aria-valuetext`. |
+| Reading order and navigation | Use headings, landmarks, lists and tables. Headings expose their level. Tables expose rows, header roles, row and column indices and cell spans. With `aria-owns`, unlisted children keep their order and the listed children follow in the order of the IDs. |
+| Focus in a composite control | Keep DOM focus on the composite when using `aria-activedescendant`, and update the ID as the user moves between items. Use `aria-controls` to identify the panel or list a control operates. |
+| Dialogs and status messages | Name a dialog with its title and use `aria-modal` for a modal dialog. `role="status"` and `role="log"` supply polite live updates. `role="alert"` supplies assertive updates. The tree also carries `aria-live`, `aria-atomic` and `aria-busy`. See [Windows, menus and announcements](#windows-menus-and-announcements) for native delivery. |
+
+ID references resolve in the element's document or shadow tree. Multiple referenced labels contribute text in the order listed. A directly referenced hidden label can supply a name even though a reader cannot navigate to that label. Button text, image `alt`, fieldset legends, table captions and generated CSS text can also contribute names. Give a text field a persistent label even when it has a placeholder.
+
+For a reproducible inspection, request `a11y.dump` with empty parameters on a test-control connection. The dump reports focus, names, states, relationships and bounds in window CSS pixels. It takes a one-shot snapshot when accessibility is inactive. Its node IDs are local to that snapshot. The packaged-app checks below exercise the operating system interface.
 
 ## Responding to assistive actions
 
