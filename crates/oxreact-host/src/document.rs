@@ -710,6 +710,54 @@ mod tests {
     }
 
     #[test]
+    fn actions_recheck_connected_targets_and_frame_owners_before_publication() {
+        use oxreact_types::a11y::accesskit::{Action, ActionRequest, TreeId};
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, rx) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const f=document.body.appendChild(document.createElement('iframe')); const d=f.contentDocument; const b=d.body.appendChild(d.createElement('div')); b.setAttribute('role','button'); b.setAttribute('aria-label','Child')").unwrap();
+        runner.activate_accessibility(5);
+        runner.frame(tick).unwrap();
+        let full = rx.recv().unwrap();
+        let id = full
+            .update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Child"))
+            .unwrap()
+            .0;
+        let click = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None,
+        };
+        for (script, exposed) in [
+            ("f.style.display='none'", false),
+            ("f.style.display='block'", true),
+            ("b.setAttribute('role','group')", false),
+            ("b.setAttribute('role','button')", true),
+            ("b.setAttribute('aria-hidden','true')", false),
+            ("b.removeAttribute('aria-hidden')", true),
+            (
+                "const dialog=document.body.appendChild(document.createElement('dialog')); dialog.showModal()",
+                false,
+            ),
+            ("dialog.close()", true),
+            ("f.remove()", false),
+        ] {
+            runner.eval(script).unwrap();
+            assert_eq!(
+                runner.resolve_accessibility_action(5, &click).is_some(),
+                exposed,
+                "{script}"
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn native_selection_checks_the_field_after_an_intervening_dom_edit() {
         use oxreact_types::a11y::accesskit::{Action, ActionData, ActionRequest, TreeId};
         let pack = fixture_pack();
