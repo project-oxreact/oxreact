@@ -12,7 +12,7 @@ import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
   flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
-  notePointerModality, onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
+  notePointerModality, onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
@@ -308,6 +308,8 @@ class InputController {
       }
       canceled = !dispatchTrustedEvent(target, event, time);
     }
+    // A press is noted now; a release dismisses popovers below, after mouseup and before click.
+    if (pressed && fields.isPrimary) popoverHooks.pointer(this.document, type as "pointerdown", target ?? this.document);
     if (pressed && fields.isPrimary) pointer.suppressMouse = canceled;
     const mouse = fields.isPrimary && !pointer.suppressMouse;
     const disabled = target !== null && elementChain(target).some(disabledControl);
@@ -343,6 +345,7 @@ class InputController {
     if (target !== null && type === "pointerup" && !disabled && mouse) {
       canceled = !dispatchTrustedEvent(target, new MouseEvent("mouseup", { ...init, ...pointerEvents, detail, button: fields.button }), time) || canceled;
     }
+    if (type === "pointerup" && fields.isPrimary) popoverHooks.pointer(this.document, "pointerup", target ?? this.document);
     if (type === "pointermove" && mouse && !canceled && (fields.buttons & 1) !== 0 && pointer.selection !== null) {
       if ("control" in pointer.selection) updatePointerSelection(pointer.selection, fields.x, fields.y);
       else updateDocumentPress(pointer.selection, hit, fields.x, fields.y, time);

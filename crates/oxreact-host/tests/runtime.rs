@@ -564,6 +564,30 @@ fn developer_overlays_switch_through_test_control_and_leave_no_trace() {
     );
 }
 
+/// Needs a window system and the inspector: the overlays are cleared while
+/// the document is paused, and the capture must not show them.
+#[test]
+fn clearing_the_overlays_while_paused_clears_them_from_a_capture() {
+    if std::env::var("OXREACT_WINDOW_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let fixtures = pack().parent().unwrap().to_owned();
+    let run = timeout::output(
+        Command::new("node")
+            .arg(fixtures.join("overlays-paused-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_oxreact-runtime"))
+            .arg(fixtures.join("runtime-control.oxpak")),
+        Duration::from_secs(55),
+    )
+    .unwrap();
+    assert!(
+        run.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 #[test]
 fn app_quit_stops_a_busy_document_before_render_teardown() {
     if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
@@ -946,6 +970,7 @@ fn invalid_gpu_backend_env_reports_configuration_error() {
 /// Record a real headless session, then replay the file with the same binary.
 /// The session is killed, as a crashed app would be, so the file has no End
 /// event: replay must still play what was written and then say it was cut.
+/// (A clean quit is the next test.)
 #[test]
 fn a_recorded_headless_session_replays_without_javascript() {
     if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
@@ -1005,6 +1030,36 @@ fn a_recorded_headless_session_replays_without_javascript() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("cut short"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session that ends in `app.quit` leaves a complete file: the writer is
+/// finished before the process exits, so replay reaches the End event.
+#[test]
+fn a_recording_that_ends_in_a_clean_quit_is_complete() {
+    if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let fixtures = pack().parent().unwrap().to_owned();
+    let dir = std::env::temp_dir().join(format!("oxreact-host-quit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tap = dir.join("session.oxjtap");
+    let run = timeout::output(
+        Command::new("node")
+            .arg(fixtures.join("record-quit-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_oxreact-runtime"))
+            .arg(fixtures.join("runtime-control.oxpak"))
+            .arg(&tap),
+        Duration::from_secs(90),
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
 }
 
 #[test]

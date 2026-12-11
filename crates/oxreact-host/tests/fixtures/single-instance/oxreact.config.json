@@ -1,0 +1,7 @@
+{
+  "name": "ox-single-instance-probe",
+  "distribution": { "identifier": "org.oxreact.SingleInstanceProbe" },
+  "shell": { "singleInstance": true },
+  "window": { "title": "Single instance probe" },
+  "build": { "distDir": "web" }
+}

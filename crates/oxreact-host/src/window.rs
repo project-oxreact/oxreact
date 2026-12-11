@@ -129,11 +129,6 @@ pub(crate) fn run_window_detailed(
     crate::process_start();
     let setup_start = oxreact_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(open_pack(&request.input)?);
-    let recorder = request
-        .record_journal
-        .as_deref()
-        .map(|path| crate::journal_tap::start(path, &pack))
-        .transpose()?;
     let manifest = manifest(&pack)?;
     let updater = crate::updater::UpdaterService::from_manifest(manifest.as_ref());
     let Some(mut desktop) = activation::DesktopLaunches::start(
@@ -145,6 +140,13 @@ pub(crate) fn run_window_detailed(
     else {
         return Ok(());
     };
+    // Only the primary instance records. A launch forwarded to it returned
+    // above and must not touch the path it may share with the primary.
+    let recorder = request
+        .record_journal
+        .as_deref()
+        .map(|path| crate::journal_tap::start(path, &pack))
+        .transpose()?;
     let settings = WindowSettings::load(manifest)?;
     let window_state_store = settings
         .window_state
@@ -2147,6 +2149,11 @@ fn run_render(
         {
             gpu.with_scene(|scene| scene.trim(oxreact_gpu::Trim::All));
         }
+        if capture.is_some() {
+            // A paused document produces no frame ticks; the overlay mask may
+            // have changed since the last one.
+            pipeline.latch_debug(Instant::now());
+        }
         if capture.as_mut().is_some_and(|capture| {
             capture.complete(
                 current_viewport_frame(pipeline, viewport),
@@ -2725,6 +2732,58 @@ fn wake_window(proxy: &WindowProxy, clock: &FrameClock, tick: FrameTick) -> bool
 mod tests {
     use super::*;
     use oxreact_types::render::FrameId;
+
+    /// A second launch of a single-instance app hands its arguments to the
+    /// primary and exits. It must not start a recording first: with the
+    /// primary's `OXREACT_RECORD_JOURNAL` inherited, that would be the
+    /// primary's file.
+    #[test]
+    fn a_forwarded_launch_starts_no_recording() {
+        use crate::shell::{
+            activation::Launch,
+            instance::{Election, elect},
+        };
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/runtime-single-instance.oxpak");
+        // The identity the pack's manifest gives the app.
+        let identity = "app\0org.oxreact.SingleInstanceProbe";
+        let launch = Launch {
+            argv: Vec::new(),
+            cwd: std::env::current_dir().unwrap(),
+        };
+        let Election::Primary(primary) = elect(identity, &launch).unwrap() else {
+            panic!("another process holds this test's instance lock");
+        };
+        let server = primary.serve(|_| true).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let sentinel = directory.path().join("never-recorded.oxjtap");
+        let result = run_window_detailed(
+            WindowRequest {
+                input: pack,
+                width: None,
+                height: None,
+                title: None,
+                gpu_adapter: GpuAdapter::Auto,
+                exit_after_first_frame: false,
+                test_control: None,
+                record_journal: Some(sentinel.clone()),
+                forced_layout: false,
+                debug_overlays: Default::default(),
+                overlay_chord: false,
+                native: None,
+            },
+            Vec::new(),
+            None,
+            false,
+            None,
+        );
+        drop(server);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            !sentinel.exists(),
+            "a launch that was forwarded to the primary created a recording"
+        );
+    }
 
     #[test]
     #[cfg(target_os = "macos")]

@@ -291,29 +291,60 @@ pub fn hit_test_tree(
         .map(|region| region.target)
 }
 
+/// Every element with a hit region under the point, topmost first, each once.
+/// `hit_test_tree` is the first of them. Like it, this leaves out elements
+/// with `pointer-events: none`, as Chromium's `elementsFromPoint` does.
+pub fn hit_test_tree_all(
+    tree: &HitTestTree,
+    properties: &PropertyTrees,
+    point: Point,
+) -> Vec<NodeId> {
+    let resolved = ResolvedHitProperties::new(properties);
+    let mut nodes: Vec<NodeId> = Vec::new();
+    for region in tree.regions.iter().rev() {
+        if !region.pointer_events
+            || region.scrollbar.as_ref().is_some_and(|s| s.viewport)
+            || !region_contains(region, &resolved, &properties.scrolls, point)
+            || nodes.contains(&region.target)
+        {
+            continue;
+        }
+        nodes.push(region.target);
+    }
+    nodes
+}
+
 fn hit_region<'a>(
     tree: &'a HitTestTree,
     properties: &ResolvedHitProperties,
     scrolls: &[crate::ScrollNode],
     point: Point,
 ) -> Option<&'a HitRegion> {
-    tree.regions.iter().rev().find(|region| {
-        region.pointer_events
-            && properties.inverse[region.props.transform.0 as usize]
-                .and_then(|inverse| inverse.project(point))
-                .is_some_and(|local| match &region.scrollbar {
-                    Some(s) => {
-                        let state =
-                            scrolls[s.scroll.0 as usize].scrollbar_interaction[s.bar.slot()];
-                        (!s.bar.appearance.overlay || state.overlay_opacity > 0.)
-                            && s.bar
-                                .presented_bounds(region.shape.rect, state)
-                                .contains(local)
-                    }
-                    None => rounded_contains(region.shape, local),
-                })
-            && properties.inside_clip(region.props.clip, point)
-    })
+    tree.regions
+        .iter()
+        .rev()
+        .find(|region| region.pointer_events && region_contains(region, properties, scrolls, point))
+}
+
+fn region_contains(
+    region: &HitRegion,
+    properties: &ResolvedHitProperties,
+    scrolls: &[crate::ScrollNode],
+    point: Point,
+) -> bool {
+    properties.inverse[region.props.transform.0 as usize]
+        .and_then(|inverse| inverse.project(point))
+        .is_some_and(|local| match &region.scrollbar {
+            Some(s) => {
+                let state = scrolls[s.scroll.0 as usize].scrollbar_interaction[s.bar.slot()];
+                (!s.bar.appearance.overlay || state.overlay_opacity > 0.)
+                    && s.bar
+                        .presented_bounds(region.shape.rect, state)
+                        .contains(local)
+            }
+            None => rounded_contains(region.shape, local),
+        })
+        && properties.inside_clip(region.props.clip, point)
 }
 
 #[derive(Debug)]

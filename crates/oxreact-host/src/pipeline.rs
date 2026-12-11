@@ -202,6 +202,12 @@ impl RenderPipeline {
         self.compositor.current()
     }
 
+    /// Brings the current frame's developer-overlay view up to date with the
+    /// mask, for a render that no frame tick asked for.
+    pub fn latch_debug(&mut self, now: Instant) {
+        self.compositor.latch_debug(now);
+    }
+
     pub fn mark_presented(
         &mut self,
         tick: u64,

@@ -16,7 +16,7 @@ use arc_swap::ArcSwapOption;
 use oxreact_paint::{
     AnimationSample, CommittedFrame, Damage, DebugView, DragOverlay, Frame, FramePublication,
     HitSnapshot, build_drag_image_clipped, build_hit_test_for_document,
-    build_window_frame_with_overlays, frame_damage, hit_test_tree,
+    build_window_frame_with_overlays, frame_damage, hit_test_tree, hit_test_tree_all,
 };
 use oxreact_types::{
     DocumentId, NodeId, Point, ScrollOffset,
@@ -68,6 +68,49 @@ pub struct Painter {
 }
 
 impl Painter {
+    /// The hit regions and property trees of the fragments as last presented,
+    /// or `None` when the point is outside the root box.
+    fn hit_trees(
+        &self,
+        fragments: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        point: Point,
+    ) -> Option<(oxreact_paint::HitTestTree, oxreact_paint::PropertyTrees)> {
+        let root = fragments.nodes.get(&fragments.root)?;
+        if !root.border_box.contains(point) {
+            return None;
+        }
+        let presented = self.hit_snapshots.latest();
+        let dpr = presented
+            .as_ref()
+            .map(|frame| frame.viewport.scale)
+            .or_else(|| self.previous.as_ref().map(|frame| frame.viewport.scale))
+            .unwrap_or(1.0);
+        let (hit, mut properties) =
+            build_hit_test_for_document(self.document_id(), fragments, mirror, dpr).ok()?;
+        self.scroll.apply_presented(&mut properties);
+        if let Some(presented) = presented {
+            if let Some(at) = presented.sampled_at {
+                properties.sample_animations(at);
+            }
+            for node in properties
+                .scrolls
+                .iter_mut()
+                .filter(|n| n.overlay_scrollbars)
+            {
+                if let Some(previous) = presented
+                    .scrolls
+                    .iter()
+                    .skip(1)
+                    .find(|old| old.owner == node.owner)
+                {
+                    node.scrollbar_interaction = previous.scrollbar_interaction;
+                }
+            }
+        }
+        Some((hit, properties))
+    }
+
     pub fn new(mailbox: Arc<FrameMailbox>, resources: ResourceSender) -> Self {
         Self {
             mailbox,
@@ -314,39 +357,19 @@ impl FramePainter for Painter {
         mirror: &dyn MirrorRead,
         point: Point,
     ) -> Option<NodeId> {
-        let root = fragments.nodes.get(&fragments.root)?;
-        if !root.border_box.contains(point) {
-            return None;
-        }
-        let presented = self.hit_snapshots.latest();
-        let dpr = presented
-            .as_ref()
-            .map(|frame| frame.viewport.scale)
-            .or_else(|| self.previous.as_ref().map(|frame| frame.viewport.scale))
-            .unwrap_or(1.0);
-        let (hit, mut properties) =
-            build_hit_test_for_document(self.document_id(), fragments, mirror, dpr).ok()?;
-        self.scroll.apply_presented(&mut properties);
-        if let Some(presented) = presented {
-            if let Some(at) = presented.sampled_at {
-                properties.sample_animations(at);
-            }
-            for node in properties
-                .scrolls
-                .iter_mut()
-                .filter(|n| n.overlay_scrollbars)
-            {
-                if let Some(previous) = presented
-                    .scrolls
-                    .iter()
-                    .skip(1)
-                    .find(|old| old.owner == node.owner)
-                {
-                    node.scrollbar_interaction = previous.scrollbar_interaction;
-                }
-            }
-        }
+        let (hit, properties) = self.hit_trees(fragments, mirror, point)?;
         hit_test_tree(&hit, &properties, point)
+    }
+
+    fn hit_test_all(
+        &self,
+        fragments: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        point: Point,
+    ) -> Vec<NodeId> {
+        self.hit_trees(fragments, mirror, point)
+            .map(|(hit, properties)| hit_test_tree_all(&hit, &properties, point))
+            .unwrap_or_default()
     }
 
     fn set_drag_image(
@@ -513,8 +536,10 @@ impl Compositor {
     }
 
     /// Updates the frame's developer-overlay view for `now`. Returns whether
-    /// it changed and whether a flash is still fading.
-    fn latch_debug(&mut self, now: Instant) -> (bool, bool) {
+    /// it changed and whether a flash is still fading. A frame tick does it
+    /// with the rest of the latch; a caller that renders the current frame
+    /// without a tick (a screenshot of a paused document) does it alone.
+    pub fn latch_debug(&mut self, now: Instant) -> (bool, bool) {
         let mask = self.debug.get();
         let births = std::mem::take(&mut self.flash_births);
         if mask.contains(DebugOverlays::PAINT_FLASH) {

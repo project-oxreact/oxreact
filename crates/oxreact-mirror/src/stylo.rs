@@ -196,6 +196,9 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
             state.insert(flag);
         }
     }
+    if bits & JournalState::POPOVER_OPEN.bits() != 0 {
+        state.insert(ElementState::POPOVER_OPEN);
+    }
     if element.namespace == ns!(html) {
         let has = |name| {
             element

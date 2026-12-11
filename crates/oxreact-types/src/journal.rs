@@ -149,12 +149,14 @@ impl ElementState {
     pub const INVALID: Self = Self(1 << 11);
     /// Effective HTML contenteditable state, including inheritance.
     pub const EDITABLE: Self = Self(1 << 12);
-
     pub const MODAL: Self = Self(1 << 13);
     pub const TOPMOST_MODAL: Self = Self(1 << 14);
+    /// The element is a showing popover, so `:popover-open` matches it. The
+    /// engine also puts it in the top layer, after the popovers shown before.
+    pub const POPOVER_OPEN: Self = Self(1 << 15);
 
     pub const fn from_bits(bits: u32) -> Option<Self> {
-        if bits >> 15 == 0 {
+        if bits >> 16 == 0 {
             Some(Self(bits))
         } else {
             None

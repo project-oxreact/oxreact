@@ -26,6 +26,8 @@ mod canvas_font_tests;
 mod control_tests;
 #[path = "static_layout/images.rs"]
 mod image_tests;
+#[path = "static_layout/popover.rs"]
+mod popover_tests;
 #[path = "static_layout/queries.rs"]
 mod query_tests;
 #[path = "static_layout/scrollbars.rs"]

@@ -34,6 +34,8 @@ pub struct Document {
     sheets: BTreeMap<u32, Vec<Box<[u16]>>>,
     window_listeners: u8,
     focused: Option<NodeId>,
+    /// The next top-layer position to hand out.
+    top_layer_clock: u32,
     document_selection: Option<DocumentSelection>,
     scroll_commands: Vec<ScrollCommand>,
     image_sources: Vec<ImageSource>,
@@ -181,6 +183,9 @@ struct Element {
     inline: Vec<InlineDeclaration>,
     state: u32,
     state_mask: u32,
+    /// Where the element sits in the top layer: the popover-open states
+    /// numbered in the order they were turned on.
+    top_layer: Option<u32>,
     value: Option<Box<[u16]>>,
     text_edit: Option<Box<TextEdit>>,
     image_generation: u32,
@@ -325,6 +330,7 @@ impl Document {
             sheets: BTreeMap::new(),
             window_listeners: 0,
             focused: None,
+            top_layer_clock: 0,
             document_selection: None,
             scroll_commands: Vec::new(),
             image_sources: Vec::new(),

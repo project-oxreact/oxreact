@@ -47,6 +47,48 @@ pub(crate) fn overlay_chord(modifiers: ModifiersState, key: PhysicalKey) -> Opti
     Some(Chord::Toggle(DebugOverlays::NAMED[index].1))
 }
 
+/// The chord keys whose press the host took, until each one's release. A key
+/// the page never saw go down must not have its release delivered, and with
+/// the modifiers held a second digit can go down before the first comes up.
+#[derive(Debug, Default)]
+pub(crate) struct ChordKeys(Vec<KeyCode>);
+
+impl ChordKeys {
+    /// A key press. Returns the chord when it is one, and remembers the key
+    /// so its release is swallowed too. While an input method is composing,
+    /// the digit belongs to it and to the page, so nothing is a chord.
+    pub(crate) fn press(
+        &mut self,
+        modifiers: ModifiersState,
+        key: PhysicalKey,
+        composing: bool,
+    ) -> Option<Chord> {
+        if composing {
+            return None;
+        }
+        let chord = overlay_chord(modifiers, key)?;
+        if let PhysicalKey::Code(code) = key
+            && !self.0.contains(&code)
+        {
+            self.0.push(code);
+        }
+        Some(chord)
+    }
+
+    /// A key release. True when this key's press was swallowed, so its
+    /// release is too.
+    pub(crate) fn release(&mut self, key: PhysicalKey) -> bool {
+        let PhysicalKey::Code(code) = key else {
+            return false;
+        };
+        let Some(at) = self.0.iter().position(|held| *held == code) else {
+            return false;
+        };
+        self.0.swap_remove(at);
+        true
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct OverlayControl {
     state: Arc<DebugOverlayState>,
@@ -107,6 +149,49 @@ mod tests {
     const ALL_THREE: ModifiersState = ModifiersState::CONTROL
         .union(ModifiersState::ALT)
         .union(ModifiersState::SHIFT);
+
+    #[test]
+    fn every_swallowed_key_is_tracked_until_its_own_release() {
+        let mut keys = ChordKeys::default();
+        let one = PhysicalKey::Code(KeyCode::Digit1);
+        let two = PhysicalKey::Code(KeyCode::Digit2);
+        assert!(keys.press(ALL_THREE, one, false).is_some());
+        assert!(
+            keys.press(ALL_THREE, two, false).is_some(),
+            "overlapping chord"
+        );
+        assert!(keys.press(ALL_THREE, two, false).is_some(), "key repeat");
+        assert!(
+            keys.release(one),
+            "1's release was swallowed with its press"
+        );
+        assert!(keys.release(two));
+        assert!(!keys.release(two), "a release is swallowed once");
+        assert!(!keys.release(one));
+    }
+
+    #[test]
+    fn a_digit_pressed_while_composing_is_not_the_chord() {
+        let mut keys = ChordKeys::default();
+        let two = PhysicalKey::Code(KeyCode::Digit2);
+        assert_eq!(keys.press(ALL_THREE, two, true), None);
+        assert!(!keys.release(two), "the page saw this key go down");
+        // A key already swallowed when composition starts still has its
+        // release swallowed.
+        assert!(keys.press(ALL_THREE, two, false).is_some());
+        assert_eq!(keys.press(ALL_THREE, two, true), None);
+        assert!(keys.release(two));
+    }
+
+    #[test]
+    fn a_release_of_a_key_that_was_not_swallowed_goes_to_the_page() {
+        let mut keys = ChordKeys::default();
+        let one = PhysicalKey::Code(KeyCode::Digit1);
+        // Without the modifiers the press is the page's, so the release is.
+        assert!(keys.press(ModifiersState::empty(), one, false).is_none());
+        assert!(!keys.release(one));
+        assert!(!keys.release(PhysicalKey::Code(KeyCode::KeyA)));
+    }
 
     #[test]
     fn digits_one_to_seven_toggle_the_overlays_in_order_and_zero_clears() {

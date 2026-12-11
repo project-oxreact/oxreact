@@ -273,6 +273,15 @@ pub trait FramePainter {
         point: Point,
     ) -> Option<NodeId>;
 
+    /// Every element under the point, topmost first (`elementsFromPoint`).
+    /// Elements with `pointer-events: none` are not listed.
+    fn hit_test_all(
+        &self,
+        fragments: &FragmentTree,
+        mirror: &dyn MirrorRead,
+        point: Point,
+    ) -> Vec<NodeId>;
+
     /// Snapshot or clear the active in-page drag image overlay.
     fn set_drag_image(
         &mut self,

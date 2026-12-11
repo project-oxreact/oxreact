@@ -16,7 +16,7 @@ use winit::{
     dpi::PhysicalSize,
     event::{ElementState, Ime, WindowEvent},
     event_loop::ActiveEventLoop,
-    keyboard::{KeyCode, ModifiersState, PhysicalKey},
+    keyboard::ModifiersState,
     window::{Fullscreen, Window},
 };
 
@@ -108,9 +108,9 @@ pub(super) struct WindowState {
     occluded: bool,
     pub(super) shown: bool,
     modifiers: ModifiersState,
-    /// The digit whose press was the overlay chord, so its release is kept from
-    /// the page too.
-    swallowed_chord: Option<KeyCode>,
+    /// The digits whose press was the overlay chord, so their releases are kept
+    /// from the page too.
+    chord_keys: crate::overlay_control::ChordKeys,
 }
 
 impl WindowState {
@@ -159,7 +159,7 @@ impl WindowState {
             occluded: false,
             shown: false,
             modifiers: ModifiersState::empty(),
-            swallowed_chord: None,
+            chord_keys: Default::default(),
         };
         if cfg!(target_os = "macos") {
             state.start_key_decisions();
@@ -741,7 +741,7 @@ impl WindowState {
     /// stderr, and keeps the key from the page. Returns whether the key was
     /// the chord's, press or release.
     fn overlay_chord(&mut self, event: &WindowEvent) -> bool {
-        use crate::overlay_control::{Chord, overlay_chord};
+        use crate::overlay_control::Chord;
         let overlays = &self.threads.overlays;
         let WindowEvent::KeyboardInput { event: key, .. } = event else {
             return false;
@@ -751,12 +751,12 @@ impl WindowState {
         }
         match key.state {
             ElementState::Pressed => {
-                let Some(chord) = overlay_chord(self.modifiers, key.physical_key) else {
+                let Some(chord) =
+                    self.chord_keys
+                        .press(self.modifiers, key.physical_key, self.ime.composing())
+                else {
                     return false;
                 };
-                if let PhysicalKey::Code(code) = key.physical_key {
-                    self.swallowed_chord = Some(code);
-                }
                 if !key.repeat {
                     let mask = match chord {
                         Chord::Toggle(overlay) => overlays.toggle(overlay),
@@ -766,10 +766,7 @@ impl WindowState {
                 }
                 true
             }
-            ElementState::Released => {
-                matches!(key.physical_key, PhysicalKey::Code(code) if self.swallowed_chord == Some(code))
-                    && self.swallowed_chord.take().is_some()
-            }
+            ElementState::Released => self.chord_keys.release(key.physical_key),
         }
     }
 
