@@ -62,11 +62,13 @@ pub(crate) enum Request {
         frames: u32,
     },
     #[serde(rename = "frame.nextPresented")]
-    NextPresented(NextPresented),
+    NextPresented(EmptyParams),
     #[serde(rename = "frame.screenshot")]
     Screenshot { path: Option<PathBuf> },
     #[serde(rename = "memory.sample")]
     MemorySample {},
+    #[serde(rename = "a11y.dump")]
+    AccessibilityDump(EmptyParams),
     #[serde(rename = "dom.eval")]
     Eval { script: String },
     #[serde(rename = "dom.queryRect")]
@@ -184,7 +186,7 @@ where
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct NextPresented {}
+pub(crate) struct EmptyParams {}
 
 fn default_idle_frames() -> u32 {
     2
@@ -324,6 +326,7 @@ pub(crate) enum Reply {
         gpu: Value,
         heap: mpsc::Receiver<Value>,
     },
+    AccessibilityDump(mpsc::Receiver<Result<Value, DocumentError>>),
     Rect(mpsc::Receiver<Result<Option<Rect>, DocumentError>>),
     Screenshot {
         size: [u32; 2],
@@ -343,6 +346,9 @@ impl Reply {
                 Ok(json!({ "value": value }))
             }
             Self::Memory { gpu, heap } => Ok(json!({ "gpu": gpu, "v8": receive(heap)? })),
+            Self::AccessibilityDump(receiver) => {
+                receive(receiver)?.map_err(|error| failure("DocumentError", error))
+            }
             Self::Rect(receiver) => {
                 let rect = receive(receiver)?.map_err(|error| failure("DocumentError", error))?;
                 let rect = rect.map(|rect| {
@@ -492,6 +498,13 @@ pub(crate) fn dom_task(
     use oxreact_js::document::DocumentTask;
 
     let (task, reply) = match request {
+        Request::AccessibilityDump(_) => {
+            let (reply, receiver) = mpsc::channel();
+            (
+                DocumentTask::AccessibilityDump(reply),
+                Reply::AccessibilityDump(receiver),
+            )
+        }
         Request::Eval { script } => {
             let (reply, receiver) = mpsc::channel();
             (DocumentTask::Eval { script, reply }, Reply::Eval(receiver))
@@ -624,6 +637,7 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
             | "frame.waitIdle"
             | "frame.nextPresented"
             | "frame.screenshot"
+            | "a11y.dump"
             | "dom.eval"
             | "dom.queryRect"
             | "clipboard.write"

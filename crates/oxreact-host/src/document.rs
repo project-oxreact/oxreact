@@ -640,6 +640,53 @@ mod tests {
     }
 
     #[test]
+    fn accessibility_publication_follows_window_activation_and_node_lifetime() {
+        use oxreact_types::a11y::{
+            FullOrDelta,
+            accesskit::{Action, ActionRequest, Role, TreeId},
+        };
+        let pack = fixture_pack();
+        let (_service, mut runner, _, tick) = test_runner(&pack, FrameDemand::new(|| {}));
+        let (send, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| send.send(update).unwrap());
+        runner.eval("const b=document.createElement('button'); b.textContent='Save'; document.body.appendChild(b); b.focus()").unwrap();
+        runner.frame(tick).unwrap();
+        assert!(updates.try_recv().is_err());
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let full = updates.try_recv().unwrap();
+        assert!(full.follows(1, None));
+        let (id, button) = full
+            .update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Save"))
+            .unwrap();
+        assert_eq!(full.update.focus, *id);
+        assert!(button.bounds().unwrap().width() > 0.);
+        let click = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: None,
+        };
+        assert!(runner.resolve_accessibility_action(1, &click).is_some());
+        runner.eval("b.remove()").unwrap();
+        runner.frame(tick).unwrap();
+        let delta = updates.try_recv().unwrap();
+        assert!(delta.follows(1, Some(0)));
+        assert!(runner.resolve_accessibility_action(1, &click).is_none());
+        runner.activate_accessibility(2);
+        runner.deactivate_accessibility(1);
+        runner.frame(tick).unwrap();
+        assert_eq!(updates.try_recv().unwrap().kind, FullOrDelta::Full);
+        runner.deactivate_accessibility(2);
+        runner.eval("document.body.appendChild(b)").unwrap();
+        runner.frame(tick).unwrap();
+        assert!(updates.try_recv().is_err());
+    }
+
+    #[test]
     fn paint_follows_frame_focus_and_native_activation_without_a_journal_edit() {
         use oxreact_types::{DocumentId, render::FrameFocus};
         let pack = fixture_pack();
