@@ -1442,8 +1442,8 @@ export const popoverHooks = {
   pointer(_document: Document, _type: "pointerdown" | "pointerup", _target: Node): void {},
   /** The `popover` or `popovertarget` attribute of an element changed. */
   attributeChanged(_element: HTMLElement, _name: string): void {},
-  /** A dialog is about to open as a modal: a showing popover dialog cannot, and the auto popovers close. */
-  modalOpening(_dialog: HTMLDialogElement): void {},
+  /** A dialog is about to open: a showing popover dialog cannot open as a modal, and the popovers it is not inside close. */
+  dialogOpening(_dialog: HTMLDialogElement, _modal: boolean): void {},
 };
 
 /** Whether the element is a dialog that is open as a modal, on top of the document's other content. */
@@ -2600,7 +2600,7 @@ export class HTMLDialogElement extends HTMLElement {
       return;
     }
     if (modal && !this.isConnected) fail("InvalidStateError", "A modal dialog must be connected");
-    if (modal) popoverHooks.modalOpening(this);
+    popoverHooks.dialogOpening(this, modal);
     this.#previous = focusedElement(this.ownerDocument);
     this.open = true;
     if (modal) {

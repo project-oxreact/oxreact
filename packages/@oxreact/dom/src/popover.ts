@@ -139,7 +139,7 @@ function remove<T>(list: T[], item: T): void {
   if (index !== -1) list.splice(index, 1);
 }
 
-function hideStackUntil(endpoint: HTMLElement | Document, list: HTMLElement[], focusPrevious: boolean, fireEvents: boolean): void {
+function hideStackUntil(endpoint: HTMLElement | Document, list: HTMLElement[], focusPrevious: boolean, fireEvents: boolean, cascade = true): void {
   let previous: HTMLElement | null = null;
   for (;;) {
     let last: HTMLElement | null = null;
@@ -155,7 +155,7 @@ function hideStackUntil(endpoint: HTMLElement | Document, list: HTMLElement[], f
       return;
     }
     previous = last;
-    hide(last, focusPrevious, fireEvents, false, null, null);
+    hide(last, focusPrevious, fireEvents, false, null, null, cascade);
     const repeat = !isHTMLElement(endpoint) ? list.length > 0 : list.includes(endpoint) && list[list.length - 1] !== endpoint;
     if (!repeat) return;
   }
@@ -262,7 +262,7 @@ function show(element: HTMLElement, throwExceptions: boolean, invoker: HTMLEleme
 
 function hide(
   element: HTMLElement, focusPrevious: boolean, fireEvents: boolean, throwExceptions: boolean,
-  expectedDocument: Document | null, source: HTMLElement | null,
+  expectedDocument: Document | null, source: HTMLElement | null, cascade = true,
 ): void {
   if (!valid(element, true, throwExceptions, expectedDocument)) return;
   const document = element.ownerDocument;
@@ -272,7 +272,8 @@ function hide(
   const cleanup = (): void => { if (!nested) state.busy = false; };
   const popovers = popoversOf(document);
   try {
-    if (state.type === "auto" || state.type === "hint") hideAllUntil(element, focusPrevious, fireEvents);
+    // Hiding an auto popover closes what was opened above it, hints included, unless told otherwise.
+    if (cascade && (state.type === "auto" || state.type === "hint")) hideAllUntil(element, focusPrevious, fireEvents);
     if (!valid(element, true, throwExceptions, document)) return;
     const wasTopAuto = popovers.auto[popovers.auto.length - 1] === element;
     const wasTopHint = popovers.hint[popovers.hint.length - 1] === element;
@@ -356,10 +357,22 @@ function stackedAbove(popover: HTMLElement): HTMLElement[] {
   return popovers.hint.slice(index + 1);
 }
 
-popoverHooks.modalOpening = (dialog: HTMLDialogElement): void => {
-  if (states.get(dialog)?.showing) fail("InvalidStateError", "The dialog is showing as a popover and cannot be opened as a modal.");
-  // Everything the modal could be dismissed by light dismiss closes first; manual popovers stay.
-  hideAllUntil(dialog.ownerDocument, true, true);
+popoverHooks.dialogOpening = (dialog: HTMLDialogElement, modal: boolean): void => {
+  if (modal && states.get(dialog)?.showing) fail("InvalidStateError", "The dialog is showing as a popover and cannot be opened as a modal.");
+  // The popovers the dialog sits inside stay; the rest close, manual ones aside.
+  // Each stack has its own endpoint: hints above the hint it is in, autos above its auto ancestor.
+  const popovers = documents.get(dialog.ownerDocument);
+  if (popovers === undefined || popovers.auto.length + popovers.hint.length === 0) return;
+  const document = dialog.ownerDocument;
+  const hint = topmostAncestor(dialog, popovers.hint, null, false);
+  hideStackUntil(hint ?? document, popovers.hint, false, true);
+  // An auto popover can hold the hint the dialog is in, so that chain counts too.
+  const autos = [topmostAncestor(dialog, popovers.auto, null, false),
+    hint === null ? null : topmostAncestor(hint, popovers.auto, stateOf(hint).invoker, false)];
+  const auto = autos.reduce((top, next) =>
+    next !== null && (top === null || popovers.auto.indexOf(next) > popovers.auto.indexOf(top)) ? next : top, null);
+  // The hints that stay belong to the dialog's own chain, so closing an auto popover does not close them.
+  hideStackUntil(auto ?? document, popovers.auto, false, true, false);
 };
 
 popoverHooks.closeRequest = (document: Document): void => {

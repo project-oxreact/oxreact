@@ -451,3 +451,60 @@ test("light dismiss runs after mouseup and before click", async () => {
   pointer("pointerup", 0);
   assert.deepEqual(seen, ["pointerdown", "mousedown", "pointerup", "mouseup", "beforetoggle closed", "click"]);
 });
+
+test("show() also hides the popovers, and a dialog inside a popover keeps its ancestors", () => {
+  const { make, document } = page();
+  const outer = make({ popover: "auto" });
+  const nested = make({ popover: "auto" });
+  const dialog = make({}, outer, "dialog");
+  const open = element => element.togglePopover() === false ? (element.showPopover(), true) : (element.hidePopover(), false);
+  const reset = () => { for (const popover of [outer, nested]) { try { popover.hidePopover(); } catch {} } dialog.close(); };
+
+  for (const modal of [false, true]) {
+    const label = modal ? "showModal" : "show";
+    outer.showPopover();
+    nested.showPopover({ source: make({}, outer, "button") });
+    modal ? dialog.showModal() : dialog.show();
+    assert.equal(open(outer), true, `${label}() inside a popover leaves it showing`);
+    assert.equal(open(nested), false, `${label}() hides the popover above its ancestor`);
+    reset();
+  }
+
+  const lone = make({}, document.body, "dialog");
+  for (const modal of [false, true]) {
+    outer.showPopover();
+    nested.showPopover({ source: make({}, outer, "button") });
+    modal ? lone.showModal() : lone.show();
+    assert.equal(open(outer), false, `a dialog outside every popover hides them all, ${modal ? "modal" : "non-modal"}`);
+    assert.equal(open(nested), false);
+    lone.close();
+  }
+});
+
+test("a dialog inside a hint popover keeps the hint; one outside closes it", () => {
+  const { make, document } = page();
+  const hint = make({ popover: "hint" });
+  const dialog = make({}, hint, "dialog");
+  const auto = make({ popover: "auto" });
+  auto.showPopover();
+  hint.showPopover();
+  dialog.showModal();
+  assert.equal(hint.togglePopover(), false, "the hint is still showing");
+  assert.equal(auto.togglePopover(), true, "the auto popover it is not inside closed (this reopens it)");
+  auto.hidePopover();
+  dialog.close();
+  make({}, document.body, "dialog").show();
+  assert.equal(hint.togglePopover(), true, "a dialog outside it closed the hint (this reopens it)");
+});
+
+test("a dialog in a hint in an auto popover keeps the whole chain", () => {
+  const { make } = page();
+  const auto = make({ popover: "auto" });
+  const hint = make({ popover: "hint" }, auto);
+  const dialog = make({}, hint, "dialog");
+  auto.showPopover();
+  hint.showPopover();
+  dialog.showModal();
+  assert.equal(hint.togglePopover(), false, "the hint is showing");
+  assert.equal(auto.togglePopover(), false, "so is the auto popover that holds it");
+});
