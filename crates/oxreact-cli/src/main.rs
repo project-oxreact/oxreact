@@ -131,6 +131,17 @@ struct DevArgs {
     /// Ctrl+Alt+Shift with 1 to 7 toggles them and 0 clears them
     #[arg(long = "debug-overlays", value_name = "LIST")]
     debug_overlays: Option<String>,
+    /// Connect React DevTools: run `npx react-devtools` (the same version as
+    /// react-devtools-core, installed in the app) and give HOST:PORT only if
+    /// it is not 127.0.0.1:8097. `OXREACT_REACT_DEVTOOLS` does the same
+    #[arg(
+        long = "react-devtools",
+        value_name = "HOST:PORT",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = ""
+    )]
+    react_devtools: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -420,6 +431,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     .map(DevInspector::Listen)
                     .or_else(|| args.inspect_brk.map(DevInspector::Break)),
                 debug_overlays: args.debug_overlays,
+                react_devtools: args.react_devtools.or_else(|| {
+                    std::env::var("OXREACT_REACT_DEVTOOLS")
+                        .ok()
+                        .filter(|value| !value.trim().is_empty())
+                }),
             })?;
             if args.prepare_only {
                 println!(
