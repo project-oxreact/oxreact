@@ -713,6 +713,47 @@ mod tests {
     }
 
     #[test]
+    fn title_only_updates_rename_the_window_and_survive_reactivation() {
+        use oxreact_types::a11y::accesskit::Role;
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (send, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| send.send(update).unwrap());
+        runner.eval("document.title='Document title'").unwrap();
+        runner.set_accessibility_title("Native window".into());
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let full = updates.try_recv().unwrap().update;
+        let label = |role| {
+            full.nodes
+                .iter()
+                .find(|(_, n)| n.role() == role)
+                .unwrap()
+                .1
+                .label()
+        };
+        assert_eq!(label(Role::RootWebArea), Some("Document title"));
+        assert_eq!(label(Role::Window), Some("Native window"));
+        runner.set_accessibility_title("Renamed".into());
+        runner.frame(tick).unwrap();
+        let delta = updates.try_recv().unwrap().update;
+        assert_eq!(delta.nodes.len(), 1);
+        assert_eq!(delta.nodes[0].1.label(), Some("Renamed"));
+        runner.deactivate_accessibility(1);
+        runner.activate_accessibility(2);
+        runner.frame(tick).unwrap();
+        assert!(
+            updates
+                .try_recv()
+                .unwrap()
+                .update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Window && n.label() == Some("Renamed"))
+        );
+    }
+
+    #[test]
     fn actions_recheck_connected_targets_and_frame_owners_before_publication() {
         use oxreact_types::a11y::accesskit::{Action, ActionRequest, TreeId};
         let pack = fixture_pack();
