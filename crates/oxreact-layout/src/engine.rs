@@ -997,37 +997,60 @@ impl DocumentEngine for StaticDocument<'_> {
             .document
             .take_accessibility_changes()
             .unwrap_or_default();
-        let localized = cache.only_field_layout
-            && !changes.outside_text_edit
-            && !changes.nodes.is_empty()
-            && changes.nodes.iter().all(|&node| {
-                self.document.html_element(node) == Some("textarea")
-                    && self.layout.editing.contains_key(&node)
-                    && cache.semantics.independent_field(&self.document, node)
-            });
-        let mut tree = if localized && let Some(mut tree) = cache.previous.take() {
-            crate::accessibility::patch_fields(
-                &mut tree,
-                &changes.nodes,
-                id,
-                ids,
-                &self.geometry(),
-                &self.layout,
-            )?;
-            cache.semantics.apply_changes(changes);
-            cache.semantics.invalidate(&self.document);
-            tree
-        } else {
-            cache.semantics.apply_changes(changes);
-            self.build_accessibility(id, ids, Some(&mut cache.semantics))?
-        };
-        // TreeUpdate order is immaterial; the children's order is semantic.
-        // Canonicalize both paths for stable dumps and full-build comparisons.
+        cache.semantics.apply_changes(changes);
+        let mut tree = self.build_accessibility(id, ids, Some(&mut cache.semantics))?;
         tree.nodes.sort_unstable_by_key(|p| p.0);
+        cache.fields.clear();
+        for (ax_id, node) in &tree.nodes {
+            if let Some(oxreact_types::a11y::A11yNode::Dom(owner)) =
+                ids.resolve(oxreact_types::a11y::accesskit::TreeId::ROOT, *ax_id)
+                && self.document.html_element(owner.node) == Some("textarea")
+                && self.layout.editing.contains_key(&owner.node)
+            {
+                cache.fields.insert(owner.node, (*ax_id, node.clone()));
+            }
+        }
         cache.only_field_layout = true;
-        cache.previous = Some(tree.clone());
         self.accessibility = Some(cache);
         Ok(tree)
+    }
+
+    fn accessibility_field_patch(
+        &mut self,
+        id: oxreact_types::DocumentId,
+        ids: &mut oxreact_types::a11y::A11yNodeIds,
+    ) -> Result<Option<oxreact_types::a11y::A11yFieldPatch>, EngineError> {
+        let Some(cache) = &self.accessibility else {
+            return Ok(None);
+        };
+        let Some(changes) = self.document.accessibility_changes() else {
+            return Ok(None);
+        };
+        if !cache.only_field_layout
+            || changes.outside_text_edit
+            || changes.nodes.is_empty()
+            || !changes.nodes.iter().all(|&node| {
+                cache.fields.contains_key(&node)
+                    && self.layout.editing.contains_key(&node)
+                    && cache.semantics.independent_field(&self.document, node)
+            })
+        {
+            return Ok(None);
+        }
+        let mut cache = self.accessibility.take().unwrap();
+        let changes = self.document.take_accessibility_changes().unwrap();
+        let patch = crate::accessibility::patch_fields(
+            &mut cache.fields,
+            &changes.nodes,
+            id,
+            ids,
+            &self.geometry(),
+            &self.layout,
+        )?;
+        cache.semantics.apply_changes(changes);
+        cache.semantics.invalidate(&self.document);
+        self.accessibility = Some(cache);
+        Ok(Some(patch))
     }
 
     fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {

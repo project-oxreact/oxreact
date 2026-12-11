@@ -1387,3 +1387,72 @@ fn accessible_preedit_uses_visual_caret_and_committed_source_offsets() {
         }
     }
 }
+
+#[test]
+fn local_field_projection_in_a_ten_thousand_node_document() {
+    use oxreact_types::{DocumentId, a11y::A11yNodeIds};
+    let mut f = Fixture::new("textarea{width:100px;height:40px}");
+    let field = f.element(BODY, "textarea", &[]);
+    let ns = f.ns;
+    let tag = f
+        .journal
+        .intern(
+            oxreact_types::journal::AtomKind::Tag,
+            &"span".encode_utf16().collect::<Vec<_>>(),
+        )
+        .unwrap();
+    let pack = f.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut children = BatchWriter::new();
+    for id in 100..10_100 {
+        children
+            .record(Opcode::CreateElement, 0, id, tag, ns)
+            .unwrap();
+        children.record(Opcode::Insert, 0, BODY, id, 0).unwrap();
+    }
+    apply(&mut engine, &mut journal, children);
+    let mut ids = A11yNodeIds::default();
+    let doc = DocumentId::ROOT;
+    engine.update_layout(&frame()).unwrap();
+    let initial = engine.project_accessibility(doc, &mut ids).unwrap();
+    assert!(initial.nodes.len() >= 10_000);
+    let mut accumulated: std::collections::BTreeMap<_, _> = initial.nodes.into_iter().collect();
+    for value in ["Edited", "two\nlines", ""] {
+        let mut w = BatchWriter::new();
+        w.record(Opcode::SetValue, 0, field, value, 0).unwrap();
+        apply(&mut engine, &mut journal, w);
+        engine.update_layout(&frame()).unwrap();
+        let start = Instant::now();
+        let changed = engine
+            .accessibility_field_patch(doc, &mut ids)
+            .unwrap()
+            .unwrap();
+        eprintln!(
+            "local textarea projection: {:?}, {} nodes",
+            start.elapsed(),
+            changed.nodes.len()
+        );
+        assert!((2..=4).contains(&changed.nodes.len()));
+        for id in changed.retired {
+            assert!(accumulated.remove(&id).is_some());
+        }
+        accumulated.extend(changed.nodes);
+        let fresh = engine.accessibility_document(doc, &mut ids).unwrap();
+        assert_eq!(accumulated, fresh.nodes.into_iter().collect());
+        assert!(!engine.accessibility_dirty());
+    }
+    let mut w = BatchWriter::new();
+    w.record(Opcode::Remove, 0, BODY, field, 0).unwrap();
+    apply(&mut engine, &mut journal, w);
+    engine.update_layout(&frame()).unwrap();
+    assert!(
+        engine
+            .accessibility_field_patch(doc, &mut ids)
+            .unwrap()
+            .is_none()
+    );
+    assert!(engine.accessibility_dirty());
+}

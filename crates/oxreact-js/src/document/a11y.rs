@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::mpsc::Sender};
 
 use oxreact_types::{
     a11y::{
-        A11yNode, A11yNodeIds, A11yUpdate, AccessibleDocument, FullOrDelta,
+        A11yFieldPatch, A11yNode, A11yNodeIds, A11yUpdate, AccessibleDocument, FullOrDelta,
         accesskit::{self as ax, ActionRequest, Node, NodeId, TreeId, TreeInfo, TreeUpdate},
     },
     render::FrameTick,
@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use super::a11y_plane::Plane;
 use super::{DocumentError, DocumentRunner, setup, with_bridge};
-use crate::context_slots::ContextKey;
 use oxreact_types::{DocumentId, DocumentNode, Rect};
 
 pub(super) type DumpReply = Sender<Result<Value, DocumentError>>;
@@ -24,7 +23,26 @@ struct WindowLayout {
     inset: f32,
     focused: DocumentId,
     menu: Option<DocumentId>,
-    children: BTreeMap<DocumentNode, ContextKey>,
+    children: BTreeMap<DocumentNode, FrameLocation>,
+}
+
+#[derive(PartialEq)]
+struct FrameLocation {
+    index: usize,
+    // A replacement realm may occupy the same vector index.
+    generation: u64,
+}
+
+fn frame_locations(
+    children: impl Iterator<Item = Option<(DocumentNode, u64)>>,
+) -> BTreeMap<DocumentNode, FrameLocation> {
+    children
+        .enumerate()
+        .filter_map(|(index, child)| {
+            let (owner, generation) = child?;
+            Some((owner, FrameLocation { index, generation }))
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -34,7 +52,7 @@ pub(super) struct Accessibility {
     epoch: Option<u64>,
     sequence: Option<u64>,
     previous: BTreeMap<NodeId, Node>,
-    documents: std::collections::BTreeSet<DocumentId>,
+    documents: BTreeMap<DocumentId, Plane>,
     focus: Option<NodeId>,
     viewport: Option<WindowLayout>,
     sink: Option<Box<dyn Fn(A11yUpdate)>>,
@@ -59,9 +77,9 @@ impl Accessibility {
     }
 
     fn publish(&mut self, mut update: TreeUpdate, epoch: u64) -> Result<(), DocumentError> {
-        let Some(sink) = &self.sink else {
+        if self.sink.is_none() {
             return Ok(());
-        };
+        }
         let mut changed = Vec::new();
         let mut next = BTreeMap::new();
         for (id, node) in update.nodes.drain(..) {
@@ -76,7 +94,15 @@ impl Accessibility {
             }
         }
         self.previous = next;
-        if changed.is_empty() && self.focus == Some(update.focus) {
+        update.nodes = changed;
+        self.send_update(update, epoch)
+    }
+
+    fn send_update(&mut self, mut update: TreeUpdate, epoch: u64) -> Result<(), DocumentError> {
+        let Some(sink) = &self.sink else {
+            return Ok(());
+        };
+        if update.nodes.is_empty() && self.focus == Some(update.focus) {
             return Ok(());
         }
         let (sequence, kind) = match self.sequence {
@@ -93,7 +119,6 @@ impl Accessibility {
         };
         self.sequence = Some(sequence);
         self.focus = Some(update.focus);
-        update.nodes = changed;
         sink(A11yUpdate {
             epoch,
             sequence,
@@ -249,6 +274,80 @@ impl DocumentRunner<'_> {
         }
     }
 
+    /// With unchanged frame placement and focus, independent textarea edits
+    /// cannot change frame ownership, root metadata or other documents' nodes.
+    fn publish_field_edits(&mut self, epoch: u64, tick: &FrameTick) -> Result<bool, DocumentError> {
+        let start = self.accessibility.timings.then(std::time::Instant::now);
+        let mut patches = Vec::new();
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            let document = realm.document_id;
+            let Some(&plane) = self.accessibility.documents.get(&document) else {
+                continue;
+            };
+            let patch = self
+                .isolate
+                .enter(realm, |scope, _| {
+                    with_bridge(scope, |b| {
+                        if b.engine.accessibility_dirty() {
+                            b.engine
+                                .accessibility_field_patch(document, &mut self.accessibility.ids)
+                        } else {
+                            Ok(Some(A11yFieldPatch::default()))
+                        }
+                    })
+                })
+                .map_err(DocumentError::Engine)?;
+            // Earlier realms may have consumed a local edit. The full build
+            // samples every realm before changing the published map.
+            let Some(patch) = patch else { return Ok(false) };
+            if !patch.nodes.is_empty() {
+                patches.push((plane, patch));
+            }
+        }
+        if patches.is_empty() {
+            return Ok(true);
+        }
+        let before = self.accessibility.sequence;
+        let mut changed = Vec::new();
+        for (plane, A11yFieldPatch { nodes, retired }) in patches {
+            for id in retired {
+                self.accessibility.previous.remove(&id);
+            }
+            for (id, mut node) in nodes {
+                transform_node(&mut node, plane);
+                if self.accessibility.previous.get(&id) != Some(&node) {
+                    self.accessibility.previous.insert(id, node.clone());
+                    changed.push((id, node));
+                }
+            }
+        }
+        if !changed.is_empty() {
+            let focus = self
+                .accessibility
+                .focus
+                .ok_or_else(|| setup("accessibility field patch before baseline"))?;
+            self.accessibility.send_update(
+                TreeUpdate {
+                    nodes: changed,
+                    tree: None,
+                    tree_id: TreeId::ROOT,
+                    focus,
+                },
+                epoch,
+            )?;
+        }
+        if let Some(start) = start {
+            eprintln!(
+                "oxreact-accessibility frame={} projection_us={} nodes={} published={}",
+                tick.sequence,
+                start.elapsed().as_micros(),
+                self.accessibility.previous.len(),
+                before != self.accessibility.sequence
+            );
+        }
+        Ok(true)
+    }
+
     pub(super) fn accessibility_checkpoint(
         &mut self,
         tick: &FrameTick,
@@ -264,31 +363,21 @@ impl DocumentRunner<'_> {
             inset,
             menu,
             focused,
-            children: self
-                .children
-                .iter()
-                .filter_map(|realm| {
-                    Some((
-                        self.isolate
-                            .frames
-                            .as_ref()?
-                            .accessibility_owner(realm.key)?,
-                        realm.key,
-                    ))
-                })
-                .collect(),
+            children: frame_locations(self.children.iter().map(|realm| {
+                Some((
+                    self.isolate
+                        .frames
+                        .as_ref()?
+                        .accessibility_owner(realm.key)?,
+                    realm.key.generation(),
+                ))
+            })),
         };
-        if self.accessibility.epoch.is_some()
+        if let Some(epoch) = self.accessibility.epoch
             && self.accessibility.dumps.is_empty()
             && self.accessibility.viewport.as_ref() == Some(&layout)
-            && !std::iter::once(&mut self.realm)
-                .chain(&mut self.children)
-                .filter(|realm| self.accessibility.documents.contains(&realm.document_id))
-                .any(|realm| {
-                    self.isolate.enter(realm, |scope, _| {
-                        with_bridge(scope, |b| b.engine.accessibility_dirty())
-                    })
-                })
+            && self.accessibility.sequence.is_some()
+            && self.publish_field_edits(epoch, tick)?
         {
             return Ok(());
         }
@@ -311,34 +400,32 @@ impl DocumentRunner<'_> {
         let mut nodes = Vec::new();
         let mut live_relevant = BTreeMap::new();
         let mut focus = None;
-        let mut documents = std::collections::BTreeSet::new();
+        let mut documents = BTreeMap::new();
         let app = (
-            self.realm.key,
+            None,
             None,
             Plane::inset(inset),
             Rect::new(0., 0., width, height - inset),
         );
         let mut pending = Vec::new();
-        if let Some(menu) = menu.and_then(|id| self.children.iter().find(|r| r.document_id == id)) {
+        if let Some(menu) =
+            menu.and_then(|id| self.children.iter().position(|r| r.document_id == id))
+        {
             pending.push((
-                menu.key,
+                Some(menu),
                 None,
                 Plane::inset(0.),
                 Rect::new(0., 0., width, height),
             ));
         }
         pending.push(app);
-        while let Some((key, owner_index, plane, viewport)) = pending.pop() {
-            let realm = if key == self.realm.key {
-                &mut self.realm
-            } else {
-                let Some(realm) = self.children.iter_mut().find(|r| r.key == key) else {
-                    continue;
-                };
-                realm
+        while let Some((child_index, owner_index, plane, viewport)) = pending.pop() {
+            let realm = match child_index {
+                Some(i) => &mut self.children[i],
+                None => &mut self.realm,
             };
             let document = realm.document_id;
-            documents.insert(document);
+            documents.insert(document, plane);
             let AccessibleDocument {
                 root,
                 focus: local_focus,
@@ -356,7 +443,7 @@ impl DocumentRunner<'_> {
                     })
                 })
                 .map_err(DocumentError::Engine)?;
-            if key == app.0
+            if child_index.is_none()
                 && let Some(title) = self.accessibility.title.as_deref().or_else(|| {
                     local
                         .iter()
@@ -387,22 +474,7 @@ impl DocumentRunner<'_> {
                     ));
                     node.set_clips_children();
                 }
-                if node.role() == ax::Role::TextRun
-                    && let Some(affine) = plane.affine()
-                {
-                    let local = node.transform().copied().unwrap_or(ax::Affine::IDENTITY);
-                    node.set_transform(affine * local);
-                } else if let Some(rect) = node.bounds() {
-                    let local = node
-                        .transform()
-                        .map_or(rect, |t| t.transform_rect_bbox(rect));
-                    node.clear_transform();
-                    if let Some(rect) = plane.rect(local) {
-                        node.set_bounds(rect);
-                    } else {
-                        node.clear_bounds();
-                    }
-                }
+                transform_node(node, plane);
                 if layout.children.is_empty() {
                     continue;
                 }
@@ -419,7 +491,7 @@ impl DocumentRunner<'_> {
                     && let Some(view) = embedding.viewport
                 {
                     pending.push((
-                        *child,
+                        Some(child.index),
                         Some(start + i),
                         plane.embed(embedding.to_parent),
                         view,
@@ -456,8 +528,11 @@ impl DocumentRunner<'_> {
                 );
             }
             for realm in &mut self.children {
-                if self.accessibility.documents.contains(&realm.document_id)
-                    && !documents.contains(&realm.document_id)
+                if self
+                    .accessibility
+                    .documents
+                    .contains_key(&realm.document_id)
+                    && !documents.contains_key(&realm.document_id)
                 {
                     self.isolate.enter(realm, |scope, _| {
                         with_bridge(scope, |b| b.engine.clear_accessibility_cache())
@@ -468,6 +543,25 @@ impl DocumentRunner<'_> {
             self.accessibility.viewport = Some(layout);
         }
         Ok(())
+    }
+}
+
+fn transform_node(node: &mut Node, plane: Plane) {
+    if node.role() == ax::Role::TextRun
+        && let Some(affine) = plane.affine()
+    {
+        let local = node.transform().copied().unwrap_or(ax::Affine::IDENTITY);
+        node.set_transform(affine * local);
+    } else if let Some(rect) = node.bounds() {
+        let local = node
+            .transform()
+            .map_or(rect, |t| t.transform_rect_bbox(rect));
+        node.clear_transform();
+        if let Some(rect) = plane.rect(local) {
+            node.set_bounds(rect);
+        } else {
+            node.clear_bounds();
+        }
     }
 }
 
@@ -560,4 +654,24 @@ fn dump(update: &TreeUpdate, live_relevant: &BTreeMap<NodeId, String>) -> Value 
         );
     }
     json!({"root":root.0.to_string(), "focus":update.focus.0.to_string(),"nodes":nodes})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ten_thousand_sibling_frames_resolve_to_the_original_realm_indices() {
+        let owner = |i| DocumentId::ROOT.node(oxreact_types::NodeId::from_raw(i as u32 + 1));
+        let realms: Vec<_> = (0..10_001)
+            .map(|i| (i != 2).then_some((owner(i), 50_000 - i as u64)))
+            .collect();
+        let start = std::time::Instant::now();
+        let locations = frame_locations(realms.iter().copied());
+        assert_eq!(locations.len(), 10_000);
+        for (frame, loc) in locations {
+            assert_eq!(realms[loc.index], Some((frame, loc.generation)));
+        }
+        eprintln!("10k frame indices and lookups: {:?}", start.elapsed());
+    }
 }
