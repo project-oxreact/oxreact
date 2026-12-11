@@ -530,6 +530,8 @@ pub enum Query<'a> {
         mode: SelectMode,
     },
     ElementFromPoint(Point),
+    /// Every element under the point, topmost first (`elementsFromPoint`).
+    ElementsFromPoint(Point),
     SvgBBox(NodeId),
     SvgComputedTextLength(NodeId),
     FocusScroll(NodeId),

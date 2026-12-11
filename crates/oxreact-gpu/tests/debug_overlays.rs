@@ -218,7 +218,11 @@ impl Scene {
             frame,
             publication: None,
             drag_overlay: None,
-            debug: debug.map(Arc::new),
+            // The compositor latches a view with the mask on every frame, and the
+            // page's layout items are drawn only while that view has them on.
+            debug: debug
+                .or_else(|| (!overlays.is_empty()).then(|| view(overlays)))
+                .map(Arc::new),
         }
     }
 }

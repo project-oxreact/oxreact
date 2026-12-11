@@ -781,3 +781,26 @@ fn changing_editability_restyles_read_write_and_read_only_selectors() {
         assert_eq!(width(&doc, CHILD), width_px);
     }
 }
+
+#[test]
+fn changing_the_popover_state_restyles_popover_open_selectors() {
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    let media = screen(800.0, 600.0, 1.0);
+    let bit = oxreact_types::journal::ElementState::POPOVER_OPEN.bits();
+    let sheet = ".card span { width: 37px !important } .card span:popover-open { width: 51px !important } .card span:not(:popover-open) { height: 9px !important }";
+    doc.apply_journal(
+        &mut decoder,
+        &batch_bytes(&[record(Opcode::SetText, CSS, 0, 0)], &[sheet]),
+    )
+    .unwrap();
+    for (value, width_px) in [(0, 37.), (bit, 51.), (0, 37.)] {
+        doc.apply_journal(
+            &mut decoder,
+            &batch_bytes(&[record(Opcode::SetState, CHILD, value, bit)], &[]),
+        )
+        .unwrap();
+        cascade.update(&mut doc, media.clone()).unwrap();
+        assert_eq!(width(&doc, CHILD), width_px);
+    }
+}

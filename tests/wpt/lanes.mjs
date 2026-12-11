@@ -355,7 +355,8 @@ export async function runVendorHarness({ cases, expected, vendorRoot, timeoutMs,
 }
 
 export function stageVendorPages(vendorRoot, cases) {
-  const dirs = new Set(["resources", "common", "css", "fonts", "images"]);
+  // `close-watcher` and `shadow-dom` hold helper scripts the popover pages load by absolute path.
+  const dirs = new Set(["resources", "common", "css", "fonts", "images", "close-watcher", "shadow-dom"]);
   for (const id of cases) dirs.add(splitCase(id).file.split("/")[0]);
   return (work) => {
     const root = path.join(work, "vendor");

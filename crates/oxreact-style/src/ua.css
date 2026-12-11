@@ -12,6 +12,24 @@ noscript { display: none !important; }
 slot { display: contents; }
 [hidden]:not([hidden="until-found"]), input[type=hidden] { display: none; }
 
+/* The Popover API's defaults, as the HTML rendering section gives them: a
+   showing popover is a fixed box centered in the viewport, and a closed one
+   is not rendered. */
+[popover] {
+  position: fixed; inset: 0; width: fit-content; height: fit-content;
+  margin: auto; border: solid; padding: .25em; overflow: auto;
+  color: CanvasText; background-color: Canvas;
+}
+[popover]:not(:popover-open):not(dialog[open]) { display: none; }
+dialog:popover-open { display: block; }
+/* A modal dialog is a top layer box like an open popover: fixed, centered,
+   and kept inside the viewport. */
+dialog:modal {
+  position: fixed; inset: 0; width: fit-content; height: fit-content;
+  margin: auto; overflow: auto;
+  max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em);
+}
+
 body { margin: 8px; }
 blockquote, figure { margin: 1em 40px; }
 p, dl, menu, ol, ul, pre { margin-block: 1em; }
@@ -138,4 +156,4 @@ th { font-weight: bold; text-align: -moz-center-or-inherit; }
 bdi { unicode-bidi: isolate; }
 bdo[dir] { unicode-bidi: isolate-override; }
 
-dialog:not([open]) { display: none; }
+dialog:not([open]):not(:popover-open) { display: none; }

@@ -473,7 +473,7 @@ export class EventTarget {
     let clearTargets = false;
     let activate: ((canceled: boolean) => void) | undefined;
     try {
-      if (this === relatedTarget && this !== originalRelated) return !state.canceled;
+      if (this === relatedTarget && this !== originalRelated && !(event instanceof ToggleEvent)) return !state.canceled;
       const path: PathStruct[] = [];
       // Until the path reaches a slot, a target outside shadow trees has only
       // ancestors in its own tree, which needs no retargeting.
@@ -495,7 +495,8 @@ export class EventTarget {
         const targetRoot = light ? null : trees?.root(target) ?? null;
         if (targetRoot === null || trees!.root(parent) === null || trees!.includes(targetRoot, parent)) {
           appendToPath(path, parent, null, relatedTarget, slotInClosedTree, light);
-        } else if (parent === relatedTarget) {
+        } else if (parent === relatedTarget && !(event instanceof ToggleEvent)) {
+          // A related target ends the path; a toggle's source is only retargeted.
           parent = null;
         } else {
           target = parent;
@@ -533,10 +534,14 @@ export class EventTarget {
       state.dispatching = false;
       state.stopped = false;
       state.immediate = false;
-      if (clearTargets) {
-        state.target = null;
-        state.relatedTarget = null;
-      }
+      if (clearTargets) state.target = null;
+      if (event instanceof ToggleEvent) {
+        // The source stays, retargeted out of every shadow tree as the legacy
+        // behavior of the attribute has it, where a related target is cleared.
+        let outer = originalRelated;
+        while (outer !== null && inShadowTree(outer)) outer = shadowTrees!.host(shadowTrees!.root(outer)!) as EventTarget | null;
+        state.relatedTarget = outer;
+      } else if (clearTargets) state.relatedTarget = null;
     }
     activate?.(state.canceled);
     return !state.canceled;
@@ -1055,6 +1060,30 @@ export class SubmitEvent extends Event {
     super(type, init);
     this.submitter = init.submitter ?? null;
   }
+}
+
+export class ToggleEvent extends Event {
+  #oldState: string;
+  #newState: string;
+
+  constructor(type: string, init: EventInit & { oldState?: string; newState?: string; source?: EventTarget | null } | null = {}) {
+    if (arguments.length === 0) throw new TypeError("Failed to construct 'ToggleEvent': 1 argument required, but only 0 present.");
+    init ??= {};
+    super(type, init);
+    // DOMString members with an empty default: undefined is absent, null is "null".
+    this.#oldState = init.oldState === undefined ? "" : String(init.oldState);
+    this.#newState = init.newState === undefined ? "" : String(init.newState);
+    const source = init.source ?? null;
+    if (source !== null && !(source instanceof EventTarget)) {
+      throw new TypeError("Failed to construct 'ToggleEvent': Failed to read the 'source' property from 'ToggleEventInit': Failed to convert value to 'Element'.");
+    }
+    // The source takes the slot a related target has, so dispatch retargets it for each listener.
+    events.get(this)!.relatedTarget = source;
+  }
+
+  get oldState(): string { return this.#oldState; }
+  get newState(): string { return this.#newState; }
+  get source(): EventTarget | null { return events.get(this)!.relatedTarget; }
 }
 
 export class ErrorEvent extends Event {

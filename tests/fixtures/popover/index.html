@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html><head><meta charset="utf-8"><title>popover</title>
+<style>
+  body { margin: 0; font: 16px/20px monospace }
+  .sized { width: 100px; height: 60px }
+  #cover { position: fixed; left: 0; top: 0; width: 100%; height: 100%; background: rgb(255, 0, 0); z-index: 2147483647 }
+</style></head>
+<body><div id="stage"></div>
+<script>
+const stage = document.getElementById("stage");
+let log = [];
+const L = (...row) => log.push(row.join(" "));
+const tick = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
+function build(html) { stage.innerHTML = html; log = []; return stage; }
+const id = (name) => document.getElementById(name);
+function watch(...names) {
+  for (const name of names) {
+    for (const type of ["beforetoggle", "toggle"]) {
+      id(name).addEventListener(type, (event) => L(name, type, event.constructor.name, event.oldState + ">" + event.newState,
+        event.cancelable, event.bubbles, event.source === null ? "-" : event.source.id));
+    }
+  }
+}
+function attempt(label, fn) {
+  try { const value = fn(); L(label, "ok", value === undefined ? "" : String(value)); } catch (error) { L(label, "threw", error.name); }
+}
+const open = (name) => id(name).matches(":popover-open");
+
+const scenarios = {
+  async types() {
+    build(`<div id=plain></div><div id=a popover></div><div id=b popover=auto></div><div id=c popover=manual></div>
+      <div id=d popover=hint></div><div id=e popover=BOGUS></div><div id=f popover=Auto></div>`);
+    for (const name of ["plain", "a", "b", "c", "d", "e", "f"]) L("popover", name, JSON.stringify(id(name).popover));
+    id("plain").popover = "manual"; L("set", id("plain").getAttribute("popover"), id("plain").popover);
+    id("plain").popover = null; L("unset", id("plain").hasAttribute("popover"), id("plain").popover);
+    for (const name of ["a", "c", "e"]) L("closed", name, open(name), getComputedStyle(id(name)).display);
+    for (const method of ["showPopover", "hidePopover", "togglePopover"]) attempt("plain." + method, () => id("plain")[method]());
+    const loose = document.createElement("div"); loose.setAttribute("popover", "");
+    attempt("loose.show", () => loose.showPopover());
+    attempt("loose.hide", () => loose.hidePopover());
+    attempt("loose.toggle", () => loose.togglePopover());
+    attempt("a.hide-closed", () => id("a").hidePopover());
+    attempt("a.show", () => id("a").showPopover());
+    attempt("a.show-again", () => id("a").showPopover());
+    L("a open", open("a"), getComputedStyle(id("a")).display, getComputedStyle(id("a")).position);
+    attempt("a.toggle", () => id("a").togglePopover());
+    attempt("a.toggle-true", () => id("a").togglePopover(true));
+    attempt("a.toggle-true-again", () => id("a").togglePopover(true));
+    attempt("a.toggle-false", () => id("a").togglePopover({ force: false }));
+    attempt("a.toggle-false-again", () => id("a").togglePopover(false));
+    attempt("a.hide", () => id("a").hidePopover());
+    attempt("bad-source", () => id("a").showPopover({ source: {} }));
+    return log;
+  },
+
+  async events() {
+    build(`<button id=btn popovertarget=p>x</button><div id=p popover=manual></div><div id=q popover=manual></div>`);
+    watch("p", "q");
+    id("p").showPopover(); L("after show", open("p"));
+    await tick(); L("settled");
+    id("p").hidePopover(); id("p").showPopover(); id("p").hidePopover();
+    await tick(); L("settled quick changes");
+    id("p").addEventListener("beforetoggle", (event) => event.preventDefault(), { once: true });
+    id("p").showPopover(); L("canceled show", open("p"));
+    await tick();
+    id("p").showPopover({ source: id("btn") }); await tick();
+    id("p").hidePopover(); await tick();
+    id("btn").click(); await tick();
+    id("btn").click(); await tick();
+    id("q").addEventListener("beforetoggle", (event) => { if (event.newState === "closed") L("q beforetoggle open?", open("q")); });
+    id("q").showPopover(); id("q").hidePopover(); await tick();
+    id("q").ontoggle = () => L("ontoggle handler");
+    id("q").onbeforetoggle = () => L("onbeforetoggle handler");
+    id("q").togglePopover(); await tick();
+    const event = new ToggleEvent("toggle", { oldState: "a", newState: "b" });
+    L("ToggleEvent", event.oldState, event.newState, event.source, event.bubbles, event.cancelable);
+    attempt("ToggleEvent()", () => new ToggleEvent());
+    attempt("ToggleEvent bad source", () => new ToggleEvent("t", { source: {} }));
+    return log;
+  },
+
+  async stack() {
+    build(`<div id=a popover><div id=inner popover></div></div><div id=b popover></div><div id=m popover=manual></div>
+      <div id=h1 popover=hint></div><div id=h2 popover=hint></div><button id=btn popovertarget=a>x</button>
+      <div id=x popover><button id=xb popovertarget=y>y</button></div><div id=y popover></div>`);
+    const state = () => ["a", "inner", "b", "m", "h1", "h2", "x", "y"].filter(open).join(",");
+    id("a").showPopover(); id("inner").showPopover(); L("nested", state());
+    id("m").showPopover(); L("+manual", state());
+    id("b").showPopover(); L("sibling auto closes the stack", state());
+    id("b").hidePopover(); id("a").showPopover(); id("inner").showPopover(); id("a").hidePopover(); L("hide outer closes inner", state());
+    id("a").showPopover(); id("h1").showPopover(); L("hint over auto", state());
+    id("h2").showPopover(); L("second hint closes first", state());
+    id("b").showPopover(); L("auto closes hints and autos", state());
+    id("b").hidePopover(); id("m").hidePopover();
+    id("x").showPopover(); id("xb").click(); L("invoker inside nests", state());
+    id("x").hidePopover(); L("outer closes invoked", state());
+    id("m").showPopover(); id("m").setAttribute("popover", ""); L("manual to auto hides", state());
+    id("m").showPopover(); id("m").removeAttribute("popover"); L("removal of attribute hides", state(), id("m").popover);
+    id("m").setAttribute("popover", "manual");
+    const m = id("m");
+    m.showPopover(); m.remove(); L("removed element", m.isConnected, m.matches(":popover-open"));
+    attempt("removed.show", () => m.showPopover());
+    attempt("removed.hide", () => m.hidePopover());
+    stage.append(m); L("re-added", m.matches(":popover-open"), state());
+    await tick();
+    return log;
+  },
+
+  async invokers() {
+    build(`<div id=p popover=manual></div><button id=t popovertarget=p type=button>t</button>
+      <button id=s popovertarget=p popovertargetaction=show type=button>s</button>
+      <button id=h popovertarget=p popovertargetaction=HIDE type=button>h</button>
+      <button id=bad popovertarget=p popovertargetaction=bogus type=button>bad</button>
+      <input id=i type=button popovertarget=p><input id=im type=image popovertarget=p>
+      <form id=f><button id=sub popovertarget=p>sub</button><button id=rst type=reset popovertarget=p>r</button></form>
+      <button id=off popovertarget=missing type=button>off</button><button id=dis popovertarget=p disabled type=button>d</button>
+      <span id=notbutton popovertarget=p></span>`);
+    id("f").addEventListener("submit", (event) => { event.preventDefault(); L("submitted"); });
+    const click = (name) => { id(name).click(); L("click", name, open("p")); };
+    for (const name of ["t", "t", "s", "s", "h", "h", "bad", "bad", "i", "i", "im", "im", "sub", "rst", "off", "dis", "notbutton"]) click(name);
+    L("targets", id("t").popoverTargetElement?.id, id("off").popoverTargetElement, id("t").popoverTargetAction, id("h").popoverTargetAction, id("bad").popoverTargetAction);
+    const other = document.createElement("div"); other.popover = "manual"; stage.append(other);
+    id("t").popoverTargetElement = other; L("explicit", id("t").popoverTargetElement === other, id("t").getAttribute("popovertarget"));
+    id("t").popoverTargetElement = null; L("cleared", id("t").popoverTargetElement, id("t").hasAttribute("popovertarget"));
+    id("t").popoverTargetAction = "show"; L("action set", id("t").getAttribute("popovertargetaction"));
+    L("span", "popoverTargetElement" in id("notbutton"));
+    return log;
+  },
+
+  async layout() {
+    build(`<div id=a popover=manual class=sized></div><div id=b popover=manual class=sized style="inset: 10px auto auto 10px"></div>
+      <div id=cover></div><div id=late popover=manual class=sized style="inset: 20px auto auto 20px"></div>`);
+    const rect = (name) => { const r = id(name).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(","); };
+    L("closed rect", rect("a"));
+    id("a").showPopover(); L("a rect", rect("a"), getComputedStyle(id("a")).margin, getComputedStyle(id("a")).borderTopWidth, getComputedStyle(id("a")).paddingTop);
+    L("hit through the cover", id(document.elementFromPoint(260, 200).id) ? document.elementFromPoint(260, 200).id : "?");
+    L("hit at a corner", document.elementFromPoint(2, 2).id);
+    id("b").showPopover(); id("late").showPopover();
+    L("overlap, later on top", document.elementFromPoint(25, 25).id, document.elementFromPoint(5, 5).id);
+    id("b").hidePopover(); id("b").showPopover();
+    L("reopened goes on top", document.elementFromPoint(25, 25).id);
+    const stackAt = (x, y) => document.elementsFromPoint(x, y).map((e) => e.id || e.tagName).join(",");
+    L("stack at overlap", stackAt(25, 25), "|", stackAt(5, 5), "|", stackAt(515, 395));
+    id("late").style.pointerEvents = "none";
+    L("pointer-events none", document.elementFromPoint(25, 25).id, "|", stackAt(25, 25));
+    attempt("non-finite", () => document.elementsFromPoint(NaN, 1).length); L("outside", document.elementsFromPoint(-5, -5).length, document.elementsFromPoint(5000, 5).length);
+    id("late").style.pointerEvents = "";
+    id("late").hidePopover(); L("hidden is gone", document.elementFromPoint(100, 60).id);
+    return log;
+  },
+
+  // What React DevTools' "highlight updates" does: a fixed, full-viewport canvas that is a
+  // manual popover, put first in the root element, drawn into, and shown again on every update.
+  async trace() {
+    build(`<div id=high style="position: absolute; z-index: 1000000; inset: 20px auto auto 20px; width: 60px; height: 40px; background: #ccc"></div>
+      <button id=under style="position: fixed; left: 200px; top: 100px">under</button>`);
+    const canvas = document.createElement("canvas");
+    canvas.setAttribute("popover", "manual");
+    canvas.style.cssText = `bottom: 0; left: 0; pointer-events: none; position: fixed; right: 0; top: 0; z-index: 1000000000; margin: 0; padding: 0; border: 0; inset: 0; width: 100%; height: 100%; background: transparent`;
+    document.documentElement.insertBefore(canvas, document.documentElement.firstChild);
+    L("before", canvas.matches(":popover-open"), canvas.popover, "showPopover" in canvas);
+    canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+    const context = canvas.getContext("2d");
+    context.strokeStyle = "#37afa9"; context.strokeRect(20, 20, 60, 40);
+    canvas.showPopover();
+    const rect = canvas.getBoundingClientRect();
+    L("shown", canvas.matches(":popover-open"), getComputedStyle(canvas).position, [rect.x, rect.y, rect.width, rect.height].join(","));
+    L("hit", document.elementFromPoint(30, 30)?.id, document.elementFromPoint(210, 110)?.id);
+    L("stack", document.elementsFromPoint(30, 30).map((e) => e.id || e.tagName).slice(0, 3).join(","));
+    // Each update clears and draws again; the popover stays showing and is not re-shown.
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    L("again", canvas.matches(":popover-open"), canvas.togglePopover(true));
+    canvas.hidePopover();
+    L("hidden", canvas.matches(":popover-open"), getComputedStyle(canvas).display);
+    canvas.remove();
+    return log;
+  },
+
+  // A position: fixed box whose containing block is the viewport is not part of the root's
+  // scrollable overflow, however large; an absolute one with no positioned ancestor is.
+  async overflow() {
+    build(`<div style="height: 10px"></div><div id=f style="position: fixed; top: 0; left: 0; width: 540px; height: 420px"></div>`);
+    const root = document.documentElement;
+    const sizes = () => [root.clientWidth, root.clientHeight, root.scrollWidth, root.scrollHeight, window.innerWidth - root.clientWidth, window.innerHeight - root.clientHeight].join(",");
+    L("fixed larger than the window", sizes());
+    id("f").style.cssText = "position: fixed; inset: -4px; margin: 0; padding: 4px";
+    L("fixed, negative inset and padding", sizes());
+    id("f").style.cssText = "position: fixed; top: 0; left: 0; width: 100%; height: 100%";
+    L("fixed, window-sized", sizes());
+    id("f").style.cssText = "position: absolute; top: 0; left: 0; width: 540px; height: 420px";
+    L("absolute larger than the window", sizes());
+    id("f").style.cssText = "position: fixed; top: 0; left: 0; width: 540px; height: 420px";
+    L("fixed again", sizes());
+    return log;
+  },
+
+  async dialogs() {
+    build(`<div id=a popover class=sized style="inset: 10px auto auto 10px"></div>
+      <div id=b popover=manual class=sized style="inset: 20px auto auto 20px"></div>
+      <dialog id=d style="width: 100px; height: 60px; padding: 0; border: 0"></dialog>
+      <dialog id=e style="width: 100px; height: 60px; padding: 0; border: 0"></dialog>
+      <dialog id=pd popover class=sized></dialog>
+      <div id=o popover class=sized><button id=ob>b</button><dialog id=od></dialog></div>
+      <div id=n popover class=sized></div>
+      <button id=before>before</button>`);
+    const state = () => ["a", "b", "pd", "o", "n"].filter(open).join(",") + "|" + ["d", "e"].filter((name) => id(name).open).join(",");
+    const stackAt = (x, y) => document.elementsFromPoint(x, y).map((e) => e.id || e.tagName).slice(0, 3).join(",");
+    const geometry = (name) => { const r = id(name).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(","); };
+    id("a").showPopover(); id("b").showPopover();
+    L("popovers", state(), stackAt(25, 25));
+    id("d").showModal();
+    L("modal over popovers", state(), stackAt(260, 200), getComputedStyle(id("d")).position, geometry("d"));
+    id("b").hidePopover(); id("b").showPopover();
+    L("popover reopened over the modal", state());
+    id("d").close();
+    L("modal closed", state(), stackAt(25, 25));
+    id("d").showModal(); id("a").showPopover();
+    L("light dismiss state", state());
+    id("e").showModal();
+    L("two modals", state(), document.elementFromPoint(260, 200).id);
+    id("a").hidePopover(); id("b").hidePopover(); id("d").close(); id("e").close();
+    attempt("modal show on a showing popover dialog", () => { id("pd").showPopover(); id("pd").showModal(); });
+    attempt("popover on an open modal", () => { id("pd").hidePopover(); id("pd").removeAttribute("popover"); id("pd").showModal(); id("pd").setAttribute("popover", ""); id("pd").showPopover(); });
+    id("a").showPopover(); id("b").showPopover();
+    id("d").show();
+    L("show() closes the auto popovers", state(), id("d").open);
+    id("d").close(); id("b").hidePopover();
+    for (const modal of [false, true]) {
+      id("o").showPopover(); id("n").showPopover({ source: id("ob") });
+      modal ? id("od").showModal() : id("od").show();
+      L(modal ? "showModal() inside a popover" : "show() inside a popover", state(), id("od").open);
+      id("od").close(); id("o").hidePopover();
+    }
+    id("pd").close(); id("pd").showPopover(); id("pd").show();
+    L("show() on a popover dialog", state(), id("pd").open);
+    L("end", state());
+    return log;
+  },
+
+  async focus() {
+    build(`<button id=before>before</button><div id=p popover><button id=in autofocus>in</button></div>
+      <div id=q popover=manual><button id=in2 autofocus>in2</button></div><div id=r popover><button id=in3>in3</button></div>`);
+    id("before").focus(); L("start", document.activeElement.id);
+    id("p").showPopover(); L("autofocus", document.activeElement.id);
+    id("p").hidePopover(); L("restored", document.activeElement.id);
+    id("q").showPopover(); L("manual autofocus", document.activeElement.id);
+    id("q").hidePopover(); L("manual hidden", document.activeElement.id);
+    id("before").focus(); id("r").showPopover(); L("no autofocus", document.activeElement.id);
+    id("r").hidePopover(); L("still", document.activeElement.id);
+    return log;
+  },
+};
+
+window.__running = null;
+window.run = (name) => {
+  window.__done = false;
+  scenarios[name]().then((rows) => { window.__log = rows; window.__done = true; },
+    (error) => { window.__log = [...log, "ERROR " + error.name + ": " + error.message]; window.__done = true; });
+};
+
+// The pointer and key scenarios: the test clicks and presses between steps.
+window.prepare = {
+  light() {
+    build(`<button id=out>out</button><div id=a popover class=sized>a<button id=ab>ab</button></div>
+      <div id=b popover class=sized style="inset: 10px auto auto 10px">b<button id=bb>bb</button></div>
+      <div id=m popover=manual class=sized style="inset: auto 10px 10px auto">m</div>
+      <button id=inv popovertarget=a type=button>inv</button><div id=filler style="height: 500px"></div>`);
+    for (const name of ["a", "b", "m"]) for (const type of ["toggle"]) id(name).addEventListener(type, (event) => L(name, event.newState));
+    for (const type of ["pointerdown", "pointerup", "click"]) document.addEventListener(type, (event) => L(type, event.target.id || event.target.tagName));
+    return true;
+  },
+};
+window.state = () => ["a", "b", "m"].filter(open).join(",") + "|" + (document.activeElement.id || document.activeElement.tagName);
+window.show = (...names) => names.forEach((name) => id(name).showPopover());
+window.take = () => { const rows = log; log = []; return rows; };
+</script></body></html>

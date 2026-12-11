@@ -1175,7 +1175,7 @@ impl DocumentEngine for StaticDocument<'_> {
             // The document-thread bridge owns FramePainter, and handles these
             // queries against the fresh snapshot without reversing the
             // engine-to-paint seam. It asks for CaretAtHit with the hit element.
-            Query::ElementFromPoint(_) | Query::CaretFromPoint(_) => {
+            Query::ElementFromPoint(_) | Query::ElementsFromPoint(_) | Query::CaretFromPoint(_) => {
                 return Err(EngineError::Unsupported("hit test without a frame painter"));
             }
             Query::SheetRules(id) | Query::SheetLoaded(id) => id,
@@ -1367,6 +1367,7 @@ impl DocumentEngine for StaticDocument<'_> {
                 ))
             }
             Query::ElementFromPoint(_)
+            | Query::ElementsFromPoint(_)
             | Query::CaretFromPoint(_)
             | Query::Selector { .. }
             | Query::SheetRules(_)

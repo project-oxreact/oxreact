@@ -16,7 +16,7 @@ use std::{
     io::{self, Read, Write},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -766,12 +766,50 @@ pub trait JournalTap: Send + Sync {
 /// instead of slowing the app.
 const QUEUE: usize = 4096;
 
+/// Bytes of batches and canvas blobs waiting for the writer. The event limit
+/// alone lets image-heavy frames queue gigabytes behind a slow disk. An
+/// event that arrives at an empty queue is always admitted, however large.
+const QUEUE_BYTES: usize = 64 << 20;
+
+/// What the writer thread reads while it runs. It does not own the recorder:
+/// a thread that held the recorder would keep its sender open for as long as
+/// it waited for another event, and dropping the last caller's handle could
+/// never end the recording.
+struct Shared {
+    stopped: AtomicBool,
+    noted: AtomicU32,
+    /// Bytes queued and not yet taken by the writer.
+    queued: AtomicUsize,
+}
+
+/// The writer thread, then its one outcome. `finish` joins under this lock, so
+/// a second caller waits for the join and gets what the first got, instead of
+/// seeing an empty handle and reporting success early.
+enum Completion {
+    Running(Option<JoinHandle<io::Result<()>>>),
+    Done(Result<(), (io::ErrorKind, String)>),
+}
+
+/// What an event holds that is worth counting against the queue's byte limit.
+fn weight(event: &Event) -> usize {
+    match event {
+        Event::Batch(batch) => {
+            batch.bytes.len()
+                + batch
+                    .staged
+                    .iter()
+                    .map(|(_, blob)| blob.len())
+                    .sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
 /// Writes a tap file on its own thread.
 pub struct TapRecorder {
     sender: Mutex<Option<mpsc::SyncSender<Event>>>,
-    stopped: AtomicBool,
-    noted: AtomicU32,
-    thread: Mutex<Option<JoinHandle<io::Result<()>>>>,
+    shared: Arc<Shared>,
+    thread: Mutex<Completion>,
     /// Only the root document is recorded.
     root: DocumentId,
 }
@@ -789,14 +827,17 @@ impl TapRecorder {
             writer.write(&Event::Asset(asset))?;
         }
         let (sender, receiver) = mpsc::sync_channel::<Event>(QUEUE);
-        let recorder = Arc::new(Self {
-            sender: Mutex::new(Some(sender)),
+        let shared = Arc::new(Shared {
             stopped: AtomicBool::new(false),
             noted: AtomicU32::new(header.flags),
-            thread: Mutex::new(None),
+            queued: AtomicUsize::new(0),
+        });
+        let recorder = Arc::new(Self {
+            sender: Mutex::new(Some(sender)),
+            shared: Arc::clone(&shared),
+            thread: Mutex::new(Completion::Running(None)),
             root: DocumentId::ROOT,
         });
-        let recorder_for_thread = Arc::clone(&recorder);
         let handle = thread::Builder::new()
             .name("oxreact-journal-tap".into())
             .spawn(move || {
@@ -804,6 +845,7 @@ impl TapRecorder {
                 loop {
                     match receiver.recv_timeout(Duration::from_millis(100)) {
                         Ok(event) => {
+                            shared.queued.fetch_sub(weight(&event), Ordering::AcqRel);
                             if let Err(error) = writer.write(&event) {
                                 result = Err(error);
                                 break;
@@ -818,43 +860,73 @@ impl TapRecorder {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
-                let mut flags = recorder_for_thread.noted.load(Ordering::Acquire);
-                if result.is_err() || recorder_for_thread.stopped.load(Ordering::Acquire) {
+                let mut flags = shared.noted.load(Ordering::Acquire);
+                if result.is_err() || shared.stopped.load(Ordering::Acquire) {
                     flags |= flags::INCOMPLETE;
                 }
                 let finished = writer.finish(flags).map(drop);
                 result.and(finished)
             })?;
-        *recorder.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        *recorder.thread.lock().unwrap_or_else(|e| e.into_inner()) =
+            Completion::Running(Some(handle));
         Ok(recorder)
     }
 
-    fn send(&self, event: Event) {
+    /// Reserves `size` queue bytes before the caller copies anything, or says
+    /// to drop the event: the recording is stopped or finished, or the queue
+    /// holds too much already (which stops it).
+    fn admit(&self, size: usize) -> bool {
+        let mut guard = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() || self.shared.stopped.load(Ordering::Acquire) {
+            return false;
+        }
+        let queued = self.shared.queued.fetch_add(size, Ordering::AcqRel);
+        if queued != 0 && queued + size > QUEUE_BYTES {
+            self.shared.queued.fetch_sub(size, Ordering::AcqRel);
+            self.shared.stopped.store(true, Ordering::Release);
+            *guard = None;
+            return false;
+        }
+        true
+    }
+
+    /// Queues an event that `admit` reserved `size` bytes for.
+    fn send(&self, event: Event, size: usize) {
         let mut guard = self.sender.lock().unwrap_or_else(|e| e.into_inner());
         let Some(sender) = guard.as_ref() else {
+            self.shared.queued.fetch_sub(size, Ordering::AcqRel);
             return;
         };
         if sender.try_send(event).is_err() {
             // Full or the writer failed: stop here and say so in `End`.
-            self.stopped.store(true, Ordering::Release);
+            self.shared.queued.fetch_sub(size, Ordering::AcqRel);
+            self.shared.stopped.store(true, Ordering::Release);
             *guard = None;
         }
     }
 
     /// Whether the recording was cut short.
     pub fn is_incomplete(&self) -> bool {
-        self.stopped.load(Ordering::Acquire)
+        self.shared.stopped.load(Ordering::Acquire)
     }
 
-    /// Ends the file and waits for the writer. Idempotent.
+    /// Ends the file and waits for the writer. Every caller, concurrent or
+    /// later, gets the writer's one result.
     pub fn finish(&self) -> io::Result<()> {
         self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match handle {
-            Some(handle) => handle
-                .join()
-                .unwrap_or_else(|_| Err(io::Error::other("the tap writer panicked"))),
-            None => Ok(()),
+        let mut state = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if let Completion::Running(handle) = &mut *state {
+            let outcome = match handle.take() {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|_| Err(io::Error::other("the tap writer panicked"))),
+                None => Ok(()),
+            };
+            *state = Completion::Done(outcome.map_err(|error| (error.kind(), error.to_string())));
+        }
+        match &*state {
+            Completion::Done(Err((kind, message))) => Err(io::Error::new(*kind, message.clone())),
+            _ => Ok(()),
         }
     }
 }
@@ -870,31 +942,40 @@ impl fmt::Debug for TapRecorder {
 impl JournalTap for TapRecorder {
     fn batch(&self, document: DocumentId, bytes: &[u8], staged: &[(u32, &[u8])]) {
         if document != self.root {
-            self.noted
+            self.shared
+                .noted
                 .fetch_or(flags::EMBEDDED_DOCUMENTS, Ordering::AcqRel);
             return;
         }
-        self.send(Event::Batch(Batch {
-            document: document.0,
-            bytes: bytes.to_vec(),
-            staged: staged
-                .iter()
-                .map(|(id, blob)| (*id, blob.to_vec()))
-                .collect(),
-        }));
+        let size = bytes.len() + staged.iter().map(|(_, blob)| blob.len()).sum::<usize>();
+        if !self.admit(size) {
+            return;
+        }
+        self.send(
+            Event::Batch(Batch {
+                document: document.0,
+                bytes: bytes.to_vec(),
+                staged: staged
+                    .iter()
+                    .map(|(id, blob)| (*id, blob.to_vec()))
+                    .collect(),
+            }),
+            size,
+        );
     }
 
     fn frame(&self, frame: Frame) {
         if frame.document != self.root.0 {
-            self.noted
+            self.shared
+                .noted
                 .fetch_or(flags::EMBEDDED_DOCUMENTS, Ordering::AcqRel);
             return;
         }
-        self.send(Event::Frame(frame));
+        self.send(Event::Frame(frame), 0);
     }
 
     fn note(&self, flags: u32) {
-        self.noted.fetch_or(flags, Ordering::AcqRel);
+        self.shared.noted.fetch_or(flags, Ordering::AcqRel);
     }
 }
 
@@ -1234,6 +1315,122 @@ mod tests {
         }
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(recorder.is_incomplete());
+        let (lock, wake) = &*open;
+        *lock.lock().unwrap() = true;
+        wake.notify_all();
+        recorder.finish().unwrap();
+    }
+
+    #[test]
+    fn dropping_the_last_handle_finishes_the_file() {
+        let sink = Shared::default();
+        let recorder = TapRecorder::start(sink.clone(), &header(), []).unwrap();
+        recorder.batch(DocumentId::ROOT, &[1, 2, 3], &[]);
+        recorder.frame(frame(1));
+        drop(recorder);
+        let bytes = sink.0.lock().unwrap().clone();
+        let mut reader = TapReader::new(bytes.as_slice()).unwrap();
+        while reader.next_event().unwrap().is_some() {}
+        assert_eq!(
+            reader.end_flags(),
+            Some(flags::REMOTE_ASSETS),
+            "a recorder dropped without `finish` still ends its file, complete"
+        );
+    }
+
+    /// A sink whose flush blocks, once armed, until released and then fails.
+    struct FailingFlush {
+        armed: Arc<AtomicBool>,
+        entered: mpsc::Sender<()>,
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl Write for FailingFlush {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if !self.armed.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let _ = self.entered.send(());
+            let (lock, wake) = &*self.release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = wake.wait(released).unwrap();
+            }
+            Err(io::Error::other("the final flush failed"))
+        }
+    }
+
+    #[test]
+    fn every_finisher_gets_the_one_completion_result() {
+        let armed = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let (entered, blocked) = mpsc::channel();
+        let recorder = TapRecorder::start(
+            FailingFlush {
+                armed: Arc::clone(&armed),
+                entered,
+                release: Arc::clone(&release),
+            },
+            &header(),
+            [],
+        )
+        .unwrap();
+        armed.store(true, Ordering::Release);
+        let first = {
+            let recorder = Arc::clone(&recorder);
+            thread::spawn(move || recorder.finish())
+        };
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second = {
+            let recorder = Arc::clone(&recorder);
+            thread::spawn(move || recorder.finish())
+        };
+        thread::sleep(Duration::from_millis(300));
+        assert!(
+            !second.is_finished(),
+            "a second finisher returned before the writer finished"
+        );
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        let first = first.join().unwrap();
+        let second = second.join().unwrap();
+        assert_eq!(first.unwrap_err().to_string(), "the final flush failed");
+        assert_eq!(second.unwrap_err().to_string(), "the final flush failed");
+        // And later callers see the same outcome.
+        assert!(recorder.finish().is_err());
+    }
+
+    #[test]
+    fn queued_bytes_stop_a_recording_long_before_the_event_count_does() {
+        let open = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let recorder = TapRecorder::start(
+            Gate {
+                open: Arc::clone(&open),
+            },
+            &header(),
+            [],
+        )
+        .unwrap();
+        // 80 events is far below the queue's event limit; 80 MiB is not
+        // below its byte limit.
+        let blob = vec![0u8; 1 << 20];
+        for _ in 0..80 {
+            recorder.batch(DocumentId::ROOT, &[1], &[(1, &blob)]);
+        }
+        assert!(
+            recorder.is_incomplete(),
+            "the queue held 80 MiB of image data behind a stalled disk"
+        );
+        // Once stopped, later batches are not copied or counted.
+        let queued = recorder.shared.queued.load(Ordering::Acquire);
+        assert!(queued <= QUEUE_BYTES);
+        for _ in 0..5 {
+            recorder.batch(DocumentId::ROOT, &[1], &[(1, &blob)]);
+        }
+        assert_eq!(recorder.shared.queued.load(Ordering::Acquire), queued);
         let (lock, wake) = &*open;
         *lock.lock().unwrap() = true;
         wake.notify_all();

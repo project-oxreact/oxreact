@@ -180,6 +180,15 @@ pub struct Fragment {
     /// The used margins around the border box. They are not part of the box
     /// and nothing paints in them; consumers that show the CSS box model,
     /// such as the layout overlay, read them here.
+    ///
+    /// Cost: 16 bytes in every fragment, here and again in the paint input,
+    /// whether or not an overlay is on. Against a fragment's roughly 1.2 KiB
+    /// (this struct 320 bytes, the paint input 280, its `PaintValues` 592) that
+    /// is about 2.7%, or 320 KB for 10,000 fragments. Only the overlay's
+    /// hovered element uses them. Dropping the field would need the overlay to
+    /// ask layout for one element's margins, which is a seam of its own; until
+    /// then `a_fragment_stays_within_its_size_budget` keeps the struct from
+    /// growing further without someone noticing.
     pub margin: Edges<f32>,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
@@ -1088,4 +1097,20 @@ pub struct PaintValues {
     pub art: ArtValues,
     pub properties: PropertyValues,
     pub interaction: InteractionValues,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every fragment of a page is one of these, and the paint input holds
+    /// another of nearly the same size. Growing the struct costs the whole
+    /// page, so a change that does must raise this bound on purpose.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_fragment_stays_within_its_size_budget() {
+        assert_eq!(std::mem::size_of::<Edges<f32>>(), 16);
+        let size = std::mem::size_of::<Fragment>();
+        assert!(size <= 320, "Fragment is {size} bytes; the budget is 320");
+    }
 }

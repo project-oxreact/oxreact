@@ -155,11 +155,18 @@ pub(super) fn lists(
     atlas: &[super::atlas::Panel],
 ) -> Vec<CommittedFrame> {
     let mut lists = Vec::new();
+    // The items are what the last paint produced. The render thread's view
+    // holds the mask as it is now, and a document that is paused cannot
+    // paint a frame without them, so the frame alone cannot say they are off.
+    let layout = frame.debug.as_deref().is_some_and(|view| {
+        view.mask
+            .intersects(DebugOverlays::LAYOUT.union(DebugOverlays::LAYOUT_ALL))
+    });
     let page = frame
         .frame
         .overlay_items
         .clone()
-        .filter(|items| !items.is_empty());
+        .filter(|items| layout && !items.is_empty());
     let synthetic = synthetic_items(frame, tiles, atlas);
     let synthetic = (!synthetic.is_empty()).then(|| Arc::new(synthetic));
     for items in [page, synthetic].into_iter().flatten() {
@@ -182,4 +189,77 @@ pub(super) fn lists(
         });
     }
     lists
+}
+
+#[cfg(test)]
+mod tests {
+    use oxreact_types::{Size, render::FrameId};
+
+    use super::*;
+
+    fn outline_item() -> DisplayItem {
+        let rect = Rect::new(10.0, 10.0, 40.0, 30.0);
+        DisplayItem {
+            document: oxreact_types::DocumentId::ROOT,
+            id: ItemId(FragmentId(2), 1 << 30),
+            bounds: rect,
+            properties: PropertyRefs::default(),
+            primitive: outline(rect, 1.0, [1.0; 4]),
+        }
+    }
+
+    /// A committed frame as the last paint left it, carrying a layout
+    /// overlay item, with the render thread's live view of the mask.
+    fn frame(live: Option<DebugOverlays>) -> CommittedFrame {
+        CommittedFrame {
+            id: FrameId(1),
+            viewport: oxreact_types::render::Viewport {
+                css: Size {
+                    width: 100.0,
+                    height: 100.0,
+                },
+                device: [100, 100],
+                scale: 1.0,
+                epoch: 1,
+            },
+            frame: Frame {
+                focus: Default::default(),
+                display_list: Default::default(),
+                property_trees: oxreact_paint::PropertyTrees {
+                    transforms: Arc::from(Vec::new()),
+                    clips: Arc::from(Vec::new()),
+                    effects: Arc::from(Vec::new()),
+                    scrolls: Box::default(),
+                    animations: Arc::from(Vec::new()),
+                },
+                hit_test: Default::default(),
+                resource_updates: Default::default(),
+                damage: oxreact_paint::Damage::Full,
+                ime_area: None,
+                overlay_items: Some(Arc::new(vec![outline_item()])),
+            },
+            publication: None,
+            drag_overlay: None,
+            debug: live.map(|mask| {
+                Arc::new(oxreact_paint::DebugView {
+                    mask,
+                    ..Default::default()
+                })
+            }),
+        }
+    }
+
+    #[test]
+    fn layout_items_of_the_last_paint_are_drawn_only_while_a_layout_overlay_is_on() {
+        // The mask was cleared while the document could not paint: the frame
+        // still has the items, the live view has no mask.
+        assert!(lists(&frame(None), &[], &[]).is_empty());
+        // Another overlay on, layout off: still none of the page's items.
+        assert!(lists(&frame(Some(DebugOverlays::TILES)), &[], &[]).is_empty());
+        for layout in [DebugOverlays::LAYOUT, DebugOverlays::LAYOUT_ALL] {
+            let drawn = lists(&frame(Some(layout)), &[], &[]);
+            assert_eq!(drawn.len(), 1, "{layout:?}");
+            assert_eq!(drawn[0].frame.display_list.len(), 1);
+        }
+    }
 }

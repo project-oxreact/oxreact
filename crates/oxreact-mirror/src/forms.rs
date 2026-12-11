@@ -144,6 +144,12 @@ impl Document {
         self.node(id)?.element()?.value.as_deref()
     }
 
+    /// The element's place in the top layer, if it is in it: later popovers
+    /// have larger numbers and paint above earlier ones.
+    pub fn top_layer_order(&self, id: NodeId) -> Option<u32> {
+        self.node(id)?.element()?.top_layer
+    }
+
     pub fn control_state(&self, id: NodeId) -> ElementState {
         let mut bits = self
             .node(id)

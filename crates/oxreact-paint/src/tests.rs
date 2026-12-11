@@ -3,7 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
-    ClipShape, DisplayItem, Primitive, RoundedRect, build_resolved_frame, hit_test_tree, input::*,
+    ClipShape, DisplayItem, Primitive, RoundedRect, build_resolved_frame, hit_test_tree,
+    hit_test_tree_all, input::*,
 };
 use kurbo::Shape;
 use oxreact_types::{
@@ -81,8 +82,8 @@ impl MirrorRead for Mirror {
         self.listeners.get(&id).copied().unwrap_or_default()
     }
 
-    fn deepest_hovered(&self) -> Option<NodeId> {
-        self.hovered
+    fn is_hovered(&self, id: NodeId) -> bool {
+        self.hovered == Some(id)
     }
 }
 
@@ -253,6 +254,47 @@ fn invisible_and_pointer_excluded_regions_pass_hits_through() {
     assert_eq!(
         hit_test_tree(&frame.hit_test, &frame.property_trees, point(5.0, 5.0)),
         Some(node(2))
+    );
+}
+
+#[test]
+fn every_element_under_a_point_is_listed_topmost_first() {
+    let tree = tree([
+        fragment(1, None, &[2, 3, 4], PaintValues::default()),
+        fragment(2, Some(1), &[], ink()),
+        fragment(4, Some(1), &[], ink()),
+        fragment(
+            3,
+            Some(1),
+            &[],
+            PaintValues {
+                pointer_events: false,
+                ..ink()
+            },
+        ),
+    ]);
+    let mut mirror = Mirror::default();
+    mirror.parent.insert(node(2), node(1));
+    mirror.parent.insert(node(3), node(1));
+    mirror.parent.insert(node(4), node(1));
+    let frame = build_resolved_frame(&tree, &mirror, ResourceSeq(0)).unwrap();
+    let all = hit_test_tree_all(&frame.hit_test, &frame.property_trees, point(5.0, 5.0));
+    assert_eq!(
+        all,
+        [node(4), node(2)],
+        "the last painted is topmost; pointer-events: none is left out"
+    );
+    assert_eq!(
+        all.len(),
+        all.iter().collect::<std::collections::HashSet<_>>().len()
+    );
+    assert_eq!(
+        hit_test_tree(&frame.hit_test, &frame.property_trees, point(5.0, 5.0)),
+        Some(node(4)),
+        "the single hit is the first of the list"
+    );
+    assert!(
+        hit_test_tree_all(&frame.hit_test, &frame.property_trees, point(500.0, 500.0)).is_empty()
     );
 }
 
@@ -1045,6 +1087,25 @@ fn layout_overlay_draws_the_hovered_boxes_four_layers() {
 }
 
 #[test]
+fn a_full_paint_with_the_layout_overlays_off_visits_no_fragment_for_them() {
+    use crate::debug_overlay::VISITED;
+    use oxreact_types::render::DebugOverlays;
+    let visited = |mask| {
+        VISITED.with(|count| count.set(0));
+        let _ = build_with(&box_model_tree(ink()), &Mirror::default(), mask);
+        VISITED.with(|count| count.get())
+    };
+    assert_eq!(visited(DebugOverlays::default()), 0);
+    assert_eq!(
+        visited(DebugOverlays::TILES.union(DebugOverlays::LAYERS)),
+        0,
+        "overlays that are not display items do not walk fragments either"
+    );
+    assert!(visited(DebugOverlays::LAYOUT_ALL) > 0);
+    assert!(visited(DebugOverlays::LAYOUT) > 0);
+}
+
+#[test]
 fn layout_overlay_without_a_hovered_element_is_an_empty_list() {
     use oxreact_types::render::DebugOverlays;
     let frame = build_with(
@@ -1149,7 +1210,7 @@ fn layout_overlay_clamps_negative_margins_and_collapsed_boxes() {
 }
 
 #[test]
-fn the_deepest_hovered_element_comes_from_the_mirrors_hover_state() {
+fn hover_comes_from_the_mirrors_element_state() {
     use crate::input::MirrorRead as _;
     use oxreact_types::{
         fragment::{AtomId, Links, MirrorRead as CssMirror, NodeKind, NodeRead},
@@ -1207,8 +1268,87 @@ fn the_deepest_hovered_element_comes_from_the_mirrors_hover_state() {
             None
         }
     }
-    assert_eq!(
-        crate::shared::Mirror(&Tree).deepest_hovered(),
-        Some(node(7))
+    let mirror = crate::shared::Mirror(&Tree);
+    let hovered: Vec<u64> = (1..=7)
+        .filter(|&slot| mirror.is_hovered(node(slot)))
+        .collect();
+    assert_eq!(hovered, HOVER, "only elements with the :hover state");
+}
+
+#[test]
+fn the_layout_overlay_highlights_a_shadow_child_not_its_host() {
+    use oxreact_types::{
+        fragment::{AtomId, Links, MirrorRead as CssMirror, NodeKind, NodeRead},
+        journal::ElementState,
+        render::DebugOverlays,
+    };
+
+    // document(1) > html(2) > body(3) > host(4), which hosts a shadow root(5)
+    // holding child(6). The root's event parent is the host, and the child's
+    // is the root. The host's own child links do not lead into the shadow
+    // tree. The pointer is over the child, so html, body, host and child are
+    // :hover.
+    struct Shadowed;
+    impl CssMirror for Shadowed {
+        fn document(&self) -> NodeId {
+            node(1)
+        }
+        fn node(&self, id: NodeId) -> Option<NodeRead<'_>> {
+            let (kind, parent, first, next) = match id.slot() {
+                1 => (NodeKind::Document, None, Some(2), None),
+                2 => (NodeKind::Element, Some(1), Some(3), None),
+                3 => (NodeKind::Element, Some(2), Some(4), None),
+                4 => (NodeKind::Element, Some(3), None, None),
+                5 => (NodeKind::Fragment, Some(4), Some(6), None),
+                6 => (NodeKind::Element, Some(5), None, None),
+                _ => return None,
+            };
+            let slot = |value: Option<u64>| value.map(node);
+            Some(NodeRead {
+                kind,
+                links: Links {
+                    parent: slot(parent),
+                    first: slot(first),
+                    next: slot(next),
+                    ..Links::default()
+                },
+                name: None,
+                attrs: Vec::new(),
+                text: None,
+                state: if [2, 3, 4, 6].contains(&id.slot()) {
+                    ElementState::HOVER
+                } else {
+                    ElementState::default()
+                },
+                own: Default::default(),
+                descendants: Default::default(),
+                listeners: Default::default(),
+            })
+        }
+        fn atom(&self, _: AtomId) -> Option<&[u16]> {
+            None
+        }
+    }
+
+    let mut host = fragment(4, Some(1), &[6], ink());
+    host.border_box = Rect::new(0.0, 0.0, 180.0, 120.0);
+    let mut child = fragment(6, Some(4), &[], ink());
+    child.border_box = Rect::new(0.0, 0.0, 60.0, 50.0);
+    let tree = tree([fragment(1, None, &[4], PaintValues::default()), host, child]);
+    let frame = crate::build_resolved_documents(
+        &tree,
+        &crate::shared::Mirror(&Shadowed),
+        ResourceSeq(0),
+        BTreeMap::<oxreact_types::DocumentNode, (FragmentTree, crate::shared::Mirror)>::new(),
+        None,
+        Default::default(),
+        DebugOverlays::LAYOUT,
+    )
+    .unwrap();
+    let items = frame.overlay_items.unwrap();
+    assert!(!items.is_empty(), "the pointer's element has an overlay");
+    assert!(
+        items.iter().all(|item| item.bounds.size.width <= 60.0),
+        "the overlay is the 60x50 shadow child, not the 180x120 host: {items:#?}"
     );
 }

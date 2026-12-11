@@ -76,6 +76,7 @@ export const ElementState = {
   Editable: 1 << 12,
   Modal: 1 << 13,
   TopmostModal: 1 << 14,
+  PopoverOpen: 1 << 15,
 } as const;
 
 export const ListenerFlags = {

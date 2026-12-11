@@ -246,9 +246,10 @@ pub trait MirrorRead {
     fn parent(&self, id: NodeId) -> Option<NodeId>;
     fn is_element(&self, id: NodeId) -> bool;
     fn listeners(&self, id: NodeId) -> ListenerFlags;
-    /// The deepest element the pointer is over, from the mirror's hover
-    /// state, for the layout overlay.
-    fn deepest_hovered(&self) -> Option<NodeId> {
-        None
+    /// Whether the element has the `:hover` state, for the layout overlay.
+    /// The engine sets it on the element under the pointer and on each
+    /// ancestor in its event path.
+    fn is_hovered(&self, _id: NodeId) -> bool {
+        false
     }
 }

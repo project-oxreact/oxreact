@@ -720,6 +720,14 @@ impl FramePainter for Paint {
         self.0.borrow_mut().push("hit".into());
         RECT.contains(point).then_some(BODY)
     }
+    fn hit_test_all(&self, _: &FragmentTree, _: &dyn MirrorRead, point: Point) -> Vec<NodeId> {
+        self.0.borrow_mut().push("hit-all".into());
+        if RECT.contains(point) {
+            vec![BODY]
+        } else {
+            Vec::new()
+        }
+    }
     fn set_drag_image(
         &mut self,
         _: &FragmentTree,

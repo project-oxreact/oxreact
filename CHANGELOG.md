@@ -113,10 +113,17 @@ checklist also covers manual checks of the debugging tools on macOS and Windows.
   report if the dump cannot be saved. Reports stay local unless the app sends
   them. Set `crashReports: false` to turn capture off.
   See [docs/debugging.md](docs/debugging.md#crash-reports).
-- **Popover API.** `popover`, `showPopover()`, `hidePopover()` and
-  `togglePopover()`, `:popover-open`, `beforetoggle` and `toggle` events, and
-  the top layer.
-  <!-- Placeholder: replace with the final entry when Popover lands. -->
+- **Popover API.** The `popover` attribute (`auto`, `hint` and `manual`),
+  `showPopover()`, `hidePopover()` and `togglePopover()` with their `source`
+  option, `:popover-open`, `beforetoggle` and `toggle` as `ToggleEvent`, light
+  dismiss and Escape, `popovertarget` invokers, and the top layer. Showing
+  popovers and modal dialogs share one top layer, ordered by when each joined,
+  above any `z-index`; opening a dialog closes the popovers it is not inside.
+  `document.elementsFromPoint()` is new. React DevTools' "Highlight updates
+  when components render" works. The web-platform-tests popover pages pass 519
+  of 608 subtests, and the comparison with Chromium covers stacking, events,
+  invokers, dialogs and the DevTools canvas. See
+  [docs/popover.md](docs/popover.md).
 - **Word selection in fields.** Extending a field's selection by word with the
   platform's shortcut keeps the anchor across wrapped text and long
   combining sequences.
@@ -170,7 +177,10 @@ checklist also covers manual checks of the debugging tools on macOS and Windows.
   written the dump, so a dump over the limit is written in full before it is
   refused.
 - Popover has no `::backdrop`, anchor positioning, `command` and `commandfor`
-  invokers, or `popover` on SVG elements.
+  invokers, `interestfor`, the `overlay` property, fullscreen elements in the
+  top layer, touch light dismiss, or `popover` on SVG elements. A modal dialog
+  is in the top layer but does not make the page behind it inert. Declarative
+  Shadow DOM is planned for 0.7.
 - A recording holds only the first window's top-level document: iframes, child
   documents and other windows are flagged in the file, assets that come from a
   dev server are not in it, and a scroll caused by a layout read (revealing

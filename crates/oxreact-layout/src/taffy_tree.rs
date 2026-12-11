@@ -225,7 +225,11 @@ impl BoxTree<'_> {
                 },
             };
             if input.run_mode == taffy::RunMode::PerformLayout {
-                taffy::compute_oof_layout(tree, id, &mut output);
+                if tree[id].kind == crate::FragmentKind::Viewport {
+                    position_viewport_boxes(tree, id, &mut output);
+                } else {
+                    taffy::compute_oof_layout(tree, id, &mut output);
+                }
                 if matches!(display, Display::Block | Display::FlowRoot)
                     && matches!(tree[id].content, Content::Container)
                     && !tree[id].style.contain.suppresses_baseline()
@@ -427,4 +431,33 @@ impl LayoutGridContainer for BoxTree<'_> {
     fn set_detailed_grid_info(&mut self, id: Id, info: taffy::DetailedGridInfo<Atom>) {
         self[id].details = DetailedLayoutInfo::Grid(Box::new(info));
     }
+}
+
+/// Places the out-of-flow boxes the viewport claims. Absolute boxes with no
+/// positioned ancestor reach into the root's scrollable overflow; fixed boxes
+/// are placed against the same area but do not, as CSS has it: a window-sized
+/// `position: fixed` overlay must not make the page scroll.
+fn position_viewport_boxes(
+    tree: &mut crate::BoxTree<'_>,
+    id: Id,
+    output: &mut taffy::LayoutOutput,
+) {
+    let claims = tree[id].claims;
+    tree[id].claims = ContainingBlockClaims {
+        absolute: true,
+        fixed: false,
+    };
+    taffy::compute_oof_layout(tree, id, output);
+    let overflow = output.scrollable_overflow_rect;
+    let absolute = std::mem::take(&mut tree[id].hoisted);
+    tree[id].claims = ContainingBlockClaims {
+        absolute: false,
+        fixed: true,
+    };
+    taffy::compute_oof_layout(tree, id, output);
+    output.scrollable_overflow_rect = overflow;
+    // The second pass replaced the hoisted list with its own.
+    let fixed = std::mem::replace(&mut tree[id].hoisted, absolute);
+    tree[id].hoisted.extend(fixed);
+    tree[id].claims = claims;
 }
