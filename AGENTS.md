@@ -41,6 +41,7 @@ says how it affects the other area, and review covers both.
 | Module | Area | Other side |
 | --- | --- | --- |
 | `journal` | dom | engine |
+| `a11y` | engine | gpu |
 | `fragment` | engine | gpu |
 | `engine` | engine | dom |
 | `render` | gpu | engine, dom |
