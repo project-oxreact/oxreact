@@ -324,7 +324,30 @@ test(
       const dump = fs.readFileSync(file);
       console.log(`minidump bytes: ${dump.length}`);
       assert.ok(dump.length <= 64 * 1024 * 1024);
-      if (process.platform === "win32") assert.equal(dump.readBigUInt64LE(24), 0n, "MiniDumpNormal");
+      if (process.platform === "win32") {
+        // The header's Flags are the MINIDUMP_TYPE DbgHelp wrote. A small dump captures no process
+        // memory: it can still carry flags that add context, such as MiniDumpWithAvxXStateContext
+        // (0x200000, the AVX register state), which CI's Windows runner sets.
+        const flags = dump.readBigUInt64LE(24);
+        const memory = Object.entries({
+          MiniDumpWithDataSegs: 0x1n,
+          MiniDumpWithFullMemory: 0x2n,
+          MiniDumpWithHandleData: 0x4n,
+          MiniDumpScanMemory: 0x10n,
+          MiniDumpWithIndirectlyReferencedMemory: 0x40n,
+          MiniDumpWithProcessThreadData: 0x100n,
+          MiniDumpWithPrivateReadWriteMemory: 0x200n,
+          MiniDumpWithFullMemoryInfo: 0x800n,
+          MiniDumpWithCodeSegs: 0x2000n,
+          MiniDumpWithFullAuxiliaryState: 0x8000n,
+          MiniDumpWithPrivateWriteCopyMemory: 0x10000n,
+          MiniDumpWithTokenInformation: 0x40000n,
+          MiniDumpWithModuleHeaders: 0x80000n,
+          MiniDumpWithIptTrace: 0x400000n,
+          MiniDumpScanInaccessiblePartialPages: 0x800000n,
+        }).filter(([, bit]) => (flags & bit) !== 0n).map(([name]) => name);
+        assert.deepEqual(memory, [], `minidump type 0x${flags.toString(16)} captures memory`);
+      }
       assert.equal(dump.toString("ascii", 0, 4), "MDMP");
       const count = dump.readUInt32LE(8),
         table = dump.readUInt32LE(12);
