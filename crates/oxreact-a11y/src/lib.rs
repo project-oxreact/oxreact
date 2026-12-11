@@ -59,7 +59,6 @@ fn excluded(doc: &Document, id: NodeId) -> bool {
 
 fn properties(
     doc: &Document,
-    names: &Names,
     id: NodeId,
     role: Role,
     base: &url::Url,
@@ -70,14 +69,6 @@ fn properties(
     let state = doc.control_state(id);
     let has = |bit: ElementState| state.bits() & bit.bits() != 0;
     let mut node = Node::new(role);
-    let (name, used_title) = names.name(id, role);
-    if !name.is_empty() {
-        node.set_label(name);
-    }
-    let description = names.description(id, used_title);
-    if !description.is_empty() {
-        node.set_description(description);
-    }
     if let Some(value) = attr("id") {
         node.set_author_id(value);
     }
@@ -259,7 +250,7 @@ pub fn build(
         .as_deref_mut()
         .is_some_and(|cache| cache.refresh_styles(doc));
     let sparse = cache.is_some() && !initial;
-    let names = Names::index(doc, sparse, |id| {
+    let mut names = Names::index(doc, sparse, |id| {
         if initial && let Some(cache) = cache.as_deref_mut() {
             cache.sample_style(doc, id);
         }
@@ -318,6 +309,7 @@ pub fn build(
             )
         })
         .collect();
+    let mut name_updates = Vec::new();
     let mut focus = None;
     let mut live_relevant = std::collections::BTreeMap::new();
     while let Some((id, parent, parent_visible, inherited_disabled, live)) = stack.pop() {
@@ -353,23 +345,13 @@ pub fn build(
                     .properties
                     .entry(id)
                     .or_insert_with(|| {
-                        for source in names
-                            .labels(id)
-                            .iter()
-                            .copied()
-                            .chain(names.targets(id, "aria-labelledby"))
-                            .chain(names.targets(id, "aria-describedby"))
-                        {
-                            let readers = cache.dependents.entry(source).or_default();
-                            if !readers.contains(&id) {
-                                readers.push(id);
-                            }
-                        }
-                        properties(doc, &names, id, role, base, disabled)
+                        name_updates.push((nodes.len(), id));
+                        properties(doc, id, role, base, disabled)
                     })
                     .clone()
             } else {
-                properties(doc, &names, id, role, base, disabled)
+                name_updates.push((nodes.len(), id));
+                properties(doc, id, role, base, disabled)
             })
         } else {
             None
@@ -414,6 +396,109 @@ pub fn build(
         .map(|(&id, &(_, index))| (index, id))
         .collect();
     order.sort_unstable();
+    for &(index, id) in &order {
+        let resolve = |target: NodeId| exposed.get(&target).map(|&(ax, _)| ax);
+        let targets = |attr| {
+            names
+                .targets(id, attr)
+                .into_iter()
+                .filter_map(resolve)
+                .collect::<Vec<_>>()
+        };
+        let labels = if doc.attribute_str(id, "aria-labelledby").is_some() {
+            targets("aria-labelledby")
+        } else {
+            names
+                .labels(id)
+                .iter()
+                .copied()
+                .filter_map(resolve)
+                .collect()
+        };
+        if !labels.is_empty() {
+            nodes[index].1.set_labelled_by(labels);
+        }
+        let described = targets("aria-describedby");
+        if !described.is_empty() {
+            nodes[index].1.set_described_by(described);
+        }
+        let controls = targets("aria-controls");
+        if !controls.is_empty() {
+            nodes[index].1.set_controls(controls);
+        }
+        if let Some(target) = targets("aria-activedescendant").first() {
+            nodes[index].1.set_active_descendant(*target);
+        }
+        // Native text fields own only their editor runs, even when empty.
+        if doc.is_text_control(id) {
+            continue;
+        }
+        for target in names.targets(id, "aria-owns") {
+            let Some(owned) = resolve(target) else {
+                continue;
+            };
+            let Some(&old_parent) = parents.get(&owned) else {
+                continue;
+            };
+            if claimed.contains(&owned)
+                || std::iter::successors(Some(index), |&p| parents.get(&nodes[p].0).copied())
+                    .any(|p| nodes[p].0 == owned)
+            {
+                continue;
+            }
+            claimed.insert(owned);
+            names.owned.entry(id).or_default().push(target);
+            names.transferred.insert(target);
+            // Listed DOM children move behind the owner's unlisted native
+            // children, in the order given by aria-owns, just like transfers.
+            let children = nodes[old_parent]
+                .1
+                .children()
+                .iter()
+                .copied()
+                .filter(|&n| n != owned)
+                .collect::<Vec<_>>();
+            nodes[old_parent].1.set_children(children);
+            nodes[index].1.push_child(owned);
+            parents.insert(owned, index);
+        }
+    }
+    for (index, id) in name_updates {
+        let node = &mut nodes[index].1;
+        let (name, used_title) = names.name(id, node.role());
+        let description = names.description(id, used_title);
+        if !name.is_empty() {
+            node.set_label(name.as_str());
+        }
+        if !description.is_empty() {
+            node.set_description(description.as_str());
+        }
+        if let Some(cache) = cache.as_deref_mut() {
+            let cached = cache
+                .properties
+                .get_mut(&id)
+                .expect("newly projected element");
+            if !name.is_empty() {
+                cached.set_label(name);
+            }
+            if !description.is_empty() {
+                cached.set_description(description);
+            }
+            for source in names
+                .labels(id)
+                .iter()
+                .copied()
+                .chain(names.targets(id, "aria-labelledby"))
+                .chain(names.targets(id, "aria-describedby"))
+                .chain(names.owned.get(&id).into_iter().flatten().copied())
+            {
+                let readers = cache.dependents.entry(source).or_default();
+                if !readers.contains(&id) {
+                    readers.push(id);
+                }
+            }
+        }
+    }
     // Native selects expose their displayed option label, including the
     // initial default selection before the first live form-state journal.
     let mut options = std::collections::BTreeMap::<_, Vec<usize>>::new();
@@ -451,68 +536,6 @@ pub fn build(
             .unwrap_or_default()
             .to_owned();
         nodes[index].1.set_value(value);
-    }
-    for (index, id) in order {
-        let resolve = |target: NodeId| exposed.get(&target).map(|&(ax, _)| ax);
-        let targets = |attr| {
-            names
-                .targets(id, attr)
-                .into_iter()
-                .filter_map(resolve)
-                .collect::<Vec<_>>()
-        };
-        let labels = if doc.attribute_str(id, "aria-labelledby").is_some() {
-            targets("aria-labelledby")
-        } else {
-            names
-                .labels(id)
-                .iter()
-                .copied()
-                .filter_map(resolve)
-                .collect()
-        };
-        if !labels.is_empty() {
-            nodes[index].1.set_labelled_by(labels);
-        }
-        let described = targets("aria-describedby");
-        if !described.is_empty() {
-            nodes[index].1.set_described_by(described);
-        }
-        let controls = targets("aria-controls");
-        if !controls.is_empty() {
-            nodes[index].1.set_controls(controls);
-        }
-        if let Some(target) = targets("aria-activedescendant").first() {
-            nodes[index].1.set_active_descendant(*target);
-        }
-        // Native text fields own only their editor runs, even when empty.
-        if doc.is_text_control(id) {
-            continue;
-        }
-        for owned in targets("aria-owns") {
-            let Some(&old_parent) = parents.get(&owned) else {
-                continue;
-            };
-            if claimed.contains(&owned)
-                || std::iter::successors(Some(index), |&p| parents.get(&nodes[p].0).copied())
-                    .any(|p| nodes[p].0 == owned)
-            {
-                continue;
-            }
-            claimed.insert(owned);
-            // Listed DOM children move behind the owner's unlisted native
-            // children, in the order given by aria-owns, just like transfers.
-            let children = nodes[old_parent]
-                .1
-                .children()
-                .iter()
-                .copied()
-                .filter(|&n| n != owned)
-                .collect::<Vec<_>>();
-            nodes[old_parent].1.set_children(children);
-            nodes[index].1.push_child(owned);
-            parents.insert(owned, index);
-        }
     }
     // Resolve required ARIA contexts after ownership has established the
     // accessible parent. Generic wrappers are transparent to this lookup.

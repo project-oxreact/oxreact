@@ -134,4 +134,15 @@ test("accessibility semantics match pinned Chromium", {
       assert.equal(new URL(actual.url).pathname, new URL(url).pathname, script);
     }
   });
+
+  await t.test("names follow accepted ownership, order and edited remote text", async () => {
+    await markup('<button id="owner" aria-owns="second first second owner">One</button><button id="former">Old<span id="first">Two</span><span id="second">Three</span></button><button id="later" aria-owns="first">Last</button>');
+    for (const editText of [false, true]) {
+      if (editText) await edit('document.querySelector("#first").firstChild.data = "Changed"');
+      for (const id of ["owner", "former", "later"]) {
+        const { reference, actual } = await compare(id);
+        assert.equal(actual.name, reference.name.value, id);
+      }
+    }
+  });
 });

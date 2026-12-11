@@ -1457,3 +1457,54 @@ fn editable_ownership_keeps_full_and_updated_trees_connected() {
         );
     }
 }
+
+#[test]
+fn owned_text_invalidates_cached_owner_and_its_name_readers() {
+    use oxreact_types::{DocumentId, a11y::A11yNodeIds};
+    let mut fixture = Fixture::new("");
+    let owner = fixture.element(BODY, "button", &[("id", "owner"), ("aria-owns", "target")]);
+    fixture.text(owner, "One");
+    let former = fixture.element(BODY, "button", &[("id", "former")]);
+    fixture.text(former, "Old");
+    let target = fixture.element(former, "span", &[("id", "target")]);
+    fixture.text(target, "Two");
+    let text = fixture.next;
+    fixture.element(
+        BODY,
+        "button",
+        &[("id", "reader"), ("aria-labelledby", "owner")],
+    );
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    for value in ["Two", "Changed"] {
+        if value == "Changed" {
+            let mut w = BatchWriter::new();
+            w.record(Opcode::SetText, 0, text, value, 0).unwrap();
+            apply(&mut engine, &mut journal, w);
+        }
+        engine.update_layout(&frame()).unwrap();
+        let tree = engine
+            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        let fresh = engine
+            .accessibility_document(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        assert_eq!(tree.nodes, fresh.nodes);
+        for (id, expected) in [
+            ("owner", format!("One {value}")),
+            ("reader", format!("One {value}")),
+            ("former", "Old".into()),
+        ] {
+            let node = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.author_id() == Some(id))
+                .unwrap();
+            assert_eq!(node.1.label(), Some(expected.as_str()));
+        }
+    }
+}

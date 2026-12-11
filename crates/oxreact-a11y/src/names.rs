@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Name and description sources share ID lookup, but have different precedence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oxreact_mirror::Document;
 use oxreact_types::{NodeId, a11y::accesskit::Role};
@@ -20,6 +20,8 @@ pub(crate) struct Names<'a> {
     ids: BTreeMap<NodeId, BTreeMap<&'a str, NodeId>>,
     labels: BTreeMap<NodeId, Vec<NodeId>>,
     pub base_href: Option<&'a str>,
+    pub owned: BTreeMap<NodeId, Vec<NodeId>>,
+    pub transferred: BTreeSet<NodeId>,
     pub title: String,
     pub modal: Option<NodeId>,
 }
@@ -89,6 +91,8 @@ impl<'a> Names<'a> {
             ids: BTreeMap::new(),
             labels: BTreeMap::new(),
             base_href: None,
+            owned: BTreeMap::new(),
+            transferred: BTreeSet::new(),
             title: String::new(),
             modal: None,
         };
@@ -310,9 +314,24 @@ impl<'a> Names<'a> {
         }
     }
 
+    fn inline_context(&self, id: NodeId) -> Option<NodeId> {
+        use style::values::specified::box_::DisplayInside;
+        std::iter::successors(Some(id), |&id| self.doc.flat_parent(id)).find(|&id| {
+            self.doc.computed_style(id).is_some_and(|style| {
+                let display = style.get_display();
+                display.outside() == DisplayOutside::Block
+                    || !matches!(
+                        display.inside(),
+                        DisplayInside::Flow | DisplayInside::Contents | DisplayInside::None
+                    )
+            })
+        })
+    }
+
     fn contents(&self, root: NodeId, skip: Option<NodeId>, include_hidden: bool) -> String {
         enum Visit {
             Enter(NodeId),
+            Space,
             Exit(NodeId, bool),
         }
         let doc = self.doc;
@@ -320,6 +339,10 @@ impl<'a> Names<'a> {
         let mut stack = vec![Visit::Enter(root)];
         while let Some(visit) = stack.pop() {
             let id = match visit {
+                Visit::Space => {
+                    result.push(' ');
+                    continue;
+                }
                 Visit::Exit(id, block) => {
                     result.push_str(&pseudo_text(doc, id, PseudoElement::After));
                     if block {
@@ -365,7 +388,24 @@ impl<'a> Names<'a> {
             }
             result.push_str(&pseudo_text(doc, id, PseudoElement::Before));
             stack.push(Visit::Exit(id, block));
-            stack.extend(doc.flat_children(id).iter().rev().map(|&c| Visit::Enter(c)));
+            let children = doc.flat_children(id);
+            if let Some(owned) = self.owned.get(&id) {
+                // Inline text still shares its original formatting context after reparenting.
+                for (i, &child) in owned.iter().enumerate().rev() {
+                    stack.push(Visit::Enter(child));
+                    let previous = if i > 0 { owned[i - 1] } else { id };
+                    if self.inline_context(previous) != self.inline_context(child) {
+                        stack.push(Visit::Space);
+                    }
+                }
+            }
+            stack.extend(
+                children
+                    .iter()
+                    .rev()
+                    .filter(|c| !self.transferred.contains(c))
+                    .map(|&c| Visit::Enter(c)),
+            );
         }
         normalize(&result)
     }
