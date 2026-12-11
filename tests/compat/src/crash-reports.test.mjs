@@ -276,3 +276,70 @@ test(
     }
   }
 );
+
+test("the runtime reaps and replaces a lost native monitor", {
+  skip: process.platform !== "linux" || process.env.OXREACT_GPU_TESTS !== "1",
+  timeout: 30000,
+}, async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-monitor-replace-"));
+  const launch = () => OxreactDriver.launch({
+    binaryPath: runtime, args: [fixture], env: { XDG_DATA_HOME: home }, width: 100, height: 80,
+  });
+  let driver = await launch();
+  const pid = driver._child.pid;
+  async function findMonitor(previous) {
+    const until = Date.now() + 8000;
+    while (Date.now() < until) {
+      for (const thread of fs.readdirSync(`/proc/${pid}/task`)) {
+        let children;
+        try {
+          children = fs.readFileSync(`/proc/${pid}/task/${thread}/children`, "utf8").trim();
+        } catch (error) {
+          if (error.code === "ENOENT") continue;
+          throw error;
+        }
+        for (const child of children.split(" ").filter(Boolean)) {
+          let argv;
+          try {
+            argv = fs.readFileSync(`/proc/${child}/cmdline`, "utf8").split("\0");
+          } catch (error) {
+            if (error.code === "ENOENT") continue;
+            throw error;
+          }
+          if (argv[1] !== "--crash-monitor" || !/^[0-9a-f]{32}$/.test(argv[2]) || child === previous) continue;
+          const endpoint = `/tmp/oxc-${argv[2]}`;
+          if (fs.existsSync(path.join(endpoint, "server", "annotations.json"))) return { child, endpoint };
+        }
+      }
+      await delay(30);
+    }
+    assert.fail("the window did not acquire a live replacement monitor");
+  }
+  try {
+    await driver.nextPresented();
+    await query(driver, `${api}.setExtra("channel","replacement-test")`);
+    const old = await findMonitor(null);
+    process.kill(Number(old.child), "SIGTERM");
+    const next = await findMonitor(old.child);
+    assert.ok(!fs.existsSync(`/proc/${old.child}`), "previous helper was reaped");
+    assert.ok(!fs.existsSync(old.endpoint), "previous endpoint was removed");
+    const extra = JSON.parse(fs.readFileSync(path.join(next.endpoint, "server", "annotations.json"), "utf8"));
+    assert.equal(extra.channel, "replacement-test");
+    const exit = once(driver._child, "exit", { signal: AbortSignal.timeout(10000) });
+    void driver.request("crash.signal", {}, 8000).catch(() => {});
+    const [, signal] = await exit;
+    assert.equal(signal, "SIGSEGV");
+    await driver.close();
+    driver = await launch();
+    const [report] = await query(driver, `${api}.pending()`);
+    assert.equal(report.process.pid, pid);
+    assert.equal(report.minidump, report.id + ".dmp");
+    const directory = await query(driver, `${api}.directory()`);
+    const bytes = fs.statSync(path.join(directory, report.minidump)).size;
+    console.log(`minidump bytes: ${bytes}`);
+    assert.ok(bytes > 0 && bytes <= 64 * 1024 * 1024);
+  } finally {
+    await driver.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

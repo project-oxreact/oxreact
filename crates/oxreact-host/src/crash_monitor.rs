@@ -12,8 +12,9 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Arc, Mutex, Once,
+        Arc, Condvar, Mutex, Once,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -21,7 +22,12 @@ use std::{
 use tempfile::NamedTempFile;
 
 const MAX_DUMP: u64 = 64 * 1024 * 1024;
-static SETUP: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+struct Supervisor {
+    stop: mpsc::Sender<()>,
+    worker: thread::JoinHandle<()>,
+}
+static SETUP: Mutex<Option<Supervisor>> = Mutex::new(None);
+static READY: Condvar = Condvar::new();
 static MONITOR: Mutex<Option<Monitor>> = Mutex::new(None);
 
 #[derive(Serialize, Deserialize)]
@@ -37,10 +43,23 @@ struct Monitor {
     handler: Option<CrashHandler>,
     pipe: Option<ChildStdin>,
     child: Child,
+    _endpoint: Endpoint,
+    store: &'static CrashReports,
+}
+struct Endpoint(PathBuf);
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        // Only remove the endpoint this parent exclusively created.
+        let _ = fs::remove_file(self.0.join("server").join("ipc"));
+        let _ = fs::remove_file(self.0.join("server").join("annotations.json"));
+        let _ = fs::remove_dir(self.0.join("server"));
+        let _ = fs::remove_dir(&self.0);
+    }
 }
 impl Drop for Monitor {
     fn drop(&mut self) {
         drop(self.handler.take());
+        self.store.clear_monitor_annotations();
         drop(self.pipe.take());
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
@@ -56,10 +75,10 @@ impl Drop for Monitor {
 pub(crate) struct Lifetime;
 impl Drop for Lifetime {
     fn drop(&mut self) {
-        if let Some(start) = SETUP.lock().unwrap().take() {
-            let _ = start.join();
+        if let Some(supervisor) = SETUP.lock().unwrap().take() {
+            let _ = supervisor.stop.send(());
+            let _ = supervisor.worker.join();
         }
-        drop(MONITOR.lock().unwrap().take());
     }
 }
 
@@ -69,20 +88,60 @@ pub(crate) fn after_first_frame() {
         let Some(store) = crash::current().filter(|s| s.directory().is_some()) else {
             return;
         };
-        let start = thread::Builder::new()
-            .name("oxreact-crash-setup".into())
-            .spawn(move || {
-                let _span = oxreact_gpu::StartupSpan::new("crash-monitor-ready");
-                match attach(store) {
-                    Ok(monitor) => *MONITOR.lock().unwrap() = Some(monitor),
-                    Err(e) => eprintln!("oxreact: native crash monitor unavailable: {e}"),
-                }
-            });
-        match start {
-            Ok(start) => *SETUP.lock().unwrap() = Some(start),
+        let (stop, requests) = mpsc::channel();
+        match thread::Builder::new()
+            .name("oxreact-crash-supervisor".into())
+            .spawn(move || supervise(store, requests))
+        {
+            Ok(worker) => *SETUP.lock().unwrap() = Some(Supervisor { stop, worker }),
             Err(e) => eprintln!("oxreact: crash helper setup: {e}"),
         }
     });
+}
+
+fn supervise(store: &'static CrashReports, stop: mpsc::Receiver<()>) {
+    let mut delay = Duration::from_millis(250);
+    loop {
+        if stop.try_recv() != Err(mpsc::TryRecvError::Empty) {
+            break;
+        }
+        let alive = {
+            let mut current = MONITOR.lock().unwrap();
+            current
+                .as_mut()
+                .is_some_and(|monitor| matches!(monitor.child.try_wait(), Ok(None)))
+        };
+        if alive {
+            if stop.recv_timeout(Duration::from_millis(250)) != Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                break;
+            }
+            continue;
+        }
+        // Detach on the same thread that registered the alternate signal stack.
+        let old = MONITOR.lock().unwrap().take();
+        drop(old);
+        let attempt = {
+            let _span = oxreact_gpu::StartupSpan::new("crash-monitor-ready");
+            attach(store)
+        };
+        match attempt {
+            Ok(monitor) => {
+                *MONITOR.lock().unwrap() = Some(monitor);
+                READY.notify_all();
+                delay = Duration::from_millis(250);
+            }
+            Err(e) => {
+                eprintln!("oxreact: native crash monitor unavailable: {e}");
+            }
+        }
+        if stop.recv_timeout(delay) != Err(mpsc::RecvTimeoutError::Timeout) {
+            break;
+        }
+        delay = (delay * 2).min(Duration::from_secs(4));
+    }
+    let current = MONITOR.lock().unwrap().take();
+    drop(current);
 }
 
 fn ipc_dir(token: &str) -> io::Result<PathBuf> {
@@ -96,7 +155,7 @@ fn ipc_dir(token: &str) -> io::Result<PathBuf> {
     Ok(base.join(format!("oxc-{token}")))
 }
 
-fn attach(store: &CrashReports) -> io::Result<Monitor> {
+fn attach(store: &'static CrashReports) -> io::Result<Monitor> {
     use ring::rand::SecureRandom;
     let mut bytes = [0u8; 16];
     ring::rand::SystemRandom::new()
@@ -104,6 +163,14 @@ fn attach(store: &CrashReports) -> io::Result<Monitor> {
         .map_err(|_| io::Error::other("system randomness unavailable"))?;
     let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let dir = ipc_dir(&token)?;
+    let builder = &mut fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
+    let endpoint = Endpoint(dir.clone());
     let mut child = Command::new(std::env::current_exe()?)
         .args(["--crash-monitor", &token])
         .stdin(Stdio::piped())
@@ -114,6 +181,8 @@ fn attach(store: &CrashReports) -> io::Result<Monitor> {
         handler: None,
         pipe,
         child,
+        _endpoint: endpoint,
+        store,
     };
     let pipe = monitor
         .pipe
@@ -130,7 +199,7 @@ fn attach(store: &CrashReports) -> io::Result<Monitor> {
     )?;
     pipe.write_all(b"\n")?;
     let deadline = Instant::now() + Duration::from_secs(4);
-    let socket = dir.join("ipc");
+    let socket = dir.join("server").join("ipc");
     let client = loop {
         match Client::with_name(SocketName::from(socket.as_path())) {
             Ok(client) => break client,
@@ -140,7 +209,7 @@ fn attach(store: &CrashReports) -> io::Result<Monitor> {
             Err(_) => thread::sleep(Duration::from_millis(5)),
         }
     };
-    store.monitor_annotations(dir.join("annotations.json"))?;
+    store.monitor_annotations(dir.join("server").join("annotations.json"))?;
     let handler = CrashHandler::attach(Box::new(crate::crash_signal::Event(client)))
         .map_err(io::Error::other)?;
     #[cfg(target_os = "linux")]
@@ -150,11 +219,11 @@ fn attach(store: &CrashReports) -> io::Result<Monitor> {
 }
 
 pub(crate) fn forced_fault() -> Result<serde_json::Value, crate::HostError> {
-    // Test control may have opened before the asynchronous installation finished.
-    if let Some(start) = SETUP.lock().unwrap().take() {
-        let _ = start.join();
-    }
-    let monitor = MONITOR.lock().unwrap();
+    let (monitor, _) = READY
+        .wait_timeout_while(MONITOR.lock().unwrap(), Duration::from_secs(5), |monitor| {
+            monitor.is_none()
+        })
+        .unwrap();
     let Some(_handler) = monitor.as_ref().and_then(|m| m.handler.as_ref()) else {
         return Err(crate::failure(
             "ControlError",
@@ -286,16 +355,10 @@ pub(crate) fn serve(token: &str) -> io::Result<()> {
         return Err(io::Error::other("missing crash monitor owner"));
     }
     let parent: Parent = serde_json::from_str(&line)?;
-    let builder = &mut fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    // Exclusive creation keeps the server's socket cleanup inside this helper's own directory.
-    builder.create(&dir)?;
+    // Only the first helper may bind or unlink sockets in the parent endpoint.
+    fs::create_dir(dir.join("server"))?;
     let _cleanup = Cleanup(&dir);
-    let socket = dir.join("ipc");
+    let socket = dir.join("server").join("ipc");
     let mut server =
         Server::with_name(SocketName::from(socket.as_path())).map_err(io::Error::other)?;
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -311,7 +374,7 @@ pub(crate) fn serve(token: &str) -> io::Result<()> {
         store: CrashReports::new(Some(parent.directory), parent.app, Instant::now()),
         pid: parent.pid,
         started_at: parent.started_at,
-        annotations: dir.join("annotations.json"),
+        annotations: dir.join("server").join("annotations.json"),
         pending: Mutex::default(),
     };
     server
@@ -321,7 +384,8 @@ pub(crate) fn serve(token: &str) -> io::Result<()> {
 struct Cleanup<'a>(&'a Path);
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join("annotations.json"));
+        let _ = fs::remove_file(self.0.join("server").join("annotations.json"));
+        let _ = fs::remove_dir(self.0.join("server"));
         let _ = fs::remove_dir(self.0);
     }
 }
