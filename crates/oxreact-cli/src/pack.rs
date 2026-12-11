@@ -551,6 +551,10 @@ pub(crate) fn pack_directory_with(
     // asks for, which the app build did not emit (a Vite asset outside dist, a
     // public/ path, or a URL assembled at run time).
     for asset in &options.extra_assets {
+        if developer_hooks.is_some() && !options.include_sourcemaps && asset.path.ends_with(".map")
+        {
+            continue;
+        }
         let bytes = fs::read(&asset.source).map_err(|source| CliError::Io {
             path: asset.source.clone(),
             source,
