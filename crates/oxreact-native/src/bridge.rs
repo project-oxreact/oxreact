@@ -575,6 +575,53 @@ pub enum CloseRequest {
     Prevent,
 }
 
+/// What kind of failure a [`ScriptErrorReport`] describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptErrorKind {
+    /// An exception nothing caught.
+    Uncaught,
+    /// A promise rejected with no handler.
+    UnhandledRejection,
+}
+
+/// Where the failing script ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptErrorRealm {
+    /// The window's page, including its same-origin frames.
+    Window,
+    /// A dedicated worker the window started.
+    Worker,
+}
+
+/// An uncaught script error or unhandled rejection, after the page's own
+/// `error` or `unhandledrejection` listeners ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptErrorReport {
+    pub kind: ScriptErrorKind,
+    pub realm: ScriptErrorRealm,
+    /// What the page's `ErrorEvent.message` holds, such as
+    /// `Uncaught TypeError: x is not a function`; for a rejection,
+    /// `Uncaught (in promise) ...`.
+    pub message: String,
+    /// The script's URL, or empty when it is unknown.
+    pub filename: String,
+    /// 1-based, or 0 when unknown.
+    pub line: u32,
+    /// 1-based, or 0 when unknown.
+    pub column: u32,
+    /// `error.stack` when the thrown value has one, cut to
+    /// [`ScriptErrorReport::MAX_STACK`] bytes.
+    pub stack: Option<String>,
+    /// A listener called `preventDefault()`: the page handled the error and a
+    /// browser would not have logged it.
+    pub default_prevented: bool,
+}
+
+impl ScriptErrorReport {
+    /// The longest `stack` a report carries, in bytes.
+    pub const MAX_STACK: usize = 16 * 1024;
+}
+
 /// The app-facing registry of native modules, linked into an app runtime.
 pub trait NativeDispatcher: Send + Sync {
     /// Module names this runtime provides.
@@ -611,6 +658,10 @@ pub trait NativeDispatcher: Send + Sync {
     fn shell_event(&self, _event: &ShellEvent) -> bool {
         false
     }
+    /// A script of this window (or of a worker it started) failed with an
+    /// error nothing caught. Called on the thread the script ran on, right
+    /// after the page's own listeners ran; it must not block.
+    fn script_error(&self, _report: &ScriptErrorReport) {}
     /// The app is ending: the window closed or the app exited. Called once,
     /// after the page has stopped, so modules can stop child processes.
     fn exit(&self) {}
