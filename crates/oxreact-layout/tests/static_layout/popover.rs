@@ -107,3 +107,64 @@ fn a_closed_popover_has_no_top_layer_place() {
         None
     );
 }
+
+/// What `showModal()` journals: the `open` attribute is set separately; the
+/// state is these two bits.
+fn set_modal(fixture: &mut Fixture, id: u32, open: bool) {
+    let bits = ElementState::MODAL.bits() | ElementState::TOPMOST_MODAL.bits();
+    fixture
+        .journal
+        .record(Opcode::SetState, 0, id, if open { bits } else { 0 }, bits)
+        .unwrap();
+}
+
+#[test]
+fn modal_dialogs_and_popovers_share_one_top_layer_order() {
+    let mut fixture = Fixture::new("body { margin: 0 }");
+    let popover = fixture.element(BODY, "div", &[("popover", "manual")]);
+    let dialog = fixture.element(BODY, "dialog", &[("open", "")]);
+    let later = fixture.element(BODY, "div", &[("popover", "manual")]);
+    set_open(&mut fixture, popover, true);
+    set_modal(&mut fixture, dialog, true);
+    set_open(&mut fixture, later, true);
+    let tree = layout(&fixture.pack());
+    let order = |owner| super::find(&tree, owner).style.stacking.top_layer_order;
+    assert_eq!(order(popover), Some(0));
+    assert_eq!(order(dialog), Some(1), "the modal joined after the popover");
+    assert_eq!(order(later), Some(2), "a popover shown over the modal");
+
+    // The modal is not a top layer element once it closes, and an
+    // `open` dialog that is not modal never was one.
+    let mut fixture = Fixture::new("body { margin: 0 }");
+    let plain = fixture.element(BODY, "dialog", &[("open", "")]);
+    let closed = fixture.element(BODY, "dialog", &[("open", "")]);
+    set_modal(&mut fixture, closed, true);
+    set_modal(&mut fixture, closed, false);
+    let tree = layout(&fixture.pack());
+    assert_eq!(super::find(&tree, plain).style.stacking.top_layer_order, None);
+    assert_eq!(super::find(&tree, closed).style.stacking.top_layer_order, None);
+}
+
+#[test]
+fn a_modal_dialog_is_a_fixed_box_centered_in_the_viewport() {
+    let mut fixture = Fixture::new("body { margin: 0 }");
+    let dialog = fixture.element(
+        BODY,
+        "dialog",
+        &[("open", ""), ("style", "width: 100px; height: 60px; padding: 0; border: 0")],
+    );
+    let plain = fixture.element(
+        BODY,
+        "dialog",
+        &[("open", ""), ("style", "width: 100px; height: 60px; padding: 0; border: 0")],
+    );
+    set_modal(&mut fixture, dialog, true);
+    let tree = layout(&fixture.pack());
+    let viewport = super::VIEWPORT;
+    let rect = super::find(&tree, dialog).border_box;
+    assert!((rect.origin.x - (viewport.width - 100.0) / 2.0).abs() < 1.0, "{rect:?}");
+    assert!((rect.origin.y - (viewport.height - 60.0) / 2.0).abs() < 1.0, "{rect:?}");
+    // A non-modal open dialog stays in flow, centered across by its auto margins only.
+    let flow = super::find(&tree, plain).border_box;
+    assert!(flow.origin.y >= 0.0 && flow.origin.y < 100.0, "{flow:?}");
+}

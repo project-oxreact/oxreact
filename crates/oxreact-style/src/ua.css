@@ -22,6 +22,13 @@ slot { display: contents; }
 }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
 dialog:popover-open { display: block; }
+/* A modal dialog is a top layer box like an open popover: fixed, centered,
+   and kept inside the viewport. */
+dialog:modal {
+  position: fixed; inset: 0; width: fit-content; height: fit-content;
+  margin: auto; overflow: auto;
+  max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em);
+}
 
 body { margin: 8px; }
 blockquote, figure { margin: 1em 40px; }

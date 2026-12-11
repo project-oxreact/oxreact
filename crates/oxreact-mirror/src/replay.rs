@@ -546,7 +546,10 @@ impl Changes<'_> {
             Opcode::SetState
                 if oxreact_types::journal::ElementState::from_bits(b | c).is_some() =>
             {
-                let open = oxreact_types::journal::ElementState::POPOVER_OPEN.bits();
+                // A showing popover and a modal dialog are both top layer
+                // elements; the one clock orders them against each other.
+                let open = oxreact_types::journal::ElementState::POPOVER_OPEN.bits()
+                    | oxreact_types::journal::ElementState::MODAL.bits();
                 let clock = self.top_layer_clock;
                 let element = self.element_mut(id)?;
                 let was_open = element.state & open != 0;
