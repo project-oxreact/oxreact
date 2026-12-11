@@ -3,3 +3,5 @@
 The connected Linux and Windows client sockets have kernel send and receive deadlines before handler installation. This bounds a stalled peer even if its process is still alive.
 
 Socket and Mach acknowledgements carry the publication outcome. A negative acknowledgement, an incomplete acknowledgement and a Mach receive timeout each propagate an error to the crash callback.
+
+On macOS a single absolute deadline bounds Unix connection, PID registration and its acknowledgement. The helper supervisor can abandon setup when the app is closing.

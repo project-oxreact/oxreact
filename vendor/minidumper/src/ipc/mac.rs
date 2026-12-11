@@ -268,23 +268,11 @@ impl AsFd for UnixListener {
 pub(crate) struct UnixStream(Uds);
 
 impl UnixStream {
-    pub(crate) fn connect(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
-        // SAFETY: syscalls
-        unsafe {
-            let inner = Uds::new()?;
-            let addr = UnixSocketAddr::new(path.as_ref())?;
-
-            if libc::connect(
-                inner.0,
-                (&addr.addr as *const libc::sockaddr_un).cast(),
-                addr.len,
-            ) != 0
-            {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(Self(inner))
-            }
-        }
+    pub(crate) fn connect(path: &std::path::Path, timeout: std::time::Duration) -> io::Result<Self> {
+        let address = socket2::SockAddr::unix(path)?;
+        let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+        socket.connect_timeout(&address, timeout)?;
+        Ok(Self(Uds(socket.into_raw_fd())))
     }
 
     #[inline]

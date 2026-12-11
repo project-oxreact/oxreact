@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Arc, Condvar, Mutex, Once,
+        Arc, Condvar, Mutex, Once, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -24,9 +24,13 @@ use tempfile::NamedTempFile;
 const MAX_DUMP: u64 = 64 * 1024 * 1024;
 struct Supervisor {
     stop: mpsc::Sender<()>,
+    deadline: Arc<OnceLock<Instant>>,
+    done: mpsc::Receiver<()>,
     worker: thread::JoinHandle<()>,
 }
 static SETUP: Mutex<Option<Supervisor>> = Mutex::new(None);
+// Shutdown can interrupt a helper even while setup still owns its handshake.
+static CHILD: Mutex<Weak<Mutex<Child>>> = Mutex::new(Weak::new());
 static READY: Condvar = Condvar::new();
 static MONITOR: Mutex<Option<Monitor>> = Mutex::new(None);
 
@@ -42,8 +46,9 @@ struct Parent {
 struct Monitor {
     handler: Option<CrashHandler>,
     pipe: Option<ChildStdin>,
-    child: Child,
+    child: Arc<Mutex<Child>>,
     _endpoint: Endpoint,
+    shutdown: Arc<OnceLock<Instant>>,
     store: &'static CrashReports,
 }
 struct Endpoint(PathBuf);
@@ -62,22 +67,44 @@ impl Drop for Monitor {
         self.store.clear_monitor_annotations();
         drop(self.pipe.take());
         let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            if self.child.try_wait().ok().flatten().is_some() {
+        while Instant::now() < deadline.min(*self.shutdown.get().unwrap_or(&deadline)) {
+            if self
+                .child
+                .lock()
+                .unwrap()
+                .try_wait()
+                .ok()
+                .flatten()
+                .is_some()
+            {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.child.lock().unwrap().kill();
+        // Keep the handle available to shutdown while waiting for OS teardown.
+        while matches!(self.child.lock().unwrap().try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 pub(crate) struct Lifetime;
 impl Drop for Lifetime {
     fn drop(&mut self) {
         if let Some(supervisor) = SETUP.lock().unwrap().take() {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let _ = supervisor.deadline.set(deadline);
             let _ = supervisor.stop.send(());
-            let _ = supervisor.worker.join();
+            // A stuck OS service or storage operation cannot hold app shutdown.
+            if supervisor
+                .done
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .is_ok()
+            {
+                let _ = supervisor.worker.join();
+            } else if let Some(child) = CHILD.lock().unwrap().upgrade() {
+                let _ = child.lock().unwrap().kill();
+            }
         }
     }
 }
@@ -89,17 +116,33 @@ pub(crate) fn after_first_frame() {
             return;
         };
         let (stop, requests) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let deadline = Arc::new(OnceLock::new());
+        let shutdown = deadline.clone();
         match thread::Builder::new()
             .name("oxreact-crash-supervisor".into())
-            .spawn(move || supervise(store, requests))
-        {
-            Ok(worker) => *SETUP.lock().unwrap() = Some(Supervisor { stop, worker }),
+            .spawn(move || {
+                supervise(store, requests, shutdown);
+                let _ = finished.send(());
+            }) {
+            Ok(worker) => {
+                *SETUP.lock().unwrap() = Some(Supervisor {
+                    stop,
+                    worker,
+                    deadline,
+                    done,
+                })
+            }
             Err(e) => eprintln!("oxreact: crash helper setup: {e}"),
         }
     });
 }
 
-fn supervise(store: &'static CrashReports, stop: mpsc::Receiver<()>) {
+fn supervise(
+    store: &'static CrashReports,
+    stop: mpsc::Receiver<()>,
+    shutdown: Arc<OnceLock<Instant>>,
+) {
     let mut delay = Duration::from_millis(250);
     loop {
         if stop.try_recv() != Err(mpsc::TryRecvError::Empty) {
@@ -109,7 +152,7 @@ fn supervise(store: &'static CrashReports, stop: mpsc::Receiver<()>) {
             let mut current = MONITOR.lock().unwrap();
             current
                 .as_mut()
-                .is_some_and(|monitor| matches!(monitor.child.try_wait(), Ok(None)))
+                .is_some_and(|monitor| matches!(monitor.child.lock().unwrap().try_wait(), Ok(None)))
         };
         if alive {
             if stop.recv_timeout(Duration::from_millis(250)) != Err(mpsc::RecvTimeoutError::Timeout)
@@ -123,7 +166,7 @@ fn supervise(store: &'static CrashReports, stop: mpsc::Receiver<()>) {
         drop(old);
         let attempt = {
             let _span = oxreact_gpu::StartupSpan::new("crash-monitor-ready");
-            attach(store)
+            attach(store, shutdown.clone())
         };
         match attempt {
             Ok(monitor) => {
@@ -155,7 +198,7 @@ fn ipc_dir(token: &str) -> io::Result<PathBuf> {
     Ok(base.join(format!("oxc-{token}")))
 }
 
-fn attach(store: &'static CrashReports) -> io::Result<Monitor> {
+fn attach(store: &'static CrashReports, shutdown: Arc<OnceLock<Instant>>) -> io::Result<Monitor> {
     use ring::rand::SecureRandom;
     let mut bytes = [0u8; 16];
     ring::rand::SystemRandom::new()
@@ -177,11 +220,14 @@ fn attach(store: &'static CrashReports) -> io::Result<Monitor> {
         .stdout(Stdio::null())
         .spawn()?;
     let pipe = child.stdin.take();
+    let child = Arc::new(Mutex::new(child));
+    *CHILD.lock().unwrap() = Arc::downgrade(&child);
     let mut monitor = Monitor {
         handler: None,
         pipe,
         child,
         _endpoint: endpoint,
+        shutdown: shutdown.clone(),
         store,
     };
     let pipe = monitor
@@ -201,19 +247,29 @@ fn attach(store: &'static CrashReports) -> io::Result<Monitor> {
     let deadline = Instant::now() + Duration::from_secs(4);
     let socket = dir.join("server").join("ipc");
     let client = loop {
-        match Client::with_name(SocketName::from(socket.as_path())) {
+        if shutdown.get().is_some() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let attempt = deadline.min(Instant::now() + Duration::from_millis(250));
+        match Client::with_deadline(SocketName::from(socket.as_path()), attempt) {
             Ok(client) => break client,
-            Err(e) if Instant::now() >= deadline || monitor.child.try_wait()?.is_some() => {
+            Err(e)
+                if Instant::now() >= deadline
+                    || monitor.child.lock().unwrap().try_wait()?.is_some() =>
+            {
                 return Err(io::Error::other(e));
             }
             Err(_) => thread::sleep(Duration::from_millis(5)),
         }
     };
     store.monitor_annotations(dir.join("server").join("annotations.json"))?;
+    if shutdown.get().is_some() {
+        return Err(io::Error::from(io::ErrorKind::Interrupted));
+    }
     let handler = CrashHandler::attach(Box::new(crate::crash_signal::Event(client)))
         .map_err(io::Error::other)?;
     #[cfg(target_os = "linux")]
-    handler.set_ptracer(Some(monitor.child.id()));
+    handler.set_ptracer(Some(monitor.child.lock().unwrap().id()));
     monitor.handler = Some(handler);
     Ok(monitor)
 }

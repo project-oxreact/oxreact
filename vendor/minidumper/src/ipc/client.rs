@@ -22,6 +22,17 @@ impl Client {
     /// The specified socket name is invalid, or a connection cannot be made
     /// with a server
     pub fn with_name<'scope>(sn: SocketName<'scope>) -> Result<Self, Error> {
+        Self::with_deadline(sn, std::time::Instant::now() + std::time::Duration::from_secs(4))
+    }
+
+    /// On macOS, connecting, registering the PID and receiving its reply share one deadline.
+    pub fn with_deadline(sn: SocketName<'_>, deadline: std::time::Instant) -> Result<Self, Error> {
+        #[cfg(target_os = "macos")]
+        let remaining = || deadline.checked_duration_since(std::time::Instant::now())
+            .filter(|t| !t.is_zero())
+            .ok_or(std::io::ErrorKind::TimedOut);
+        #[cfg(not(target_os = "macos"))]
+        let _ = deadline;
         cfg_if::cfg_if! {
             if #[cfg(any(target_os = "linux", target_os = "android"))] {
                 let socket_addr = match sn {
@@ -39,7 +50,7 @@ impl Client {
                 let socket = Stream::connect(path)?;
             } else if #[cfg(target_os = "macos")] {
                 let SocketName::Path(path) = sn;
-                let socket = Stream::connect(path)?;
+                let socket = Stream::connect(path, remaining().map_err(std::io::Error::from)?)?;
 
                 // Note that sun_path is limited to 108 characters including null,
                 // while a mach port name is limited to 128 including null, so
@@ -66,9 +77,14 @@ impl Client {
             // platforms, we instead abuse it to send the pid of this process
             // so that the server can pair the port and the socket together
             let id_buf = std::process::id().to_ne_bytes();
+            let socket = socket2::SockRef::from(&s.socket);
+            socket.set_write_timeout(Some(remaining().map_err(std::io::Error::from)?))?;
             s.send_message_impl(0, &id_buf)?;
+            socket.set_read_timeout(Some(remaining().map_err(std::io::Error::from)?))?;
             let mut ack = [0u8; 1];
-            s.socket.recv(&mut ack)?;
+            if s.socket.recv(&mut ack)? != 1 || ack != [1] {
+                return Err(Error::ProtocolError("invalid registration acknowledgement"));
+            }
         }
 
         Ok(s)
@@ -243,4 +259,17 @@ mod deadline_tests {
         assert!(matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
         assert!(start.elapsed() < Duration::from_secs(1));
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn silent_registration_expires() {
+    use std::time::{Duration, Instant};
+    let path = std::path::PathBuf::from(format!("/tmp/oxreg-{}", std::process::id()));
+    let _silent_server = crate::Server::with_name(path.as_path().into()).unwrap();
+    let now = Instant::now();
+    let result = Client::with_deadline(path.as_path().into(), now + Duration::from_millis(100));
+    assert!(matches!(result, Err(Error::Io(ref e)) if matches!(e.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)));
+    assert!(now.elapsed() < Duration::from_secs(2));
 }
