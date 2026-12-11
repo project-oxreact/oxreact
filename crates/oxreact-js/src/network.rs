@@ -46,11 +46,40 @@ struct Network {
     local: VecDeque<(u32, Event)>,
     local_bodies: HashMap<u32, std::io::Cursor<Vec<u8>>>,
     storage: Option<Storage>,
+    // Committing transactions survive suspension of JS at the shutdown deadline.
+    pending_databases: HashMap<u32, (u32, u32)>,
     area: Arc<Mutex<crate::storage::OriginStorage>>,
     session: Arc<oxreact_types::host::WindowSession>,
     origin: String,
     storage_listeners: [Option<u32>; 2],
     shutdown: DocumentShutdown,
+}
+
+impl Drop for Network {
+    fn drop(&mut self) {
+        if !self.pending_databases.is_empty() {
+            let (entries, clears) = self
+                .pending_databases
+                .values()
+                .fold((0u64, 0u64), |(entries, clears), &(n, c)| {
+                    (entries + u64::from(n), clears + u64::from(c))
+                });
+            eprintln!(
+                "oxreact IndexedDB close for origin {}: {entries} unsaved entries (committing transactions: {}, unapplied clears of unknown size: {clears})",
+                self.origin,
+                self.pending_databases.len()
+            );
+        }
+        if let Some(storage) = &self.storage {
+            let deadline = self
+                .shutdown
+                .deadline()
+                .unwrap_or_else(|| Instant::now() + STORAGE_CLOSE_BUDGET);
+            if let Err(error) = storage.flush_on_close(&self.origin, deadline) {
+                eprintln!("oxreact {error}");
+            }
+        }
+    }
 }
 
 /// Installs fetch and WebSocket bindings. A worker passes `storage: false`:
@@ -90,6 +119,7 @@ pub(crate) fn install(
     if has_storage {
         crate::idb_coordinator::install(scope, host, area.lock().unwrap().idb.clone())?;
     }
+    let persistent = storage.is_some();
     scope.set_context_slot(Network {
         area,
         session: sources.session.clone(),
@@ -105,6 +135,7 @@ pub(crate) fn install(
         local: VecDeque::new(),
         local_bodies: HashMap::new(),
         storage,
+        pending_databases: HashMap::new(),
         shutdown: sources.shutdown.clone(),
     });
     macro_rules! binding {
@@ -126,6 +157,9 @@ pub(crate) fn install(
     if has_storage {
         binding!("idbRead", idb_read);
         binding!("idbCommit", idb_commit);
+        if persistent {
+            binding!("idbPending", idb_pending);
+        }
         binding!("idbShutdownTimeRemaining", idb_shutdown_time_remaining);
         binding!("storageWatch", storage_watch);
         binding!("storageEntries", storage_entries);
@@ -759,6 +793,23 @@ fn idb_read(
     }
 }
 
+fn idb_pending(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    _: ReturnValue<'_>,
+) {
+    let Some(id) = unsigned(args.get(0)) else {
+        return;
+    };
+    let net = network(scope);
+    if let Some(entries) = unsigned(args.get(1)) {
+        net.pending_databases
+            .insert(id, (entries, unsigned(args.get(2)).unwrap_or_default()));
+    } else if !net.shutdown.is_closed() {
+        net.pending_databases.remove(&id);
+    }
+}
+
 fn idb_commit(
     scope: &mut PinScope<'_, '_>,
     args: FunctionCallbackArguments<'_>,
@@ -768,6 +819,7 @@ fn idb_commit(
         return;
     };
     let data = bytes(args.get(2));
+    let transaction = unsigned(args.get(3));
     let net = network(scope);
     let Some(store) = net.storage.as_ref() else {
         let mut area = net.area.lock().unwrap();
@@ -783,9 +835,22 @@ fn idb_commit(
         return;
     };
     match store.write_database(&name, revision, data, &net.shutdown) {
-        Ok(DatabaseCommit::Published) => result.set_bool(true),
+        Ok(DatabaseCommit::Published) => {
+            if let Some(id) = transaction {
+                net.pending_databases.remove(&id);
+            }
+            result.set_bool(true);
+        }
         Ok(DatabaseCommit::Conflict) => result.set_bool(false),
         Ok(DatabaseCommit::Closing) => {
+            if let Some(id) = transaction
+                && let Some((entries, _)) = net.pending_databases.remove(&id)
+            {
+                eprintln!(
+                    "oxreact IndexedDB close for origin {}: rename in progress for {entries} entries; publication unconfirmed",
+                    net.origin
+                );
+            }
             // V8 is shutting down. An in-flight rename has no observable
             // transaction result until the kernel returns.
             scope.terminate_execution();

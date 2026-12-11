@@ -455,6 +455,22 @@ fn indexed_db_quit_drains_only_committing_transactions_in_order() {
 
 #[test]
 fn indexed_db_quit_stops_waiting_for_a_locked_storage_backend() {
+    const CHILD: &str = "OXREACT_TEST_IDB_CLOSE_REPORT";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "data_tests::indexed_db_quit_stops_waiting_for_a_locked_storage_backend",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.contains("IndexedDB close for origin http://oxreact.invalid: 3 unsaved entries (committing transactions: 2, unapplied clears of unknown size: 1)"), "{stderr}");
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let mut first = runner(durable_sources(root.path()));
     first.eval(OPEN_DURABLE_DB).unwrap();
@@ -472,14 +488,20 @@ fn indexed_db_quit_stops_waiting_for_a_locked_storage_backend() {
         .eval(
             r#"
         const tx = db.transaction("items", "readwrite");
+        tx.objectStore("items").put("first", "value");
         tx.objectStore("items").put("must not publish late", "value");
+        tx.objectStore("items").put("second", "other");
         tx.commit();
+        const later = db.transaction("items", "readwrite");
+        later.objectStore("items").clear();
+        later.objectStore("items").put("third", "third key");
+        later.commit();
     "#,
         )
         .unwrap();
     let started = Instant::now();
     quit(first);
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!((Duration::from_secs(9)..Duration::from_secs(13)).contains(&started.elapsed()));
     drop(lock);
 
     let mut second = runner(durable_sources(root.path()));

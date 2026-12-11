@@ -119,3 +119,61 @@ fn shutdown_observes_the_atomic_rename_even_if_directory_sync_is_blocked() {
         assert_eq!(storage.read_database(&name, None).unwrap(), expected);
     }
 }
+
+#[test]
+fn shutdown_waits_for_slow_sync_and_reports_each_origins_unsaved_keys_at_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = "https://documents.example";
+    let store = Storage::new("app", Some(dir.path()), origin).unwrap();
+    let pending = store.0.root.join("local-storage.json.pending");
+    let (entered, release) = hold_sync(pending.clone());
+    store.commit(Change::Set(vec![1], vec![10])).unwrap();
+    let shutdown = DocumentShutdown::default();
+    let start = Instant::now();
+    shutdown.close();
+    let deadline = shutdown.deadline().unwrap();
+    let budget = Duration::from_secs(10);
+    assert!((start + budget..=Instant::now() + budget).contains(&deadline));
+    thread::scope(|scope| {
+        let flush = scope.spawn(|| store.flush_on_close(origin, deadline));
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        thread::sleep(Duration::from_millis(2100));
+        release.send(()).unwrap();
+        flush.join().unwrap().unwrap();
+    });
+    assert_eq!(
+        read_local_storage(&store.0.root).unwrap(),
+        [(vec![1], vec![10])]
+    );
+
+    let other_origin = "https://notes.example";
+    let other = Storage::new("app", Some(dir.path()), other_origin).unwrap();
+    let (entered, release) = hold_sync(pending);
+    let (other_entered, other_release) = hold_sync(other.0.root.join("local-storage.json.pending"));
+    store.commit(Change::Clear).unwrap();
+    store.commit(Change::Set(vec![2], vec![1])).unwrap();
+    other.commit(Change::Set(vec![3], vec![2])).unwrap();
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    other_entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    // A second edit of the same key belongs to the next batch.
+    store.commit(Change::Set(vec![2], vec![3])).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(100);
+    for (storage, origin, count) in [(&store, origin, 2), (&other, other_origin, 1)] {
+        let err = storage.flush_on_close(origin, deadline).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            err.to_string()
+                .contains(&format!("{origin}: {count} unsaved entries")),
+            "{err}"
+        );
+    }
+    release.send(()).unwrap();
+    other_release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    store.flush_on_close(origin, end).unwrap();
+    other.flush_on_close(other_origin, end).unwrap();
+    assert_eq!(
+        read_local_storage(&store.0.root).unwrap(),
+        [(vec![2], vec![3])]
+    );
+}

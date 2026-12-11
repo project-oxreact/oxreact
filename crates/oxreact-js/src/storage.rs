@@ -17,7 +17,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
-use crate::shutdown::{DocumentShutdown, STORAGE_CLOSE_BUDGET};
+use crate::shutdown::DocumentShutdown;
 
 #[cfg(test)]
 mod slow_disk;
@@ -51,6 +51,7 @@ struct StorageInner {
     root: PathBuf,
     entries: Mutex<Result<Entries, String>>,
     writer: Sender<WriterMessage>,
+    pending: Arc<Mutex<PendingLocal>>,
 }
 
 static STORAGE_REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<StorageInner>>>> = OnceLock::new();
@@ -83,8 +84,18 @@ enum Publication {
     Published,
 }
 
+// A key may be edited again while an older batch is syncing.
+#[derive(Default)]
+struct PendingLocal {
+    sequence: u64,
+    keys: HashMap<Vec<u16>, u64>,
+}
+
 enum WriterMessage {
-    Change(Change),
+    Change {
+        sequence: u64,
+        change: Change,
+    },
     Flush {
         deadline: Instant,
         reply: SyncSender<io::Result<()>>,
@@ -118,9 +129,11 @@ impl Storage {
         let entries = read_local_storage(&root).map_err(|error| error.to_string());
         let (writer, receiver) = mpsc::channel();
         let worker_root = root.clone();
+        let pending = Arc::<Mutex<PendingLocal>>::default();
+        let worker_pending = pending.clone();
         if let Err(error) = thread::Builder::new()
             .name("oxreact-local-storage".into())
-            .spawn(move || local_storage_writer(worker_root, receiver))
+            .spawn(move || local_storage_writer(worker_root, worker_pending, receiver))
         {
             eprintln!("oxreact localStorage writer could not start: {error}");
             return None;
@@ -129,6 +142,7 @@ impl Storage {
             root,
             entries: Mutex::new(entries),
             writer,
+            pending,
         });
         registry.insert(storage.root.clone(), Arc::downgrade(&storage));
         Some(Self(storage))
@@ -155,13 +169,37 @@ impl Storage {
         let entries = cache
             .as_mut()
             .map_err(|error| io::Error::other(error.clone()))?;
+        let mut pending = self.0.pending.lock().unwrap();
+        let sequence = pending.sequence + 1;
+        if matches!(change, Change::Clear) {
+            for (key, _) in entries.iter() {
+                pending.keys.insert(key.clone(), sequence);
+            }
+        }
         let mutation = apply_change(entries, &change);
-        if matches!(mutation, Mutation::Changed { .. })
-            && let Err(error) = self.0.writer.send(WriterMessage::Change(change))
-        {
-            eprintln!("oxreact localStorage change queue failed: {error}");
+        if matches!(mutation, Mutation::Changed { .. }) {
+            if let Change::Set(key, _) | Change::Remove(key) = &change {
+                pending.keys.insert(key.clone(), sequence);
+            }
+            pending.sequence = sequence;
+            self.0
+                .writer
+                .send(WriterMessage::Change { sequence, change })
+                .map_err(|_| io::Error::other("localStorage writer closed"))?;
         }
         Ok(mutation)
+    }
+
+    pub(crate) fn flush_on_close(&self, origin: &str, deadline: Instant) -> io::Result<()> {
+        self.flush(deadline).map_err(|error| {
+            let count = self.0.pending.lock().unwrap().keys.len();
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "localStorage close for origin {origin}: {count} unsaved entries ({error})"
+                ),
+            )
+        })
     }
 
     pub(crate) fn flush(&self, deadline: Instant) -> io::Result<()> {
@@ -202,8 +240,9 @@ impl Storage {
             Ok(()) => {}
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
             Err(std::fs::TryLockError::WouldBlock) => {
-                let lock_deadline = Instant::now() + LOCK_WAIT;
-                let deadline = deadline.unwrap_or(lock_deadline).min(lock_deadline);
+                // A closing document can spend the remainder of its shared
+                // shutdown budget on a lock held by another slow writer.
+                let deadline = deadline.unwrap_or_else(|| Instant::now() + LOCK_WAIT);
                 loop {
                     let remaining = time_remaining(deadline)?;
                     thread::sleep(remaining.min(Duration::from_millis(5)));
@@ -349,30 +388,6 @@ impl Storage {
     }
 }
 
-impl Drop for StorageInner {
-    fn drop(&mut self) {
-        let deadline = Instant::now() + STORAGE_CLOSE_BUDGET;
-        let (reply, receive) = mpsc::sync_channel(1);
-        if self
-            .writer
-            .send(WriterMessage::Flush { deadline, reply })
-            .is_err()
-        {
-            return;
-        }
-        match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => eprintln!("oxreact localStorage final flush failed: {error}"),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                eprintln!("oxreact localStorage final flush deadline expired");
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                eprintln!("oxreact localStorage writer closed before final flush");
-            }
-        }
-    }
-}
-
 fn canonical_root(path: &Path) -> io::Result<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_owned()
@@ -480,6 +495,8 @@ fn persist_local_storage(
     root: &Path,
     changes: &[Change],
     deadline: Option<Instant>,
+    pending_keys: &Mutex<PendingLocal>,
+    sequence: u64,
 ) -> io::Result<()> {
     if changes.is_empty() {
         return Ok(());
@@ -498,10 +515,25 @@ fn persist_local_storage(
         time_remaining(deadline)?;
     }
     fs::rename(pending, root.join("local-storage.json"))?;
-    Storage::sync_directory(root)
+    pending_keys
+        .lock()
+        .unwrap()
+        .keys
+        .retain(|_, last| *last > sequence);
+    if let Err(error) = Storage::sync_directory(root) {
+        eprintln!(
+            "oxreact localStorage published its snapshot but could not sync its directory: {error}"
+        );
+    }
+    Ok(())
 }
 
-fn local_storage_writer(root: PathBuf, receiver: Receiver<WriterMessage>) {
+fn local_storage_writer(
+    root: PathBuf,
+    pending: Arc<Mutex<PendingLocal>>,
+    receiver: Receiver<WriterMessage>,
+) {
+    let mut last_sequence = 0;
     let mut changes = Vec::new();
     let mut first_change: Option<Instant> = None;
     let mut last_change: Option<Instant> = None;
@@ -522,7 +554,8 @@ fn local_storage_writer(root: PathBuf, receiver: Receiver<WriterMessage>) {
             }
         };
         match message {
-            Ok(WriterMessage::Change(change)) => {
+            Ok(WriterMessage::Change { sequence, change }) => {
+                last_sequence = sequence;
                 let now = Instant::now();
                 if changes.is_empty() {
                     first_change = Some(now);
@@ -531,7 +564,8 @@ fn local_storage_writer(root: PathBuf, receiver: Receiver<WriterMessage>) {
                 last_change = Some(now);
             }
             Ok(WriterMessage::Flush { deadline, reply }) => {
-                let result = persist_local_storage(&root, &changes, Some(deadline));
+                let result =
+                    persist_local_storage(&root, &changes, Some(deadline), &pending, last_sequence);
                 if let Err(error) = &result {
                     eprintln!("oxreact localStorage persistence failed: {error}");
                 } else {
@@ -542,20 +576,14 @@ fn local_storage_writer(root: PathBuf, receiver: Receiver<WriterMessage>) {
                 let _ = reply.send(result);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                match persist_local_storage(&root, &changes, None) {
+                match persist_local_storage(&root, &changes, None, &pending, last_sequence) {
                     Ok(()) => changes.clear(),
                     Err(error) => eprintln!("oxreact localStorage persistence failed: {error}"),
                 }
                 first_change = (!changes.is_empty()).then(Instant::now);
                 last_change = first_change;
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let deadline = Instant::now() + STORAGE_CLOSE_BUDGET;
-                if let Err(error) = persist_local_storage(&root, &changes, Some(deadline)) {
-                    eprintln!("oxreact localStorage persistence failed: {error}");
-                }
-                break;
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 }
