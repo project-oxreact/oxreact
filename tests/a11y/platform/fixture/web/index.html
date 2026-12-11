@@ -7,6 +7,9 @@
     <h1>Native accessibility</h1>
     <button id="counter">Count 0</button>
     <label>Display name <input id="name" value="Ada"></label>
+    <label>Notes <textarea id="notes">A😀e&#x301;
+BC</textarea></label>
+    <p role="group" aria-label="Notes selection" id="selection"></p>
     <label><input type="checkbox" id="announce" checked> Announce changes</label>
     <a href="#inventory">Inventory</a>
     <button disabled>Unavailable</button>
@@ -47,6 +50,13 @@
         }] }]);
       }
       document.getElementById("second").addEventListener("click", () => window.open("?window=second", "_blank"));
+      const notes = document.getElementById("notes");
+      notes.addEventListener("select", event => {
+        if (event.isTrusted) {
+          const selection = [notes.selectionStart, notes.selectionEnd, notes.selectionDirection].join(" ");
+          document.getElementById("selection").setAttribute("aria-label", "Notes selection " + selection);
+        }
+      });
       const counter = document.getElementById("counter");
       let count = 0;
       counter.addEventListener("click", () => {

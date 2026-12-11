@@ -4,7 +4,7 @@
 Build target/debug/oxreact and oxreact-runtime first, then run
 OXREACT_WINDOW_TESTS=1 python tests/a11y/platform/linux.py
 Use --chromium for the reference browser, --x11 to exercise X11, or
---events to check focus notifications, live updates and window teardown.
+--events to check selection, focus notifications, live updates and window teardown.
 Use --dist to pack the stripped target/dist/oxreact-runtime.
 """
 import argparse
@@ -145,6 +145,23 @@ def inspect_window(pid, *, events, chromium):
         for kind in ("object:state-changed:focused", message_event):
             assert listener.register_with_app(kind, [], app), f"cannot subscribe to {kind}"
             subscriptions.callback(listener.deregister, kind)
+        notes = observe("Notes", lambda: find_node(Atspi.Role.ENTRY, "Notes"))
+        # AT-SPI counts Unicode scalars. The DOM readback includes the second
+        # UTF-16 code unit of the emoji and the line break in the textarea.
+        assert Atspi.Text.set_selection(notes, 0, 1, 5), "SetSelection failed"
+        observe("DOM range and trusted select event", lambda: find_node(
+            Atspi.Role.PANEL, "Notes selection 1 6 forward"))
+        observe("selection focus", lambda: notes.get_state_set().contains(Atspi.StateType.FOCUSED))
+        observe("native selection and caret", lambda: Atspi.Text.get_n_selections(notes) == 1
+                and Atspi.Text.get_caret_offset(notes) == 5)
+        if not chromium:
+            # Chromium 159 reports (1, 4) from GetSelection for this same DOM range.
+            selected = Atspi.Text.get_selection(notes, 0)
+            assert (selected.start_offset, selected.end_offset) == (1, 5)
+        assert Atspi.Text.set_caret_offset(notes, 2), "SetCaretOffset failed"
+        observe("collapsed DOM range", lambda: find_node(Atspi.Role.PANEL, "Notes selection 3 3 forward"))
+        observe("native caret", lambda: Atspi.Text.get_caret_offset(notes) == 2
+                and Atspi.Text.get_n_selections(notes) == 0)
         field = observe("Display name", lambda: find_node(Atspi.Role.ENTRY, "Display name"))
         focus(field)
         observe("field focus signal", lambda: field in focused)
@@ -172,7 +189,8 @@ def inspect_window(pid, *, events, chromium):
         # Open the same document again so a mistakenly reused close action has an observable effect.
         activate(opener)
         reopened_close = observe("reopened window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
-        assert top_window(reopened_close) != second and reopened_close != close
+        reopened = top_window(reopened_close)
+        assert reopened != second and reopened_close != close
         try:
             Atspi.Action.do_action(close, 0)
         except GLib.Error:
@@ -183,13 +201,14 @@ def inspect_window(pid, *, events, chromium):
         focus(reopened_close)
         observe("focus on replacement after stale close", lambda: reopened_close in focused)
         activate(reopened_close)
-        observe("reopened window to close", lambda: not find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
+        observe("reopened window to close", lambda: reopened not in [
+            app.get_child_at_index(i) for i in range(app.get_child_count())])
         surviving = observe("original window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
         focus(surviving)
         activate(surviving)
         observe("original window after child close", lambda: "Count updated to 2" in messages)
         assert messages.count("Count updated to 1") == messages.count("Count updated to 2") == 1, messages
-    print("PASS: focus signals, two live updates, child teardown and surviving window activation")
+    print("PASS: text selection and caret, focus signals, two live updates, child teardown and surviving window activation")
 
 
 def run(args, tmp, launcher, registry):
@@ -264,7 +283,7 @@ def main():
     target.add_argument("--chromium", action="store_true")
     target.add_argument("--dist", action="store_true", help="use the stripped shipping runtime")
     parser.add_argument("--x11", action="store_true")
-    parser.add_argument("--events", action="store_true", help="also check notifications and closing a second window")
+    parser.add_argument("--events", action="store_true", help="also check text selection, notifications and closing a second window")
     parser.add_argument("--inspect-pid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if sys.platform != "linux" or os.environ.get("OXREACT_WINDOW_TESTS") != "1":
