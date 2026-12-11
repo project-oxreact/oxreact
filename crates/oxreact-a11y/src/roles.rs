@@ -226,6 +226,7 @@ pub(crate) fn name_from_content(role: Role) -> bool {
     matches!(
         role,
         Role::Button
+            | Role::DisclosureTriangle
             | Role::Heading
             | Role::Link
             | Role::CheckBox

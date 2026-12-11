@@ -16,6 +16,7 @@ type Host = URLHost & {
   windowInfo?(key: string, name?: string): string | undefined;
   cloneMessage(value: unknown): unknown;
   postTask(task: () => void): void;
+  documentURLChanged?(url: string): void;
   navigationWarning(message: string): void;
 };
 
@@ -100,13 +101,17 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
     }
     return url;
   }
+  function commitURL(url: string): void {
+    setDocumentURL(document, url);
+    host.documentURLChanged?.(url);
+  }
   function set(entry: Entry, replace: boolean): void {
     if (replace) entries[index] = entry;
     else {
       entries.splice(index + 1, entries.length, entry);
       index++;
     }
-    setDocumentURL(document, entry.url.href);
+    commitURL(entry.url.href);
   }
   function isHashChange(old: ParsedURL, url: ParsedURL): boolean {
     return old.hash !== url.hash && old.href.split("#", 1)[0] === url.href.split("#", 1)[0];
@@ -180,7 +185,7 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
         const old = current().url;
         index = next;
         const { url, state } = current();
-        setDocumentURL(document, url.href);
+        commitURL(url.href);
         dispatchTrustedEvent(view, new PopStateEvent("popstate", { state }));
         hashChanged(old, url);
       });

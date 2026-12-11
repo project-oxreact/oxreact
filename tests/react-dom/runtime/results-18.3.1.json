@@ -5,8 +5,8 @@
   "lane": "oxreact-js document runner: V8, oxreact-dom and the StaticDocument engine, one fresh realm per suite",
   "summary": {
     "total": 36,
-    "pass": 33,
-    "fail": 3,
+    "pass": 35,
+    "fail": 1,
     "byMissingFeature": {
       "html-fragment-parser": {
         "total": 28,
@@ -14,7 +14,7 @@
       },
       "uncaught-error-console": {
         "total": 3,
-        "pass": 0
+        "pass": 2
       },
       "selector-queries": {
         "total": 5,
@@ -57,8 +57,7 @@
       "suite": "ReactDOMAttribute-test.js",
       "name": "ReactDOM unknown attribute unknown attributes throws with Temporal-like objects",
       "missingFeature": "uncaught-error-console",
-      "status": "fail",
-      "reason": "Error: expect(received).toThrowError(expected) Expected message: \"prod message\" Received message: \"format.replace is not a function\""
+      "status": "pass"
     },
     {
       "suite": "ReactDOMComponent-test.js",
@@ -239,8 +238,7 @@
       "suite": "ReactDOMTextarea-test.js",
       "name": "ReactDOMTextarea should throw when value is set to a Temporal-like object",
       "missingFeature": "uncaught-error-console",
-      "status": "fail",
-      "reason": "Error: expect(received).toThrowError(expected) Expected message: \"prod message\" Received message: \"format.replace is not a function\""
+      "status": "pass"
     }
   ]
 }

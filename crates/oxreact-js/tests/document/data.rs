@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use super::*;
 
 #[test]
 fn indexed_db_cursor_reuses_its_request_until_the_store_is_exhausted() {
-    let root = key(&format!("target/dom-idb-cursor-{}", std::process::id()));
-    let mut runner = runner(sources(|_| None).with_storage_root(root.clone()));
+    let root = tempfile::tempdir().unwrap();
+    let mut runner = runner(sources(|_| None).with_storage_root(root.path().to_owned()));
     runner
         .eval(
             r#"
@@ -48,9 +46,6 @@ fn indexed_db_cursor_reuses_its_request_until_the_store_is_exhausted() {
         runner.eval("rows").unwrap(),
         r#"[[true,true,true,1,1,"first"],"pending",3,[true,true,true,2,2,"second"],"pending",1,[true,true,true,3,3,"third"],"pending","reverse done","done"]"#
     );
-    if root.exists() {
-        std::fs::remove_dir_all(root).unwrap();
-    }
 }
 
 fn runner(sources: ScriptSources) -> DocumentRunner<'static> {
@@ -77,7 +72,7 @@ fn runner_at(sources: ScriptSources, url: &str) -> DocumentRunner<'static> {
 
 #[test]
 fn sibling_runners_share_storage_only_at_the_same_origin() {
-    let root = std::env::temp_dir().join(format!("oxreact-storage-origins-{}", std::process::id()));
+    let root = tempfile::tempdir().unwrap();
     for persistent in [false, true] {
         let origins = oxreact_js::AppOrigins::default();
         let document = |url: &str| {
@@ -89,7 +84,7 @@ fn sibling_runners_share_storage_only_at_the_same_origin() {
                     )
                 })
             })
-            .with_storage_root(root.clone());
+            .with_storage_root(root.path().to_owned());
             sources.origins = origins.clone();
             runner_at(sources, url)
         };
@@ -108,7 +103,6 @@ fn sibling_runners_share_storage_only_at_the_same_origin() {
             assert_eq!(finish(&mut doc), version);
         }
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn finish(runner: &mut DocumentRunner<'_>) -> String {
@@ -265,12 +259,7 @@ fn web_crypto_matches_sha_and_aes_gcm_vectors_and_checks_key_access() {
 
 #[test]
 fn indexed_db_commits_atomic_updates_and_reopens_blob_values() {
-    static SEQUENCE: AtomicU32 = AtomicU32::new(0);
-    let root = key(&format!(
-        "target/dom-idb-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
+    let root = tempfile::tempdir().unwrap();
     let make = || {
         runner(
             sources(|path| {
@@ -281,7 +270,7 @@ fn indexed_db_commits_atomic_updates_and_reopens_blob_values() {
                     )
                 })
             })
-            .with_storage_root(root.clone()),
+            .with_storage_root(root.path().to_owned()),
         )
     };
     let helpers = r#"
@@ -340,7 +329,6 @@ fn indexed_db_commits_atomic_updates_and_reopens_blob_values() {
         "#).unwrap();
         assert_eq!(finish(&mut second), r#"[true,"stored.txt","file"]"#);
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn durable_sources(root: &Path) -> ScriptSources {
@@ -372,7 +360,7 @@ fn quit(runner: DocumentRunner<'_>) {
 
 #[test]
 fn indexed_db_quit_drains_only_committing_transactions_in_order() {
-    let root = key(&format!("target/dom-idb-quit-{}", std::process::id()));
+    let root = tempfile::tempdir().unwrap();
     support::initialize_v8();
     let origin = Instant::now();
     let trace = Trace::default();
@@ -381,7 +369,7 @@ fn indexed_db_quit_drains_only_committing_transactions_in_order() {
     let mut first = DocumentRunner::new(
         options(origin, true),
         &fixture(&[]),
-        durable_sources(&root),
+        durable_sources(root.path()),
         Box::new(Engine::new(trace.clone())),
         Box::new(Paint(trace)),
         {
@@ -444,7 +432,7 @@ fn indexed_db_quit_drains_only_committing_transactions_in_order() {
     );
     quit(first);
 
-    let mut second = runner(durable_sources(&root));
+    let mut second = runner(durable_sources(root.path()));
     second.eval(OPEN_DURABLE_DB).unwrap();
     assert_eq!(finish(&mut second), r#""open""#);
     second
@@ -463,16 +451,35 @@ fn indexed_db_quit_drains_only_committing_transactions_in_order() {
         finish(&mut second),
         r#"["last","microtask write",true,"file contents",null]"#
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn indexed_db_quit_stops_waiting_for_a_locked_storage_backend() {
-    let root = key(&format!("target/dom-idb-deadline-{}", std::process::id()));
-    let mut first = runner(durable_sources(&root));
+    const CHILD: &str = "OXREACT_TEST_IDB_CLOSE_REPORT";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "data_tests::indexed_db_quit_stops_waiting_for_a_locked_storage_backend",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.contains("IndexedDB close for origin http://oxreact.invalid: 3 unsaved entries (committing transactions: 2, unapplied clears of unknown size: 1)"), "{stderr}");
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut first = runner(durable_sources(root.path()));
     first.eval(OPEN_DURABLE_DB).unwrap();
     assert_eq!(finish(&mut first), r#""open""#);
-    let app = std::fs::read_dir(&root).unwrap().next().unwrap().unwrap();
+    let app = std::fs::read_dir(root.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
     let lock = File::open(app.path().join("local-storage.lock")).unwrap();
     // The same std lock the storage backend takes: flock on Unix,
     // LockFileEx on Windows.
@@ -481,17 +488,23 @@ fn indexed_db_quit_stops_waiting_for_a_locked_storage_backend() {
         .eval(
             r#"
         const tx = db.transaction("items", "readwrite");
+        tx.objectStore("items").put("first", "value");
         tx.objectStore("items").put("must not publish late", "value");
+        tx.objectStore("items").put("second", "other");
         tx.commit();
+        const later = db.transaction("items", "readwrite");
+        later.objectStore("items").clear();
+        later.objectStore("items").put("third", "third key");
+        later.commit();
     "#,
         )
         .unwrap();
     let started = Instant::now();
     quit(first);
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!((Duration::from_secs(9)..Duration::from_secs(13)).contains(&started.elapsed()));
     drop(lock);
 
-    let mut second = runner(durable_sources(&root));
+    let mut second = runner(durable_sources(root.path()));
     second.eval(OPEN_DURABLE_DB).unwrap();
     assert_eq!(finish(&mut second), r#""open""#);
     second
@@ -504,5 +517,4 @@ fn indexed_db_quit_stops_waiting_for_a_locked_storage_backend() {
         )
         .unwrap();
     assert_eq!(finish(&mut second), "[]");
-    std::fs::remove_dir_all(root).unwrap();
 }

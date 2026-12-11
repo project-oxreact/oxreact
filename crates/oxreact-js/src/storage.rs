@@ -17,7 +17,14 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
-use crate::shutdown::STORAGE_CLOSE_BUDGET;
+use crate::shutdown::DocumentShutdown;
+
+#[cfg(test)]
+mod slow_disk;
+
+// Another process can hold the advisory lock indefinitely. Start this budget
+// only on contention, independently of the time spent writing the snapshot.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) type Entries = oxreact_types::host::StorageEntries;
 
@@ -44,6 +51,7 @@ struct StorageInner {
     root: PathBuf,
     entries: Mutex<Result<Entries, String>>,
     writer: Sender<WriterMessage>,
+    pending: Arc<Mutex<PendingLocal>>,
 }
 
 static STORAGE_REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<StorageInner>>>> = OnceLock::new();
@@ -59,8 +67,35 @@ pub(crate) enum Mutation {
     Changed { old_value: Option<Vec<u16>> },
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum DatabaseCommit {
+    Published,
+    Conflict,
+    /// Shutdown stopped observing an OS rename already in progress.
+    Closing,
+}
+
+#[derive(Default)]
+enum Publication {
+    #[default]
+    Preparing,
+    Cancelled,
+    Renaming,
+    Published,
+}
+
+// A key may be edited again while an older batch is syncing.
+#[derive(Default)]
+struct PendingLocal {
+    sequence: u64,
+    keys: HashMap<Vec<u16>, u64>,
+}
+
 enum WriterMessage {
-    Change(Change),
+    Change {
+        sequence: u64,
+        change: Change,
+    },
     Flush {
         deadline: Instant,
         reply: SyncSender<io::Result<()>>,
@@ -94,9 +129,11 @@ impl Storage {
         let entries = read_local_storage(&root).map_err(|error| error.to_string());
         let (writer, receiver) = mpsc::channel();
         let worker_root = root.clone();
+        let pending = Arc::<Mutex<PendingLocal>>::default();
+        let worker_pending = pending.clone();
         if let Err(error) = thread::Builder::new()
             .name("oxreact-local-storage".into())
-            .spawn(move || local_storage_writer(worker_root, receiver))
+            .spawn(move || local_storage_writer(worker_root, worker_pending, receiver))
         {
             eprintln!("oxreact localStorage writer could not start: {error}");
             return None;
@@ -105,6 +142,7 @@ impl Storage {
             root,
             entries: Mutex::new(entries),
             writer,
+            pending,
         });
         registry.insert(storage.root.clone(), Arc::downgrade(&storage));
         Some(Self(storage))
@@ -131,13 +169,37 @@ impl Storage {
         let entries = cache
             .as_mut()
             .map_err(|error| io::Error::other(error.clone()))?;
+        let mut pending = self.0.pending.lock().unwrap();
+        let sequence = pending.sequence + 1;
+        if matches!(change, Change::Clear) {
+            for (key, _) in entries.iter() {
+                pending.keys.insert(key.clone(), sequence);
+            }
+        }
         let mutation = apply_change(entries, &change);
-        if matches!(mutation, Mutation::Changed { .. })
-            && let Err(error) = self.0.writer.send(WriterMessage::Change(change))
-        {
-            eprintln!("oxreact localStorage change queue failed: {error}");
+        if matches!(mutation, Mutation::Changed { .. }) {
+            if let Change::Set(key, _) | Change::Remove(key) = &change {
+                pending.keys.insert(key.clone(), sequence);
+            }
+            pending.sequence = sequence;
+            self.0
+                .writer
+                .send(WriterMessage::Change { sequence, change })
+                .map_err(|_| io::Error::other("localStorage writer closed"))?;
         }
         Ok(mutation)
+    }
+
+    pub(crate) fn flush_on_close(&self, origin: &str, deadline: Instant) -> io::Result<()> {
+        self.flush(deadline).map_err(|error| {
+            let count = self.0.pending.lock().unwrap().keys.len();
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "localStorage close for origin {origin}: {count} unsaved entries ({error})"
+                ),
+            )
+        })
     }
 
     pub(crate) fn flush(&self, deadline: Instant) -> io::Result<()> {
@@ -159,10 +221,6 @@ impl Storage {
             })?
     }
 
-    fn lock(&self, deadline: Option<Instant>) -> io::Result<File> {
-        Self::lock_at(&self.0.root, deadline)
-    }
-
     fn lock_at(root: &Path, deadline: Option<Instant>) -> io::Result<File> {
         let mut directory = fs::DirBuilder::new();
         directory.recursive(true);
@@ -182,63 +240,50 @@ impl Storage {
             Ok(()) => {}
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
             Err(std::fs::TryLockError::WouldBlock) => {
-                if let Some(deadline) = deadline {
-                    loop {
-                        let remaining = time_remaining(deadline)?;
-                        thread::sleep(remaining.min(Duration::from_millis(5)));
-                        time_remaining(deadline)?;
-                        match lock.try_lock() {
-                            Ok(()) => break,
-                            Err(std::fs::TryLockError::WouldBlock) => {}
-                            Err(std::fs::TryLockError::Error(error)) => return Err(error),
-                        }
+                // A closing document can spend the remainder of its shared
+                // shutdown budget on a lock held by another slow writer.
+                let deadline = deadline.unwrap_or_else(|| Instant::now() + LOCK_WAIT);
+                loop {
+                    let remaining = time_remaining(deadline)?;
+                    thread::sleep(remaining.min(Duration::from_millis(5)));
+                    time_remaining(deadline)?;
+                    match lock.try_lock() {
+                        Ok(()) => break,
+                        Err(std::fs::TryLockError::WouldBlock) => {}
+                        Err(std::fs::TryLockError::Error(error)) => return Err(error),
                     }
-                } else {
-                    lock.lock()?;
                 }
             }
         }
         Ok(lock)
     }
 
-    fn publish(
-        &self,
-        name: &str,
-        deadline: Option<Instant>,
+    fn stage(
+        pending: &Path,
         write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     ) -> io::Result<()> {
-        Self::publish_at(&self.0.root, name, deadline, write)
-    }
-
-    fn publish_at(
-        root: &Path,
-        name: &str,
-        deadline: Option<Instant>,
-        write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
-    ) -> io::Result<()> {
-        let pending = root.join(format!("{name}.pending"));
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         options.mode(0o600);
-        let file = options.open(&pending)?;
+        let file = options.open(pending)?;
         let mut writer = BufWriter::new(file);
         write(&mut writer)?;
         writer.flush()?;
         let file = writer.into_inner().map_err(|error| error.into_error())?;
-        file.sync_all()?;
-        if let Some(deadline) = deadline {
-            time_remaining(deadline)?;
-        }
-        fs::rename(pending, root.join(name))?;
+        #[cfg(test)]
+        slow_disk::before_sync(pending);
+        file.sync_all()
+    }
+
+    fn sync_directory(root: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        slow_disk::before_sync(root);
         #[cfg(unix)]
-        {
-            File::open(root)?.sync_all()
-        }
+        File::open(root)?.sync_all()?;
         #[cfg(not(unix))]
-        {
-            Ok(())
-        }
+        let _ = root;
+        Ok(())
     }
 
     pub(crate) fn read_database(
@@ -249,7 +294,7 @@ impl Storage {
         let name = database_name(name);
         if let Some(deadline) = deadline {
             let storage = self.clone();
-            run_before(deadline, move || storage.database_file(&name))
+            run_before(|| Some(deadline), move || storage.database_file(&name))
         } else {
             self.database_file(&name)
         }
@@ -276,51 +321,70 @@ impl Storage {
         name: &[u16],
         revision: u32,
         data: Option<Vec<u8>>,
-        deadline: Instant,
-    ) -> io::Result<bool> {
+        shutdown: &DocumentShutdown,
+    ) -> io::Result<DatabaseCommit> {
         let name = database_name(name);
         let storage = self.clone();
-        run_before(deadline, move || {
-            let _lock = storage.lock(Some(deadline))?;
-            if storage.database_file(&name)?.0 != revision {
-                return Ok(false);
-            }
-            let next = revision
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("IndexedDB revision exhausted"))?;
-            storage.publish(&name, Some(deadline), |file| {
-                file.write_all(&next.to_le_bytes())?;
-                if let Some(bytes) = data {
-                    file.write_all(&bytes)?;
+        let closing = shutdown.clone();
+        let publication = Arc::new(Mutex::new(Publication::Preparing));
+        let worker = publication.clone();
+        let result = run_before(
+            || shutdown.deadline(),
+            move || {
+                let root = &storage.0.root;
+                let lock = Self::lock_at(root, closing.deadline())?;
+                if storage.database_file(&name)?.0 != revision {
+                    return Ok(DatabaseCommit::Conflict);
                 }
-                Ok(())
-            })?;
-            Ok(true)
-        })
-    }
-}
-
-impl Drop for StorageInner {
-    fn drop(&mut self) {
-        let deadline = Instant::now() + STORAGE_CLOSE_BUDGET;
-        let (reply, receive) = mpsc::sync_channel(1);
-        if self
-            .writer
-            .send(WriterMessage::Flush { deadline, reply })
-            .is_err()
+                let next = revision
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("IndexedDB revision exhausted"))?;
+                let pending = root.join(format!("{name}.pending"));
+                Self::stage(&pending, |file| {
+                    file.write_all(&next.to_le_bytes())?;
+                    if let Some(bytes) = data {
+                        file.write_all(&bytes)?;
+                    }
+                    Ok(())
+                })?;
+                {
+                    let mut state = worker.lock().unwrap();
+                    if matches!(*state, Publication::Cancelled) {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    if let Some(deadline) = closing.deadline() {
+                        time_remaining(deadline)?;
+                    }
+                    *state = Publication::Renaming;
+                }
+                fs::rename(pending, root.join(&name)).inspect_err(|err| {
+                    if closing.is_closed() {
+                        eprintln!("oxreact IndexedDB rename failed on close: {err}");
+                    }
+                })?;
+                *worker.lock().unwrap() = Publication::Published;
+                drop(lock);
+                // Readers can already see the new revision. Report a durability
+                // warning separately if syncing the directory fails.
+                if let Err(error) = Self::sync_directory(root) {
+                    eprintln!(
+                        "oxreact IndexedDB published {name} but could not sync its directory: {error}"
+                    );
+                }
+                Ok(DatabaseCommit::Published)
+            },
+        );
+        if let Err(error) = &result
+            && is_deadline_error(error)
         {
-            return;
-        }
-        match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => eprintln!("oxreact localStorage final flush failed: {error}"),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                eprintln!("oxreact localStorage final flush deadline expired");
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                eprintln!("oxreact localStorage writer closed before final flush");
+            let mut state = publication.lock().unwrap();
+            match *state {
+                Publication::Published => return Ok(DatabaseCommit::Published),
+                Publication::Renaming => return Ok(DatabaseCommit::Closing),
+                _ => *state = Publication::Cancelled,
             }
         }
+        result
     }
 }
 
@@ -364,16 +428,26 @@ fn canonical_root(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+#[derive(Debug)]
+struct DeadlineExpired;
+impl std::fmt::Display for DeadlineExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("storage deadline expired")
+    }
+}
+impl std::error::Error for DeadlineExpired {}
+
+fn is_deadline_error(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<DeadlineExpired>())
+}
+
 fn time_remaining(deadline: Instant) -> io::Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|duration| !duration.is_zero())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "IndexedDB storage deadline expired",
-            )
-        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, DeadlineExpired))
 }
 
 const LOCAL_STORAGE_DEBOUNCE: Duration = Duration::from_millis(75);
@@ -417,22 +491,49 @@ pub(crate) fn apply_change(entries: &mut Entries, change: &Change) -> Mutation {
     Mutation::Changed { old_value }
 }
 
-fn persist_local_storage(root: &Path, changes: &[Change], deadline: Instant) -> io::Result<()> {
+fn persist_local_storage(
+    root: &Path,
+    changes: &[Change],
+    deadline: Option<Instant>,
+    pending_keys: &Mutex<PendingLocal>,
+    sequence: u64,
+) -> io::Result<()> {
     if changes.is_empty() {
         return Ok(());
     }
-    let _lock = Storage::lock_at(root, Some(deadline))?;
+    let _lock = Storage::lock_at(root, deadline)?;
     let mut entries = read_local_storage(root)?;
     for change in changes {
         apply_change(&mut entries, change);
     }
-    Storage::publish_at(root, "local-storage.json", Some(deadline), |file| {
+    let pending = root.join("local-storage.json.pending");
+    Storage::stage(&pending, |file| {
         serde_json::to_writer(file, &entries)?;
         Ok(())
-    })
+    })?;
+    if let Some(deadline) = deadline {
+        time_remaining(deadline)?;
+    }
+    fs::rename(pending, root.join("local-storage.json"))?;
+    pending_keys
+        .lock()
+        .unwrap()
+        .keys
+        .retain(|_, last| *last > sequence);
+    if let Err(error) = Storage::sync_directory(root) {
+        eprintln!(
+            "oxreact localStorage published its snapshot but could not sync its directory: {error}"
+        );
+    }
+    Ok(())
 }
 
-fn local_storage_writer(root: PathBuf, receiver: Receiver<WriterMessage>) {
+fn local_storage_writer(
+    root: PathBuf,
+    pending: Arc<Mutex<PendingLocal>>,
+    receiver: Receiver<WriterMessage>,
+) {
+    let mut last_sequence = 0;
     let mut changes = Vec::new();
     let mut first_change: Option<Instant> = None;
     let mut last_change: Option<Instant> = None;
@@ -453,7 +554,8 @@ fn local_storage_writer(root: PathBuf, receiver: Receiver<WriterMessage>) {
             }
         };
         match message {
-            Ok(WriterMessage::Change(change)) => {
+            Ok(WriterMessage::Change { sequence, change }) => {
+                last_sequence = sequence;
                 let now = Instant::now();
                 if changes.is_empty() {
                     first_change = Some(now);
@@ -462,7 +564,8 @@ fn local_storage_writer(root: PathBuf, receiver: Receiver<WriterMessage>) {
                 last_change = Some(now);
             }
             Ok(WriterMessage::Flush { deadline, reply }) => {
-                let result = persist_local_storage(&root, &changes, deadline);
+                let result =
+                    persist_local_storage(&root, &changes, Some(deadline), &pending, last_sequence);
                 if let Err(error) = &result {
                     eprintln!("oxreact localStorage persistence failed: {error}");
                 } else {
@@ -473,48 +576,46 @@ fn local_storage_writer(root: PathBuf, receiver: Receiver<WriterMessage>) {
                 let _ = reply.send(result);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                let deadline = Instant::now() + STORAGE_CLOSE_BUDGET;
-                match persist_local_storage(&root, &changes, deadline) {
+                match persist_local_storage(&root, &changes, None, &pending, last_sequence) {
                     Ok(()) => changes.clear(),
                     Err(error) => eprintln!("oxreact localStorage persistence failed: {error}"),
                 }
                 first_change = (!changes.is_empty()).then(Instant::now);
                 last_change = first_change;
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let deadline = Instant::now() + STORAGE_CLOSE_BUDGET;
-                if let Err(error) = persist_local_storage(&root, &changes, deadline) {
-                    eprintln!("oxreact localStorage persistence failed: {error}");
-                }
-                break;
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 }
 
 fn run_before<T: Send + 'static>(
-    deadline: Instant,
+    deadline: impl Fn() -> Option<Instant>,
     operation: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    time_remaining(deadline)?;
+    if let Some(deadline) = deadline() {
+        time_remaining(deadline)?;
+    }
     let (send, receive) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("oxreact-idb".into())
         .spawn(move || {
-            let result = time_remaining(deadline).and_then(|_| operation());
-            let _ = send.send(result);
+            let _ = send.send(operation());
         })?;
-    receive
-        .recv_timeout(time_remaining(deadline)?)
-        .map_err(|error| match error {
-            mpsc::RecvTimeoutError::Timeout => io::Error::new(
-                io::ErrorKind::TimedOut,
-                "IndexedDB storage deadline expired",
-            ),
-            mpsc::RecvTimeoutError::Disconnected => {
-                io::Error::other("IndexedDB storage worker closed")
+    loop {
+        // A normal commit may already be syncing when another thread closes
+        // the document. Observe that transition without imposing a write budget.
+        let wait = match deadline() {
+            Some(deadline) => time_remaining(deadline)?,
+            None => Duration::from_millis(100),
+        };
+        match receive.recv_timeout(wait) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("IndexedDB storage worker closed"));
             }
-        })?
+        }
+    }
 }
 
 fn database_name(name: &[u16]) -> String {

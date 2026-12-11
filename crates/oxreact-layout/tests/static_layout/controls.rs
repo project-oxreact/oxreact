@@ -1119,6 +1119,49 @@ fn textarea_edits_and_listboxes_use_their_resolved_gutters() {
 }
 
 #[test]
+fn summary_exposes_its_contents_as_the_disclosure_name() {
+    use oxreact_types::{
+        DocumentId,
+        a11y::{
+            A11yNodeIds,
+            accesskit::{Action, Role},
+        },
+    };
+    let mut fixture = Fixture::new("");
+    let details = fixture.element(BODY, "details", &[]);
+    let summary = fixture.element(details, "summary", &[]);
+    let span = fixture.element(summary, "span", &[]);
+    fixture.text(span, "Delivery details");
+    let text = fixture.next;
+    fixture.text(details, "Weekdays only");
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut ids = A11yNodeIds::default();
+    let mut check = |engine: &mut StaticDocument<'_>, expected: &str| {
+        engine.update_layout(&frame()).unwrap();
+        let tree = engine
+            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        let (_, disclosure) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::DisclosureTriangle)
+            .unwrap();
+        assert_eq!(disclosure.label(), Some(expected));
+        assert_eq!(disclosure.is_expanded(), Some(false));
+        assert!(disclosure.supports_action(Action::Expand));
+    };
+    check(&mut engine, "Delivery details");
+    let mut w = BatchWriter::new();
+    w.record(Opcode::SetText, 0, text, "Updated details", 0)
+        .unwrap();
+    apply(&mut engine, &mut decoder(&pack), w);
+    check(&mut engine, "Updated details");
+}
+
+#[test]
 fn accessibility_cache_matches_fresh_projection_after_mutations() {
     use oxreact_types::{DocumentId, a11y::A11yNodeIds};
     let mut fixture = Fixture::new("button::before { content: 'Press ' }");

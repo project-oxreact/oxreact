@@ -240,8 +240,20 @@ function remove(target: EventTarget, type: string, list: Listener[], listener: L
 
 // The runtime calls a listener itself and reports a throw from where it
 // happened (a catch here runs after that frame is gone); without a runtime,
-// the catch in dispatch reports it from here. Read once: dispatch is hot.
-const callListener = (globalThis as { __oxreact?: { callListener?(fn: Function, receiver: unknown, event: Event): void } }).__oxreact?.callListener;
+// the catch in dispatch reports it from here. Dispatch is hot, so the lookup
+// is cached against the identity of the window's `__oxreact`: a frame that
+// navigates gets a new one, with its own `callListener`, in the same realm.
+type ListenerCall = (fn: Function, receiver: unknown, event: Event) => void;
+let cachedHost: unknown;
+let cachedCall: ListenerCall | undefined;
+function hostListenerCall(): ListenerCall | undefined {
+  const host = (globalThis as { __oxreact?: { callListener?: ListenerCall } }).__oxreact;
+  if (host !== cachedHost) {
+    cachedHost = host;
+    cachedCall = host?.callListener;
+  }
+  return cachedCall;
+}
 
 function report(error: unknown): void {
   const host = globalThis as { reportError?: (error: unknown) => void; console?: { error(error: unknown): void } };
@@ -303,7 +315,7 @@ function invoke(path: readonly PathStruct[], index: number, event: Event, state:
     listenerDepth++;
     try {
       const callback = listener.callback;
-      const call = callListener;
+      const call = hostListenerCall();
       if (typeof callback === "function") {
         if (call !== undefined) call(callback, target, event);
         else callback.call(target, event);

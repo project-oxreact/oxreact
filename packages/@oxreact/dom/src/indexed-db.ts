@@ -17,7 +17,8 @@ type Host = {
   idbWatch?(listener: (kind: string, name: string, id: number, version: number | null) => void): void;
   idbCoordinate?(action: string, name: string, id: number, version?: number | null): boolean;
   idbRead(name: string): [number, Uint8Array | null] | null;
-  idbCommit(name: string, revision: number, data: Uint8Array | null): boolean;
+  idbCommit(name: string, revision: number, data: Uint8Array | null, transaction?: number): boolean;
+  idbPending?(transaction: number, entries?: number, pendingClears?: number): void;
   idbShutdownTimeRemaining(): boolean;
   postTask(callback: () => void, afterMicrotasks?: () => void): void;
 };
@@ -66,7 +67,7 @@ function compareKeys(a: Key, b: Key): number {
   return compareLists(a, b as Key[], compareKeys);
 }
 
-function insertionPoint(entries: Entries, key: Key): number {
+function insertionPoint(entries: readonly (readonly [Key, ...unknown[]])[], key: Key): number {
   let low = 0, high = entries.length;
   while (low < high) {
     const middle = low + ((high - low) >> 1);
@@ -94,6 +95,7 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
   const upgrades = new Map<string, {blocked: () => void; proceed: () => void}>();
   const connections = new Map<number, IDBDatabase>();
   let nextConnection = 0;
+  let nextTransaction = 0;
   const connected = Symbol("register connection");
   host.idbWatch?.((kind, name, id, version) => {
     if (kind === "grant") {
@@ -143,10 +145,10 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
     if (bytes !== null && !(database?.stores instanceof Map)) throw error("UnknownError", "Invalid IndexedDB data");
     return { revision, database, persistent: disk !== null };
   }
-  function persist(name: string, { revision, persistent }: Snapshot, database: Database | null): void {
+  function persist(name: string, { revision, persistent }: Snapshot, database: Database | null, transaction?: number): void {
     const bytes = database === null ? null : host.serializeValue(database);
     if (!persistent) volatile.set(name, [revision + 1, bytes]);
-    else if (!host.idbCommit(name, revision, bytes)) throw error("AbortError", "IndexedDB changed in another document");
+    else if (!host.idbCommit(name, revision, bytes, transaction)) throw error("AbortError", "IndexedDB changed in another document");
   }
 
   const setResult = Symbol("IDBRequest result");
@@ -187,9 +189,36 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
   const begin = Symbol("begin transaction");
   const finishOnShutdown = Symbol("finish committing transaction");
   const upgrade = Symbol("schema upgrade");
-  type Operation = { source: IDBObjectStore; request: IDBRequest; run: (entries: Entries) => unknown };
+  type Write = false | { key: Key } | "clear";
+  type Operation = { clear: boolean; source: IDBObjectStore; request: IDBRequest; run: (entries: Entries) => unknown };
   class IDBTransaction extends EventTarget {
     #pending: Operation[] = [];
+    #id = ++nextTransaction;
+    // A committed transaction can be queued behind another one when shutdown
+    // suspends JS. Keep its count in the host without exposing keys or values.
+    #dirtyKeys?: Map<string, [Key][]>;
+    #dirtyCount = 0;
+    #pendingClears = 0;
+
+    #dirtyKey(store: string, key: Key): void {
+      this.#dirtyKeys ??= new Map();
+      let keys = this.#dirtyKeys.get(store);
+      if (!keys) this.#dirtyKeys.set(store, keys = []);
+      const at = insertionPoint(keys, key);
+      if (at < keys.length && compareKeys(keys[at][0], key) === 0) return;
+      keys.splice(at, 0, [key]);
+      this.#dirtyCount++;
+    }
+
+    #startCommit(): void {
+      if (this.#committing) return;
+      this.#committing = true;
+      if (this.#writes || this.mode === "versionchange") {
+        host.idbPending?.(this.#id, this.#dirtyCount, this.#pendingClears);
+        if (!this.#pendingClears) this.#dirtyKeys = undefined;
+      }
+    }
+
     #closed = false;
     #error: DOMException | null = null;
     #writes = false;
@@ -216,15 +245,21 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
     }
     commit(): void {
       if (this.#committing || this.#closed || this.#aborted) throw error("InvalidStateError", "Transaction is finishing");
-      this.#committing = true;
+      this.#startCommit();
     }
-    [enqueue](source: IDBObjectStore, run: (entries: Entries) => unknown, writes = false,
+    [enqueue](source: IDBObjectStore, run: (entries: Entries) => unknown, write: Write = false,
       request = new IDBRequest(token, source, this)): IDBRequest {
       if (this.#committing || this.#closed || this.#aborted) throw error("TransactionInactiveError", "Transaction is inactive");
-      if (writes && this.mode === "readonly") throw error("ReadOnlyError", "Transaction is read-only");
+      if (write && this.mode === "readonly") throw error("ReadOnlyError", "Transaction is read-only");
       request[setPending]();
-      this.#pending.push({ source, request, run });
-      this.#writes ||= writes;
+      this.#pending.push({ source, request, run, clear: write === "clear" });
+      if (write) {
+        this.#writes = true;
+        if (host.idbPending) {
+          if (write === "clear") this.#pendingClears++;
+          else this.#dirtyKey(source.name, write.key);
+        }
+      }
       return request;
     }
     [finishOnShutdown](readSnapshot: () => Snapshot): void {
@@ -237,12 +272,21 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
         if (!host.idbShutdownTimeRemaining()) return;
         this.#execute(item, snapshot.database);
       }
-      if (host.idbShutdownTimeRemaining()) persist(this.db.name, snapshot, snapshot.database);
+      if (host.idbShutdownTimeRemaining()) persist(this.db.name, snapshot, snapshot.database, this.#id);
     }
 
     #execute(item: Operation, database: Database): unknown {
       const entries = database.stores.get(item.source.name);
       if (entries === undefined) throw error("NotFoundError", "Object store no longer exists");
+      if (item.clear && host.idbPending) {
+        for (const [key] of entries) this.#dirtyKey(item.source.name, key);
+        item.clear = false;
+        this.#pendingClears--;
+        if (this.#committing) {
+          host.idbPending(this.#id, this.#dirtyCount, this.#pendingClears);
+          if (!this.#pendingClears) this.#dirtyKeys = undefined;
+        }
+      }
       return item.run(entries);
     }
 
@@ -251,6 +295,8 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
       const abort = (cause: unknown) => {
         this.#closed = true;
         this.#snapshot = undefined;
+        if (this.#committing) host.idbPending?.(this.#id);
+        this.#dirtyKeys = undefined;
         this.#error = cause instanceof DOMException ? cause : error("AbortError", String(cause));
         for (const pending of this.#pending.splice(0)) failure(pending.request, this.#error);
         dispatchTrustedEvent(this, new Event("abort", { bubbles: true }));
@@ -277,9 +323,9 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
           success(item.request, value);
           return;
         }
-        this.#committing = true;
+        this.#startCommit();
         try {
-          if (this.mode === "versionchange" || this.#writes) persist(this.db.name, snapshot, snapshot.database);
+          if (this.mode === "versionchange" || this.#writes) persist(this.db.name, snapshot, snapshot.database, this.#id);
         } catch (cause) {
           abort(cause);
           return;
@@ -292,7 +338,7 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
       };
       const advance = () => {
         if (this.#closed) return;
-        if (!this.#aborted && this.#pending.length === 0) this.#committing = true;
+        if (!this.#aborted && this.#pending.length === 0) this.#startCommit();
         host.postTask(task, advance);
       };
       host.postTask(task, advance);
@@ -382,16 +428,16 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
         const existing = entries[index];
         entries.splice(index, existing !== undefined && compareKeys(existing[0], normalized) === 0 ? 1 : 0, [normalized, clone]);
         return host.cloneMessage(normalized);
-      }, true);
+      }, { key: normalized });
     }
     delete(key: unknown): IDBRequest {
       const normalized = normalizeKey(key);
       return this.transaction[enqueue](this, entries => {
         const i = insertionPoint(entries, normalized);
         if (entries[i] !== undefined && compareKeys(entries[i][0], normalized) === 0) entries.splice(i, 1);
-      }, true);
+      }, { key: normalized });
     }
-    clear(): IDBRequest { return this.transaction[enqueue](this, entries => { entries.length = 0; }, true); }
+    clear(): IDBRequest { return this.transaction[enqueue](this, entries => { entries.length = 0; }, "clear"); }
     openCursor(key?: unknown, direction: Direction = "next"): IDBRequest {
       if (!["next", "nextunique", "prev", "prevunique"].includes(direction)) throw new TypeError("Invalid cursor direction");
       const filter = key == null ? undefined : normalizeKey(key);
@@ -534,7 +580,16 @@ export function installIndexedDB(global: Record<PropertyKey, unknown>, host: Hos
           try {
             const snapshot = read(name);
             if (snapshot.database && waitForConnections(name, request, snapshot.database.version, null, () => job.start(done))) return;
-            if (snapshot.database !== null) persist(name, snapshot, null);
+            if (snapshot.database !== null) {
+              const id = ++nextTransaction;
+              if (host.idbPending) {
+                let entries = 0;
+                for (const store of snapshot.database.stores.values()) entries += store.length;
+                host.idbPending(id, entries);
+              }
+              try { persist(name, snapshot, null, id); }
+              catch (cause) { host.idbPending?.(id); throw cause; }
+            }
             request[setResult](undefined);
             dispatchTrustedEvent(request, new IDBVersionChangeEvent("success", { oldVersion: snapshot.database?.version ?? 0 }));
           } catch (cause) {

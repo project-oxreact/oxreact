@@ -1,24 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use std::{
-    process::Command,
-    sync::atomic::{AtomicU32, Ordering},
-    thread,
-    time::Instant,
-};
+use std::{process::Command, thread, time::Instant};
 
 use super::*;
 
 const APP: &str = "local-storage-test";
-
-fn root() -> std::path::PathBuf {
-    static SEQUENCE: AtomicU32 = AtomicU32::new(0);
-    key(&format!(
-        "target/dom-local-storage-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ))
-}
 
 fn make_runner(root: &Path) -> DocumentRunner<'static> {
     support::initialize_v8();
@@ -54,8 +40,8 @@ fn quit(runner: DocumentRunner<'_>) {
 
 #[test]
 fn local_storage_writes_are_visible_to_the_page_immediately() {
-    let root = root();
-    let mut runner = make_runner(&root);
+    let root = tempfile::tempdir().unwrap();
+    let mut runner = make_runner(root.path());
     assert_eq!(
         runner
             .eval(
@@ -74,13 +60,12 @@ fn local_storage_writes_are_visible_to_the_page_immediately() {
         r#"["saved",1,"scene",null,0,0,null]"#
     );
     quit(runner);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_storage_set_item_does_not_block_on_persistence() {
-    let root = root();
-    let mut runner = make_runner(&root);
+    let root = tempfile::tempdir().unwrap();
+    let mut runner = make_runner(root.path());
     let started = Instant::now();
     let result = runner
         .eval(
@@ -99,7 +84,7 @@ fn local_storage_set_item_does_not_block_on_persistence() {
         "1,000 localStorage writes took {elapsed:?} on the document thread"
     );
     quit(runner);
-    let mut reopened = make_runner(&root);
+    let mut reopened = make_runner(root.path());
     assert_eq!(
         reopened
             .eval(r#"[localStorage.length, localStorage.getItem("key999").length]"#)
@@ -107,12 +92,12 @@ fn local_storage_set_item_does_not_block_on_persistence() {
         "[1000,4096]"
     );
     quit(reopened);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_storage_is_shared_between_documents_in_one_process() {
-    let root = root();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("store");
     let (ready, wait_for_second) = mpsc::channel();
     let (finish_first, finish) = mpsc::channel();
     let first_root = root.clone();
@@ -137,49 +122,46 @@ fn local_storage_is_shared_between_documents_in_one_process() {
     finish_first.send(()).unwrap();
     first.join().unwrap();
     assert_eq!(result, r#""visible""#);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_storage_drop_flushes_a_write_before_a_new_document_starts() {
-    let root = root();
-    let mut runner = make_runner(&root);
+    let root = tempfile::tempdir().unwrap();
+    let mut runner = make_runner(root.path());
     runner
         .eval(r#"localStorage.setItem("drop", "persisted");"#)
         .unwrap();
     drop(runner);
 
-    let mut reopened = make_runner(&root);
+    let mut reopened = make_runner(root.path());
     assert_eq!(
         reopened.eval(r#"localStorage.getItem("drop")"#).unwrap(),
         r#""persisted""#
     );
     drop(reopened);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_storage_quit_flushes_a_write_before_a_new_document_starts() {
-    let root = root();
-    let mut runner = make_runner(&root);
+    let root = tempfile::tempdir().unwrap();
+    let mut runner = make_runner(root.path());
     runner
         .eval(r#"localStorage.setItem("quit", "persisted");"#)
         .unwrap();
     quit(runner);
 
-    let mut reopened = make_runner(&root);
+    let mut reopened = make_runner(root.path());
     assert_eq!(
         reopened.eval(r#"localStorage.getItem("quit")"#).unwrap(),
         r#""persisted""#
     );
     drop(reopened);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_storage_merges_writes_from_two_handles() {
-    let root = root();
-    let first_root = root.clone();
+    let root = tempfile::tempdir().unwrap();
+    let first_root = root.path().to_owned();
     let first = thread::spawn(move || {
         let mut runner = make_runner(&first_root);
         runner
@@ -187,7 +169,7 @@ fn local_storage_merges_writes_from_two_handles() {
             .unwrap();
         quit(runner);
     });
-    let second_root = root.clone();
+    let second_root = root.path().to_owned();
     let second = thread::spawn(move || {
         let mut runner = make_runner(&second_root);
         runner
@@ -198,7 +180,7 @@ fn local_storage_merges_writes_from_two_handles() {
     first.join().unwrap();
     second.join().unwrap();
 
-    let mut reopened = make_runner(&root);
+    let mut reopened = make_runner(root.path());
     assert_eq!(
         reopened
             .eval(r#"[localStorage.getItem("first"), localStorage.getItem("second")]"#,)
@@ -206,7 +188,6 @@ fn local_storage_merges_writes_from_two_handles() {
         r#"["one","two"]"#
     );
     drop(reopened);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -228,8 +209,8 @@ fn child_process_reads_every_key_after_local_storage_quit() {
         return;
     }
 
-    let root = root();
-    let mut runner = make_runner(&root);
+    let root = tempfile::tempdir().unwrap();
+    let mut runner = make_runner(root.path());
     runner
         .eval(
             r#"
@@ -247,7 +228,7 @@ fn child_process_reads_every_key_after_local_storage_quit() {
             "local_storage_tests::child_process_reads_every_key_after_local_storage_quit",
             "--nocapture",
         ])
-        .env(CHILD_ROOT, &root)
+        .env(CHILD_ROOT, root.path())
         .env(CHILD_COUNT, "1000")
         .output()
         .unwrap();
@@ -257,5 +238,4 @@ fn child_process_reads_every_key_after_local_storage_quit() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    std::fs::remove_dir_all(root).unwrap();
 }

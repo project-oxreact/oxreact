@@ -96,6 +96,8 @@ fn download_honors_the_build_proxy() {
                 Err(err) => panic!("no request to the test proxy: {err}"),
             }
         };
+        // On macOS the accepted socket inherits the listener's nonblocking mode.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
