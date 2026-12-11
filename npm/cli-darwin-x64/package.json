@@ -1,6 +1,6 @@
 {
   "name": "@oxreact/cli-darwin-x64",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Native oxreact CLI and oxreact-runtime binaries for macOS x64 (Intel).",
   "keywords": [
     "oxreact",

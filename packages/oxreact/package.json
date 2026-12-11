@@ -1,6 +1,6 @@
 {
   "name": "@oxreact/cli",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Run unmodified React apps as native desktop applications with no WebView.",
   "keywords": [
     "react",

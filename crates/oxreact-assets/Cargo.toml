@@ -22,7 +22,7 @@ url = "2.5"
 crc32fast = "1.5"
 oxreact-types.workspace = true
 oxreact-journal.workspace = true
-oxreact-net = { version = "=0.5.2", path = "../oxreact-net" }
+oxreact-net = { version = "=0.6.0", path = "../oxreact-net" }
 serde_json = "1"
 memmap2 = "0.9.12"
 

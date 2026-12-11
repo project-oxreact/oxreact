@@ -12,8 +12,8 @@ publish.workspace = true
 [dependencies]
 http = "1"
 serde = { version = "1", features = ["derive"] }
-oxreact-native = { version = "=0.5.2", path = "../oxreact-native" }
-oxreact-tauri-macros = { version = "=0.5.2", path = "../oxreact-tauri-macros" }
+oxreact-native = { version = "=0.6.0", path = "../oxreact-native" }
+oxreact-tauri-macros = { version = "=0.6.0", path = "../oxreact-tauri-macros" }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [dev-dependencies]

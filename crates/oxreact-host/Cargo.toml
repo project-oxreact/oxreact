@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [build-dependencies]
-oxreact-cli = { version = "=0.5.2", path = "../oxreact-cli" }
+oxreact-cli = { version = "=0.6.0", path = "../oxreact-cli" }
 
 [dependencies]
 crash-handler = "=0.8.1"
@@ -17,27 +17,27 @@ minidumper = "=0.11.0"
 rayon = "1.12"
 accesskit.workspace = true
 accesskit_winit = { version = "=0.34.3", default-features = false, features = ["rwh_06", "accesskit_unix", "tokio"] }
-oxreact-native = { version = "=0.5.2", path = "../oxreact-native", default-features = false, features = ["io-runtime","crash-reports"] }
+oxreact-native = { version = "=0.6.0", path = "../oxreact-native", default-features = false, features = ["io-runtime","crash-reports"] }
 arboard.workspace = true
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
-oxreact-assets = { version = "=0.5.2", path = "../oxreact-assets" }
-oxreact-compositor = { version = "=0.5.2", path = "../oxreact-compositor" }
+oxreact-assets = { version = "=0.6.0", path = "../oxreact-assets" }
+oxreact-compositor = { version = "=0.6.0", path = "../oxreact-compositor" }
 oxreact-journal.workspace = true
-oxreact-js = { version = "=0.5.2", path = "../oxreact-js" }
-oxreact-layout = { version = "=0.5.2", path = "../oxreact-layout" }
-oxreact-net = { version = "=0.5.2", path = "../oxreact-net" }
+oxreact-js = { version = "=0.6.0", path = "../oxreact-js" }
+oxreact-layout = { version = "=0.6.0", path = "../oxreact-layout" }
+oxreact-net = { version = "=0.6.0", path = "../oxreact-net" }
 oxreact-types.workspace = true
-oxreact-updater = { version = "=0.5.2", path = "../oxreact-updater" }
+oxreact-updater = { version = "=0.6.0", path = "../oxreact-updater" }
 mime_guess.workspace = true
 rfd.workspace = true
 semver = "1"
 tempfile = "3"
 ring = "0.17"
 url = "2.5"
-oxreact-gpu = { version = "=0.5.2", path = "../oxreact-gpu" }
-oxreact-paint = { version = "=0.5.2", path = "../oxreact-paint" }
+oxreact-gpu = { version = "=0.6.0", path = "../oxreact-gpu" }
+oxreact-paint = { version = "=0.6.0", path = "../oxreact-paint" }
 png = "0.18.1"
 percent-encoding = "2"
 pollster = "0.4.0"

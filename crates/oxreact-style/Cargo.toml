@@ -11,10 +11,10 @@ publish.workspace = true
 [dependencies]
 cssparser = "0.38"
 euclid = "0.22"
-oxreact-assets = { version = "0.5.2", path = "../oxreact-assets" }
+oxreact-assets = { version = "0.6.0", path = "../oxreact-assets" }
 oxreact-journal.workspace = true
 oxreact-types.workspace = true
-oxreact-mirror = { version = "0.5.2", path = "../oxreact-mirror" }
+oxreact-mirror = { version = "0.6.0", path = "../oxreact-mirror" }
 stylo.workspace = true
 stylo_static_prefs = "=0.24.0"
 stylo_traits.workspace = true

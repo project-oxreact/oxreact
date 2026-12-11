@@ -1,6 +1,6 @@
 {
   "name": "@oxreact/cli-darwin-arm64",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Native oxreact CLI and oxreact-runtime binaries for macOS arm64 (Apple Silicon).",
   "keywords": [
     "oxreact",
