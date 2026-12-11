@@ -4,23 +4,24 @@ Oxreact 1.0 is the release where an app author can ship a desktop React app to u
 
 At **v0.5.0** (released 2026-12-07), the core technical bet, the desktop shell and distribution are in place: unmodified `react-dom`, Excalidraw, Monaco, xterm.js, and 18 library apps run natively across Linux, macOS, and Windows, alongside multiple native windows, same-origin iframes, menu bars, text selection and clipboard support, tray items, notifications, global shortcuts, deep links, installers for every platform, and signed application updates.
 
-The path from 0.5 to 1.0 closes the remaining gaps across three releases (0.6 to 0.8), followed by 1.0:
+**v0.6.0** added what an app author needs once the app runs: accessibility trees for screen readers on Linux, macOS, and Windows through AccessKit, and debugging tools (the V8 inspector over the Chrome DevTools Protocol, React DevTools, diagnostic overlays, a forced-layout detector, and script-error and crash reporting).
 
-1. **Accessibility and developer tools (0.6).** Screen-reader support on every platform through AccessKit, V8 debugging over Chrome DevTools Protocol, React DevTools, and diagnostic overlays.
-2. **Web platform completeness (0.7).** Full `contenteditable` editing hosts, container queries, floats, Web Animations API, remaining table and paint features, and worker `MessagePort` transfers.
-3. **A stable contract (0.8 and 1.0).** Frozen configuration, CLI, native module APIs, Tauri compatibility shim, and pack format under semantic versioning, backed by automated hardware GPU tests on all three platforms.
+The path from 0.6 to 1.0 closes the remaining gaps across two releases (0.7 and 0.8), followed by 1.0:
+
+1. **Web platform completeness (0.7).** Full `contenteditable` editing hosts, container queries, floats, Web Animations API, remaining table and paint features, and worker `MessagePort` transfers.
+2. **A stable contract (0.8 and 1.0).** Frozen configuration, CLI, native module APIs, Tauri compatibility shim, and pack format under semantic versioning, backed by automated hardware GPU tests on all three platforms.
 
 This roadmap sets no calendar dates. Each release ships when its exit checks pass.
 
-1.0 stays inside the current desktop scope: Linux, macOS, and Windows, Compat mode (`react-dom` on `oxreact-dom`), and V8. The one scope addition planned for 1.0 is accessibility via AccessKit, which will go through a public design issue before implementation begins.
+1.0 stays inside the current desktop scope: Linux, macOS, and Windows, Compat mode (`react-dom` on `oxreact-dom`), and V8. The one scope addition for 1.0 is accessibility via AccessKit, which landed in 0.6.
 
-## Where Oxreact stands (v0.5.0)
+## Where Oxreact stands (v0.6.0)
 
 ### What is in place
 
-Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules, compatibility test suites, a multi-window desktop shell, and distribution:
+Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules, compatibility test suites, a multi-window desktop shell, distribution, and, in 0.6, accessibility and developer tools. Rows that predate 0.6 keep their v0.5.0 figures:
 
-| Area | Current state (v0.5.0) | Evidence |
+| Area | Current state | Evidence |
 | --- | --- | --- |
 | Unmodified Excalidraw v0.18.1 | 20/20 end-to-end steps against Chromium on Linux (Vulkan), macOS (Metal), and Windows (Direct3D 12), headless and windowed; 10/10 canonical scenes within 0.5% tolerance | [docs/excalidraw.md](docs/excalidraw.md) |
 | Library and reference apps | 18 library apps plus `apps/workbench` (Monaco + xterm.js) and `apps/frame-preview` (React portals in iframes), verified against Chromium | [`apps/`](apps/) |
@@ -31,13 +32,14 @@ Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules,
 | Desktop shell | Multiple native windows with `BroadcastChannel` and shared storage, same-origin iframes, menu bars on Linux, macOS, and Windows, visible styleable scrollbars, external file drops, drag images, and app icons | [CHANGELOG.md](CHANGELOG.md) |
 | Desktop shell modules | Tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, and saved window state on Linux, macOS, and Windows, from pages, Rust native modules, and the Tauri 2 adapters | [docs/migrating.md](docs/migrating.md) |
 | Distribution | AppImage, DMG, and per-user NSIS installers from `oxreact build`; documented signing and notarization; updates signed with ML-DSA-65; native modules built without a source checkout, with generated TypeScript types; GPU backend fallback with an error dialog | [docs/distribution.md](docs/distribution.md), [docs/updater.md](docs/updater.md) |
+| Accessibility | One AccessKit tree per window, built from the document mirror, with AT-SPI (Linux), NSAccessibility (macOS), and UI Automation (Windows) adapters; assistive actions run as trusted events; names, roles, states, and relationships checked against Chromium's tree on the shared fixtures; `a11y.dump` for tests. Checked with scripted drivers, not yet with screen readers on every platform | [docs/accessibility.md](docs/accessibility.md) |
+| Developer tools | `oxreact dev --inspect` and `--inspect-brk` (V8 inspector over CDP, with source maps, breakpoints, CPU profiles, and heap snapshots), `--react-devtools`, `--debug-overlays`, `--forced-layout`, and `--record-journal` with `oxreact replay`; browser-style script-error events, native `on_script_error`, and crash reports | [docs/debugging.md](docs/debugging.md) |
 | Editable regions (foundation) | `contentEditable`, caret placement, platform text selection, `::selection`, `caret-color`, and copy, cut, paste, and select all | [CHANGELOG.md](CHANGELOG.md) |
 
 ### What remains before 1.0
 
 - **Signing with real publisher identities.** Developer ID signing and notarization on macOS and Authenticode signing with a CA-issued certificate are implemented and documented, but so far tested only with ad-hoc signatures and a self-signed test certificate. Application updates have run end to end on Linux; on macOS and Windows the install steps are covered by tests but not by an end-to-end update.
-- **Accessibility.** No platform accessibility adapter is wired yet, so screen readers cannot inspect or drive apps.
-- **Debugging tools.** The V8 inspector, React DevTools integration, and runtime diagnostic overlays are planned, not built.
+- **Screen-reader passes.** The accessibility tree and the AT-SPI, NSAccessibility, and UI Automation adapters are built and checked with scripted drivers and against Chromium's tree, but no one has yet used an app with Orca, VoiceOver, NVDA, JAWS, or Narrator. The 1.0 exit test needs a real screen-reader pass on each platform.
 - **Full rich-text editing.** v0.4.0 shipped selection and clipboard support in editing hosts, while typing, deletion, formatting, and IME composition inside `contenteditable` remain before Lexical, Slate, ProseMirror, and TipTap can run.
 - **Automated hardware CI.** Per-push CI runs GPU tests on Mesa's software adapter (lavapipe) on Linux x64, with real-GPU runs on Linux, macOS, and Windows still executed manually at release time. Linux arm64 binaries are built for release but not yet hardware-tested. Going forward, the slow jobs and the macOS jobs move from GitHub Actions to self-hosted [Raspberry CI](https://github.com/project-oxreact/raspberry-ci) on the project's own Linux, macOS, and Windows machines; GitHub Actions keeps the fast per-push checks.
 - **Stable API contract.** Minor releases before 1.0 may still introduce breaking changes to config, CLI, native module APIs, and the pack format.
@@ -80,12 +82,12 @@ v0.5.0 was measured with the dist-profile runtime at `d60f398` and the unmodifie
 | **0.3** | Compatibility evidence, React 18.3/19.x, budgets, docs site | Shipped | All named library apps, `react-dom` on 3 versions, UI/observer WPTs, and budgets pass |
 | **0.4** | Multiple windows, iframes, menus, scrollbars, drops, selection | Shipped | Multi-window, iframe, menu bar, scrollbar, drop, and selection checks pass vs Chromium |
 | **0.5** | Distribution, installers, shell modules, GPU fallback | Shipped | Signed/installable builds from `oxreact build`, checkout-free native modules, and GPU fallback |
-| **0.6** | Accessibility and developer tools | Planned | Screen-reader pass on all three OSes; V8 CDP debugging and React DevTools working |
+| **0.6** | Accessibility and developer tools | Shipped | Accessibility tree and platform adapters checked with scripted drivers on all three OSes (real screen-reader passes move to the 1.0 exit test); V8 CDP debugging and React DevTools working |
 | **0.7** | Web platform completeness and rich-text editing | Planned | Tier 2 layout/paint/API additions and `contenteditable` go/no-go check |
 | **0.8** | Beta, API freeze, security review, hardware CI | Planned | Frozen public contracts, support policy, security review, and automated GPU CI green |
 | **1.0** | Stable release | Planned | Release candidate from 0.8 passes all four exit tests with no breaking changes |
 
-### Shipped: 0.1 to 0.5.2
+### Shipped: 0.1 to 0.6.0
 
 Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 
@@ -96,16 +98,23 @@ Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 - **0.5.0 (2026-12-07):** Installers for every platform (AppImage, DMG, per-user NSIS), a documented signing and notarization path, signed application updates, native modules without a source checkout with generated TypeScript types, tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, saved window state, Tauri 2 adapters for those plugins, GPU backend fallback with an error dialog, developer hooks disabled in built apps, AVIF decoding, and much lower memory use (one Vello renderer per window, smaller GPU allocations, a pack read on demand, and idle and hidden windows giving memory back).
 - **0.5.1 (2026-12-09):** The project is renamed from Strange Quark to Oxreact: packages, crates, the CLI, the config file, environment variables, the pack format's names and the repository. No other changes.
 - **0.5.2 (2026-12-09):** The main npm package is `@oxreact/cli`, because npm refused the name `oxreact`, and `oxreact types` declares `@oxreact/cli/native`.
+- **0.6.0 (2026-12-DD):** Screen-reader support through AccessKit (AT-SPI, NSAccessibility, and UI Automation) with assistive actions delivered as trusted events and `a11y.dump` for tests; debugging with Chrome DevTools or VS Code (`oxreact dev --inspect`), React DevTools (`--react-devtools`), developer overlays (`--debug-overlays`), forced-layout warnings (`--forced-layout`), and session recording and replay (`--record-journal`, `oxreact replay`); browser-style unhandled-rejection and error events, native `on_script_error`, and crash reports.
 
 ### 0.6 Accessibility and developer tools
 
-A screen reader can navigate an app, and a developer can inspect and debug one.
+A screen reader can navigate an app, and a developer can inspect and debug one. What landed:
 
 - An AccessKit accessibility tree built from the document mirror, with platform adapters for UI Automation (Windows), NSAccessibility (macOS), and AT-SPI (Linux), translating assistive actions back into DOM events.
-- The V8 inspector exposed over the Chrome DevTools Protocol (CDP), supporting source maps, breakpoints, and CPU profiles.
+- The V8 inspector exposed over the Chrome DevTools Protocol (CDP), supporting source maps, breakpoints, CPU profiles, and heap snapshots.
 - React DevTools integration via `react-devtools-core`.
-- Built-in developer overlays, a forced-layout detector, and a journal tap for inspecting DOM-to-engine traffic.
-- A hook for uncaught JavaScript errors and native crashes so apps can report failures.
+- Built-in developer overlays, a forced-layout detector, and a journal tap for inspecting DOM-to-engine traffic, with `oxreact replay` to play a recording back without JavaScript.
+- Hooks for uncaught JavaScript errors and unhandled rejections, and crash reports for native failures, so apps can report failures.
+
+What did not land:
+
+- The Popover API is pending: it has not landed yet, and React DevTools' "highlight updates" option waits on it. <!-- Adjust when Popover lands. -->
+- Real screen-reader passes. Each platform's tree and adapter were checked with scripted drivers; passes with Orca, VoiceOver, NVDA, JAWS, and Narrator remain before 1.0.
+- In React DevTools, "reload and profile" is not available, and only the first window is instrumented.
 
 ### 0.7 Web platform completeness
 
@@ -137,18 +146,19 @@ A release candidate ships from the 0.8 line. Once a release candidate requires n
 
 Work from 0.5 through 0.8 spans all five repository areas so they can progress in parallel:
 
-| Area | 0.5 | 0.6 to 0.8 |
-| --- | --- | --- |
-| **dom** | Checkout-free native module API and generated TypeScript types. Updater, tray, notification, global shortcut, deep-link, single-instance, and window-state modules | V8 inspector in `oxreact-js`. DOM half of full `contenteditable` (editing commands, typing/deletion, IME, `beforeinput`). Web Animations API. Declarative Shadow DOM, `moveBefore`, worker `MessagePort` transfer. Native API freeze |
-| **engine** | AVIF decoding in `oxreact-assets` | Accessibility tree built from the document mirror. Container queries, floats, and remaining table layout. Caret and editing geometry for full `contenteditable`. `hyphens` and `text-wrap` |
-| **gpu** | GPU backend fallback and startup error dialog. Shell integration hooks for tray, shortcuts, and window state. Lower GPU memory: one Vello renderer per window, smaller allocation blocks and atlas pages, idle and hidden trims | AccessKit adapters on the main thread. Debug overlays. Paint support for `mask-image`, `border-image`, and `background-blend-mode`. Device-loss recovery. Budgets enforced on real hardware |
-| **tools** | Installers, signing, and notarization in `oxreact build`. Release-build flag gating developer/test hooks. A version 2 pack format, read on demand with a SHA-256 per file | Screen-reader test scripts. Rich-text editor apps in the compatibility suite. Pack format freeze. Automated hardware GPU CI (including arm64). Release candidate process. Upstreaming vendored patches |
-| **docs** | Distribution, signing, and native-module publishing guides | Accessibility guide and debugging guide. Written support and stability policy. Architecture doc updated to reflect 1.0 |
+| Area | 0.5 | 0.6 | 0.7 to 0.8 |
+| --- | --- | --- | --- |
+| **dom** | Checkout-free native module API and generated TypeScript types. Updater, tray, notification, global shortcut, deep-link, single-instance, and window-state modules | V8 inspector in `oxreact-js`. Browser-style script-error and unhandled-rejection reporting, and `on_script_error` for native modules. Crash reports. Assistive actions delivered as trusted events | DOM half of full `contenteditable` (editing commands, typing/deletion, IME, `beforeinput`). Web Animations API. Declarative Shadow DOM, `moveBefore`, worker `MessagePort` transfer. Native API freeze |
+| **engine** | AVIF decoding in `oxreact-assets` | Accessibility tree built from the document mirror | Container queries, floats, and remaining table layout. Caret and editing geometry for full `contenteditable`. `hyphens` and `text-wrap` |
+| **gpu** | GPU backend fallback and startup error dialog. Shell integration hooks for tray, shortcuts, and window state. Lower GPU memory: one Vello renderer per window, smaller allocation blocks and atlas pages, idle and hidden trims | AccessKit adapters on the main thread. Debug overlays. Journal recording and replay | Paint support for `mask-image`, `border-image`, and `background-blend-mode`. Device-loss recovery. Budgets enforced on real hardware |
+| **tools** | Installers, signing, and notarization in `oxreact build`. Release-build flag gating developer/test hooks. A version 2 pack format, read on demand with a SHA-256 per file | `oxreact dev` flags for the inspector, React DevTools, overlays, forced-layout warnings, and recording; `oxreact replay`; `a11y.dump` checks | Screen-reader test scripts and passes on each platform. Rich-text editor apps in the compatibility suite. Pack format freeze. Automated hardware GPU CI (including arm64). Release candidate process. Upstreaming vendored patches |
+| **docs** | Distribution, signing, and native-module publishing guides | Accessibility guide and debugging guide | Written support and stability policy. Architecture doc updated to reflect 1.0 |
 
-Two upcoming features cross major area boundaries and will have dedicated design issues before implementation starts:
+One upcoming feature crosses major area boundaries and will have a dedicated design issue before implementation starts:
 
-- **Accessibility** introduces a shared seam in `oxreact-types` between `engine` (document mirror) and `gpu` (main-thread platform adapters).
 - **Full `contenteditable`** spans `dom`, `engine`, and `oxreact-text` across input handling, DOM mutations, layout/caret geometry, and IME composition.
+
+Accessibility did the same in 0.6: it added a shared seam in `oxreact-types` between `engine` (document mirror) and `gpu` (main-thread platform adapters).
 
 ## Out of scope for 1.0
 
@@ -172,12 +182,12 @@ Every deferred feature continues to report itself honestly at 1.0: unsupported W
 
 ## Risks and open design decisions
 
-Two risks carry the highest schedule impact: full `contenteditable` and accessibility. Both are large, cross-area efforts that require careful upfront design.
+Full `contenteditable` carries the highest schedule impact: it is a large, cross-area effort that requires careful upfront design. Accessibility, the other large one, is built; what is left is proving it with real screen readers.
 
 | Risk | Level | Mitigation |
 | --- | --- | --- |
 | Full `contenteditable` takes longer than any other item | High | Build incrementally on the 0.4.0 selection/clipboard foundation and evaluate go/no-go at the 0.7 gate. On no-go, rich-text editing stays tier 2 and 1.0 documents that plainly |
-| Retrofitting accessibility onto a custom renderer | High | Open a design issue covering mirror dirty-tracking and platform adapters before writing code |
+| Accessibility is checked only with scripted drivers, not yet with real screen readers | Medium | Run a screen-reader pass on each platform (Orca, VoiceOver, NVDA, JAWS, Narrator) before 0.8 and fix what it finds, with `a11y.dump` checks in CI against Chromium's tree in the meantime |
 | Hosted CI runners lack real GPUs | Medium | Keep per-push CI on software rendering (lavapipe/WARP) and add dedicated Linux, macOS, and Windows hardware runners (including arm64) for nightly and release gates |
 | Exact-pinned upstreams churn (`stylo 0.24.0` with 5 local patches, `parley 0.13.0` with vendored `parley_engine`, `wgpu 30.0.2`, `vello 0.12.0`, `winit 0.30.13`, `v8 158.0.0`) | Medium | Update one dependency at a time in dedicated commits, upstream local patches where accepted, and publish a V8 security-update policy by 0.8 |
 | Packed app size (85 to 101 MiB) is larger than a system-WebView app | Medium | Hold the 150 MiB limit and trim V8's ICU data where practical; substantially smaller binaries wait for QuickJS-ng |
@@ -188,7 +198,7 @@ Two risks carry the highest schedule impact: full `contenteditable` and accessib
 
 Each decision below will be discussed and resolved in a GitHub issue before implementation starts. Feedback and proposals from app authors and contributors are welcome.
 
-- **Bringing accessibility into 1.0 scope.** AccessKit is currently listed outside the initial scope boundary. Current proposal: include AccessKit in 0.6 so 1.0 apps are usable with screen readers on every platform.
+- **Bringing accessibility into 1.0 scope.** Decided: AccessKit is in scope, and shipped in 0.6 so 1.0 apps are usable with screen readers on every platform. Real screen-reader passes remain before 1.0.
 - **Keeping full `contenteditable` in 1.0.** Current proposal: target 0.7 with an explicit go/no-go gate, since notes, chat, and document apps frequently rely on rich-text editors.
 - **Building native modules without a source checkout.** Current proposal: publish `oxreact-native` and `oxreact-native-macros` to crates.io and have `oxreact build` fetch the matching runtime source, rather than publishing every internal crate while local Stylo and Parley patches remain.
 - **Developer hooks in shipped apps.** Today every built runtime accepts `--test-control`, a pack path as its first argument, and `OXREACT_OPEN_EXTERNAL_COMMAND` (see [SECURITY.md](SECURITY.md)). Current proposal: disable these by default in release builds unless explicitly requested from `oxreact build`, since a signed app that runs arbitrary packs weakens its signature.
