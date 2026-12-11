@@ -74,9 +74,9 @@ impl CrashHandler {
     /// the full documentation.
     #[inline]
     pub fn set_ptracer(&self, pid: Option<u32>) {
-        let mut lock = state::HANDLER.lock();
-
-        if let Some(handler) = &mut *lock {
+        if let Some(mut registration) = state::registration()
+            && let Some(handler) = registration.handler.as_mut()
+        {
             handler.dump_process = pid;
         }
     }
@@ -96,8 +96,8 @@ impl CrashHandler {
             let mut context = std::mem::zeroed();
             crash_context::crash_context_getcontext(&mut context);
 
-            let lock = state::HANDLER.lock();
-            if let Some(handler) = &*lock {
+            let registration = state::registration();
+            if let Some(handler) = registration.as_ref().and_then(|r| r.handler.as_ref()) {
                 handler.handle_signal(
                     &mut *(&mut siginfo as *mut libc::signalfd_siginfo).cast::<libc::siginfo_t>(),
                     &mut *(&mut context as *mut crash_context::ucontext_t).cast::<libc::c_void>(),

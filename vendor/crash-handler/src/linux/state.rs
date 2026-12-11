@@ -1,5 +1,9 @@
 use crate::{Error, Signal};
-use std::{mem, ptr};
+use rustix::thread::{futex, gettid};
+use std::{
+    mem, ptr,
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 // std::cmp::max is not const :(
 const fn get_stack_size() -> usize {
@@ -257,9 +261,8 @@ pub unsafe fn install_handlers() {
 }
 
 pub(super) fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<(), Error> {
-    let mut lock = HANDLER.lock();
-
-    if lock.is_some() {
+    let mut registration = registration().ok_or(Error::HandlerAlreadyInstalled)?;
+    if registration.handler.is_some() {
         return Err(Error::HandlerAlreadyInstalled);
     }
 
@@ -269,7 +272,7 @@ pub(super) fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<(), Error> 
         install_handlers();
     }
 
-    *lock = Some(HandlerInner::new(on_crash));
+    *registration.handler = Some(HandlerInner::new(on_crash));
 
     Ok(())
 }
@@ -277,29 +280,65 @@ pub(super) fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<(), Error> 
 /// Detaches our signal handle, restoring the previously installed or default
 /// handlers
 pub(super) fn detach() {
-    let mut lock = HANDLER.lock();
-    if lock.is_some() {
+    let Some(mut registration) = registration() else {
+        return;
+    };
+    if registration.handler.is_some() {
         // SAFETY: syscalls
         unsafe {
             restore_sigaltstack();
             restore_handlers();
         }
-        lock.take();
+        registration.handler.take();
     }
 }
 
-pub(super) static HANDLER: parking_lot::Mutex<Option<HandlerInner>> =
-    parking_lot::const_mutex(None);
+static HANDLER: parking_lot::Mutex<Option<HandlerInner>> = parking_lot::const_mutex(None);
 
-fn try_registration() -> Option<parking_lot::MutexGuard<'static, Option<HandlerInner>>> {
-    HANDLER.try_lock()
+// Acquiring the gate and publishing its owner must be one atomic operation.
+// A signal may arrive in any instruction of attach, set_ptracer or detach.
+static OWNER_TID: AtomicU32 = AtomicU32::new(0);
+
+struct Owner;
+impl Drop for Owner {
+    fn drop(&mut self) {
+        OWNER_TID.store(0, Ordering::Release);
+        let _ = futex::wake(&OWNER_TID, futex::Flags::PRIVATE, 1);
+    }
+}
+
+pub(super) struct Registration {
+    // Rust drops fields in declaration order. Release the state lock before
+    // clearing ownership so a signal can never wait on its own state lock.
+    pub(super) handler: parking_lot::MutexGuard<'static, Option<HandlerInner>>,
+    _owner: Owner,
+}
+
+pub(super) fn registration() -> Option<Registration> {
+    let tid = gettid().as_raw_pid() as u32;
+    loop {
+        match OWNER_TID.compare_exchange(0, tid, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) => {
+                return Some(Registration {
+                    handler: HANDLER.lock(),
+                    _owner: Owner,
+                });
+            }
+            Err(owner) if owner == tid => return None,
+            Err(owner) => {
+                // Sleep only while this owner is still present. Retry after a
+                // wake, a signal, or a handoff before the wait reached the kernel.
+                let _ = futex::wait(&OWNER_TID, futex::Flags::PRIVATE, owner, None);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn interrupted_registration_is_unavailable_immediately() {
-    let _changing = HANDLER.lock();
-    assert!(try_registration().is_none());
+    let _changing = registration().unwrap();
+    assert!(registration().is_none());
 }
 
 /// This is the actual function installed for each signal we support, invoked
@@ -356,10 +395,10 @@ unsafe extern "C" fn signal_handler(
 
             // A signal can interrupt attach, set_ptracer or detach on this very
             // thread. Never wait for it to release its own registration lock.
-            let registration = try_registration();
+            let registration = registration();
             if registration.is_none() {
                 Action::RestoreDefault
-            } else if let Some(handler) = registration.as_deref().and_then(Option::as_ref) {
+            } else if let Some(handler) = registration.as_ref().and_then(|r| r.handler.as_ref()) {
                 match handler.handle_signal(info, uc) {
                     crate::CrashEventResult::Handled(true) => Action::RestoreDefault,
                     crate::CrashEventResult::Handled(false) => Action::RestorePrevious,

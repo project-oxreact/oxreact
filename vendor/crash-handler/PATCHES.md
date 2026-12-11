@@ -1,3 +1,3 @@
 # Oxreact patches to crash-handler 0.8.1
 
-The Linux signal trampoline tries the registration mutex once. If setup, ptracer configuration or detach owns it, it uses the existing default-disposition and redelivery path. In particular it does not enter the previous-handler restoration mutex while installation holds both locks. The existing OS calls and alternate stack implementation are unchanged.
+On Linux an atomic gate records the kernel thread ID before entering the handler registration mutex and clears it after releasing that mutex. A signal interrupting its own owner takes the default disposition. A different faulting thread waits on the gate's futex until the first handler finishes publishing its dump. Both kernel operations use the existing workspace dependency rustix.
