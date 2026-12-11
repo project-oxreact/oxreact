@@ -131,7 +131,7 @@ then judged by the property tables above.
 
 ## Web APIs
 
-oxreact-dom defines 218 of the 1,015 interfaces, functions and
+oxreact-dom defines 219 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -149,7 +149,7 @@ and the full list follows it.
 | Area | In Chromium | Defined | Not defined |
 | --- | ---: | ---: | ---: |
 | [DOM](#dom) | 100 | 71 | 29 |
-| [Events](#events) | 38 | 25 | 13 |
+| [Events](#events) | 38 | 26 | 12 |
 | [CSSOM](#cssom) | 79 | 13 | 66 |
 | [Geometry](#geometry) | 22 | 10 | 12 |
 | [Timing](#timing) | 71 | 21 | 50 |
@@ -158,7 +158,7 @@ and the full list follows it.
 | [Forms, editing](#forms-editing) | 30 | 16 | 14 |
 | [Window and navigation](#window-and-navigation) | 51 | 10 | 41 |
 | [Device and platform](#device-and-platform) | 192 | 5 | 187 |
-| **All** | **1,015** | **218** | **797** |
+| **All** | **1,015** | **219** | **796** |
 
 The runtime also leaves `__oxreact`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -181,9 +181,9 @@ with the GlobalShortcuts portal.
 
 ### Events
 
-**Defined (25):** `addEventListener()`, `AnimationEvent`, `ClipboardEvent`, `CompositionEvent`, `CustomEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `dispatchEvent()`, `DragEvent`, `ErrorEvent`, `Event`, `EventTarget`, `FocusEvent`, `InputEvent`, `KeyboardEvent`, `MouseEvent`, `PointerEvent`, `ProgressEvent`, `PromiseRejectionEvent`, `removeEventListener()`, `reportError()`, `TransitionEvent`, `UIEvent`, `WheelEvent`.
+**Defined (26):** `addEventListener()`, `AnimationEvent`, `ClipboardEvent`, `CompositionEvent`, `CustomEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `dispatchEvent()`, `DragEvent`, `ErrorEvent`, `Event`, `EventTarget`, `FocusEvent`, `InputEvent`, `KeyboardEvent`, `MouseEvent`, `PointerEvent`, `ProgressEvent`, `PromiseRejectionEvent`, `removeEventListener()`, `reportError()`, `ToggleEvent`, `TransitionEvent`, `UIEvent`, `WheelEvent`.
 
-**Not defined (13):** `BlobEvent`, `ClipboardChangeEvent`, `CommandEvent`, `ContentVisibilityAutoStateChangeEvent`, `ElementGeometryUpdateEvent`, `InterestEvent`, `SecurityPolicyViolationEvent`, `SnapEvent`, `TextEvent`, `ToggleEvent`, `Touch`, `TouchEvent`, `TouchList`.
+**Not defined (12):** `BlobEvent`, `ClipboardChangeEvent`, `CommandEvent`, `ContentVisibilityAutoStateChangeEvent`, `ElementGeometryUpdateEvent`, `InterestEvent`, `SecurityPolicyViolationEvent`, `SnapEvent`, `TextEvent`, `Touch`, `TouchEvent`, `TouchList`.
 
 ### CSSOM
 
