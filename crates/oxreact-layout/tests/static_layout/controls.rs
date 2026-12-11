@@ -1273,3 +1273,60 @@ soft wraps
         }
     }
 }
+
+#[test]
+fn accessible_preedit_uses_visual_caret_and_committed_source_offsets() {
+    use oxreact_types::{
+        DocumentId,
+        a11y::{A11yNodeIds, accesskit as ax},
+    };
+    let mut fixture = Fixture::new("textarea { width: 90px }");
+    let field = fixture.element(BODY, "textarea", &[]);
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    let document = DocumentId::ROOT;
+    let owner = document.node(NodeId::from_raw(field));
+    let mut w = BatchWriter::new();
+    w.record(Opcode::SetValue, 0, field, "A😀BC", 0).unwrap();
+    w.record(Opcode::Focus, 0, field, 0, 0).unwrap();
+    w.record(Opcode::SetSelection, 0, field, 1, 3).unwrap();
+    apply(&mut engine, &mut journal, w);
+    for (preedit, cursor, value) in [("xy", 1, "AxyBC"), ("z", 1, "AzBC"), ("", 0, "A😀BC")] {
+        let mut w = BatchWriter::new();
+        w.record(Opcode::SetPreedit, 0, field, preedit, cursor)
+            .unwrap();
+        apply(&mut engine, &mut journal, w);
+        engine.update_layout(&frame()).unwrap();
+        let tree = engine.project_accessibility(document, &mut ids).unwrap();
+        let oracle = engine.accessibility_document(document, &mut ids).unwrap();
+        assert_eq!(tree.nodes, oracle.nodes);
+        let focus = tree.focus.unwrap();
+        let raw = &tree.nodes.iter().find(|(id, _)| *id == focus).unwrap().1;
+        assert_eq!(raw.value(), Some(value));
+        let selection = *raw.text_selection().unwrap();
+        let consumer = accesskit_consumer::Tree::new(
+            ax::TreeUpdate {
+                nodes: tree.nodes,
+                tree: Some(ax::TreeInfo::new(tree.root)),
+                tree_id: ax::TreeId::ROOT,
+                focus,
+            },
+            true,
+        );
+        let selected = consumer.state().focus().unwrap().text_selection().unwrap();
+        if preedit.is_empty() {
+            assert_eq!(selected.text(), "😀");
+        } else {
+            assert_eq!(selection.anchor, selection.focus);
+            assert_eq!(selected.start().to_global_utf16_index(), 2);
+            assert_eq!(
+                ids.text_offset(owner, selection.focus),
+                Some(if preedit == "xy" { 1 } else { 3 })
+            );
+        }
+    }
+}
