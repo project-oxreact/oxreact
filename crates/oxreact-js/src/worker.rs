@@ -549,8 +549,12 @@ impl Realm {
         if module {
             let entry = {
                 v8::tc_scope!(let scope, scope);
-                loader::evaluate_entry(scope, url.clone())
-                    .map(|promise| Global::new(scope, promise))
+                loader::evaluate_entry(scope, url.clone()).map(|promise| {
+                    // Its failure is reported as the worker's error, not
+                    // again as an unhandled rejection.
+                    promise.mark_as_handled();
+                    Global::new(scope, promise)
+                })
             };
             crate::rejections::checkpoint(scope);
             match entry {

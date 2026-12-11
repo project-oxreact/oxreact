@@ -622,3 +622,56 @@ fn worker_construction_and_messages_validate_like_chromium() {
         r#"["DataCloneError","Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': () => 1 could not be cloned.",true]"#
     );
 }
+
+/// What observers hear from a worker, with each failure's location.
+type Failure = (oxreact_js::ScriptErrorKind, String, String, u32, u32);
+
+#[derive(Default)]
+struct Heard(std::sync::Mutex<Vec<Failure>>);
+
+impl oxreact_js::ScriptErrorObserver for Heard {
+    fn reported<'s>(&self, _: &mut v8::PinScope<'s, '_>, error: &oxreact_js::ScriptError<'_, 's>) {
+        self.0.lock().unwrap().push((
+            error.kind,
+            error.text.to_owned(),
+            error.filename.to_owned(),
+            error.line,
+            error.column,
+        ));
+    }
+}
+
+#[test]
+fn a_module_worker_that_throws_at_top_level_reports_one_error_with_its_location() {
+    let heard = Arc::new(Heard::default());
+    let files: HashMap<String, (String, Vec<u8>)> = HashMap::from([(
+        "/module-throw.js".to_owned(),
+        (JS.to_owned(), b"throw new Error('module boom');".to_vec()),
+    )]);
+    let source = sources(move |path| files.get(path).cloned());
+    source.add_script_error_observer(heard.clone());
+    let mut h = Harness::with_sources(source);
+    h.eval(
+        r#"globalThis.log = [];
+        const worker = new Worker("/module-throw.js", { type: "module" });
+        worker.onerror = event => { event.preventDefault(); log.push([event.message, event.filename, event.lineno, event.colno]); };
+        0"#,
+    );
+    h.wait_for("log.length > 0");
+    // A rejection report, if there were one, would follow at once.
+    h.settle(300);
+    assert_eq!(
+        h.eval("log"),
+        r#"[["Uncaught Error: module boom","http://oxreact.invalid/module-throw.js",1,7]]"#
+    );
+    assert_eq!(
+        *heard.0.lock().unwrap(),
+        [(
+            oxreact_js::ScriptErrorKind::Uncaught,
+            "Uncaught Error: module boom".to_owned(),
+            "http://oxreact.invalid/module-throw.js".to_owned(),
+            1,
+            7
+        )]
+    );
+}
