@@ -3817,6 +3817,7 @@ dependencies = [
 name = "oxreact-layout"
 version = "0.5.2"
 dependencies = [
+ "accesskit_consumer",
  "euclid",
  "html5ever",
  "oxreact-a11y",

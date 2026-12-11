@@ -482,6 +482,10 @@ impl Inline {
         }
     }
 
+    pub(crate) fn into_text(self) -> String {
+        self.text
+    }
+
     pub(crate) fn take_text_positions(&mut self) -> Option<TextPositions> {
         self.edit.take().map(|(edit, placeholder)| {
             TextPositions::new(

@@ -81,7 +81,7 @@ impl<'pack> StaticDocument<'pack> {
         cache: Option<&mut oxreact_a11y::ProjectionCache>,
     ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
         let geometry = self.geometry();
-        oxreact_a11y::build(
+        let mut tree = oxreact_a11y::build(
             &self.document,
             id,
             ids,
@@ -98,7 +98,9 @@ impl<'pack> StaticDocument<'pack> {
                     )
                 }
             },
-        )
+        )?;
+        crate::accessibility::attach(&mut tree, id, ids, &geometry, &self.layout)?;
+        Ok(tree)
     }
 
     pub fn css_warnings(&self) -> &[oxreact_style::CssWarning] {

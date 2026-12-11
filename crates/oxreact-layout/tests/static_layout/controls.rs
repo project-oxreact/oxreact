@@ -1173,3 +1173,103 @@ fn accessibility_cache_matches_fresh_projection_after_mutations() {
     engine.clear_accessibility_cache();
     assert!(engine.accessibility_dirty());
 }
+
+#[test]
+fn accessible_ranges_preserve_shaping_direction_utf16_and_stale_endpoints() {
+    use oxreact_types::{
+        DocumentId,
+        a11y::{A11yNodeIds, accesskit as ax},
+    };
+    let mut fixture = Fixture::new("textarea { font: 18px monospace; width: 85px }");
+    let field = fixture.element(BODY, "textarea", &[]);
+    let empty = fixture.element(BODY, "input", &[("placeholder", "Example")]);
+    fixture.element(
+        BODY,
+        "input",
+        &[("type", "password"), ("value", "private123")],
+    );
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    let document = DocumentId::ROOT;
+    let owner = document.node(NodeId::from_raw(field));
+    let other = document.node(NodeId::from_raw(empty));
+    let value = "A😀 אבג hard
+soft wraps
+";
+    let mut w = BatchWriter::new();
+    w.record(Opcode::SetValue, 0, field, value, 0).unwrap();
+    w.record(Opcode::SetSelection, SELECTION_BACKWARD, field, 1, 3)
+        .unwrap();
+    w.record(Opcode::Focus, 0, field, 0, 0).unwrap();
+    apply(&mut engine, &mut journal, w);
+    engine.update_layout(&frame()).unwrap();
+    let tree = engine.project_accessibility(document, &mut ids).unwrap();
+    let focus = tree.focus.unwrap();
+    let selection = *tree
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == focus)
+        .unwrap()
+        .1
+        .text_selection()
+        .unwrap();
+    assert_eq!(ids.text_offset(owner, selection.anchor), Some(3));
+    assert_eq!(ids.text_offset(owner, selection.focus), Some(1));
+    assert_eq!(ids.text_offset(other, selection.focus), None);
+    for (_, node) in &tree.nodes {
+        assert!(!node.value().unwrap_or_default().contains("private123"));
+        if node.role() == ax::Role::TextRun {
+            assert_eq!(
+                node.character_lengths()
+                    .iter()
+                    .map(|&n| n as usize)
+                    .sum::<usize>(),
+                node.value().unwrap().len()
+            );
+        }
+    }
+    let consumer = accesskit_consumer::Tree::new(
+        ax::TreeUpdate {
+            nodes: tree.nodes,
+            tree: Some(ax::TreeInfo::new(tree.root)),
+            tree_id: ax::TreeId::ROOT,
+            focus,
+        },
+        true,
+    );
+    let node = consumer.state().focus().unwrap();
+    assert_eq!(node.document_range().text(), value);
+    assert_eq!(node.text_selection().unwrap().text(), "😀");
+    assert!(!node.text_selection().unwrap().bounding_boxes().is_empty());
+
+    let long = format!("x{}", "\u{301}".repeat(150));
+    let mut w = BatchWriter::new();
+    w.record(Opcode::SetValue, 0, field, long.as_str(), 0)
+        .unwrap();
+    apply(&mut engine, &mut journal, w);
+    engine.update_layout(&frame()).unwrap();
+    let tree = engine.project_accessibility(document, &mut ids).unwrap();
+    assert_eq!(ids.text_offset(owner, selection.anchor), None);
+    let field = tree.nodes.iter().find(|(id, _)| *id == focus).unwrap();
+    let runs: Vec<_> = field
+        .1
+        .children()
+        .iter()
+        .map(|id| tree.nodes.iter().find(|(i, _)| i == id).unwrap())
+        .collect();
+    let display: String = runs.iter().filter_map(|(_, n)| n.value()).collect();
+    assert_eq!(display, long);
+    for (id, n) in runs {
+        for index in 0..=n.character_lengths().len() {
+            let endpoint = ax::TextPosition {
+                node: *id,
+                character_index: index,
+            };
+            assert!(matches!(ids.text_offset(owner, endpoint), Some(0 | 151)));
+        }
+    }
+}

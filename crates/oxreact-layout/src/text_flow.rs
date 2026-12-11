@@ -58,6 +58,10 @@ struct Index {
 }
 
 impl Flows {
+    pub fn iter(&self) -> impl Iterator<Item = &Flow> {
+        self.flows.iter()
+    }
+
     pub fn push(&mut self, flow: Flow) {
         self.flows.push(flow);
     }

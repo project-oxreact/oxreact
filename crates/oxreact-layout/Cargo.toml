@@ -27,6 +27,7 @@ url = "2.5"
 unicode-segmentation = "1.13"
 
 [dev-dependencies]
+accesskit_consumer.workspace = true
 tempfile = "3"
 oxreact-journal.workspace = true
 
