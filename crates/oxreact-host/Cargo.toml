@@ -114,3 +114,7 @@ harness = false
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSWindow", "NSMenu", "NSMenuItem", "NSCell", "NSEvent", "NSGraphicsContext"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSString"] }
+
+# Exercise the native notification diff with document publications in headless tests.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+accesskit_atspi_common = "=0.21.2"

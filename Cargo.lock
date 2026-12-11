@@ -3718,6 +3718,7 @@ name = "oxreact-host"
 version = "0.5.2"
 dependencies = [
  "accesskit",
+ "accesskit_atspi_common",
  "accesskit_winit",
  "arboard",
  "base64 0.22.1",

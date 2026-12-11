@@ -231,3 +231,112 @@ fn retiring_one_window_disconnects_pending_and_late_native_callbacks() {
         A11yRequest::Activate { epoch: 2 }
     );
 }
+
+#[cfg(target_os = "linux")]
+mod atspi {
+    use super::*;
+    use accesskit::Live;
+    use accesskit_atspi_common::{
+        Adapter as AtspiAdapter, AdapterCallback, AppContext, Event, FullNodeId, InterfaceSet,
+        NodeIdOrRoot, ObjectEvent, State,
+    };
+
+    struct Listener(mpsc::Sender<Event>);
+
+    impl AdapterCallback for Listener {
+        fn register_interfaces(&self, _: &AtspiAdapter, _: FullNodeId, _: InterfaceSet) {}
+        fn unregister_interfaces(&self, _: &AtspiAdapter, _: FullNodeId, _: InterfaceSet) {}
+        fn emit_event(&self, _: &AtspiAdapter, event: Event) {
+            self.0.send(event).unwrap();
+        }
+    }
+
+    #[test]
+    fn focus_only_and_live_deltas_reach_the_native_adapter_in_order() {
+        let (send, events) = mpsc::channel();
+        let mut handlers = Handlers::new(|_| {});
+        handlers.request_initial_tree();
+        let mut doc = DocumentConnection::default();
+
+        let root_id = NodeId(1);
+        let button_id = NodeId(2);
+        let status_id = NodeId(3);
+        let mut root = Node::new(Role::Window);
+        root.set_children([button_id]);
+        let mut button = Node::new(Role::Button);
+        button.set_label("Continue");
+        button.add_action(Action::Focus);
+        let mut initial = publication(1, 0);
+        initial.update.nodes = vec![(root_id, root.clone()), (button_id, button)];
+        let mut native = None;
+        doc.apply(&handlers, initial, |tree| {
+            native = Some(AtspiAdapter::new(
+                &AppContext::new(None),
+                Listener(send),
+                tree,
+                true,
+                Default::default(),
+                handlers.clone(),
+            ));
+        });
+        let mut native = native.unwrap();
+        events.try_iter().for_each(drop);
+
+        let mut delta = |seq, nodes| {
+            let mut update = publication(1, seq);
+            update.update.nodes = nodes;
+            update.update.focus = button_id;
+            doc.apply(&handlers, update, |tree| native.update(tree));
+        };
+        delta(1, vec![]);
+        let mut status = Node::new(Role::Status);
+        status.set_live(Live::Polite);
+        status.set_label("Saving");
+        root.set_children([button_id, status_id]);
+        delta(
+            2,
+            vec![(root_id, root.clone()), (status_id, status.clone())],
+        );
+        status.set_label("Saved");
+        delta(3, vec![(status_id, status.clone())]);
+        delta(4, vec![(status_id, status)]);
+        root.set_children([button_id]);
+        delta(5, vec![(root_id, root)]);
+
+        let mut focused = Vec::new();
+        let mut announcements = Vec::new();
+        for event in events.try_iter() {
+            if let Event::Object {
+                target: NodeIdOrRoot::Node(id),
+                event,
+            } = event
+            {
+                match event {
+                    ObjectEvent::StateChanged(State::Focused, true) => focused.push(id),
+                    ObjectEvent::Announcement(name, politeness) => {
+                        announcements.push((name, politeness as i32))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(focused.len(), 1);
+        let accessible = native.platform_node(focused[0]);
+        assert_eq!(accessible.name().unwrap(), "Continue");
+        // AT-SPI uses 1 for polite. The unchanged update and removal stay silent.
+        assert_eq!(announcements, [("Saving".into(), 1), ("Saved".into(), 1)]);
+
+        drop(native);
+        assert!(events.try_iter().any(|e| matches!(
+            e,
+            Event::Object {
+                target: NodeIdOrRoot::Root,
+                event: ObjectEvent::ChildRemoved(_),
+            }
+        )));
+        assert!(
+            accessible.name().is_err(),
+            "a closed window still serves its old button"
+        );
+    }
+}
