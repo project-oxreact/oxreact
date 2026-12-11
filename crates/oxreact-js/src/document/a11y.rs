@@ -149,6 +149,7 @@ impl DocumentRunner<'_> {
             root,
             focus,
             mut nodes,
+            live_relevant,
         } = self
             .isolate
             .enter(&mut self.realm, |scope, realm| {
@@ -180,7 +181,7 @@ impl DocumentRunner<'_> {
             nodes,
         };
         if !self.accessibility.dumps.is_empty() {
-            let value = dump(&update);
+            let value = dump(&update, &live_relevant);
             for reply in self.accessibility.dumps.drain(..) {
                 let _ = reply.send(Ok(value.clone()));
             }
@@ -192,7 +193,7 @@ impl DocumentRunner<'_> {
     }
 }
 
-fn dump(update: &TreeUpdate) -> Value {
+fn dump(update: &TreeUpdate, live_relevant: &BTreeMap<NodeId, String>) -> Value {
     let root = update
         .tree
         .as_ref()
@@ -213,6 +214,7 @@ fn dump(update: &TreeUpdate) -> Value {
             let r = transform.transform_rect_bbox(r);
             json!({"x":r.x0,"y":r.y0,"width":r.width(),"height":r.height()})
         });
+        let links = |nodes: &[NodeId]| nodes.iter().map(|n| n.0.to_string()).collect::<Vec<_>>();
         nodes.push(json!({
             "id": id.0.to_string(), "children":node.children().iter().map(|i|i.0.to_string()).collect::<Vec<_>>(),
             "role":format!("{:?}",node.role()), "name":node.label(), "description":node.description(),
@@ -220,6 +222,10 @@ fn dump(update: &TreeUpdate) -> Value {
             "disabled":node.is_disabled(), "checked":node.toggled().map(|v| format!("{v:?}")),
             "selected":node.is_selected(), "expanded":node.is_expanded(), "required":node.is_required(),
             "readonly":node.is_read_only(), "level":node.level().map(|l| l+1),
+            "live":node.live().map(|v|format!("{v:?}")), "atomic":node.is_live_atomic(),"busy":node.is_busy(), "relevant": live_relevant.get(&id),
+            "modal":node.is_modal(), "invalid":node.invalid().map(|v|format!("{v:?}")),
+            "numericValue":node.numeric_value(),"min":node.min_numeric_value(),"max":node.max_numeric_value(),
+            "labelledBy":links(node.labelled_by()),"describedBy":links(node.described_by()),"controls":links(node.controls()),"activeDescendant":node.active_descendant().map(|n|n.0.to_string()),
             "focusable":node.supports_action(ax::Action::Focus), "url":node.url(),
         }));
         stack.extend(
