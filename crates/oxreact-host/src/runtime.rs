@@ -354,6 +354,7 @@ fn run(
                 record_journal,
                 forced_layout,
                 debug_overlays,
+                overlay_chord: policy != RuntimeHooks::Disabled,
                 native,
             },
             args.activation,

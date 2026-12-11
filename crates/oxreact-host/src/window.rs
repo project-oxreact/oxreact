@@ -89,6 +89,9 @@ pub struct WindowRequest {
     pub forced_layout: bool,
     /// The developer overlays windows start with.
     pub debug_overlays: oxreact_types::render::DebugOverlays,
+    /// Whether the keyboard chord changes the overlays: off for a runtime built
+    /// with developer hooks disabled.
+    pub overlay_chord: bool,
     /// An app runtime's native modules.
     pub native: Option<Arc<dyn NativeDispatcher>>,
 }
@@ -1033,6 +1036,7 @@ impl App {
                         .as_ref()
                         .map(|s| (s, primary, title.as_str())),
                     self.request.debug_overlays,
+                    self.request.overlay_chord,
                 )
                 .inspect_err(|_| {
                     if let Some(native) = &native {
@@ -1764,6 +1768,7 @@ impl Threads {
         forced_layout: bool,
         inspector: Option<(&crate::inspector::Inspector, bool, &str)>,
         debug_overlays: oxreact_types::render::DebugOverlays,
+        overlay_chord: bool,
     ) -> Result<Self, HostError> {
         // macOS and winit's Windows backend hand out the window's native
         // handle only on the main thread. Eagerly try the primary backend's
@@ -1811,7 +1816,8 @@ impl Threads {
             let _ = signal.send(Command::Demand);
         });
 
-        let overlays = crate::overlay_control::OverlayControl::new(overlay_state, demand.clone());
+        let overlays = crate::overlay_control::OverlayControl::new(overlay_state, demand.clone())
+            .with_chord(overlay_chord);
         let canvas = commands.clone();
         let document =
             document.with_canvas(move |request| canvas.send(Command::ReadCanvas(request)).is_ok());
