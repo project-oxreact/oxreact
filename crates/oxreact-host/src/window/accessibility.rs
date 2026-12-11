@@ -157,6 +157,10 @@ impl WindowAdapter {
         }
     }
 
+    pub(super) fn is_active(&self) -> bool {
+        self.handlers.active_epoch().is_some()
+    }
+
     pub(super) fn process_event(&mut self, window: &Window, event: &WindowEvent) {
         if self.trace
             && let WindowEvent::Focused(focused) = event

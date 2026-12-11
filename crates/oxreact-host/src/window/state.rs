@@ -41,6 +41,40 @@ use crate::{
 /// How often the host samples the cursor while OS files hover a window.
 const DROP_POLL: Duration = Duration::from_millis(16);
 
+/// The window owns its title. The document needs a copy only when producing
+/// a native tree or answering a one-shot accessibility dump.
+struct WindowTitle {
+    value: String,
+    sent_to_document: bool,
+}
+
+impl WindowTitle {
+    fn new(value: String) -> Self {
+        Self {
+            value,
+            sent_to_document: false,
+        }
+    }
+
+    fn set(&mut self, title: String, active: bool, tasks: &mpsc::Sender<DocumentTask>) {
+        if self.value != title {
+            self.value = title;
+            self.sent_to_document = false;
+        }
+        if active {
+            self.sync(tasks);
+        }
+    }
+
+    fn sync(&mut self, tasks: &mpsc::Sender<DocumentTask>) {
+        if !self.sent_to_document {
+            self.sent_to_document = tasks
+                .send(DocumentTask::WindowTitle(self.value.clone()))
+                .is_ok();
+        }
+    }
+}
+
 #[derive(Default)]
 struct VisibilityReporter {
     last: WindowVisibilityUpdate,
@@ -79,7 +113,7 @@ pub(super) struct WindowState {
     #[cfg(windows)]
     pub(super) native_menu: Option<super::win32_menu::AttachedMenu>,
     lease: Option<super::context::Lease>,
-    title: String,
+    title: WindowTitle,
     accessibility: Option<super::accessibility::WindowAdapter>,
     pub(super) window: Arc<Window>,
     pub(super) threads: Threads,
@@ -126,14 +160,13 @@ impl WindowState {
         lease: super::context::Lease,
         window_state: crate::window_state::Tracker,
     ) -> Self {
-        let _ = threads.tasks.send(DocumentTask::WindowTitle(title.clone()));
         let size = window.inner_size();
         let scale = window.scale_factor();
         let mut state = Self {
             #[cfg(windows)]
             native_menu: None,
             lease: Some(lease),
-            title,
+            title: WindowTitle::new(title),
             accessibility: Some(accessibility),
             window,
             threads,
@@ -173,7 +206,7 @@ impl WindowState {
     }
 
     pub(super) fn title(&self) -> &str {
-        &self.title
+        &self.title.value
     }
 
     pub(super) fn emit(&self, event: &str, payload: &str) {
@@ -265,11 +298,11 @@ impl WindowState {
             WindowOp::Focus => self.focus(),
             WindowOp::SetTitle(title) => {
                 self.window.set_title(&title);
-                let _ = self
-                    .threads
-                    .tasks
-                    .send(DocumentTask::WindowTitle(title.clone()));
-                self.title = title;
+                let active = self
+                    .accessibility
+                    .as_ref()
+                    .is_some_and(|adapter| adapter.is_active());
+                self.title.set(title, active, &self.threads.tasks);
             }
             WindowOp::SetZoom(zoom) => {
                 // Browsers clamp zoom to 25%..500%.
@@ -383,7 +416,7 @@ impl WindowState {
                 let _ = self.threads.tasks.send(DocumentTask::MenuEdit(command));
             }
             Activation::About(info) => {
-                let title = info.name.unwrap_or_else(|| self.title.clone());
+                let title = info.name.unwrap_or_else(|| self.title.value.clone());
                 let details = [info.version, info.comments, info.copyright, info.website]
                     .into_iter()
                     .flatten()
@@ -671,7 +704,11 @@ impl WindowState {
             | Request::CloseWindow {} => {
                 unreachable!("handled by the app")
             }
-            Request::AccessibilityDump(_) | Request::Eval { .. } | Request::QueryRect { .. } => {
+            Request::AccessibilityDump(_) => {
+                self.title.sync(tasks);
+                control::dom_task(request, tasks, reply);
+            }
+            Request::Eval { .. } | Request::QueryRect { .. } => {
                 control::dom_task(request, tasks, reply);
             }
             Request::CrashSignal {} => control::send(reply, crate::crash_monitor::forced_fault()),
@@ -863,6 +900,9 @@ impl WindowState {
         match update {
             WindowUpdate::Accessibility(request) => {
                 if let Some(adapter) = &mut self.accessibility {
+                    if matches!(request, oxreact_types::a11y::A11yRequest::Activate { .. }) {
+                        self.title.sync(&self.threads.tasks);
+                    }
                     adapter.receive(&self.window, request);
                 }
             }
@@ -1037,6 +1077,34 @@ impl WindowState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_title_is_sent_on_demand_and_tracks_active_renames() {
+        let (tasks, doc) = mpsc::channel();
+        let mut title = WindowTitle::new("Initial".into());
+        for rename in ["Before first request", "Current"] {
+            title.set(rename.into(), false, &tasks);
+        }
+        assert!(doc.try_recv().is_err());
+        let expect_title = |value| {
+            assert!(matches!(doc.try_recv(), Ok(DocumentTask::WindowTitle(t)) if t == value));
+        };
+
+        title.sync(&tasks); // A one-shot dump does not subscribe the document.
+        expect_title("Current");
+        title.set("Before activation".into(), false, &tasks);
+        assert!(doc.try_recv().is_err());
+        title.sync(&tasks); // The full native tree starts with the latest title.
+        expect_title("Before activation");
+        title.set("Native rename".into(), true, &tasks);
+        expect_title("Native rename");
+        title.sync(&tasks);
+        assert!(doc.try_recv().is_err());
+        title.set("After deactivation".into(), false, &tasks);
+        assert!(doc.try_recv().is_err());
+        title.sync(&tasks);
+        expect_title("After deactivation");
+    }
 
     #[test]
     fn visibility_reaches_both_workers_after_first_present_and_only_on_changes() {
