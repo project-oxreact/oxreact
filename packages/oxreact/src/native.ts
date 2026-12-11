@@ -23,11 +23,12 @@ export interface CrashReport {
   time: number;
   app: { name: string; identifier: string; version: string | null };
   runtime: { version: string; os: string; arch: string; build_id: string | null };
-  process: { pid: number; uptime_ms: number };
+  process: { pid: number; uptime_ms: number; run_started_at?: number };
   thread: { name: string | null; kind: string };
   message: string;
   location: string | null;
   backtrace: string;
+  stack_pending?: boolean;
   window: { id: string; url: string } | null;
   recovered: boolean;
   extra: Record<string, string>;

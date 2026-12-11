@@ -25,8 +25,8 @@ use std::{
 const LIMIT: usize = 65536;
 const COUNT: usize = 20;
 static REPORTS: OnceLock<CrashReports> = OnceLock::new();
-// A failing thread only waits for local symbol and filesystem work up to this
-// deadline. Recovery updates use the same FIFO so they follow publication.
+// Bound the wait for minimal publication. Recovery uses the same FIFO so it
+// follows publication even if local I/O stalls.
 const WRITE_BUDGET: Duration = Duration::from_secs(3);
 type Job = Box<dyn FnOnce() + Send>;
 type JobQueue = OnceLock<io::Result<mpsc::SyncSender<Job>>>;
@@ -57,6 +57,13 @@ fn enqueue(
 }
 
 fn submit(job: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
+    submit_until(Instant::now() + WRITE_BUDGET, job).map(|_| ())
+}
+
+fn submit_until(
+    deadline: Instant,
+    job: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> io::Result<bool> {
     let (tx, rx) = mpsc::sync_channel(1);
     enqueue(
         &WRITER,
@@ -66,11 +73,11 @@ fn submit(job: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<(
             let _ = tx.send(job());
         }),
     )?;
-    match rx.recv_timeout(WRITE_BUDGET) {
-        Ok(result) => result,
+    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(result) => result.map(|_| true),
         // Already queued. If the app recovers, it may now mark this ID as
         // recovered before the writer has finished the original report.
-        Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(false),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other("crash writer stopped")),
     }
 }
@@ -128,6 +135,8 @@ pub struct CrashReport {
     pub message: String,
     pub location: Option<String>,
     pub backtrace: String,
+    #[serde(default)]
+    pub stack_pending: bool,
     pub window: Option<Window>,
     pub recovered: bool,
     pub extra: BTreeMap<String, String>,
@@ -152,6 +161,7 @@ pub struct CrashReports {
     home: Option<String>,
     stage: OnceLock<DumpStage>,
     run_lease: OnceLock<File>,
+    build_id: Option<String>,
 }
 
 fn now() -> u64 {
@@ -183,7 +193,12 @@ fn bounded(text: &str, limit: usize) -> &str {
 impl CrashReports {
     #[doc(hidden)]
     pub fn new(directory: Option<PathBuf>, app: CrashApp, start: Instant) -> Self {
+        static BUILD_ID: OnceLock<Option<String>> = OnceLock::new();
+        let build_id = directory
+            .as_ref()
+            .and_then(|_| BUILD_ID.get_or_init(build_id).clone());
         let mut store = Self {
+            build_id,
             directory,
             app,
             start,
@@ -555,22 +570,46 @@ impl CrashReports {
         message: &str,
         location: Option<&str>,
     ) -> io::Result<Option<String>> {
-        if self.directory.is_none() {
-            return Ok(None);
-        }
-        let (report, trace) = self.capture(kind, message, location);
-        let id = report.id.clone();
-        submit(move || self.finish(report, trace))?;
-        Ok(Some(id))
+        self.record_until(Instant::now() + WRITE_BUDGET, kind, message, location)
     }
-    // Capture the failing thread's identity and raw stack on that thread.
-    // Resolving symbols and accessing the executable or disk can block.
-    fn capture(
-        &self,
+    fn record_until(
+        &'static self,
+        deadline: Instant,
         kind: &str,
         message: &str,
         location: Option<&str>,
-    ) -> (CrashReport, Backtrace) {
+    ) -> io::Result<Option<String>> {
+        if self.directory.is_none() {
+            return Ok(None);
+        }
+        let mut report = self.capture(kind, message, location);
+        let id = report.id.clone();
+        if submit_until(deadline, move || self.publish(&mut report))? {
+            // Capture on the original thread, only AFTER the minimal index is
+            // visible. A stuck unwinder or abrupt exit leaves that index intact.
+            let trace = Backtrace::force_capture();
+            let update_id = id.clone();
+            let (done, wait) = mpsc::sync_channel(1);
+            let resolve = Box::new(move || {
+                let _ = done.send(self.finish(&update_id, trace));
+            });
+            if enqueue(&SYMBOLIZER, "oxreact-crash-symbols", 1, resolve).is_ok() {
+                // Give a terminating process a chance to save its stack. A slow
+                // symbolizer can still commit it later if the process survives.
+                let _ = wait.recv_timeout(Duration::from_secs(1));
+            } else {
+                let update_id = id.clone();
+                let _ = submit(move || {
+                    self.amend(&update_id, |report| {
+                        report.stack_pending = false;
+                        report.backtrace = "Stack unavailable: symbolizer queue unavailable".into();
+                    })
+                });
+            }
+        }
+        Ok(Some(id))
+    }
+    fn capture(&self, kind: &str, message: &str, location: Option<&str>) -> CrashReport {
         let current = thread::current();
         let name = current.name();
         let time = now();
@@ -579,7 +618,7 @@ impl CrashReports {
             "crash-{time}-{pid}-{}",
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
-        let report = CrashReport {
+        CrashReport {
             version: 1,
             id,
             kind: kind.into(),
@@ -589,7 +628,7 @@ impl CrashReports {
                 version: env!("CARGO_PKG_VERSION").into(),
                 os: env::consts::OS.into(),
                 arch: env::consts::ARCH.into(),
-                build_id: None,
+                build_id: self.build_id.clone(),
             },
             process: CrashProcess {
                 pid,
@@ -607,7 +646,8 @@ impl CrashReports {
             },
             message: self.clean(message, 2048),
             location: location.map(|v| self.clean(v, 1024)),
-            backtrace: String::new(),
+            stack_pending: true,
+            backtrace: "Stack unavailable: capture or symbolization did not finish".into(),
             window: WINDOW
                 .try_with(|window| window.try_borrow().ok()?.clone())
                 .ok()
@@ -615,27 +655,16 @@ impl CrashReports {
             recovered: false,
             extra: self.extra.try_lock().map(|e| e.clone()).unwrap_or_default(),
             minidump: None,
-        };
-        (report, Backtrace::force_capture())
+        }
     }
-    fn finish(&self, mut report: CrashReport, trace: Backtrace) -> io::Result<()> {
-        // Loading cold debug symbols can take longer than the entire panic
-        // budget. Leave time for the JSON write even if symbol lookup stalls.
-        let (tx, rx) = mpsc::sync_channel(1);
-        let resolve = Box::new(move || {
-            let mut text = LimitedText(String::new());
-            let _ = write!(text, "{trace:#}");
-            let _ = tx.send(text.0);
-        });
-        report.backtrace = if enqueue(&SYMBOLIZER, "oxreact-crash-symbols", 1, resolve).is_ok()
-            && let Ok(text) = rx.recv_timeout(Duration::from_secs(1))
-        {
-            self.clean(&text, 24576)
-        } else {
-            "Stack symbols unavailable within the crash reporting deadline".into()
-        };
-        report.runtime.build_id = build_id();
-        self.publish(&mut report)
+    fn finish(&self, id: &str, trace: Backtrace) -> io::Result<()> {
+        let mut text = LimitedText(String::new());
+        let _ = write!(text, "{trace:#}");
+        let backtrace = self.clean(&text.0, 24576);
+        self.amend(id, |report| {
+            report.stack_pending = false;
+            report.backtrace = backtrace;
+        })
     }
     fn publish(&self, report: &mut CrashReport) -> io::Result<()> {
         let dir = self.output_dir()?;
@@ -739,7 +768,7 @@ impl CrashReports {
                 version: env!("CARGO_PKG_VERSION").into(),
                 os: env::consts::OS.into(),
                 arch: env::consts::ARCH.into(),
-                build_id: build_id(),
+                build_id: self.build_id.clone(),
             },
             process: CrashProcess {
                 pid,
@@ -757,6 +786,7 @@ impl CrashReports {
             },
             message: format!("Native crash {code:#x} on thread {thread_id}"),
             location: None,
+            stack_pending: false,
             backtrace: String::new(),
             window: None,
             recovered: false,
@@ -912,10 +942,11 @@ pub fn install_hook() {
                     .try_with(|flag| !flag.replace(true))
                     .unwrap_or(false)
             {
+                let deadline = Instant::now() + WRITE_BUDGET;
                 let message = info.payload_as_str().unwrap_or("Rust panic");
                 let location = info.location().map(|v| v.to_string());
                 let id = reports
-                    .record("panic", message, location.as_deref())
+                    .record_until(deadline, "panic", message, location.as_deref())
                     .ok()
                     .flatten();
                 let _ = LAST.try_with(|slot| {
@@ -983,12 +1014,99 @@ mod tests {
     }
 
     #[test]
+    fn minimal_record_precedes_the_standard_backtrace_lock() {
+        use std::process::Stdio;
+        const CHILD: &str = "OXREACT_TEST_BACKTRACE_LOCK";
+        if let Some(dir) = env::var_os(CHILD) {
+            let reports = Box::leak(Box::new(test_store(Path::new(&dir))));
+            // The standard hook holds std's actual backtrace lock while writing
+            // the panic to stderr. The parent stops reading this bounded pipe.
+            drop(panic::take_hook());
+            let holder = thread::spawn(|| {
+                let _ = panic::catch_unwind(|| panic!("{}", "x".repeat(4 * 1024 * 1024)));
+            });
+            io::stdin().read_exact(&mut [0]).unwrap();
+            reports
+                .record("panic", "review fixture", Some("fixture.rs:3"))
+                .unwrap();
+            holder.join().unwrap();
+            return;
+        }
+
+        for interrupt in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("reports");
+            let mut child = process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "crash::tests::minimal_record_precedes_the_standard_backtrace_lock",
+                    "--nocapture",
+                ])
+                .env(CHILD, &dir)
+                .env("RUST_BACKTRACE", "0")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stderr = child.stderr.take().unwrap();
+            let (holding, started) = mpsc::channel();
+            let (release, drain) = mpsc::channel::<()>();
+            let reader = thread::spawn(move || {
+                stderr.read_exact(&mut [0]).unwrap();
+                holding.send(()).unwrap();
+                let _ = drain.recv();
+                io::copy(&mut stderr, &mut io::sink()).unwrap();
+            });
+            started.recv_timeout(Duration::from_secs(15)).unwrap();
+            let deadline = Instant::now() + WRITE_BUDGET;
+            child.stdin.take().unwrap().write_all(&[1]).unwrap();
+            let minimal = loop {
+                let record = fs::read_dir(&dir)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .and_then(|e| {
+                        serde_json::from_reader::<_, serde_json::Value>(File::open(e.path()).ok()?)
+                            .ok()
+                    });
+                if record.is_some() || Instant::now() >= deadline {
+                    break record;
+                }
+                thread::sleep(Duration::from_millis(10));
+            };
+            if interrupt {
+                child.kill().unwrap();
+            }
+            drop(release);
+            let status = child.wait().unwrap();
+            reader.join().unwrap();
+            let minimal = minimal.expect("no minimal report while std's backtrace lock was held");
+            assert_eq!(minimal["stack_pending"], true);
+            assert_eq!(minimal["location"], "fixture.rs:3");
+            let reports = test_store(&dir).pending().unwrap();
+            assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0].id, minimal["id"]);
+            if interrupt {
+                assert!(reports[0].stack_pending);
+                assert!(reports[0].backtrace.contains("unavailable"));
+            } else {
+                assert!(status.success());
+                assert!(!reports[0].stack_pending);
+                assert!(reports[0].backtrace.contains("0x"));
+            }
+        }
+    }
+
+    #[test]
     fn a_late_writer_cannot_republish_an_acknowledged_id() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("reports");
         let writer = test_store(&dir);
         let reader = test_store(&dir);
-        let (mut report, _) = writer.capture("panic", "first", None);
+        let mut report = writer.capture("panic", "first", None);
         writer.publish(&mut report).unwrap();
         reader.acknowledge(&report.id).unwrap();
         report.recovered = true;
@@ -1003,7 +1121,7 @@ mod tests {
         if let Some(dir) = env::var_os(CHILD) {
             let dir = PathBuf::from(dir);
             let store = test_store(&dir);
-            let (mut report, _) = store.capture("panic", "recoverable", None);
+            let mut report = store.capture("panic", "recoverable", None);
             store.publish(&mut report).unwrap();
             fs::write(dir.join("ready"), []).unwrap();
             io::stdin().read_to_end(&mut Vec::new()).unwrap();
@@ -1038,7 +1156,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("reports");
         let store = test_store(&dir);
-        let (mut report, _) = store.capture("panic", "test", None);
+        let mut report = store.capture("panic", "test", None);
         for n in 0..COUNT {
             report.id = format!("crash-1-7-{n}");
             store.publish(&mut report).unwrap();
@@ -1094,7 +1212,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = test_store(dir.path());
         WINDOW.with_borrow_mut(|_| {
-            let (report, _) = store.capture("panic", "cleanup", None);
+            let report = store.capture("panic", "cleanup", None);
             assert!(report.window.is_none());
         });
         LAST.with_borrow_mut(|_| assert!(take_panic_id().is_none()));
@@ -1177,8 +1295,18 @@ mod tests {
             let id = store.record("v8-oom", "exhausted", None).unwrap().unwrap();
             let saved = store.read(&id).unwrap().unwrap();
             assert_eq!(saved.kind, "v8-oom");
-            assert!(saved.backtrace.contains("deadline"));
+            assert!(saved.stack_pending);
             release.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let report = store.read(&id).unwrap().unwrap();
+                if !report.stack_pending {
+                    assert!(report.backtrace.contains("0x"));
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(10));
+            }
 
             // The hook must return even when local report I/O stalls. Queue a
             // stand-in for slow I/O, release it after the hook's deadline, and
@@ -1222,7 +1350,7 @@ mod tests {
             },
             Instant::now(),
         );
-        let (mut report, _) = store.capture("panic", "failure", None);
+        let mut report = store.capture("panic", "failure", None);
         let id = report.id.clone();
         report.backtrace = "é".repeat(12000);
         // Include an oversized annotation snapshot from a monitor so even a
@@ -1264,9 +1392,11 @@ mod tests {
         assert!(store.acknowledge("../unrelated").is_err());
         assert!(store.set_extra("big", &"x".repeat(257)).is_err());
         for _ in 0..COUNT + 1 {
-            let (report, trace) =
-                store.capture("panic", "/home/test/image", Some("/home/test/file:2"));
-            store.finish(report, trace).unwrap();
+            let mut report = store.capture("panic", "/home/test/image", Some("/home/test/file:2"));
+            store.publish(&mut report).unwrap();
+            store
+                .finish(&report.id, Backtrace::force_capture())
+                .unwrap();
         }
         assert!(store.pending().unwrap().is_empty());
         drop(store); // Release the older run as a real exit would.
