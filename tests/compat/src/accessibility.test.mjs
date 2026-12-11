@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { findChromiumPath, chromiumRenderOptions } from "../../../scripts/chromium-path.mjs";
+import { Client } from "../../../crates/oxreact-js/tests/fixtures/cdp.mjs";
 import { OxreactDriver } from "./oxreact-driver.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -151,8 +152,26 @@ async function compareWindowTree(dpr) {
     });
     await page.keyboard.press("ArrowRight");
     assert.equal(await frame.locator("#child-field").evaluate(el => el.selectionStart), caret);
+    const observer = `
+      const owner = document.getElementById("outer");
+      const observed = new ResizeObserver(() => {
+        const child = owner.contentDocument.getElementById("inner").contentDocument;
+        child.querySelector("textarea").setAttribute("aria-label", "Resized child " + owner.clientWidth);
+      });
+      observed.observe(owner);
+      owner.style.width = "202px";
+    `;
+    await driver.eval(observer);
+    await page.evaluate(observer);
+    await frame.locator("textarea[aria-label='Resized child 202']").waitFor();
+    const observedTree = await driver.accessibilityTree();
+    const frameTree = (await cdp.send("Page.getFrameTree")).frameTree.childFrames[0].childFrames[0];
+    const chromeChild = (await cdp.send("Accessibility.getFullAXTree", { frameId: frameTree.frame.id })).nodes
+      .find(n => n.role.value === "textbox");
+    assert.equal(observedTree.nodes.find(n => n.authorId === "child-field").name, chromeChild.name.value);
     await driver.eval('document.getElementById("outer").remove()');
     assert.ok(!(await driver.accessibilityTree()).nodes.some(n => n.authorId === "child-field"));
+    await compareEditingEdges(page, cdp, driver);
   } finally {
     await driver?.close();
     await browser?.close();
@@ -268,3 +287,120 @@ async function compareRoleContexts(page, cdp, driver) {
   await page.evaluate(cleanup);
   await driver.eval(cleanup);
 }
+
+async function compareEditingEdges(page, cdp, driver) {
+  async function change(script) {
+    await page.evaluate(script);
+    await driver.eval(script);
+  }
+  await change(`window.edgeField = document.body.appendChild(document.createElement("textarea"));
+    edgeField.id = "edge-field"; edgeField.setAttribute("aria-label", "Edge field");
+    edgeField.style.cssText = "position:fixed;top:0;left:0;width:250px;height:90px;font:16px monospace";
+    edgeField.focus(); edgeField.value = "a"; edgeField.setSelectionRange(1,1)`);
+  async function compare() {
+    const native = await driver.accessibilityTree();
+    const field = native.nodes.find(n => n.authorId === "edge-field");
+    const chrome = (await cdp.send("Accessibility.getFullAXTree")).nodes.find(n => n.name?.value === "Edge field");
+    assert.equal(field.value, chrome.value?.value ?? "");
+    const runs = field.children.map(id => native.nodes.find(n => n.id === id));
+    const position = endpoint => {
+      let offset = 0;
+      for (const run of runs) {
+        if (run.id === endpoint.run) {
+          const bytes = run.characterLengths.slice(0, endpoint.index).reduce((a,b) => a+b, 0);
+          return offset + Buffer.from(run.value).subarray(0, bytes).toString().length;
+        }
+        offset += run.value.length;
+      }
+      assert.fail("endpoint outside the current runs");
+    };
+    const [start, end, direction] = await page.evaluate(() => [edgeField.selectionStart, edgeField.selectionEnd, edgeField.selectionDirection]);
+    assert.deepEqual([position(field.selection.anchor), position(field.selection.focus)],
+      direction === "backward" ? [end, start] : [start, end]);
+    return runs;
+  }
+  async function compose(text) {
+    await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    const bytes = Buffer.byteLength(text);
+    await driver.request("input.ime", { kind:"preedit", text, cursor:[bytes, bytes] });
+  }
+  await driver.nextPresented();
+  await compare();
+  await compose("に");
+  await compare();
+  await cdp.send("Input.insertText", { text:"日本" });
+  await driver.request("input.ime", { kind:"commit", text:"日本" });
+  await compare();
+  await compose("仮");
+  await compare();
+  await cdp.send("Input.imeSetComposition", { text:"", selectionStart:0, selectionEnd:0 });
+  await driver.request("input.ime", { kind:"end", text:"" });
+  await compare();
+  await change(`edgeField.value = "one " + "x" + "\u0301".repeat(150) + " three four five six seven";
+    edgeField.setSelectionRange(edgeField.value.length, edgeField.value.length)`);
+  const wide = await compare();
+  for (let i = 0; i < 6; i++) {
+    const mac = process.platform === "darwin";
+    await page.keyboard.press((mac ? "Alt" : "Control") + "+Shift+ArrowLeft");
+    await driver.press("ArrowLeft", { ctrl:!mac, alt:mac, shift:true });
+    await compare();
+  }
+  await change('edgeField.style.width="72px"');
+  const narrow = await compare();
+  assert.ok(narrow.length > wide.length, "narrowing the field splits lines and preserves UTF-16 endpoints");
+}
+
+test("accessibility dumps report an inspector pause and observe the resumed checkpoint", {
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 60_000,
+}, async () => {
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), "oxreact-a11y-pause-"));
+  let driver, browser, client;
+  try {
+    const markup = '<button id="pause-target">Before</button><script type="module" src="./start.js"></script>';
+    await fs.writeFile(path.join(work, "index.html"), markup);
+    await fs.writeFile(path.join(work, "start.js"), 'globalThis.started = true;');
+    const pack = path.join(work, "inspect.oxpak");
+    execFileSync(process.env.OXREACT_BIN ?? bin("oxreact"), ["pack", work, "--html", path.join(work,"index.html"), "--out", pack], {timeout:15_000});
+    driver = await OxreactDriver.launch({ binaryPath:process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
+      args:[pack, "--inspect-brk=0"], gpuAdapter:process.env.OXREACT_GPU_ADAPTER, width:320, height:200 });
+    const endpoint = driver.stderrText().match(/Inspector listening on (http:\/\/\S+)/)?.[1];
+    assert.ok(endpoint, driver.stderrText());
+    const targets = await (await fetch(endpoint+"/json/list",{signal:AbortSignal.timeout(5000)})).json();
+    client = await Client.open(targets.find(t => t.type === "page").webSocketDebuggerUrl);
+    await client.call("Runtime.enable");
+    await client.call("Debugger.enable");
+    await client.call("Runtime.runIfWaitingForDebugger");
+    await client.event("Debugger.paused");
+    await client.call("Debugger.resume");
+    const initial = await driver.accessibilityTree();
+    assert.equal(initial.nodes.find(n => n.authorId === "pause-target").name, "Before");
+
+    const edit = `document.querySelector("button").textContent = "During"; debugger;
+      document.querySelector("button").textContent = "Resumed"; 0`;
+    const evaluation = client.eval(edit);
+    await client.event("Debugger.paused");
+    await assert.rejects(driver.accessibilityTree(), /debugger paused this document/);
+    await client.call("Debugger.resume");
+    await evaluation;
+    const actual = (await driver.accessibilityTree()).nodes.find(n => n.authorId === "pause-target");
+
+    browser = await chromium.launch({executablePath:findChromiumPath(), ...chromiumRenderOptions()});
+    const page = await browser.newPage();
+    await page.setContent('<button>Before</button>');
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Debugger.enable");
+    const stopped = new Promise(resolve => cdp.once("Debugger.paused", resolve));
+    const editing = cdp.send("Runtime.evaluate", {expression:edit});
+    await stopped;
+    await cdp.send("Debugger.resume");
+    await editing;
+    const expected = (await cdp.send("Accessibility.getFullAXTree")).nodes.find(n => n.role.value === "button");
+    assert.equal(actual.name, expected.name.value);
+    assert.equal(actual.name, "Resumed");
+  } finally {
+    client?.socket.close();
+    await driver?.close();
+    await browser?.close();
+    await fs.rm(work, { recursive:true, force:true });
+  }
+});
