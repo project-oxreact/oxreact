@@ -3,7 +3,9 @@
 
 Build target/debug/oxreact and oxreact-runtime first, then run
 OXREACT_WINDOW_TESTS=1 python tests/a11y/platform/linux.py
-Use --chromium for the reference browser, or --x11 to exercise X11.
+Use --chromium for the reference browser, --x11 to exercise X11, or
+--events to check focus notifications, live updates and window teardown.
+Use --dist to pack the stripped target/dist/oxreact-runtime.
 """
 import argparse
 from contextlib import contextmanager, ExitStack
@@ -77,10 +79,18 @@ def service_tool(name):
          if (p := Path(directory, name)).is_file()), None)
 
 
-def inspect_window(pid):
+def inspect_window(pid, *, events, chromium):
     import gi
     gi.require_version("Atspi", "2.0")
-    from gi.repository import Atspi
+    from gi.repository import Atspi, GLib
+
+    context = GLib.MainContext.default()
+    def observe(description, read):
+        def poll():
+            while context.pending():
+                context.iteration(False)
+            return read()
+        return wait_for(description, poll)
 
     desktop = Atspi.get_desktop(0)
 
@@ -91,10 +101,10 @@ def inspect_window(pid):
                 return app
         return None
 
-    app = wait_for("the launched process on AT-SPI", find_app)
+    app = observe("the launched process on AT-SPI", find_app)
 
-    def find_node(role, name):
-        pending = [app]
+    def find_node(role, name, root=app):
+        pending = [root]
         while pending:
             node = pending.pop()
             if node.get_role() == role and node.get_name() == name:
@@ -103,13 +113,83 @@ def inspect_window(pid):
                            if (child := node.get_child_at_index(i)))
         return None
 
-    wait_for("the named heading", lambda: find_node(Atspi.Role.HEADING, "Native accessibility"))
-    button = wait_for("the counter", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 0"))
-    assert Atspi.Component.grab_focus(button), "GrabFocus failed"
-    wait_for("document focus", lambda: button.get_state_set().contains(Atspi.StateType.FOCUSED))
-    assert Atspi.Action.do_action(button, 0), "default button action failed"
-    wait_for("one DOM activation", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
-    print("PASS: AT-SPI exposed the heading and button, focused the button and activated it once")
+    observe("the named heading", lambda: find_node(Atspi.Role.HEADING, "Native accessibility"))
+    button = observe("the counter", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 0"))
+    def activate(node):
+        assert Atspi.Action.do_action(node, 0), "default action failed"
+
+    def focus(node):
+        assert Atspi.Component.grab_focus(node), "GrabFocus failed"
+        observe("document focus", lambda: node.get_state_set().contains(Atspi.StateType.FOCUSED))
+
+    if not events:
+        focus(button)
+        activate(button)
+        observe("one DOM activation", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
+        print("PASS: AT-SPI exposed the heading and button, focused the button and activated it once")
+        return
+
+    focused = []
+    messages = []
+    def record(event, *_):
+        if event.type == "object:state-changed:focused" and event.detail1:
+            focused.append(event.source)
+        elif event.type == message_event and isinstance(event.any_data, str):
+            messages.append(event.any_data)
+
+    # Chromium 159 sends text insertion on the live region; AccessKit's Unix
+    # adapter emits the AT-SPI Announcement signal for a changed live name.
+    message_event = "object:text-changed:insert" if chromium else "object:announcement"
+    listener = Atspi.EventListener.new(record)
+    with ExitStack() as subscriptions:
+        for kind in ("object:state-changed:focused", message_event):
+            assert listener.register_with_app(kind, [], app), f"cannot subscribe to {kind}"
+            subscriptions.callback(listener.deregister, kind)
+        field = observe("Display name", lambda: find_node(Atspi.Role.ENTRY, "Display name"))
+        focus(field)
+        observe("field focus signal", lambda: field in focused)
+        focused.clear()
+        focus(button)
+        observe("button focus signal", lambda: button in focused)
+        activate(button)
+        observe("live counter update", lambda: "Count updated to 1" in messages)
+        opener = observe("second-window opener", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Open second window"))
+        def top_window(node):
+            while (parent := node.get_parent()) and parent != app:
+                node = parent
+            assert parent == app, "fixture control does not belong to the launched application"
+            return node
+
+        primary = top_window(opener)
+        activate(opener)
+        close = observe("second window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
+        second = top_window(close)
+        assert second != primary and find_node(Atspi.Role.HEADING, "Second window", second)
+        activate(close)
+        observe("second window to disappear", lambda: second not in [
+            app.get_child_at_index(i) for i in range(app.get_child_count())])
+        # AccessKit may hold the old provider object past window destruction.
+        # Open the same document again so a mistakenly reused close action has an observable effect.
+        activate(opener)
+        reopened_close = observe("reopened window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
+        assert top_window(reopened_close) != second and reopened_close != close
+        try:
+            Atspi.Action.do_action(close, 0)
+        except GLib.Error:
+            pass
+        # Chromium can acknowledge DoAction on a defunct object. A fresh focus
+        # event on the replacement confirms the old close never targeted it.
+        focused.clear()
+        focus(reopened_close)
+        observe("focus on replacement after stale close", lambda: reopened_close in focused)
+        activate(reopened_close)
+        observe("reopened window to close", lambda: not find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
+        surviving = observe("original window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
+        focus(surviving)
+        activate(surviving)
+        observe("original window after child close", lambda: "Count updated to 2" in messages)
+        assert messages.count("Count updated to 1") == messages.count("Count updated to 2") == 1, messages
+    print("PASS: focus signals, two live updates, child teardown and surviving window activation")
 
 
 def run(args, tmp, launcher, registry):
@@ -122,10 +202,15 @@ def run(args, tmp, launcher, registry):
                    f"--user-data-dir={tmp}/chrome", "--app=" + (FIXTURE / "web/index.html").as_uri()]
     else:
         app = tmp / "accessibility-fixture"
+        runtime = ROOT / "target" / ("dist" if args.dist else "debug") / "oxreact-runtime"
         subprocess.run([ROOT / "target/debug/oxreact", "build", "--no-installer",
-                        "--runtime", ROOT / "target/debug/oxreact-runtime",
+                        "--runtime", runtime,
                         "--config", FIXTURE / "oxreact.config.json", "--out", app, FIXTURE],
                        check=True, timeout=90)
+        endpoint = tmp / "test-control"
+        sealed = subprocess.run([app, "--test-control", endpoint], capture_output=True, text=True, timeout=10)
+        assert sealed.returncode == 1 and "--test-control disabled" in sealed.stderr, sealed.stderr
+        assert not endpoint.exists(), "the packaged app opened a test-control socket"
         command = [app]
 
     # The session daemon has no activation directories. Only the explicit
@@ -165,21 +250,28 @@ def run(args, tmp, launcher, registry):
         else:
             env["DISPLAY"] = os.environ["DISPLAY"]
         app = children.enter_context(running(command, env))
-        subprocess.run([sys.executable, __file__, "--inspect-pid", str(app.pid)], check=True,
-                       env=env, timeout=35)
+        inspector = [sys.executable, __file__, "--inspect-pid", str(app.pid)]
+        if args.events:
+            inspector.append("--events")
+        if args.chromium:
+            inspector.append("--chromium")
+        subprocess.run(inspector, check=True, env=env, timeout=65 if args.events else 35)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--chromium", action="store_true")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--chromium", action="store_true")
+    target.add_argument("--dist", action="store_true", help="use the stripped shipping runtime")
     parser.add_argument("--x11", action="store_true")
+    parser.add_argument("--events", action="store_true", help="also check notifications and closing a second window")
     parser.add_argument("--inspect-pid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if sys.platform != "linux" or os.environ.get("OXREACT_WINDOW_TESTS") != "1":
         print("SKIP: requires Linux and OXREACT_WINDOW_TESTS=1")
         return
     if args.inspect_pid is not None:
-        inspect_window(args.inspect_pid)
+        inspect_window(args.inspect_pid, events=args.events, chromium=args.chromium)
         return
     wayland = os.environ.get("WAYLAND_DISPLAY")
     args.wayland = Path(os.environ.get("XDG_RUNTIME_DIR", "/"), wayland) if wayland and not args.x11 else None

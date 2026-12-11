@@ -133,6 +133,7 @@ pub struct ChildDocumentId(ContextKey);
 
 #[derive(Debug)]
 pub enum DocumentTask {
+    Accessibility(oxreact_types::a11y::A11yRequest),
     Window(oxreact_types::host::WindowDelivery),
     Frame(FrameTick),
     Media(MediaState),
@@ -736,6 +737,7 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::Eval { script, reply } => {
                         let _ = reply.send(self.eval(&script));
                     }
+                    DocumentTask::Accessibility(request) => self.accessibility_request(request)?,
                     DocumentTask::AccessibilityDump(reply) => {
                         self.request_accessibility_dump(reply)
                     }

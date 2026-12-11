@@ -635,8 +635,7 @@ export function installInput(document: Document, host: {
   return Object.assign(dispatch, {
     performAccessibility: (id: number, action: string, time: number, data?: unknown, menu?: MenuAction) => {
       const run = () => performAccessibility(document, id, action, time, data, menu);
-      if (checkpoint) runNativeTask(checkpoint, run);
-      else run();
+      return checkpoint ? runNativeTask(checkpoint, run) : run();
     },
     capturesPointer: (id: number) => controller.pointers.get(id)?.pendingCapture?.isConnected === true,
   });

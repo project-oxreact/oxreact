@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { noteUserActivation } from "./activation.js";
 import {
-  connectedInputTarget, detailsForSummary, disabledControl, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
+  connectedInputTarget, focusedElement, detailsForSummary, disabledControl, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
   nativeRead, replaceAccessibleText, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
 import { dispatchTrustedEvent, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
@@ -34,14 +34,14 @@ function targetCenter(target: Element, clip: boolean): { clientX: number; client
 export type MenuAction = (op: "accessibility", action: string, target: Element) => boolean;
 
 /** Native accessibility actions target a specific live node without moving the mouse. */
-export function performAccessibility(document: Document, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): void {
+export function performAccessibility(document: Document, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): boolean | void {
   const target = connectedInputTarget(document, id);
   if ((action.startsWith("scroll") || action === "setScrollOffset") && (target instanceof Element || target instanceof Document)) {
     scrollAccessibility(target, action, data);
     return;
   }
   if (!(target instanceof Element) || disabledControl(target) || target.getAttribute("aria-disabled") === "true") return;
-  if (menu?.("accessibility", action, target)) return;
+  if (menu?.("accessibility", action, target)) return action === "focus" && focusedElement(document, false) === target;
   if (action === "showContextMenu") {
     dispatchTrustedEvent(target, new PointerEvent("contextmenu", {
       ...pointerEvents, ...targetCenter(target, true), view: document.defaultView,
@@ -97,7 +97,7 @@ export function performAccessibility(document: Document, id: number, action: str
   if (action === "focus") {
     if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
     noteUserActivation(document);
-    return;
+    return target.isConnected && focusedElement(document, false) === target;
   }
   if (action !== "click") return;
   const live = () => target.isConnected && target.ownerDocument === document;

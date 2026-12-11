@@ -408,7 +408,11 @@ impl WindowState {
             .is_none_or(|native| native.dispatcher.close_requested() == CloseRequest::Allow)
     }
 
-    pub(super) fn detach_native(&mut self) {
+    pub(super) fn detach_window_services(&mut self) {
+        self.accessibility.take();
+        #[cfg(windows)]
+        self.native_menu.take();
+        self.lease.take();
         if let Some(native) = self.native.take() {
             native.dispatcher.detach();
         }
@@ -456,11 +460,7 @@ impl WindowState {
     }
 
     pub(super) fn retire(&mut self) {
-        #[cfg(windows)]
-        self.native_menu.take();
-        self.accessibility.take();
-        self.lease.take();
-        self.detach_native();
+        self.detach_window_services();
         self.window.set_visible(false);
         self.threads.begin_stop();
     }

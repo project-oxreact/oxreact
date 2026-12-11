@@ -1370,12 +1370,39 @@ fn inactive_accessibility_never_enters_the_tree_builder() {
             .filter(|item| item.as_str() == "accessibility projection")
             .count()
     };
-    runner.frame(tick(origin, 1, 16)).unwrap();
-    assert_eq!(calls(), 0);
-    runner.activate_accessibility(1);
-    runner.frame(tick(origin, 2, 32)).unwrap();
-    assert_eq!(calls(), 1);
-    runner.deactivate_accessibility(1);
-    runner.frame(tick(origin, 3, 48)).unwrap();
-    assert_eq!(calls(), 1);
+    use oxreact_types::a11y::A11yRequest;
+    let (tasks, receive) = mpsc::channel();
+    tasks.send(tick(origin, 1, 16).into()).unwrap();
+    let mut commits = 0;
+    runner
+        .run(receive, |_| {
+            commits += 1;
+            match commits {
+                1 => {
+                    assert_eq!(calls(), 0);
+                    tasks
+                        .send(DocumentTask::Accessibility(A11yRequest::Activate {
+                            epoch: 1,
+                        }))
+                        .unwrap();
+                    tasks.send(tick(origin, 2, 32).into()).unwrap();
+                }
+                2 => {
+                    assert_eq!(calls(), 1);
+                    tasks
+                        .send(DocumentTask::Accessibility(A11yRequest::Deactivate {
+                            epoch: 1,
+                        }))
+                        .unwrap();
+                    tasks.send(tick(origin, 3, 48).into()).unwrap();
+                }
+                3 => {
+                    assert_eq!(calls(), 1);
+                    tasks.send(DocumentTask::Shutdown).unwrap();
+                }
+                _ => panic!("unexpected frame"),
+            }
+        })
+        .unwrap();
+    assert_eq!(commits, 3);
 }
