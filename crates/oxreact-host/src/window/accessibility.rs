@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
 use accesskit_winit::Adapter;
 use oxreact_types::a11y::{A11yRequest, A11yUpdate};
-use winit::{event_loop::ActiveEventLoop, window::Window};
+use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
 pub(super) enum DocumentOutput {
     Ready(oxreact_types::host::AccessibilityReceiver),
@@ -14,7 +14,8 @@ pub(super) enum DocumentOutput {
 }
 
 pub(super) struct WindowAdapter {
-    pub(super) adapter: Adapter,
+    adapter: Adapter,
+    trace: bool,
     handlers: Handlers,
     document: DocumentConnection,
 }
@@ -104,23 +105,69 @@ impl WindowAdapter {
         let handlers = Handlers::new(dispatch);
         Self {
             adapter: handlers.attach(events, window),
+            trace: std::env::var_os("OXREACT_ENGINE_TIMINGS").is_some_and(|v| v == "1"),
             handlers,
             document: Default::default(),
         }
     }
 
-    pub(super) fn receive(&mut self, request: A11yRequest) {
+    pub(super) fn process_event(&mut self, window: &Window, event: &WindowEvent) {
+        if self.trace
+            && let WindowEvent::Focused(focused) = event
+        {
+            eprintln!(
+                "oxreact-accessibility host window={:?} focus event={focused}",
+                window.id()
+            );
+        }
+        self.adapter.process_event(window, event);
+    }
+
+    pub(super) fn receive(&mut self, window: &Window, request: A11yRequest) {
+        if self.trace {
+            let id = window.id();
+            let focused = window.has_focus();
+            match &request {
+                A11yRequest::Activate { epoch } => {
+                    eprintln!(
+                        "oxreact-accessibility host window={id:?} activate epoch={epoch} focused={focused}"
+                    );
+                }
+                A11yRequest::Action { epoch, request } => {
+                    // Avoid logging field values and other action payloads.
+                    eprintln!(
+                        "oxreact-accessibility host window={id:?} action={:?} target={:?} epoch={epoch} focused={focused}",
+                        request.action, request.target_node
+                    );
+                }
+                A11yRequest::Deactivate { .. } => {}
+            }
+        }
         self.document.forward(self.handlers.active_epoch(), request);
     }
 
-    pub(super) fn document_output(&mut self, output: DocumentOutput) {
+    pub(super) fn document_output(&mut self, window: &Window, output: DocumentOutput) {
         match output {
             DocumentOutput::Ready(receive) => {
+                if self.trace {
+                    eprintln!(
+                        "oxreact-accessibility host window={:?} document connected",
+                        window.id()
+                    );
+                }
                 self.document.connect(self.handlers.active_epoch(), receive)
             }
             DocumentOutput::Tree(update) => {
+                let epoch = update.epoch;
+                let sequence = update.sequence;
                 self.document.apply(&self.handlers, *update, |tree| {
-                    self.adapter.update_if_active(|| tree)
+                    self.adapter.update_if_active(|| {
+                        if self.trace {
+                            eprintln!("oxreact-accessibility adapter window={:?} epoch={epoch} sequence={sequence} focus={:?} nodes={}",
+                                window.id(), tree.focus, tree.nodes.len());
+                        }
+                        tree
+                    })
                 });
             }
         }

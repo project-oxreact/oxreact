@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
+import { createInterface } from "node:readline";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,20 +58,38 @@ async function run() {
       path.join(bin, "oxreact-runtime" + suffix), "--config", path.join(fixture, "oxreact.config.json"),
       "--out", output, fixture], 90);
 
-    const app = spawn(mac ? path.join(output, "Contents", "MacOS", name) : output, [], { stdio: "inherit" });
-    await once(app, "spawn");
+    const app = spawn(mac ? path.join(output, "Contents", "MacOS", name) : output, [], {
+      stdio: ["ignore", "inherit", "pipe"],
+      env: { ...process.env, OXREACT_STARTUP_PROFILE: "1", OXREACT_ENGINE_TIMINGS: "1" },
+    });
     const stopped = once(app, "exit");
+    const lines = createInterface({ input: app.stderr });
+    // On Windows the fixture HWND stays hidden until its first presentation.
+    // Adapter selection alone does not mean a cold WARP device has drawn it.
+    const presented = new Promise(resolve => lines.on("line", line => {
+      console.error(line);
+      if (line === "oxreact-runtime presented its first frame") resolve();
+    }));
     // runWithTimeout forwards these signals to the inspector process. Also release the fixture.
     const stop = () => { if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL"); };
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
+    let timer;
     try {
+      await Promise.race([presented, stopped.then(([code, signal]) => {
+        throw new Error("Fixture exited before first presentation: " + (signal ?? code));
+      }), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Fixture did not present its first frame")), 90000);
+      })]);
+      clearTimeout(timer);
       await checked(inspector, [...args, String(app.pid)], 100);
     } finally {
+      clearTimeout(timer);
       stop();
-      await stopped;
+      lines.close();
       process.off("SIGINT", stop);
       process.off("SIGTERM", stop);
+      await stopped;
     }
   } finally {
     await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
