@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: MIT
+import { noteUserActivation } from "./activation.js";
+import {
+  connectedInputTarget, disabledControl, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
+  nativeRead, replaceAccessibleText, setAccessibleValue, stepAccessibleValue,
+} from "./document.js";
+import { dispatchTrustedEvent, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
+import { isEditingHost } from "./editing/host.js";
+import { replaceHostText } from "./editing/paste.js";
+
+const pointerEvents = { bubbles: true, cancelable: true, composed: true };
+const arrowCodes = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
+
+function arrowKey(target: Element, key: keyof typeof arrowCodes, time: number): void {
+  const document = target.ownerDocument;
+  const init = { ...pointerEvents, key, code: key, keyCode: arrowCodes[key], view: document.defaultView };
+  dispatchTrustedEvent(target, new KeyboardEvent("keydown", init), time);
+  if (target.isConnected && target.ownerDocument === document) dispatchTrustedEvent(target, new KeyboardEvent("keyup", init), time);
+}
+
+/** Native accessibility actions target a specific live node without moving the mouse. */
+export function performAccessibility(document: Document, id: number, action: string, time: number, data?: unknown): void {
+  const target = connectedInputTarget(document, id);
+  if (!(target instanceof Element) || disabledControl(target)) return;
+  if (action === "increment" || action === "decrement") {
+    if (target.getAttribute("aria-disabled") === "true" || target.getAttribute("aria-readonly") === "true") return;
+    if (target instanceof HTMLInputElement && (target.type === "range" || target.type === "number")) {
+      if (!target.readOnly) {
+        noteUserActivation(document);
+        stepAccessibleValue(target, action === "increment" ? 1 : -1, time);
+      }
+    } else if (["slider", "spinbutton"].includes(target.getAttribute("role") ?? "")) {
+      noteUserActivation(document);
+      const vertical = target.getAttribute("aria-orientation") === "vertical";
+      const rtl = documentJournal(document)?.hasSink
+        ? nativeRead(target, 4, { property: "direction", pseudo: null }) === "rtl"
+        : target.getAttribute("dir") === "rtl";
+      const increase = action === "increment";
+      const key = vertical ? (increase ? "ArrowUp" : "ArrowDown") : increase !== rtl ? "ArrowRight" : "ArrowLeft";
+      arrowKey(target, key, time);
+    }
+    return;
+  }
+  if (action === "setValue" && (typeof data === "string" || typeof data === "number")) {
+    setAccessibleValue(target, data, time);
+    return;
+  }
+  if (action === "replaceSelectedText" && typeof data === "string") {
+    if (target instanceof HTMLElement && isEditingHost(target) && target.getAttribute("aria-readonly") !== "true") {
+      HTMLElement.prototype.focus.call(target);
+      if (target.isConnected && target.ownerDocument === document) replaceHostText(target, data, time);
+    } else replaceAccessibleText(target, data, time);
+    return;
+  }
+  if (action === "blur") {
+    if (target instanceof HTMLElement) HTMLElement.prototype.blur.call(target);
+    return;
+  }
+  if (action === "focus") {
+    if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
+    noteUserActivation(document);
+    return;
+  }
+  if (action !== "click") return;
+  const live = () => target.isConnected && target.ownerDocument === document;
+  noteUserActivation(document);
+  if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
+  if (!live() || disabledControl(target)) return;
+
+  const box = documentJournal(document)?.hasSink
+    ? nativeRead(target, 1) as { x: number; y: number; width: number; height: number }
+    : undefined;
+  const init = {
+    ...pointerEvents, view: document.defaultView,
+    clientX: box ? Math.floor(box.x + box.width / 2) : 0,
+    clientY: box ? Math.floor(box.y + box.height / 2) : 0,
+    pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0,
+  };
+  const mouseEvents = dispatchTrustedEvent(target, new PointerEvent("pointerdown", { ...init, buttons: 1 }), time);
+  if (mouseEvents && live()) dispatchTrustedEvent(target, new MouseEvent("mousedown", { ...init, buttons: 1 }), time);
+  if (live()) dispatchTrustedEvent(target, new PointerEvent("pointerup", init), time);
+  if (mouseEvents && live()) dispatchTrustedEvent(target, new MouseEvent("mouseup", init), time);
+  if (live() && !disabledControl(target)) {
+    dispatchTrustedEvent(target, new PointerEvent("click", { ...init, buttons: 1, detail: 1 }), time);
+  }
+}

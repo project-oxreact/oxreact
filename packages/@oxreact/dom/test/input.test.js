@@ -431,3 +431,37 @@ test("accessible whole-value writes and selection edits follow separate native e
   apply("replaceSelectedText", "ignored");
   assert.equal(events.length, 0);
 });
+
+test("assistive step actions use native numeric limits and direct ARIA keys to the slider", () => {
+  // Blink AXNodeObject::AlterSliderOrSpinButtonValue and RangeInputType::CreateStepRange.
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const input = body.appendChild(document.createElement("input"));
+  const apply = installInput(document, { inputResult() {} }).performAccessibility;
+  input.type = "range";
+  input.min = "-0.2"; input.max = "0.35"; input.step = "0.1"; input.value = "0";
+  const events = [];
+  input.addEventListener("input", e => events.push([e.type, input.value, e.isTrusted]));
+  apply(nodeId(input), "setValue", 1, 0.08);
+  apply(nodeId(input), "increment", 2);
+  apply(nodeId(input), "increment", 3);
+  apply(nodeId(input), "increment", 4);
+  apply(nodeId(input), "decrement", 5);
+  assert.deepEqual(events, ["0.1", "0.2", "0.3", "0.2"].map(value => ["input", value, true]));
+  input.type = "number"; input.value = "0.12";
+  apply(nodeId(input), "decrement", 6);
+  assert.equal(input.value, "0.1");
+  const slider = body.appendChild(document.createElement("div"));
+  slider.setAttribute("role", "slider");
+  slider.setAttribute("dir", "rtl");
+  const keys = [];
+  for (const type of ["keydown", "keyup"]) slider.addEventListener(type, e => {
+    keys.push([e.type, e.key, e.isTrusted]); e.preventDefault();
+  });
+  apply(nodeId(slider), "increment", 7);
+  slider.setAttribute("aria-orientation", "vertical");
+  apply(nodeId(slider), "decrement", 8);
+  assert.deepEqual(keys, [["keydown", "ArrowLeft", true], ["keyup", "ArrowLeft", true],
+    ["keydown", "ArrowDown", true], ["keyup", "ArrowDown", true]]);
+  assert.equal(slider.hasAttribute("aria-valuenow"), false);
+});

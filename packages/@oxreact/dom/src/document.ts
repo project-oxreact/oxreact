@@ -2288,10 +2288,10 @@ export class HTMLInputElement extends HTMLElement {
       case "number":
         return /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value)) ? value : "";
       case "range": {
-        const min = Number(this.getAttribute("min") ?? 0);
-        const max = Number(this.getAttribute("max") ?? 100);
-        const number = value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : (min + max) / 2;
-        return String(Math.max(min, Math.min(max, number)));
+        const min = numericAttribute(this, "min") ?? 0;
+        const max = Math.max(min, numericAttribute(this, "max") ?? 100);
+        const number = htmlNumber(value) ?? (min / 2 + max / 2);
+        return String(alignedInputNumber(this, number, 0));
       }
       case "color": return /^#[0-9a-f]{6}$/i.test(value) ? lowerAscii(value) : "#000000";
       case "email":
@@ -3033,6 +3033,40 @@ function editText(control: TextControl, range: { start: number; end: number }, d
   return false;
 }
 
+function htmlNumber(value: string | null): number | undefined {
+  if (value === null || !/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return undefined;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+function numericAttribute(input: HTMLInputElement, name: string): number | undefined {
+  return htmlNumber(input.getAttribute(name));
+}
+
+/** Align to the input's step grid. Off-grid values step to the next legal stop. */
+function alignedInputNumber(input: HTMLInputElement, value: number, direction: -1 | 0 | 1): number {
+  const range = input.type === "range";
+  const min = numericAttribute(input, "min") ?? (range ? 0 : -Infinity);
+  const max = Math.max(min, numericAttribute(input, "max") ?? (range ? 100 : Infinity));
+  const clamp = (n: number) => Math.max(min, Math.min(max, n));
+  const any = input.getAttribute("step")?.toLowerCase() === "any";
+  if (any) return direction === 0 ? clamp(value) : clamp(value + direction * (range ? max / 100 - min / 100 : 1));
+  const attr = numericAttribute(input, "step");
+  const step = attr !== undefined && attr > 0 ? attr : 1;
+  const base = numericAttribute(input, "min") ?? numericAttribute(input, "value") ?? 0;
+  // Decimal steps such as 0.1 must land on the same grid across repeated actions.
+  const index = (n: number) => Number(((n - base) / step).toPrecision(15));
+  const at = index(value);
+  const next = direction > 0 ? Math.floor(at) + 1 : direction < 0 ? Math.ceil(at) - 1 : Math.round(at);
+  const bounded = Math.max(Math.ceil(index(min)), Math.min(Math.floor(index(max)), next));
+  return clamp(Number((base + bounded * step).toPrecision(15)));
+}
+
+export function stepAccessibleValue(input: HTMLInputElement, direction: -1 | 1, time: number): void {
+  const next = alignedInputNumber(input, Number(input.value), direction);
+  if (Number.isFinite(next)) setAccessibleValue(input, String(next), time);
+}
+
 /** Native setters bypass an application-installed value setter, as user input does. */
 export function setAccessibleValue(target: Element, value: string | number, time: number): void {
   if (target.getAttribute("aria-readonly") === "true") return;
@@ -3042,6 +3076,7 @@ export function setAccessibleValue(target: Element, value: string | number, time
   }
   const numeric = target instanceof HTMLInputElement && (target.type === "range" || target.type === "number");
   if (!textControl(target) && !numeric || typeof value === "number" && (!numeric || !Number.isFinite(value))) return;
+  if (typeof value === "number" && target instanceof HTMLInputElement) value = alignedInputNumber(target, value, 0);
   if (target.readOnly || disabledControl(target) || !target[userValue](String(value))) return;
   editingHistory.delete(target);
   dispatchTrustedEvent(target, new Event("input", { bubbles: true, composed: true }), time);

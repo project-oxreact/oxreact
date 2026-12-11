@@ -16,6 +16,8 @@ impl DocumentRunner<'_> {
             return Ok(());
         };
         let method = match (request.action, &request.data) {
+            (Action::Increment, None) => "increment",
+            (Action::Decrement, None) => "decrement",
             (Action::Click, None) => "click",
             (Action::Focus, None) => "focus",
             (Action::Blur, None) => "blur",

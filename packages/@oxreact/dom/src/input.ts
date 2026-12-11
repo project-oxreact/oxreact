@@ -3,16 +3,16 @@
 import { DragController, dragSource } from "./drag.js";
 import { beginDocumentPress, updateDocumentPress } from "./editing/pointer.js";
 import type { DocumentPress } from "./editing/pointer.js";
-import { replaceHostText } from "./editing/paste.js";
-import { editingHostFor, isEditingHost } from "./editing/host.js";
+import { performAccessibility } from "./accessibility.js";
+import { editingHostFor } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
 import { movementKeybinding } from "./editing/keybindings.js";
 import { moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
-  beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, HTMLElement, elementChain, flatTreeContains,
-  flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nativeRead, nodeId, noteKeyboardModality,
-  notePointerModality, onInputDetach, onInputWindowBlur, replaceAccessibleText, setAccessibleValue, shadowIncludingContains, spaceActivates, updatePointerSelection,
+  beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
+  flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
+  notePointerModality, onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
@@ -582,54 +582,6 @@ function activates(message: InputMessage): boolean {
     case "pointerup": return message.fields.pointerType === "touch";
     case "drop": return message.fields.kind === "drop";
     default: return false;
-  }
-}
-
-/** Native accessibility actions target a specific live node without moving the mouse. */
-function performAccessibility(document: Document, id: number, action: string, time: number, data?: unknown): void {
-  const target = connectedInputTarget(document, id);
-  if (!(target instanceof Element) || disabledControl(target)) return;
-  if (action === "setValue" && (typeof data === "string" || typeof data === "number")) {
-    setAccessibleValue(target, data, time);
-    return;
-  }
-  if (action === "replaceSelectedText" && typeof data === "string") {
-    if (target instanceof HTMLElement && isEditingHost(target) && target.getAttribute("aria-readonly") !== "true") {
-      HTMLElement.prototype.focus.call(target);
-      if (target.isConnected && target.ownerDocument === document) replaceHostText(target, data, time);
-    } else replaceAccessibleText(target, data, time);
-    return;
-  }
-  if (action === "blur") {
-    if (target instanceof HTMLElement) HTMLElement.prototype.blur.call(target);
-    return;
-  }
-  if (action === "focus") {
-    if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
-    noteUserActivation(document);
-    return;
-  }
-  if (action !== "click") return;
-  const live = () => target.isConnected && target.ownerDocument === document;
-  noteUserActivation(document);
-  if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
-  if (!live() || disabledControl(target)) return;
-
-  const box = documentJournal(document)?.hasSink
-    ? nativeRead(target, 1) as { x: number; y: number; width: number; height: number }
-    : undefined;
-  const init = {
-    ...pointerEvents, view: document.defaultView,
-    clientX: box ? Math.floor(box.x + box.width / 2) : 0,
-    clientY: box ? Math.floor(box.y + box.height / 2) : 0,
-    pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0,
-  };
-  const mouseEvents = dispatchTrustedEvent(target, new PointerEvent("pointerdown", { ...init, buttons: 1 }), time);
-  if (mouseEvents && live()) dispatchTrustedEvent(target, new MouseEvent("mousedown", { ...init, buttons: 1 }), time);
-  if (live()) dispatchTrustedEvent(target, new PointerEvent("pointerup", init), time);
-  if (mouseEvents && live()) dispatchTrustedEvent(target, new MouseEvent("mouseup", init), time);
-  if (live() && !disabledControl(target)) {
-    dispatchTrustedEvent(target, new PointerEvent("click", { ...init, buttons: 1, detail: 1 }), time);
   }
 }
 
