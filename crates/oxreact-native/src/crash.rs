@@ -296,10 +296,27 @@ impl CrashReports {
         };
         let mut data = Vec::new();
         file.take(LIMIT as u64 + 1).read_to_end(&mut data)?;
-        Ok((data.len() <= LIMIT)
-            .then(|| serde_json::from_slice::<CrashReport>(&data).ok())
-            .flatten()
-            .filter(|r| r.version == 1 && r.id == id))
+        if data.len() <= LIMIT {
+            if let Ok(report) = serde_json::from_slice::<CrashReport>(&data)
+                && report.version == 1
+                && report.id == id
+            {
+                return Ok(Some(report));
+            }
+            // Leave reports from newer runtimes for a reader that knows them.
+            #[derive(Deserialize)]
+            struct Version {
+                version: u64,
+            }
+            if serde_json::from_slice::<Version>(&data).is_ok_and(|v| v.version > 1) {
+                return Ok(None);
+            }
+        }
+        fs::rename(
+            dir.join(format!("{id}.json")),
+            dir.join(format!("{id}.invalid")),
+        )?;
+        Ok(None)
     }
     pub fn pending(&self) -> io::Result<Vec<CrashReport>> {
         let Some(dir) = self.directory().filter(|p| p.exists()) else {
@@ -397,9 +414,15 @@ impl CrashReports {
             } else if let Some(id) = name.strip_suffix(".dmp")
                 && ty.is_file()
                 && parts(id).is_some()
-                && self.read(id)?.as_ref().and_then(|r| r.minidump.as_deref()) != Some(name)
             {
-                remove_file(&path)?;
+                let record = self.read(id)?;
+                if record
+                    .as_ref()
+                    .is_some_and(|r| r.minidump.as_deref() != Some(name))
+                    || !dir.join(format!("{id}.json")).try_exists()?
+                {
+                    remove_file(&path)?;
+                }
             } else if ty.is_dir() && name.starts_with(".ox-dump-") {
                 match File::options()
                     .read(true)
@@ -568,8 +591,14 @@ impl CrashReports {
         // Publication has committed. Concurrent acknowledgement or a cleanup
         // failure must not roll back a minidump that a reader can already open.
         if let Ok(ids) = self.ids() {
-            for old in ids.into_iter().skip(COUNT) {
-                let _ = Self::remove_pair(dir, &old);
+            let mut valid = 0;
+            for id in ids {
+                if matches!(self.read(&id), Ok(Some(_))) {
+                    valid += 1;
+                    if valid > COUNT {
+                        let _ = Self::remove_pair(dir, &id);
+                    }
+                }
             }
         }
         Ok(())
@@ -847,6 +876,25 @@ mod tests {
             },
             Instant::now(),
         )
+    }
+
+    #[test]
+    fn malformed_indexes_do_not_displace_readable_reports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reports");
+        let store = test_store(&dir);
+        let (mut report, _) = store.capture("panic", "test", None);
+        for n in 0..COUNT {
+            report.id = format!("crash-1-7-{n}");
+            store.publish(&mut report).unwrap();
+        }
+        fs::write(dir.join("crash-3-7-0.json"), b"{").unwrap();
+        report.id = "crash-4-7-0".into();
+        store.publish(&mut report).unwrap();
+        assert!(!dir.join("crash-3-7-0.json").exists());
+        assert!(dir.join("crash-3-7-0.invalid").exists());
+        assert_eq!(store.ids().unwrap().len(), COUNT);
+        assert!(dir.join("crash-1-7-1.json").exists());
     }
 
     #[test]
