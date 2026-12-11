@@ -150,6 +150,33 @@ const scenarios = {
     return log;
   },
 
+  // What React DevTools' "highlight updates" does: a fixed, full-viewport canvas that is a
+  // manual popover, put first in the root element, drawn into, and shown again on every update.
+  async trace() {
+    build(`<div id=high style="position: absolute; z-index: 1000000; inset: 20px auto auto 20px; width: 60px; height: 40px; background: #ccc"></div>
+      <button id=under style="position: fixed; left: 200px; top: 100px">under</button>`);
+    const canvas = document.createElement("canvas");
+    canvas.setAttribute("popover", "manual");
+    canvas.style.cssText = `bottom: 0; left: 0; pointer-events: none; position: fixed; right: 0; top: 0; z-index: 1000000000; margin: 0; padding: 0; border: 0; inset: 0; width: 100%; height: 100%; background: transparent`;
+    document.documentElement.insertBefore(canvas, document.documentElement.firstChild);
+    L("before", canvas.matches(":popover-open"), canvas.popover, "showPopover" in canvas);
+    canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+    const context = canvas.getContext("2d");
+    context.strokeStyle = "#37afa9"; context.strokeRect(20, 20, 60, 40);
+    canvas.showPopover();
+    const rect = canvas.getBoundingClientRect();
+    L("shown", canvas.matches(":popover-open"), getComputedStyle(canvas).position, [rect.x, rect.y, rect.width, rect.height].join(","));
+    L("hit", document.elementFromPoint(30, 30)?.id, document.elementFromPoint(210, 110)?.id);
+    L("stack", document.elementsFromPoint(30, 30).map((e) => e.id || e.tagName).slice(0, 3).join(","));
+    // Each update clears and draws again; the popover stays showing and is not re-shown.
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    L("again", canvas.matches(":popover-open"), canvas.togglePopover(true));
+    canvas.hidePopover();
+    L("hidden", canvas.matches(":popover-open"), getComputedStyle(canvas).display);
+    canvas.remove();
+    return log;
+  },
+
   async dialogs() {
     build(`<div id=a popover class=sized style="inset: 10px auto auto 10px"></div>
       <div id=b popover=manual class=sized style="inset: 20px auto auto 20px"></div>
