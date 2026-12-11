@@ -21,6 +21,15 @@ insert or remove custom elements in an iframe document pass in both engines.
 The promise-job incumbent page checks the reply window for each
 `MessageEvent.source`, including the backup incumbent stack cases.
 
+The `popover` subset is the HTML popovers directory (`html/semantics/popovers/`) and
+the `close-watcher`, `interestfor` and shadow-dom focus-navigation helper pages it loads, in
+the packed native runtime only (the pages need layout, input and focus). It leaves out the
+files Chromium itself does not pass at the pinned build. What does not pass in Oxreact has an entry
+in [expected-failures.json](expected-failures.json) with the reason: `command` and
+`commandfor` invokers, `interestfor`, declarative shadow DOM, element fullscreen, the
+`overlay` property, CSS anchor positioning, touch input and `document.currentScript` are not
+implemented. The rest are open failures with the symptom; each fix removes its entries.
+
 The `editing-host` subset runs contenteditable reflection in Node and focus-selection and
 selection/anchor-removal in the packed runtime. Both page tests use element IDs as Window
 globals. All four native subtests currently fail at that lookup. In anchor-removal this

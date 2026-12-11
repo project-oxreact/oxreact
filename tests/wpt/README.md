@@ -20,10 +20,10 @@ Chromium is the reference, and `--engine native` runs the same files in the
 packed runtime. See
 [canvas/README.md](canvas/README.md).
 
-## UI Events, Pointer Events and observer subsets
+## UI Events, Pointer Events, observer and popover subsets
 
-[ui/](ui/) runs the UI Events, Pointer Events, ResizeObserver and
-IntersectionObserver and iframe subsets, whose pages are in this `vendor/` tree at their
+[ui/](ui/) runs the UI Events, Pointer Events, ResizeObserver,
+IntersectionObserver, iframe and Popover API subsets, whose pages are in this `vendor/` tree at their
 upstream paths, at the same pinned revision. Chromium runs every case; the
 pure DOM files also run in this Node runner, and the rest in the packed native
 runtime, with `testdriver.js` input performed through CDP and test-control.
