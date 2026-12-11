@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -20,6 +20,7 @@ pub struct DocumentShutdown(Arc<State>);
 #[derive(Debug, Default)]
 struct State {
     deadline: OnceLock<Instant>,
+    inspector: OnceLock<Weak<crate::inspector::PauseSignal>>,
     isolate: Mutex<Option<v8::IsolateHandle>>,
 }
 
@@ -36,6 +37,20 @@ impl DocumentShutdown {
             && let Some(isolate) = isolate.as_ref()
         {
             isolate.terminate_execution();
+        }
+        if let Some(signal) = self.0.inspector.get().and_then(Weak::upgrade) {
+            signal.close();
+        }
+    }
+
+    pub(crate) fn watch_inspector(&self, target: &crate::inspector::InspectorTarget) {
+        let signal = target.signal();
+        self.0
+            .inspector
+            .set(Arc::downgrade(signal))
+            .expect("one target per isolate");
+        if self.is_closed() {
+            signal.close();
         }
     }
 

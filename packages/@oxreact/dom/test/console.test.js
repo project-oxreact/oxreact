@@ -53,3 +53,20 @@ test("installConsole writes only when the host supplies consoleWrite", () => {
     ["error", "Assertion failed: nope"],
   ]);
 });
+
+test("stderr wrappers forward every console call once with its original arguments", () => {
+  const calls = [];
+  const object = { value: 42 };
+  const methods = ["warn", "assert", "groupCollapsed", "groupEnd", "count", "countReset", "time", "timeLog", "timeEnd"];
+  const console = Object.fromEntries(methods.map(method => [method, function (...args) {
+    assert.equal(this, console);
+    calls.push([method, ...args]);
+  }]));
+  installConsole({ console }, { consoleWrite() {} });
+  for (const method of methods) console[method]("label", object);
+  assert.deepEqual(calls.map(([method]) => method), methods);
+  for (const [, label, value] of calls) {
+    assert.equal(label, "label");
+    assert.equal(value, object);
+  }
+});
