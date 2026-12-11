@@ -79,7 +79,7 @@ impl ScriptErrorObservers {
         self.0.write().unwrap().push(observer);
     }
 
-    fn snapshot(&self) -> Vec<Arc<dyn ScriptErrorObserver>> {
+    pub(crate) fn snapshot(&self) -> Vec<Arc<dyn ScriptErrorObserver>> {
         self.0.read().unwrap().clone()
     }
 }
@@ -143,13 +143,14 @@ pub(crate) fn notify<'s>(
     message: Option<Local<'s, Message>>,
     location: &Location,
     default_prevented: bool,
-) {
-    let observers = crate::loader::error_observers(scope).snapshot();
+) -> u64 {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let observers = observers(scope);
     if observers.is_empty() {
-        return;
+        return id;
     }
     let error = ScriptError {
-        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        id,
         kind,
         realm,
         value,
@@ -163,6 +164,12 @@ pub(crate) fn notify<'s>(
     for observer in observers {
         observer.reported(scope, &error);
     }
+    id
+}
+
+/// The observers of the realm the scope is in.
+pub(crate) fn observers(scope: &PinScope<'_, '_>) -> Vec<Arc<dyn ScriptErrorObserver>> {
+    crate::loader::error_observers(scope).snapshot()
 }
 
 /// Reports an exception a native caller caught from a task: the document's JS
@@ -290,6 +297,7 @@ pub(crate) fn notify_script_error<'s>(
 /// Installs the listener for exceptions that reach the top of a V8 call.
 pub(crate) fn install_isolate(isolate: &mut v8::Isolate) {
     isolate.add_message_listener_with_error_level(on_message, v8::MessageErrorLevel::ERROR);
+    crate::rejections::install_isolate(isolate);
 }
 
 unsafe extern "C" fn on_message(message: Local<Message>, exception: Local<Value>) {

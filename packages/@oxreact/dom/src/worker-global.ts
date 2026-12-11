@@ -8,7 +8,7 @@
 import { AbortController, AbortSignal } from "./abort.js";
 import { installConsole } from "./console.js";
 import {
-  CustomEvent, dispatchTrustedEvent, DOMException, ErrorEvent, Event, EventTarget, installWindowEventTarget, ProgressEvent,
+  CustomEvent, dispatchTrustedEvent, DOMException, ErrorEvent, Event, EventTarget, installWindowEventTarget, PromiseRejectionEvent, ProgressEvent,
 } from "./events.js";
 import { installFiles } from "./file-reader.js";
 import { reflectedEvent } from "./handlers.js";
@@ -31,6 +31,8 @@ type WorkerHost = TransportHost & URLHost & Parameters<typeof installTiming>[1] 
     workerPost(message: unknown, transfer: ArrayBuffer[]): void;
     workerClose(): void;
     workerReport(error: unknown): void;
+    setRejectionDispatcher?(dispatch: (type: string, promise: Promise<unknown>, reason: unknown, text: string) => boolean): void;
+    logError?(message: string): void;
     loadScript(url: string): [url: string, source: string] | string | undefined;
     runClassicScript(source: string, url: string): void;
   };
@@ -81,6 +83,7 @@ export function installWorkerGlobal(global: Record<PropertyKey, unknown>, host: 
     },
   });
   for (const type of ["message", "messageerror"]) reflectedEvent(DedicatedWorkerGlobalScope.prototype, type);
+  for (const type of ["unhandledrejection", "rejectionhandled"]) reflectedEvent(WorkerGlobalScope.prototype, type);
   const target = installWindowEventTarget(global, DedicatedWorkerGlobalScope.prototype);
 
   class WorkerLocation {
@@ -162,10 +165,19 @@ export function installWorkerGlobal(global: Record<PropertyKey, unknown>, host: 
     importScripts,
     reportError,
     WorkerGlobalScope, DedicatedWorkerGlobalScope, WorkerLocation, WorkerNavigator,
-    EventTarget, Event, CustomEvent, ErrorEvent, ProgressEvent, DOMException, AbortController, AbortSignal,
+    EventTarget, Event, CustomEvent, ErrorEvent, PromiseRejectionEvent, ProgressEvent, DOMException, AbortController, AbortSignal,
   });
 
   let reporting = false;
+  host.setRejectionDispatcher?.((type: string, promise: Promise<unknown>, reason: unknown, text: string): boolean => {
+    const init = { cancelable: type === "unhandledrejection", promise, reason };
+    const proceed = dispatchTrustedEvent(target, new PromiseRejectionEvent(type, init));
+    if (proceed && type === "unhandledrejection") {
+      const stack = (reason as { stack?: unknown } | null)?.stack;
+      host.logError?.(typeof stack === "string" && reason instanceof Error ? `Uncaught (in promise) ${stack}` : text);
+    }
+    return proceed;
+  });
   return {
     timing,
     network: network.dispatch,

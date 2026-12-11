@@ -162,3 +162,120 @@ fn a_worker_failure_reaches_the_observer_of_its_document() {
     assert_eq!(seen[0].1, ErrorRealm::Worker);
     assert_eq!(seen[0].2, "Uncaught Error: in worker");
 }
+
+#[test]
+fn unhandled_rejections_fire_events_and_reach_observers() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.log = [];
+            addEventListener("unhandledrejection", e => {
+              log.push(["unhandled", e.type, e.cancelable, e.isTrusted, e.reason instanceof Error ? e.reason.message : e.reason,
+                        e.promise instanceof Promise, e instanceof PromiseRejectionEvent]);
+              if (e.reason === "cancel me") e.preventDefault();
+            });
+            addEventListener("rejectionhandled", e => log.push(["handled", e.cancelable, e.reason]));
+            globalThis.late = Promise.reject("late");
+            Promise.reject(new Error("plain"));
+            Promise.reject("cancel me");
+            const early = Promise.reject("early"); early.catch(() => {});
+            (async () => { throw new TypeError("async"); })();
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    runner.eval("late.catch(() => {}); 0").unwrap();
+    runner.run_ready().unwrap();
+
+    let log: Vec<serde_json::Value> = serde_json::from_str(&runner.eval("log").unwrap()).unwrap();
+    let mut unhandled: Vec<String> = log
+        .iter()
+        .filter(|entry| entry[0] == "unhandled")
+        .map(|entry| entry[4].as_str().unwrap().to_owned())
+        .collect();
+    unhandled.sort_unstable();
+    assert_eq!(unhandled, ["async", "cancel me", "late", "plain"]);
+    for entry in log.iter().filter(|entry| entry[0] == "unhandled") {
+        assert_eq!(entry[1], "unhandledrejection");
+        assert_eq!(entry[2], true, "cancelable");
+        assert_eq!(entry[3], true, "isTrusted");
+        assert_eq!(entry[5], true);
+        assert_eq!(entry[6], true);
+    }
+    assert_eq!(
+        log.iter()
+            .filter(|entry| entry[0] == "handled")
+            .collect::<Vec<_>>(),
+        [&serde_json::json!(["handled", false, "late"])]
+    );
+    let seen = recorder.0.lock().unwrap();
+    let mut texts: Vec<_> = seen
+        .iter()
+        .map(|seen| (seen.0, seen.2.as_str(), seen.4))
+        .collect();
+    texts.sort_unstable_by_key(|seen| seen.1);
+    let kind = ScriptErrorKind::UnhandledRejection;
+    assert_eq!(
+        texts,
+        [
+            (kind, "Uncaught (in promise) Error: plain", false),
+            (kind, "Uncaught (in promise) TypeError: async", false),
+            (kind, "Uncaught (in promise) cancel me", true),
+            (kind, "Uncaught (in promise) late", false),
+        ]
+    );
+}
+
+#[test]
+fn a_rejection_handled_in_the_same_turn_is_not_reported() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.fired = 0;
+            addEventListener("unhandledrejection", () => fired++);
+            const p = Promise.reject(new Error("x"));
+            queueMicrotask(() => p.catch(() => {}));
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("fired").unwrap(), "0");
+    assert!(recorder.texts().is_empty());
+}
+
+#[test]
+fn a_worker_reports_unhandled_rejections() {
+    let recorder = Arc::new(Recorder::default());
+    let files: HashMap<String, (String, Vec<u8>)> = HashMap::from([(
+        "/w.js".to_owned(),
+        (
+            "text/javascript".to_owned(),
+            br#"addEventListener("unhandledrejection", e => { e.preventDefault(); postMessage(e.reason); });
+                Promise.reject("in worker");"#
+                .to_vec(),
+        ),
+    )]);
+    let (mut runner, ..) = runner(sources(move |path| files.get(path).cloned()), &recorder);
+    runner
+        .eval(r#"globalThis.log = []; new Worker("/w.js").onmessage = e => log.push(e.data); 0"#)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while runner.eval("log.length").unwrap() == "0" {
+        assert!(Instant::now() < deadline, "the worker never reported");
+        std::thread::sleep(Duration::from_millis(5));
+        runner.run_ready().unwrap();
+    }
+    assert_eq!(runner.eval("log[0]").unwrap(), r#""in worker""#);
+    let seen = recorder.0.lock().unwrap();
+    assert_eq!(
+        (seen[0].0, seen[0].1, seen[0].2.as_str(), seen[0].4),
+        (
+            ScriptErrorKind::UnhandledRejection,
+            ErrorRealm::Worker,
+            "Uncaught (in promise) in worker",
+            true
+        )
+    );
+}

@@ -8,16 +8,20 @@ use std::{
     ops::Deref,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex, OnceLock, RwLock},
+    sync::{
+        Arc, Mutex, OnceLock, RwLock, Weak,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
 };
 
 use crate::bridge::{
     Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu, NativeCall,
     NativeDispatcher, NativeEvents, NativeHost, NativeReply, NativeResult, NotificationEvent,
-    NotificationOptions, NotificationPermission, NotificationRequest, OpenWindowReply, ShellError,
-    ShellEvent, ShellRequest, ShellValue, ShortcutEvent, ShortcutRegistration, ShortcutRequest,
-    TrayEvent, TrayOptions, TrayRequest, TrayUpdate, UpdateInfo, UpdateProgress,
-    UpdaterCheckOptions, UpdaterError, UpdaterRequest, UpdaterValue, WindowOp, WindowOptions,
+    NotificationOptions, NotificationPermission, NotificationRequest, OpenWindowReply,
+    ScriptErrorReport, ShellError, ShellEvent, ShellRequest, ShellValue, ShortcutEvent,
+    ShortcutRegistration, ShortcutRequest, TrayEvent, TrayOptions, TrayRequest, TrayUpdate,
+    UpdateInfo, UpdateProgress, UpdaterCheckOptions, UpdaterError, UpdaterRequest, UpdaterValue,
+    WindowOp, WindowOptions,
 };
 use serde::Serialize;
 
@@ -114,6 +118,7 @@ type ShortcutHandler = Arc<dyn Fn(&App, &ShortcutEvent) + Send + Sync>;
 type TrayHandler = Arc<dyn Fn(&App, &TrayEvent) + Send + Sync>;
 type NotificationHandler = Arc<dyn Fn(&App, NotificationEvent) + Send + Sync>;
 type MenuHandler = Arc<dyn Fn(&App, &str) + Send + Sync>;
+type ScriptErrorHandler = Arc<dyn Fn(&App, &ScriptErrorReport) + Send + Sync>;
 type SetupHandler = Box<dyn FnOnce(&App) + Send>;
 type ExitHandler = Box<dyn FnOnce(&App) + Send>;
 
@@ -290,6 +295,40 @@ struct Shared {
     states: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     windows: RwLock<BTreeMap<AppWindowId, WindowSlot>>,
     runtime: OnceLock<tokio::runtime::Handle>,
+    script_error_handlers: RwLock<Vec<(u64, ScriptErrorHandler)>>,
+    next_subscription: AtomicU64,
+    script_errors_in_flight: AtomicUsize,
+}
+
+/// How many script error handlers may be running or queued at once. A page
+/// that throws in a loop would otherwise queue work without limit; reports
+/// past the limit are dropped.
+const SCRIPT_ERRORS_IN_FLIGHT: usize = 256;
+
+/// A registered callback, ended by [`Subscription::cancel`]. Dropping it
+/// leaves the callback registered.
+pub struct Subscription {
+    shared: Weak<Shared>,
+    id: u64,
+}
+
+impl fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Subscription")
+    }
+}
+
+impl Subscription {
+    /// Stop calling the callback. Reports already handed to it still arrive.
+    pub fn cancel(self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared
+                .script_error_handlers
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .retain(|(id, _)| *id != self.id);
+        }
+    }
 }
 
 /// The app as commands see it: state, events and the window. Cheap to clone
@@ -321,9 +360,39 @@ impl App {
                 states: RwLock::default(),
                 windows: RwLock::new(BTreeMap::from([(AppWindowId::PRIMARY, primary)])),
                 runtime: OnceLock::new(),
+                script_error_handlers: RwLock::default(),
+                next_subscription: AtomicU64::new(1),
+                script_errors_in_flight: AtomicUsize::new(0),
             }),
             id: AppWindowId::PRIMARY,
             host,
+        }
+    }
+
+    /// Hear every uncaught script error and unhandled promise rejection of
+    /// the app's windows, their frames and their workers, with no JavaScript:
+    /// the callback gets the window's `App`. It runs on a blocking thread
+    /// after the page's own `error` and `unhandledrejection` listeners ran,
+    /// so `default_prevented` says whether the page handled the failure.
+    /// Reports are not ordered across threads, and a page that fails in a
+    /// tight loop has reports dropped past a fixed backlog. Register in
+    /// `setup`; a panic in the callback is caught and printed.
+    pub fn on_script_error(
+        &self,
+        handler: impl Fn(&App, &ScriptErrorReport) + Send + Sync + 'static,
+    ) -> Subscription {
+        let id = self
+            .shared
+            .next_subscription
+            .fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .script_error_handlers
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((id, Arc::new(handler)));
+        Subscription {
+            shared: Arc::downgrade(&self.shared),
+            id,
         }
     }
 
@@ -1360,6 +1429,44 @@ impl NativeDispatcher for Dispatcher {
                     eprintln!("oxreact-native: a menu handler panicked on {id:?}");
                 }
             }
+        });
+    }
+
+    fn script_error(&self, report: &ScriptErrorReport) {
+        let shared = &self.app.shared;
+        let handlers: Vec<_> = shared
+            .script_error_handlers
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .map(|(_, handler)| handler.clone())
+            .collect();
+        if handlers.is_empty() {
+            return;
+        }
+        if shared
+            .script_errors_in_flight
+            .fetch_add(1, Ordering::AcqRel)
+            >= SCRIPT_ERRORS_IN_FLIGHT
+        {
+            shared
+                .script_errors_in_flight
+                .fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        let app = self.app.clone();
+        let report = report.clone();
+        self.app.runtime().spawn_blocking(move || {
+            for handler in handlers {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&app, &report)))
+                    .is_err()
+                {
+                    eprintln!("oxreact-native: a script error handler panicked");
+                }
+            }
+            app.shared
+                .script_errors_in_flight
+                .fetch_sub(1, Ordering::AcqRel);
         });
     }
 

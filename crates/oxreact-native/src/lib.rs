@@ -39,9 +39,10 @@ pub mod bridge;
 pub use bridge::{
     AboutInfo, Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu,
     MenuItem, MenuRole, NotificationEvent, NotificationEventKind, NotificationOptions,
-    NotificationPermission, OpenTarget, ShellError, ShortcutEvent, ShortcutRegistration,
-    ShortcutState, TrayEvent, TrayEventKind, TrayGeometry, TrayOptions, TrayUpdate, UpdateInfo,
-    UpdateProgress, UpdaterCheckOptions, UpdaterError, WindowOp, WindowOptions,
+    NotificationPermission, OpenTarget, ScriptErrorKind, ScriptErrorRealm, ScriptErrorReport,
+    ShellError, ShortcutEvent, ShortcutRegistration, ShortcutState, TrayEvent, TrayEventKind,
+    TrayGeometry, TrayOptions, TrayUpdate, UpdateInfo, UpdateProgress, UpdaterCheckOptions,
+    UpdaterError, WindowOp, WindowOptions,
 };
 
 #[cfg(feature = "io-runtime")]

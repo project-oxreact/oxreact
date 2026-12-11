@@ -9,7 +9,7 @@ import { AtomKind, ElementState, FocusFlags, Journal, NO_STRING, NodeType, Opcod
 import type { JournalAtom } from "./journal.js";
 import {
   aliasEventTarget, CompositionEvent, createLegacyEvent, CustomEvent, defaultPassive, dispatchTrustedEvent, DOMException,
-  ErrorEvent, Event, eventActivation, EventTarget, eventParent, FocusEvent, InputEvent, installShadowTrees, installDocumentWindow,
+  ErrorEvent, PromiseRejectionEvent, Event, eventActivation, EventTarget, eventParent, FocusEvent, InputEvent, installShadowTrees, installDocumentWindow,
   KeyboardEvent, listenerFlagsChanged, MouseEvent, observeListenerFlags, PointerEvent, ProgressEvent, retarget, SubmitEvent, UIEvent,
   WheelEvent, Window,
 } from "./events.js";
@@ -4728,6 +4728,8 @@ for (const name of globalEventHandlers) {
   if (name !== "error") reflectedEvent(Window.prototype, name);
 }
 reflectedEvent(ShadowRoot.prototype, "slotchange");
+reflectedEvent(Window.prototype, "unhandledrejection");
+reflectedEvent(Window.prototype, "rejectionhandled");
 
 // Constructed stylesheets and the adoptedStyleSheets of documents and shadow roots.
 
@@ -5536,7 +5538,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   const interfaces = {
     Window: windowType, Node, Element, CharacterData, Text, Comment, DocumentFragment,
     Document, XMLDocument, DOMParser, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
-    PointerEvent, WheelEvent, InputEvent, SubmitEvent, ErrorEvent, ProgressEvent,
+    PointerEvent, WheelEvent, InputEvent, SubmitEvent, ErrorEvent, PromiseRejectionEvent, ProgressEvent,
     CSSStyleSheet, CSSRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
     SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
     AbstractRange, NodeRange, StaticRange, Range,
@@ -5578,6 +5580,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       locateError?(error: unknown): [string, number, number, string];
       notifyScriptError?(error: unknown, filename: string, lineno: number, colno: number, message: string, defaultPrevented: boolean): void;
       reportScriptError?(error: unknown, filename: string, lineno: number, colno: number, message: string): void;
+      setRejectionDispatcher?(dispatch: (type: string, promise: Promise<unknown>, reason: unknown, text: string) => boolean): void;
     } | undefined;
     let reporting = false;
     const report = (error: unknown, filename = "", lineno = 0, colno = 0, reported?: string) => {
@@ -5603,6 +5606,14 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       try { host?.notifyScriptError?.(error, filename, lineno, colno, message, prevented); } catch { /* a retired frame has no host */ }
     };
     if (host !== undefined) host.reportScriptError = report;
+    host?.setRejectionDispatcher?.((type, promise, reason, text) => {
+      const proceed = dispatchTrustedEvent(view, new PromiseRejectionEvent(type, { cancelable: type === "unhandledrejection", promise, reason }));
+      if (proceed && type === "unhandledrejection") {
+        const stack = (reason as { stack?: unknown } | null)?.stack;
+        host.logError?.(typeof stack === "string" && reason instanceof Error ? `Uncaught (in promise) ${stack}` : text);
+      }
+      return proceed;
+    });
     global.reportError ??= function reportError(error: unknown) {
       if (arguments.length === 0) throw new TypeError("reportError requires a value");
       report(error);

@@ -227,7 +227,7 @@ impl TaskLoop {
     }
 
     pub fn checkpoint_after_startup(&self, scope: &mut PinScope<'_, '_>) {
-        scope.perform_microtask_checkpoint();
+        crate::rejections::checkpoint(scope);
     }
 
     /// The next wakeup for hosts with no immediate posted work.
@@ -278,7 +278,7 @@ impl TaskLoop {
             && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)
         {
             crate::errors::call_reporting(scope, callback, &[]);
-            scope.perform_microtask_checkpoint();
+            crate::rejections::checkpoint(scope);
         }
         Ok(())
     }
@@ -325,7 +325,7 @@ impl TaskLoop {
                 None => break,
             };
             let completed = invoke(scope, callback, &[]);
-            scope.perform_microtask_checkpoint();
+            crate::rejections::checkpoint(scope);
             if completed
                 && scope.get_current_context().get_microtask_queue().is_some()
                 && let Some(after) = after_microtasks
@@ -374,7 +374,7 @@ impl TaskLoop {
             && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)
         {
             invoke(scope, callback, &[timestamp.into()]);
-            scope.perform_microtask_checkpoint();
+            crate::rejections::checkpoint(scope);
         }
         Ok(())
     }

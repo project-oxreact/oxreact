@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html><head><meta charset="utf-8"><title>script errors</title></head><body><div id="a">x</div>
+<iframe id="f" srcdoc="<script>window.addEventListener('error',e=>parent.__log.push(['iframe-error',e.message,e.lineno>0,!!e.error]));window.addEventListener('unhandledrejection',e=>parent.__log.push(['iframe-unhandledrejection',String(e.reason)]));setTimeout(()=>{throw new Error('iframe-timeout')},0);Promise.reject(new Error('iframe-reject'));</script>"></iframe>
+<script>
+window.__log = [];
+const L = (...a) => window.__log.push(a);
+window.onerror = function (msg, src, line, col, err) { L("onerror", String(msg), typeof src, line > 0, col > 0, err instanceof Error ? err.message : String(err)); };
+window.addEventListener("error", (e) => L("error-event", e.constructor.name, e.message, e.filename === "" ? "nofile" : "file", e.lineno > 0, e.error && e.error.message, e.cancelable, e.target === window));
+window.addEventListener("unhandledrejection", (e) => L("unhandledrejection", e.constructor.name, e.cancelable, e.promise instanceof Promise, String(e.reason && e.reason.message || e.reason)));
+window.addEventListener("rejectionhandled", (e) => L("rejectionhandled", e.constructor.name, String(e.reason && e.reason.message || e.reason)));
+typeof PromiseRejectionEvent === "undefined" ? L("no PromiseRejectionEvent") : L("has PromiseRejectionEvent");
+document.getElementById("a").addEventListener("click", () => { throw new Error("listener-throw"); });
+document.getElementById("a").click();
+setTimeout(() => { throw new Error("timeout-throw"); }, 0);
+requestAnimationFrame(() => { throw new Error("raf-throw"); });
+requestAnimationFrame(() => L("second-raf-ran"));
+queueMicrotask(() => { throw new Error("microtask-throw"); });
+Promise.reject(new Error("unhandled-reject"));
+const late = Promise.reject(new Error("late-handled-reject")); setTimeout(() => late.catch(() => L("late-catch")), 50);
+(async () => { throw new Error("async-throw"); })();
+Promise.resolve().then(() => { throw new Error("then-throw"); });
+new Promise(() => { throw new Error("executor-throw"); });
+const p = Promise.reject(new Error("same-turn-handled")); p.catch(() => {});
+reportError(new Error("reportError-call"));
+const mo = new MutationObserver(() => { mo.disconnect(); throw new Error("mo-throw"); });
+mo.observe(document.body, { childList: true });
+document.body.appendChild(document.createElement("i"));
+window.dispatchEvent(Object.assign(new Event("error", {cancelable:true}), {}));
+try { throw new Error("caught"); } catch (e) {}
+window.addEventListener("error", (e) => { if (e.message.includes("prevented")) e.preventDefault(); });
+setTimeout(() => { throw new Error("prevented-throw"); }, 10);
+try { const w = new Worker(URL.createObjectURL(new Blob(["setTimeout(()=>{throw new Error('worker-throw')},0); Promise.reject(new Error('worker-reject')); self.addEventListener('unhandledrejection', e=>postMessage('worker-unhandledrejection '+e.reason.message)); self.onerror=(m)=>{postMessage('worker-self-onerror '+m)}"], { type: "text/javascript" })));
+  w.onerror = (e) => { L("worker.onerror", e.constructor.name, e.message, e.lineno > 0); e.preventDefault(); };
+  w.onmessage = (e) => L("worker-msg", e.data);
+} catch (e) { L("worker-ctor-failed", String(e)); }
+</script>
+<script type="module">
+window.__log.push(["module-ran"]);
+throw new Error("module-top-level");
+</script>
+<script>setTimeout(()=>{}, 0); throw new Error("script-top-level");</script>
+<script>setTimeout(() => { window.__done = true; }, 1200);</script>
+</body></html>

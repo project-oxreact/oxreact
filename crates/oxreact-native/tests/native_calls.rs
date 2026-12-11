@@ -12,7 +12,8 @@ use std::{
 
 use oxreact_native::bridge::{NativeCall, NativeDispatcher, NativeEvents, NativeHost};
 use oxreact_native::{
-    App, CloseRequest, DialogRequest, Module, State, WindowOp, dispatcher, export, handlers,
+    App, CloseRequest, DialogRequest, Module, ScriptErrorKind, ScriptErrorRealm, ScriptErrorReport,
+    State, WindowOp, dispatcher, export, handlers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -277,6 +278,68 @@ fn menu_commands_reach_every_module_handler_off_the_caller_thread() {
     seen.sort();
     assert_eq!(seen, ["a:file.save", "b:file.save"]);
     assert_eq!(host.0.lock().unwrap().as_slice(), [WindowOp::SetMenu(None)]);
+}
+
+fn script_error(message: &str) -> ScriptErrorReport {
+    ScriptErrorReport {
+        kind: ScriptErrorKind::Uncaught,
+        realm: ScriptErrorRealm::Window,
+        message: message.into(),
+        filename: "http://oxreact.invalid/app.js".into(),
+        line: 3,
+        column: 9,
+        stack: Some("Error: x\n    at app.js:3:9".into()),
+        default_prevented: false,
+    }
+}
+
+#[test]
+fn script_errors_reach_subscribers_off_the_caller_thread_until_cancelled() {
+    let (send, receive) = mpsc::channel();
+    let caller = std::thread::current().id();
+    let dispatcher = dispatcher([Module::new("demo")]);
+    let app = dispatcher.app().clone();
+    let first = send.clone();
+    let subscription = app.on_script_error(move |app, report| {
+        assert_ne!(std::thread::current().id(), caller);
+        first.send((app.window().id(), report.clone())).unwrap();
+    });
+    app.on_script_error(|_, _| panic!("a broken handler"));
+    // A report with nobody listening is cheap and harmless.
+    let quiet = oxreact_native::dispatcher([Module::new("quiet")]);
+    quiet.script_error(&script_error("nobody"));
+
+    dispatcher.script_error(&script_error("Uncaught Error: one"));
+    let (window, report) = receive.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(window, oxreact_native::AppWindowId::PRIMARY);
+    assert_eq!(report, script_error("Uncaught Error: one"));
+
+    subscription.cancel();
+    dispatcher.script_error(&script_error("Uncaught Error: two"));
+    assert!(receive.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn a_flood_of_script_errors_is_dropped_past_the_backlog() {
+    let (release, hold) = mpsc::channel::<()>();
+    let hold = Mutex::new(hold);
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&seen);
+    let dispatcher = dispatcher([Module::new("demo")]);
+    dispatcher.app().on_script_error(move |_, _| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let _ = hold.lock().unwrap().recv();
+    });
+    for _ in 0..1000 {
+        dispatcher.script_error(&script_error("loop"));
+    }
+    drop(release);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while seen.load(Ordering::SeqCst) < 256 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(seen.load(Ordering::SeqCst), 256);
 }
 
 #[test]

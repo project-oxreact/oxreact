@@ -329,6 +329,10 @@ pub(crate) fn install(
             "notifyScriptError",
             v8::Function::new(scope, crate::errors::notify_script_error),
         ),
+        (
+            "setRejectionDispatcher",
+            v8::Function::new(scope, crate::rejections::set_dispatcher),
+        ),
     ] {
         set(scope, host, name, callback?.into())?;
     }

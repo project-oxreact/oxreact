@@ -93,7 +93,7 @@ impl<'engine> DocumentRunner<'engine> {
                     break;
                 }
                 ran_task = true;
-                scope.perform_microtask_checkpoint();
+                crate::rejections::checkpoint(scope);
                 if (realm.clock)() >= deadline {
                     break;
                 }

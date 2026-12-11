@@ -9,7 +9,7 @@ export {
 // Registers per-tag element interfaces with document.js, so it loads after it.
 export * from "./html-elements.js";
 export {
-  Event, CompositionEvent, CustomEvent, EventTarget, DOMException, ErrorEvent, FocusEvent, InputEvent, KeyboardEvent, MouseEvent, PointerEvent,
+  Event, CompositionEvent, CustomEvent, EventTarget, DOMException, ErrorEvent, PromiseRejectionEvent, FocusEvent, InputEvent, KeyboardEvent, MouseEvent, PointerEvent,
   ProgressEvent, SubmitEvent, UIEvent, WheelEvent, Window,
 } from "./events.js";
 export { DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
