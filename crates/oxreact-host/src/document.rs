@@ -901,8 +901,9 @@ mod tests {
                 .iter()
                 .filter(|(_, node)| node.role() == oxreact_types::a11y::accesskit::Role::TextRun)
                 .count();
+            let bytes = serde_json::to_vec(&update.update).unwrap().len();
             eprintln!(
-                "accessibility operation={operation} frame={} frame_to_sink_us={} emitted={} emitted_runs={runs}",
+                "accessibility operation={operation} frame={} frame_to_sink_us={} emitted={} emitted_runs={runs} update_json_bytes={bytes}",
                 tick.sequence,
                 published.duration_since(start).as_micros(),
                 nodes.len()
