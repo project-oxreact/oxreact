@@ -343,6 +343,14 @@ impl<'engine> RealmInit<'_, 'engine> {
         bindings::install(scope, host, console, forced_layout)
             .ok_or_else(|| setup("failed to install native bindings"))?;
         navigation::install(scope, host).ok_or_else(|| setup("failed to install URL bindings"))?;
+        if !child
+            && oxreact_native::crash::current().is_some_and(|store| store.directory().is_some())
+        {
+            let changed = Function::new(scope, super::document_url_changed)
+                .ok_or_else(|| setup("document URL notification"))?;
+            set(scope, host, "documentURLChanged", changed.into())
+                .ok_or_else(|| setup("document URL notification"))?;
+        }
         input::install(scope, host).ok_or_else(|| setup("failed to install inputResult"))?;
         wasm::install(scope, host)
             .ok_or_else(|| setup("failed to install WebAssembly task tracking"))?;

@@ -2049,6 +2049,16 @@ pub(crate) fn runtime_module<'s>(
     }
 }
 
+fn document_url_changed(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    _: v8::ReturnValue<'_>,
+) {
+    if let Some(url) = crate::bindings::string(scope, args.get(0)) {
+        oxreact_native::crash::update_window_url(&url);
+    }
+}
+
 fn set_viewport(
     scope: &mut PinScope<'_, '_>,
     global: Local<'_, Object>,

@@ -874,6 +874,16 @@ pub fn set_window(id: String, url: &str) {
     }
 }
 #[doc(hidden)]
+pub fn update_window_url(url: &str) {
+    if let Some(reports) = current() {
+        WINDOW.with_borrow_mut(|window| {
+            if let Some(window) = window {
+                window.url = reports.clean(url, 1024);
+            }
+        });
+    }
+}
+#[doc(hidden)]
 pub fn in_thread<R>(kind: &'static str, f: impl FnOnce() -> R) -> R {
     struct Reset(Option<&'static str>);
     impl Drop for Reset {

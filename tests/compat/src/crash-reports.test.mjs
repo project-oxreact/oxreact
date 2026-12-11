@@ -83,6 +83,10 @@ test(
         "native",
       ]) {
         await query(driver, `${api}.setExtra("channel","local")`);
+        let route;
+        if (thread === "document") {
+          route = await driver.eval('history.pushState(null, "", "#first"); history.replaceState(null, "", "#review"); location.href');
+        }
         if (thread === "web-worker") {
           await driver.eval(
             'globalThis.worker = new Worker(URL.createObjectURL(new Blob(["self.onmessage = () => {}"], {type:"text/javascript"}))); 0'
@@ -98,6 +102,7 @@ test(
         const [report] = reports;
         assert.equal(report.thread.kind, thread);
         assert.equal(report.kind, "panic");
+        if (route) assert.equal(report.window.url, route);
         assert.equal(report.recovered, false);
         assert.equal(report.extra.channel, "local");
         assert.ok(report.backtrace.length);
