@@ -74,8 +74,10 @@ issue that says exactly what you need.
   `drop_wayland.rs` to attach a private `wl_data_device` queue to winit's
   `wl_display` and read `wl_surface` object IDs; Windows/macOS
   `drop_cursor.rs` to query the live cursor position on an OS file drop (X11
-  uses safe `x11rb`); and Linux glibc `memory.rs` to call `mallopt` and
-  `malloc_trim`, which std does not wrap. In `oxreact-assets`, the only opt-in is the `ffi` module
+  uses safe `x11rb`); Linux glibc `memory.rs` to call `mallopt` and
+  `malloc_trim`, which std does not wrap; and `crash_signal.rs`, whose one
+  `unsafe impl crash_handler::CrashEvent` hands the crashing thread's context
+  to the already connected crash monitor without allocating or taking locks. In `oxreact-assets`, the only opt-in is the `ffi` module
   in `src/avif.rs`, which calls rav1d's C ABI (`dav1d_*`); the crate root stays
   denied. Every `unsafe` block or `unsafe fn` impl carries a `// SAFETY:`
   comment. Prefer a maintained safe crate, `bytemuck` and safe wgpu APIs; a
