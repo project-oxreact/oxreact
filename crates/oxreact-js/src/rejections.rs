@@ -22,6 +22,9 @@ struct Entry {
     promise: Global<Promise>,
     reason: Global<Value>,
     context: Global<v8::Context>,
+    /// Where a reason that is not an Error was rejected: V8 locates it from
+    /// the running frame, which is the page's only while it is rejecting.
+    origin: Option<Global<v8::Message>>,
 }
 
 struct Reported {
@@ -56,10 +59,15 @@ extern "C" fn on_reject(message: v8::PromiseRejectMessage) {
             else {
                 return;
             };
+            let origin = (!reason.is_native_error()).then(|| {
+                let message = v8::Exception::create_message(scope, reason);
+                Global::new(scope, message)
+            });
             let entry = Entry {
                 promise: Global::new(scope, promise),
                 reason: Global::new(scope, reason),
                 context: Global::new(scope, context),
+                origin,
             };
             if let Some(state) = scope.get_slot_mut::<Rejections>() {
                 state.pending.push(entry);
@@ -143,6 +151,10 @@ fn flush(scope: &mut PinScope<'_, '_>) -> bool {
         let reason = Local::new(scope, &entry.reason);
         let (location, message) = if reason.is_native_error() {
             let (location, message) = errors::locate(scope, reason, None);
+            (location, Some(message))
+        } else if let Some(origin) = &entry.origin {
+            let message = Local::new(scope, origin);
+            let (location, message) = errors::locate(scope, reason, Some(message));
             (location, Some(message))
         } else {
             (Location::default(), None)

@@ -461,3 +461,55 @@ fn reporting_a_rejection_does_not_run_the_reasons_to_string() {
         ]
     );
 }
+
+#[derive(Default)]
+struct Locations(Mutex<Vec<(String, String, u32, u32)>>);
+
+impl ScriptErrorObserver for Locations {
+    fn reported<'s>(&self, _: &mut v8::PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
+        self.0.lock().unwrap().push((
+            error.text.to_owned(),
+            error.filename.to_owned(),
+            error.line,
+            error.column,
+        ));
+    }
+}
+
+#[test]
+fn a_primitive_rejection_is_located_where_it_was_rejected() {
+    support::initialize_v8();
+    let locations = Arc::new(Locations::default());
+    let source = sources(|_| None);
+    source.add_script_error_observer(locations.clone());
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        source,
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner
+        .eval(
+            r#"addEventListener("unhandledrejection", e => e.preventDefault());
+            function rejectHere() {
+              return Promise.reject("primitive");
+            }
+            setTimeout(() => rejectHere(), 0);
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    let seen = locations.0.lock().unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].0, "Uncaught (in promise) primitive");
+    assert_ne!(seen[0].1, "", "the script that rejected");
+    assert_eq!(seen[0].2, 3, "the line of Promise.reject");
+    assert!(seen[0].3 > 0);
+}
