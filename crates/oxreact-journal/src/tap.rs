@@ -16,7 +16,7 @@ use std::{
     io::{self, Read, Write},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -766,6 +766,11 @@ pub trait JournalTap: Send + Sync {
 /// instead of slowing the app.
 const QUEUE: usize = 4096;
 
+/// Bytes of batches and canvas blobs waiting for the writer. The event limit
+/// alone lets image-heavy frames queue gigabytes behind a slow disk. An
+/// event that arrives at an empty queue is always admitted, however large.
+const QUEUE_BYTES: usize = 64 << 20;
+
 /// What the writer thread reads while it runs. It does not own the recorder:
 /// a thread that held the recorder would keep its sender open for as long as
 /// it waited for another event, and dropping the last caller's handle could
@@ -773,6 +778,8 @@ const QUEUE: usize = 4096;
 struct Shared {
     stopped: AtomicBool,
     noted: AtomicU32,
+    /// Bytes queued and not yet taken by the writer.
+    queued: AtomicUsize,
 }
 
 /// The writer thread, then its one outcome. `finish` joins under this lock, so
@@ -781,6 +788,21 @@ struct Shared {
 enum Completion {
     Running(Option<JoinHandle<io::Result<()>>>),
     Done(Result<(), (io::ErrorKind, String)>),
+}
+
+/// What an event holds that is worth counting against the queue's byte limit.
+fn weight(event: &Event) -> usize {
+    match event {
+        Event::Batch(batch) => {
+            batch.bytes.len()
+                + batch
+                    .staged
+                    .iter()
+                    .map(|(_, blob)| blob.len())
+                    .sum::<usize>()
+        }
+        _ => 0,
+    }
 }
 
 /// Writes a tap file on its own thread.
@@ -808,6 +830,7 @@ impl TapRecorder {
         let shared = Arc::new(Shared {
             stopped: AtomicBool::new(false),
             noted: AtomicU32::new(header.flags),
+            queued: AtomicUsize::new(0),
         });
         let recorder = Arc::new(Self {
             sender: Mutex::new(Some(sender)),
@@ -822,6 +845,7 @@ impl TapRecorder {
                 loop {
                     match receiver.recv_timeout(Duration::from_millis(100)) {
                         Ok(event) => {
+                            shared.queued.fetch_sub(weight(&event), Ordering::AcqRel);
                             if let Err(error) = writer.write(&event) {
                                 result = Err(error);
                                 break;
@@ -848,13 +872,34 @@ impl TapRecorder {
         Ok(recorder)
     }
 
-    fn send(&self, event: Event) {
+    /// Reserves `size` queue bytes before the caller copies anything, or says
+    /// to drop the event: the recording is stopped or finished, or the queue
+    /// holds too much already (which stops it).
+    fn admit(&self, size: usize) -> bool {
+        let mut guard = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() || self.shared.stopped.load(Ordering::Acquire) {
+            return false;
+        }
+        let queued = self.shared.queued.fetch_add(size, Ordering::AcqRel);
+        if queued != 0 && queued + size > QUEUE_BYTES {
+            self.shared.queued.fetch_sub(size, Ordering::AcqRel);
+            self.shared.stopped.store(true, Ordering::Release);
+            *guard = None;
+            return false;
+        }
+        true
+    }
+
+    /// Queues an event that `admit` reserved `size` bytes for.
+    fn send(&self, event: Event, size: usize) {
         let mut guard = self.sender.lock().unwrap_or_else(|e| e.into_inner());
         let Some(sender) = guard.as_ref() else {
+            self.shared.queued.fetch_sub(size, Ordering::AcqRel);
             return;
         };
         if sender.try_send(event).is_err() {
             // Full or the writer failed: stop here and say so in `End`.
+            self.shared.queued.fetch_sub(size, Ordering::AcqRel);
             self.shared.stopped.store(true, Ordering::Release);
             *guard = None;
         }
@@ -902,14 +947,21 @@ impl JournalTap for TapRecorder {
                 .fetch_or(flags::EMBEDDED_DOCUMENTS, Ordering::AcqRel);
             return;
         }
-        self.send(Event::Batch(Batch {
-            document: document.0,
-            bytes: bytes.to_vec(),
-            staged: staged
-                .iter()
-                .map(|(id, blob)| (*id, blob.to_vec()))
-                .collect(),
-        }));
+        let size = bytes.len() + staged.iter().map(|(_, blob)| blob.len()).sum::<usize>();
+        if !self.admit(size) {
+            return;
+        }
+        self.send(
+            Event::Batch(Batch {
+                document: document.0,
+                bytes: bytes.to_vec(),
+                staged: staged
+                    .iter()
+                    .map(|(id, blob)| (*id, blob.to_vec()))
+                    .collect(),
+            }),
+            size,
+        );
     }
 
     fn frame(&self, frame: Frame) {
@@ -919,7 +971,7 @@ impl JournalTap for TapRecorder {
                 .fetch_or(flags::EMBEDDED_DOCUMENTS, Ordering::AcqRel);
             return;
         }
-        self.send(Event::Frame(frame));
+        self.send(Event::Frame(frame), 0);
     }
 
     fn note(&self, flags: u32) {
@@ -1349,5 +1401,39 @@ mod tests {
         assert_eq!(second.unwrap_err().to_string(), "the final flush failed");
         // And later callers see the same outcome.
         assert!(recorder.finish().is_err());
+    }
+
+    #[test]
+    fn queued_bytes_stop_a_recording_long_before_the_event_count_does() {
+        let open = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let recorder = TapRecorder::start(
+            Gate {
+                open: Arc::clone(&open),
+            },
+            &header(),
+            [],
+        )
+        .unwrap();
+        // 80 events is far below the queue's event limit; 80 MiB is not
+        // below its byte limit.
+        let blob = vec![0u8; 1 << 20];
+        for _ in 0..80 {
+            recorder.batch(DocumentId::ROOT, &[1], &[(1, &blob)]);
+        }
+        assert!(
+            recorder.is_incomplete(),
+            "the queue held 80 MiB of image data behind a stalled disk"
+        );
+        // Once stopped, later batches are not copied or counted.
+        let queued = recorder.shared.queued.load(Ordering::Acquire);
+        assert!(queued <= QUEUE_BYTES);
+        for _ in 0..5 {
+            recorder.batch(DocumentId::ROOT, &[1], &[(1, &blob)]);
+        }
+        assert_eq!(recorder.shared.queued.load(Ordering::Acquire), queued);
+        let (lock, wake) = &*open;
+        *lock.lock().unwrap() = true;
+        wake.notify_all();
+        recorder.finish().unwrap();
     }
 }
