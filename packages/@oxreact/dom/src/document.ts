@@ -5595,6 +5595,8 @@ type DocumentBindings = {
   query(kind: number, id: number, arg?: unknown): unknown;
   scrollOffset(id: number): { left: number; top: number };
   queryNumber(kind: number, id: number, field: number): number;
+  // Present only when forced-layout detection is on.
+  layoutGeneration?(): number;
   postTask(callback: () => void): void;
 };
 
@@ -5780,7 +5782,8 @@ function readFromEngine<T>(node: Node, read: (bindings: DocumentBindings, id: nu
   if (bindings === undefined) fail("NotSupportedError", "Synchronous DOM reads require the document engine");
   const id = nodeId(node);
   flushDocument(document);
-  return read(bindings, id);
+  const tracer = journalFor(document)?.layoutTracer;
+  return tracer === undefined ? read(bindings, id) : tracer.read(() => read(bindings, id));
 }
 
 export function nativeRead(node: Node, kind: number, argument?: unknown): unknown {
@@ -5873,6 +5876,8 @@ function method(prototype: object, name: string, value: Function): void {
 /** Adds APIs that have a synchronous engine backing in the V8 realm. */
 export function installDocumentBindings(global: Record<PropertyKey, unknown>, document: Document, bindings: DocumentBindings): void {
   documents.get(document)!.bindings = bindings;
+  const generation = bindings.layoutGeneration;
+  if (typeof generation === "function") journalFor(document)?.layoutTracer?.attach(() => generation.call(bindings));
   global.DOMRect = DOMRect;
   installRangeGeometry(global);
   global.getComputedStyle = function getComputedStyle(element: Element, pseudo: string | null = null): CSSStyleDeclaration {
