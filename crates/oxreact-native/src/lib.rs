@@ -35,6 +35,8 @@
 
 /// The document and host interfaces used to dispatch native module calls.
 pub mod bridge;
+#[cfg(feature = "crash-reports")]
+pub mod crash;
 
 pub use bridge::{
     AboutInfo, Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu,

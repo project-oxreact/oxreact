@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: MIT
+//! Local crash reports shared by native modules, V8 and the desktop host.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    backtrace::Backtrace,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    env,
+    fmt::{self, Write as _},
+    fs::{self, File},
+    io::{self, Read, Write},
+    panic,
+    path::{Path, PathBuf},
+    process,
+    sync::{
+        Mutex, Once, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+const LIMIT: usize = 65536;
+const COUNT: usize = 20;
+static REPORTS: OnceLock<CrashReports> = OnceLock::new();
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static RECORDING: Cell<bool> = const { Cell::new(false) };
+    static LAST: RefCell<Option<String>> = const { RefCell::new(None) };
+    static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
+    static KIND: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashApp {
+    pub name: String,
+    pub identifier: String,
+    pub version: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashRuntime {
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub build_id: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashProcess {
+    pub pid: u32,
+    pub uptime_ms: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashThread {
+    pub name: Option<String>,
+    pub kind: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Window {
+    pub id: String,
+    pub url: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrashReport {
+    pub version: u8,
+    pub id: String,
+    pub kind: String,
+    pub time: u64,
+    pub app: CrashApp,
+    pub runtime: CrashRuntime,
+    pub process: CrashProcess,
+    pub thread: CrashThread,
+    pub message: String,
+    pub location: Option<String>,
+    pub backtrace: String,
+    pub window: Option<Window>,
+    pub recovered: bool,
+    pub extra: BTreeMap<String, String>,
+    pub minidump: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct CrashReports {
+    directory: Option<PathBuf>,
+    app: CrashApp,
+    start: Instant,
+    since: u64,
+    extra: Mutex<BTreeMap<String, String>>,
+    home: Option<String>,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn parts(id: &str) -> Option<(u64, u32, u64)> {
+    let mut fields = id.strip_prefix("crash-")?.split('-');
+    let result = (
+        fields.next()?.parse().ok()?,
+        fields.next()?.parse().ok()?,
+        fields.next()?.parse().ok()?,
+    );
+    (fields.next().is_none() && id == format!("crash-{}-{}-{}", result.0, result.1, result.2))
+        .then_some(result)
+}
+
+fn bounded(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit.min(text.len()))]
+}
+
+impl CrashReports {
+    #[doc(hidden)]
+    pub fn new(directory: Option<PathBuf>, app: CrashApp, start: Instant) -> Self {
+        Self {
+            directory,
+            app,
+            start,
+            since: now().saturating_sub(start.elapsed().as_millis() as u64),
+            extra: Mutex::default(),
+            home: env::home_dir()
+                .and_then(|p| p.into_os_string().into_string().ok())
+                .filter(|p| p.len() > 1),
+        }
+    }
+    pub fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
+    }
+    fn clean(&self, text: &str, limit: usize) -> String {
+        let text = bounded(text, limit);
+        self.home
+            .as_ref()
+            .map_or_else(|| text.to_owned(), |home| text.replace(home, "~"))
+    }
+    pub fn set_extra(&self, key: &str, value: &str) -> io::Result<()> {
+        self.annotation(key, Some(value))
+    }
+    pub fn remove_extra(&self, key: &str) -> io::Result<()> {
+        self.annotation(key, None)
+    }
+    fn annotation(&self, key: &str, value: Option<&str>) -> io::Result<()> {
+        if key.is_empty() || key.len() > 64 || value.as_ref().is_some_and(|v| v.len() > 256) {
+            return Err(invalid("crash annotation exceeds size limit"));
+        }
+        let mut extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+        let key = self.clean(key, 64);
+        if let Some(value) = value {
+            if extra.len() >= 16 && !extra.contains_key(&key) {
+                return Err(invalid("too many crash annotations"));
+            }
+            extra.insert(key, self.clean(value, 256));
+        } else {
+            extra.remove(&key);
+        }
+        Ok(())
+    }
+    fn ids(&self) -> io::Result<Vec<String>> {
+        let Some(dir) = self.directory() else {
+            return Ok(Vec::new());
+        };
+        let entries = match fs::read_dir(dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            other => other?,
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
+                && let Some(key) = parts(id)
+                && entry.file_type()?.is_file()
+            {
+                ids.push((key, id.to_owned()));
+            }
+        }
+        ids.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        Ok(ids.into_iter().map(|(_, id)| id).collect())
+    }
+    fn read(&self, id: &str) -> io::Result<Option<CrashReport>> {
+        let Some(dir) = self.directory() else {
+            return Ok(None);
+        };
+        let file = match File::open(dir.join(format!("{id}.json"))) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        let mut data = Vec::new();
+        file.take(LIMIT as u64 + 1).read_to_end(&mut data)?;
+        Ok((data.len() <= LIMIT)
+            .then(|| serde_json::from_slice::<CrashReport>(&data).ok())
+            .flatten()
+            .filter(|r| r.version == 1 && r.id == id))
+    }
+    pub fn pending(&self) -> io::Result<Vec<CrashReport>> {
+        let mut reports = Vec::new();
+        for id in self.ids()? {
+            if let Some(report) = self.read(&id)?
+                && !(report.process.pid == process::id() && report.time >= self.since)
+            {
+                reports.push(report);
+                if reports.len() == COUNT {
+                    break;
+                }
+            }
+        }
+        Ok(reports)
+    }
+    pub fn acknowledge(&self, id: &str) -> io::Result<()> {
+        parts(id).ok_or_else(|| invalid("invalid crash report id"))?;
+        if let Some(dir) = self.directory() {
+            for extension in ["dmp", "json"] {
+                if let Err(e) = fs::remove_file(dir.join(format!("{id}.{extension}")))
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn write(&self, report: &CrashReport) -> io::Result<()> {
+        let Some(dir) = self.directory() else {
+            return Ok(());
+        };
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        let bytes = serde_json::to_vec(report)?;
+        if bytes.len() > LIMIT {
+            return Err(invalid("crash report is too large"));
+        }
+        tmp.write_all(&bytes)?;
+        tmp.persist(dir.join(format!("{}.json", report.id)))?;
+        Ok(())
+    }
+    #[doc(hidden)]
+    pub fn record(
+        &self,
+        kind: &str,
+        message: &str,
+        location: Option<&str>,
+    ) -> io::Result<Option<String>> {
+        if self.directory.is_none() {
+            return Ok(None);
+        }
+        let current = thread::current();
+        let name = current.name();
+        let time = now();
+        let pid = process::id();
+        let id = format!(
+            "crash-{time}-{pid}-{}",
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut trace = LimitedText(String::new());
+        let _ = write!(trace, "{:#}", Backtrace::force_capture());
+        let mut report = CrashReport {
+            version: 1,
+            id: id.clone(),
+            kind: kind.into(),
+            time,
+            app: self.app.clone(),
+            runtime: CrashRuntime {
+                version: env!("CARGO_PKG_VERSION").into(),
+                os: env::consts::OS.into(),
+                arch: env::consts::ARCH.into(),
+                build_id: build_id(),
+            },
+            process: CrashProcess {
+                pid,
+                uptime_ms: self.start.elapsed().as_millis() as u64,
+            },
+            thread: CrashThread {
+                name: name.map(|v| self.clean(v, 128)),
+                kind: KIND
+                    .with(Cell::get)
+                    .unwrap_or_else(|| thread_kind(name))
+                    .into(),
+            },
+            message: self.clean(message, 2048),
+            location: location.map(|v| self.clean(v, 1024)),
+            backtrace: self.clean(&trace.0, 24576),
+            window: WINDOW.with_borrow(|window| window.clone()),
+            recovered: false,
+            extra: self.extra.try_lock().map(|e| e.clone()).unwrap_or_default(),
+            minidump: None,
+        };
+        // Escaped control characters can expand sixfold in JSON.
+        while serde_json::to_vec(&report)?.len() > LIMIT && !report.backtrace.is_empty() {
+            report.backtrace.truncate(
+                report
+                    .backtrace
+                    .floor_char_boundary(report.backtrace.len() / 2),
+            );
+        }
+        self.write(&report)?;
+        for old in self.ids()?.into_iter().skip(COUNT) {
+            self.acknowledge(&old)?;
+        }
+        Ok(Some(id))
+    }
+}
+
+struct LimitedText(String);
+impl fmt::Write for LimitedText {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let part = bounded(s, 24576 - self.0.len());
+        self.0.push_str(part);
+        if part.len() == s.len() {
+            Ok(())
+        } else {
+            Err(fmt::Error)
+        }
+    }
+}
+
+fn build_id() -> Option<String> {
+    use object::Object;
+    let data = object::read::ReadCache::new(File::open(env::current_exe().ok()?).ok()?);
+    let obj = object::File::parse(&data).ok()?;
+    let hex = |v: &[u8]| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    if let Ok(Some(id)) = obj.build_id() {
+        return Some(hex(id));
+    }
+    if let Ok(Some(id)) = obj.mach_uuid() {
+        return Some(hex(&id));
+    }
+    obj.pdb_info()
+        .ok()
+        .flatten()
+        .map(|p| format!("{}-{}", hex(&p.guid()), p.age()))
+}
+
+fn thread_kind(name: Option<&str>) -> &'static str {
+    match name.unwrap_or("") {
+        "main" => "main",
+        "oxreact-document" => "document",
+        "oxreact-worker" => "web-worker",
+        "oxreact-net" | "oxreact-host-services" => "io",
+        n if n.starts_with("oxreact-render") => "render",
+        n if n.starts_with("oxreact-layout") || n.starts_with("oxreact-style") => "worker-pool",
+        _ => "native",
+    }
+}
+
+#[doc(hidden)]
+pub fn set_window(id: String, url: &str) {
+    if let Some(r) = REPORTS.get() {
+        WINDOW.with_borrow_mut(|v| {
+            *v = Some(Window {
+                id,
+                url: r.clean(url, 1024),
+            })
+        });
+    }
+}
+#[doc(hidden)]
+pub fn in_thread<R>(kind: &'static str, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<&'static str>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            KIND.set(self.0);
+        }
+    }
+    let _reset = Reset(KIND.replace(Some(kind)));
+    f()
+}
+#[doc(hidden)]
+pub fn configure(reports: CrashReports) {
+    let _ = REPORTS.set(reports);
+}
+pub fn current() -> Option<&'static CrashReports> {
+    REPORTS.get()
+}
+#[doc(hidden)]
+pub fn install_hook() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            if let Some(reports) = current()
+                && !RECORDING.replace(true)
+            {
+                let message = info.payload_as_str().unwrap_or("Rust panic");
+                let location = info.location().map(|v| v.to_string());
+                let id = reports
+                    .record("panic", message, location.as_deref())
+                    .ok()
+                    .flatten();
+                LAST.with_borrow_mut(|last| *last = id);
+                RECORDING.set(false);
+            }
+            previous(info);
+        }));
+    });
+}
+#[doc(hidden)]
+pub fn caught<F: FnOnce() -> R + panic::UnwindSafe, R>(f: F) -> thread::Result<R> {
+    let result = panic::catch_unwind(f);
+    if result.is_err()
+        && let Some(reports) = current()
+        && let Some(id) = LAST.take()
+        && let Ok(Some(mut report)) = reports.read(&id)
+    {
+        report.recovered = true;
+        let _ = reports.write(&report);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_is_lazy_bounded_private_and_acknowledges_the_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("crashes");
+        let mut store = CrashReports::new(
+            Some(root.clone()),
+            CrashApp {
+                name: "Photo".into(),
+                identifier: "example.photo".into(),
+                version: Some("1.0".into()),
+            },
+            Instant::now(),
+        );
+        store.home = Some("/home/test".into());
+        store.set_extra("channel", "beta").unwrap();
+        assert!(!root.exists());
+        assert!(store.acknowledge("../unrelated").is_err());
+        assert!(store.set_extra("big", &"x".repeat(257)).is_err());
+        for _ in 0..COUNT + 1 {
+            store
+                .record("panic", "/home/test/image", Some("/home/test/file:2"))
+                .unwrap();
+        }
+        assert!(store.pending().unwrap().is_empty());
+        store.since = u64::MAX; // Read the directory as the next launch.
+        let reports = store.pending().unwrap();
+        assert_eq!(reports.len(), COUNT);
+        let r = &reports[0];
+        assert_eq!(r.message, "~/image");
+        assert_eq!(r.extra["channel"], "beta");
+        assert!(r.backtrace.contains("0x"));
+        assert!(r.runtime.build_id.is_some());
+        assert!(
+            root.join(format!("{}.json", r.id))
+                .metadata()
+                .unwrap()
+                .len()
+                <= LIMIT as u64
+        );
+        let dump = root.join(format!("{}.dmp", r.id));
+        fs::write(&dump, []).unwrap();
+        store.acknowledge(&r.id).unwrap();
+        assert!(!dump.exists());
+        assert_eq!(store.pending().unwrap().len(), COUNT - 1);
+    }
+}

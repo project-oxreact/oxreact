@@ -3859,6 +3859,7 @@ dependencies = [
 name = "oxreact-native"
 version = "0.5.2"
 dependencies = [
+ "object",
  "oxreact-native-macros",
  "serde",
  "serde_json",
@@ -3866,6 +3867,7 @@ dependencies = [
  "specta-serde",
  "specta-typescript",
  "specta-util",
+ "tempfile",
  "tokio",
 ]
 
