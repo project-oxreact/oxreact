@@ -1087,6 +1087,25 @@ fn layout_overlay_draws_the_hovered_boxes_four_layers() {
 }
 
 #[test]
+fn a_full_paint_with_the_layout_overlays_off_visits_no_fragment_for_them() {
+    use crate::debug_overlay::VISITED;
+    use oxreact_types::render::DebugOverlays;
+    let visited = |mask| {
+        VISITED.with(|count| count.set(0));
+        let _ = build_with(&box_model_tree(ink()), &Mirror::default(), mask);
+        VISITED.with(|count| count.get())
+    };
+    assert_eq!(visited(DebugOverlays::default()), 0);
+    assert_eq!(
+        visited(DebugOverlays::TILES.union(DebugOverlays::LAYERS)),
+        0,
+        "overlays that are not display items do not walk fragments either"
+    );
+    assert!(visited(DebugOverlays::LAYOUT_ALL) > 0);
+    assert!(visited(DebugOverlays::LAYOUT) > 0);
+}
+
+#[test]
 fn layout_overlay_without_a_hovered_element_is_an_empty_list() {
     use oxreact_types::render::DebugOverlays;
     let frame = build_with(

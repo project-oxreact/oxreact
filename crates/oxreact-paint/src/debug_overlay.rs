@@ -25,6 +25,12 @@ const BORDER: [f32; 4] = [1.0, 229.0 / 255.0, 153.0 / 255.0, 0.66];
 const MARGIN: [f32; 4] = [246.0 / 255.0, 178.0 / 255.0, 107.0 / 255.0, 0.66];
 const OUTLINE: [f32; 4] = [0.85, 0.25, 0.85, 0.8];
 
+#[cfg(test)]
+thread_local! {
+    /// Fragments `build` has looked at on this thread, for the tests.
+    pub(crate) static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Item slots of the overlay list start here, away from the page's own.
 const SLOT: u32 = 1 << 30;
 
@@ -81,6 +87,11 @@ pub(crate) fn build(
     mirror: &dyn MirrorRead,
     out: &mut Vec<DisplayItem>,
 ) {
+    // The other overlays are not display items of this list. With neither
+    // layout overlay on, a full paint must not walk the fragments for them.
+    if !mask.intersects(DebugOverlays::LAYOUT.union(DebugOverlays::LAYOUT_ALL)) {
+        return;
+    }
     let hovered = mask
         .contains(DebugOverlays::LAYOUT)
         .then(|| mirror.deepest_hovered())
@@ -99,6 +110,8 @@ pub(crate) fn build(
         slot += 1;
     };
     for paint in fragments {
+        #[cfg(test)]
+        VISITED.with(|visited| visited.set(visited.get() + 1));
         let fragment = paint.fragment;
         if !boxes(fragment.kind) {
             continue;
