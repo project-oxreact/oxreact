@@ -300,7 +300,12 @@ function hide(
 
 // Hooks from document.ts ----------------------------------------------------
 
-popoverHooks.attributeChanged = (element: HTMLElement): void => {
+popoverHooks.attributeChanged = (element: HTMLElement, name: string): void => {
+  if (name === "popovertarget") {
+    // Setting or removing the attribute undoes an element given to popoverTargetElement.
+    explicitTargets.delete(element);
+    return;
+  }
   const state = stateOf(element);
   const next = typeOfAttribute(element);
   if (next === state.type) return;
@@ -504,10 +509,10 @@ for (const type of [HTMLButtonElement, HTMLInputElement]) {
       if (value !== null && !implementsNode(value, Element)) {
         throw new TypeError("Failed to set the 'popoverTargetElement' property on 'HTMLElement': The provided value is not of type 'Element'.");
       }
-      explicitTargets.set(this, value as Element | null);
-      // The content attribute stays; the explicit element wins until it is set again.
+      // The attribute changes first, which forgets the old element; then the new one is remembered.
       if (value === null) this.removeAttribute("popovertarget");
       else this.setAttribute("popovertarget", "");
+      explicitTargets.set(this, value as Element | null);
     },
   });
   define(type.prototype, "popoverTargetAction", {

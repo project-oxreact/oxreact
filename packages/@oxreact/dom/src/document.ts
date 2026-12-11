@@ -1440,8 +1440,8 @@ export const popoverHooks = {
   closeRequest(_document: Document): void {},
   /** A trusted primary pointer press or release was dispatched. */
   pointer(_document: Document, _type: "pointerdown" | "pointerup", _target: Node): void {},
-  /** The `popover` attribute of an element changed. */
-  attributeChanged(_element: HTMLElement): void {},
+  /** The `popover` or `popovertarget` attribute of an element changed. */
+  attributeChanged(_element: HTMLElement, _name: string): void {},
   /** A dialog is about to open as a modal: a showing popover dialog cannot, and the auto popovers close. */
   modalOpening(_dialog: HTMLDialogElement): void {},
 };
@@ -2125,7 +2125,7 @@ export class HTMLElement extends Element {
   }
 
   [attributeChanged](name: string, _oldValue?: string | null): void {
-    if (name === "popover") popoverHooks.attributeChanged(this);
+    if (name === "popover" || name === "popovertarget") popoverHooks.attributeChanged(this, name);
     if (name === "contenteditable") {
       const parent = this.parentElement;
       updateEditability(this, parent !== null && !!nodeState(parent).editable);

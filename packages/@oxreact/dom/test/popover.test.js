@@ -334,3 +334,27 @@ test("ToggleEvent.source is retargeted for each listener and keeps the outermost
   assert.equal(inside.source, host, "also when the event never left the shadow tree");
   assert.equal(new global.ToggleEvent("toggle", { source }).source, source, "an event never dispatched keeps its source");
 });
+
+test("changing or removing popovertarget forgets the element popoverTargetElement was given", () => {
+  const { make, document } = page();
+  const popover = make({ popover: "manual", id: "p" });
+  const other = make({ popover: "manual", id: "q" });
+  const button = make({}, document.body, "button");
+  button.popoverTargetElement = popover;
+  assert.equal(button.getAttribute("popovertarget"), "");
+  assert.equal(button.popoverTargetElement, popover);
+  button.removeAttribute("popovertarget");
+  assert.equal(button.popoverTargetElement, null, "removing the attribute removes the element");
+
+  button.popoverTargetElement = popover;
+  button.setAttribute("popovertarget", "q");
+  assert.equal(button.popoverTargetElement, other, "setting the attribute names a new target by id");
+  button.click();
+  assert.equal(other.togglePopover(), false, "and the new one is what the button opened");
+  assert.equal(popover.togglePopover(), true);
+  popover.hidePopover();
+
+  button.popoverTargetElement = popover;
+  button.popoverTargetElement = popover;
+  assert.equal(button.popoverTargetElement, popover, "assigning twice is not a change to the attribute");
+});

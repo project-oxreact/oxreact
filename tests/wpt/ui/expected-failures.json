@@ -377,7 +377,6 @@
     "html/semantics/popovers/popover-top-layer-nesting.html::Top layer inside of nested element with dialog": "Open, not yet investigated: assert_equals: Incorrect behavior expected true but got false",
     "html/semantics/popovers/popover-top-layer-nesting.html::Top layer inside of nested element with fullscreen": "Element fullscreen is not implemented: requestFullscreen throws for anything but the document element.",
     "html/semantics/popovers/popover-types-with-hints.html": "document.currentScript is not implemented, which the page uses to find its elements.",
-    "html/semantics/popovers/popovertarget-disabled-fieldset.html::Disabled fieldset ancestor should prevent popovertarget/command behavior.": "The command and commandfor invoker attributes are not implemented.",
-    "html/semantics/popovers/popovertarget-reflection.html::Element attribute reflection of popoverTargetElement/popovertarget should be kept in sync.": "Removing the popovertarget attribute does not clear popoverTargetElement."
+    "html/semantics/popovers/popovertarget-disabled-fieldset.html::Disabled fieldset ancestor should prevent popovertarget/command behavior.": "The command and commandfor invoker attributes are not implemented."
   }
 }
