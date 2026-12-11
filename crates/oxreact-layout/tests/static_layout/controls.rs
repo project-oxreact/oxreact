@@ -1317,7 +1317,8 @@ fn accessible_preedit_uses_visual_caret_and_committed_source_offsets() {
             },
             true,
         );
-        let selected = consumer.state().focus().unwrap().text_selection().unwrap();
+        let field = consumer.state().focus().unwrap();
+        let selected = field.text_selection().unwrap();
         if preedit.is_empty() {
             assert_eq!(selected.text(), "😀");
         } else {
