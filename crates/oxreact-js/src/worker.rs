@@ -374,7 +374,7 @@ impl Spawn {
             inbox,
             commands,
         } = self;
-        let mut isolate = v8::Isolate::new(crate::isolate_params());
+        let mut isolate = crate::crash::new_isolate(crate::isolate_params());
         crate::errors::install_isolate(&mut isolate);
         if control.attach(isolate.thread_safe_handle()).is_ok() {
             let inspector = if let Some(registry) = &sources.inspector_registry {

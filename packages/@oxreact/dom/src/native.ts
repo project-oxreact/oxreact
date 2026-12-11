@@ -14,6 +14,7 @@ import { DOMException } from "./events.js";
 import { getRegisteredUpdater } from "./updater.js";
 
 type NativeHost = {
+  crashReportRequest?: (id: number, json: string) => void;
   shortcutAvailable?: () => boolean;
   shortcutRequest?: (id: number, json: string) => void;
   trayAvailable?: () => boolean;
@@ -79,7 +80,8 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
   const windowRequest = windowRequests.get(global);
   const invokeBinding = host.nativeInvoke;
   const updater = getRegisteredUpdater(global);
-  if (windowRequest === undefined && invokeBinding === undefined && updater === undefined) return undefined;
+  const crashRequest = host.crashReportRequest;
+  if (!crashRequest && windowRequest === undefined && invokeBinding === undefined && updater === undefined) return undefined;
   const report = (error: unknown) => {
     const reportError = global.reportError as ((error: unknown) => void) | undefined;
     if (reportError !== undefined) reportError(error);
@@ -129,6 +131,12 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
     ? installGlobalShortcut(capabilities, host.shortcutAvailable, command => call(command, host.shortcutRequest!), report) : undefined;
   const api = Object.freeze({
     __proto__: capabilities,
+    ...(crashRequest && {crashReporter: Object.freeze({
+      pending: () => call({op: "pending"}, crashRequest),
+      directory: () => call({op: "directory"}, crashRequest),
+      acknowledge: (id: string | string[]) => call({op: "acknowledge", ids: Array.isArray(id) ? id : [id]}, crashRequest).then(() => undefined),
+      setExtra: (key: string, value: string | null) => call({op: "setExtra", key, value}, crashRequest).then(() => undefined),
+    })}),
     ...activation?.api,
     ...(host.windowState && host.labeledWindow && {
       windowState: Object.freeze({

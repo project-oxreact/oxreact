@@ -28,6 +28,7 @@ use crate::{
     context_slots::ContextSlots,
 };
 
+mod crashes;
 mod notifications;
 mod shortcuts;
 mod tray;
@@ -112,7 +113,12 @@ pub(crate) fn install(
     dispatcher: Option<Arc<dyn NativeDispatcher>>,
     window: Option<Arc<dyn oxreact_types::host::WindowContext>>,
 ) -> Option<()> {
-    if dispatcher.is_none() && window.is_none() {
+    let reports = oxreact_native::crash::current().is_some();
+    if reports {
+        let command = v8::Function::new(scope, crashes::command)?;
+        set(scope, host, "crashReportRequest", command.into())?;
+    }
+    if !reports && dispatcher.is_none() && window.is_none() {
         return Some(());
     }
     let inbox = Arc::new(Inbox::default());
