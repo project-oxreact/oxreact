@@ -34,37 +34,55 @@ struct ClientConn {
 
 impl ClientConn {
     fn recv(&mut self, handler: &dyn crate::ServerHandler) -> Option<(u32, Vec<u8>)> {
-        use std::io::IoSliceMut;
-
-        let mut hdr_buf = [0u8; std::mem::size_of::<Header>()];
-        cfg_if::cfg_if! {
-            if #[cfg(any(target_os = "linux", target_os = "android"))] {
-                let len = self.socket.0.peek(&mut hdr_buf).ok()?;
-            } else {
-                let len = self.socket.peek(&mut hdr_buf).ok()?;
-            }
-        }
-
-        if len == 0 {
+        let mut bytes = [0; std::mem::size_of::<Header>()];
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if self.socket.0.peek(&mut bytes).ok()? != bytes.len() {
             return None;
         }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let deadline = Instant::now() + Duration::from_secs(3);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        super::read_stream(&self.socket, &mut bytes, deadline).ok()?;
 
-        let header = Header::from_bytes(&hdr_buf)?;
-
-        if header.size == 0 {
-            self.socket.recv(&mut hdr_buf).ok()?;
-            Some((header.kind, Vec::new()))
-        } else {
-            let mut buffer = handler.message_alloc();
-
-            buffer.resize(header.size as usize, 0);
-
-            self.socket
-                .recv_vectored(&mut [IoSliceMut::new(&mut hdr_buf), IoSliceMut::new(&mut buffer)])
-                .ok()?;
-
-            Some((header.kind, buffer))
+        let header = Header::from_bytes(&bytes)?;
+        let size = header.size as usize;
+        if size > super::MAX_FRAME_BYTES {
+            return None;
         }
+        let mut body = handler.message_alloc();
+        body.clear();
+        body.try_reserve_exact(size).ok()?;
+        body.resize(size, 0);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::io::IoSliceMut;
+            let (n, truncated) = self
+                .socket
+                .recv_vectored(&mut [IoSliceMut::new(&mut bytes), IoSliceMut::new(&mut body)])
+                .ok()?;
+            if truncated || n != bytes.len() + size {
+                return None;
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        super::read_stream(&self.socket, &mut body, deadline).ok()?;
+        Some((header.kind, body))
+    }
+
+    fn reply(&self, bytes: &[u8]) -> std::io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            if self.socket.send(bytes)? != bytes.len() {
+                return Err(ErrorKind::WriteZero.into());
+            }
+            Ok(())
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        super::write_stream(
+            &self.socket,
+            &mut [std::io::IoSlice::new(bytes)],
+            Instant::now() + Duration::from_secs(3),
+        )
     }
 }
 
@@ -245,6 +263,8 @@ impl Server {
                 if event.key == 0 {
                     match polling.listener.accept_unix_addr() {
                         Ok((accepted, _addr)) => {
+                            #[cfg(any(target_os = "windows", target_os = "macos"))]
+                            socket2::SockRef::from(&accepted).set_nonblocking(false)?;
                             let key = id;
                             id += 1;
 
@@ -285,7 +305,7 @@ impl Server {
                                     let pid: u32 = buffer.pread(0)?;
                                     polling.clients[pos].pid = Some(pid);
 
-                                    if let Err(err) = polling.clients[pos].socket.send(&[1]) {
+                                    if let Err(err) = polling.clients[pos].reply(&[1]) {
                                         log::error!("failed to send ack: {err}");
                                     }
 
@@ -349,7 +369,7 @@ impl Server {
                                         size: publication as u32,
                                     };
 
-                                    if let Err(err) = cc.socket.send(ack.as_bytes()) {
+                                    if let Err(err) = cc.reply(ack.as_bytes()) {
                                         log::error!("failed to send ack: {err}");
                                     }
 
@@ -368,7 +388,7 @@ impl Server {
                                 size: 0,
                             };
 
-                            if let Err(err) = polling.clients[pos].socket.send(pong.as_bytes()) {
+                            if let Err(err) = polling.clients[pos].reply(pong.as_bytes()) {
                                 log::error!("failed to send PONG: {err}");
 
                                 let cc = polling.clients.swap_remove(pos);
@@ -378,7 +398,7 @@ impl Server {
                             }
                         }
                         Some((super::PONG, _buffer)) => None,
-                        Some((kind, buffer)) => {
+                        Some((kind, buffer)) if kind >= super::USER => {
                             handler.on_message(
                                 kind - super::USER, /* give the user back the original code they specified */
                                 buffer,
@@ -391,7 +411,7 @@ impl Server {
 
                             None
                         }
-                        None => {
+                        _ => {
                             log::debug!("client closed socket {pos}");
                             let cc = polling.clients.swap_remove(pos);
                             Some(cc.socket)
@@ -464,6 +484,8 @@ impl Server {
                 let mut writer =
                     minidump_writer::minidump_writer::MinidumpWriterConfig::new(crash_context.inner.pid, crash_context.inner.tid);
 
+                #[cfg(target_os = "linux")]
+                writer.use_kernel_owned_stops();
                 writer.set_minidump_size_limit(64 * 1024 * 1024);
                 writer.set_crash_context(crash_context);
                 let result = writer.write(&mut minidump_file);
@@ -516,7 +538,8 @@ impl Server {
                 .ok_or(Error::UnknownClientPid)?;
             let cc = clients.swap_remove(pos);
 
-            let (action, publication) = match Self::handle_crash_request(rcc.crash_context, handler) {
+            let (action, publication) = match Self::handle_crash_request(rcc.crash_context, handler)
+            {
                 Err(err) => {
                     log::error!("failed to capture minidump: {err}");
                     (LoopAction::Continue, crate::Publication::Failed)
@@ -527,7 +550,10 @@ impl Server {
                 }
             };
 
-            if let Err(err) = rcc.acker.send_ack(publication as u32, Some(Duration::from_secs(2))) {
+            if let Err(err) = rcc
+                .acker
+                .send_ack(publication as u32, Some(Duration::from_secs(2)))
+            {
                 log::error!("failed to send ack: {err}");
             }
 

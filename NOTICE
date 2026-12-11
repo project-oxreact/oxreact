@@ -79,6 +79,8 @@ decompressor and stock System plug-in. The included assembly uses the MIT
 licence. The installer-specific notices and upstream version are in
 crates/oxreact-cli/src/nsis/NOTICE.txt and the installed THIRD_PARTY_NOTICES.txt.
 
+crash-context 0.8.1 is vendored from https://github.com/rust-minidump/minidump-writer at 9713424017888450417f75386a5887277af1de3a. Its licence is MIT OR Apache-2.0. See vendor/crash-context/PATCHES.md for local changes.
+
 minidumper 0.11.0 is vendored from https://github.com/EmbarkStudios/crash-handling at 171a88b5a914ffff8607cbe8763d8c4dd59fbd02. Its licence is MIT OR Apache-2.0. See vendor/minidumper/PATCHES.md for local changes.
 
 crash-handler 0.8.1 is vendored from https://github.com/EmbarkStudios/crash-handling at e7d506770aaf25ad3896a830fcd7f8110526f3f1. Its licence is MIT OR Apache-2.0. See vendor/crash-handler/PATCHES.md for local changes.

@@ -1095,8 +1095,6 @@ dependencies = [
 [[package]]
 name = "crash-context"
 version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1dcda9a2d5728c8230b540c9857ae9f8847d0d1b5951c50f6c766d63e0662eeb"
 dependencies = [
  "cfg-if",
  "libc",
@@ -2955,6 +2953,7 @@ dependencies = [
  "mach2",
  "memmap2",
  "minidump-common",
+ "nix",
  "process-backend",
  "procfs-core",
  "scroll",
@@ -2972,6 +2971,7 @@ dependencies = [
  "libc",
  "log",
  "minidump-writer",
+ "nix",
  "parking_lot",
  "polling",
  "scroll",
@@ -3174,6 +3174,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

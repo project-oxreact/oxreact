@@ -100,7 +100,10 @@ impl ProcessInspector {
         match &self.backend {
             Backend::Local { backend, .. } => backend
                 .read_file(&c_path)
-                .map(FileReader::Local)
+                .map(|reader| FileReader {
+                    reader,
+                    remaining: crate::mem_writer::MAX_DUMP_BYTES,
+                })
                 .map_err(Error::Local),
         }
     }
@@ -164,16 +167,24 @@ impl ProcessInspector {
 }
 
 #[derive(Debug)]
-pub enum FileReader {
-    Local(local::FileReader),
+pub struct FileReader {
+    reader: local::FileReader,
+    remaining: usize,
 }
 
 impl io::Read for FileReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Local(l) => l.read(buf).map_err(Error::Local),
-        }
-        .map_err(io::Error::other)
+        let end = buf.len().min(self.remaining.saturating_add(1));
+        let n = self
+            .reader
+            .read(&mut buf[..end])
+            .map_err(Error::Local)
+            .map_err(io::Error::other)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(n)
+            .ok_or_else(|| io::Error::other("procfs file exceeds capture budget"))?;
+        Ok(n)
     }
 }
 

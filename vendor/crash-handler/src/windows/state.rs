@@ -63,6 +63,22 @@ type _invalid_parameter_handler = unsafe extern "C" fn(
 );
 type _purecall_handler = unsafe extern "C" fn();
 
+// AutoHandler also temporarily replaces the filters during dispatch. A nested
+// exception on that thread must reach the OS before touching HANDLER.
+static DISPATCH: parking_lot::ReentrantMutex<()> = parking_lot::const_reentrant_mutex(());
+static TRANSITION: parking_lot::RwLock<()> = parking_lot::const_rwlock(());
+
+fn enter_dispatch() -> Option<(
+    parking_lot::RwLockReadGuard<'static, ()>,
+    parking_lot::ReentrantMutexGuard<'static, ()>,
+)> {
+    let stable = TRANSITION.try_read()?;
+    if DISPATCH.is_owned_by_current_thread() {
+        return None;
+    }
+    Some((stable, DISPATCH.lock()))
+}
+
 pub(super) static HANDLER: parking_lot::Mutex<Option<HandlerInner>> =
     parking_lot::const_mutex(None);
 
@@ -130,6 +146,7 @@ impl Drop for HandlerInner {
 }
 
 pub(super) fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<(), Error> {
+    let _transition = TRANSITION.write();
     let mut lock = HANDLER.lock();
 
     if lock.is_some() {
@@ -141,12 +158,16 @@ pub(super) fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<(), Error> 
 }
 
 pub(super) fn detach() {
+    let _transition = TRANSITION.write();
     let mut lock = HANDLER.lock();
     // The previous handlers are restored on drop
     lock.take();
 }
 
 pub(super) unsafe fn simulate_exception(exception_code: Option<i32>) -> crate::CrashEventResult {
+    let Some(_active) = enter_dispatch() else {
+        return crate::CrashEventResult::Handled(false);
+    };
     let lock = HANDLER.lock();
     if let Some(handler) = &*lock {
         unsafe {
@@ -242,8 +263,10 @@ pub(super) unsafe extern "system" fn handle_exception(
     except_info: *const crash_context::EXCEPTION_POINTERS,
 ) -> i32 {
     let _jump = unsafe {
-        let lock = HANDLER.lock();
-        if let Some(current_handler) = AutoHandler::new(lock) {
+        let Some(_active) = enter_dispatch() else {
+            return EXCEPTION_CONTINUE_SEARCH;
+        };
+        if let Some(current_handler) = AutoHandler::new(HANDLER.lock()) {
             let code = (*(*except_info).ExceptionRecord).ExceptionCode;
 
             match current_handler.user_handler.on_crash(&crate::CrashContext {
@@ -324,8 +347,10 @@ unsafe extern "C" fn handle_invalid_parameter(
     reserved: usize,
 ) {
     let _jump = unsafe {
-        let lock = HANDLER.lock();
-        if let Some(current_handler) = AutoHandler::new(lock) {
+        let Some(_active) = enter_dispatch() else {
+            _invoke_watson()
+        };
+        if let Some(current_handler) = AutoHandler::new(HANDLER.lock()) {
             // Make up an exception record for the current thread and CPU context
             // to make it possible for the crash processor to classify these
             // as do regular crashes, and to make it humane for developers to
@@ -401,8 +426,10 @@ unsafe extern "C" fn handle_invalid_parameter(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn handle_pure_virtual_call() {
     let _jump = unsafe {
-        let lock = HANDLER.lock();
-        if let Some(current_handler) = AutoHandler::new(lock) {
+        let Some(_active) = enter_dispatch() else {
+            return;
+        };
+        if let Some(current_handler) = AutoHandler::new(HANDLER.lock()) {
             // Make up an exception record for the current thread and CPU context
             // to make it possible for the crash processor to classify these
             // as do regular crashes, and to make it humane for developers to
@@ -459,4 +486,15 @@ unsafe extern "C" fn handle_pure_virtual_call() {
     unsafe {
         super::jmp::longjmp(_jump.0, _jump.1)
     };
+}
+
+#[test]
+fn exception_during_filter_registration_continues_search() {
+    let _transition = TRANSITION.write();
+    let _registration = HANDLER.lock();
+    assert!(enter_dispatch().is_none());
+    drop(_registration);
+    drop(_transition);
+    let _callback = enter_dispatch().unwrap();
+    assert!(enter_dispatch().is_none());
 }

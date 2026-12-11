@@ -79,6 +79,10 @@ name = "invalid_param"
 path = "tests/invalid_param.rs"
 
 [[test]]
+name = "mac_ports"
+path = "tests/mac_ports.rs"
+
+[[test]]
 name = "purecall"
 path = "tests/purecall.rs"
 

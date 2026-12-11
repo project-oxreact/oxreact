@@ -76,13 +76,12 @@ struct AllocatedPort {
 impl Drop for AllocatedPort {
     fn drop(&mut self) {
         unsafe {
-            mp::mach_port_deallocate(mach_task_self(), self.port);
+            mp::mach_port_destroy(mach_task_self(), self.port);
         }
     }
 }
 
 pub(super) struct HandlerInner {
-    pub(super) crash_event: Box<dyn crate::CrashEvent>,
     handler_port: AllocatedPort,
     user_signal: UserSignal,
     handler_thread: std::thread::JoinHandle<()>,
@@ -100,32 +99,31 @@ impl HandlerInner {
 
             let current_task = mach_task_self();
 
-            // Restore the previous ports
+            let mut result = Ok(());
             for pp in &self.previous.ports[..self.previous.count] {
-                kern_ret(|| {
+                if let Err(error) = kern_ret(|| {
                     task_set_exception_ports(current_task, pp.mask, pp.port, pp.behavior, pp.flavor)
-                })?;
+                }) {
+                    result = Err(error);
+                }
+                // task_swap_exception_ports returned an owned send reference.
+                if pp.port != MACH_PORT_NULL {
+                    mp::mach_port_deallocate(current_task, pp.port);
+                }
             }
+            result
         }
-
-        Ok(())
     }
 
     /// SAFETY: syscalls
-    unsafe fn shutdown(self, is_handler_thread: bool) -> Result<(), Error> {
+    unsafe fn shutdown(self) -> Result<(), Error> {
         unsafe {
-            self.uninstall()?;
-
             let mut exc_msg: UserException = mem::zeroed();
+            exc_msg.header.msgh_bits = msg::MACH_MSG_TYPE_COPY_SEND;
             exc_msg.header.msgh_id = MessageIds::Shutdown as i32;
 
             if self.send_message(exc_msg) {
-                // We don't really care if there was some error in the thread, note
-                // that we check the thread in case we're being uninstalled from
-                // the handler thread itself
-                if !is_handler_thread {
-                    let _res = self.handler_thread.join();
-                }
+                let _ = self.handler_thread.join();
             }
         }
 
@@ -139,7 +137,7 @@ impl HandlerInner {
             msg.header.msgh_remote_port = self.handler_port.port;
 
             // Reset the condition variable in case a user signal was already raised
-            {
+            if msg.header.msgh_id == MessageIds::SignalCrash as i32 {
                 let (lock, _cvar) = &*self.user_signal;
                 *lock.lock() = None;
             }
@@ -173,9 +171,6 @@ impl HandlerInner {
         }
     }
 }
-
-/// The thread that is actually handling the exception port.
-static HANDLER_THREAD: parking_lot::Mutex<Option<mach_port_t>> = parking_lot::const_mutex(None);
 
 /// Creates a new `mach_port` and installs it as the new task (process) exception
 /// port so that any exceptions not handled by a thread specific exception port
@@ -280,16 +275,9 @@ pub(super) fn attach(crash_event: Box<dyn crate::CrashEvent>) -> Result<(), Erro
 
         // Spawn a thread that will handle the actual exception/user messages sent
         // to the exception port we've just created
-        let handler_thread = std::thread::spawn(move || {
-            *HANDLER_THREAD.lock() = Some(mach_thread_self());
-
-            exception_handler(port, us);
-
-            *HANDLER_THREAD.lock() = None;
-        });
+        let handler_thread = std::thread::spawn(move || exception_handler(port, us, crash_event));
 
         *lock = Some(HandlerInner {
-            crash_event,
             handler_port,
             user_signal,
             handler_thread,
@@ -301,13 +289,16 @@ pub(super) fn attach(crash_event: Box<dyn crate::CrashEvent>) -> Result<(), Erro
     Ok(())
 }
 
-pub(super) fn detach(is_handler_thread: bool) {
-    let mut lock = HANDLER.write();
-    if let Some(handler) = lock.take() {
-        // user can't really do anything if something fails at this point, but
-        // should have a clean way of surfacing the error happened
-        // SAFETY: syscalls
-        let _result = unsafe { handler.shutdown(is_handler_thread) };
+pub(super) fn detach() {
+    let mut registration = HANDLER.write();
+    if let Some(handler) = registration.take() {
+        // SAFETY: restore this generation's exception ports before publishing
+        // the empty slot. Its thread owns the callback until its queue drains.
+        unsafe {
+            let _ = handler.uninstall();
+            drop(registration);
+            let _ = handler.shutdown();
+        }
     }
 }
 
@@ -326,7 +317,9 @@ const FLAG_HAS_EXCEPTION: u32 = 0x1;
 const FLAG_HAS_SUBCODE: u32 = 0x2;
 
 pub(super) fn simulate_exception(info: Option<crash_context::ExceptionInfo>) -> bool {
-    let lock = HANDLER.read();
+    let Some(lock) = HANDLER.try_write() else {
+        return false;
+    };
     if let Some(handler) = &*lock {
         // SAFETY: ExceptionMessage is POD and send_message is syscalls
         unsafe {
@@ -376,20 +369,14 @@ pub(super) fn simulate_exception(info: Option<crash_context::ExceptionInfo>) -> 
     }
 }
 
-#[inline]
-fn call_user_callback(cc: &crash_context::CrashContext) -> CrashEventResult {
-    let lock = HANDLER.read();
-    if let Some(handler) = &*lock {
-        handler.crash_event.on_crash(cc)
-    } else {
-        CrashEventResult::Handled(false)
-    }
-}
-
 /// Message loop thread. Simply waits for messages to the port, which will either
 /// be exceptions sent by the kernel, or messages sent by the exception handler
 /// that this message loop is servicing.
-unsafe fn exception_handler(port: mach_port_t, us: UserSignal) {
+unsafe fn exception_handler(
+    port: mach_port_t,
+    us: UserSignal,
+    callback: Box<dyn crate::CrashEvent>,
+) {
     unsafe {
         let mut request: ExceptionMessage = mem::zeroed();
 
@@ -445,19 +432,11 @@ unsafe fn exception_handler(port: mach_port_t, us: UserSignal) {
                                 exception: Some(exc_info),
                             };
 
-                            let ret_code =
-                                if let CrashEventResult::Handled(true) = call_user_callback(&cc) {
-                                    KERN_SUCCESS
-                                } else {
-                                    mach2::kern_return::KERN_FAILURE
-                                };
-
-                            // Restores the previous exception ports, in most cases
-                            // this will be the default for the OS, which will kill this
-                            // process when we reply that we've handled the exception
-                            detach(true);
-
-                            ret_code
+                            callback.on_crash(&cc);
+                            // Dispatch this fatal exception onward. Retrying the
+                            // fault would require changing this task's ports
+                            // while their owner may itself be the faulting thread.
+                            mach2::kern_return::KERN_FAILURE
                         } else {
                             KERN_SUCCESS
                         }
@@ -522,7 +501,7 @@ unsafe fn exception_handler(port: mach_port_t, us: UserSignal) {
                             exception,
                         };
 
-                        call_user_callback(&cc)
+                        callback.on_crash(&cc)
                     };
 
                     {
@@ -798,4 +777,11 @@ mod test {
             task
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn abort_during_registration_uses_native_disposition() {
+    let _transition = HANDLER.write();
+    assert!(!simulate_exception(None));
 }

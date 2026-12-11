@@ -25,7 +25,10 @@ const SIG_STACK_SIZE: usize = get_stack_size();
 pub(crate) const SI_USER: i32 = 0;
 
 struct StackSave {
-    old: Option<libc::stack_t>,
+    old: libc::stack_t,
+    mapping: *mut libc::c_void,
+    mapping_len: usize,
+    owner: rustix::thread::Pid,
     new: libc::stack_t,
 }
 
@@ -97,7 +100,10 @@ pub unsafe fn install_sigaltstack() -> Result<(), Error> {
         );
 
         *STACK_SAVE.lock() = Some(StackSave {
-            old: (old_stack.ss_flags & libc::SS_DISABLE != 0).then_some(old_stack),
+            old: old_stack,
+            mapping: ptr,
+            mapping_len: alloc_size,
+            owner: gettid(),
             new: new_stack,
         });
 
@@ -117,23 +123,17 @@ pub unsafe fn restore_sigaltstack() {
                 return;
             }
 
-            if current_stack.ss_sp == ss.new.ss_sp {
-                if let Some(old) = ss.old {
-                    // Restore the old alt stack if there was one
-                    if libc::sigaltstack(&old, ptr::null_mut()) == -1 {
-                        return;
-                    }
-                } else {
-                    // Restore to the default alt stack otherwise
-                    let mut disable: libc::stack_t = mem::zeroed();
-                    disable.ss_flags = libc::SS_DISABLE;
-                    if libc::sigaltstack(&disable, ptr::null_mut()) == -1 {
-                        return;
-                    }
-                }
+            // sigaltstack is per-thread. Never unmap another thread's live stack.
+            if ss.owner != gettid() {
+                return;
+            }
+            if current_stack.ss_sp == ss.new.ss_sp
+                && libc::sigaltstack(&ss.old, ptr::null_mut()) == -1
+            {
+                return;
             }
 
-            let r = libc::munmap(ss.new.ss_sp, ss.new.ss_size);
+            let r = libc::munmap(ss.mapping, ss.mapping_len);
             debug_assert_eq!(r, 0, "munmap failed during thread shutdown");
             *ssl = None;
         }
@@ -260,7 +260,10 @@ pub unsafe fn install_handlers() {
     }
 }
 
-pub(super) fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<(), Error> {
+pub(super) fn attach(
+    on_crash: Box<dyn crate::CrashEvent>,
+    dump_process: Option<u32>,
+) -> Result<(), Error> {
     let mut registration = registration().ok_or(Error::HandlerAlreadyInstalled)?;
     if registration.handler.is_some() {
         return Err(Error::HandlerAlreadyInstalled);
@@ -272,7 +275,10 @@ pub(super) fn attach(on_crash: Box<dyn crate::CrashEvent>) -> Result<(), Error> 
         install_handlers();
     }
 
-    *registration.handler = Some(HandlerInner::new(on_crash));
+    *registration.handler = Some(HandlerInner {
+        handler: on_crash,
+        dump_process,
+    });
 
     Ok(())
 }
@@ -465,13 +471,6 @@ pub(super) struct HandlerInner {
 
 impl HandlerInner {
     #[inline]
-    pub(super) fn new(handler: Box<dyn crate::CrashEvent>) -> Self {
-        Self {
-            handler,
-            dump_process: None,
-        }
-    }
-
     pub(super) unsafe fn handle_signal(
         &self,
         info: &mut libc::siginfo_t,

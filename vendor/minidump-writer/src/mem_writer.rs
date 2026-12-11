@@ -59,15 +59,35 @@ impl Buffer {
     }
 
     fn end(&mut self, start: usize, len: usize) -> Result<usize, scroll::Error> {
-        if !self.exceeded && let Some(end) = start.checked_add(len).filter(|end| *end <= self.limit) {
+        if !self.exceeded
+            && let Some(end) = start.checked_add(len).filter(|end| *end <= self.limit)
+        {
             if end > self.inner.capacity() {
-                let capacity = self.inner.capacity().saturating_mul(2).max(end).min(self.limit);
-                self.inner.reserve_exact(capacity - self.inner.len());
+                let capacity = self
+                    .inner
+                    .capacity()
+                    .saturating_mul(2)
+                    .max(end)
+                    .min(self.limit);
+                if self
+                    .inner
+                    .try_reserve_exact(capacity - self.inner.len())
+                    .is_err()
+                {
+                    self.exceeded = true;
+                    return Err(scroll::Error::BadInput {
+                        size: len,
+                        msg: "minidump allocation failed",
+                    });
+                }
             }
             Ok(end)
         } else {
             self.exceeded = true;
-            Err(scroll::Error::BadInput { size: len, msg: "minidump exceeds capture budget" })
+            Err(scroll::Error::BadInput {
+                size: len,
+                msg: "minidump exceeds capture budget",
+            })
         }
     }
 
@@ -100,6 +120,44 @@ impl Buffer {
 
         let dst = &mut self.inner[offset..offset + to_write];
         val.try_into_ctx(dst, scroll::Endian::Little)
+    }
+
+    /// Reserve the final output range before requesting any remote memory.
+    pub(crate) fn output_range(&mut self, size: usize) -> WriteResult<&mut [u8]> {
+        let start = self.reserve(1, size)?;
+        Ok(&mut self.inner[start..])
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn read_stack(
+        &mut self,
+        size: usize,
+        mut read: impl FnMut(usize, &mut [u8]) -> std::io::Result<usize>,
+    ) -> WriteResult<&mut [u8]> {
+        let start = self.inner.len();
+        let mut copied = 0;
+        while copied < size {
+            let remaining = self.limit - self.inner.len();
+            let chunk = (size - copied).min(64 * 1024).min(remaining.max(1));
+            let dst = self.output_range(chunk)?;
+            let n = match read(copied, dst) {
+                Ok(n) => n,
+                // A coalesced mapping may reach an unreadable guard. Keep the
+                // readable prefix, as a single process_vm_readv would.
+                Err(_) if copied != 0 => 0,
+                Err(e) => return Err(e.into()),
+            };
+            copied += n;
+            if n < chunk {
+                self.truncate(start + copied);
+                break;
+            }
+        }
+        Ok(&mut self.inner[start..])
+    }
+
+    pub(crate) fn truncate(&mut self, size: usize) {
+        self.inner.truncate(size);
     }
 
     #[inline]
@@ -319,4 +377,31 @@ fn rejects_oversize_minidumps_before_growing_the_buffer() {
     let mut buffer = Buffer::with_capacity(0);
     assert!(buffer.reserve(usize::MAX, 2).is_err());
     assert!(buffer.is_empty());
+}
+
+#[test]
+fn oversized_source_is_rejected_before_a_remote_read() {
+    let mut buffer = Buffer::with_capacity(0);
+    buffer.limit = 10;
+    buffer.write_all(&[1; 4]);
+    assert!(buffer.output_range(7).is_err());
+    assert_eq!(buffer.len(), 4);
+    assert!(buffer.exceeded);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn coalesced_stack_only_consumes_its_readable_prefix() {
+    let mut buffer = Buffer::with_capacity(0);
+    buffer.limit = 2048;
+    let bytes = buffer
+        .read_stack(usize::MAX, |offset, dst| {
+            assert_eq!(offset, 0);
+            assert_eq!(dst.len(), 2048);
+            dst[..4].copy_from_slice(b"data");
+            Ok(4)
+        })
+        .unwrap();
+    assert_eq!(bytes, b"data");
+    assert!(!buffer.exceeded);
 }

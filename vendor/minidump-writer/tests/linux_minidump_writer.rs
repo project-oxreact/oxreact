@@ -205,11 +205,6 @@ contextual_test! {
         let _: MinidumpSystemInfo = dump.get_stream().expect("Couldn't find MinidumpSystemInfo");
 
         macro_rules! raw {
-            (get $kind:ident) => {{
-                dump
-                    .get_raw_stream($kind as u32)
-                    .expect(concat!("Couldn't find ", stringify!($kind)))
-            }};
             ($kind:ident) => {
                 let _ = dump
                     .get_raw_stream($kind as u32)
@@ -221,10 +216,9 @@ contextual_test! {
         raw!(LinuxProcStatus);
         raw!(LinuxLsbRelease);
 
-        let cmd_line = raw!(get LinuxCmdLine);
-        assert!(std::str::from_utf8(cmd_line).expect("cmd line was not utf8").ends_with("\0spawn_mmap_wait\0"));
-
-        raw!(LinuxEnviron);
+        for private in [LinuxCmdLine, LinuxEnviron] {
+            assert!(matches!(dump.get_raw_stream(private as u32), Err(minidump::Error::StreamNotFound)));
+        }
         raw!(LinuxAuxv);
         raw!(LinuxMaps);
         raw!(LinuxDsoDebug);
@@ -805,4 +799,79 @@ fn memory_info_list_stream() {
     let dump = Minidump::read_path(tmpfile.path()).expect("failed to read minidump");
     let list: MinidumpMemoryInfoList = dump.get_stream().expect("no memory info list");
     assert!(list.iter().count() > 1);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn tracee_runs_after_writer_exits_without_cleanup() {
+    use std::{
+        fs, thread,
+        time::{Duration, Instant},
+    };
+    const CHILD: &str = "OX_TEST_TRACER_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let dir = std::path::PathBuf::from(dir);
+        let target = Command::new("sh")
+            .current_dir(&dir)
+            .args(["-c", "until test -f go; do sleep 0.02; done; touch resumed"])
+            .spawn()
+            .unwrap();
+        let tid = target.id() as i32;
+        fs::write(dir.join("tid"), tid.to_string()).unwrap();
+        let mut config = MinidumpWriterConfig::new(tid, tid);
+        config.use_kernel_owned_stops();
+        let writer = config
+            .build_for_testing(error_graph::strategy::DontCare)
+            .unwrap();
+        assert!(writer.threads.iter().any(|t| t.tid == tid));
+        std::process::exit(0);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let tracer = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tracee_runs_after_writer_exits_without_cleanup"])
+        .env(CHILD, dir.path())
+        .status()
+        .unwrap();
+    fs::write(dir.path().join("go"), "").unwrap();
+    let end = Instant::now() + Duration::from_secs(2);
+    while !dir.path().join("resumed").exists() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if !dir.path().join("resumed").exists() {
+        let tid = fs::read_to_string(dir.path().join("tid")).unwrap();
+        let _ = Command::new("kill").args(["-KILL", &tid]).status();
+        panic!("tracee did not resume after tracer exit");
+    }
+    assert!(tracer.success());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn context_owner_keeps_running_while_writer_holds_other_threads() {
+    let mut target = start_child_and_wait_for_threads(2);
+    let tid = target.id() as i32;
+    let mut config = MinidumpWriterConfig::new(tid, tid);
+    config.set_crash_context(get_crash_context(tid));
+    config.use_kernel_owned_stops();
+    let writer = config
+        .build_for_testing(error_graph::strategy::DontCare)
+        .unwrap();
+    let statuses: Vec<_> = writer
+        .threads
+        .iter()
+        .map(|t| {
+            let status =
+                std::fs::read_to_string(format!("/proc/{tid}/task/{}/status", t.tid)).unwrap();
+            let tracer = status
+                .lines()
+                .find_map(|l| l.strip_prefix("TracerPid:"))
+                .unwrap();
+            (t.tid, tracer.trim().parse::<u32>().unwrap())
+        })
+        .collect();
+    drop(writer);
+    target.kill().unwrap();
+    target.wait().unwrap();
+    assert!(statuses.contains(&(tid, 0)));
+    assert!(statuses.iter().any(|(t, tracer)| *t != tid && *tracer != 0));
 }

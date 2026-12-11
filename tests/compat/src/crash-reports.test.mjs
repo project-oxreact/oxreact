@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -36,6 +37,29 @@ test("the local crash store has no network feature dependencies", () => {
       /\b(?:oxreact_net|reqwest|hyper|ureq)::|\b(?:TcpStream|TcpListener|UdpSocket)\b/,
       source
     );
+  }
+});
+
+test("an incompatible owner header is rejected before the helper opens its endpoint", () => {
+  const token = randomBytes(16).toString("hex");
+  const base = process.platform === "win32" ? os.tmpdir() : "/tmp";
+  const dir = path.join(base, `oxc-${token}`);
+  fs.mkdirSync(dir, { mode: 0o700 });
+  try {
+    const input = JSON.stringify({
+      peer: { protocol: 0, image: "old-build" },
+      pid: process.pid, started_at: 0, directory: dir,
+      app: { name: "fixture", identifier: "test.peer", version: null },
+    }) + "\n";
+    const run = spawnSync(runtime, ["--crash-monitor", token], {
+      input, encoding: "utf8", timeout: 5000,
+    });
+    assert.ifError(run.error);
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /incompatible crash monitor protocol or image/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -276,6 +300,12 @@ test(
       await driver.nextPresented();
       await query(driver, `${api}.setExtra("channel","test")`);
       const pid = driver._child.pid;
+      if (process.platform === "darwin") {
+        const previous = await macMonitor(pid);
+        process.kill(previous.pid, "SIGTERM");
+        await macMonitor(pid, previous.pid);
+        assert.ok(!fs.existsSync(previous.endpoint), "old Mach helper endpoint was retired");
+      }
       const exit = once(driver._child, "exit", { signal: AbortSignal.timeout(15000) });
       void driver.request("crash.signal", {}, 10000).catch(() => {});
       const [code, signal] = await exit;
@@ -317,6 +347,23 @@ test(
   }
 );
 
+async function macMonitor(parent, previous = 0) {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", timeout: 2000 });
+    for (const row of rows.split("\n")) {
+      const child = row.match(/^\s*(\d+)\s+(\d+)\s+.* --crash-monitor ([0-9a-f]{32})$/);
+      if (!child || Number(child[2]) !== parent || Number(child[1]) === previous) continue;
+      const endpoint = `/tmp/oxc-${child[3]}`;
+      if (fs.existsSync(path.join(endpoint, "server", "annotations.json"))) {
+        return { pid: Number(child[1]), endpoint };
+      }
+    }
+    await delay(25);
+  }
+  assert.fail("macOS helper did not finish registration");
+}
+
 async function findMonitor(pid, previous = null) {
   const until = Date.now() + 8000;
   while (Date.now() < until) {
@@ -351,8 +398,11 @@ test("the runtime reaps and replaces a lost native monitor", {
   timeout: 30000,
 }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-monitor-replace-"));
+  const install = fs.mkdtempSync(path.join(path.dirname(runtime), ".monitor-update-"));
+  const executable = path.join(install, "runtime");
+  fs.linkSync(runtime, executable);
   const launch = () => OxreactDriver.launch({
-    binaryPath: runtime, args: [fixture], env: { XDG_DATA_HOME: home }, width: 100, height: 80,
+    binaryPath: executable, args: [fixture], env: { XDG_DATA_HOME: home }, width: 100, height: 80,
   });
   let driver = await launch();
   const pid = driver._child.pid;
@@ -361,6 +411,8 @@ test("the runtime reaps and replaces a lost native monitor", {
     await driver.nextPresented();
     await query(driver, `${api}.setExtra("channel","replacement-test")`);
     const old = await findMonitor(pid);
+    fs.copyFileSync(process.execPath, path.join(install, "update"));
+    fs.renameSync(path.join(install, "update"), executable);
     process.kill(Number(old.child), "SIGTERM");
     const next = await findMonitor(pid, old.child);
     assert.ok(!fs.existsSync(`/proc/${old.child}`), "previous helper was reaped");
@@ -372,6 +424,8 @@ test("the runtime reaps and replaces a lost native monitor", {
     const [, signal] = await exit;
     assert.equal(signal, "SIGSEGV");
     await driver.close();
+    fs.unlinkSync(executable);
+    fs.linkSync(runtime, executable);
     driver = await launch();
     const [report] = await query(driver, `${api}.pending()`);
     assert.equal(report.process.pid, pid);
@@ -382,6 +436,7 @@ test("the runtime reaps and replaces a lost native monitor", {
     assert.ok(bytes > 0 && bytes <= 64 * 1024 * 1024);
   } finally {
     await driver.close();
+    fs.rmSync(install, { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

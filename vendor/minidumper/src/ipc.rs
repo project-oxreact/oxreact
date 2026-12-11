@@ -35,11 +35,6 @@ cfg_if::cfg_if! {
             }
 
             #[inline]
-            fn recv(&self, buf: &mut [u8]) -> Result<usize, std::io::Error> {
-                self.0.recv(buf)
-            }
-
-            #[inline]
             fn recv_vectored(&self, buf: &mut [std::io::IoSliceMut<'_>]) -> Result<(usize, bool), std::io::Error> {
                 self.0.recv_vectored(buf)
             }
@@ -131,12 +126,83 @@ cfg_if::cfg_if! {
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+fn read_exact_with(
+    mut dst: &mut [u8],
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
+) -> std::io::Result<()> {
+    while !dst.is_empty() {
+        let n = read(dst)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        dst = &mut dst[n..];
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn read_stream(
+    socket: &Stream,
+    dst: &mut [u8],
+    deadline: std::time::Instant,
+) -> std::io::Result<()> {
+    read_exact_with(dst, |buf| {
+        client::until(deadline, |left| {
+            socket2::SockRef::from(socket).set_read_timeout(Some(left))?;
+            socket.recv(buf)
+        })
+    })
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn write_stream(
+    socket: &Stream,
+    bufs: &mut [std::io::IoSlice<'_>],
+    deadline: std::time::Instant,
+) -> std::io::Result<()> {
+    let mut pending = bufs;
+    while !pending.is_empty() {
+        let n = client::until(deadline, |left| {
+            socket2::SockRef::from(socket).set_write_timeout(Some(left))?;
+            socket.send_vectored(pending)
+        })?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        std::io::IoSlice::advance_slices(&mut pending, n);
+    }
+    Ok(())
+}
+
+#[test]
+fn split_ack_is_complete_only_after_the_last_byte() {
+    let expected = *b"12345678";
+    let mut out = [0; 8];
+    let mut chunks = expected.chunks(3);
+    read_exact_with(&mut out, |dst| {
+        let chunk = chunks.next().unwrap();
+        dst[..chunk.len()].copy_from_slice(chunk);
+        Ok(chunk.len())
+    })
+    .unwrap();
+    assert_eq!(out, expected);
+    let mut chunks = [4, 0].into_iter();
+    assert_eq!(
+        read_exact_with(&mut out, |_| Ok(chunks.next().unwrap()))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+}
+
 mod client;
 mod server;
 
 pub use client::Client;
 pub use server::Server;
 
+const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const CRASH: u32 = 0;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 const CRASH_ACK: u32 = 1;

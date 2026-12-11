@@ -2,6 +2,8 @@ use {super::mach, mach2::mach_types as mt, thiserror::Error};
 
 #[derive(Error, Debug)]
 pub enum TaskDumpError {
+    #[error("task memory exceeds capture budget")]
+    Allocation,
     #[error("kernel error {syscall} {error})")]
     Kernel {
         syscall: &'static str,
@@ -130,7 +132,14 @@ impl TaskDumper {
     where
         T: Sized + Clone,
     {
-        let length = (count * std::mem::size_of::<T>()) as u64;
+        let length = count
+            .checked_mul(std::mem::size_of::<T>())
+            .filter(|n| *n <= crate::mem_writer::MAX_DUMP_BYTES)
+            .ok_or(TaskDumpError::Allocation)? as u64;
+        let mut buffer = Vec::new();
+        buffer
+            .try_reserve_exact(count)
+            .map_err(|_| TaskDumpError::Allocation)?;
 
         // use the negative of the page size for the mask to find the page address
         let page_address = address & (-self.page_size as u64);
@@ -148,8 +157,6 @@ impl TaskDumper {
             &mut local_start,
             &mut local_length
         ))?;
-
-        let mut buffer = Vec::with_capacity(count);
 
         // SAFETY: this is safe as long as the kernel has not lied to us
         let task_buffer = unsafe {

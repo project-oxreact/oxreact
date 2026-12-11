@@ -73,6 +73,7 @@ pub struct MinidumpWriterConfig {
     sanitize_stack: bool,
     crash_context: Option<CrashContextExt>,
     crashing_thread_context: CrashingThreadContext,
+    kernel_owned_stops: bool,
     stop_timeout: Duration,
     direct_auxv_dump_info: Option<DirectAuxvDumpInfo>,
     process_inspector: ProcessInspector,
@@ -90,6 +91,7 @@ pub struct MinidumpWriter {
     pub minidump_size_limit: Option<u64>,
     pub user_mapping_list: MappingList,
     pub crashing_thread_context: CrashingThreadContext,
+    kernel_owned_stops: bool,
     stop_timeout: Duration,
     pub skip_stacks_if_mapping_unreferenced: bool,
     principal_mapping_address: Option<usize>,
@@ -130,10 +132,18 @@ impl MinidumpWriterConfig {
             sanitize_stack: Default::default(),
             crash_context: Default::default(),
             crashing_thread_context: Default::default(),
+            kernel_owned_stops: false,
             stop_timeout: STOP_TIMEOUT,
             direct_auxv_dump_info: Default::default(),
             process_inspector: ProcessInspector::local(process_id),
         }
+    }
+
+    /// Stop individual threads with PTRACE_INTERRUPT. The kernel releases these
+    /// stops even if the monitor dies without running the writer destructor.
+    #[cfg(target_os = "linux")]
+    pub fn use_kernel_owned_stops(&mut self) {
+        self.kernel_owned_stops = true;
     }
 
     pub fn set_minidump_size_limit(&mut self, limit: u64) -> &mut Self {
@@ -231,6 +241,7 @@ impl MinidumpWriterConfig {
             minidump_size_limit: self.minidump_size_limit,
             user_mapping_list: self.user_mapping_list,
             crashing_thread_context: self.crashing_thread_context,
+            kernel_owned_stops: self.kernel_owned_stops,
             stop_timeout: self.stop_timeout,
             skip_stacks_if_mapping_unreferenced: self.skip_stacks_if_mapping_unreferenced,
             principal_mapping_address: self.principal_mapping_address,
@@ -252,7 +263,9 @@ impl MinidumpWriter {
         }
 
         // Stopping the process is best-effort.
-        if let Err(e) = self.stop_process(self.stop_timeout) {
+        if !self.kernel_owned_stops
+            && let Err(e) = self.stop_process(self.stop_timeout)
+        {
             soft_errors.push(InitError::StopProcessFailed(e));
         }
 
@@ -274,6 +287,14 @@ impl MinidumpWriter {
             soft_errors.push(InitError::EnumerateThreadsFailed(Box::new(e)));
         }
 
+        let threads_count = self.threads.len();
+
+        self.suspend_threads(soft_errors.subwriter(InitError::SuspendThreadsErrors));
+
+        if self.threads.is_empty() {
+            soft_errors.push(InitError::SuspendNoThreadsLeft(threads_count));
+        }
+
         // Same with mappings -- Some information is still better than no information!
         if let Err(e) = self.enumerate_mappings() {
             soft_errors.push(InitError::EnumerateMappingsFailed(Box::new(e)));
@@ -284,14 +305,6 @@ impl MinidumpWriter {
             self.page_size > 0,
             "somehow we weren't able to get the page size - should never happen"
         );
-
-        let threads_count = self.threads.len();
-
-        self.suspend_threads(soft_errors.subwriter(InitError::SuspendThreadsErrors));
-
-        if self.threads.is_empty() {
-            soft_errors.push(InitError::SuspendNoThreadsLeft(threads_count));
-        }
 
         #[cfg(target_os = "android")]
         {
@@ -517,10 +530,19 @@ impl MinidumpWriter {
     }
 
     /// Suspends a thread by attaching to it.
-    fn suspend_thread(process_inspector: &ProcessInspector, tid: Pid) -> Result<(), WriterError> {
-        process_inspector
-            .suspend_thread(tid)
-            .map_err(WriterError::SuspendThreadFailed)?;
+    fn suspend_thread(
+        process_inspector: &ProcessInspector,
+        tid: Pid,
+        kernel_owned: bool,
+    ) -> Result<(), WriterError> {
+        if kernel_owned {
+            #[cfg(target_os = "linux")]
+            seize_thread(tid).map_err(|e| WriterError::PtraceAttachError(tid, e as i32))?;
+        } else {
+            process_inspector
+                .suspend_thread(tid)
+                .map_err(WriterError::SuspendThreadFailed)?;
+        }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             // On x86, the stack pointer is NULL or -1, when executing trusted code in
@@ -561,20 +583,30 @@ impl MinidumpWriter {
             .map_err(WriterError::ResumeThreadFailed)
     }
 
+    fn live_request_thread(&self) -> Option<Pid> {
+        // Its register snapshot arrived with the request. Let its socket
+        // deadline run even if this writer stalls while sampling other threads.
+        (self.kernel_owned_stops && self.crash_context.is_some()).then_some(self.blamed_thread)
+    }
+
     fn suspend_threads(&mut self, mut soft_errors: impl WriteErrorList<WriterError>) {
         // Iterate over all threads and try to suspend them.
         // If the thread either disappeared before we could attach to it, or if
         // it was part of the seccomp sandbox's trusted code, it is OK to
         // silently drop it from the minidump.
-        self.threads.retain(
-            |x| match Self::suspend_thread(&self.process_inspector, x.tid) {
+        let live = self.live_request_thread();
+        self.threads.retain(|x| {
+            if Some(x.tid) == live {
+                return true;
+            }
+            match Self::suspend_thread(&self.process_inspector, x.tid, self.kernel_owned_stops) {
                 Ok(()) => true,
                 Err(e) => {
                     soft_errors.push(e);
                     false
                 }
-            },
-        );
+            }
+        });
 
         self.threads_suspended = true;
 
@@ -584,6 +616,9 @@ impl MinidumpWriter {
     fn resume_threads(&mut self, mut soft_errors: impl WriteErrorList<WriterError>) {
         if self.threads_suspended {
             for thread in &self.threads {
+                if Some(thread.tid) == self.live_request_thread() {
+                    continue;
+                }
                 match Self::resume_thread(&self.process_inspector, thread.tid) {
                     Ok(()) => (),
                     Err(e) => {
@@ -955,12 +990,44 @@ impl MinidumpWriter {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn seize_thread(tid: Pid) -> nix::Result<()> {
+    use nix::{
+        errno::Errno,
+        sys::{
+            ptrace,
+            wait::{WaitPidFlag, WaitStatus, waitpid},
+        },
+        unistd::Pid,
+    };
+    let tid = Pid::from_raw(tid);
+    ptrace::seize(tid, ptrace::Options::empty())?;
+    let result = (|| {
+        ptrace::interrupt(tid)?;
+        loop {
+            match waitpid(tid, Some(WaitPidFlag::__WALL)) {
+                Ok(WaitStatus::PtraceEvent(_, _, libc::PTRACE_EVENT_STOP)) => return Ok(()),
+                Ok(WaitStatus::Stopped(_, signal)) => ptrace::cont(tid, signal)?,
+                Err(Errno::EINTR) => continue,
+                Err(e) => return Err(e),
+                _ => return Err(Errno::ESRCH),
+            }
+        }
+    })();
+    if result.is_err() {
+        let _ = ptrace::detach(tid, None);
+    }
+    result
+}
+
 impl Drop for MinidumpWriter {
     fn drop(&mut self) {
         // Always try to resume all threads (e.g. in case of error)
         self.resume_threads(error_graph::strategy::DontCare);
         // Always allow the process to continue.
-        let _ = self.continue_process();
+        if !self.kernel_owned_stops {
+            let _ = self.continue_process();
+        }
     }
 }
 
@@ -969,17 +1036,26 @@ fn write_file(
     buffer: &mut DumpBuf,
     filename: &str,
 ) -> std::result::Result<MDLocationDescriptor, MemoryWriterError> {
-    let content = process_inspector
+    let mut file = process_inspector
         .read_file(filename)
-        .map_err(std::io::Error::other)
-        .and_then(|mut file| {
-            let mut v = Vec::new();
-            file.read_to_end(&mut v)?;
-            Ok(v)
-        })?;
-
-    let section = MemoryArrayWriter::write_bytes(buffer, &content);
-    Ok(section.location())
+        .map_err(std::io::Error::other)?;
+    let start = buffer.len();
+    let mut chunk = [0; 8192];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buffer.output_range(n)?.copy_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                buffer.truncate(start);
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(MDLocationDescriptor {
+        rva: start as u32,
+        data_size: (buffer.len() - start) as u32,
+    })
 }
 
 fn write_soft_errors(
