@@ -178,6 +178,10 @@ fn packed_window_presents_a_frame_and_can_exit_cleanly() {
     let initial_tick = stderr
         .find("oxreact-startup initial-frame-tick ")
         .expect(&stderr);
+    let registration = stderr
+        .find("oxreact-startup accessibility-adapter ")
+        .expect(&stderr);
+    assert!(registration < initial_tick, "{stderr}");
     let gpu_setup = stderr.find("oxreact-startup adapter ").expect(&stderr);
     assert!(initial_tick < gpu_setup, "{stderr}");
     if cfg!(target_os = "linux") {

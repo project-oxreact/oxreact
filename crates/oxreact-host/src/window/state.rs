@@ -79,6 +79,7 @@ pub(super) struct WindowState {
     pub(super) native_menu: Option<super::win32_menu::AttachedMenu>,
     lease: Option<super::context::Lease>,
     title: String,
+    accessibility: Option<super::accessibility::WindowAdapter>,
     pub(super) window: Arc<Window>,
     pub(super) threads: Threads,
     proxy: WindowProxy,
@@ -111,6 +112,7 @@ impl WindowState {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         window: Arc<Window>,
+        accessibility: super::accessibility::WindowAdapter,
         title: String,
         threads: Threads,
         proxy: WindowProxy,
@@ -126,6 +128,7 @@ impl WindowState {
             native_menu: None,
             lease: Some(lease),
             title,
+            accessibility: Some(accessibility),
             window,
             threads,
             proxy,
@@ -455,6 +458,7 @@ impl WindowState {
     pub(super) fn retire(&mut self) {
         #[cfg(windows)]
         self.native_menu.take();
+        self.accessibility.take();
         self.lease.take();
         self.detach_native();
         self.window.set_visible(false);
@@ -709,6 +713,9 @@ impl WindowState {
     }
 
     pub(super) fn window_event(&mut self, event: WindowEvent) {
+        if let Some(accessibility) = &mut self.accessibility {
+            accessibility.adapter.process_event(&self.window, &event);
+        }
         if let WindowEvent::Ime(ime) = event {
             self.native_ime(ime);
             return;
@@ -781,6 +788,11 @@ impl WindowState {
 
     pub(super) fn update(&mut self, events: &ActiveEventLoop, update: WindowUpdate) {
         match update {
+            WindowUpdate::Accessibility(epoch, request) => {
+                if let Some(accessibility) = &mut self.accessibility {
+                    accessibility.receive(epoch, request);
+                }
+            }
             WindowUpdate::RequestRedraw(at) if !self.occluded => {
                 self.redraw_at = Some(self.redraw_at.map_or(at, |pending| at.min(pending)));
             }
