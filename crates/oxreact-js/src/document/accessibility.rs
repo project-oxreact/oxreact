@@ -2,7 +2,7 @@
 use super::*;
 use oxreact_types::a11y::{
     A11yNode,
-    accesskit::{Action, ActionData, ActionRequest},
+    accesskit::{Action, ActionData, ActionRequest, ScrollHint, ScrollUnit},
 };
 
 impl DocumentRunner<'_> {
@@ -16,6 +16,21 @@ impl DocumentRunner<'_> {
             return Ok(());
         };
         let method = match (request.action, &request.data) {
+            (Action::ScrollIntoView, None | Some(ActionData::ScrollHint(_))) => "scrollIntoView",
+            (Action::ScrollUp, None | Some(ActionData::ScrollUnit(_))) => "scrollUp",
+            (Action::ScrollDown, None | Some(ActionData::ScrollUnit(_))) => "scrollDown",
+            (Action::ScrollLeft, None | Some(ActionData::ScrollUnit(_))) => "scrollLeft",
+            (Action::ScrollRight, None | Some(ActionData::ScrollUnit(_))) => "scrollRight",
+            (Action::SetScrollOffset, Some(ActionData::SetScrollOffset(p)))
+                if p.x.is_finite() && p.y.is_finite() =>
+            {
+                "setScrollOffset"
+            }
+            (Action::ScrollToPoint, Some(ActionData::ScrollToPoint(p)))
+                if p.x.is_finite() && p.y.is_finite() =>
+            {
+                "scrollToPoint"
+            }
             (Action::Expand, None) => "expand",
             (Action::Collapse, None) => "collapse",
             (Action::ShowContextMenu, None) => "showContextMenu",
@@ -31,6 +46,9 @@ impl DocumentRunner<'_> {
             (Action::ReplaceSelectedText, Some(ActionData::Value(_))) => "replaceSelectedText",
             _ => return Ok(()),
         };
+        let menu = self.live_menu().filter(|(_, id)| *id == target.document);
+        let scale = self.window_viewport.tick.viewport.scale;
+        let inset = self.bar_height();
         let Some(realm) = std::iter::once(&mut self.realm)
             .chain(&mut self.children)
             .find(|realm| realm.document_id == target.document)
@@ -48,16 +66,70 @@ impl DocumentRunner<'_> {
                 v8::String::new(scope, method).ok_or_else(|| setup("accessibility action"))?;
             let time = v8::Number::new(scope, millis((realm.clock)(), realm.origin));
             let data: Local<v8::Value> = match &request.data {
+                Some(ActionData::SetScrollOffset(point) | ActionData::ScrollToPoint(point)) => {
+                    let (x, y) = if request.action == Action::ScrollToPoint {
+                        let window = oxreact_types::Point {
+                            x: (point.x / scale) as f32,
+                            y: (point.y / scale) as f32,
+                        };
+                        let local = with_bridge(scope, |bridge| {
+                            bridge.painter.presented_document_point(window)
+                        })
+                        .or_else(|| {
+                            (target.document == oxreact_types::DocumentId::ROOT).then_some(
+                                oxreact_types::Point {
+                                    x: window.x,
+                                    y: window.y - inset,
+                                },
+                            )
+                        });
+                        let Some(local) = local else { return Ok(()) };
+                        (f64::from(local.x), f64::from(local.y))
+                    } else {
+                        (point.x, point.y)
+                    };
+                    let x = v8::Number::new(scope, x);
+                    let y = v8::Number::new(scope, y);
+                    v8::Array::new_with_elements(scope, &[x.into(), y.into()]).into()
+                }
+                Some(ActionData::ScrollHint(hint)) => v8::String::new(
+                    scope,
+                    match hint {
+                        ScrollHint::TopLeft => "topLeft",
+                        ScrollHint::TopEdge => "top",
+                        ScrollHint::BottomRight => "bottomRight",
+                        ScrollHint::BottomEdge => "bottom",
+                        ScrollHint::LeftEdge => "left",
+                        ScrollHint::RightEdge => "right",
+                    },
+                )
+                .ok_or_else(|| setup("scroll alignment"))?
+                .into(),
+                Some(ActionData::ScrollUnit(unit)) => v8::String::new(
+                    scope,
+                    match unit {
+                        ScrollUnit::Item => "item",
+                        ScrollUnit::Page => "page",
+                    },
+                )
+                .ok_or_else(|| setup("scroll unit"))?
+                .into(),
                 Some(ActionData::Value(value)) => v8::String::new(scope, value)
                     .ok_or_else(|| setup("accessibility value"))?
                     .into(),
                 Some(ActionData::NumericValue(value)) => v8::Number::new(scope, *value).into(),
                 _ => v8::undefined(scope).into(),
             };
+            let menu_callback = if menu.is_some() {
+                let global = scope.get_current_context().global(scope);
+                function(scope, global, "__oxreactWindowMenu")?.into()
+            } else {
+                v8::undefined(scope).into()
+            };
             call(
                 scope,
                 dispatch,
-                &[node.into(), method.into(), time.into(), data],
+                &[node.into(), method.into(), time.into(), data, menu_callback],
             )
             .map_err(js_error)?;
             if realm.is_active(scope) {
@@ -66,6 +138,9 @@ impl DocumentRunner<'_> {
             }
             Ok(())
         })?;
+        if let Some((handle, _)) = menu {
+            self.collect_menu_actions(handle)?;
+        }
         self.sync_frame_tree();
         self.shutdown.check()
     }

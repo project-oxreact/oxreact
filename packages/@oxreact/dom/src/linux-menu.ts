@@ -2,7 +2,7 @@
 // Controller for the host-owned Linux menu document. All labels and shortcuts
 // in a presentation are text. Only the host can resolve an activation.
 
-import type { Document, Element, Node } from "./document.js";
+import type { Document, Element, HTMLElement, Node } from "./document.js";
 import type { KeyboardEvent, PointerEvent } from "./events.js";
 
 type Item = {
@@ -52,12 +52,14 @@ export function installLinuxMenu(document: Document, notify: (action: Action) =>
       element.className = "item";
       element.setAttribute("role", item.checked === undefined ? "menuitem" : "menuitemcheckbox");
       element.setAttribute("aria-disabled", String(!item.enabled));
+      if (item.enabled) element.setAttribute("tabindex", "-1");
       if (parent || item.checked !== undefined) {
         row.mark = span(element, "mark");
         row.mark.setAttribute("aria-hidden", "true");
       }
       updateCheck(row, item.checked);
       const label = item.label ?? "";
+      element.setAttribute("aria-label", label);
       const text = span(element, "label");
       if (item.mnemonic) {
         const { offset, key } = item.mnemonic;
@@ -108,6 +110,7 @@ export function installLinuxMenu(document: Document, notify: (action: Action) =>
     const next: Row[] = [];
     for (let owner = expand && row?.popup ? row : row?.parent; owner; owner = owner.parent) next.unshift(owner);
     const wasActive = current !== null;
+    const previous = current;
     const moved = current !== row;
     if (moved) {
       current?.element.classList.remove("current");
@@ -124,6 +127,8 @@ export function installLinuxMenu(document: Document, notify: (action: Action) =>
       position(owner);
     }
     open = next;
+    if (moved && row) (row.element as HTMLElement).focus({ preventScroll: true });
+    else if (moved && previous) (previous.element as HTMLElement).blur();
     if (moved && row?.parent) {
       const popup = row.parent.popup as Box;
       const viewport = popup.getBoundingClientRect();
@@ -284,5 +289,20 @@ export function installLinuxMenu(document: Document, notify: (action: Action) =>
     if (parent >= 0) open.slice(parent + 1).forEach(position);
   }, true);
   document.defaultView?.addEventListener("resize", () => open.forEach(position));
-  return { update, dismiss };
+  function accessibility(target: Element, action: string): boolean {
+    const row = byElement.get(target);
+    if (!row) return false;
+    if (!row.item.enabled || !target.isConnected) return true;
+    for (let owner = row.parent; owner; owner = owner.parent) if (!open.includes(owner)) return true;
+    switch (action) {
+      case "focus": select(row, open.includes(row)); break;
+      case "blur": if (row === current) dismiss(); break;
+      case "click": choose(row); break;
+      case "expand": if (row.popup && !open.includes(row)) enter(row); break;
+      case "collapse": if (open.includes(row)) select(row); break;
+      default: return false;
+    }
+    return true;
+  }
+  return { update, dismiss, accessibility };
 }

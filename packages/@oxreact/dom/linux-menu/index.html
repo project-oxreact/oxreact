@@ -33,7 +33,8 @@ const menu = installLinuxMenu(document, detail => {
   actions.push(detail);
   document.dispatchEvent(new CustomEvent("menuaction", { detail }));
 });
-globalThis.__oxreactWindowMenu = (op, data) => {
+globalThis.__oxreactWindowMenu = (op, data, target) => {
+  if (op === "accessibility") return menu.accessibility(target, data);
   if (op === "update") {
     menu.update(JSON.parse(data));
     return document.querySelector("[role=menubar]").getBoundingClientRect().height;

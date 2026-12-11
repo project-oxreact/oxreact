@@ -1943,6 +1943,28 @@ fn assistive_activation_uses_the_addressed_realm_and_drops_retired_targets() {
             .unwrap(),
         "[1,true,true]"
     );
+    runner
+        .eval(
+            "
+        document.body.style.height = '1200px';
+        f.style.top = '600px';
+        d.body.style.height = '600px';
+        button.style.position = 'absolute';
+        button.style.top = '320px';
+    ",
+        )
+        .unwrap();
+    runner.frame(tick(now, 2, 32)).unwrap();
+    runner
+        .dispatch_accessibility_action(
+            target,
+            &ActionRequest {
+                action: Action::ScrollIntoView,
+                ..request.clone()
+            },
+        )
+        .unwrap();
+    assert_eq!(runner.eval("[window.scrollY > 0, f.contentWindow.scrollY > 0, button.getBoundingClientRect().bottom <= 80, f.getBoundingClientRect().bottom <= 240]").unwrap(), "[true,true,true,true]");
     runner.eval("f.remove()").unwrap();
     runner
         .dispatch_accessibility_action(target, &request)
