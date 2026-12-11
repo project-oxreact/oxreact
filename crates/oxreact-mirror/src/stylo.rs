@@ -218,6 +218,7 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
                 !state.contains(ElementState::DISABLED),
             );
         }
+        state.set(ElementState::MODAL, bits & JournalState::MODAL.bits() != 0);
         let writable = if matches!(name, "textarea" | "input") {
             let date_input = name == "input"
                 && element

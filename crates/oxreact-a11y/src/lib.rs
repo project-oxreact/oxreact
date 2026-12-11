@@ -138,7 +138,9 @@ fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url:
     if let Some(v @ ("true" | "false")) = attr("aria-expanded") {
         node.set_expanded(v == "true");
     }
-    if attr_true(doc, id, "aria-modal") {
+    if matches!(role, Role::Dialog | Role::AlertDialog)
+        && (attr_true(doc, id, "aria-modal") || has(ElementState::MODAL))
+    {
         node.set_modal();
     }
     if attr("required").is_some() || attr_true(doc, id, "aria-required") {
@@ -235,7 +237,13 @@ pub fn build(
         // Structural edits may have detached an entire scope.
         cache.begin_pass();
     }
+    let mut modal = None;
     let names = Names::index(doc, |id| {
+        if doc.html_element(id) == Some("dialog")
+            && doc.control_state(id).bits() & ElementState::TOPMOST_MODAL.bits() != 0
+        {
+            modal = Some(id);
+        }
         if let Some(cache) = cache.as_deref_mut() {
             cache.sample_style(doc, id);
         }
@@ -249,8 +257,19 @@ pub fn build(
     }
     let mut nodes = vec![(root, web)];
     let mut exposed = std::collections::BTreeMap::new();
-    let mut stack: Vec<_> = doc
-        .flat_children(doc.root())
+    let roots = match modal {
+        Some(id)
+            if std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n)).any(|n| {
+                doc.computed_style(n)
+                    .is_some_and(|s| s.get_display().is_none())
+            }) =>
+        {
+            vec![]
+        }
+        Some(id) => vec![id],
+        None => doc.flat_children(doc.root()).into_owned(),
+    };
+    let mut stack: Vec<_> = roots
         .iter()
         .rev()
         .map(|&id| (id, 0, true, properties::LiveContext::default()))
