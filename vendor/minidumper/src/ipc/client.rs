@@ -22,15 +22,21 @@ impl Client {
     /// The specified socket name is invalid, or a connection cannot be made
     /// with a server
     pub fn with_name<'scope>(sn: SocketName<'scope>) -> Result<Self, Error> {
-        Self::with_deadline(sn, std::time::Instant::now() + std::time::Duration::from_secs(4))
+        Self::with_deadline(
+            sn,
+            std::time::Instant::now() + std::time::Duration::from_secs(4),
+        )
     }
 
     /// On macOS, connecting, registering the PID and receiving its reply share one deadline.
     pub fn with_deadline(sn: SocketName<'_>, deadline: std::time::Instant) -> Result<Self, Error> {
         #[cfg(target_os = "macos")]
-        let remaining = || deadline.checked_duration_since(std::time::Instant::now())
-            .filter(|t| !t.is_zero())
-            .ok_or(std::io::ErrorKind::TimedOut);
+        let remaining = || {
+            deadline
+                .checked_duration_since(std::time::Instant::now())
+                .filter(|t| !t.is_zero())
+                .ok_or(std::io::ErrorKind::TimedOut)
+        };
         #[cfg(not(target_os = "macos"))]
         let _ = deadline;
         cfg_if::cfg_if! {
@@ -82,7 +88,15 @@ impl Client {
             let id_buf = std::process::id().to_ne_bytes();
             let socket = socket2::SockRef::from(&s.socket);
             socket.set_write_timeout(Some(remaining().map_err(std::io::Error::from)?))?;
-            s.send_message_impl(0, &id_buf)?;
+            let header = Header {
+                kind: super::CRASH,
+                size: id_buf.len() as u32,
+            };
+            super::write_stream(
+                &s.socket,
+                &mut [IoSlice::new(header.as_bytes()), IoSlice::new(&id_buf)],
+                deadline,
+            )?;
             socket.set_read_timeout(Some(remaining().map_err(std::io::Error::from)?))?;
             let mut ack = [0u8; 1];
             if s.socket.recv(&mut ack)? != 1 || ack != [1] {
@@ -122,7 +136,10 @@ impl Client {
     }
 
     /// Distinguish a committed dump from a minimal report and transport failure.
-    pub fn request_dump_status(&self, crash_context: &crash_context::CrashContext) -> Result<crate::Publication, Error> {
+    pub fn request_dump_status(
+        &self,
+        crash_context: &crash_context::CrashContext,
+    ) -> Result<crate::Publication, Error> {
         cfg_if::cfg_if! {
             if #[cfg(any(target_os = "linux", target_os = "android"))] {
                 let crash_ctx_buffer = crash_context.as_bytes();
@@ -156,31 +173,50 @@ impl Client {
 
             // Wait for the server to send back an ack that it has finished
             // with the crash context
-            let mut ack = [0u8; std::mem::size_of::<Header>()];
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            let result = {
-                use std::os::fd::AsRawFd;
-                use nix::sys::socket::{recv, MsgFlags};
-                until(std::time::Instant::now() + std::time::Duration::from_secs(12), |remaining| {
-                    self.socket.set_read_timeout(Some(remaining))?;
-                    recv(self.socket.as_raw_fd(), &mut ack, MsgFlags::empty()).map_err(Into::into)
-                })
-            };
-            #[cfg(target_os = "windows")]
-            let result = self.socket.recv(&mut ack);
-            let received = match result {
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) =>
-                    return Err(Error::AcknowledgementTimeout),
-                result => result?,
-            };
-            if received != ack.len() {
-                return Err(Error::ProtocolError("incomplete crash acknowledgement"));
+            let header = self.receive_header()?;
+            if header.kind != super::CRASH_ACK {
+                return Err(Error::ProtocolError("invalid crash acknowledgement"));
             }
-            let header = Header::from_bytes(&ack)
-                .filter(|h| h.kind == super::CRASH_ACK)
-                .ok_or(Error::ProtocolError("invalid crash acknowledgement"))?;
             crate::Publication::decode(Some(header.size))
         }
+    }
+
+    fn receive_header(&self) -> Result<Header, Error> {
+        let mut ack = [0u8; std::mem::size_of::<Header>()];
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let result = {
+            use nix::sys::socket::{MsgFlags, recv};
+            use std::os::fd::AsRawFd;
+            until(
+                std::time::Instant::now() + std::time::Duration::from_secs(12),
+                |remaining| {
+                    self.socket.set_read_timeout(Some(remaining))?;
+                    recv(self.socket.as_raw_fd(), &mut ack, MsgFlags::MSG_TRUNC).map_err(Into::into)
+                },
+            )
+        };
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let result = super::read_stream(
+            &self.socket,
+            &mut ack,
+            std::time::Instant::now() + std::time::Duration::from_secs(12),
+        )
+        .map(|()| ack.len());
+        let received = match result {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Err(Error::AcknowledgementTimeout);
+            }
+            result => result?,
+        };
+        if received != ack.len() {
+            return Err(Error::ProtocolError("incomplete crash acknowledgement"));
+        }
+        Header::from_bytes(&ack).ok_or(Error::ProtocolError("invalid response header"))
     }
 
     /// Sends a message to the server.
@@ -188,15 +224,8 @@ impl Client {
     /// This method is provided so that users can send their own application
     /// specific messages to the monitor process.
     ///
-    /// There are no limits imposed by this method itself, but it is recommended
-    /// to keep the message reasonably sized, eg. below 64KiB, as different
-    /// targets will have different limits for the maximum payload that can be
-    /// delivered.
-    ///
-    /// It is also important to note that this method can be called from multiple
-    /// threads if you so choose. Each message is sent vectored and thus won't
-    /// be split, but if you care about ordering you will need to handle that
-    /// yourself.
+    /// The monitor accepts payloads up to 1 MiB. Packet socket limits may
+    /// be smaller. Stream callers sharing a connection must serialize sends.
     ///
     /// # Errors
     ///
@@ -225,12 +254,8 @@ impl Client {
     pub fn ping(&self) -> Result<(), Error> {
         self.send_message_impl(super::PING, &[])?;
 
-        let mut pong = [0u8; std::mem::size_of::<Header>()];
-        self.socket.recv(&mut pong)?;
-
-        let header = Header::from_bytes(&pong);
-
-        if header.filter(|hdr| hdr.kind == super::PONG).is_none() {
+        let header = self.receive_header()?;
+        if header.kind != super::PONG || header.size != 0 {
             Err(Error::ProtocolError("received invalid response to ping"))
         } else {
             Ok(())
@@ -238,25 +263,46 @@ impl Client {
     }
 
     fn send_message_impl(&self, kind: u32, buf: &[u8]) -> Result<(), Error> {
+        if buf.len() > super::MAX_FRAME_BYTES {
+            return Err(Error::ProtocolError("frame too large"));
+        }
         let header = Header {
             kind,
-            size: buf.len() as u32,
+            size: buf
+                .len()
+                .try_into()
+                .map_err(|_| Error::ProtocolError("frame too large"))?,
         };
-
-        let io_bufs = [IoSlice::new(header.as_bytes()), IoSlice::new(buf)];
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
+            use nix::sys::socket::{MsgFlags, sendmsg};
             use std::os::fd::AsRawFd;
-            use nix::sys::socket::{sendmsg, MsgFlags};
-            until(std::time::Instant::now() + std::time::Duration::from_secs(3), |remaining| {
-                self.socket.set_write_timeout(Some(remaining))?;
-                sendmsg::<()>(self.socket.as_raw_fd(), &io_bufs, &[], MsgFlags::MSG_NOSIGNAL, None)
+            let io_bufs = [IoSlice::new(header.as_bytes()), IoSlice::new(buf)];
+            let n = until(
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+                |remaining| {
+                    self.socket.set_write_timeout(Some(remaining))?;
+                    sendmsg::<()>(
+                        self.socket.as_raw_fd(),
+                        &io_bufs,
+                        &[],
+                        MsgFlags::MSG_NOSIGNAL,
+                        None,
+                    )
                     .map_err(Into::into)
-            })?;
+                },
+            )?;
+            if n != header.as_bytes().len() + buf.len() {
+                return Err(Error::ProtocolError("short packet write"));
+            }
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        self.socket.send_vectored(&io_bufs)?;
+        super::write_stream(
+            &self.socket,
+            &mut [IoSlice::new(header.as_bytes()), IoSlice::new(buf)],
+            std::time::Instant::now() + std::time::Duration::from_secs(3),
+        )?;
         Ok(())
     }
 }
@@ -269,50 +315,71 @@ fn lookup_before<T: Send + 'static>(
     deadline: std::time::Instant,
     lookup: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    use std::{io, sync::{atomic::Ordering, mpsc}};
-    if active.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    use std::{
+        io,
+        sync::{atomic::Ordering, mpsc},
+    };
+    if active
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
         return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
     }
     struct Slot(&'static std::sync::atomic::AtomicBool);
     impl Drop for Slot {
-        fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
     }
     let slot = Slot(active);
     let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::Builder::new().name("crash-bootstrap".into()).spawn(move || {
-        let result = lookup();
-        drop(slot);
-        let _ = tx.send(result);
-    })?;
+    std::thread::Builder::new()
+        .name("crash-bootstrap".into())
+        .spawn(move || {
+            let result = lookup();
+            drop(slot);
+            let _ = tx.send(result);
+        })?;
     rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-        .map_err(|e| io::Error::from(match e {
-            mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
-            mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
-        }))?
+        .map_err(|e| {
+            io::Error::from(match e {
+                mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
+                mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
+            })
+        })?
 }
 
 #[test]
 fn stalled_lookup_releases_caller_and_limits_workers() {
-    use std::{sync::{atomic::AtomicBool, mpsc}, time::{Duration, Instant}};
+    use std::{
+        sync::{atomic::AtomicBool, mpsc},
+        time::{Duration, Instant},
+    };
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     let (finish, wait) = mpsc::channel();
-    let expired = lookup_before(&ACTIVE, Instant::now() + Duration::from_millis(20), move || {
-        wait.recv().unwrap();
-        Ok(())
-    });
+    let expired = lookup_before(
+        &ACTIVE,
+        Instant::now() + Duration::from_millis(20),
+        move || {
+            wait.recv().unwrap();
+            Ok(())
+        },
+    );
     assert!(matches!(expired, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut));
     let busy = lookup_before(&ACTIVE, Instant::now(), || Ok(()));
     assert!(matches!(busy, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock));
     finish.send(()).unwrap();
 }
 
-fn until<T>(
+pub(super) fn until<T>(
     deadline: std::time::Instant,
     mut op: impl FnMut(std::time::Duration) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() { return Err(std::io::ErrorKind::TimedOut.into()); }
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
         match op(left) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             result => return result,
@@ -322,7 +389,10 @@ fn until<T>(
 
 /// Install kernel deadlines before entering the faulting thread.
 #[cfg(not(target_os = "macos"))]
-fn limit_crash_io(socket: &Stream, publication_timeout: std::time::Duration) -> std::io::Result<()> {
+fn limit_crash_io(
+    socket: &Stream,
+    publication_timeout: std::time::Duration,
+) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     let socket = socket2::SockRef::from(socket);
     socket.set_write_timeout(Some(std::time::Duration::from_secs(3)))?;
@@ -332,7 +402,20 @@ fn limit_crash_io(socket: &Stream, publication_timeout: std::time::Duration) -> 
 #[cfg(all(test, target_os = "linux"))]
 mod deadline_tests {
     use super::*;
-    use std::{io::ErrorKind, time::{Duration, Instant}};
+    use std::{
+        io::ErrorKind,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn long_packet_is_not_an_acknowledgement() {
+        let (socket, peer) = Stream::pair().unwrap();
+        peer.send(&[0; 9]).unwrap();
+        assert!(matches!(
+            Client { socket }.receive_header(),
+            Err(Error::ProtocolError(_))
+        ));
+    }
 
     #[test]
     fn interrupted_io_shares_one_deadline() {
@@ -353,7 +436,10 @@ mod deadline_tests {
         limit_crash_io(&client, Duration::from_millis(30)).unwrap();
         let start = Instant::now();
         let error = client.recv(&mut [0; 8]).unwrap_err();
-        assert!(matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::WouldBlock | ErrorKind::TimedOut
+        ));
         assert!(start.elapsed() < Duration::from_secs(1));
     }
 
@@ -375,7 +461,10 @@ mod deadline_tests {
             });
             let mut reply = [0; std::mem::size_of::<Header>()];
             assert_eq!(client.socket.recv(&mut reply).unwrap(), reply.len());
-            assert_eq!(Header::from_bytes(&reply).unwrap().kind, crate::ipc::CRASH_ACK);
+            assert_eq!(
+                Header::from_bytes(&reply).unwrap().kind,
+                crate::ipc::CRASH_ACK
+            );
         });
     }
 }
