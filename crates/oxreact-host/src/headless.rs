@@ -96,14 +96,18 @@ pub(crate) fn run_headless_with_inspector(
     let clipboard = MemoryClipboard::default();
     let service_clipboard = clipboard.clone();
     let (submit, events) = mpsc::channel();
+    let inspected = inspector.is_some();
     let inspector = inspector
         .map(|service| {
+            let pause = submit.clone();
             service.window(
                 true,
                 &label,
                 &crate::document::document_location(&pack)?.0,
                 &tasks,
-                |_| {},
+                move |paused| {
+                    let _ = pause.send(Event::DebuggerPaused(paused));
+                },
             )
         })
         .transpose()?;
@@ -181,6 +185,10 @@ pub(crate) fn run_headless_with_inspector(
             .map_err(|error| failure("ThreadError", error))?;
         let mut session = Session {
             label,
+            inspected,
+            paused: false,
+            quitting: false,
+            frame_reply: None,
             viewport,
             hits,
             render,
@@ -204,6 +212,7 @@ pub(crate) fn run_headless_with_inspector(
             native: menu_native,
         };
         let result = session.serve(socket, submit);
+        let result = if session.quitting { Ok(()) } else { result };
         request_document_stop(&shutdown, &session.tasks, &pending_canvas);
         let document = join_scoped_document_thread(doc);
         drop(session);
@@ -219,9 +228,14 @@ fn lock(menu: &Mutex<MenuState>) -> std::sync::MutexGuard<'_, MenuState> {
     menu.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
+fn debugger_paused() -> HostError {
+    failure("ControlError", "the debugger paused this document")
+}
+
 enum Event {
     Call(Call),
     Menu(MenuSelection),
+    DebuggerPaused(bool),
     Demand,
     Committed(Result<(), HostError>),
     ReadCanvas(ReadCanvas),
@@ -229,6 +243,10 @@ enum Event {
 
 struct Session {
     label: String,
+    inspected: bool,
+    paused: bool,
+    quitting: bool,
+    frame_reply: Option<mpsc::Sender<Reply>>,
     viewport: Viewport,
     hits: Arc<HitSnapshots>,
     render: RenderPipeline,
@@ -280,7 +298,9 @@ impl Session {
     }
 
     fn serve(&mut self, path: &Path, submit: mpsc::Sender<Event>) -> Result<(), HostError> {
-        self.advance()?;
+        if !self.inspected {
+            self.advance()?;
+        }
         // Input replies wait for a rendered frame. Leave time for dispatch
         // around the GPU fence, including on a software adapter.
         // Measure idle from receipt, including time spent queued behind a frame.
@@ -290,12 +310,16 @@ impl Session {
             submit.send(Event::Call(call)).is_ok()
         })
         .map_err(|error| failure("ControlError", error))?;
-        loop {
+        if self.inspected {
+            self.advance()?;
+        }
+        while !self.quitting {
+            self.frame_reply = None;
             let event = if let Some(activation) = self.pending_menus.pop_front() {
                 Ok(Event::Menu(activation))
             } else if let Some(call) = self.pending_calls.pop_front() {
                 Ok(Event::Call(call))
-            } else if self.wake.requested() {
+            } else if !self.paused && self.wake.requested() {
                 self.events.recv_timeout(DEFAULT_REFRESH)
             } else {
                 self.events
@@ -308,11 +332,19 @@ impl Session {
                 reply,
                 received_at,
             } = match event {
+                Ok(Event::Call(call)) if self.paused => {
+                    self.paused_call(call);
+                    continue;
+                }
                 Ok(Event::Call(call)) => call,
                 Ok(Event::Menu(activation)) => {
                     if !self.select_menu_item(activation) {
                         break;
                     }
+                    continue;
+                }
+                Ok(Event::DebuggerPaused(paused)) => {
+                    self.paused = paused;
                     continue;
                 }
                 Ok(Event::Demand) => continue,
@@ -333,6 +365,9 @@ impl Session {
             if window_id.is_some_and(|id| id != AppWindowId::PRIMARY) {
                 control::send(reply, Err(failure("ControlError", "unknown windowId")));
                 continue;
+            }
+            if self.inspected {
+                self.frame_reply = Some(reply.clone());
             }
             if !matches!(&request, Request::Ime(_))
                 && let Some(edit) = self.ime.flush()
@@ -423,12 +458,7 @@ impl Session {
                     control::send(reply, result);
                 }
                 Request::MemorySample {} => control::memory_sample(&self.gpu, &self.tasks, reply),
-                Request::WindowList {} => control::send(
-                    reply,
-                    Ok(json!({"windows": [{
-                        "windowId": AppWindowId::PRIMARY.to_string(), "label": self.label, "focused": true, "ready": true
-                    }]})),
-                ),
+                Request::WindowList {} => control::send(reply, Ok(self.window_list())),
                 Request::OpenWindow { .. } => {
                     control::send(
                         reply,
@@ -494,6 +524,33 @@ impl Session {
         Ok(())
     }
 
+    // While the document is stopped, keep lifecycle requests independent of
+    // its task queue. A request needing JS or a new frame can be retried on resume.
+    fn paused_call(&mut self, call: Call) {
+        let result = if call.window_id.is_some_and(|id| id != AppWindowId::PRIMARY) {
+            Err(failure("ControlError", "unknown windowId"))
+        } else {
+            match call.request {
+                Request::Quit {} => {
+                    self.quitting = true;
+                    Ok(json!({"ok": true}))
+                }
+                Request::CloseWindow {} => {
+                    self.quitting = !self.activate(Activation::Close);
+                    Ok(json!({"closed": self.quitting}))
+                }
+                Request::WindowList {} => Ok(self.window_list()),
+                _ => Err(debugger_paused()),
+            }
+        };
+        control::send(call.reply, result);
+    }
+
+    fn window_list(&self) -> serde_json::Value {
+        json!({"windows": [{"windowId": AppWindowId::PRIMARY.to_string(), "label": self.label,
+            "focused": true, "ready": self.render.current().is_some()}]})
+    }
+
     fn key_decision(
         &mut self,
         task: &oxreact_types::host::InputTask,
@@ -547,21 +604,46 @@ impl Session {
         self.tasks
             .send(DocumentTask::Frame(tick))
             .map_err(|_| failure("DocumentError", "document thread closed"))?;
-        let deadline = Instant::now() + control::REQUEST_TIMEOUT;
+        let mut deadline = Instant::now() + control::REQUEST_TIMEOUT;
         loop {
-            let event = self
-                .events
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|error| failure("DocumentError", error))?;
+            let event = if self.paused {
+                self.events
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            } else {
+                self.events
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            }
+            .map_err(|error| failure("DocumentError", error))?;
             match event {
                 Event::Committed(result) => {
                     result?;
                     break;
                 }
                 Event::ReadCanvas(request) => self.render.read_canvas(&mut self.gpu, request),
+                Event::Call(call) if self.inspected && matches!(call.request, Request::Quit {}) => {
+                    self.paused_call(call);
+                }
+                Event::Call(call) if self.paused => self.paused_call(call),
                 Event::Call(call) => self.pending_calls.push_back(call),
                 Event::Menu(activation) => self.pending_menus.push_back(activation),
+                Event::DebuggerPaused(paused) => {
+                    self.paused = paused;
+                    if paused {
+                        if let Some(reply) = self.frame_reply.take() {
+                            control::send(reply, Err(debugger_paused()));
+                        }
+                        while let Some(call) = self.pending_calls.pop_front() {
+                            self.paused_call(call);
+                        }
+                    } else {
+                        deadline = Instant::now() + control::REQUEST_TIMEOUT;
+                    }
+                }
                 Event::Demand => {}
+            }
+            if self.quitting {
+                return Err(failure("ControlError", "session closed"));
             }
         }
         let latched = self
