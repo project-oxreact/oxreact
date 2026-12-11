@@ -20,6 +20,7 @@ mod exceptions;
 pub(crate) use exceptions::ExceptionObserver;
 pub(crate) mod maps;
 mod page;
+mod resources;
 pub(crate) use page::FrameId;
 mod transport;
 pub use embedding::{InspectedIsolate, InspectorSession};

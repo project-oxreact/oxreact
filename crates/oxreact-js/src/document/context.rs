@@ -130,7 +130,7 @@ impl<'engine> DocumentIsolate<'engine> {
         let scope = &mut v8::ContextScope::new(scope, context);
         if !child && let Some(inspector) = &self.inspector {
             let url = Url::parse(&init.options.url).map_err(setup)?;
-            inspector.set_maps(init.sources.inspector_maps(&url));
+            inspector.set_sources(&init.sources, &url);
             let origin = url.origin().ascii_serialization();
             inspector.frame_created(scope, &init.options.url, &origin, None, None);
         }

@@ -366,3 +366,98 @@ fn rejection_revocation_follows_the_runtime_subscription_and_replay() {
     assert!(drain(&mut new_session).is_empty());
     inspector.context_destroyed(scope, context);
 }
+
+#[tokio::test]
+async fn dev_resources_read_sequentially_and_check_redirect_origins() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use tokio::net::TcpListener;
+
+    timeout(LIMIT, async {
+        let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = url::Url::parse(&format!("http://{}/", http.local_addr().unwrap())).unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let foreign = format!("http://{}/secret", other.local_addr().unwrap());
+        let location = foreign.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = http.accept().await.unwrap();
+                let mut request = String::new();
+                let mut chunk = [0u8; 1024];
+                while !request.contains("\r\n\r\n") {
+                    let len = socket.read(&mut chunk).await.unwrap();
+                    assert_ne!(len, 0);
+                    request.push_str(&String::from_utf8_lossy(&chunk[..len]));
+                }
+                let response = match request.split_whitespace().nth(1).unwrap() {
+                    "/forward" => {
+                        "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /source\r\nContent-Length: 0\r\n\r\n"
+                            .to_owned()
+                    }
+                    "/source" => "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\naé".to_owned(),
+                    "/escape" => format!(
+                        "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+                    ),
+                    path => panic!("unexpected request {path}"),
+                };
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let registry = InspectorRegistry::new("127.0.0.1:9229".parse().unwrap());
+        let target = registry
+            .register(TargetKind::Window, "dev".into(), origin.to_string(), || {})
+            .unwrap();
+        let mut socket = registry.attach(&target.id).unwrap();
+        let resources = super::resources::Resources::new(origin.clone());
+        let dispatch = |method, params| {
+            assert!(resources.dispatch(
+                &json!({"id":1,"method":method,"params":params}),
+                &socket.link
+            ));
+        };
+        let response = async |replies: &mut mpsc::Receiver<Packet>| -> Value {
+            serde_json::from_str(&replies.recv().await.unwrap().text).unwrap()
+        };
+        dispatch(
+            "Network.loadNetworkResource",
+            json!({"url":origin.join("forward").unwrap().as_str()}),
+        );
+        let opened = response(&mut socket.replies).await;
+        let handle = &opened["result"]["resource"]["stream"];
+        assert!(handle.is_string(), "{opened}");
+        let mut bytes = Vec::new();
+        loop {
+            dispatch("IO.read", json!({"handle":handle, "size":1}));
+            let packet = response(&mut socket.replies).await;
+            let result = &packet["result"];
+            if result["eof"] == true {
+                break;
+            }
+            assert_eq!(result["base64Encoded"], true);
+            bytes.extend(STANDARD.decode(result["data"].as_str().unwrap()).unwrap());
+        }
+        assert_eq!(bytes, "aé".as_bytes());
+        dispatch("IO.close", json!({"handle": handle}));
+        assert_eq!(response(&mut socket.replies).await["result"], json!({}));
+        dispatch("IO.read", json!({"handle":handle}));
+        assert!(response(&mut socket.replies).await["error"].is_object());
+        for url in [
+            origin.join("escape").unwrap().to_string(),
+            foreign,
+            "file:///tmp/source.ts".into(),
+        ] {
+            dispatch("Network.loadNetworkResource", json!({"url":url}));
+            assert_eq!(
+                response(&mut socket.replies).await["result"]["resource"]["success"],
+                false
+            );
+        }
+        server.await.unwrap();
+        assert!(
+            timeout(Duration::from_millis(25), other.accept())
+                .await
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
+}

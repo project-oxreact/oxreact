@@ -483,7 +483,7 @@ impl Realm {
         let scope = &mut v8::ContextScope::new(scope, context);
         let sources = ScriptSources::from(sources);
         if let Some(inspector) = crate::inspector::InspectorSession::current(scope) {
-            inspector.set_maps(sources.inspector_maps(&url));
+            inspector.set_sources(&sources, &url);
             inspector.context_created(
                 scope,
                 context,

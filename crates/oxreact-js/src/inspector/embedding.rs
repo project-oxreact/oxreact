@@ -59,6 +59,7 @@ pub struct InspectorSession {
     root: RefCell<Option<v8::Global<Context>>>,
     pub(super) inspector: V8Inspector,
     default_context: DefaultContext,
+    dev_origin: RefCell<Option<url::Url>>,
     paused: Cell<bool>,
     waiting: Cell<bool>,
     break_next: Cell<bool>,
@@ -67,6 +68,7 @@ pub struct InspectorSession {
 pub(super) struct Attachment {
     pub(super) link: Arc<Link>,
     session: Rc<V8InspectorSession>,
+    resources: Option<super::resources::Resources>,
 }
 
 impl fmt::Debug for InspectorSession {
@@ -110,6 +112,7 @@ impl InspectorSession {
                 root: RefCell::default(),
                 inspector: V8Inspector::create(isolate, client),
                 default_context: DefaultContext(Cell::new(None)),
+                dev_origin: RefCell::default(),
                 paused: Cell::new(false),
                 waiting: Cell::new(false),
                 break_next: Cell::new(false),
@@ -123,7 +126,12 @@ impl InspectorSession {
         scope.get_slot::<Weak<Self>>()?.upgrade()
     }
 
-    pub(crate) fn set_maps(&self, maps: Option<super::maps::PackedMaps>) {
+    pub(crate) fn set_sources(&self, sources: &crate::ScriptSources, url: &url::Url) {
+        let maps = sources.inspector_maps(url);
+        if maps.is_none() {
+            self.dev_origin
+                .replace(url::Url::parse(&url.origin().ascii_serialization()).ok());
+        }
         self.protocol.maps.replace(maps);
     }
 
@@ -193,8 +201,14 @@ impl InspectorSession {
         self.inspector.context_destroyed(context);
     }
 
-    fn dispatch(&self, session: &V8InspectorSession, link: &Link, command: &str) {
+    fn dispatch(&self, session: &V8InspectorSession, link: &Arc<Link>, command: &str) {
         if let Ok(request) = serde_json::from_str::<serde_json::Value>(command) {
+            if let Some(active) = self.attached.borrow().as_ref()
+                && let Some(resources) = &active.resources
+                && resources.dispatch(&request, link)
+            {
+                return;
+            }
             match request["method"].as_str() {
                 Some("Runtime.enable") => self.protocol.exceptions.enabled.set(true),
                 Some("Runtime.disable") => self.protocol.exceptions.enabled.set(false),
@@ -238,6 +252,11 @@ impl InspectorSession {
             self.attached.replace(Some(Attachment {
                 link: link.clone(),
                 session: session.clone(),
+                resources: self
+                    .dev_origin
+                    .borrow()
+                    .clone()
+                    .map(super::resources::Resources::new),
             }));
             session
         });
