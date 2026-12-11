@@ -74,6 +74,59 @@ test("the window accessibility tree follows finalized layout, control state and 
       const rect = await page.locator("#save").boundingBox();
       for (const key of Object.keys(rect)) assert.ok(Math.abs(actual[key] - rect[key]) <= 1, key);
     }
+    const makeFrames = `
+      const outer = document.createElement("iframe");
+      outer.id = "outer";
+      outer.style.cssText = "position:absolute;left:170px;top:180px;width:220px;height:130px;border:3px solid;transform:translate(7px,9px)";
+      document.body.appendChild(outer);
+      const inner = outer.contentDocument.createElement("iframe");
+      inner.id = "inner";
+      inner.style.cssText = "position:absolute;left:12px;top:14px;width:160px;height:75px;border:2px solid";
+      outer.contentDocument.body.appendChild(inner);
+      const field = inner.contentDocument.createElement("textarea");
+      field.id = "child-field";
+      field.style.cssText = "position:absolute;box-sizing:border-box;padding:0;border:1px solid;left:8px;top:6px;width:110px;height:40px";
+      field.value = "A😀 abc אבג";
+      inner.contentDocument.body.appendChild(field);
+      field.focus();
+      field.setSelectionRange(1,3,"backward");
+    `;
+    await page.evaluate(makeFrames);
+    await driver.eval(makeFrames);
+    const embedded = await driver.accessibilityTree();
+    const child = embedded.nodes.find(n => n.authorId === "child-field");
+    assert.equal(embedded.focus, child.id);
+    assert.equal(child.value, "A😀 abc אבג");
+    const frame = page.frameLocator("#outer").frameLocator("#inner");
+    const rect = await frame.locator("#child-field").boundingBox();
+    for (const key of Object.keys(rect)) assert.ok(Math.abs(child.bounds[key] - rect[key]) <= 1,
+      `nested frame ${key}: ${child.bounds[key]} versus ${rect[key]}`);
+    const childRuns = child.children.map(id => embedded.nodes.find(n => n.id === id));
+    assert.equal(childRuns.map(n => n.value).join(""), child.value);
+    const offset = endpoint => {
+      let utf16 = 0;
+      for (const run of childRuns) {
+        if (run.id === endpoint.run) {
+          const bytes = run.characterLengths.slice(0, endpoint.index).reduce((n, l) => n + l, 0);
+          return utf16 + Buffer.from(run.value).subarray(0, bytes).toString().length;
+        }
+        utf16 += run.value.length;
+      }
+      throw Error("selection endpoint outside its field");
+    };
+    assert.equal(offset(child.selection.anchor), 3);
+    assert.equal(offset(child.selection.focus), 1);
+    // Blink's editing movement treats the 301-byte extended grapheme as one
+    // caret step. Our u8 schema may split the bytes but keeps those same stops.
+    const caret = await frame.locator("#child-field").evaluate(el => {
+      el.value = "x" + "\u0301".repeat(150);
+      el.setSelectionRange(0, 0);
+      return el.value.length;
+    });
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await frame.locator("#child-field").evaluate(el => el.selectionStart), caret);
+    await driver.eval('document.getElementById("outer").remove()');
+    assert.ok(!(await driver.accessibilityTree()).nodes.some(n => n.authorId === "child-field"));
   } finally {
     await driver?.close();
     await browser?.close();
