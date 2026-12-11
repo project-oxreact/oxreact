@@ -710,6 +710,68 @@ mod tests {
     }
 
     #[test]
+    fn native_value_and_focus_reach_the_provider_while_presentation_is_stalled() {
+        use oxreact_types::a11y::{
+            A11yRequest,
+            accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
+        };
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const field = document.body.appendChild(document.createElement('input')); field.value='Ada'").unwrap();
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let full = updates.try_recv().unwrap().update;
+        let (field, _) = full
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::TextInput)
+            .unwrap();
+        let (tasks, incoming) = mpsc::channel();
+        for (action, data) in [
+            (Action::Focus, None),
+            (Action::SetValue, Some(ActionData::Value("Robin".into()))),
+        ] {
+            tasks
+                .send(DocumentTask::Accessibility(A11yRequest::Action {
+                    epoch: 1,
+                    request: ActionRequest {
+                        action,
+                        data,
+                        target_tree: TreeId::ROOT,
+                        target_node: *field,
+                    },
+                }))
+                .unwrap();
+        }
+        let (reply, value) = mpsc::channel();
+        tasks
+            .send(DocumentTask::Eval {
+                script: "field.value".into(),
+                reply,
+            })
+            .unwrap();
+        drop(tasks);
+        runner
+            .run(incoming, |_| panic!("unexpected renderer tick"))
+            .unwrap();
+        assert_eq!(value.try_recv().unwrap().unwrap(), r#""Robin""#);
+        let delta = updates
+            .try_recv()
+            .expect("UIA readback needs a published delta");
+        assert!(delta.follows(1, Some(0)));
+        assert_eq!(delta.update.focus, *field);
+        assert!(
+            delta
+                .update
+                .nodes
+                .iter()
+                .any(|(id, node)| id == field && node.value() == Some("Robin"))
+        );
+    }
+
+    #[test]
     fn queued_native_selection_preserves_backward_endpoints_and_rejects_old_ranges() {
         use oxreact_types::a11y::{
             A11yRequest,
