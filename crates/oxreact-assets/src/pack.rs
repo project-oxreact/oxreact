@@ -256,6 +256,14 @@ impl Pack {
         Some((i, PackEntry::decode(&entries[i]).expect("validated entry")))
     }
 
+    /// Every entry's path, in the pack's sorted order.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.entries().iter().map(|raw| {
+            self.path(PackEntry::decode(raw).expect("validated entry"))
+                .expect("validated path")
+        })
+    }
+
     pub fn entry_mime(&self, path: &str) -> Option<&str> {
         self.mime(self.find(path)?.1)
     }
@@ -643,6 +651,15 @@ mod golden {
             file.entry(DOCUMENT_PATH).unwrap().bytes
         );
         assert!(Pack::embedded(&bytes[..32]).is_err());
+    }
+
+    #[test]
+    fn paths_lists_every_entry_in_index_order() {
+        let pack = load("basic.oxpak");
+        let paths: Vec<_> = pack.paths().collect();
+        assert!(paths.contains(&DOCUMENT_PATH) && paths.contains(&"/styles/app.css"));
+        assert!(paths.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(paths.iter().all(|path| pack.entry_mime(path).is_some()));
     }
 
     #[test]
