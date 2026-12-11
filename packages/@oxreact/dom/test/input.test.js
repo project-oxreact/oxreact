@@ -5,6 +5,7 @@ import test from "node:test";
 import { bootstrapDocument, dispatchWindowState, Event, installInput } from "@oxreact/dom";
 import { Journal } from "@oxreact/dom/journal";
 import { nodeId } from "../dist/document.js";
+import { hasTransientActivation } from "../dist/activation.js";
 
 test("explicit click counts bypass timing and preserve trusted click details", () => {
   const document = bootstrapDocument(new Journal(), 1, 0, []);
@@ -343,4 +344,170 @@ test("dragImage reports through the drag element's owning document host", () => 
     fields: { ...base, x: 30, y: 25, screenX: 30, screenY: 25, button: 0, buttons: 0 },
   });
   assert.deepEqual(parentCalls, [[0, 0, 0, 0, 0]]);
+});
+
+test("native accessibility focuses and activates the addressed control once", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const html = document.appendChild(document.createElement("html"));
+  const body = html.appendChild(document.createElement("body"));
+  const check = body.appendChild(document.createElement("input"));
+  check.type = "checkbox";
+  const events = [];
+  for (const type of ["focus", "pointerdown", "mousedown", "pointerup", "mouseup", "click", "input", "change"]) {
+    check.addEventListener(type, e => events.push([e.type, e.isTrusted]));
+  }
+  const { performAccessibility } = installInput(document, { inputResult() {} });
+  performAccessibility(nodeId(check), "click", 1);
+  assert.equal(document.activeElement, check);
+  assert.equal(check.checked, true);
+  assert.deepEqual(events, ["focus", "pointerdown", "mousedown", "pointerup", "mouseup", "click", "input", "change"]
+    .map(type => [type, true]));
+  check.addEventListener("pointerdown", e => e.preventDefault());
+  check.addEventListener("click", e => e.preventDefault());
+  events.length = 0;
+  performAccessibility(nodeId(check), "click", 2);
+  assert.equal(check.checked, true);
+  assert.deepEqual(events.map(([type]) => type), ["pointerdown", "pointerup", "click"]);
+  const oldId = nodeId(check);
+  check.remove();
+  events.length = 0;
+  performAccessibility(oldId, "click", 3);
+  assert.deepEqual(events, []);
+});
+
+test("native focus runs focus steps before granting activation and rechecks a click target", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const html = document.appendChild(document.createElement("html"));
+  const body = html.appendChild(document.createElement("body"));
+  const button = body.appendChild(document.createElement("button"));
+  const events = [];
+  const { performAccessibility } = installInput(document, { inputResult() {} });
+  button.addEventListener("focus", e => events.push([e.type, e.isTrusted, hasTransientActivation(document)]));
+  button.addEventListener("blur", e => events.push([e.type, e.isTrusted, hasTransientActivation(document)]));
+  button.addEventListener("click", () => events.push("click"));
+  performAccessibility(nodeId(button), "focus", 1);
+  assert.equal(document.activeElement, button);
+  assert.equal(hasTransientActivation(document), true);
+  performAccessibility(nodeId(button), "blur", 2);
+  assert.notEqual(document.activeElement, button);
+  button.disabled = true;
+  performAccessibility(nodeId(button), "click", 3);
+  button.disabled = false;
+  button.addEventListener("focus", () => button.remove(), { once: true });
+  performAccessibility(nodeId(button), "click", 4);
+  assert.deepEqual(events, [["focus", true, false], ["blur", true, true], ["focus", true, true]]);
+});
+
+test("accessible whole-value writes and selection edits follow separate native event paths", () => {
+  // Pinned Chromium 159, AXNodeObject::OnNativeSetValueAction. Its Linux text
+  // field lacks AT-SPI EditableText. Compare the whole-field setter with Blink.
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const field = body.appendChild(document.createElement("textarea"));
+  const dispatch = installInput(document, { inputResult() {} }).performAccessibility;
+  const apply = (action, data) => dispatch(nodeId(field), action, 2, data);
+  const events = [];
+  for (const type of ["beforeinput", "input", "change"]) {
+    field.addEventListener(type, e => events.push([e.type, e.isTrusted, e.cancelable]));
+  }
+  const prototype = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value");
+  Object.defineProperty(field, "value", { get: prototype.get, set() { assert.fail("hit the app value tracker"); } });
+  apply("setValue", "A😀\r\nB");
+  assert.equal(field.value, "A😀\nB");
+  assert.equal(field.selectionStart, 5);
+  apply("setValue", field.value);
+  assert.deepEqual(events.splice(0), [["input", true, false], ["change", true, false]]);
+  field.focus();
+  field.setSelectionRange(1, 3, "backward");
+  field.addEventListener("beforeinput", e => e.preventDefault(), { once: true });
+  apply("replaceSelectedText", "X");
+  assert.equal(field.value, "A😀\nB");
+  apply("replaceSelectedText", "X");
+  assert.equal(field.value, "AX\nB");
+  assert.equal(field.selectionStart, 2);
+  assert.deepEqual(events.splice(0), [["beforeinput", true, true], ["beforeinput", true, true], ["input", true, false]]);
+  field.readOnly = true;
+  apply("setValue", "ignored");
+  apply("replaceSelectedText", "ignored");
+  assert.equal(events.length, 0);
+});
+
+test("assistive step actions use native numeric limits and direct ARIA keys to the slider", () => {
+  // Blink AXNodeObject::AlterSliderOrSpinButtonValue and RangeInputType::CreateStepRange.
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const input = body.appendChild(document.createElement("input"));
+  const apply = installInput(document, { inputResult() {} }).performAccessibility;
+  input.type = "range";
+  input.min = "-0.2"; input.max = "0.35"; input.step = "0.1"; input.value = "0";
+  const events = [];
+  input.addEventListener("input", e => events.push([e.type, input.value, e.isTrusted]));
+  apply(nodeId(input), "setValue", 1, 0.08);
+  apply(nodeId(input), "increment", 2);
+  apply(nodeId(input), "increment", 3);
+  apply(nodeId(input), "increment", 4);
+  apply(nodeId(input), "decrement", 5);
+  assert.deepEqual(events, ["0.1", "0.2", "0.3", "0.2"].map(value => ["input", value, true]));
+  input.type = "number"; input.value = "0.12";
+  apply(nodeId(input), "decrement", 6);
+  assert.equal(input.value, "0.1");
+  const slider = body.appendChild(document.createElement("div"));
+  slider.setAttribute("role", "slider");
+  slider.setAttribute("dir", "rtl");
+  const keys = [];
+  for (const type of ["keydown", "keyup"]) slider.addEventListener(type, e => {
+    keys.push([e.type, e.key, e.isTrusted]); e.preventDefault();
+  });
+  apply(nodeId(slider), "increment", 7);
+  slider.setAttribute("aria-orientation", "vertical");
+  apply(nodeId(slider), "decrement", 8);
+  assert.deepEqual(keys, [["keydown", "ArrowLeft", true], ["keyup", "ArrowLeft", true],
+    ["keydown", "ArrowDown", true], ["keyup", "ArrowDown", true]]);
+  assert.equal(slider.hasAttribute("aria-valuenow"), false);
+});
+
+test("native expand and collapse use Chromium's treeitem keys or a cancelable disclosure click", () => {
+  // Chromium 159 AXObject::RequestExpandAction / RequestCollapseAction and
+  // ui::SupportsArrowKeysForExpandCollapse (treeitem only).
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const details = body.appendChild(document.createElement("details"));
+  const summary = details.appendChild(document.createElement("summary"));
+  const apply = installInput(document, { inputResult() {} }).performAccessibility;
+  let clicks = 0;
+  summary.addEventListener("click", () => ++clicks);
+  summary.addEventListener("click", e => e.preventDefault(), { once: true });
+  apply(nodeId(summary), "expand", 1);
+  assert.equal(details.hasAttribute("open"), false);
+  apply(nodeId(summary), "expand", 2);
+  apply(nodeId(summary), "expand", 3);
+  assert.equal(details.hasAttribute("open"), true);
+  apply(nodeId(summary), "collapse", 4);
+  assert.equal(details.hasAttribute("open"), false);
+  assert.equal(clicks, 3);
+  const item = body.appendChild(document.createElement("div"));
+  item.setAttribute("role", "treeitem");
+  item.setAttribute("aria-expanded", "false");
+  const keys = [];
+  item.addEventListener("keydown", e => {
+    keys.push(e.key);
+    item.setAttribute("aria-expanded", String(e.key === "ArrowRight"));
+  });
+  apply(nodeId(item), "expand", 5);
+  apply(nodeId(item), "collapse", 6);
+  assert.deepEqual(keys, ["ArrowRight", "ArrowLeft"]);
+});
+
+test("the native context menu targets its node with a cancelable nonlocated pointer event", () => {
+  // Chromium 159.0.8154.6 Shift+F10 trace; AXObject::OnNativeShowContextMenuAction
+  // invokes the same ShowNonLocatedContextMenu with the target override.
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const button = document.appendChild(document.createElement("html")).appendChild(document.createElement("button"));
+  const events = [];
+  for (const type of ["keydown", "click", "contextmenu", "keyup"]) button.addEventListener(type, e => {
+    e.preventDefault();
+    events.push([e.type, e.button, e.buttons, e.pointerId, e.pointerType, e.isPrimary, e.isTrusted, e.defaultPrevented]);
+  });
+  installInput(document, { inputResult() {} }).performAccessibility(nodeId(button), "showContextMenu", 1);
+  assert.deepEqual(events, [["contextmenu", -1, 0, 1, "mouse", false, true, true]]);
 });

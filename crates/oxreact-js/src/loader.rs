@@ -23,13 +23,13 @@ pub(crate) const RUNTIME_WORKER: &str = "oxreact-runtime:///worker-global.js";
 type LookupFn = dyn Fn(&str) -> Option<(String, Vec<u8>)> + Send + Sync;
 type EntryResult = Result<Option<(String, AssetBytes)>, PackError>;
 
-enum PackLookup {
+pub(crate) enum PackLookup {
     Archive(Arc<Pack>),
     Callback(Box<LookupFn>),
 }
 
 impl PackLookup {
-    fn entry(&self, path: &str) -> EntryResult {
+    pub(crate) fn entry(&self, path: &str) -> EntryResult {
         match self {
             Self::Archive(pack) => Ok(pack.read_entry(path)?.map(|a| (a.mime.to_owned(), a.bytes))),
             Self::Callback(f) => Ok(f(path).map(|(mime, bytes)| (mime, bytes.into()))),
@@ -50,6 +50,8 @@ type RuntimeLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 /// the same lookups from their own threads.
 pub struct ScriptSources {
     pub origins: crate::AppOrigins,
+    pub(crate) inspector: Option<(crate::inspector::InspectorTarget, bool)>,
+    inspector_registry: Option<crate::inspector::InspectorRegistry>,
     pub(crate) session: Arc<oxreact_types::host::WindowSession>,
     /// Top-level window capabilities. Workers have no browsing context.
     pub window_context: Option<Arc<dyn oxreact_types::host::WindowContext>>,
@@ -66,6 +68,10 @@ pub struct ScriptSources {
     pub(crate) shutdown: crate::DocumentShutdown,
     pub(crate) native: Option<std::sync::Arc<dyn oxreact_types::native::NativeDispatcher>>,
     pub(crate) error_observers: crate::ScriptErrorObservers,
+    /// Records the window's top-level document for replay. A developer hook.
+    pub(crate) journal_tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
+    /// Warn when a layout read forces the engine to lay out. A developer hook.
+    pub(crate) forced_layout: bool,
 }
 
 impl ScriptSources {
@@ -91,6 +97,8 @@ impl ScriptSources {
             window_context: None,
             session: Default::default(),
             origins: Default::default(),
+            inspector: None,
+            inspector_registry: None,
             pack: Arc::new(pack),
             runtime: Arc::new(runtime),
             dev: false,
@@ -103,13 +111,42 @@ impl ScriptSources {
             shutdown: Default::default(),
             native: None,
             error_observers: Default::default(),
+            journal_tap: None,
+            forced_layout: false,
         }
+    }
+
+    /// Warn, through the page's console, when a layout read forces a layout.
+    pub fn with_forced_layout_detection(mut self) -> Self {
+        self.forced_layout = true;
+        self
+    }
+
+    /// Record every journal flush and frame of the top-level document to `tap`.
+    pub fn with_journal_tap(mut self, tap: Arc<dyn oxreact_journal::JournalTap>) -> Self {
+        self.journal_tap = Some(tap);
+        self
     }
 
     /// Report every uncaught script failure of this document, its frames and
     /// its workers to `observer`.
     pub fn add_script_error_observer(&self, observer: Arc<dyn crate::ScriptErrorObserver>) {
         self.error_observers.add(observer);
+    }
+
+    /// Register this window and propagate its discovery service to workers.
+    pub fn with_inspector(
+        mut self,
+        target: crate::inspector::InspectorTarget,
+        break_on_start: bool,
+    ) -> Self {
+        self.inspector_registry = Some(target.registry());
+        self.inspector = Some((target, break_on_start));
+        self
+    }
+
+    pub(crate) fn inspector_maps(&self, url: &Url) -> Option<crate::inspector::maps::PackedMaps> {
+        (!self.dev).then(|| crate::inspector::maps::PackedMaps::new(url, self.pack.clone()))
     }
 
     /// Expose the app runtime's native modules to the document's JavaScript.
@@ -177,6 +214,7 @@ impl ScriptSources {
     /// runtime modules, the dev server and the document's object URLs.
     pub(crate) fn share(&self) -> SharedSources {
         SharedSources {
+            inspector_registry: self.inspector_registry.clone(),
             origins: self.origins.clone(),
             pack: Arc::clone(&self.pack),
             runtime: Arc::clone(&self.runtime),
@@ -190,6 +228,7 @@ impl ScriptSources {
 /// The thread-safe part of a document's ScriptSources.
 #[derive(Clone)]
 pub(crate) struct SharedSources {
+    pub(crate) inspector_registry: Option<crate::inspector::InspectorRegistry>,
     origins: crate::AppOrigins,
     pack: Arc<PackLookup>,
     runtime: Arc<RuntimeLookup>,
@@ -206,6 +245,8 @@ impl From<SharedSources> for ScriptSources {
             session: Default::default(),
             pack: shared.pack,
             origins: shared.origins,
+            inspector: None,
+            inspector_registry: shared.inspector_registry,
             runtime: shared.runtime,
             dev: shared.dev,
             module_cache: false,
@@ -217,6 +258,8 @@ impl From<SharedSources> for ScriptSources {
             shutdown: Default::default(),
             native: None,
             error_observers: shared.error_observers,
+            journal_tap: None,
+            forced_layout: false,
         }
     }
 }
@@ -445,13 +488,20 @@ fn origin<'s>(
     name: &str,
     module: bool,
 ) -> Option<v8::ScriptOrigin<'s>> {
+    // V8 exposes exception objects only for scripts whose origin permits
+    // error details. App-owned scripts in this realm meet that condition.
+    let shared = crate::inspector::InspectorSession::current(scope).is_some()
+        && Url::parse(name).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https" | "blob")
+                && url.origin() == registry(scope).document.origin()
+        });
     let name = v8::String::new(scope, name)?;
     Some(v8::ScriptOrigin::new(
         scope,
         name.into(),
         0,
         0,
-        false,
+        shared,
         -1,
         None,
         false,
@@ -572,6 +622,9 @@ pub(crate) fn evaluate<'s>(
         && module.instantiate_module(scope, static_import) != Some(true)
     {
         return None;
+    }
+    if !key.starts_with("oxreact-runtime:") {
+        crate::inspector::InspectorSession::before_script(scope);
     }
     let promise = Local::<v8::Promise>::try_from(module.evaluate(scope)?).ok()?;
     let global = v8::Global::new(scope, promise);
@@ -996,7 +1049,9 @@ pub(crate) fn classic<'s>(
     name: &str,
 ) -> Option<Local<'s, v8::Value>> {
     let origin = origin(scope, name, false)?;
-    v8::Script::compile(scope, code, Some(&origin))?.run(scope)
+    let script = v8::Script::compile(scope, code, Some(&origin))?;
+    crate::inspector::InspectorSession::before_script(scope);
+    script.run(scope)
 }
 
 fn throw<T>(scope: &mut PinScope<'_, '_>, error: &str) -> Option<T> {

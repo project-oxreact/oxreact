@@ -1479,7 +1479,7 @@ function updateEditability(root: Node, inherited: boolean): void {
 }
 
 function naturalTabIndex(element: HTMLElement): number {
-  return formControl(element) || implementsNode(element, HTMLIFrameElement) ||
+  return formControl(element) || implementsNode(element, HTMLIFrameElement) || detailsForSummary(element) !== null ||
     (element.localName === "a" || element.localName === "area") && element.hasAttribute("href") ? 0 : -1;
 }
 
@@ -1583,6 +1583,10 @@ export function ancestorsOfDocument(document: Document): Document[] {
     path.push(owner.ownerDocument);
   }
   return path.reverse();
+}
+
+export function embeddingFrame(document: Document): HTMLIFrameElement | undefined {
+  return documents.get(document)?.frameOwner;
 }
 
 export function focusedFrameDocument(document: Document): Document {
@@ -2288,10 +2292,10 @@ export class HTMLInputElement extends HTMLElement {
       case "number":
         return /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value)) ? value : "";
       case "range": {
-        const min = Number(this.getAttribute("min") ?? 0);
-        const max = Number(this.getAttribute("max") ?? 100);
-        const number = value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : (min + max) / 2;
-        return String(Math.max(min, Math.min(max, number)));
+        const min = numericAttribute(this, "min") ?? 0;
+        const max = Math.max(min, numericAttribute(this, "max") ?? 100);
+        const number = htmlNumber(value) ?? (min / 2 + max / 2);
+        return String(alignedInputNumber(this, number, 0));
       }
       case "color": return /^#[0-9a-f]{6}$/i.test(value) ? lowerAscii(value) : "#000000";
       case "email":
@@ -2719,11 +2723,21 @@ function toggling(input: HTMLInputElement, event: MouseEvent): (canceled: boolea
   };
 }
 
+export function detailsForSummary(element: Element): Element | null {
+  const parent = element.parentElement;
+  return element.namespaceURI === HTML_NAMESPACE && element.localName === "summary" && parent?.localName === "details" &&
+    [...parent.children].find(child => child.namespaceURI === HTML_NAMESPACE && child.localName === "summary") === element ? parent : null;
+}
+
 function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolean) => void) | undefined {
   if (disabledControl(element)) return () => {};
   if (implementsNode(element, HTMLInputElement) && (element.type === "checkbox" || element.type === "radio")) {
     return toggling(element, event);
   }
+  const details = detailsForSummary(element);
+  if (details) return canceled => {
+    if (!canceled && detailsForSummary(element) === details) details.toggleAttribute("open");
+  };
   const platform = documents.get(element.ownerDocument)?.platform;
   if (implementsNode(element, HTMLInputElement) && element.type === "file" && platform?.open !== undefined) {
     const open = platform.open;
@@ -3031,6 +3045,63 @@ function editText(control: TextControl, range: { start: number; end: number }, d
     textInput(control, inputType, inputData === null ? null : inserted, false, time);
   }
   return false;
+}
+
+function htmlNumber(value: string | null): number | undefined {
+  if (value === null || !/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return undefined;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+function numericAttribute(input: HTMLInputElement, name: string): number | undefined {
+  return htmlNumber(input.getAttribute(name));
+}
+
+/** Align to the input's step grid. Off-grid values step to the next legal stop. */
+function alignedInputNumber(input: HTMLInputElement, value: number, direction: -1 | 0 | 1): number {
+  const range = input.type === "range";
+  const min = numericAttribute(input, "min") ?? (range ? 0 : -Infinity);
+  const max = Math.max(min, numericAttribute(input, "max") ?? (range ? 100 : Infinity));
+  const clamp = (n: number) => Math.max(min, Math.min(max, n));
+  const any = input.getAttribute("step")?.toLowerCase() === "any";
+  if (any) return direction === 0 ? clamp(value) : clamp(value + direction * (range ? max / 100 - min / 100 : 1));
+  const attr = numericAttribute(input, "step");
+  const step = attr !== undefined && attr > 0 ? attr : 1;
+  const base = numericAttribute(input, "min") ?? numericAttribute(input, "value") ?? 0;
+  // Decimal steps such as 0.1 must land on the same grid across repeated actions.
+  const index = (n: number) => Number(((n - base) / step).toPrecision(15));
+  const at = index(value);
+  const next = direction > 0 ? Math.floor(at) + 1 : direction < 0 ? Math.ceil(at) - 1 : Math.round(at);
+  const bounded = Math.max(Math.ceil(index(min)), Math.min(Math.floor(index(max)), next));
+  return clamp(Number((base + bounded * step).toPrecision(15)));
+}
+
+export function stepAccessibleValue(input: HTMLInputElement, direction: -1 | 1, time: number): void {
+  const next = alignedInputNumber(input, Number(input.value), direction);
+  if (Number.isFinite(next)) setAccessibleValue(input, String(next), time);
+}
+
+/** Native setters bypass an application-installed value setter, as user input does. */
+export function setAccessibleValue(target: Element, value: string | number, time: number): void {
+  if (target.getAttribute("aria-readonly") === "true") return;
+  if (target instanceof HTMLElement && isEditingHost(target) && typeof value === "string") {
+    target.innerText = value;
+    return;
+  }
+  const numeric = target instanceof HTMLInputElement && (target.type === "range" || target.type === "number");
+  if (!textControl(target) && !numeric || typeof value === "number" && (!numeric || !Number.isFinite(value))) return;
+  if (typeof value === "number" && target instanceof HTMLInputElement) value = alignedInputNumber(target, value, 0);
+  if (target.readOnly || disabledControl(target) || !target[userValue](String(value))) return;
+  editingHistory.delete(target);
+  dispatchTrustedEvent(target, new Event("input", { bubbles: true, composed: true }), time);
+  dispatchTrustedEvent(target, new Event("change", { bubbles: true }), time);
+}
+
+export function replaceAccessibleText(target: Element, value: string, time: number): void {
+  if (!textControl(target) || target.readOnly || disabledControl(target) || target.getAttribute("aria-readonly") === "true") return;
+  const document = target.ownerDocument;
+  focus(document, target, false, time);
+  if (target.ownerDocument === document && editable(target)) editText(target, selectionFor(target), value, "insertText", time);
 }
 
 /** Whether copy and cut at `target` act on its own text rather than the document selection. */
@@ -5507,6 +5578,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     const host = global.__oxreact as {
       logError?(message: string): void;
       locateError?(error: unknown): [string, number, number, string];
+      mirrorReportedError?(error: unknown): void;
       notifyScriptError?(error: unknown, filename: string, lineno: number, colno: number, message: string, defaultPrevented: boolean): void;
       reportScriptError?(error: unknown, filename: string, lineno: number, colno: number, message: string): void;
       setRejectionDispatcher?(dispatch: (type: string, promise: Promise<unknown>, reason: unknown, text: string) => boolean): void;
@@ -5519,18 +5591,19 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       }
       const details = typeof error === "object" && error !== null ? error as Error : undefined;
       const message = reported ?? `Uncaught ${typeof details?.message === "string" ? `${details.name ?? "Error"}: ${details.message}` : String(error)}`;
-      const log = () => {
+      const log = (willNotify: boolean) => {
         const text = typeof details?.stack === "string" ? `Uncaught ${details.stack}` : message;
         host?.logError?.(text);
-        (global.console as { error(error: unknown): void } | undefined)?.error(error);
+        if (willNotify && host?.mirrorReportedError) host.mirrorReportedError(error);
+        else (global.console as { error(error: unknown): void } | undefined)?.error(error);
       };
-      if (reporting) { log(); return; }
+      if (reporting) { log(false); return; }
       reporting = true;
       let prevented = false;
       try {
         const event = new ErrorEvent("error", { cancelable: true, error, message, filename, lineno, colno });
         prevented = !dispatchTrustedEvent(view, event);
-        if (!prevented) log();
+        if (!prevented) log(true);
       } finally { reporting = false; }
       try { host?.notifyScriptError?.(error, filename, lineno, colno, message, prevented); } catch { /* a retired frame has no host */ }
     };
@@ -5615,6 +5688,8 @@ type DocumentBindings = {
   query(kind: number, id: number, arg?: unknown): unknown;
   scrollOffset(id: number): { left: number; top: number };
   queryNumber(kind: number, id: number, field: number): number;
+  // Present only when forced-layout detection is on.
+  layoutGeneration?(): number;
   postTask(callback: () => void): void;
 };
 
@@ -5800,7 +5875,8 @@ function readFromEngine<T>(node: Node, read: (bindings: DocumentBindings, id: nu
   if (bindings === undefined) fail("NotSupportedError", "Synchronous DOM reads require the document engine");
   const id = nodeId(node);
   flushDocument(document);
-  return read(bindings, id);
+  const tracer = journalFor(document)?.layoutTracer;
+  return tracer === undefined ? read(bindings, id) : tracer.read(() => read(bindings, id));
 }
 
 export function nativeRead(node: Node, kind: number, argument?: unknown): unknown {
@@ -5893,6 +5969,8 @@ function method(prototype: object, name: string, value: Function): void {
 /** Adds APIs that have a synchronous engine backing in the V8 realm. */
 export function installDocumentBindings(global: Record<PropertyKey, unknown>, document: Document, bindings: DocumentBindings): void {
   documents.get(document)!.bindings = bindings;
+  const generation = bindings.layoutGeneration;
+  if (typeof generation === "function") journalFor(document)?.layoutTracer?.attach(() => generation.call(bindings));
   global.DOMRect = DOMRect;
   installRangeGeometry(global);
   global.getComputedStyle = function getComputedStyle(element: Element, pseudo: string | null = null): CSSStyleDeclaration {

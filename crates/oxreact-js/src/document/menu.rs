@@ -177,7 +177,10 @@ impl<'engine> DocumentRunner<'engine> {
         })
     }
 
-    fn collect_menu_actions(&mut self, handle: ChildDocumentId) -> Result<(), DocumentError> {
+    pub(super) fn collect_menu_actions(
+        &mut self,
+        handle: ChildDocumentId,
+    ) -> Result<(), DocumentError> {
         if self.child_document_id(handle).is_none() {
             return Ok(());
         }

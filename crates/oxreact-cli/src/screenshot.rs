@@ -227,7 +227,7 @@ fn is_packed_file(path: &Path) -> Result<bool, CliError> {
         })
 }
 
-fn resolve_runtime_binary(cli_runtime: Option<&Path>) -> Result<PathBuf, CliError> {
+pub(crate) fn resolve_runtime_binary(cli_runtime: Option<&Path>) -> Result<PathBuf, CliError> {
     if let Some(path) = cli_runtime {
         if path.is_file() {
             return Ok(path.to_path_buf());

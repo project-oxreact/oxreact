@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod accessibility;
 mod activation;
 #[cfg(target_os = "macos")]
 mod apple_events;
@@ -82,6 +83,10 @@ pub struct WindowRequest {
     pub gpu_adapter: GpuAdapter,
     pub exit_after_first_frame: bool,
     pub test_control: Option<PathBuf>,
+    /// Record the primary window's journal and frames to this file.
+    pub record_journal: Option<PathBuf>,
+    /// Warn when a layout read forces the engine to lay out.
+    pub forced_layout: bool,
     /// An app runtime's native modules.
     pub native: Option<Arc<dyn NativeDispatcher>>,
 }
@@ -118,6 +123,11 @@ pub(crate) fn run_window_detailed(
     crate::process_start();
     let setup_start = oxreact_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(open_pack(&request.input)?);
+    let recorder = request
+        .record_journal
+        .as_deref()
+        .map(|path| crate::journal_tap::start(path, &pack))
+        .transpose()?;
     let manifest = manifest(&pack)?;
     let updater = crate::updater::UpdaterService::from_manifest(manifest.as_ref());
     let Some(mut desktop) = activation::DesktopLaunches::start(
@@ -268,6 +278,8 @@ pub(crate) fn run_window_detailed(
         clipboard: MemoryClipboard::default(),
         file_dialogs: FileDialogQueue::default(),
         request,
+        recorder,
+        recorder_claimed: false,
         pack,
         icon,
         settings,
@@ -460,6 +472,7 @@ impl OpenReply {
 }
 
 enum Event {
+    DocumentAccessibility(AppWindowId, accessibility::DocumentOutput),
     Shortcut(AppWindowId, oxreact_types::native::ShortcutEvent),
     #[cfg(any(target_os = "macos", windows))]
     DesktopTray(crate::shell::tray::Command),
@@ -577,6 +590,7 @@ impl WindowProxy {
 }
 
 enum WindowUpdate {
+    Accessibility(oxreact_types::a11y::A11yRequest),
     RequestRedraw(Instant),
     #[cfg(windows)]
     WakeRenderAt(Instant),
@@ -701,6 +715,9 @@ struct App {
     dialog_shown: bool,
     memory: crate::memory::Trimmer,
     request: WindowRequest,
+    /// The recording; the primary window takes it, later windows only note it.
+    recorder: Option<Arc<oxreact_journal::TapRecorder>>,
+    recorder_claimed: bool,
     pack: Arc<Pack>,
     icon: Option<winit::window::Icon>,
     settings: WindowSettings,
@@ -722,6 +739,19 @@ struct App {
 }
 
 impl App {
+    /// The first window records; a later one is only noted in the file.
+    fn recorder_for_window(&mut self) -> Option<Arc<dyn oxreact_journal::JournalTap>> {
+        let recorder = Arc::clone(self.recorder.as_ref()?);
+        if std::mem::replace(&mut self.recorder_claimed, true) {
+            oxreact_journal::JournalTap::note(
+                &*recorder,
+                oxreact_journal::tap_flags::OTHER_WINDOWS,
+            );
+            return None;
+        }
+        Some(recorder)
+    }
+
     fn deliver_activations(&mut self) {
         self.desktop.deliver(
             &self.windows,
@@ -858,7 +888,7 @@ impl App {
         let mut attrs = Window::default_attributes()
             .with_title(&title)
             .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
-            .with_visible(!system.presents_while_hidden);
+            .with_visible(false);
         attrs = if let Some([width, height]) = initial_size {
             attrs.with_inner_size(PhysicalSize::new(width, height))
         } else {
@@ -883,21 +913,6 @@ impl App {
                 .map_err(|error| failure("WindowError", error))?,
         );
         drop(window_start);
-        if let Some(placement) = placement {
-            if placement.fullscreen {
-                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-            } else if placement.maximized {
-                window.set_maximized(true);
-            }
-        }
-        let mut window_state = window_state::Tracker::new(
-            self.window_state_store.clone(),
-            label.clone(),
-            persistent,
-            can_place,
-            saved,
-        );
-        window_state.observe(&window, Instant::now(), false);
         let lease = reserved.unwrap_or_else(|| {
             let events = self.proxy.clone();
             context::Lease::new(
@@ -932,6 +947,7 @@ impl App {
         }
         context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial());
         let context = Arc::new(context);
+        let tap = self.recorder_for_window();
         let address = self
             .windows
             .insert_reserved(window.id(), lease.handle.id, |address| {
@@ -945,6 +961,35 @@ impl App {
                     events: self.proxy.clone(),
                     address,
                 };
+                let accessibility = accessibility::WindowAdapter::new(events, &window, {
+                    let events = self.proxy.clone();
+                    move |request| {
+                        let _ = events.send_event(Event::Update(
+                            address,
+                            WindowUpdate::Accessibility(request),
+                        ));
+                    }
+                });
+                // AppKit needs a mapped window to obtain its first Metal drawable.
+                // Other backends reveal the window after the first presentation.
+                if !system.presents_while_hidden {
+                    window.set_visible(true);
+                }
+                if let Some(placement) = placement {
+                    if placement.fullscreen {
+                        window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                    } else if placement.maximized {
+                        window.set_maximized(true);
+                    }
+                }
+                let mut window_state = window_state::Tracker::new(
+                    self.window_state_store.clone(),
+                    label.clone(),
+                    persistent,
+                    can_place,
+                    saved,
+                );
+                window_state.observe(&window, Instant::now(), false);
                 let stores = ControlStores {
                     clipboard: self.clipboard.clone(),
                     file_dialogs: self.file_dialogs.clone(),
@@ -976,6 +1021,8 @@ impl App {
                     &proxy,
                     self.request.test_control.as_ref().map(|_| stores.clone()),
                     system,
+                    tap,
+                    self.request.forced_layout,
                 )
                 .inspect_err(|_| {
                     if let Some(native) = &native {
@@ -984,6 +1031,7 @@ impl App {
                 })?;
                 Ok(WindowState::new(
                     Arc::clone(&window),
+                    accessibility,
                     title,
                     threads,
                     proxy,
@@ -1280,6 +1328,13 @@ impl ApplicationHandler<Event> for App {
                     controller.handle(message, |window, event| {
                         let _ = events.send_event(Event::Shortcut(window, event));
                     });
+                }
+            }
+            Event::DocumentAccessibility(id, output) => {
+                if let Ok(address) = self.windows.lookup(Some(id))
+                    && let Some(window) = self.windows.get_mut(address)
+                {
+                    window.accessibility_output(output);
                 }
             }
             Event::Shortcut(owner, event) => {
@@ -1595,6 +1650,11 @@ impl ApplicationHandler<Event> for App {
 
     fn exiting(&mut self, _events: &ActiveEventLoop) {
         self.save_all_window_states();
+        if let Some(recorder) = self.recorder.take()
+            && let Err(error) = recorder.finish()
+        {
+            eprintln!("oxreact: the journal recording failed: {error}");
+        }
         #[cfg(target_os = "linux")]
         {
             self.wayland_drops = None;
@@ -1680,6 +1740,7 @@ impl WindowSystem {
 }
 
 impl Threads {
+    #[allow(clippy::too_many_arguments)]
     fn start(
         window: Arc<Window>,
         pack: Arc<Pack>,
@@ -1688,6 +1749,8 @@ impl Threads {
         proxy: &WindowProxy,
         stores: Option<ControlStores>,
         system: WindowSystem,
+        tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
+        forced_layout: bool,
     ) -> Result<Self, HostError> {
         // macOS and winit's Windows backend hand out the window's native
         // handle only on the main thread. Eagerly try the primary backend's
@@ -1766,6 +1829,8 @@ impl Threads {
                     window: window_sink,
                     native,
                     updater,
+                    tap,
+                    forced_layout,
                 },
                 DocumentControl {
                     frame_demand: demand,

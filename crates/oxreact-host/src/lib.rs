@@ -16,10 +16,12 @@ mod icon;
 mod idle_trim;
 mod ime;
 mod input;
+mod journal_tap;
 mod memory;
 mod menu;
 mod native;
 mod pipeline;
+mod replay;
 mod runtime;
 mod scrollbar_input;
 mod scrollbars;
@@ -31,7 +33,10 @@ mod wheel;
 mod window;
 mod window_state;
 
-pub use headless::run_headless_control;
+pub use headless::{run_headless_control, run_headless_control_recorded};
+pub use replay::{
+    ReplayFrameLine, ReplayFrames, ReplayOutput, ReplayRequest, ReplaySummary, replay_journal,
+};
 pub use runtime::runtime_main;
 pub use window::{WindowRequest, run_window};
 
@@ -185,6 +190,8 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
                             canvas: document.canvas,
                             native: None,
                             updater: false,
+                            tap: None,
+                            forced_layout: false,
                         },
                         InitialViewport { tick, media },
                         false,

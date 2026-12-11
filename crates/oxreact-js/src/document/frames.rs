@@ -228,6 +228,7 @@ impl<'engine> FrameTree<'engine> {
             top: Global::new(scope, top),
             owner: Global::new(scope, owner),
         };
+        let debug_parent = crate::inspector::FrameId::current(scope);
         let token = parent.get_security_token(scope);
         let services = (self.factory)(ROOT, quirks, &base)?;
         let (tick, media, parent_document) = with_bridge(scope, |bridge| {
@@ -246,6 +247,7 @@ impl<'engine> FrameTree<'engine> {
         } else {
             sources.origins = Default::default();
         }
+        let origin = debug_parent.map(|_| base.origin().ascii_serialization());
         let init = RealmInit {
             options: DocumentOptions {
                 url: base.into(),
@@ -267,15 +269,17 @@ impl<'engine> FrameTree<'engine> {
                 child.live.0.get() && child.parent == parent_key && child.owner.node == owner_id
             })
             .map(|child| (child.context.clone(), child.opaque));
+        let mut previous_frame = None;
         let context = if let Some((old, was_opaque)) = old {
             let reuse = reuse && !was_opaque;
             let old = Local::new(scope, old);
             let proxy = old.global(scope);
             let modules = {
                 let scope = &mut v8::ContextScope::new(scope, old);
+                previous_frame = crate::inspector::FrameId::current(scope);
                 reuse.then(|| crate::loader::take_runtime(scope)).flatten()
             };
-            self.retire_children(scope, parent_key, owner_id, reuse);
+            self.retire_children(scope, parent_key, owner_id, reuse, !opaque);
             if reuse {
                 let scope = &mut v8::ContextScope::new(scope, old);
                 scope.clear_context_slots();
@@ -309,6 +313,15 @@ impl<'engine> FrameTree<'engine> {
         let live = Live(Rc::new(Cell::new(true)));
         scope.set_context_slot(live.clone());
         let key = ContextKey::current(scope).unwrap();
+        if !opaque
+            && let (Some(parent), Some(origin), Some(inspector)) = (
+                debug_parent,
+                origin,
+                crate::inspector::InspectorSession::current(scope),
+            )
+        {
+            inspector.frame_created(scope, &blank.url, &origin, Some(parent), previous_frame);
+        }
         let outcome = init
             .install(scope, true, Some(&blank), |scope, bridge| {
                 let bridge = Box::new(RefCell::new(bridge));
@@ -354,6 +367,7 @@ impl<'engine> FrameTree<'engine> {
                 Ok(Global::new(scope, content))
             });
         if outcome.is_err() {
+            crate::inspector::InspectorSession::frame_destroyed(scope, false);
             context.detach_global();
             scope.clear_context_slots();
             self.children.borrow_mut().remove(&key);
@@ -362,6 +376,15 @@ impl<'engine> FrameTree<'engine> {
     }
 
     /// Keep native engine snapshots borrowed only during the synchronous paint call.
+    pub(super) fn accessibility_owner(
+        &self,
+        key: ContextKey,
+    ) -> Option<oxreact_types::DocumentNode> {
+        let children = self.children.borrow();
+        let child = children.get(&key)?;
+        child.live.0.get().then_some(child.owner)
+    }
+
     pub(super) fn with_snapshots<R>(
         &self,
         paint: impl FnOnce(&[oxreact_types::render::EmbeddedDocument<'_>]) -> R,
@@ -395,6 +418,7 @@ impl<'engine> FrameTree<'engine> {
         parent: ContextKey,
         owner: NodeId,
         reuse: bool,
+        navigating: bool,
     ) {
         let children = self.children.borrow();
         let mut removed: Vec<_> = children
@@ -409,7 +433,11 @@ impl<'engine> FrameTree<'engine> {
         while let Some(parent) = removed.pop() {
             let child = &children[&parent];
             let detach = !reuse || child.owner.node != owner || child.parent != root_parent;
-            contexts.push((child.context.clone(), detach));
+            contexts.push((
+                child.context.clone(),
+                detach,
+                navigating && child.owner.node == owner && child.parent == root_parent,
+            ));
             for (&key, child) in children.iter() {
                 if child.parent == parent && child.live.0.replace(false) {
                     removed.push(key);
@@ -417,7 +445,7 @@ impl<'engine> FrameTree<'engine> {
             }
         }
         drop(children);
-        for (context, detach) in contexts {
+        for (context, detach, navigating) in contexts {
             let context = Local::new(scope, context);
             let scope = &mut v8::ContextScope::new(scope, context);
             if let Some(active) = scope.context_slot::<ActiveDocument>() {
@@ -426,6 +454,7 @@ impl<'engine> FrameTree<'engine> {
                 let retire = Local::new(scope, retire);
                 let _ = call(scope, retire, &[document.into()]);
             }
+            crate::inspector::InspectorSession::frame_destroyed(scope, navigating);
             if detach {
                 context.detach_global();
             }
@@ -457,7 +486,7 @@ fn detach(scope: &mut PinScope, args: FunctionCallbackArguments, _: ReturnValue)
     };
     if let Some(parent) = ContextKey::current(scope) {
         with_tree(scope, |tree, scope| {
-            tree.retire_children(scope, parent, NodeId::from_raw(owner), false)
+            tree.retire_children(scope, parent, NodeId::from_raw(owner), false, false)
         });
     }
 }

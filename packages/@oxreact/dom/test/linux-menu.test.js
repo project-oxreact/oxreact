@@ -181,3 +181,32 @@ test("keyboard navigation follows the popup opened with the pointer", () => {
   pointer(more, "pointerover"); key("p");
   assert.deepEqual(actions.at(-1).path, [0, 3, 0]);
 });
+
+test("assistive menu navigation focuses a real row and dispatches its current generation exactly once", () => {
+  const { document, controller, actions, key, file, check, disabled, nested, more, preview } = setup();
+  const act = controller.accessibility;
+  assert.equal(check.getAttribute("aria-label"), "🚀 <open>");
+  act(check, "click"); // Closed submenu.
+  assert.deepEqual(actions, []);
+  act(file, "focus");
+  assert.equal(document.activeElement, file);
+  act(file, "expand");
+  assert.equal(document.activeElement, check);
+  act(disabled, "click");
+  act(more, "expand");
+  assert.equal(document.activeElement, preview);
+  act(more, "collapse");
+  assert.equal(document.activeElement, more);
+  assert.equal(nested.hasAttribute("hidden"), true);
+  act(check, "click");
+  assert.equal(file.getAttribute("aria-expanded"), "false");
+  assert.notEqual(document.activeElement, check);
+  controller.update(model("next"));
+  act(check, "click");
+  assert.deepEqual(actions.filter(x => x.type === "activate"),
+    [{ type: "activate", generation: "9007199254740993", path: [0,2] }]);
+  key("F10");
+  assert.equal(document.activeElement.getAttribute("aria-label"), "File");
+  key("Escape");
+  assert.equal(document.activeElement, document.body);
+});

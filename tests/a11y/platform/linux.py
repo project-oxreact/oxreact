@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: MIT
+"""AT-SPI smoke test for a normally packed app on a Linux desktop.
+
+Build target/debug/oxreact and oxreact-runtime first, then run
+OXREACT_WINDOW_TESTS=1 python tests/a11y/platform/linux.py
+Use --chromium for the reference browser, or --x11 to exercise X11.
+"""
+import argparse
+from contextlib import contextmanager, ExitStack
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+FIXTURE = HERE / "fixture"
+
+
+def wait_for(description, read):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        result = read()
+        if result:
+            return result
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {description}")
+
+
+@contextmanager
+def running(args, env):
+    # The browser spawns renderers and the AT-SPI launcher spawns a bus.
+    # Clean up descendants even if their parent has already exited.
+    process = subprocess.Popen(args, env=env, start_new_session=True)
+    try:
+        yield process
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=2)
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            pass
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=3)
+
+
+def bus_call(address, destination, object_path, method, *args):
+    result = subprocess.run(
+        ["gdbus", "call", "--address", address, "--dest", destination,
+         "--object-path", object_path, "--method", method, *args],
+        capture_output=True, text=True, timeout=3,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def bus_ready(address):
+    return bus_call(address, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus.GetId")
+
+
+def service_ready(address, name):
+    return bus_call(address, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus.NameHasOwner", name) == "(true,)"
+
+
+def service_tool(name):
+    return shutil.which(name) or next(
+        (str(p) for directory in ("/usr/lib", "/usr/libexec", "/usr/lib/at-spi2-core")
+         if (p := Path(directory, name)).is_file()), None)
+
+
+def inspect_window(pid):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+
+    desktop = Atspi.get_desktop(0)
+
+    def find_app():
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app and app.get_process_id() == pid:
+                return app
+        return None
+
+    app = wait_for("the launched process on AT-SPI", find_app)
+
+    def find_node(role, name):
+        pending = [app]
+        while pending:
+            node = pending.pop()
+            if node.get_role() == role and node.get_name() == name:
+                return node
+            pending.extend(child for i in range(node.get_child_count())
+                           if (child := node.get_child_at_index(i)))
+        return None
+
+    wait_for("the named heading", lambda: find_node(Atspi.Role.HEADING, "Native accessibility"))
+    button = wait_for("the counter", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 0"))
+    assert Atspi.Component.grab_focus(button), "GrabFocus failed"
+    wait_for("document focus", lambda: button.get_state_set().contains(Atspi.StateType.FOCUSED))
+    assert Atspi.Action.do_action(button, 0), "default button action failed"
+    wait_for("one DOM activation", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
+    print("PASS: AT-SPI exposed the heading and button, focused the button and activated it once")
+
+
+def run(args, tmp, launcher, registry):
+    if args.chromium:
+        browser = subprocess.check_output(
+            ["node", "scripts/chromium-path.mjs", "--path"], cwd=ROOT, text=True, timeout=5).strip()
+        command = [browser, "--ozone-platform=" + ("wayland" if args.wayland else "x11"),
+                   "--no-sandbox", "--disable-gpu", "--no-first-run",
+                   "--force-renderer-accessibility=complete", "--password-store=basic",
+                   f"--user-data-dir={tmp}/chrome", "--app=" + (FIXTURE / "web/index.html").as_uri()]
+    else:
+        app = tmp / "accessibility-fixture"
+        subprocess.run([ROOT / "target/debug/oxreact", "build", "--no-installer",
+                        "--runtime", ROOT / "target/debug/oxreact-runtime",
+                        "--config", FIXTURE / "oxreact.config.json", "--out", app, FIXTURE],
+                       check=True, timeout=90)
+        command = [app]
+
+    # The session daemon has no activation directories. Only the explicit
+    # launcher and registry below can populate this disposable session.
+    config = tmp / "session.conf"
+    config.write_text("""<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
+      <policy context="default"><allow send_destination="*"/><allow own="*"/>
+      <allow receive_sender="*"/></policy></busconfig>""")
+    address = f"unix:path={tmp}/session"
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp), XDG_CONFIG_HOME=str(tmp / "config"),
+               XDG_DATA_HOME=str(tmp / "data"), XDG_CACHE_HOME=str(tmp / "cache"),
+               DBUS_SESSION_BUS_ADDRESS=address, GSETTINGS_BACKEND="memory", GIO_USE_VFS="local")
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "AT_SPI_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
+                "DBUS_STARTER_BUS_TYPE"):
+        env.pop(key, None)
+    with ExitStack() as children:
+        children.enter_context(running(["dbus-daemon", f"--config-file={config}", "--nofork",
+                                        "--nopidfile", f"--address={address}"], env))
+        wait_for("the private session bus", lambda: bus_ready(address))
+        children.enter_context(running([launcher], env))
+        wait_for("the private AT-SPI launcher", lambda: service_ready(address, "org.a11y.Bus"))
+        # Parse the single string returned by GetAddress with GLib so escaped
+        # characters in socket names retain their D-Bus meaning.
+        from gi.repository import GLib
+        reply = wait_for("the private AT-SPI address", lambda: bus_call(
+            address, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus.GetAddress"))
+        at_bus, = GLib.Variant.parse(GLib.VariantType.new("(s)"), reply, None, None).unpack()
+        if not at_bus.startswith(f"unix:path={tmp}/"):
+            raise RuntimeError(f"AT-SPI returned a socket outside the private directory: {at_bus}")
+        assert bus_call(address, "org.a11y.Bus", "/org/a11y/bus",
+                        "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>")
+        env["AT_SPI_BUS_ADDRESS"] = at_bus
+        children.enter_context(running([registry], env))
+        wait_for("the private registry", lambda: service_ready(at_bus, "org.a11y.atspi.Registry"))
+        if args.wayland:
+            env["WAYLAND_DISPLAY"] = str(args.wayland)
+        else:
+            env["DISPLAY"] = os.environ["DISPLAY"]
+        app = children.enter_context(running(command, env))
+        subprocess.run([sys.executable, __file__, "--inspect-pid", str(app.pid)], check=True,
+                       env=env, timeout=35)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chromium", action="store_true")
+    parser.add_argument("--x11", action="store_true")
+    parser.add_argument("--inspect-pid", type=int, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if sys.platform != "linux" or os.environ.get("OXREACT_WINDOW_TESTS") != "1":
+        print("SKIP: requires Linux and OXREACT_WINDOW_TESTS=1")
+        return
+    if args.inspect_pid is not None:
+        inspect_window(args.inspect_pid)
+        return
+    wayland = os.environ.get("WAYLAND_DISPLAY")
+    args.wayland = Path(os.environ.get("XDG_RUNTIME_DIR", "/"), wayland) if wayland and not args.x11 else None
+    if args.wayland and not args.wayland.is_socket():
+        args.wayland = None
+    if not args.wayland and not os.environ.get("DISPLAY"):
+        print("SKIP: no display")
+        return
+    launcher, registry = map(service_tool, ("at-spi-bus-launcher", "at-spi2-registryd"))
+    if not all((launcher, registry, shutil.which("dbus-daemon"), shutil.which("gdbus"))):
+        print("SKIP: AT-SPI or D-Bus tools unavailable")
+        return
+    address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+    if not address or not bus_ready(address):
+        print("SKIP: no working desktop session bus")
+        return
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+    except (ImportError, ValueError):
+        print("SKIP: Python GI AT-SPI bindings unavailable")
+        return
+    with tempfile.TemporaryDirectory(prefix="ox-atspi-") as tmp:
+        run(args, Path(tmp), launcher, registry)
+
+
+if __name__ == "__main__":
+    main()

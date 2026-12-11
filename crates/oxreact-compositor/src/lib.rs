@@ -121,6 +121,12 @@ impl FramePainter for Painter {
         self.resources.document()
     }
 
+    fn presented_document_point(&self, window: Point) -> Option<Point> {
+        self.hit_snapshots
+            .latest()?
+            .document_point(self.document_id(), window)
+    }
+
     fn commit(
         &mut self,
         tick: &FrameTick,

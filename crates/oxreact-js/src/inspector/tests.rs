@@ -282,3 +282,182 @@ fn queue_limits_release_bytes_after_delivery_and_cancel_slow_sessions() {
     assert!(*new_session.cancelled.borrow());
     assert!(matches!(registry.attach(&id), Err(404)));
 }
+
+#[test]
+fn rejection_revocation_follows_the_runtime_subscription_and_replay() {
+    use crate::{ErrorRealm, ScriptError, ScriptErrorKind, ScriptErrorObserver};
+
+    crate::initialize_test_v8();
+    let registry = InspectorRegistry::new("127.0.0.1:9229".parse().unwrap());
+    let target = registry
+        .register(TargetKind::Window, "errors".into(), String::new(), || {})
+        .unwrap();
+    let target_id = target.id.clone();
+    let mut socket = registry.attach(&target_id).unwrap();
+    let mut inspected = InspectedIsolate::new(v8::Isolate::new(Default::default()), target);
+    let (isolate, inspector) = inspected.parts();
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    inspector.context_created(scope, context, "errors", &json!({"isDefault":true}), true);
+    let enable = r#"{"id":1,"method":"Runtime.enable"}"#;
+    assert!(socket.incoming.send(enable.into()));
+    inspector.pump(scope);
+    let drain = |socket: &mut SocketSession| -> Vec<Value> {
+        std::iter::from_fn(|| socket.replies.try_recv().ok())
+            .map(|p| serde_json::from_str(&p.text).unwrap())
+            .collect()
+    };
+    drain(&mut socket);
+    let reason = v8::String::new(scope, "reason").unwrap().into();
+    let mut error = ScriptError {
+        id: 311,
+        kind: ScriptErrorKind::UnhandledRejection,
+        realm: ErrorRealm::Window,
+        value: reason,
+        message: None,
+        filename: "http://oxreact.invalid/rejections.js",
+        line: 2,
+        column: 3,
+        text: "Uncaught (in promise) reason",
+        default_prevented: true,
+    };
+    ExceptionObserver.reported(scope, &error);
+    assert!(drain(&mut socket).is_empty());
+    error.default_prevented = false;
+    ExceptionObserver.reported(scope, &error);
+    let thrown = drain(&mut socket);
+    assert_eq!(thrown.len(), 1);
+    assert_eq!(thrown[0]["method"], "Runtime.exceptionThrown");
+    let details = &thrown[0]["params"]["exceptionDetails"];
+    assert_eq!(details["text"], error.text);
+    assert_eq!(details["lineNumber"], 1);
+    assert_eq!(details["columnNumber"], 2);
+    let id = &details["exceptionId"];
+    ExceptionObserver.rejection_handled(scope, error.id);
+    ExceptionObserver.rejection_handled(scope, error.id);
+    let revoked = drain(&mut socket);
+    assert_eq!(revoked.len(), 1);
+    assert_eq!(revoked[0]["method"], "Runtime.exceptionRevoked");
+    assert_eq!(&revoked[0]["params"]["exceptionId"], id);
+    drop(socket);
+
+    let mut new_session = registry.attach(&target_id).unwrap();
+    assert!(new_session.incoming.send(enable.into()));
+    inspector.pump(scope);
+    let replay = drain(&mut new_session);
+    assert!(
+        replay
+            .windows(2)
+            .any(|pair| pair[0]["method"] == "Runtime.exceptionThrown"
+                && pair[1]["method"] == "Runtime.exceptionRevoked"
+                && &pair[1]["params"]["exceptionId"] == id)
+    );
+
+    assert!(
+        new_session
+            .incoming
+            .send(r#"{"id":2,"method":"Runtime.disable"}"#.into())
+    );
+    inspector.pump(scope);
+    drain(&mut new_session);
+    ExceptionObserver.reported(scope, &error);
+    ExceptionObserver.rejection_handled(scope, error.id);
+    assert!(drain(&mut new_session).is_empty());
+    inspector.context_destroyed(scope, context);
+}
+
+#[tokio::test]
+async fn dev_resources_read_sequentially_and_check_redirect_origins() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use tokio::net::TcpListener;
+
+    timeout(LIMIT, async {
+        let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = url::Url::parse(&format!("http://{}/", http.local_addr().unwrap())).unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let foreign = format!("http://{}/secret", other.local_addr().unwrap());
+        let location = foreign.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = http.accept().await.unwrap();
+                let mut request = String::new();
+                let mut chunk = [0u8; 1024];
+                while !request.contains("\r\n\r\n") {
+                    let len = socket.read(&mut chunk).await.unwrap();
+                    assert_ne!(len, 0);
+                    request.push_str(&String::from_utf8_lossy(&chunk[..len]));
+                }
+                let response = match request.split_whitespace().nth(1).unwrap() {
+                    "/forward" => {
+                        "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /source\r\nContent-Length: 0\r\n\r\n"
+                            .to_owned()
+                    }
+                    "/source" => "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\naé".to_owned(),
+                    "/escape" => format!(
+                        "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+                    ),
+                    path => panic!("unexpected request {path}"),
+                };
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let registry = InspectorRegistry::new("127.0.0.1:9229".parse().unwrap());
+        let target = registry
+            .register(TargetKind::Window, "dev".into(), origin.to_string(), || {})
+            .unwrap();
+        let mut socket = registry.attach(&target.id).unwrap();
+        let resources = super::resources::Resources::new(origin.clone());
+        let dispatch = |method, params| {
+            assert!(resources.dispatch(
+                &json!({"id":1,"method":method,"params":params}),
+                &socket.link
+            ));
+        };
+        let response = async |replies: &mut mpsc::Receiver<Packet>| -> Value {
+            serde_json::from_str(&replies.recv().await.unwrap().text).unwrap()
+        };
+        dispatch(
+            "Network.loadNetworkResource",
+            json!({"url":origin.join("forward").unwrap().as_str()}),
+        );
+        let opened = response(&mut socket.replies).await;
+        let handle = &opened["result"]["resource"]["stream"];
+        assert!(handle.is_string(), "{opened}");
+        let mut bytes = Vec::new();
+        loop {
+            dispatch("IO.read", json!({"handle":handle, "size":1}));
+            let packet = response(&mut socket.replies).await;
+            let result = &packet["result"];
+            if result["eof"] == true {
+                break;
+            }
+            assert_eq!(result["base64Encoded"], true);
+            bytes.extend(STANDARD.decode(result["data"].as_str().unwrap()).unwrap());
+        }
+        assert_eq!(bytes, "aé".as_bytes());
+        dispatch("IO.close", json!({"handle": handle}));
+        assert_eq!(response(&mut socket.replies).await["result"], json!({}));
+        dispatch("IO.read", json!({"handle":handle}));
+        assert!(response(&mut socket.replies).await["error"].is_object());
+        for url in [
+            origin.join("escape").unwrap().to_string(),
+            foreign,
+            "file:///tmp/source.ts".into(),
+        ] {
+            dispatch("Network.loadNetworkResource", json!({"url":url}));
+            assert_eq!(
+                response(&mut socket.replies).await["result"]["resource"]["success"],
+                false
+            );
+        }
+        server.await.unwrap();
+        assert!(
+            timeout(Duration::from_millis(25), other.accept())
+                .await
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
+}

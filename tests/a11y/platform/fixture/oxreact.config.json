@@ -1,0 +1,6 @@
+{
+  "name": "accessibility-fixture",
+  "distribution": { "identifier": "app.oxreact.accessibility-fixture" },
+  "window": { "title": "Oxreact accessibility fixture", "width": 480, "height": 320 },
+  "build": { "command": "node -e 0", "distDir": "web" }
+}

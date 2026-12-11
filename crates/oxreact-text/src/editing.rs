@@ -139,6 +139,31 @@ impl TextPositions {
         self.edit.value_offset(self.unit_from_byte(byte))
     }
 
+    /// DOM offset for an endpoint in the shaped display, including preedit.
+    pub fn source_at_byte(&self, byte: usize) -> u32 {
+        self.edit.value_offset(self.unit_from_byte(byte))
+    }
+
+    /// Logical UTF-8 offsets of the displayed anchor and focus. During
+    /// composition both point to the provisional caret within the preedit.
+    pub fn selection_bytes(&self) -> (usize, usize) {
+        let byte = |offset| {
+            let visual = self.edit.visual_offset(offset);
+            let i = self.offsets.partition_point(|&(unit, _)| unit < visual);
+            self.offsets
+                .get(i)
+                .or(self.offsets.last())
+                .map_or(0, |p| p.1)
+        };
+        let selection = &self.edit.selection;
+        let (start, end) = (byte(selection.start), byte(selection.end));
+        if self.edit.backward {
+            (end, start)
+        } else {
+            (start, end)
+        }
+    }
+
     fn unit_from_byte(&self, byte: usize) -> u32 {
         let index = self.offsets.partition_point(|&(_, start)| start <= byte);
         self.offsets[index.saturating_sub(1)].0

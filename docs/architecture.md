@@ -433,15 +433,15 @@ Consider a click on a span inside a button, on a 2× display. Release produces p
 
 - **Hover and cursor.** Each hit test updates the hover chain. The change becomes element state in the mirror and restyles `:hover` rules. The hit element’s computed `cursor` goes to winit.
 
-- **Form controls.** Buttons, checkboxes, radios, ranges, text fields and selects are drawn by Oxreact from the UA stylesheet, so `appearance: none` and Tailwind’s preflight reset behave as in browsers. An open `<select>` is a top-layer popup in the same window on desktop and the platform picker on mobile.
+- **Form controls.** Buttons, checkboxes, radios, ranges, text fields and selects are drawn by Oxreact from the UA stylesheet, so `appearance: none` and Tailwind’s preflight reset behave as in browsers. The desktop `<select>` supports closed-control value changes. Its open picker is planned.
 
-- **Assistive technology (planned).** A screen reader’s activate action arrives through AccessKit as a click on the node. Set value goes through the same path as typing.
+- **Assistive technology.** Each desktop window registers an AccessKit adapter before it becomes visible. An assistive action addresses a node in that window’s active tree. The document worker resolves it in the owning realm so an activation can run the ordinary trusted click and default action. Changing a text field’s whole value fires trusted `input` and `change` events when the value changes. Replacing selected text follows the typing path, beginning with a cancelable `beforeinput` and firing `input` after the edit.
 
 ## §10 Threads and memory
 
 | Thread | Runs | Owns | Talks to others through |
 | --- | --- | --- | --- |
-| Main | winit event loop, input routing, hit testing, IME, clipboard, AccessKit adapter (planned) | Window handles, input state | Task queue to the document thread; scroll channel to the render thread |
+| Main | winit event loop, input routing, hit testing, IME, clipboard, AccessKit callbacks | Window handles, per-window accessibility adapters, input state | Document task queue, ordered accessibility updates from the document, scroll channel to render |
 | Document | JS engine, oxreact-dom, journal, mirror, style, layout, paint | JS heap, node arena, stylesheets, computed values, fragment tree | Frame mailbox to the render thread; rayon scopes and channels to the pools |
 | Render | Compositor, GPU renderer, present | Layer tree, scroll offsets, compositor animations, every GPU resource | Hit-test data to the main thread; scroll offsets and animation-finished events to the document thread |
 | Worker pool | Parallel restyle, image decode, glyph rasterization, CPU path fallback | Nothing between tasks | Results as resource updates |
@@ -506,7 +506,7 @@ Version 2 packs keep the index, MIME strings and per-entry SHA-256 digests in me
 
 A standalone pack uses v2 by default. When packaging an executable, the CLI selects v2 only if every runtime slice advertises support. Older or unidentified templates receive v1. The v1 reader retains its startup snapshot and appended-pack CRC check.
 
-The `oxreact` CLI has five commands: `pack` packs a built directory directly, `inspect` dumps a pack, `dev` runs the live-reload loop, `build` builds and packs an app as above, and `screenshot` renders an HTML file, directory or pack headlessly to PNG.
+The `oxreact` CLI has six commands: `pack` packs a built directory directly, `inspect` dumps a pack or a journal recording, `dev` runs the live-reload loop, `build` builds and packs an app as above, `screenshot` renders an HTML file, directory or pack headlessly to PNG, and `replay` plays back a journal recording without JavaScript.
 
 ### Dev loop: `oxreact dev`
 
@@ -518,7 +518,7 @@ The `oxreact` CLI has five commands: `pack` packs a built directory directly, `i
 
 - Planned: the V8 inspector exposes the Chrome DevTools Protocol for breakpoints and CPU profiles.
 
-- `oxreact inspect --dump-pack <file>` validates and dumps an `.oxpak`, a packed binary or a `document.bin`, with `--json` for JSON. Overlays for layout boxes, paint flashing, layer borders, overdraw and the atlases are planned (§16).
+- `oxreact inspect --dump-pack <file>` validates and dumps an `.oxpak`, a packed binary or a `document.bin`, with `--json` for JSON. `oxreact inspect --journal <file>` summarizes a journal recording (see `--record-journal` and `oxreact replay`). Overlays for layout boxes, paint flashing, layer borders, overdraw and the atlases are planned (§16).
 
 ```tsx
 // src/main.tsx: the same file Vite would run in a browser
@@ -617,7 +617,7 @@ pub fn modules() -> Vec<oxreact_native::Module> {
 | Embedded Linux | oxreact-host DRM/KMS backend, no compositor | GLES or Vulkan | QuickJS-ng | None | Kiosks, appliances, in-vehicle displays |
 | Web (wasm32) | Canvas element | WebGPU | The browser’s | None | For tests and demos. oxreact-dom runs in the page’s own JS. |
 
-Only the three desktop targets are built, and each uses one wgpu backend: Direct3D 12 on Windows, Metal on macOS and Vulkan on Linux, without the fallbacks. No target has an accessibility adapter yet. Android, iOS, embedded Linux and the web target are planned.
+Only the three desktop targets are built, and each uses one wgpu backend: Direct3D 12 on Windows, Metal on macOS and Vulkan on Linux, without the fallbacks. On desktop, each window registers the native interface listed above. See the [desktop accessibility guide](accessibility.md) for activation lifetime, assistive actions and platform checks. Android, iOS, embedded Linux and the web target are planned.
 
 ## §15 Repository layout
 

@@ -1898,3 +1898,76 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
         .unwrap();
     driver.join().unwrap();
 }
+
+#[test]
+fn assistive_activation_uses_the_addressed_realm_and_drops_retired_targets() {
+    use oxreact_paint::{HitSnapshot, hit_test};
+    use oxreact_types::a11y::{
+        A11yNode,
+        accesskit::{Action, ActionRequest, NodeId as AxId, TreeId},
+    };
+    let pack = domparser_tests::open_basic_pack();
+    let now = Instant::now();
+    let (mut runner, mailbox, _updates) = real_frame_runner(&pack, now);
+    runner
+        .eval(
+            r#"
+        document.body.innerHTML = '';
+        const f = document.body.appendChild(document.createElement('iframe'));
+        f.style.cssText = 'position:absolute;left:20px;top:30px;width:100px;height:80px;border:0';
+        const d = f.contentDocument;
+        const button = d.body.appendChild(d.createElement('button'));
+        button.style.cssText = 'position:fixed;left:5px;top:5px;width:60px;height:40px';
+        let activations = 0;
+        button.addEventListener('click', e => { if (e.isTrusted) ++activations });
+    "#,
+        )
+        .unwrap();
+    runner.frame(tick(now, 1, 16)).unwrap();
+    let frame = mailbox.take_latest().unwrap();
+    let hit = hit_test(&HitSnapshot::new(&frame), Point { x: 40., y: 50. }).unwrap();
+    assert_ne!(hit.document, oxreact_types::DocumentId::ROOT);
+    let target = A11yNode::Dom(hit.document.node(hit.target));
+    let request = ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node: AxId(2),
+        data: None,
+    };
+    runner
+        .dispatch_accessibility_action(target, &request)
+        .unwrap();
+    assert_eq!(
+        runner
+            .eval("[activations, d.activeElement === button, document.activeElement === f]")
+            .unwrap(),
+        "[1,true,true]"
+    );
+    runner
+        .eval(
+            "
+        document.body.style.height = '1200px';
+        f.style.top = '600px';
+        d.body.style.height = '600px';
+        button.style.position = 'absolute';
+        button.style.top = '320px';
+    ",
+        )
+        .unwrap();
+    runner.frame(tick(now, 2, 32)).unwrap();
+    runner
+        .dispatch_accessibility_action(
+            target,
+            &ActionRequest {
+                action: Action::ScrollIntoView,
+                ..request.clone()
+            },
+        )
+        .unwrap();
+    assert_eq!(runner.eval("[window.scrollY > 0, f.contentWindow.scrollY > 0, button.getBoundingClientRect().bottom <= 80, f.getBoundingClientRect().bottom <= 240]").unwrap(), "[true,true,true,true]");
+    runner.eval("f.remove()").unwrap();
+    runner
+        .dispatch_accessibility_action(target, &request)
+        .unwrap();
+    assert_eq!(runner.eval("activations").unwrap(), "1");
+}

@@ -8,6 +8,7 @@
     { "source": "docs/native-modules.md", "slug": "native-modules", "nav": "Native modules" },
     { "source": "docs/debugging.md", "slug": "debugging", "nav": "Debugging" },
     { "source": "docs/migrating.md", "slug": "migrating", "nav": "Migrating an app" },
+    { "source": "docs/accessibility.md", "slug": "accessibility", "nav": "Desktop accessibility" },
     { "source": "docs/support.md", "slug": "support", "nav": "Support table" },
     { "source": "docs/architecture.md", "slug": "architecture", "nav": "Architecture" },
     { "source": "docs/excalidraw.md", "slug": "excalidraw", "nav": "Excalidraw measurements" },

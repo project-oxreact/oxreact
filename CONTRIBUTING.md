@@ -79,7 +79,7 @@ Changes are grouped into five areas (use the area as your commit prefix):
 | Area | Owns |
 | --- | --- |
 | `dom` | `packages/@oxreact/dom`, `crates/oxreact-js`, `oxreact-journal`, `oxreact-net`, `oxreact-native*` |
-| `engine` | `crates/oxreact-mirror`, `oxreact-style`, `oxreact-layout`, `oxreact-text`, `oxreact-assets` |
+| `engine` | `crates/oxreact-mirror`, `oxreact-style`, `oxreact-layout`, `oxreact-text`, `oxreact-assets`, `oxreact-a11y` |
 | `gpu` | `crates/oxreact-paint`, `oxreact-compositor`, `oxreact-gpu`, `oxreact-canvas`, `oxreact-host` |
 | `tools` | `crates/oxreact-cli`, `packages/oxreact`, `packages/@oxreact/vite-plugin`, `packages/@oxreact/tauri`, `apps/`, `tests/`, `scripts/`, `.github/` |
 | `docs` | `README.md`, `CONTRIBUTING.md`, `docs/`, `site/`, `skills/` |

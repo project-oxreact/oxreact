@@ -2,6 +2,9 @@
 
 //! A window’s document thread. Host messages and replies own their data.
 
+mod a11y;
+mod a11y_plane;
+mod accessibility;
 mod context;
 #[cfg(test)]
 mod context_tests;
@@ -147,6 +150,8 @@ pub enum DocumentTask {
     NativeReady,
     /// A worker posted a message, failed or closed (coalesced).
     WorkerReady,
+    /// A debugger attached, disconnected or queued a command.
+    InspectorReady,
     ImageResult {
         target: NodeId,
         generation: u32,
@@ -189,6 +194,7 @@ pub enum DocumentTask {
         script: String,
         reply: Sender<Result<String, DocumentError>>,
     },
+    AccessibilityDump(Sender<Result<serde_json::Value, DocumentError>>),
     QueryRect {
         selector: String,
         reply: Sender<Result<Option<Rect>, DocumentError>>,
@@ -237,6 +243,9 @@ impl DocumentTask {
                 let _ = reply.send(Err(DocumentError::Closed));
             }
             Self::Eval { reply, .. } => {
+                let _ = reply.send(Err(DocumentError::Closed));
+            }
+            Self::AccessibilityDump(reply) => {
                 let _ = reply.send(Err(DocumentError::Closed));
             }
             Self::QueryRect { reply, .. } => {
@@ -310,6 +319,7 @@ struct Realm {
 }
 
 pub struct DocumentRunner<'engine> {
+    accessibility: a11y::Accessibility,
     menu: Option<menu::WindowMenu<'engine>>,
     window_viewport: InitialViewport,
     origins: crate::AppOrigins,
@@ -415,6 +425,13 @@ impl<'engine> DocumentRunner<'engine> {
         let origins = sources.origins.clone();
         let blobs = sources.blobs.clone();
         let mut isolate = DocumentIsolate::new();
+        let mut break_on_start = false;
+        if let Some((target, wait)) = sources.inspector.take() {
+            sources.add_script_error_observer(Arc::new(crate::inspector::ExceptionObserver));
+            shutdown.watch_inspector(&target);
+            isolate.inspect(target);
+            break_on_start = wait;
+        }
         let clock: Rc<dyn Fn() -> Instant> = Rc::new(clock);
         isolate.frames = factory.map(|factory| {
             Box::new(frames::FrameTree::new(
@@ -439,6 +456,12 @@ impl<'engine> DocumentRunner<'engine> {
         })?;
         shutdown.attach(isolate.handle())?;
         isolate.enter(&mut realm, |scope, realm| {
+            if break_on_start
+                && let Some(inspector) = crate::inspector::InspectorSession::current(scope)
+            {
+                inspector.wait_for_start(scope);
+                shutdown.check()?;
+            }
             let startup = realm.advance_startup(scope);
             if !shutdown.is_closed() {
                 startup?;
@@ -447,6 +470,7 @@ impl<'engine> DocumentRunner<'engine> {
             Ok(())
         })?;
         Ok(Self {
+            accessibility: Default::default(),
             menu: None,
             window_viewport,
             origins,
@@ -672,6 +696,12 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::NativeReady => {
                         self.realm.native_queued.store(false, Ordering::Release)
                     }
+                    DocumentTask::InspectorReady => self.with_realm(|scope, _| {
+                        if let Some(inspector) = crate::inspector::InspectorSession::current(scope)
+                        {
+                            inspector.pump(scope);
+                        }
+                    }),
                     DocumentTask::WorkerReady => {
                         self.realm.worker_queued.store(false, Ordering::Release)
                     }
@@ -705,6 +735,9 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::FontResult { face, result } => self.font_result(face, result)?,
                     DocumentTask::Eval { script, reply } => {
                         let _ = reply.send(self.eval(&script));
+                    }
+                    DocumentTask::AccessibilityDump(reply) => {
+                        self.request_accessibility_dump(reply)
                     }
                     DocumentTask::QueryRect { selector, reply } => {
                         let _ = reply.send(self.query_rect(&selector));
@@ -1334,6 +1367,9 @@ impl<'engine> DocumentRunner<'engine> {
                 Rect::new(0., h, tick.viewport.css.width, tick.viewport.css.height - h),
             )
         });
+        if self.accessibility.requested() {
+            self.accessibility_checkpoint(&tick, focus.active_document)?;
+        }
         let (frame, deadline) = self
             .isolate
             .commit_window(self.realm.key, &tick, focus, menu)?;

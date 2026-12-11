@@ -4402,6 +4402,7 @@ Apache License 2.0
 Used by:
   ab_glyph 0.2.32 <https://github.com/alexheretic/ab-glyph>
   ab_glyph_rasterizer 0.1.10 <https://github.com/alexheretic/ab-glyph>
+  accesskit_winit 0.34.3 <https://github.com/AccessKit/accesskit>
   dunce 1.0.5 <https://gitlab.com/kornelski/dunce>
   owned_ttf_parser 0.25.1 <https://github.com/alexheretic/owned-ttf-parser>
   ryu 1.0.23 <https://github.com/dtolnay/ryu>
@@ -9153,6 +9154,34 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License
 Used by:
+  atspi-common 0.13.0 <https://github.com/odilia-app/atspi>
+  atspi-proxies 0.13.0 <https://github.com/odilia-app/atspi>
+  atspi 0.29.0 <https://github.com/odilia-app/atspi>
+--------------------------------------------------------------------------------
+
+Copyright (c) 2022 Tait Hoyem <tait@tait.tech>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
   strict-num 0.1.1 <https://github.com/RazrFalcon/strict-num>
 --------------------------------------------------------------------------------
 
@@ -9383,6 +9412,7 @@ Used by:
   zbus 5.19.0 <https://github.com/z-galaxy/zbus/>
   zbus_macros 5.19.0 <https://github.com/z-galaxy/zbus/>
   zbus_names 4.3.5 <https://github.com/z-galaxy/zbus/>
+  zbus_xml 5.2.1 <https://github.com/z-galaxy/zbus/>
   zvariant 5.15.1 <https://github.com/z-galaxy/zbus/>
   zvariant_derive 5.15.1 <https://github.com/z-galaxy/zbus/>
 --------------------------------------------------------------------------------
@@ -11072,6 +11102,11 @@ MIT License
 Used by:
   mac-usernotifications 0.3.1 <https://github.com/hoodie/mac-usernotifications>
   accesskit 0.25.2 <https://github.com/AccessKit/accesskit>
+  accesskit_atspi_common 0.21.2 <https://github.com/AccessKit/accesskit>
+  accesskit_consumer 0.39.3 <https://github.com/AccessKit/accesskit>
+  accesskit_macos 0.27.3 <https://github.com/AccessKit/accesskit>
+  accesskit_unix 0.24.2 <https://github.com/AccessKit/accesskit>
+  accesskit_windows 0.35.3 <https://github.com/AccessKit/accesskit>
   atomig-macro 0.4.0 <https://github.com/LukasKalbertodt/atomig/>
   backhand 0.25.5 <https://github.com/wcampbell0x2a/backhand>
   block2 0.5.1 <https://github.com/madsmtm/objc2>
@@ -11109,10 +11144,12 @@ Used by:
   windows-future 0.3.2 <https://github.com/microsoft/windows-rs>
   windows-implement 0.60.2 <https://github.com/microsoft/windows-rs>
   windows-interface 0.59.3 <https://github.com/microsoft/windows-rs>
+  windows-link 0.101.0 <https://github.com/microsoft/windows-rs>
   windows-link 0.2.1 <https://github.com/microsoft/windows-rs>
   windows-numerics 0.3.1 <https://github.com/microsoft/windows-rs>
   windows-result 0.4.1 <https://github.com/microsoft/windows-rs>
   windows-strings 0.5.1 <https://github.com/microsoft/windows-rs>
+  windows-sys 0.101.0 <https://github.com/microsoft/windows-rs>
   windows-sys 0.52.0 <https://github.com/microsoft/windows-rs>
   windows-sys 0.59.0 <https://github.com/microsoft/windows-rs>
   windows-sys 0.61.2 <https://github.com/microsoft/windows-rs>
@@ -11147,6 +11184,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License
 Used by:
+  tokio-stream 0.1.19 <https://github.com/tokio-rs/tokio>
   tokio 1.54.1 <https://github.com/tokio-rs/tokio>
 --------------------------------------------------------------------------------
 
@@ -11470,8 +11508,16 @@ MIT License
 Used by:
   adler2 2.0.1 <https://github.com/oyvindln/adler2>
   anyhow 1.0.105 <https://github.com/dtolnay/anyhow>
+  async-channel 2.5.0 <https://github.com/smol-rs/async-channel>
+  async-executor 1.14.1 <https://github.com/smol-rs/async-executor>
+  async-io 2.6.0 <https://github.com/smol-rs/async-io>
+  async-lock 3.5.0 <https://github.com/smol-rs/async-lock>
+  async-process 2.6.0 <https://github.com/smol-rs/async-process>
+  async-signal 0.2.15 <https://github.com/smol-rs/async-signal>
+  async-task 4.8.0 <https://github.com/smol-rs/async-task>
   async-trait 0.1.92 <https://github.com/dtolnay/async-trait>
   atomic-waker 1.1.2 <https://github.com/smol-rs/atomic-waker>
+  blocking 1.7.0 <https://github.com/smol-rs/blocking>
   concurrent-queue 2.5.0 <https://github.com/smol-rs/concurrent-queue>
   debug-ignore 1.0.5 <https://github.com/sunshowers-code/debug-ignore>
   deku 0.20.3 <https://github.com/sharksforarms/deku>
@@ -11494,6 +11540,7 @@ Used by:
   parking 2.2.1 <https://github.com/smol-rs/parking>
   paste 1.0.15 <https://github.com/dtolnay/paste>
   pin-project-lite 0.2.19 <https://github.com/taiki-e/pin-project-lite>
+  piper 0.2.5 <https://github.com/smol-rs/piper>
   polling 3.11.0 <https://github.com/smol-rs/polling>
   proc-macro-crate 3.5.0 <https://github.com/bkchr/proc-macro-crate>
   proc-macro2 1.0.107 <https://github.com/dtolnay/proc-macro2>
@@ -11520,6 +11567,8 @@ Used by:
   thiserror 2.0.21 <https://github.com/dtolnay/thiserror>
   unicode-ident 1.0.27 <https://github.com/dtolnay/unicode-ident>
   x11-dl 2.21.0 <https://github.com/AltF02/x11-rs.git>
+  zbus-lockstep-macros 0.5.2 <https://github.com/luukvanderduim/zbus-lockstep>
+  zbus-lockstep 0.5.2 <https://github.com/luukvanderduim/zbus-lockstep>
   zerocopy 0.7.35 <https://github.com/google/zerocopy>
   zmij 1.0.23 <https://github.com/dtolnay/zmij>
   zvariant_utils 4.2.0 <https://github.com/z-galaxy/zbus/>

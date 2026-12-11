@@ -235,6 +235,11 @@ pub trait FramePainter {
         DocumentId::ROOT
     }
 
+    /// Map window CSS coordinates into this document using its presented transform.
+    fn presented_document_point(&self, _window: Point) -> Option<Point> {
+        None
+    }
+
     fn commit(
         &mut self,
         tick: &FrameTick,

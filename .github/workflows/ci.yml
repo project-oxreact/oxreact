@@ -28,7 +28,7 @@ env:
 jobs:
   rust-check:
     name: Rust build, lint, test & cargo-deny
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,7 +119,7 @@ jobs:
 
   js-and-reftests:
     name: Node packages, licence check & Chromium reftests
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,7 +187,7 @@ jobs:
 
   gpu-headless-lavapipe:
     name: Headless GPU tests (Mesa lavapipe)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 50
     steps:
       # The debug test build, the dist runtime and Excalidraw's dependencies
@@ -362,7 +362,7 @@ jobs:
 
   shipped-binary:
     name: Stripped shipping runtime and app binary size
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -429,7 +429,7 @@ jobs:
 
   interactive-apps-report:
     name: Interactive apps (virtual-list; report-only)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 40
     # Report-only: a failing app is reported in
     # the summary and the job stays green.
@@ -525,7 +525,7 @@ jobs:
 
   library-apps:
     name: Library apps against Chromium (lavapipe)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 60
     # Gating: every library the README names has an app here (tests/compat/
     # src/library/). An app registered with screenshotsReportOnly gates on
@@ -620,7 +620,7 @@ jobs:
 
   wpt-ui-native:
     name: UI Events, Pointer Events and observer WPT in the runtime (lavapipe)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     # Gating: each file must give the results tests/wpt/ui/expected-failures.json
     # records, and an expected failure that passes fails the run. Chromium
@@ -719,7 +719,7 @@ jobs:
 
   excalidraw-submodule-clean:
     name: Verify vendor/excalidraw is unmodified
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -763,7 +763,7 @@ jobs:
   macos-port:
     name: macOS build and tests (port in progress)
     continue-on-error: true
-    runs-on: macos-latest
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -799,6 +799,12 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace
 
+      - name: Check the packaged accessibility fixture on an available desktop
+        timeout-minutes: 6
+        env:
+          OXREACT_WINDOW_TESTS: "1"
+        run: node tests/a11y/platform/native.mjs
+
       - name: Test workspace (no window system, no GPU tests)
         run: cargo test --workspace --no-fail-fast
 
@@ -824,7 +830,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm, blacksmith-6vcpu-macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
@@ -851,7 +857,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-latest, windows-11-arm]
+        runner: [blacksmith-4vcpu-windows-2025, windows-11-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
@@ -954,6 +960,12 @@ jobs:
 
       - name: Build workspace
         run: cargo build --workspace
+
+      - name: Check the packaged accessibility fixture on an available desktop
+        timeout-minutes: 6
+        env:
+          OXREACT_WINDOW_TESTS: "1"
+        run: node tests/a11y/platform/native.mjs
 
       - name: Test workspace (no window system, no GPU tests)
         run: cargo test --workspace --no-fail-fast

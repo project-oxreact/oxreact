@@ -6,7 +6,11 @@
 // Shipped apps get no `consoleWrite`, so their console stays silent, as
 // Chromium's does for users.
 
-type ConsoleHost = { consoleWrite?: (level: string, text: string) => void };
+type ConsoleHost = {
+  consoleWrite?: (level: string, text: string) => void;
+  inspectorReportsExceptions?: boolean;
+  mirrorReportedError?: (error: unknown) => void;
+};
 
 const LEVELS: Record<string, string> = {
   log: "log",
@@ -133,11 +137,35 @@ export function formatConsole(args: readonly unknown[]): string {
   return parts.join(" ");
 }
 
+// The native inspector already receives the classified exception. Keep the
+// stderr mirror and any app replacement of console.error observable.
+function installErrorMirror(global: Record<string, unknown>, host: ConsoleHost, stderr?: (value: unknown) => void): void {
+  const installed = global.console as { error?(value: unknown): void } | undefined;
+  const error = installed?.error;
+  host.mirrorReportedError = value => {
+    const current = global.console as typeof installed;
+    if (current === installed && current?.error === error) stderr?.(value);
+    else current?.error?.(value);
+  };
+}
+
 export function installConsole(global: Record<string, unknown>, host: ConsoleHost): void {
   const write = host.consoleWrite;
-  if (typeof write !== "function") return;
+  if (typeof write !== "function") {
+    if (host.inspectorReportsExceptions) installErrorMirror(global, host);
+    return;
+  }
   const existing = (global.console ?? {}) as Record<string, unknown>;
-  const console = existing;
+  const tee = (method: string, stderr: (...args: unknown[]) => void) => {
+    const native = existing[method];
+    existing[method] = function (...args: unknown[]) {
+      try {
+        stderr(...args);
+      } finally {
+        if (typeof native === "function") Reflect.apply(native, existing, args);
+      }
+    };
+  };
   const counts = new Map<string, number>();
   const timers = new Map<string, number>();
   const now = () => (globalThis as { performance?: { now(): number } }).performance?.now() ?? Date.now();
@@ -150,42 +178,43 @@ export function installConsole(global: Record<string, unknown>, host: ConsoleHos
     }
   };
   for (const [method, level] of Object.entries(LEVELS)) {
-    const original = existing[method];
-    console[method] = function (...args: unknown[]) {
+    tee(method, (...args) => {
       if (method === "trace") {
-        const stack = new Error().stack?.split("\n").slice(2).join("\n") ?? "";
+        const stack = new Error().stack?.split("\n").slice(3).join("\n") ?? "";
         emit(level, `Trace: ${formatConsole(args)}${stack ? `\n${stack}` : ""}`);
       } else {
         emit(level, formatConsole(args));
       }
-      if (typeof original === "function") Reflect.apply(original, existing, args);
-    };
+    });
   }
-  console.assert = (condition?: unknown, ...args: unknown[]) => {
+  tee("assert", (condition, ...args) => {
     if (!condition) emit("error", `Assertion failed${args.length ? `: ${formatConsole(args)}` : ""}`);
+  });
+  tee("count", (label = "default") => {
+    const key = String(label);
+    const count = (counts.get(key) ?? 0) + 1;
+    counts.set(key, count);
+    emit("log", `${key}: ${count}`);
+  });
+  tee("countReset", (label = "default") => { counts.delete(String(label)); });
+  tee("time", (label = "default") => { timers.set(String(label), now()); });
+  const logTime = (label: unknown = "default", ...args: unknown[]) => {
+    const key = String(label);
+    const start = timers.get(key);
+    if (start !== undefined) emit("log", `${key}: ${(now() - start).toFixed(3)} ms${args.length ? ` ${formatConsole(args)}` : ""}`);
   };
-  console.count = (label = "default") => {
-    const count = (counts.get(String(label)) ?? 0) + 1;
-    counts.set(String(label), count);
-    emit("log", `${String(label)}: ${count}`);
-  };
-  console.countReset = (label = "default") => void counts.delete(String(label));
-  console.time = (label = "default") => void timers.set(String(label), now());
-  console.timeLog = (label = "default", ...args: unknown[]) => {
-    const start = timers.get(String(label));
-    if (start === undefined) return;
-    emit("log", `${String(label)}: ${(now() - start).toFixed(3)} ms${args.length ? ` ${formatConsole(args)}` : ""}`);
-  };
-  console.timeEnd = (label = "default") => {
-    (console.timeLog as (label: string) => void)(String(label));
+  tee("timeLog", logTime);
+  tee("timeEnd", (label = "default") => {
+    logTime(label);
     timers.delete(String(label));
-  };
-  console.group = console.groupCollapsed = (...args: unknown[]) => {
+  });
+  const group = (...args: unknown[]) => {
     if (args.length) emit("log", formatConsole(args));
     indent += "  ";
   };
-  console.groupEnd = () => {
-    indent = indent.slice(2);
-  };
-  global.console = console;
+  tee("group", group);
+  tee("groupCollapsed", group);
+  tee("groupEnd", () => { indent = indent.slice(2); });
+  global.console = existing;
+  if (host.inspectorReportsExceptions) installErrorMirror(global, host, error => emit("error", formatConsole([error])));
 }

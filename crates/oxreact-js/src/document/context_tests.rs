@@ -387,3 +387,45 @@ fn heap_observations_only_return_real_work_or_the_original_timeout() {
     assert_eq!(replies.try_recv().unwrap(), 18);
     assert!(matches!(rx.try_recv().unwrap(), DocumentTask::WorkerReady));
 }
+
+#[test]
+fn only_inspected_windows_create_an_inspector() {
+    use super::DocumentRunner;
+    use crate::inspector::{InspectorServer, InspectorSession, TargetKind};
+    crate::initialize_test_v8();
+    let server = InspectorServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let baseline = InspectorSession::installation_count();
+    for enabled in [false, true] {
+        let log = RefCell::default();
+        let mut init = document(&log, false);
+        init.options.test_control = true;
+        let sources = if enabled {
+            let target = server
+                .registry()
+                .register(
+                    TargetKind::Window,
+                    "demo".into(),
+                    init.options.url.clone(),
+                    || {},
+                )
+                .unwrap();
+            init.sources.with_inspector(target, false)
+        } else {
+            init.sources
+        };
+        let mut runner = DocumentRunner::new(
+            init.options,
+            init.packed,
+            sources,
+            init.engine,
+            init.painter,
+            Instant::now,
+        )
+        .unwrap();
+        runner.eval("1+1").unwrap();
+        assert_eq!(
+            InspectorSession::installation_count(),
+            baseline + usize::from(enabled)
+        );
+    }
+}

@@ -299,6 +299,9 @@ export class Journal {
   get hasPendingRecords(): boolean { return this.#recordBytes !== 0 || this.#pending !== undefined; }
   get hasSink(): boolean { return this.#sink !== undefined; }
 
+  // Set only by TracingJournal. A normal journal pays one property read.
+  get layoutTracer(): LayoutTracer | undefined { return undefined; }
+
   // A deferred draw can refer to a detached source. Keep it alive until
   // the engine has consumed the batch that names it.
   retainUntilFlush(source: object): void {
@@ -335,5 +338,103 @@ export class Journal {
     } finally {
       this.#flushing = false;
     }
+  }
+}
+
+// Opcodes after which the engine must lay out again before it can answer a
+// geometry read.
+const LAYOUT_OPCODES: ReadonlySet<number> = new Set([
+  Opcode.Insert, Opcode.Remove, Opcode.SetAttr, Opcode.RemoveAttr, Opcode.SetText,
+  Opcode.SetStyle, Opcode.SetState, Opcode.SetValue, Opcode.SheetInsert, Opcode.SheetDelete,
+  Opcode.FontFace, Opcode.CanvasSize, Opcode.AttachShadow, Opcode.AssignSlot, Opcode.AdoptSheet,
+]);
+
+const THRASH_THRESHOLD = 10;
+const MAX_REPORTS = 50;
+const INTERNAL_FRAME = /oxreact-runtime:\/\/\/|node:internal|@oxreact\/dom\/dist\//;
+
+function appFrames(stack: string | undefined): string[] {
+  return (stack ?? "").split("\n").slice(1).filter(line => !INTERNAL_FRAME.test(line));
+}
+
+// Finds a synchronous layout the page forced: a read that made the engine
+// lay out because the page had changed the DOM since the last layout. The
+// engine's layout generation says whether the read laid out; the first
+// layout-affecting write since then supplies the other half of the story.
+export class LayoutTracer {
+  #generation: (() => number) | undefined;
+  #write: string | undefined;
+  #writeGeneration = -1;
+  #reported = new Set<string>();
+  #forcedInTask = 0;
+  #thrashReported = false;
+
+  attach(generation: () => number): void { this.#generation = generation; }
+
+  noteWrite(): void {
+    if (this.#write !== undefined) return;
+    this.#write = new Error().stack ?? "";
+    this.#writeGeneration = this.#generation?.() ?? -1;
+  }
+
+  // Runs one engine read and reports it if it forced a layout.
+  read<T>(perform: () => T): T {
+    const generation = this.#generation;
+    if (generation === undefined) return perform();
+    const before = generation();
+    // A frame laid the page out since the write, so the write is spent.
+    if (this.#write !== undefined && before !== this.#writeGeneration) this.#write = undefined;
+    const write = this.#write;
+    try {
+      return perform();
+    } finally {
+      if (generation() !== before) {
+        this.#write = undefined;
+        if (write !== undefined) this.#forced(write, new Error().stack);
+      }
+    }
+  }
+
+  #forced(write: string, read: string | undefined): void {
+    const at = appFrames(read).slice(0, 3);
+    // A read the runtime itself made, such as revealing the caret, is not the page's.
+    if (at.length === 0) return;
+    const after = appFrames(write).slice(0, 3);
+    if (after.length === 0) after.push("    (the runtime, for example while delivering an input event)");
+    const key = at[0] + "|" + after[0];
+    if (this.#forcedInTask++ === 0) void Promise.resolve().then(() => { this.#forcedInTask = 0; this.#thrashReported = false; });
+    if (this.#forcedInTask >= THRASH_THRESHOLD && !this.#thrashReported) {
+      this.#thrashReported = true;
+      this.#warn(`Layout thrashing: ${this.#forcedInTask} forced layouts in one task. Reads and writes alternate; do all the reads first, then the writes.\n${at.join("\n")}`);
+    }
+    if (this.#reported.has(key) || this.#reported.size >= MAX_REPORTS) return;
+    this.#reported.add(key);
+    this.#warn(`Forced synchronous layout: a layout read made the engine lay out because the DOM changed after the last layout.\nread:\n${at.join("\n")}\nafter this change:\n${after.join("\n")}`);
+    if (this.#reported.size === MAX_REPORTS) this.#warn(`Forced synchronous layout: ${MAX_REPORTS} distinct sites reported; later ones are not shown.`);
+  }
+
+  #warn(text: string): void {
+    try {
+      (globalThis as { console?: { warn?(text: string): void } }).console?.warn?.(text);
+    } catch {
+      // Reporting must never throw into the page.
+    }
+  }
+}
+
+// The journal the runtime builds when forced-layout detection is on.
+export class TracingJournal extends Journal {
+  readonly #tracer = new LayoutTracer();
+
+  override get layoutTracer(): LayoutTracer { return this.#tracer; }
+
+  override record(opcode: Opcode, a: number, b: Operand, c: Operand, flags = 0): void {
+    if (LAYOUT_OPCODES.has(opcode)) this.#tracer.noteWrite();
+    super.record(opcode, a, b, c, flags);
+  }
+
+  override recordDeferred(opcode: Opcode, a: number, b: Operand, c: Operand): void {
+    if (LAYOUT_OPCODES.has(opcode)) this.#tracer.noteWrite();
+    super.recordDeferred(opcode, a, b, c);
   }
 }

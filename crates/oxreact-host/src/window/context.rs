@@ -171,6 +171,27 @@ impl Context {
 }
 
 impl WindowContext for Context {
+    fn connect_accessibility(
+        &self,
+        receive: oxreact_types::host::AccessibilityReceiver,
+    ) -> Option<oxreact_types::host::AccessibilityPublisher> {
+        use super::accessibility::DocumentOutput;
+        let events = self.current.events.clone();
+        let id = self.current.id;
+        events(Event::DocumentAccessibility(
+            id,
+            DocumentOutput::Ready(receive),
+        ))
+        .then(|| {
+            Box::new(move |update| {
+                events(Event::DocumentAccessibility(
+                    id,
+                    DocumentOutput::Tree(Box::new(update)),
+                ));
+            }) as oxreact_types::host::AccessibilityPublisher
+        })
+    }
+
     fn shortcut_client(&self) -> Option<Arc<dyn oxreact_types::native::ShortcutClient>> {
         let handle = Arc::downgrade(&self.current);
         Some(
@@ -365,6 +386,8 @@ mod tests {
                 canvas: None,
                 native: None,
                 updater: false,
+                tap: None,
+                forced_layout: false,
             },
             tick(),
             true,

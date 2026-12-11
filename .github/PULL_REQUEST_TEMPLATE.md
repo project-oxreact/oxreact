@@ -8,7 +8,7 @@
 Check the primary area(s) touched (see `CONTRIBUTING.md` / `AGENTS.md`):
 
 - [ ] `dom` (`packages/@oxreact/dom`, `crates/oxreact-js`, `oxreact-journal`, `oxreact-net`, `oxreact-native`)
-- [ ] `engine` (`crates/oxreact-mirror`, `oxreact-style`, `oxreact-layout`, `oxreact-text`, `oxreact-assets`)
+- [ ] `engine` (`crates/oxreact-mirror`, `oxreact-style`, `oxreact-layout`, `oxreact-text`, `oxreact-assets`, `oxreact-a11y`)
 - [ ] `gpu` (`crates/oxreact-paint`, `oxreact-compositor`, `oxreact-gpu`, `oxreact-canvas`, `oxreact-host`)
 - [ ] `tools` (`crates/oxreact-cli`, `packages/oxreact`, `apps/`, `tests/`, `scripts/`, `.github/`)
 - [ ] `docs` (`README.md`, `CONTRIBUTING.md`, `docs/`, `site/`, `skills/`)

@@ -3,6 +3,7 @@
 import { DragController, dragSource } from "./drag.js";
 import { beginDocumentPress, updateDocumentPress } from "./editing/pointer.js";
 import type { DocumentPress } from "./editing/pointer.js";
+import { performAccessibility, type MenuAction } from "./accessibility.js";
 import { editingHostFor } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
 import { movementKeybinding } from "./editing/keybindings.js";
@@ -632,6 +633,11 @@ export function installInput(document: Document, host: {
     host.inputResult(message.id, prevented);
   };
   return Object.assign(dispatch, {
+    performAccessibility: (id: number, action: string, time: number, data?: unknown, menu?: MenuAction) => {
+      const run = () => performAccessibility(document, id, action, time, data, menu);
+      if (checkpoint) runNativeTask(checkpoint, run);
+      else run();
+    },
     capturesPointer: (id: number) => controller.pointers.get(id)?.pendingCapture?.isConnected === true,
   });
 }

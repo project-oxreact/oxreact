@@ -271,6 +271,30 @@ pub(crate) fn build(
     })
 }
 
+/// Recreate the shaped input only when an accessibility pass requests it.
+pub(crate) fn accessible_text(document: &Document, owner: NodeId) -> Option<String> {
+    let css = document.computed_style(owner)?;
+    let multiline = document.html_element(owner) == Some("textarea");
+    let (value, password) = if multiline {
+        (
+            document
+                .live_value(owner)
+                .map(<[u16]>::to_vec)
+                .unwrap_or_else(|| text_content(document, owner)),
+            false,
+        )
+    } else {
+        let kind = document.input_kind(owner)?;
+        let raw = document
+            .live_value(owner)
+            .or_else(|| document.attribute(owner, "value"))
+            .unwrap_or_default();
+        (field_value(raw, kind), kind == InputKind::Password)
+    };
+    let (_, display) = editing_text(document, owner, &value, password);
+    Some(Inline::control(owner, css, display.into(), !multiline).into_text())
+}
+
 fn editing_text(
     document: &Document,
     owner: NodeId,

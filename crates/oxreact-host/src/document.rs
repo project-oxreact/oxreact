@@ -119,6 +119,10 @@ pub(crate) struct DocumentChannels {
     pub(crate) native: Option<Arc<dyn NativeDispatcher>>,
     /// The pack configures an updater, so the page gets `updater`.
     pub(crate) updater: bool,
+    /// Records the top-level document for replay. A developer hook.
+    pub(crate) tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
+    /// Warn when a layout read forces a layout. A developer hook.
+    pub(crate) forced_layout: bool,
 }
 
 pub(crate) struct DocumentControl {
@@ -143,6 +147,10 @@ pub(crate) struct HostRuntime {
     pub(crate) native: Option<NativeRuntime>,
     /// Shared process updater service (constructed from pack manifest when `None`).
     pub(crate) updater: Option<Arc<crate::updater::UpdaterService>>,
+    /// Records the top-level document for replay. A developer hook.
+    pub(crate) tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
+    /// Warn when a layout read forces a layout. A developer hook.
+    pub(crate) forced_layout: bool,
 }
 
 pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
@@ -251,6 +259,8 @@ pub(crate) fn runner<'pack>(
         canvas,
         native,
         updater,
+        tap,
+        forced_layout,
     } = channels;
     let InitialViewport {
         tick: initial_tick,
@@ -308,6 +318,16 @@ pub(crate) fn runner<'pack>(
     };
     let sources = if updater {
         sources.with_updater()
+    } else {
+        sources
+    };
+    let sources = if forced_layout {
+        sources.with_forced_layout_detection()
+    } else {
+        sources
+    };
+    let sources = if let Some(tap) = tap {
+        sources.with_journal_tap(tap)
     } else {
         sources
     };
@@ -456,6 +476,8 @@ pub(crate) fn run_packed(
             canvas: pipeline.canvas,
             native: dispatcher,
             updater: has_updater,
+            tap: runtime.tap,
+            forced_layout: runtime.forced_layout,
         },
         initial,
         runtime.test_control,
@@ -560,14 +582,17 @@ mod tests {
         pack: &Arc<Pack>,
         demand: FrameDemand,
     ) -> (
-        HostService,
+        (
+            HostService,
+            mpsc::Receiver<oxreact_types::render::ResourceMessage>,
+        ),
         DocumentRunner<'_>,
         Arc<FrameMailbox>,
         FrameTick,
     ) {
         initialize_v8();
         let mailbox = Arc::new(FrameMailbox::default());
-        let (resources, _updates) = resource_channel();
+        let (resources, updates) = resource_channel();
         let painter = Painter::new(Arc::clone(&mailbox), resources.clone());
         let first = crate::static_tick(Viewport {
             css: Size {
@@ -597,6 +622,8 @@ mod tests {
                 canvas: None,
                 native: None,
                 updater: false,
+                tap: None,
+                forced_layout: false,
             },
             first,
             true,
@@ -607,12 +634,146 @@ mod tests {
             move || first.vsync,
         )
         .unwrap();
-        (host_service, runner, mailbox, first)
+        ((host_service, updates), runner, mailbox, first)
     }
 
     fn fixture_pack() -> Arc<Pack> {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-js.oxpak");
         Arc::new(open_pack(&fixture).unwrap())
+    }
+
+    #[test]
+    fn accessibility_publication_follows_window_activation_and_node_lifetime() {
+        use oxreact_types::a11y::{
+            FullOrDelta,
+            accesskit::{Action, ActionRequest, Role, TreeId},
+        };
+        let pack = fixture_pack();
+        let (_service, mut runner, _, tick) = test_runner(&pack, FrameDemand::new(|| {}));
+        let (send, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| send.send(update).unwrap());
+        runner.eval("const b=document.createElement('button'); b.textContent='Save'; document.body.appendChild(b); b.focus()").unwrap();
+        runner.frame(tick).unwrap();
+        assert!(updates.try_recv().is_err());
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let full = updates.try_recv().unwrap();
+        assert!(full.follows(1, None));
+        let (id, button) = full
+            .update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Save"))
+            .unwrap();
+        assert_eq!(full.update.focus, *id);
+        assert!(button.bounds().unwrap().width() > 0.);
+        let click = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: None,
+        };
+        assert!(runner.resolve_accessibility_action(1, &click).is_some());
+        runner.eval("b.remove()").unwrap();
+        runner.frame(tick).unwrap();
+        let delta = updates.try_recv().unwrap();
+        assert!(delta.follows(1, Some(0)));
+        assert!(runner.resolve_accessibility_action(1, &click).is_none());
+        runner.activate_accessibility(2);
+        runner.deactivate_accessibility(1);
+        runner.frame(tick).unwrap();
+        assert_eq!(updates.try_recv().unwrap().kind, FullOrDelta::Full);
+        runner.deactivate_accessibility(2);
+        runner.eval("document.body.appendChild(b)").unwrap();
+        runner.frame(tick).unwrap();
+        assert!(updates.try_recv().is_err());
+    }
+
+    #[test]
+    fn native_selection_checks_the_field_after_an_intervening_dom_edit() {
+        use oxreact_types::a11y::accesskit::{Action, ActionData, ActionRequest, TreeId};
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, rx) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const field = document.body.appendChild(document.createElement('textarea')); field.value='A😀'; field.focus(); field.setSelectionRange(1,3,'backward')").unwrap();
+        runner.activate_accessibility(12);
+        runner.frame(tick).unwrap();
+        let tree = rx.recv().unwrap().update;
+        let field = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let request = ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: field.0,
+            data: Some(ActionData::SetTextSelection(
+                *field.1.text_selection().unwrap(),
+            )),
+        };
+        let (_, anchor, focus) = runner
+            .resolve_accessibility_selection(12, &request)
+            .unwrap();
+        assert_eq!((anchor, focus), (3, 1));
+        runner.eval("field.value='changed'").unwrap();
+        assert!(
+            runner
+                .resolve_accessibility_selection(12, &request)
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an Excalidraw pack in OXREACT_A11Y_EXCALIDRAW_PACK"]
+    fn measure_accessibility_on_excalidraw() {
+        let path = std::env::var_os("OXREACT_A11Y_EXCALIDRAW_PACK").unwrap();
+        let pack = Arc::new(open_pack(Path::new(&path)).unwrap());
+        let (_services, mut runner, _, mut tick) = test_runner(&pack, FrameDemand::default());
+        tick.viewport.css = Size {
+            width: 1280.,
+            height: 800.,
+        };
+        tick.viewport.scale = 1.;
+        tick.viewport.device = [1280, 800];
+        runner.set_accessibility_sink(|update| {
+            eprintln!(
+                "accessibility {:?} sequence={} emitted={}",
+                update.kind,
+                update.sequence,
+                update.update.nodes.len()
+            )
+        });
+        for _ in 0..30 {
+            tick.sequence += 1;
+            runner.frame(tick).unwrap();
+        }
+        let count = runner
+            .eval("document.querySelectorAll('button').length")
+            .unwrap();
+        assert!(
+            count.parse::<usize>().unwrap() >= 5,
+            "app toolbar did not mount: {count}"
+        );
+        runner.activate_accessibility(1);
+        tick.sequence += 1;
+        runner.frame(tick).unwrap();
+        for seq in 0..12 {
+            runner
+                .eval(&format!(
+                    "document.querySelector('button').setAttribute('aria-label', 'Tool {seq}')"
+                ))
+                .unwrap();
+            tick.sequence += 1;
+            runner.frame(tick).unwrap();
+        }
+        // Mount a normal textarea on the loaded editor page to repeatedly
+        // exercise its scoped layout path without replaying pointer gestures.
+        runner.eval("globalThis.axBenchField = document.body.appendChild(document.createElement('textarea')); axBenchField.focus()").unwrap();
+        tick.sequence += 1;
+        runner.frame(tick).unwrap();
+        for _ in 0..12 {
+            runner.eval("axBenchField.value += 'x'").unwrap();
+            tick.sequence += 1;
+            runner.frame(tick).unwrap();
+        }
     }
 
     #[test]

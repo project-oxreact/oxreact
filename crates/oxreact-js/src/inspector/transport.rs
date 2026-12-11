@@ -93,6 +93,9 @@ impl Drop for InspectorServer {
         {
             let mut registry = self.registry.state.lock().unwrap();
             registry.closed = true;
+            for target in registry.targets.values() {
+                target.signal.close();
+            }
             registry.targets.clear();
         }
         self.stop.take();
