@@ -185,6 +185,75 @@ jobs:
       - name: Run react-dom's suites on React 18.3.1 and 19.3.1
         run: timeout 300 node tests/react-dom/run.mjs --react 18.3.1,19.3.1
 
+  native-modules:
+    name: Native modules end to end (lavapipe)
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 60
+    steps:
+      # `oxreact build` compiles an app runtime from the generated main.rs and
+      # the app's module crate, then runs the packed app headless. Only the
+      # release workflow exercised that path before 0.6.1, which is how a
+      # template that no longer compiled reached the 0.6.0 tag.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Vulkan loader, Mesa lavapipe ICD and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            pkg-config \
+            libfontconfig1-dev \
+            libclang-dev \
+            fonts-dejavu-core \
+            fonts-liberation
+
+      - name: Locate lavapipe Vulkan ICD
+        run: |
+          icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
+          if [ -z "$icd" ] || [ ! -r "$icd" ]; then
+            echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
+            exit 1
+          fi
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
+        with:
+          toolchain: "1.98.1"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: native-modules
+          cache-directories: tests/native/target
+
+      - name: Refetch the V8 static library after a cache restore
+        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-* tests/native/target/oxreact-runtime/target/*/build/v8-* tests/native/target/oxreact-runtime/target/*/.fingerprint/v8-*
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Install and build workspace JS dependencies
+        run: |
+          timeout 180 npm ci || timeout 180 npm install
+          timeout 180 npm run build --workspaces --if-present
+
+      - name: Build the oxreact CLI
+        run: timeout 1200 cargo build --locked --bin oxreact
+
+      - name: Build and run an app with native modules
+        env:
+          OXREACT_GPU_ADAPTER: software
+        run: timeout 2400 node tests/native/run.mjs
+
   gpu-headless-lavapipe:
     name: Headless GPU tests (Mesa lavapipe)
     runs-on: blacksmith-4vcpu-ubuntu-2404
