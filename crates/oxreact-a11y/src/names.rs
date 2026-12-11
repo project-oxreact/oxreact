@@ -335,18 +335,18 @@ impl<'a> Names<'a> {
             Exit(NodeId, bool),
         }
         let doc = self.doc;
-        let mut result = String::new();
+        let mut result = Vec::new();
         let mut stack = vec![Visit::Enter(root)];
         while let Some(visit) = stack.pop() {
             let id = match visit {
                 Visit::Space => {
-                    result.push(' ');
+                    result.push(u16::from(b' '));
                     continue;
                 }
                 Visit::Exit(id, block) => {
-                    result.push_str(&pseudo_text(doc, id, PseudoElement::After));
+                    result.extend(pseudo_text(doc, id, PseudoElement::After).encode_utf16());
                     if block {
-                        result.push(' ');
+                        result.push(u16::from(b' '));
                     }
                     continue;
                 }
@@ -357,7 +357,7 @@ impl<'a> Names<'a> {
             }
             if doc.is_text(id) {
                 if include_hidden || !doc.flat_parent(id).is_some_and(|n| self.hidden(n)) {
-                    result.push_str(&String::from_utf16_lossy(doc.text(id).unwrap_or_default()));
+                    result.extend_from_slice(doc.text(id).unwrap_or_default());
                 }
                 continue;
             }
@@ -374,9 +374,9 @@ impl<'a> Names<'a> {
                         _ => None,
                     });
                 if let Some(s) = replacement {
-                    result.push(' ');
-                    result.push_str(&s);
-                    result.push(' ');
+                    result.push(u16::from(b' '));
+                    result.extend(s.encode_utf16());
+                    result.push(u16::from(b' '));
                     continue;
                 }
             }
@@ -384,9 +384,9 @@ impl<'a> Names<'a> {
                 .computed_style(id)
                 .is_some_and(|c| c.get_display().outside() == DisplayOutside::Block);
             if block {
-                result.push(' ');
+                result.push(u16::from(b' '));
             }
-            result.push_str(&pseudo_text(doc, id, PseudoElement::Before));
+            result.extend(pseudo_text(doc, id, PseudoElement::Before).encode_utf16());
             stack.push(Visit::Exit(id, block));
             let children = doc.flat_children(id);
             if let Some(owned) = self.owned.get(&id) {
@@ -407,7 +407,7 @@ impl<'a> Names<'a> {
                     .map(|&c| Visit::Enter(c)),
             );
         }
-        normalize(&result)
+        normalize(&String::from_utf16_lossy(&result))
     }
 
     pub fn name(&self, id: NodeId, role: Role) -> (String, bool) {
@@ -527,16 +527,16 @@ impl<'a> Names<'a> {
 }
 
 fn raw_text(doc: &Document, id: NodeId) -> String {
-    let mut out = String::new();
+    let mut out = Vec::new();
     let mut stack = vec![id];
     while let Some(id) = stack.pop() {
         if doc.is_text(id) {
-            out.push_str(&String::from_utf16_lossy(doc.text(id).unwrap_or_default()));
+            out.extend_from_slice(doc.text(id).unwrap_or_default());
         } else {
             stack.extend(doc.children(id).unwrap_or_default().iter().rev().copied());
         }
     }
-    out
+    String::from_utf16_lossy(&out)
 }
 
 pub(crate) fn control_value(doc: &Document, id: NodeId) -> String {

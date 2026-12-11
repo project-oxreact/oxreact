@@ -145,4 +145,16 @@ test("accessibility semantics match pinned Chromium", {
       }
     }
   });
+
+  await t.test("adjacent text nodes preserve UTF-16 across name contributions", async () => {
+    for (const parts of [[0xd83d, 0xde00], [0xd83d], [0xd83d, "br", 0xde00]]) {
+      await markup('<button id="emoji"></button>');
+      await edit(`for (const part of ${JSON.stringify(parts)}) {
+        document.querySelector("#emoji").appendChild(part === "br" ? document.createElement("br")
+          : document.createTextNode(String.fromCharCode(part)));
+      }`);
+      const { actual, reference } = await compare("emoji");
+      assert.equal(actual.name, reference.name.value.toWellFormed(), JSON.stringify(parts));
+    }
+  });
 });
