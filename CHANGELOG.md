@@ -68,8 +68,8 @@ checklist also covers manual checks of the debugging tools on macOS and Windows.
   `react-devtools-core@8` in the app and run `npx react-devtools@8`; nothing is
   added to the app unless the flag is on, and `oxreact build` never includes
   it. Only the first window is instrumented, whatever the other windows were
-  opened with. "Highlight updates when components render" and "reload and
-  profile" are not available. See
+  opened with. "Highlight updates when components render" works, with
+  scrollbars showing while it draws; "reload and profile" is not available. See
   [docs/debugging.md](docs/debugging.md#react-devtools).
 - **Developer overlays.** Draw the box model of the element under the pointer,
   an outline of every box, repaint flashes, scroll and effect layers, the
@@ -191,8 +191,10 @@ checklist also covers manual checks of the debugging tools on macOS and Windows.
   build with developer hooks, the Ctrl+Alt+Shift chord also catches
   AltGr+Shift with a digit, so those keyboard layouts cannot type that
   combination.
-- React DevTools instruments the first window only, and "highlight updates"
-  and "reload and profile" are unavailable.
+- React DevTools instruments the first window only, and "reload and profile"
+  is unavailable. While "highlight updates" draws, the page shows scrollbars:
+  a fixed box larger than the window adds scrollable overflow to the root,
+  which Chromium does not do.
 - An HTML `select` exposes its closed value, options and keyboard selection.
   The open desktop picker remains unimplemented. Native live-region
   announcements are adapter-specific. Exact filtering by `aria-relevant`

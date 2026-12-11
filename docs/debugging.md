@@ -50,8 +50,12 @@ What to know:
   the highlight and the picker place their boxes by the frame's offset. A
   React app running inside a frame is a separate realm and is not shown.
 - **Fast Refresh** keeps working with the backend attached, and keeps state.
-- **Highlight updates when components render** needs the Popover API, which
-  Oxreact does not have yet, so the option does nothing.
+- **Highlight updates when components render** works: the backend draws the
+  outlines into a fixed, click-through `<canvas popover="manual">` in the
+  top layer, above any `z-index`. One difference from Chromium: a fixed box
+  larger than the window, which that canvas is by its padding, makes the root
+  scroll here, so the page shows scrollbars while highlights are on and its
+  layout width shrinks by their size.
 - **Reload and profile** is not offered. The frontend only shows it when the
   page has `document.featurePolicy`, which Oxreact does not define, and the
   standalone frontend would not reload the page in any case. Start recording,
