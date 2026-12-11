@@ -343,6 +343,10 @@ impl<'engine> RealmInit<'_, 'engine> {
         bindings::install(scope, host, console, forced_layout)
             .ok_or_else(|| setup("failed to install native bindings"))?;
         navigation::install(scope, host).ok_or_else(|| setup("failed to install URL bindings"))?;
+        let base_changed = Function::new(scope, super::document_base_changed)
+            .ok_or_else(|| setup("document base notification"))?;
+        set(scope, host, "documentBaseChanged", base_changed.into())
+            .ok_or_else(|| setup("document base notification"))?;
         if !child
             && oxreact_native::crash::current().is_some_and(|store| store.directory().is_some())
         {

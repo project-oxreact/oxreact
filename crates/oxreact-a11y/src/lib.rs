@@ -273,6 +273,8 @@ pub fn build(
             start.elapsed().as_micros()
         );
     }
+    let effective_base = names.base_href.and_then(|href| base.join(href).ok());
+    let base = effective_base.as_ref().unwrap_or(base);
     let mut web = Node::new(Role::RootWebArea);
     if !names.title.is_empty() {
         web.set_label(names.title.clone());

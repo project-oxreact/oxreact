@@ -53,6 +53,7 @@ pub struct StaticDocument<'pack> {
     changed: bool,
     /// Paint input changed outside the tree, such as window listeners.
     repaint: bool,
+    fallback_base: Option<Url>,
     accessibility: Option<Box<crate::accessibility::Tracking>>,
     edited_textareas: BTreeSet<NodeId>,
     caret_edit_revision: u64,
@@ -85,7 +86,9 @@ impl<'pack> StaticDocument<'pack> {
             &self.document,
             id,
             ids,
-            self.cascade.resources().document_url,
+            self.fallback_base
+                .as_ref()
+                .unwrap_or(self.cascade.resources().document_url),
             cache,
             |node| {
                 if let Some(&(table, rect)) = self.layout.table_parts.get(&node) {
@@ -162,6 +165,7 @@ impl<'pack> StaticDocument<'pack> {
             scroll: Default::default(),
             changed: true,
             repaint: false,
+            fallback_base: None,
             accessibility: None,
             edited_textareas: BTreeSet::new(),
             caret_edit_revision: 0,
@@ -960,6 +964,17 @@ impl DocumentEngine for StaticDocument<'_> {
 
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead) {
         (&self.snapshot, &self.document)
+    }
+
+    fn set_document_fallback_base(&mut self, url: &str) -> bool {
+        let launch = self.cascade.resources().document_url;
+        if self.fallback_base.as_ref().unwrap_or(launch).as_str() != url {
+            self.fallback_base = Url::parse(url).ok().filter(|base| base != launch);
+            let active = self.accessibility.is_some();
+            self.clear_accessibility_cache();
+            return active;
+        }
+        false
     }
 
     fn accessibility_document(

@@ -19,6 +19,7 @@ pub(crate) struct Names<'a> {
     doc: &'a Document,
     ids: BTreeMap<NodeId, BTreeMap<&'a str, NodeId>>,
     labels: BTreeMap<NodeId, Vec<NodeId>>,
+    pub base_href: Option<&'a str>,
     pub title: String,
     pub modal: Option<NodeId>,
 }
@@ -87,11 +88,13 @@ impl<'a> Names<'a> {
             doc,
             ids: BTreeMap::new(),
             labels: BTreeMap::new(),
+            base_href: None,
             title: String::new(),
             modal: None,
         };
         let mut labels = Vec::new();
-        let mut titles = Vec::new();
+        let mut head_candidates = Vec::new();
+
         let mut record = |id, scope| {
             if let Some(value) = doc.attribute_str(id, "id").filter(|s| !s.is_empty()) {
                 let ids = index.ids.entry(scope).or_default();
@@ -104,8 +107,11 @@ impl<'a> Names<'a> {
                     .or_insert(id);
             }
             match doc.html_element(id) {
+                Some("base") if scope == doc.root() && doc.attribute_str(id, "href").is_some() => {
+                    head_candidates.push(id)
+                }
                 Some("label") => labels.push(id),
-                Some("title") if scope == doc.root() => titles.push(id),
+                Some("title") if scope == doc.root() => head_candidates.push(id),
                 Some("dialog")
                     if doc.control_state(id).bits()
                         & oxreact_types::journal::ElementState::TOPMOST_MODAL.bits()
@@ -139,11 +145,17 @@ impl<'a> Names<'a> {
                 }
             }
         }
-        if sparse && titles.len() > 1 {
-            titles.sort_by_cached_key(|&id| tree_position(doc, id));
+        if sparse && head_candidates.len() > 1 {
+            head_candidates.sort_by_cached_key(|&id| tree_position(doc, id));
         }
-        index.title = titles
+        index.base_href = head_candidates
+            .iter()
+            .copied()
+            .find(|&id| doc.html_element(id) == Some("base"))
+            .and_then(|id| doc.attribute_str(id, "href"));
+        index.title = head_candidates
             .into_iter()
+            .filter(|&id| doc.html_element(id) == Some("title"))
             .map(|id| normalize(&raw_text(doc, id)))
             .find(|s| !s.is_empty())
             .unwrap_or_default();

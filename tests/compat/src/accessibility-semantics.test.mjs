@@ -115,4 +115,23 @@ test("accessibility semantics match pinned Chromium", {
       }
     } finally { await internals.close(); }
   });
+
+  await t.test("relative links use the current document and first base in tree order", async () => {
+    await page.route("https://ax.test/**", route => route.fulfill({ contentType: "text/html", body: "<body></body>" }));
+    await page.goto("https://ax.test/index.html");
+    await markup('<a id="link" href="item">Item</a>');
+    for (const script of [
+      'history.pushState(null, "", "/chapter/page")',
+      'let b = document.createElement("base"); b.href="/course/"; document.head.append(b)',
+      'document.head.insertAdjacentHTML("afterbegin", "<base href=/first/>")',
+      'document.head.firstChild.setAttribute("href", "/changed/")',
+      'document.head.firstChild.remove()',
+      'document.head.querySelector("base").remove()',
+    ]) {
+      await edit('(() => {' + script + '})()');
+      const { actual, reference } = await compare("link");
+      const url = reference.properties.find(p => p.name === "url").value.value;
+      assert.equal(new URL(actual.url).pathname, new URL(url).pathname, script);
+    }
+  });
 });

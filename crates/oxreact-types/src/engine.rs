@@ -57,6 +57,11 @@ pub trait DocumentEngine {
         self.intersection_entries(now)
     }
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead);
+    /// HTML fallback base for this realm, including inherited frame bases and History.
+    /// Return whether an active accessibility projection needs a frame.
+    fn set_document_fallback_base(&mut self, _url: &str) -> bool {
+        false
+    }
     /// Project the latest completed layout for an active accessibility client.
     fn accessibility_document(
         &self,
