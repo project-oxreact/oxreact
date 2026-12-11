@@ -2,7 +2,21 @@
 //! Build the document's AccessKit subtree from the mirror and finalized layout.
 
 mod cache;
+mod collections;
 pub use cache::ProjectionCache;
+/// Accessible alternative for a generated CSS box in the finalized layout.
+pub fn generated_text(doc: &Document, id: NodeId, before: bool) -> String {
+    use style::selector_parser::PseudoElement;
+    names::pseudo_text(
+        doc,
+        id,
+        if before {
+            PseudoElement::Before
+        } else {
+            PseudoElement::After
+        },
+    )
+}
 mod names;
 mod properties;
 mod roles;
@@ -68,6 +82,9 @@ fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url:
     }
     if !disabled && roles::focusable(doc, id) {
         node.add_action(Action::Focus);
+        if doc.focused() == Some(id) {
+            node.add_action(Action::Blur);
+        }
     }
     if !disabled
         && matches!(
@@ -155,6 +172,31 @@ fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url:
             node.add_action(Action::SetValue);
         }
     }
+    if tag == Some("summary")
+        && let Some(parent) = doc.flat_parent(id)
+        && doc.html_element(parent) == Some("details")
+        && doc
+            .flat_children(parent)
+            .iter()
+            .copied()
+            .find(|&n| doc.html_element(n) == Some("summary"))
+            == Some(id)
+    {
+        node.set_expanded(doc.attribute_str(parent, "open").is_some());
+    }
+    if tag != Some("select")
+        && !disabled
+        && let Some(expanded) = node.is_expanded()
+    {
+        node.add_action(if expanded {
+            Action::Collapse
+        } else {
+            Action::Expand
+        });
+    }
+    if !disabled && tag.is_some() {
+        node.add_action(Action::ShowContextMenu);
+    }
     properties::apply(doc, id, &mut node);
     node
 }
@@ -196,11 +238,11 @@ pub fn build(
         .flat_children(doc.root())
         .iter()
         .rev()
-        .map(|&id| (id, 0, true))
+        .map(|&id| (id, 0, true, properties::LiveContext::default()))
         .collect();
     let mut focus = None;
     let mut live_relevant = std::collections::BTreeMap::new();
-    while let Some((id, parent, parent_visible)) = stack.pop() {
+    while let Some((id, parent, parent_visible, live)) = stack.pop() {
         if excluded(doc, id) {
             continue;
         }
@@ -209,7 +251,8 @@ pub fn build(
         });
         let mut children_parent = parent;
         let role = roles::role(doc, id);
-        let node = if !visible {
+        let live = live.child(doc, id, role);
+        let node = if !visible || role == Role::Unknown {
             None
         } else if doc.is_text(id) {
             let value = String::from_utf16_lossy(doc.text(id).unwrap_or_default());
@@ -247,8 +290,8 @@ pub fn build(
         };
         if let Some(mut node) = node {
             let ax = allocate(id)?;
-            if let Some(v) = properties::relevant(doc, id) {
-                live_relevant.insert(ax, v);
+            if let Some(v) = live.relevant() {
+                live_relevant.insert(ax, v.to_owned());
             }
             let rect = bounds(id);
             node.set_bounds(ax::Rect::new(
@@ -270,7 +313,7 @@ pub fn build(
                 doc.flat_children(id)
                     .iter()
                     .rev()
-                    .map(|&c| (c, children_parent, visible)),
+                    .map(|&c| (c, children_parent, visible, live)),
             );
         }
     }
@@ -381,6 +424,7 @@ pub fn build(
             }
         }
     }
+    collections::apply(&mut nodes);
     Ok(AccessibleDocument {
         root,
         focus,

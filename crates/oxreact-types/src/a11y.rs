@@ -52,7 +52,7 @@ impl A11yUpdate {
 }
 
 /// Projection of one document in its own viewport's CSS pixels.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AccessibleDocument {
     pub root: NodeId,
     pub focus: Option<NodeId>,
@@ -167,6 +167,16 @@ impl A11yNodeIds {
                 .copied(),
             _ => None,
         }
+    }
+
+    /// Compare the submitted run against a freshly projected private tree
+    /// without disturbing IDs in the published native epoch.
+    pub fn same_text_run(&self, id: NodeId, current: &Self) -> bool {
+        self.reverse
+            .get(&id)
+            .and_then(|key| current.forward.get(key))
+            .and_then(|id| current.text.get(id))
+            .is_some_and(|candidate| self.text.get(&id) == Some(candidate))
     }
 
     /// Look up an action target or selection endpoint in the active tree.

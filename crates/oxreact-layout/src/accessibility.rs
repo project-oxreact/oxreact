@@ -15,6 +15,13 @@ use parley::Layout;
 
 use crate::{LayoutEngine, controls, query::Geometry};
 
+#[derive(Default)]
+pub(crate) struct Tracking {
+    pub semantics: oxreact_a11y::ProjectionCache,
+    pub previous: Option<AccessibleDocument>,
+    pub only_field_layout: bool,
+}
+
 struct Unit {
     bytes: Range<usize>,
     source: Range<u32>,
@@ -236,6 +243,7 @@ pub(crate) fn attach(
     ids: &mut A11yNodeIds,
     geometry: &Geometry<'_>,
     layout: &LayoutEngine,
+    fields_only: bool,
 ) -> Result<(), EngineError> {
     let mut owners = BTreeMap::new();
     for (i, (ax, node)) in tree.nodes.iter_mut().enumerate() {
@@ -243,6 +251,9 @@ pub(crate) fn attach(
             continue;
         };
         owners.insert(target.node, i);
+        if geometry.document.html_element(target.node).is_some() {
+            node.add_action(ax::Action::ScrollIntoView);
+        }
         let fragment = if *ax == tree.root {
             Some(geometry.viewport())
         } else {
@@ -263,6 +274,37 @@ pub(crate) fn attach(
                     y: f32::MAX,
                 },
             );
+            // A local field edit starts with its previously exposed node.
+            node.clear_scroll_x();
+            node.clear_scroll_x_min();
+            node.clear_scroll_x_max();
+            node.clear_scroll_y();
+            node.clear_scroll_y_min();
+            node.clear_scroll_y_max();
+            for action in [
+                ax::Action::SetScrollOffset,
+                ax::Action::ScrollLeft,
+                ax::Action::ScrollRight,
+                ax::Action::ScrollUp,
+                ax::Action::ScrollDown,
+            ] {
+                node.remove_action(action);
+            }
+            if min != max {
+                node.add_action(ax::Action::SetScrollOffset);
+            }
+            if scroll.offset.x > min.x {
+                node.add_action(ax::Action::ScrollLeft);
+            }
+            if scroll.offset.x < max.x {
+                node.add_action(ax::Action::ScrollRight);
+            }
+            if scroll.offset.y > min.y {
+                node.add_action(ax::Action::ScrollUp);
+            }
+            if scroll.offset.y < max.y {
+                node.add_action(ax::Action::ScrollDown);
+            }
             if scroll.scroll_x {
                 node.set_scroll_x(scroll.offset.x.into());
                 node.set_scroll_x_min(min.x.into());
@@ -273,6 +315,68 @@ pub(crate) fn attach(
                 node.set_scroll_y_min(min.y.into());
                 node.set_scroll_y_max(max.y.into());
             }
+        }
+    }
+    if !fields_only {
+        for fragment in geometry.tree.nodes.values() {
+            use oxreact_types::fragment::FragmentKind;
+            let Some(&index) = owners.get(&fragment.owner) else {
+                continue;
+            };
+            let owner = document.node(fragment.owner);
+            let (role, key, text) = match fragment.kind {
+                FragmentKind::Marker => {
+                    let Some(css) = geometry.document.computed_style(owner.node) else {
+                        continue;
+                    };
+                    (
+                        ax::Role::ListMarker,
+                        A11yNode::ListMarker(owner),
+                        crate::boxes::marker_label(geometry.document, owner.node, &css)
+                            .unwrap_or_default(),
+                    )
+                }
+                kind @ (FragmentKind::Before | FragmentKind::After) => {
+                    let before = kind == FragmentKind::Before;
+                    (
+                        ax::Role::Label,
+                        if before {
+                            A11yNode::Before(owner)
+                        } else {
+                            A11yNode::After(owner)
+                        },
+                        oxreact_a11y::generated_text(geometry.document, owner.node, before),
+                    )
+                }
+                _ => continue,
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let id = ids.id_for(key).ok_or_else(|| {
+                EngineError::Resource("accessibility generated node IDs exhausted".into())
+            })?;
+            let parent = &mut tree.nodes[index].1;
+            if fragment.kind == FragmentKind::After {
+                parent.push_child(id);
+            } else {
+                let mut children = parent.children().to_vec();
+                let position = usize::from(
+                    fragment.kind == FragmentKind::Before
+                        && children.first().is_some_and(|id| {
+                            matches!(
+                                ids.resolve(ax::TreeId::ROOT, *id),
+                                Some(A11yNode::ListMarker(_))
+                            )
+                        }),
+                );
+                children.insert(position, id);
+                parent.set_children(children);
+            }
+            let mut node = ax::Node::new(role);
+            node.set_value(text);
+            node.set_bounds(ax_rect(geometry.client_rect(fragment, fragment.border_box)));
+            tree.nodes.push((id, node));
         }
     }
     let mut runs = Vec::new();
@@ -338,6 +442,9 @@ pub(crate) fn attach(
         line_base += field.layout.len() + 1;
     }
     for flow in layout.flows.iter() {
+        if fields_only {
+            break;
+        }
         let fragment = &geometry.tree.nodes[&flow.fragment];
         let p = Paragraph {
             text: &flow.text,
@@ -444,5 +551,44 @@ pub(crate) fn attach(
             tree.nodes[pair[1].1].1.set_previous_on_line(pair[0].2);
         }
     }
+    Ok(())
+}
+
+/// The engine's textarea patch replaces only these editing fragments. Keep
+/// all other names, geometry, line links and run maps from the last layout.
+pub(crate) fn patch_fields(
+    tree: &mut AccessibleDocument,
+    owners: &std::collections::BTreeSet<NodeId>,
+    document: DocumentId,
+    ids: &mut A11yNodeIds,
+    geometry: &Geometry<'_>,
+    layout: &LayoutEngine,
+) -> Result<(), EngineError> {
+    let mut fields = AccessibleDocument {
+        root: tree.root,
+        focus: tree.focus,
+        nodes: Vec::new(),
+        live_relevant: BTreeMap::new(),
+    };
+    let mut old_runs = std::collections::BTreeSet::new();
+    for (id, node) in &tree.nodes {
+        if let Some(A11yNode::Dom(owner)) = ids.resolve(ax::TreeId::ROOT, *id)
+            && owners.contains(&owner.node)
+        {
+            old_runs.extend(node.children().iter().copied());
+            fields.nodes.push((*id, node.clone()));
+        }
+    }
+    attach(&mut fields, document, ids, geometry, layout, true)?;
+    let mut patch: BTreeMap<_, _> = fields.nodes.into_iter().collect();
+    tree.nodes.retain_mut(|(id, node)| {
+        if let Some(new) = patch.remove(id) {
+            *node = new;
+            true
+        } else {
+            !old_runs.contains(id)
+        }
+    });
+    tree.nodes.extend(patch);
     Ok(())
 }

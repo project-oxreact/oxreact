@@ -141,18 +141,29 @@ pub fn apply(doc: &Document, id: NodeId, node: &mut Node) {
     }
 }
 
-pub fn relevant(doc: &Document, id: NodeId) -> Option<String> {
-    let mut relation = None;
-    for ancestor in std::iter::successors(Some(id), |&n| doc.flat_parent(n)) {
-        if relation.is_none() {
-            relation = doc.attribute_str(ancestor, "aria-relevant");
-        }
-        let role = doc.attribute_str(ancestor, "role");
-        if doc.attribute_str(ancestor, "aria-live").is_some()
-            || matches!(role, Some("alert" | "status" | "log" | "timer" | "marquee"))
-        {
-            return Some(relation.unwrap_or("additions text").to_owned());
+/// ARIA relevant inherits until shadowed. Keep the nearest explicit value
+/// even outside a live region so a descendant live root can inherit it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LiveContext<'a> {
+    relevant: Option<&'a str>,
+    live: bool,
+}
+
+impl<'a> LiveContext<'a> {
+    pub fn child(self, doc: &'a Document, id: NodeId, role: Role) -> Self {
+        let live = match doc.attribute_str(id, "aria-live") {
+            Some("off") => false,
+            Some("polite" | "assertive") => true,
+            _ => self.live || matches!(role, Role::Status | Role::Alert | Role::Log),
+        };
+        Self {
+            relevant: doc.attribute_str(id, "aria-relevant").or(self.relevant),
+            live,
         }
     }
-    None
+
+    pub fn relevant(self) -> Option<&'a str> {
+        self.live
+            .then_some(self.relevant.unwrap_or("additions text"))
+    }
 }

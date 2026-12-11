@@ -119,9 +119,22 @@ impl Document {
         for record in records {
             changes.apply(record, &string)?;
             if let Some(ax) = &mut accessibility {
+                ax.outside_text_edit |= !matches!(
+                    record.op,
+                    Opcode::SetValue
+                        | Opcode::SetSelection
+                        | Opcode::SetPreedit
+                        | Opcode::Listeners
+                        | Opcode::CanvasSubmit
+                        | Opcode::DefineAtom
+                );
                 match record.op {
                     Opcode::Listeners | Opcode::CanvasSubmit | Opcode::DefineAtom => {}
-                    Opcode::SetValue | Opcode::SetText | Opcode::SetState => {
+                    Opcode::SetValue
+                    | Opcode::SetText
+                    | Opcode::SetState
+                    | Opcode::SetSelection
+                    | Opcode::SetPreedit => {
                         ax.nodes.insert(NodeId::from_raw(record.a));
                         ax.pending = true;
                     }
@@ -157,9 +170,7 @@ impl Document {
                         }
                         ax.pending = true;
                     }
-                    Opcode::SetSelection
-                    | Opcode::SetPreedit
-                    | Opcode::ScrollTo
+                    Opcode::ScrollTo
                     | Opcode::SetStyle
                     | Opcode::SheetInsert
                     | Opcode::SheetDelete
@@ -209,6 +220,7 @@ impl Document {
             accumulated.nodes.extend(batch.nodes);
             accumulated.rebuild_scope |= batch.rebuild_scope;
             accumulated.pending |= batch.pending;
+            accumulated.outside_text_edit |= batch.outside_text_edit;
         }
         self.batch_rendered = !sheets.is_empty()
             || selection != self.document_selection

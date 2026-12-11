@@ -61,7 +61,21 @@ impl ProjectionCache {
         }
     }
 
-    pub(crate) fn invalidate(&mut self, doc: &Document) {
+    /// A native field value can also contribute to an ancestor or to a
+    /// referenced label. Those edits must run ordinary dependency propagation.
+    pub fn independent_field(&self, doc: &Document, id: NodeId) -> bool {
+        !std::iter::successors(Some(id), |&n| doc.flat_parent(n)).any(|n| {
+            self.dependents.contains_key(&n)
+                || n != id
+                    && (crate::roles::name_from_content(crate::roles::role(doc, n))
+                        || matches!(
+                            doc.html_element(n),
+                            Some("label" | "legend" | "figcaption" | "caption")
+                        ))
+        })
+    }
+
+    pub fn invalidate(&mut self, doc: &Document) {
         if self.rescan {
             self.properties.clear();
             self.dependents.clear();

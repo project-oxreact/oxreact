@@ -53,7 +53,7 @@ pub struct StaticDocument<'pack> {
     changed: bool,
     /// Paint input changed outside the tree, such as window listeners.
     repaint: bool,
-    accessibility: Option<Box<oxreact_a11y::ProjectionCache>>,
+    accessibility: Option<Box<crate::accessibility::Tracking>>,
     edited_textareas: BTreeSet<NodeId>,
     caret_edit_revision: u64,
     cascade_dirty: bool,
@@ -99,7 +99,7 @@ impl<'pack> StaticDocument<'pack> {
                 }
             },
         )?;
-        crate::accessibility::attach(&mut tree, id, ids, &geometry, &self.layout)?;
+        crate::accessibility::attach(&mut tree, id, ids, &geometry, &self.layout, false)?;
         Ok(tree)
     }
 
@@ -700,6 +700,9 @@ impl<'pack> StaticDocument<'pack> {
         let mut changed = self
             .scroll
             .apply_compositor(&mut self.snapshot, input.scroll.offsets);
+        if changed && let Some(cache) = &mut self.accessibility {
+            cache.only_field_layout = false;
+        }
         if new_layout {
             self.scroll.restore_offsets(&mut self.snapshot);
         }
@@ -745,6 +748,9 @@ impl<'pack> StaticDocument<'pack> {
         }
         self.reveal_caret.clear();
         for command in self.document.take_scroll_commands() {
+            if let Some(cache) = &mut self.accessibility {
+                cache.only_field_layout = false;
+            }
             changed = true;
             match command {
                 ScrollCommand::To(mut owner, offset) => {
@@ -769,7 +775,7 @@ impl<'pack> StaticDocument<'pack> {
         changed |= ime_area != self.snapshot.ime_area;
         self.snapshot.ime_area = ime_area;
         if changed && let Some(cache) = &mut self.accessibility {
-            cache.pending = true;
+            cache.semantics.pending = true;
         }
         changed
     }
@@ -939,7 +945,8 @@ impl DocumentEngine for StaticDocument<'_> {
             caret.edit_revision = self.caret_edit_revision;
         }
         if let Some(cache) = &mut self.accessibility {
-            cache.pending = true;
+            cache.semantics.pending = true;
+            cache.only_field_layout = false;
         }
         self.snapshot = snapshot;
         self.layout_input = Some(layout_input);
@@ -960,7 +967,9 @@ impl DocumentEngine for StaticDocument<'_> {
         id: oxreact_types::DocumentId,
         ids: &mut oxreact_types::a11y::A11yNodeIds,
     ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
-        self.build_accessibility(id, ids, None)
+        let mut tree = self.build_accessibility(id, ids, None)?;
+        tree.nodes.sort_unstable_by_key(|p| p.0);
+        Ok(tree)
     }
 
     fn clear_accessibility_cache(&mut self) {
@@ -968,7 +977,9 @@ impl DocumentEngine for StaticDocument<'_> {
         self.accessibility = None;
     }
     fn accessibility_dirty(&self) -> bool {
-        self.accessibility.as_ref().is_none_or(|c| c.pending)
+        self.accessibility
+            .as_ref()
+            .is_none_or(|c| c.semantics.pending)
             || self
                 .document
                 .accessibility_changes()
@@ -981,14 +992,41 @@ impl DocumentEngine for StaticDocument<'_> {
     ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
         self.document.set_accessibility_tracking(true);
         let mut cache = self.accessibility.take().unwrap_or_default();
-        if let Some(changes) = self.document.take_accessibility_changes() {
-            cache.apply_changes(changes);
-        }
-        let result = self.build_accessibility(id, ids, Some(&mut cache));
-        if result.is_ok() {
-            self.accessibility = Some(cache);
-        }
-        result
+        let changes = self
+            .document
+            .take_accessibility_changes()
+            .unwrap_or_default();
+        let localized = cache.only_field_layout
+            && !changes.outside_text_edit
+            && !changes.nodes.is_empty()
+            && changes.nodes.iter().all(|&node| {
+                self.document.html_element(node) == Some("textarea")
+                    && self.layout.editing.contains_key(&node)
+                    && cache.semantics.independent_field(&self.document, node)
+            });
+        let mut tree = if localized && let Some(mut tree) = cache.previous.take() {
+            crate::accessibility::patch_fields(
+                &mut tree,
+                &changes.nodes,
+                id,
+                ids,
+                &self.geometry(),
+                &self.layout,
+            )?;
+            cache.semantics.apply_changes(changes);
+            cache.semantics.invalidate(&self.document);
+            tree
+        } else {
+            cache.semantics.apply_changes(changes);
+            self.build_accessibility(id, ids, Some(&mut cache.semantics))?
+        };
+        // TreeUpdate order is immaterial; the children's order is semantic.
+        // Canonicalize both paths for stable dumps and full-build comparisons.
+        tree.nodes.sort_unstable_by_key(|p| p.0);
+        cache.only_field_layout = true;
+        cache.previous = Some(tree.clone());
+        self.accessibility = Some(cache);
+        Ok(tree)
     }
 
     fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
@@ -1194,7 +1232,8 @@ impl DocumentEngine for StaticDocument<'_> {
                 let changed = self.reveal_document_caret(host, focus);
                 if changed {
                     if let Some(cache) = &mut self.accessibility {
-                        cache.pending = true;
+                        cache.semantics.pending = true;
+                        cache.only_field_layout = false;
                     }
                     self.snapshot.ime_area = self.ime_area();
                     self.snapshot.generation = next_generation();

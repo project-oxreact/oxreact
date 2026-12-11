@@ -64,6 +64,7 @@ pub struct Document {
 pub struct AccessibilityChanges {
     pub nodes: BTreeSet<NodeId>,
     pub rebuild_scope: bool,
+    pub outside_text_edit: bool,
     pub pending: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -555,7 +556,9 @@ impl Document {
         let attr = self
             .node(id)?
             .element()?
-            .attr(&ns!(), &LocalName::from(name))?;
+            .attrs
+            .iter()
+            .find(|attr| attr.namespace == ns!() && &*attr.name == name)?;
         Some(&attr.scalar)
     }
 

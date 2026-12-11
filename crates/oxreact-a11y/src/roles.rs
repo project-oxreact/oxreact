@@ -7,8 +7,36 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
     let attr = |name| doc.attribute_str(id, name);
     for token in attr("role").unwrap_or_default().split_ascii_whitespace() {
         let role = match token.to_ascii_lowercase().as_str() {
-            "none" | "presentation" if focusable(doc, id) || attr("aria-label").is_some() => break,
-            "none" | "presentation" => Role::GenericContainer,
+            "none" | "presentation"
+                if focusable(doc, id)
+                    || [
+                        "aria-atomic",
+                        "aria-busy",
+                        "aria-controls",
+                        "aria-current",
+                        "aria-describedby",
+                        "aria-description",
+                        "aria-details",
+                        "aria-disabled",
+                        "aria-errormessage",
+                        "aria-flowto",
+                        "aria-haspopup",
+                        "aria-hidden",
+                        "aria-invalid",
+                        "aria-keyshortcuts",
+                        "aria-label",
+                        "aria-labelledby",
+                        "aria-live",
+                        "aria-owns",
+                        "aria-relevant",
+                        "aria-roledescription",
+                    ]
+                    .iter()
+                    .any(|a| attr(a).is_some()) =>
+            {
+                break;
+            }
+            "none" | "presentation" => Role::Unknown,
             "button" => Role::Button,
             "checkbox" => Role::CheckBox,
             "radio" => Role::RadioButton,
@@ -68,6 +96,7 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
         attr("aria-label").is_some() || attr("aria-labelledby").is_some() || attr("title").is_some()
     };
     match doc.html_element(id).unwrap_or_default() {
+        "summary" => Role::DisclosureTriangle,
         "button" => Role::Button,
         "a" | "area" if attr("href").is_some() => Role::Link,
         "input" => match attr("type").unwrap_or("text").to_ascii_lowercase().as_str() {
@@ -94,7 +123,7 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
         }
         "select" => Role::ComboBox,
         "option" => Role::ListBoxOption,
-        "img" if attr("alt") == Some("") && !named() => Role::GenericContainer,
+        "img" if attr("alt") == Some("") && !named() && !focusable(doc, id) => Role::Unknown,
         "img" => Role::Image,
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Role::Heading,
         "ul" | "ol" => Role::List,
