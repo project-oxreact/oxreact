@@ -2973,6 +2973,7 @@ dependencies = [
  "libc",
  "log",
  "minidump-writer",
+ "nix",
  "parking_lot",
  "polling",
  "scroll",
@@ -3175,6 +3176,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

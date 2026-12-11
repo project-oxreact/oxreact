@@ -154,7 +154,18 @@ impl Client {
             // Wait for the server to send back an ack that it has finished
             // with the crash context
             let mut ack = [0u8; std::mem::size_of::<Header>()];
-            let received = match self.socket.recv(&mut ack) {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let result = {
+                use std::os::fd::AsRawFd;
+                use nix::sys::socket::{recv, MsgFlags};
+                until(std::time::Instant::now() + std::time::Duration::from_secs(12), |remaining| {
+                    self.socket.set_read_timeout(Some(remaining))?;
+                    recv(self.socket.as_raw_fd(), &mut ack, MsgFlags::empty()).map_err(Into::into)
+                })
+            };
+            #[cfg(target_os = "windows")]
+            let result = self.socket.recv(&mut ack);
+            let received = match result {
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) =>
                     return Err(Error::AcknowledgementTimeout),
                 result => result?,
@@ -231,8 +242,33 @@ impl Client {
 
         let io_bufs = [IoSlice::new(header.as_bytes()), IoSlice::new(buf)];
 
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::fd::AsRawFd;
+            use nix::sys::socket::{sendmsg, MsgFlags};
+            until(std::time::Instant::now() + std::time::Duration::from_secs(3), |remaining| {
+                self.socket.set_write_timeout(Some(remaining))?;
+                sendmsg::<()>(self.socket.as_raw_fd(), &io_bufs, &[], MsgFlags::MSG_NOSIGNAL, None)
+                    .map_err(Into::into)
+            })?;
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.socket.send_vectored(&io_bufs)?;
         Ok(())
+    }
+}
+
+fn until<T>(
+    deadline: std::time::Instant,
+    mut op: impl FnMut(std::time::Duration) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() { return Err(std::io::ErrorKind::TimedOut.into()); }
+        match op(left) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
     }
 }
 
@@ -249,6 +285,19 @@ fn limit_crash_io(socket: &Stream, publication_timeout: std::time::Duration) -> 
 mod deadline_tests {
     use super::*;
     use std::{io::ErrorKind, time::{Duration, Instant}};
+
+    #[test]
+    fn interrupted_io_shares_one_deadline() {
+        let start = Instant::now();
+        let mut calls = 0;
+        let result: std::io::Result<()> = until(start + Duration::from_millis(60), |_| {
+            calls += 1;
+            std::thread::sleep(Duration::from_millis(4));
+            Err(ErrorKind::Interrupted.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(calls >= 1 && start.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn silent_peer_cannot_hold_the_ack_reader() {
