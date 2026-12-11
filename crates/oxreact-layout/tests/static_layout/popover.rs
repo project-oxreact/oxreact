@@ -141,8 +141,14 @@ fn modal_dialogs_and_popovers_share_one_top_layer_order() {
     set_modal(&mut fixture, closed, true);
     set_modal(&mut fixture, closed, false);
     let tree = layout(&fixture.pack());
-    assert_eq!(super::find(&tree, plain).style.stacking.top_layer_order, None);
-    assert_eq!(super::find(&tree, closed).style.stacking.top_layer_order, None);
+    assert_eq!(
+        super::find(&tree, plain).style.stacking.top_layer_order,
+        None
+    );
+    assert_eq!(
+        super::find(&tree, closed).style.stacking.top_layer_order,
+        None
+    );
 }
 
 #[test]
@@ -151,19 +157,31 @@ fn a_modal_dialog_is_a_fixed_box_centered_in_the_viewport() {
     let dialog = fixture.element(
         BODY,
         "dialog",
-        &[("open", ""), ("style", "width: 100px; height: 60px; padding: 0; border: 0")],
+        &[
+            ("open", ""),
+            ("style", "width: 100px; height: 60px; padding: 0; border: 0"),
+        ],
     );
     let plain = fixture.element(
         BODY,
         "dialog",
-        &[("open", ""), ("style", "width: 100px; height: 60px; padding: 0; border: 0")],
+        &[
+            ("open", ""),
+            ("style", "width: 100px; height: 60px; padding: 0; border: 0"),
+        ],
     );
     set_modal(&mut fixture, dialog, true);
     let tree = layout(&fixture.pack());
     let viewport = super::VIEWPORT;
     let rect = super::find(&tree, dialog).border_box;
-    assert!((rect.origin.x - (viewport.width - 100.0) / 2.0).abs() < 1.0, "{rect:?}");
-    assert!((rect.origin.y - (viewport.height - 60.0) / 2.0).abs() < 1.0, "{rect:?}");
+    assert!(
+        (rect.origin.x - (viewport.width - 100.0) / 2.0).abs() < 1.0,
+        "{rect:?}"
+    );
+    assert!(
+        (rect.origin.y - (viewport.height - 60.0) / 2.0).abs() < 1.0,
+        "{rect:?}"
+    );
     // A non-modal open dialog stays in flow, centered across by its auto margins only.
     let flow = super::find(&tree, plain).border_box;
     assert!(flow.origin.y >= 0.0 && flow.origin.y < 100.0, "{flow:?}");
@@ -177,8 +195,15 @@ fn a_dialog_that_is_a_showing_popover_is_rendered_without_the_open_attribute() {
     let plain = fixture.element(BODY, "dialog", &[]);
     set_open(&mut fixture, shown, true);
     let tree = layout(&fixture.pack());
-    let rendered = |owner| tree.nodes.values().any(|fragment| fragment.owner.raw() == owner);
-    assert!(rendered(shown), "a popover dialog that is showing has a box");
+    let rendered = |owner| {
+        tree.nodes
+            .values()
+            .any(|fragment| fragment.owner.raw() == owner)
+    };
+    assert!(
+        rendered(shown),
+        "a popover dialog that is showing has a box"
+    );
     assert!(!rendered(hidden), "one that is not showing has none");
     assert!(!rendered(plain), "a closed dialog has none");
 }
