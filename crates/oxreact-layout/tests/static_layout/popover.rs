@@ -168,3 +168,17 @@ fn a_modal_dialog_is_a_fixed_box_centered_in_the_viewport() {
     let flow = super::find(&tree, plain).border_box;
     assert!(flow.origin.y >= 0.0 && flow.origin.y < 100.0, "{flow:?}");
 }
+
+#[test]
+fn a_dialog_that_is_a_showing_popover_is_rendered_without_the_open_attribute() {
+    let mut fixture = Fixture::new("body { margin: 0 }");
+    let shown = fixture.element(BODY, "dialog", &[("popover", "manual")]);
+    let hidden = fixture.element(BODY, "dialog", &[("popover", "manual")]);
+    let plain = fixture.element(BODY, "dialog", &[]);
+    set_open(&mut fixture, shown, true);
+    let tree = layout(&fixture.pack());
+    let rendered = |owner| tree.nodes.values().any(|fragment| fragment.owner.raw() == owner);
+    assert!(rendered(shown), "a popover dialog that is showing has a box");
+    assert!(!rendered(hidden), "one that is not showing has none");
+    assert!(!rendered(plain), "a closed dialog has none");
+}

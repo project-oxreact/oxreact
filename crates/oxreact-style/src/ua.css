@@ -156,4 +156,4 @@ th { font-weight: bold; text-align: -moz-center-or-inherit; }
 bdi { unicode-bidi: isolate; }
 bdo[dir] { unicode-bidi: isolate-override; }
 
-dialog:not([open]) { display: none; }
+dialog:not([open]):not(:popover-open) { display: none; }
