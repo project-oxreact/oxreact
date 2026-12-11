@@ -553,6 +553,34 @@ test("native expand and collapse use Chromium's treeitem keys or a cancelable di
   assert.deepEqual(keys, ["ArrowRight", "ArrowLeft"]);
 });
 
+test("native popover expansion follows the live target and its cancelable click", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const button = body.appendChild(document.createElement("button"));
+  const panel = body.appendChild(document.createElement("div"));
+  panel.setAttribute("id", "panel");
+  panel.setAttribute("popover", "");
+  button.setAttribute("popovertarget", "panel");
+  const apply = installInput(document, { inputResult() {} }).performAccessibility;
+  const invoke = action => apply(nodeId(button), action, 1);
+  let clicks = 0;
+  const transitions = [];
+  panel.addEventListener("beforetoggle", event => transitions.push(event.newState));
+  button.addEventListener("click", () => ++clicks);
+  button.addEventListener("click", event => event.preventDefault(), { once: true });
+  invoke("expand");
+  assert.deepEqual(transitions, []);
+  invoke("expand");
+  invoke("expand");
+  assert.deepEqual(transitions, ["open"]);
+  button.setAttribute("popovertargetaction", "show");
+  invoke("collapse");
+  button.setAttribute("popovertargetaction", "hide");
+  invoke("collapse");
+  assert.deepEqual(transitions, ["open", "closed"]);
+  assert.equal(clicks, 3);
+});
+
 test("the native context menu targets its node with a cancelable nonlocated pointer event", () => {
   // Chromium 159.0.8154.6 Shift+F10 trace; AXObject::OnNativeShowContextMenuAction
   // invokes the same ShowNonLocatedContextMenu with the target override.

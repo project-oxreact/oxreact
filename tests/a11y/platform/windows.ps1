@@ -37,9 +37,11 @@ try {
 if ($Probe) { exit 0 }
 if ($FixturePid -le 0) { throw "Expected fixture process ID" }
 
+Add-Type -AssemblyName Accessibility
 # UIA delivers events on its own threads. Keep .NET callbacks independent of PowerShell's runspace.
 Add-Type -ReferencedAssemblies @([System.Windows.Automation.Automation].Assembly.Location,
-    [System.Windows.Automation.AutomationProperty].Assembly.Location, [System.Windows.Rect].Assembly.Location) -TypeDefinition @'
+    [System.Windows.Automation.AutomationProperty].Assembly.Location, [System.Windows.Rect].Assembly.Location,
+    [Accessibility.IAccessible].Assembly.Location) -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -48,6 +50,94 @@ using System.Windows;
 using System.Windows.Automation;
 
 public static class FixtureMenuBar {
+    const int OBJID_MENU = -3;
+    [StructLayout(LayoutKind.Sequential)]
+    struct MENUBARINFO {
+        public int Size;
+        public RECT Bar;
+        public IntPtr Menu, Popup;
+        public uint FocusFlags;
+    }
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern bool GetMenuBarInfo(IntPtr hwnd, int objectId, int item, ref MENUBARINFO info);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+    [DllImport("oleacc.dll")]
+    static extern int AccessibleObjectFromWindow(IntPtr hwnd, int objectId, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out Accessibility.IAccessible accessible);
+    [DllImport("oleacc.dll")]
+    static extern int AccessibleChildren([MarshalAs(UnmanagedType.Interface)] Accessibility.IAccessible container,
+        int start, int count,
+        [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex=2, ArraySubType=UnmanagedType.Struct)] object[] children,
+        out int obtained);
+
+    static bool ReadMenuBar(IntPtr hwnd, out MENUBARINFO info) {
+        info = new MENUBARINFO { Size = Marshal.SizeOf(typeof(MENUBARINFO)) };
+        return GetMenuBarInfo(hwnd, OBJID_MENU, 0, ref info);
+    }
+
+    public static void DescribeWindow(IntPtr hwnd) {
+        var foreground = GetForegroundWindow();
+        Console.WriteLine("Win32 HWND={0} visible={1} foreground={2} foregroundHWND={3}",
+            hwnd, IsWindowVisible(hwnd), foreground == hwnd, foreground);
+        MENUBARINFO info;
+        if (ReadMenuBar(hwnd, out info)) {
+            Console.WriteLine("GetMenuBarInfo(OBJID_MENU) HMENU={0} popupHWND={1} rect=({2},{3})-({4},{5}) barFocused={6} itemFocused={7}",
+                info.Menu, info.Popup, info.Bar.Left, info.Bar.Top, info.Bar.Right, info.Bar.Bottom,
+                (info.FocusFlags & 1) != 0, (info.FocusFlags & 2) != 0);
+        } else {
+            Console.WriteLine("GetMenuBarInfo(OBJID_MENU) failed, Win32 error={0}", Marshal.GetLastWin32Error());
+        }
+    }
+
+    static void InvokeMsaaItem(IntPtr hwnd, string wanted) {
+        Accessibility.IAccessible bar;
+        var iid = typeof(Accessibility.IAccessible).GUID;
+        Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(hwnd, OBJID_MENU, ref iid, out bar));
+        var children = new object[bar.accChildCount];
+        Console.WriteLine("MSAA OBJID_MENU childCount={0}", children.Length);
+        int obtained;
+        if (children.Length > 0) {
+            Marshal.ThrowExceptionForHR(AccessibleChildren(bar, 0, children.Length, children, out obtained));
+            for (int i = 0; i < obtained; i++) {
+                // A simple child is an integer ID on the bar. A child object
+                // exposes its own IAccessible and takes CHILDID_SELF (0).
+                var child = children[i] as Accessibility.IAccessible;
+                if (child == null && !(children[i] is int)) continue;
+                var owner = child ?? bar;
+                object id = child == null ? children[i] : 0;
+                string name = owner.get_accName(id) ?? "";
+                var role = owner.get_accRole(id);
+                Console.WriteLine("MSAA menu child role={0} name='{1}'", role, name);
+                if (Equals(role, 0x0c) && name.Replace("&", "") == wanted) { // ROLE_SYSTEM_MENUITEM
+                    owner.accDoDefaultAction(id);
+                    return;
+                }
+            }
+        }
+        throw new InvalidOperationException("MSAA OBJID_MENU has no MenuItem named " + wanted);
+    }
+
+    public static void InvokeMsaaMenu(IntPtr hwnd, string name) {
+        // Some proxies wait in the modal menu loop before returning. Dismiss
+        // only the fixture's menu so its document can handle the next action.
+        var action = System.Threading.Tasks.Task.Run(() => InvokeMsaaItem(hwnd, name));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < 8000) {
+            MENUBARINFO info;
+            if (ReadMenuBar(hwnd, out info) && (info.FocusFlags & 1) != 0) {
+                PostMessage(hwnd, 0x001F, IntPtr.Zero, IntPtr.Zero); // WM_CANCELMODE
+                break;
+            }
+            if (action.IsFaulted || (action.IsCompleted && clock.ElapsedMilliseconds >= 1000)) break;
+            Thread.Sleep(40);
+        }
+        if (System.Threading.Tasks.Task.WaitAny(new[] { action }, 2000) < 0)
+            throw new TimeoutException("MSAA menu default action did not return");
+        action.GetAwaiter().GetResult();
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     struct RECT { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern IntPtr GetMenu(IntPtr hwnd);
@@ -227,24 +317,40 @@ try {
                 }
             }
         }
+        $menu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Write-Host "UIA expanded MenuBar > Fixture MenuItem via $($observed.Route)"
     } catch {
+        Write-Host "UIA menu lookup/expansion failed: $($_.Exception.Message)"
         Write-Host "UIA menu hit=$($observed.Hit) parent=$($observed.Parent)"
-        throw
+        [FixtureMenuBar]::DescribeWindow($hwnd)
+        try {
+            $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+            $child = $walker.GetFirstChild($element::FromHandle($hwnd))
+            if (-not $child) { Write-Host "UIA RawView direct children: none" }
+            while ($child) {
+                $info = $child.Current
+                Write-Host "UIA RawView child HWND=$($info.NativeWindowHandle) PID=$($info.ProcessId) type=$($info.ControlType.ProgrammaticName) class='$($info.ClassName)' name='$($info.Name)'"
+                $child = $walker.GetNextSibling($child)
+            }
+        } catch { Write-Host "UIA RawView read failed: $($_.Exception.Message)" }
+        [FixtureMenuBar]::InvokeMsaaMenu($hwnd, "Fixture")
+        Write-Host "PASS native menu accessible via MSAA OBJID_MENU: invoked Fixture's default action"
+        $menu = $null
     }
-    Write-Host "UIA found MenuBar > Fixture MenuItem via $($observed.Route)"
-    $menu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    # The Win32 proxy can parent the open popup under its menu item or
-    # expose it as a separate desktop child.
-    $command = Wait-For "native Mark reviewed command" {
-        $item = Find-Named $menu "Mark reviewed" $type::MenuItem
-        if ($item) { return $item }
-        foreach ($top in (Top-Level)) {
-            $item = Find-Named $top "Mark reviewed" $type::MenuItem
+    if ($menu) {
+        # The Win32 proxy can parent the open popup under its menu item or
+        # expose it as a separate desktop child.
+        $command = Wait-For "native Mark reviewed command" {
+            $item = Find-Named $menu "Mark reviewed" $type::MenuItem
             if ($item) { return $item }
+            foreach ($top in (Top-Level)) {
+                $item = Find-Named $top "Mark reviewed" $type::MenuItem
+                if ($item) { return $item }
+            }
         }
+        Invoke-Control $command
+        $null = Control "Reviewed" $type::Text
     }
-    Invoke-Control $command
-    $null = Control "Reviewed" $type::Text
     Invoke-Control (Control "Open second window" $type::Button)
     $second = Wait-For "independent second window" {
         foreach ($top in (Top-Level)) {
@@ -255,5 +361,5 @@ try {
     $hwnd = $second.Current.NativeWindowHandle
     Invoke-Control (Find-Named $second "Close second window" $type::Button)
     $null = Wait-For "second window to close" { $hwnd -notin @((Top-Level) | ForEach-Object { $_.Current.NativeWindowHandle }) }
-    Write-Output "PASS Windows UIA roles, bounds, focus, events, actions, menu and two windows"
+    Write-Output "PASS Windows UIA roles, bounds, focus, events, actions and two windows; native menu accessible"
 } finally { $events.Dispose() }

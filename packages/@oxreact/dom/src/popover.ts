@@ -450,12 +450,23 @@ function targetAction(element: HTMLElement): "toggle" | "show" | "hide" {
   return value === "show" || value === "hide" ? value : "toggle";
 }
 
+function activatesForm(element: HTMLElement): boolean {
+  const { form, type } = element as HTMLButtonElement | HTMLInputElement;
+  return form !== null && (type === "submit" || type === "reset" || type === "image");
+}
+
+/** Revalidate a native expand/collapse request before dispatching its click. */
+export function canSetPopoverExpanded(element: Element, expand: boolean): boolean | undefined {
+  if (!isHTMLElement(element)) return undefined;
+  const target = invokerTarget(element);
+  if (!target || shadowIncludingContains(target, element)) return undefined;
+  if (activatesForm(element)) return false;
+  const action = targetAction(element);
+  return stateOf(target).showing !== expand && action !== (expand ? "hide" : "show");
+}
+
 popoverHooks.invoker = (element: HTMLElement): ((canceled: boolean) => void) | undefined => {
-  if (!invokerTypes(element)) return undefined;
-  // A button that submits or resets its form does that; a popover is for the others.
-  const form = (element as HTMLButtonElement | HTMLInputElement).form;
-  const type = (element as HTMLButtonElement | HTMLInputElement).type;
-  if (form !== null && (type === "submit" || type === "reset" || type === "image")) return undefined;
+  if (!invokerTypes(element) || activatesForm(element)) return undefined;
   const target = invokerTarget(element);
   if (target === null) return undefined;
   return canceled => {

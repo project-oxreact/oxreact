@@ -18,6 +18,7 @@ pub fn generated_text(doc: &Document, id: NodeId, before: bool) -> String {
     )
 }
 mod names;
+mod popover;
 mod properties;
 mod roles;
 use names::Names;
@@ -397,6 +398,7 @@ pub fn build(
         .map(|(&id, &(_, index))| (index, id))
         .collect();
     order.sort_unstable();
+    let mut hint_content = std::collections::BTreeMap::new();
     for &(index, id) in &order {
         let resolve = |target: NodeId| exposed.get(&target).map(|&(ax, _)| ax);
         let targets = |attr| {
@@ -422,6 +424,36 @@ pub fn build(
         let described = targets("aria-describedby");
         if !described.is_empty() {
             nodes[index].1.set_described_by(described);
+        }
+        let mut details = targets("aria-details");
+        if let Some(target) = popover::target(doc, &names, id) {
+            let open = doc.control_state(target).bits() & ElementState::POPOVER_OPEN.bits() != 0;
+            let node = &mut nodes[index].1;
+            node.set_expanded(open);
+            node.remove_action(Action::Expand);
+            node.remove_action(Action::Collapse);
+            let action = doc
+                .attribute_str(id, "popovertargetaction")
+                .unwrap_or_default();
+            if !node.is_disabled()
+                && !action.eq_ignore_ascii_case(if open { "show" } else { "hide" })
+            {
+                node.add_action(if open {
+                    Action::Collapse
+                } else {
+                    Action::Expand
+                });
+            }
+            if open
+                && doc.attribute_str(id, "aria-details").is_none()
+                && let Some(ax) = resolve(target)
+                && popover::needs_details(doc, id, target, &mut hint_content)
+            {
+                details.push(ax);
+            }
+        }
+        if !details.is_empty() {
+            nodes[index].1.set_details(details);
         }
         let controls = targets("aria-controls");
         if !controls.is_empty() {

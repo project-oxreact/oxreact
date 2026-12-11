@@ -374,6 +374,11 @@ impl Document {
         self.node(id)?.parent
     }
 
+    pub fn next_element_sibling(&self, id: NodeId) -> Option<NodeId> {
+        std::iter::successors(self.node(id)?.next, |&n| self.node(n)?.next)
+            .find(|&n| self.node(n).is_some_and(|node| node.element().is_some()))
+    }
+
     pub fn children(&self, id: NodeId) -> Option<&[NodeId]> {
         Some(&self.node(id)?.children)
     }

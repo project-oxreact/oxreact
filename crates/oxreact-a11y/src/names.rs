@@ -186,7 +186,7 @@ impl<'a> Names<'a> {
         index
     }
 
-    fn by_id(&self, owner: NodeId, id: &str) -> Option<NodeId> {
+    pub(crate) fn by_id(&self, owner: NodeId, id: &str) -> Option<NodeId> {
         let scope = self
             .doc
             .containing_shadow_root(owner)

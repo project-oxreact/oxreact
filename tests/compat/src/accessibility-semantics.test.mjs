@@ -50,6 +50,61 @@ test("accessibility semantics match pinned Chromium", {
     return { reference, actual, tree, nodes };
   }
 
+  await t.test("popover invokers, reading order and light-dismiss focus match Chromium", async () => {
+    await markup(`<button id="invoker" popovertarget="panel">Extras</button>
+      <button id="outside">Outside</button>
+      <div id="section" role="group" aria-label="Options">
+        <button id="adjacent" popovertarget="panel">Another invoker</button>
+        <div id="panel" popover aria-label="Panel"><button id="inside" autofocus>Inside</button></div>
+        <button id="after">After</button>
+      </div>`);
+    async function check(open) {
+      for (const id of ["invoker", "adjacent"]) {
+        const { actual, reference, tree } = await compare(id);
+        const prop = name => reference.properties.find(p => p.name === name)?.value;
+        const details = prop("details")?.relatedNodes.map(n => n.idref) ?? [];
+        assert.equal(prop("expanded").value, open);
+        assert.equal(actual.expanded, open);
+        assert.ok(actual.actions.includes(open ? "Collapse" : "Expand"));
+        assert.deepEqual(details, open && id === "invoker" ? ["panel"] : []);
+        assert.deepEqual((actual.details ?? []).map(target => tree.nodes.find(n => n.id === target).authorId), details);
+      }
+      const { actual, reference, nodes, tree } = await compare("section");
+      const children = reference.childIds.map(id => nodes.find(n => n.nodeId === id));
+      assert.deepEqual(actual.children.map(id => tree.nodes.find(n => n.id === id).name),
+        children.map(n => n.name.value));
+      assert.equal(tree.nodes.some(n => n.authorId === "panel"), open);
+      if (open) {
+        const panel = children.find(n => n.name.value === "Panel");
+        assert.equal(panel.role.value, "group");
+        assert.equal(tree.nodes.find(n => n.authorId === "panel").role, "Group");
+      }
+    }
+    async function clickAndCheck(selector, open, focused) {
+      await page.click(selector);
+      await driver.click(selector);
+      await check(open);
+      const { actual, reference, tree } = await compare(focused);
+      assert.equal(await page.evaluate(() => document.activeElement.id), focused);
+      assert.equal(await driver.eval("document.activeElement.id"), focused);
+      assert.ok(reference.properties.find(p => p.name === "focused")?.value.value);
+      assert.equal(tree.focus, actual.id);
+    }
+    await check(false);
+    await clickAndCheck("#invoker", true, "inside");
+    await clickAndCheck("#outside", false, "outside");
+
+    // A plain hint and an explicit author relation override the implicit link.
+    await edit('panel.setAttribute("popover", "hint"); panel.textContent = "Plain hint"; panel.showPopover()');
+    for (const target of [null, "outside", "missing"]) {
+      if (target) await edit(`invoker.setAttribute("aria-details", ${JSON.stringify(target)})`);
+      const { actual, reference, tree } = await compare("invoker");
+      const details = reference.properties.find(p => p.name === "details")?.value.relatedNodes ?? [];
+      assert.deepEqual((actual.details ?? []).map(id => tree.nodes.find(n => n.id === id).authorId),
+        details.map(n => n.idref));
+    }
+  });
+
   await t.test("native text fields leave owned targets under their original parent", async () => {
     for (const tag of ["input", "textarea"]) {
       await markup(`<${tag} aria-owns="target"></${tag}><div role="group" aria-label="Original"><button id="target">Two</button></div>`);
