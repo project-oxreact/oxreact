@@ -12,8 +12,17 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-11
+
+npm held back `@oxreact/cli-linux-arm64@0.6.0`, so `@oxreact/cli@0.6.0`
+cannot install its binary on Linux arm64. 0.6.1 publishes every package
+again and changes nothing else in the runtime, the CLI or the crates. On
+the other platforms 0.6.0 works; upgrading is optional there.
+
 ### Fixed
 
+- **Linux arm64 installs.** `@oxreact/cli@0.6.1` and
+  `@oxreact/cli-linux-arm64@0.6.1` install together on Linux arm64.
 - The npm publish script waits until the registry serves every package it
   published before `@oxreact/cli` (one shared 20-minute deadline, not one wait
   per package), and stops before `@oxreact/cli`, naming each missing package,
@@ -23,6 +32,9 @@ packages) and the Rust crates share one version number.
   `@oxreact/cli-linux-arm64@0.6.0` went unnoticed and `@oxreact/cli@0.6.0`,
   which pins it, was published. The release workflow's publish job now allows
   60 minutes.
+- CI builds and runs an app with native modules on every change. The
+  generated `main.rs` for such apps stopped compiling during 0.6
+  development, and only the release workflow noticed.
 
 ## [0.6.0] - 2026-12-11
 
@@ -946,7 +958,8 @@ Windows (x64, arm64).
 - `--third-party-notices` on every runtime and app, and
   `THIRD_PARTY_NOTICES.txt` in every binary package.
 
-[Unreleased]: https://github.com/project-oxreact/oxreact/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/project-oxreact/oxreact/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/project-oxreact/oxreact/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/project-oxreact/oxreact/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/project-oxreact/oxreact/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/project-oxreact/oxreact/compare/v0.5.0...v0.5.1
