@@ -106,6 +106,13 @@ impl Bridge<'_> {
             self.shutdown.check()?;
             return Ok(QueryValue::Node(hit));
         }
+        if let Query::ElementsFromPoint(point) = query {
+            self.layout()?;
+            let (fragments, mirror) = self.engine.snapshot();
+            let hits = self.painter.hit_test_all(fragments, mirror, point);
+            self.shutdown.check()?;
+            return Ok(QueryValue::Nodes(hits));
+        }
         if let Query::CaretFromPoint(point) = query {
             // The painter finds the element under the point and the engine
             // maps the point inside that element's layout. A point inside
@@ -543,7 +550,7 @@ fn prepare_query(
             };
             return Some(Request::Selector(id, selector, mode));
         }
-        6 | 12 | 20 => {
+        6 | 12 | 20 | 21 => {
             let arg = Local::<v8::Object>::try_from(arg).ok()?;
             let x = Local::<v8::Number>::try_from(get(scope, arg, "x")?)
                 .ok()?
@@ -554,6 +561,8 @@ fn prepare_query(
             let point = Point { x, y };
             if kind == 6 {
                 Query::ElementFromPoint(point)
+            } else if kind == 21 {
+                Query::ElementsFromPoint(point)
             } else if !x.is_finite() || !y.is_finite() {
                 return None;
             } else if kind == 12 {
