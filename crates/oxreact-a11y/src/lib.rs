@@ -237,18 +237,12 @@ pub fn build(
         .as_ref()
         .is_some_and(|c| c.measure_timings)
         .then(std::time::Instant::now);
-    if let Some(cache) = cache.as_deref_mut() {
-        // Structural edits may have detached an entire scope.
-        cache.begin_pass();
-    }
-    let mut modal = None;
-    let names = Names::index(doc, |id| {
-        if doc.html_element(id) == Some("dialog")
-            && doc.control_state(id).bits() & ElementState::TOPMOST_MODAL.bits() != 0
-        {
-            modal = Some(id);
-        }
-        if let Some(cache) = cache.as_deref_mut() {
+    let initial = cache
+        .as_deref_mut()
+        .is_some_and(|cache| cache.refresh_styles(doc));
+    let sparse = cache.is_some() && !initial;
+    let names = Names::index(doc, sparse, |id| {
+        if initial && let Some(cache) = cache.as_deref_mut() {
             cache.sample_style(doc, id);
         }
     });
@@ -267,7 +261,7 @@ pub fn build(
     }
     let mut nodes = vec![(root, web)];
     let mut exposed = std::collections::BTreeMap::new();
-    let roots = match modal {
+    let roots = match names.modal {
         Some(id)
             if std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n)).any(|n| {
                 doc.computed_style(n)

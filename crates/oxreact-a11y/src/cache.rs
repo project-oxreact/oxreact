@@ -17,6 +17,8 @@ pub struct ProjectionCache {
     pub(crate) dependents: BTreeMap<NodeId, Vec<NodeId>>,
     dirty: BTreeSet<NodeId>,
     rescan: bool,
+    restyled: BTreeSet<NodeId>,
+    styles_initialized: bool,
     pub pending: bool,
     pub measure_timings: bool,
 }
@@ -33,14 +35,24 @@ struct StyleInputs {
 impl ProjectionCache {
     pub fn apply_changes(&mut self, changes: oxreact_mirror::AccessibilityChanges) {
         self.dirty.extend(changes.nodes);
+        self.restyled.extend(changes.restyled);
+        for id in changes.released {
+            self.styles.remove(&id);
+            self.restyled.remove(&id);
+        }
         self.rescan |= changes.rebuild_scope;
         self.pending |= changes.pending;
     }
 
-    pub(crate) fn begin_pass(&mut self) {
-        if self.rescan {
-            self.styles.clear();
+    /// First activation samples the document. Subsequent traversals report the
+    /// elements Stylo visited, including siblings affected by a structural edit.
+    pub(crate) fn refresh_styles(&mut self, doc: &Document) -> bool {
+        let initial = !self.styles_initialized;
+        self.styles_initialized = true;
+        for id in std::mem::take(&mut self.restyled) {
+            self.sample_style(doc, id);
         }
+        initial
     }
 
     pub(crate) fn sample_style(&mut self, doc: &Document, id: NodeId) {

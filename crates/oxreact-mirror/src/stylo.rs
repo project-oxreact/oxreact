@@ -1076,7 +1076,11 @@ impl RegisteredSpeculativePainters for NoPaintWorklets {
     }
 }
 
-struct RecalcStyle<'a>(SharedStyleContext<'a>, &'a AtomicUsize);
+struct RecalcStyle<'a>(
+    SharedStyleContext<'a>,
+    &'a AtomicUsize,
+    Option<&'a std::sync::Mutex<Vec<NodeId>>>,
+);
 
 impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
     fn process_preorder<F: FnMut(NodeRef<'doc>)>(
@@ -1090,6 +1094,9 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
             // current element's style data for the duration of recalc_style_at.
             let mut data = unsafe { element.ensure_data() };
             self.1.fetch_add(1, Ordering::Relaxed);
+            if let Some(ids) = self.2 {
+                ids.lock().unwrap().push(element.0.id);
+            }
             recalc_style_at(self, context, element, &mut data, note_child);
             element.0.dirty_descendants.set(false);
         }
@@ -1163,6 +1170,10 @@ impl Document {
 
         let after_prepare = timer();
         let visited = AtomicUsize::new(0);
+        let restyled = self
+            .accessibility
+            .as_ref()
+            .map(|_| std::sync::Mutex::new(Vec::new()));
         let tree = TraversalTree::new(self);
         if let Some(root) = tree.document().first_element_child() {
             let _layout = LayoutThread::enter();
@@ -1249,7 +1260,11 @@ impl Document {
             };
             let token = RecalcStyle::pre_traverse(root, &context);
             if token.should_traverse() {
-                style::driver::traverse_dom(&RecalcStyle(context, &visited), token, None);
+                style::driver::traverse_dom(
+                    &RecalcStyle(context, &visited, restyled.as_ref()),
+                    token,
+                    None,
+                );
             }
             if let (Some(start), Some(prepared), Some(invalidated)) =
                 (start, after_prepare, after_invalidation)
@@ -1275,7 +1290,14 @@ impl Document {
         }
         self.snapshots.clear();
         self.restyled_elements = visited.load(Ordering::Relaxed);
-        self.advance_animations(true);
+        let animated = self.advance_animations(true);
+        if let (Some(tracking), Some(restyled)) = (&mut self.accessibility, restyled) {
+            tracking
+                .changes
+                .restyled
+                .extend(restyled.into_inner().unwrap());
+            tracking.changes.restyled.extend(animated);
+        }
     }
 
     /// Changed child lists can alter sibling selectors. Relative selectors can
