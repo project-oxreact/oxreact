@@ -4,40 +4,125 @@
 use std::sync::{Arc, Mutex};
 
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
-use accesskit_winit::{Adapter, WindowEvent};
+use accesskit_winit::Adapter;
+use oxreact_types::a11y::{A11yRequest, A11yUpdate};
 use winit::{event_loop::ActiveEventLoop, window::Window};
+
+pub(super) enum DocumentOutput {
+    Ready(oxreact_types::host::AccessibilityReceiver),
+    Tree(Box<A11yUpdate>),
+}
 
 pub(super) struct WindowAdapter {
     pub(super) adapter: Adapter,
     handlers: Handlers,
-    // An initial request may arrive before the document has its first viewport.
+    document: DocumentConnection,
+}
+
+#[derive(Default)]
+struct DocumentConnection {
+    receiver: Option<oxreact_types::host::AccessibilityReceiver>,
     pending_initial: Option<u64>,
+    applied: Option<(u64, u64)>,
+}
+
+impl DocumentConnection {
+    fn connect(
+        &mut self,
+        active: Option<u64>,
+        receive: oxreact_types::host::AccessibilityReceiver,
+    ) {
+        if let Some(epoch) = self
+            .pending_initial
+            .take()
+            .filter(|epoch| Some(*epoch) == active)
+        {
+            receive(A11yRequest::Activate { epoch });
+        }
+        self.receiver = Some(receive);
+    }
+
+    fn forward(&mut self, active: Option<u64>, request: A11yRequest) {
+        match &request {
+            A11yRequest::Activate { epoch } => {
+                if Some(*epoch) != active {
+                    return;
+                }
+                self.applied = None;
+                if self.receiver.is_none() {
+                    self.pending_initial = Some(*epoch);
+                }
+            }
+            A11yRequest::Deactivate { epoch } => {
+                if self.pending_initial == Some(*epoch) {
+                    self.pending_initial = None;
+                }
+                if self.applied.is_some_and(|(e, _)| e == *epoch) {
+                    self.applied = None;
+                }
+            }
+            A11yRequest::Action { epoch, .. } => {
+                if Some(*epoch) != active || !self.applied.is_some_and(|(e, _)| e == *epoch) {
+                    return;
+                }
+            }
+        }
+        if let Some(receive) = &self.receiver {
+            receive(request);
+        }
+    }
+
+    fn apply(
+        &mut self,
+        handlers: &Handlers,
+        publication: A11yUpdate,
+        deliver: impl FnOnce(TreeUpdate),
+    ) {
+        let epoch = publication.epoch;
+        handlers.publish(epoch, || {
+            let last = self
+                .applied
+                .filter(|(e, _)| *e == epoch)
+                .map(|(_, seq)| seq);
+            if !publication.follows(epoch, last) {
+                handlers.request_full(epoch);
+                return;
+            }
+            self.applied = Some((epoch, publication.sequence));
+            deliver(publication.update);
+        });
+    }
 }
 
 impl WindowAdapter {
     pub(super) fn new(
         events: &ActiveEventLoop,
         window: &Window,
-        dispatch: impl Fn(u64, WindowEvent) + Send + Sync + 'static,
+        dispatch: impl Fn(A11yRequest) + Send + Sync + 'static,
     ) -> Self {
         let _registration = oxreact_gpu::StartupSpan::new("accessibility-adapter");
         let handlers = Handlers::new(dispatch);
         Self {
             adapter: handlers.attach(events, window),
             handlers,
-            pending_initial: None,
+            document: Default::default(),
         }
     }
 
-    pub(super) fn receive(&mut self, epoch: u64, event: WindowEvent) {
-        match event {
-            WindowEvent::InitialTreeRequested if self.handlers.active_epoch() == Some(epoch) => {
-                self.pending_initial = Some(epoch);
+    pub(super) fn receive(&mut self, request: A11yRequest) {
+        self.document.forward(self.handlers.active_epoch(), request);
+    }
+
+    pub(super) fn document_output(&mut self, output: DocumentOutput) {
+        match output {
+            DocumentOutput::Ready(receive) => {
+                self.document.connect(self.handlers.active_epoch(), receive)
             }
-            WindowEvent::AccessibilityDeactivated if self.pending_initial == Some(epoch) => {
-                self.pending_initial = None;
+            DocumentOutput::Tree(update) => {
+                self.document.apply(&self.handlers, *update, |tree| {
+                    self.adapter.update_if_active(|| tree)
+                });
             }
-            _ => (),
         }
     }
 }
@@ -54,14 +139,14 @@ struct Shared {
     // on the same bus thread that will next activate it. Finish any old
     // publication before letting that thread initialize another native tree.
     publication: Mutex<()>,
-    dispatch: Box<dyn Fn(u64, WindowEvent) + Send + Sync>,
+    dispatch: Box<dyn Fn(A11yRequest) + Send + Sync>,
 }
 
 #[derive(Clone)]
 pub(super) struct Handlers(Arc<Shared>);
 
 impl Handlers {
-    pub(super) fn new(dispatch: impl Fn(u64, WindowEvent) + Send + Sync + 'static) -> Self {
+    pub(super) fn new(dispatch: impl Fn(A11yRequest) + Send + Sync + 'static) -> Self {
         Self(Arc::new(Shared {
             lifetime: Mutex::default(),
             publication: Mutex::default(),
@@ -79,7 +164,9 @@ impl Handlers {
             .checked_add(1)
             .expect("accessibility epochs exhausted");
         lifetime.active = true;
-        (self.0.dispatch)(lifetime.epoch, WindowEvent::InitialTreeRequested);
+        (self.0.dispatch)(A11yRequest::Activate {
+            epoch: lifetime.epoch,
+        });
     }
 
     pub(super) fn active_epoch(&self) -> Option<u64> {
@@ -115,7 +202,10 @@ impl ActionHandler for Handlers {
     fn do_action(&mut self, request: ActionRequest) {
         let lifetime = self.0.lifetime.lock().unwrap();
         if lifetime.active {
-            (self.0.dispatch)(lifetime.epoch, WindowEvent::ActionRequested(request));
+            (self.0.dispatch)(A11yRequest::Action {
+                epoch: lifetime.epoch,
+                request,
+            });
         }
     }
 }
@@ -126,102 +216,12 @@ impl DeactivationHandler for Handlers {
         let mut lifetime = self.0.lifetime.lock().unwrap();
         if lifetime.active {
             lifetime.active = false;
-            (self.0.dispatch)(lifetime.epoch, WindowEvent::AccessibilityDeactivated);
+            (self.0.dispatch)(A11yRequest::Deactivate {
+                epoch: lifetime.epoch,
+            });
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use accesskit::{Action, NodeId, TreeId};
-    use std::{cell::Cell, sync::mpsc};
-
-    #[test]
-    fn registration_is_lazy_and_reconnect_rejects_old_publications_and_actions() {
-        let (sender, receiver) = mpsc::channel();
-        let mut handlers = Handlers::new(move |epoch, event| sender.send((epoch, event)).unwrap());
-        let builds = Cell::new(0);
-        let build = || builds.set(builds.get() + 1);
-        let action = ActionRequest {
-            target_tree: TreeId::ROOT,
-            target_node: NodeId(11),
-            action: Action::Click,
-            data: None,
-        };
-        handlers.publish(0, build);
-        handlers.do_action(action.clone());
-        assert_eq!(builds.get(), 0);
-        assert!(receiver.try_recv().is_err());
-        assert!(handlers.request_initial_tree().is_none());
-        let (first, event) = receiver.try_recv().unwrap();
-        assert_eq!(event, WindowEvent::InitialTreeRequested);
-        handlers.publish(first, build);
-        handlers.do_action(action.clone());
-        assert_eq!(
-            receiver.try_recv().unwrap(),
-            (first, WindowEvent::ActionRequested(action.clone()))
-        );
-        handlers.deactivate_accessibility();
-        handlers.do_action(action);
-        assert_eq!(
-            receiver.try_recv().unwrap(),
-            (first, WindowEvent::AccessibilityDeactivated)
-        );
-        assert!(receiver.try_recv().is_err());
-        handlers.publish(first, build);
-        handlers.request_initial_tree();
-        let (second, _) = receiver.try_recv().unwrap();
-        handlers.request_full(first);
-        assert!(receiver.try_recv().is_err());
-        handlers.publish(first, build);
-        handlers.publish(second, build);
-        assert_eq!(builds.get(), 2);
-        handlers.request_full(second);
-        assert_eq!(
-            receiver.try_recv().unwrap(),
-            (second + 1, WindowEvent::InitialTreeRequested)
-        );
-    }
-
-    #[test]
-    fn publication_can_receive_a_reentrant_action_and_reactivation_outlives_it() {
-        use std::sync::mpsc::channel;
-        use std::time::Duration;
-
-        let (events, received) = channel();
-        let mut handlers = Handlers::new(move |epoch, event| events.send((epoch, event)).unwrap());
-        handlers.request_initial_tree();
-        let (epoch, _) = received.try_recv().unwrap();
-        let mut platform = handlers.clone();
-        let mut reentrant = handlers.clone();
-        let (publishing, enter) = channel();
-        let (started, retiring) = channel();
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                enter.recv_timeout(Duration::from_secs(2)).unwrap();
-                started.send(()).unwrap();
-                platform.deactivate_accessibility();
-                platform.request_initial_tree();
-            });
-            handlers.publish(epoch, || {
-                publishing.send(()).unwrap();
-                retiring.recv_timeout(Duration::from_secs(2)).unwrap();
-                reentrant.do_action(ActionRequest {
-                    target_tree: TreeId::ROOT, target_node: NodeId(11),
-                    action: Action::Focus, data: None,
-                });
-                assert!(matches!(received.try_recv(), Ok((n, WindowEvent::ActionRequested(_))) if n == epoch));
-            });
-        });
-        assert_eq!(
-            received.try_recv().unwrap(),
-            (epoch, WindowEvent::AccessibilityDeactivated)
-        );
-        assert_eq!(
-            received.try_recv().unwrap(),
-            (epoch + 1, WindowEvent::InitialTreeRequested)
-        );
-        handlers.publish(epoch, || panic!("stale delta reached the new native tree"));
-    }
-}
+mod tests;

@@ -461,6 +461,7 @@ impl OpenReply {
 }
 
 enum Event {
+    DocumentAccessibility(AppWindowId, accessibility::DocumentOutput),
     Shortcut(AppWindowId, oxreact_types::native::ShortcutEvent),
     #[cfg(any(target_os = "macos", windows))]
     DesktopTray(crate::shell::tray::Command),
@@ -578,7 +579,7 @@ impl WindowProxy {
 }
 
 enum WindowUpdate {
-    Accessibility(u64, accesskit_winit::WindowEvent),
+    Accessibility(oxreact_types::a11y::A11yRequest),
     RequestRedraw(Instant),
     #[cfg(windows)]
     WakeRenderAt(Instant),
@@ -934,10 +935,10 @@ impl App {
                 };
                 let accessibility = accessibility::WindowAdapter::new(events, &window, {
                     let events = self.proxy.clone();
-                    move |epoch, request| {
+                    move |request| {
                         let _ = events.send_event(Event::Update(
                             address,
-                            WindowUpdate::Accessibility(epoch, request),
+                            WindowUpdate::Accessibility(request),
                         ));
                     }
                 });
@@ -1297,6 +1298,13 @@ impl ApplicationHandler<Event> for App {
                     controller.handle(message, |window, event| {
                         let _ = events.send_event(Event::Shortcut(window, event));
                     });
+                }
+            }
+            Event::DocumentAccessibility(id, output) => {
+                if let Ok(address) = self.windows.lookup(Some(id))
+                    && let Some(window) = self.windows.get_mut(address)
+                {
+                    window.accessibility_output(output);
                 }
             }
             Event::Shortcut(owner, event) => {

@@ -127,12 +127,18 @@ pub trait DesktopNotifications: Send + Sync {
     }
 }
 
+/// Enqueues a request on the owning document thread.
+pub type AccessibilityReceiver = Box<dyn Fn(crate::a11y::A11yRequest) + Send>;
+
 /// FIFO publications from the document thread to its native window.
 pub type AccessibilityPublisher = Box<dyn Fn(crate::a11y::A11yUpdate) + Send>;
 
 pub trait WindowContext: Send + Sync {
     /// Called once the document can accept host tasks, after its initial viewport.
-    fn connect_accessibility(&self) -> Option<AccessibilityPublisher> {
+    fn connect_accessibility(
+        &self,
+        _receive: AccessibilityReceiver,
+    ) -> Option<AccessibilityPublisher> {
         None
     }
 

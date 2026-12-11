@@ -786,11 +786,17 @@ impl WindowState {
         eprintln!("oxreact-runtime presented its first frame");
     }
 
+    pub(super) fn accessibility_output(&mut self, output: super::accessibility::DocumentOutput) {
+        if let Some(adapter) = &mut self.accessibility {
+            adapter.document_output(output);
+        }
+    }
+
     pub(super) fn update(&mut self, events: &ActiveEventLoop, update: WindowUpdate) {
         match update {
-            WindowUpdate::Accessibility(epoch, request) => {
-                if let Some(accessibility) = &mut self.accessibility {
-                    accessibility.receive(epoch, request);
+            WindowUpdate::Accessibility(request) => {
+                if let Some(adapter) = &mut self.accessibility {
+                    adapter.receive(request);
                 }
             }
             WindowUpdate::RequestRedraw(at) if !self.occluded => {
