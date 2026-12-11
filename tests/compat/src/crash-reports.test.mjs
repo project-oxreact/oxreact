@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -59,5 +60,59 @@ test("panics on runtime threads leave reports the next launch can read", {
   } finally {
     await driver?.close();
     fs.rmSync(home, {recursive:true,force:true});
+  }
+});
+
+test("a shipped app reads its reports while rejecting fault injection", {
+  skip: process.env.OXREACT_WINDOW_TESTS !== "1", timeout: 90000,
+}, async () => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-crash-app-"));
+  const env = {...process.env, XDG_DATA_HOME:path.join(project,"data")};
+  const cli = process.env.OXREACT_BIN ?? path.join(path.dirname(runtime),process.platform==="win32"?"oxreact.exe":"oxreact");
+  const output = path.join(project,"reader");
+  const pack = path.join(project,"reader.oxpak");
+  const binary = process.platform === "darwin" ? output+".app/Contents/MacOS/reader" : output+(process.platform === "win32"?".exe":"");
+  let driver, child;
+  try {
+    fs.mkdirSync(path.join(project,"dist"));
+    fs.writeFileSync(path.join(project,"package.json"),JSON.stringify({name:"crash-reader",version:"1.0.0"}));
+    fs.writeFileSync(path.join(project,"dist/index.html"),'<body><script type="module" src="/app.js"></script>');
+    fs.writeFileSync(path.join(project,"dist/app.js"),`
+      const reporter = ${api};
+      reporter.pending().then(reports => reporter.acknowledge(reports.map(report => report.id)));
+    `);
+    const build = () => execFileSync(cli,["build",project,"--skip-app-build","--no-installer","--runtime",runtime,
+      "--out",output,"--oxpak-out",pack],{timeout:30000});
+    build();
+    const rejected = spawnSync(binary,["--test-control",path.join(project,"disabled.sock")],{env,encoding:"utf8",timeout:5000});
+    assert.equal(rejected.status,1);
+    assert.match(rejected.stderr,/test-control disabled/);
+    const launch = () => OxreactDriver.launch({binaryPath:runtime,args:[pack],env,width:100,height:80});
+    driver = await launch();
+    const directory=await query(driver,`${api}.directory()`);
+    const crash = async () => {
+      const exit=once(driver._child,"exit");
+      void driver.request("crash.panic",{thread:"main"},3000).catch(()=>{});
+      assert.deepEqual(await exit,[101,null]);
+      await driver.close();
+      driver=null;
+    };
+    await crash();
+    assert.equal(fs.readdirSync(directory).filter(p=>p.endsWith(".json")).length,1);
+    child=spawn(binary,[],{env,stdio:"ignore"});
+    for(let i=0;i<400 && fs.readdirSync(directory).some(p=>p.endsWith(".json"));i++)await delay(25);
+    assert.deepEqual(fs.readdirSync(directory),[]);
+    const exit=once(child,"exit"); child.kill(); await exit; child=null;
+
+    fs.writeFileSync(path.join(project,"oxreact.config.json"),'{"crashReports":false}');
+    build();
+    driver=await launch();
+    assert.equal(await query(driver,`${api}.directory()`),null);
+    await crash();
+    assert.deepEqual(fs.readdirSync(directory),[]);
+  } finally {
+    if(child && child.exitCode===null && child.signalCode===null) {const exit=once(child,"exit");child.kill();await exit;}
+    await driver?.close();
+    fs.rmSync(project,{recursive:true,force:true});
   }
 });
