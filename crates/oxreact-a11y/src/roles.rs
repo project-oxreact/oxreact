@@ -87,6 +87,7 @@ fn explicit_role(doc: &Document, id: NodeId) -> Option<Role> {
             "columnheader" => Role::ColumnHeader,
             "rowheader" => Role::RowHeader,
             "tree" => Role::Tree,
+            "treegrid" => Role::TreeGrid,
             "treeitem" => Role::TreeItem,
             _ => continue,
         };
@@ -172,36 +173,32 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
         "canvas" => Role::Canvas,
         "table" => Role::Table,
         tag @ ("thead" | "tbody" | "tfoot" | "tr" | "td" | "th") => {
-            let mut grid = false;
+            let mut table = None;
             let mut row = false;
             for parent in std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n)) {
-                match doc.html_element(parent) {
-                    Some("table") => {
-                        match explicit_role(doc, parent).unwrap_or(Role::Table) {
-                            Role::Table => {}
-                            Role::Grid | Role::TreeGrid => grid = true,
-                            _ => return Role::GenericContainer,
-                        }
+                let native = match doc.html_element(parent) {
+                    Some("table") => Some(Role::Table),
+                    Some("tr") => Some(Role::Row),
+                    Some("thead" | "tbody" | "tfoot") => Some(Role::RowGroup),
+                    _ => None,
+                };
+                match explicit_role(doc, parent).or(native) {
+                    Some(role @ (Role::Table | Role::Grid | Role::TreeGrid)) => {
+                        table = Some(role);
                         break;
                     }
-                    Some("tr") => {
-                        row = true;
-                        if explicit_role(doc, parent).is_some_and(|r| r != Role::Row) {
-                            return Role::GenericContainer;
-                        }
-                    }
-                    Some("thead" | "tbody" | "tfoot")
-                        if explicit_role(doc, parent).is_some_and(|r| r != Role::RowGroup) =>
-                    {
-                        return Role::GenericContainer;
-                    }
-                    _ => {}
+                    Some(Role::Row) => row = true,
+                    Some(Role::RowGroup) | None => {}
+                    _ => return Role::GenericContainer,
                 }
             }
+            let Some(table) = table else {
+                return Role::GenericContainer;
+            };
             match tag {
                 "tr" => Role::Row,
                 "td" | "th" if !row => Role::GenericContainer,
-                "td" if grid => Role::GridCell,
+                "td" if matches!(table, Role::Grid | Role::TreeGrid) => Role::GridCell,
                 "td" => Role::Cell,
                 "th" if attr("scope") == Some("row") => Role::RowHeader,
                 "th" => Role::ColumnHeader,
