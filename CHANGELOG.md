@@ -14,47 +14,46 @@ packages) and the Rust crates share one version number.
 
 ## [0.6.0] - 2026-12-DD
 
-This release is about the two things an app author needs once the app runs:
-people who use a screen reader can use it, and the developer can see inside
-it. Each window now has an accessibility tree that Linux, macOS and Windows
-screen readers can read and drive. You can debug an app's JavaScript from
+Each native window now exposes its document and controls to the desktop
+accessibility API. You can debug an app's JavaScript from
 Chrome DevTools or VS Code, its components from React DevTools, and its
 layout and painting with overlays. Uncaught errors reach the page the way
 they do in a browser, and an app can read its own crash reports.
 
-Accessibility was checked against Chromium's tree on the shared fixtures and
-with scripted drivers: AT-SPI on Linux, and NSAccessibility on macOS and UI
-Automation on Windows on builders that had a desktop session. Manual passes
-with real screen readers on each system are on the release checklist, as are
-the manual steps for the debugging tools on macOS and Windows.
+Tests compare selected roles, names, states, relationships and bounds with
+pinned Chromium. Packaged-app drivers exercise AT-SPI on Linux,
+NSAccessibility on macOS and UI Automation on Windows. The Linux and macOS
+fixture checks passed. On Windows, the driver verified text selection and
+disclosure actions, then timed out locating the native menu. A manual
+screen-reader pass on each OS remains a 0.6 release gate. The release
+checklist also covers manual checks of the debugging tools on macOS and Windows.
 
 ### Added
 
-- **Screen-reader support on every desktop platform.** Each native window
-  publishes one accessibility tree, built from the same document the page
-  draws, through AccessKit: AT-SPI on Linux, NSAccessibility on macOS and
-  UI Automation on Windows. Screen readers can navigate headings, controls,
-  tables, lists and labelled regions, including controls inside same-origin
-  iframes. The tree follows focus, scrolling, live form values, live
-  regions and ARIA relationships, and names come from the same sources
-  Chromium uses (labels, `aria-labelledby`, content, `title`). Editable fields
-  expose the caret and selection across wrapped and mixed-direction text;
-  password values stay masked. A modal `<dialog>` or `aria-modal` dialog
-  confines the tree to itself, and screen readers hear the window's title,
-  including when the page changes it. See
+- **Desktop accessibility trees.** On activation, each native window
+  publishes one tree through AccessKit using the page's DOM and layout.
+  It exposes headings, controls, tables, lists and labelled regions,
+  including controls inside same-origin iframes. It tracks focus, scrolling,
+  live form values, live regions and ARIA relationships. Names can come from
+  labels, `aria-labelledby`, `aria-label`, content or `title`. Text inputs and
+  textareas expose the caret and selection across wrapped and mixed-direction
+  text. Password values stay masked. Calling `showModal()` confines its document's
+  tree to the topmost modal dialog. An ARIA dialog marked `aria-modal="true"`
+  exposes the modal state and leaves background exclusion to the app.
+  The window node exposes the native title and updates when it changes. See
   [docs/accessibility.md](docs/accessibility.md).
 - **Assistive actions reach the page.** A screen reader or switch device can
   focus and activate controls, change text and numeric fields, replace
   selected text, move the caret or set a selection (in read-only fields too),
   step sliders, open and close disclosures, scroll a target into view and
-  open an app context menu. Each action runs as a trusted event in the
-  document that owns the control, so React sees what it sees for a real user.
-  Actions for a window or frame that has gone are dropped. Menus on Linux
+  open an app context menu. Activation and editing dispatch trusted DOM
+  events in the control's own document. Before dispatch, the runtime checks
+  that the target still exposes the action and that its embedding frames and
+  native accessibility session are still active. Menus on Linux
   expose their focused row, label, submenu and checked state.
 - **`a11y.dump` for tests.** The test-control command reports names, roles,
   states, relationships, selections and bounds (in window CSS pixels) for a
-  window, so an app's accessibility can be checked in CI without a screen
-  reader.
+  window. It can take a one-shot snapshot without an active screen reader.
 - **Debug with Chrome DevTools and VS Code.** `oxreact dev --inspect` prints a
   `devtools://` URL (or attach VS Code), and `--inspect-brk` stops before the
   first statement. Set breakpoints in authored files, with source maps from
@@ -106,13 +105,14 @@ the manual steps for the debugging tools on macOS and Windows.
   `script_error` method, so a Rust module can record a failure even when the
   page itself is what broke. See
   [docs/native-modules.md](docs/native-modules.md#script-errors).
-- **Crash reports.** Shipped apps can read and acknowledge local reports of
-  Rust panics, V8 fatal errors and out-of-memory failures through the
-  JavaScript `crashReporter` or the Rust `app.crash_reports()`. After the first
-  frame, native faults can also leave a minidump. Reports stay on the device
-  unless the app sends them; set `crashReports: false` to turn capture off.
+- **Crash reports.** Shipped apps can read and acknowledge reports from
+  completed runs through JavaScript's `crashReporter` or Rust's
+  `app.crash_reports()`. Rust panics, V8 CHECK failures and isolate heap
+  exhaustion can leave a report even if stack capture never finishes. After
+  the first frame, native faults can also leave a minidump or a minimal JSON
+  report if the dump cannot be saved. Reports stay local unless the app sends
+  them. Set `crashReports: false` to turn capture off.
   See [docs/debugging.md](docs/debugging.md#crash-reports).
-  <!-- Placeholder: expand when the crash-report work is final. -->
 - **Popover API.** `popover`, `showPopover()`, `hidePopover()` and
   `togglePopover()`, `:popover-open`, `beforetoggle` and `toggle` events, and
   the top layer.
@@ -183,8 +183,10 @@ the manual steps for the debugging tools on macOS and Windows.
   combination.
 - React DevTools instruments the first window only, and "highlight updates"
   and "reload and profile" are unavailable.
-- Screen-reader support was checked with scripted drivers, not yet by hand with
-  each platform's screen readers.
+- An HTML `select` exposes its closed value, options and keyboard selection.
+  The open desktop picker remains unimplemented. Native live-region
+  announcements are adapter-specific. Exact filtering by `aria-relevant`
+  is unavailable in 0.6.
 
 ## [0.5.2] - 2026-12-09
 
