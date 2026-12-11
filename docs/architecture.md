@@ -433,15 +433,15 @@ Consider a click on a span inside a button, on a 2× display. Release produces p
 
 - **Hover and cursor.** Each hit test updates the hover chain. The change becomes element state in the mirror and restyles `:hover` rules. The hit element’s computed `cursor` goes to winit.
 
-- **Form controls.** Buttons, checkboxes, radios, ranges, text fields and selects are drawn by Oxreact from the UA stylesheet, so `appearance: none` and Tailwind’s preflight reset behave as in browsers. An open `<select>` is a top-layer popup in the same window on desktop and the platform picker on mobile.
+- **Form controls.** Buttons, checkboxes, radios, ranges, text fields and selects are drawn by Oxreact from the UA stylesheet, so `appearance: none` and Tailwind’s preflight reset behave as in browsers. The desktop `<select>` supports closed-control value changes. Its open picker is planned.
 
-- **Assistive technology (planned).** A screen reader’s activate action arrives through AccessKit as a click on the node. Changing a text field’s whole value fires trusted `input` and `change` events when the value changes. Replacing selected text follows the typing path, beginning with a cancelable `beforeinput` and firing `input` after the edit.
+- **Assistive technology.** Each desktop window registers an AccessKit adapter before it becomes visible. An assistive action addresses a node in that window’s active tree. The document worker resolves it in the owning realm so an activation can run the ordinary trusted click and default action. Changing a text field’s whole value fires trusted `input` and `change` events when the value changes. Replacing selected text follows the typing path, beginning with a cancelable `beforeinput` and firing `input` after the edit.
 
 ## §10 Threads and memory
 
 | Thread | Runs | Owns | Talks to others through |
 | --- | --- | --- | --- |
-| Main | winit event loop, input routing, hit testing, IME, clipboard, AccessKit adapter (planned) | Window handles, input state | Task queue to the document thread; scroll channel to the render thread |
+| Main | winit event loop, input routing, hit testing, IME, clipboard, AccessKit callbacks | Window handles, per-window accessibility adapters, input state | Document task queue, ordered accessibility updates from the document, scroll channel to render |
 | Document | JS engine, oxreact-dom, journal, mirror, style, layout, paint | JS heap, node arena, stylesheets, computed values, fragment tree | Frame mailbox to the render thread; rayon scopes and channels to the pools |
 | Render | Compositor, GPU renderer, present | Layer tree, scroll offsets, compositor animations, every GPU resource | Hit-test data to the main thread; scroll offsets and animation-finished events to the document thread |
 | Worker pool | Parallel restyle, image decode, glyph rasterization, CPU path fallback | Nothing between tasks | Results as resource updates |
@@ -617,7 +617,7 @@ pub fn modules() -> Vec<oxreact_native::Module> {
 | Embedded Linux | oxreact-host DRM/KMS backend, no compositor | GLES or Vulkan | QuickJS-ng | None | Kiosks, appliances, in-vehicle displays |
 | Web (wasm32) | Canvas element | WebGPU | The browser’s | None | For tests and demos. oxreact-dom runs in the page’s own JS. |
 
-Only the three desktop targets are built, and each uses one wgpu backend: Direct3D 12 on Windows, Metal on macOS and Vulkan on Linux, without the fallbacks. No target has an accessibility adapter yet. Android, iOS, embedded Linux and the web target are planned.
+Only the three desktop targets are built, and each uses one wgpu backend: Direct3D 12 on Windows, Metal on macOS and Vulkan on Linux, without the fallbacks. On desktop, each window registers the native interface listed above. See the [desktop accessibility guide](accessibility.md) for activation lifetime, assistive actions and platform checks. Android, iOS, embedded Linux and the web target are planned.
 
 ## §15 Repository layout
 

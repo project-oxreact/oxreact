@@ -799,6 +799,12 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace
 
+      - name: Check the packaged accessibility fixture on an available desktop
+        timeout-minutes: 6
+        env:
+          OXREACT_WINDOW_TESTS: "1"
+        run: node tests/a11y/platform/native.mjs
+
       - name: Test workspace (no window system, no GPU tests)
         run: cargo test --workspace --no-fail-fast
 
@@ -954,6 +960,12 @@ jobs:
 
       - name: Build workspace
         run: cargo build --workspace
+
+      - name: Check the packaged accessibility fixture on an available desktop
+        timeout-minutes: 6
+        env:
+          OXREACT_WINDOW_TESTS: "1"
+        run: node tests/a11y/platform/native.mjs
 
       - name: Test workspace (no window system, no GPU tests)
         run: cargo test --workspace --no-fail-fast

@@ -7,16 +7,55 @@
     <h1>Native accessibility</h1>
     <button id="counter">Count 0</button>
     <label>Display name <input id="name" value="Ada"></label>
-    <label><input type="checkbox"> Announce changes</label>
+    <label><input type="checkbox" id="announce" checked> Announce changes</label>
+    <a href="#inventory">Inventory</a>
+    <button disabled>Unavailable</button>
+    <fieldset><legend>Delivery</legend>
+      <label><input type="radio" name="delivery" checked> Pickup</label>
+      <label><input type="radio" name="delivery"> Courier</label>
+    </fieldset>
+    <label>Volume <input type="range" min="0" max="10" step="2" value="4"></label>
+    <details><summary>Delivery details</summary><p>Weekdays only</p></details>
+    <button id="second">Open second window</button>
+    <h2 id="inventory" tabindex="-1">Inventory</h2>
+    <ul><li>Pencils</li><li>Pens</li></ul>
+    <table><caption>Stock</caption>
+      <tr><th scope="col">Item</th><th scope="col">Quantity</th></tr>
+      <tr><th scope="row">Pencils</th><td>12</td></tr>
+    </table>
+    <div style="height: 64px; overflow: auto" aria-label="Shelf" role="region">
+      <div style="height: 240px"></div><button>Last shelf</button>
+    </div>
     <div role="status" aria-live="polite"></div>
   </main>
   <script>
-    const counter = document.getElementById("counter");
-    let count = 0;
-    counter.addEventListener("click", () => {
-      counter.textContent = "Count " + ++count;
-      document.querySelector('[role="status"]').textContent = "Count updated to " + count;
-    });
+    if (location.search === "?window=second") {
+      document.title = "Second accessibility window";
+      const heading = document.createElement("h1");
+      heading.textContent = "Second window";
+      const close = document.createElement("button");
+      close.textContent = "Close second window";
+      close.addEventListener("click", () => window.close());
+      document.querySelector("main").replaceChildren(heading, close);
+    } else {
+      const native = globalThis[Symbol.for("oxreact.native")];
+      if (native?.window) {
+        native.window.setMenu([{ label: "Fixture", submenu: [{
+          label: "Mark reviewed", id: "review", click: () => {
+            document.querySelector('[role="status"]').textContent = "Reviewed";
+          }
+        }] }]);
+      }
+      document.getElementById("second").addEventListener("click", () => window.open("?window=second", "_blank"));
+      const counter = document.getElementById("counter");
+      let count = 0;
+      counter.addEventListener("click", () => {
+        counter.textContent = "Count " + ++count;
+        if (document.getElementById("announce").checked) {
+          document.querySelector('[role="status"]').textContent = "Count updated to " + count;
+        }
+      });
+    }
   </script>
 </body>
 </html>
