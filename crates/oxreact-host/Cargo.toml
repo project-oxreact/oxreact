@@ -12,6 +12,7 @@ publish.workspace = true
 oxreact-cli = { version = "=0.5.2", path = "../oxreact-cli" }
 
 [dependencies]
+rayon = "1.12"
 accesskit.workspace = true
 accesskit_winit = { version = "=0.34.3", default-features = false, features = ["rwh_06", "accesskit_unix", "tokio"] }
 oxreact-native = { version = "=0.5.2", path = "../oxreact-native", default-features = false, features = ["io-runtime","crash-reports"] }

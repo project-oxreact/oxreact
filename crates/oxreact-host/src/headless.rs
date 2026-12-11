@@ -383,6 +383,10 @@ impl Session {
                 self.dispatch_ime(edit)?;
             }
             match request {
+                Request::CrashPanic { thread } => {
+                    let result = crate::crash::inject(thread, &self.tasks);
+                    control::send(reply, result);
+                }
                 Request::ClipboardRead {} => {
                     control::send(reply, Ok(control::clipboard_read(&self.clipboard)));
                 }

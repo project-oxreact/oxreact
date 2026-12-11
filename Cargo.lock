@@ -3753,6 +3753,7 @@ dependencies = [
  "png 0.18.1",
  "pollster 0.4.0",
  "puffin",
+ "rayon",
  "rfd",
  "ring",
  "rustix 1.1.6",

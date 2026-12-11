@@ -113,6 +113,8 @@ pub(crate) enum Request {
     OpenWindow { url: Option<String> },
     #[serde(rename = "window.requestClose")]
     CloseWindow {},
+    #[serde(rename = "crash.panic")]
+    CrashPanic { thread: crate::crash::Thread },
     #[serde(rename = "app.quit")]
     Quit {},
 }
@@ -675,6 +677,7 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
             | "window.list"
             | "window.open"
             | "window.requestClose"
+            | "crash.panic"
             | "app.quit"
     ) {
         return rpc_error(id.clone(), -32601, "Method not found");

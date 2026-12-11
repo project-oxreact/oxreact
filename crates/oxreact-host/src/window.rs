@@ -616,6 +616,7 @@ enum WindowUpdate {
 
 #[derive(Debug)]
 enum Command {
+    CrashForTest,
     DebuggerPaused(bool),
     Viewport(Option<Viewport>),
     Redraw {
@@ -2166,6 +2167,7 @@ fn run_render(
         #[cfg(windows)]
         let deadline_wake = matches!(&request, Ok(Command::WakeRender));
         match request {
+            Ok(Command::CrashForTest) => oxreact_native::crash::panic_for_test(),
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Command::DebuggerPaused(paused)) => {
                 debugger_paused = paused;

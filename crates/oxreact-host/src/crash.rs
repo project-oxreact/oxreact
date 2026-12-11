@@ -40,3 +40,54 @@ pub(crate) fn configure(pack: &oxreact_assets::Pack) -> Result<(), crate::HostEr
     ));
     Ok(())
 }
+
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Thread {
+    Main,
+    Document,
+    Render,
+    WorkerPool,
+    Io,
+    WebWorker,
+    Native,
+}
+
+pub(crate) fn inject(
+    thread: Thread,
+    tasks: &std::sync::mpsc::Sender<oxreact_js::document::DocumentTask>,
+) -> Result<Value, crate::HostError> {
+    match thread {
+        Thread::Main => crash::panic_for_test(),
+        // In a headless session the main thread also owns the renderer.
+        Thread::Render => crash::in_thread("render", crash::panic_for_test),
+        Thread::Document | Thread::WebWorker => {
+            let (accepted, rx) = std::sync::mpsc::channel();
+            tasks
+                .send(oxreact_js::document::DocumentTask::CrashForTest {
+                    worker: matches!(thread, Thread::WebWorker),
+                    accepted,
+                })
+                .map_err(|_| crate::failure("ThreadError", "document closed"))?;
+            if rx.recv_timeout(std::time::Duration::from_secs(2)) != Ok(true) {
+                return Err(crate::failure(
+                    "ThreadError",
+                    "no live worker accepted the request",
+                ));
+            }
+        }
+        Thread::WorkerPool => {
+            rayon::spawn(|| crash::in_thread("worker-pool", crash::panic_for_test))
+        }
+        Thread::Io | Thread::Native => {
+            let rt = oxreact_native::shared_runtime()
+                .ok_or_else(|| crate::failure("ThreadError", "I/O pool unavailable"))?;
+            if matches!(thread, Thread::Io) {
+                rt.spawn(async { crash::panic_for_test() });
+            } else {
+                rt.spawn_blocking(|| crash::in_thread("native", crash::panic_for_test));
+            }
+        }
+    }
+    Ok(serde_json::json!({"ok":true}))
+}
