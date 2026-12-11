@@ -276,6 +276,6 @@ The store keeps the newest 20 reports and limits each JSON file to 64 KiB. `dire
 
 After the first frame, the runtime starts a local helper and installs native crash capture. On Linux it handles fatal signals such as SIGSEGV, on Windows structured exceptions, and on macOS Mach exceptions. The helper writes the minidump and the JSON report as a pair. The `minidump` field names the file beside the JSON. Acknowledging the report removes both files. The store accepts dumps up to 64 MiB.
 
-The JSON replaces the home directory in text fields with `~`. A minidump contains raw process memory and may contain paths, credentials or document text. Treat it as sensitive when offering to share a report. Native faults before the helper attaches, power loss and forced termination can leave no dump.
+The JSON replaces the home directory in text fields with `~`. A minidump contains exception and thread information, stacks and loaded module details. On Linux the writer omits the process command line and environment streams. Captured memory can still contain paths, credentials, arguments, environment values or document text. Treat it as sensitive when offering to share a report. Native faults before the helper attaches, power loss and forced termination can leave no dump.
 
 An embedder API failure inside V8 or an out-of-memory failure without a current isolate can leave only a generic native crash report. Before the native monitor attaches, either can leave no report. An isolate heap OOM and a process-wide V8 CHECK failure have dedicated reporting callbacks.

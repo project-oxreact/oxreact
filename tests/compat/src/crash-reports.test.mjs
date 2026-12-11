@@ -255,6 +255,10 @@ test(
       let exception;
       for (let i = 0; i < count; i++) {
         const entry = table + i * 12;
+        if (process.platform === "linux") {
+          assert.ok(![0x47670006, 0x47670007].includes(dump.readUInt32LE(entry)),
+            "Linux dumps must omit LinuxCmdLine and LinuxEnviron");
+        }
         if (dump.readUInt32LE(entry) === 6) exception = dump.readUInt32LE(entry + 8);
       }
       assert.ok(exception);

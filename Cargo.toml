@@ -4,7 +4,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor/crash-handler", "vendor/minidumper", "vendor/avif-parse", "vendor/mac-usernotifications", "vendor/parley_engine", "vendor/rav1d", "vendor/stylo"]
+exclude = ["vendor/minidump-writer", "vendor/crash-handler", "vendor/minidumper", "vendor/avif-parse", "vendor/mac-usernotifications", "vendor/parley_engine", "vendor/rav1d", "vendor/stylo"]
 
 [workspace.package]
 version = "0.5.2"
@@ -40,6 +40,7 @@ html5ever = "=0.40.1"
 xml5ever = "=0.40.0"
 
 [patch.crates-io]
+minidump-writer = { path = "vendor/minidump-writer" }
 crash-handler = { path = "vendor/crash-handler" }
 minidumper = { path = "vendor/minidumper" }
 mac-usernotifications = { path = "vendor/mac-usernotifications" }
