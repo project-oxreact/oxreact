@@ -108,13 +108,20 @@ func inspect(_ pid: pid_t) throws {
         print("Request focus on \(id), \(snapshot())")
         try check(AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue), "set focus on \(id)")
         do {
-            _ = try waitFor("focus readback on \(id)") { (attribute(element, kAXFocusedAttribute) as? Bool) == true ? true : nil }
+            _ = try waitFor("focus readback on \(id)") { () -> Bool? in
+                guard (attribute(element, kAXFocusedAttribute) as? Bool) == true,
+                      let current = attribute(app, kAXFocusedUIElementAttribute) else { return nil }
+                return CFEqual(current, element) ? true : nil
+            }
         } catch {
             throw Failure("\(error); \(snapshot())")
         }
     }
     try focus(field, "name")
     try focus(button, "counter")
+    guard (attribute(field, kAXFocusedAttribute) as? Bool) == false else {
+        throw Failure("Display name still reports focus after the button took focus")
+    }
     _ = try waitFor("AX focus notification") { events.focused ? true : nil }
     try press(button)
     _ = try control(kAXButtonRole, "Count 1")
