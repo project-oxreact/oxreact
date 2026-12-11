@@ -293,6 +293,11 @@ impl<'engine> RealmInit<'_, 'engine> {
         let task_clock = Rc::clone(&clock);
         let origin = options.time_origin;
         let host = install_task_host(scope, move || millis(task_clock(), origin)).map_err(setup)?;
+        if crate::inspector::FrameId::current(scope).is_some() {
+            let enabled = v8::Boolean::new(scope, true);
+            set(scope, host, "inspectorReportsExceptions", enabled.into())
+                .ok_or_else(|| setup("inspector error mirror"))?;
+        }
         crate::broadcast::install(scope, host, url.origin(), sources.origins.broadcast.clone())
             .ok_or_else(|| setup("broadcast bindings"))?;
         network::install(scope, host, url.clone(), &sources, true)

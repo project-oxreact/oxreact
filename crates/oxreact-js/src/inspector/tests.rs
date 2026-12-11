@@ -282,3 +282,87 @@ fn queue_limits_release_bytes_after_delivery_and_cancel_slow_sessions() {
     assert!(*new_session.cancelled.borrow());
     assert!(matches!(registry.attach(&id), Err(404)));
 }
+
+#[test]
+fn rejection_revocation_follows_the_runtime_subscription_and_replay() {
+    use crate::{ErrorRealm, ScriptError, ScriptErrorKind, ScriptErrorObserver};
+
+    crate::initialize_test_v8();
+    let registry = InspectorRegistry::new("127.0.0.1:9229".parse().unwrap());
+    let target = registry
+        .register(TargetKind::Window, "errors".into(), String::new(), || {})
+        .unwrap();
+    let target_id = target.id.clone();
+    let mut socket = registry.attach(&target_id).unwrap();
+    let mut inspected = InspectedIsolate::new(v8::Isolate::new(Default::default()), target);
+    let (isolate, inspector) = inspected.parts();
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    inspector.context_created(scope, context, "errors", &json!({"isDefault":true}), true);
+    let enable = r#"{"id":1,"method":"Runtime.enable"}"#;
+    assert!(socket.incoming.send(enable.into()));
+    inspector.pump(scope);
+    let drain = |socket: &mut SocketSession| -> Vec<Value> {
+        std::iter::from_fn(|| socket.replies.try_recv().ok())
+            .map(|p| serde_json::from_str(&p.text).unwrap())
+            .collect()
+    };
+    drain(&mut socket);
+    let reason = v8::String::new(scope, "reason").unwrap().into();
+    let mut error = ScriptError {
+        id: 311,
+        kind: ScriptErrorKind::UnhandledRejection,
+        realm: ErrorRealm::Window,
+        value: reason,
+        message: None,
+        filename: "http://oxreact.invalid/rejections.js",
+        line: 2,
+        column: 3,
+        text: "Uncaught (in promise) reason",
+        default_prevented: true,
+    };
+    ExceptionObserver.reported(scope, &error);
+    assert!(drain(&mut socket).is_empty());
+    error.default_prevented = false;
+    ExceptionObserver.reported(scope, &error);
+    let thrown = drain(&mut socket);
+    assert_eq!(thrown.len(), 1);
+    assert_eq!(thrown[0]["method"], "Runtime.exceptionThrown");
+    let details = &thrown[0]["params"]["exceptionDetails"];
+    assert_eq!(details["text"], error.text);
+    assert_eq!(details["lineNumber"], 1);
+    assert_eq!(details["columnNumber"], 2);
+    let id = &details["exceptionId"];
+    ExceptionObserver.rejection_handled(scope, error.id);
+    ExceptionObserver.rejection_handled(scope, error.id);
+    let revoked = drain(&mut socket);
+    assert_eq!(revoked.len(), 1);
+    assert_eq!(revoked[0]["method"], "Runtime.exceptionRevoked");
+    assert_eq!(&revoked[0]["params"]["exceptionId"], id);
+    drop(socket);
+
+    let mut new_session = registry.attach(&target_id).unwrap();
+    assert!(new_session.incoming.send(enable.into()));
+    inspector.pump(scope);
+    let replay = drain(&mut new_session);
+    assert!(
+        replay
+            .windows(2)
+            .any(|pair| pair[0]["method"] == "Runtime.exceptionThrown"
+                && pair[1]["method"] == "Runtime.exceptionRevoked"
+                && &pair[1]["params"]["exceptionId"] == id)
+    );
+
+    assert!(
+        new_session
+            .incoming
+            .send(r#"{"id":2,"method":"Runtime.disable"}"#.into())
+    );
+    inspector.pump(scope);
+    drain(&mut new_session);
+    ExceptionObserver.reported(scope, &error);
+    ExceptionObserver.rejection_handled(scope, error.id);
+    assert!(drain(&mut new_session).is_empty());
+    inspector.context_destroyed(scope, context);
+}

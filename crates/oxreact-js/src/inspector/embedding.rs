@@ -57,7 +57,7 @@ pub struct InspectorSession {
     pub(super) protocol: Rc<Protocol>,
     pub(super) attached: RefCell<Option<Attachment>>,
     root: RefCell<Option<v8::Global<Context>>>,
-    inspector: V8Inspector,
+    pub(super) inspector: V8Inspector,
     default_context: DefaultContext,
     paused: Cell<bool>,
     waiting: Cell<bool>,
@@ -194,11 +194,17 @@ impl InspectorSession {
     }
 
     fn dispatch(&self, session: &V8InspectorSession, link: &Link, command: &str) {
-        if matches!(self.target.target.kind, super::TargetKind::Window)
-            && let Ok(request) = serde_json::from_str(command)
-            && self.protocol.page.dispatch(&request, link)
-        {
-            return;
+        if let Ok(request) = serde_json::from_str::<serde_json::Value>(command) {
+            match request["method"].as_str() {
+                Some("Runtime.enable") => self.protocol.exceptions.enabled.set(true),
+                Some("Runtime.disable") => self.protocol.exceptions.enabled.set(false),
+                _ if matches!(self.target.target.kind, super::TargetKind::Window)
+                    && self.protocol.page.dispatch(&request, link) =>
+                {
+                    return;
+                }
+                _ => {}
+            }
         }
         session.dispatch_protocol_message(command.as_bytes().into());
     }
@@ -222,6 +228,7 @@ impl InspectorSession {
         let session = active.unwrap_or_else(|| {
             self.attached.take();
             self.protocol.page.enabled.set(false);
+            self.protocol.exceptions.enabled.set(false);
             let session = Rc::new(self.inspector.connect(
                 GROUP,
                 Channel::new(Box::new(Output(link.clone(), self.protocol.clone()))),
@@ -347,6 +354,7 @@ impl V8InspectorClientImpl for Client {
 pub(super) struct Protocol {
     worker_origin: Option<String>,
     pub(super) page: super::page::Page,
+    pub(super) exceptions: super::exceptions::Exceptions,
     maps: RefCell<Option<super::maps::PackedMaps>>,
 }
 
@@ -422,7 +430,16 @@ impl Output {
         } else {
             message
         };
+        let revoked =
+            if notification && message.starts_with(r#"{"method":"Runtime.exceptionThrown""#) {
+                self.1.exceptions.replay_revocation(&message)
+            } else {
+                None
+            };
         self.0.reply(message);
+        if let Some(id) = revoked {
+            super::exceptions::revoke(&self.0, id);
+        }
     }
 }
 

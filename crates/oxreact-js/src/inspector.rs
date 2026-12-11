@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 mod embedding;
+mod exceptions;
+pub(crate) use exceptions::ExceptionObserver;
 pub(crate) mod maps;
 mod page;
 pub(crate) use page::FrameId;

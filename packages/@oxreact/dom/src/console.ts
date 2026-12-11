@@ -6,7 +6,11 @@
 // Shipped apps get no `consoleWrite`, so their console stays silent, as
 // Chromium's does for users.
 
-type ConsoleHost = { consoleWrite?: (level: string, text: string) => void };
+type ConsoleHost = {
+  consoleWrite?: (level: string, text: string) => void;
+  inspectorReportsExceptions?: boolean;
+  mirrorReportedError?: (error: unknown) => void;
+};
 
 const LEVELS: Record<string, string> = {
   log: "log",
@@ -133,9 +137,24 @@ export function formatConsole(args: readonly unknown[]): string {
   return parts.join(" ");
 }
 
+// The native inspector already receives the classified exception. Keep the
+// stderr mirror and any app replacement of console.error observable.
+function installErrorMirror(global: Record<string, unknown>, host: ConsoleHost, stderr?: (value: unknown) => void): void {
+  const installed = global.console as { error?(value: unknown): void } | undefined;
+  const error = installed?.error;
+  host.mirrorReportedError = value => {
+    const current = global.console as typeof installed;
+    if (current === installed && current?.error === error) stderr?.(value);
+    else current?.error?.(value);
+  };
+}
+
 export function installConsole(global: Record<string, unknown>, host: ConsoleHost): void {
   const write = host.consoleWrite;
-  if (typeof write !== "function") return;
+  if (typeof write !== "function") {
+    if (host.inspectorReportsExceptions) installErrorMirror(global, host);
+    return;
+  }
   const existing = (global.console ?? {}) as Record<string, unknown>;
   const tee = (method: string, stderr: (...args: unknown[]) => void) => {
     const native = existing[method];
@@ -197,4 +216,5 @@ export function installConsole(global: Record<string, unknown>, host: ConsoleHos
   tee("groupCollapsed", group);
   tee("groupEnd", () => { indent = indent.slice(2); });
   global.console = existing;
+  if (host.inspectorReportsExceptions) installErrorMirror(global, host, error => emit("error", formatConsole([error])));
 }

@@ -103,6 +103,35 @@ try {
   const {profile} = await client.call("Profiler.stop");
   assert.ok(profile.samples.length && profile.nodes.some(n => n.callFrame.functionName === "profileWork"));
 
+  step = "uncaught script error";
+  await client.eval("try { throwInApp() } catch {}");
+  await client.eval("addEventListener('error', e => e.preventDefault(), {once:true}); setTimeout(throwInApp, 0); 0");
+  // The second timer is a barrier after the canceled event.
+  await client.eval("setTimeout(() => { globalThis.afterCanceled = true }, 0); 0");
+  while (!await client.eval("globalThis.afterCanceled")) await delay(5);
+  assert.ok(!client.events.some(e => e.method === "Runtime.exceptionThrown"));
+  await client.eval("setTimeout(throwInApp, 0); 0");
+  const { exceptionDetails } = await client.event("Runtime.exceptionThrown");
+  assert.equal(exceptionDetails.url, parsed.url);
+  const source = (await client.call("Debugger.getScriptSource", { scriptId: parsed.scriptId })).scriptSource;
+  assert.equal(source.split("\n")[exceptionDetails.lineNumber].slice(exceptionDetails.columnNumber, exceptionDetails.columnNumber + 3), "new");
+  assert.equal(exceptionDetails.stackTrace.callFrames[0].scriptId, parsed.scriptId);
+  assert.equal(exceptionDetails.exception.subtype, "error");
+  const errorProps = await client.call("Runtime.getProperties", { objectId: exceptionDetails.exception.objectId, ownProperties: true });
+  assert.equal(errorProps.result.find(p => p.name === "marker").value.value, 42);
+
+  assert.ok(!client.events.some(e => e.method === "Runtime.consoleAPICalled" && e.params.type === "error"));
+  await client.eval("console.error('explicit call')");
+  assert.equal((await client.event("Runtime.consoleAPICalled", e => e.type === "error")).args[0].value, "explicit call");
+  await client.eval("const savedError = console.error; console.error = () => { globalThis.userConsoleCalled = true }; setTimeout(throwInApp, 0); 0");
+  await client.event("Runtime.exceptionThrown");
+  assert.equal(await client.eval("console.error = savedError; userConsoleCalled"), true);
+
+  await client.eval("setTimeout(() => throwInApp({marker:43}), 0); 0");
+  const plain = (await client.event("Runtime.exceptionThrown")).exceptionDetails;
+  assert.equal(plain.url, parsed.url);
+  assert.match(source.split("\n")[plain.lineNumber], /throw value/);
+
   step = "heap snapshot";
   await client.call("HeapProfiler.enable");
   await client.call("HeapProfiler.takeHeapSnapshot");
@@ -128,6 +157,9 @@ try {
   await client.eval("console.info(42)", navigated.id);
   const childLog = await client.event("Runtime.consoleAPICalled", e => e.type === "info");
   assert.equal(childLog.executionContextId, navigated.id);
+  await client.eval("setTimeout(() => reportError(new Error('frame failure')), 0); 0", navigated.id);
+  const frameError = await client.event("Runtime.exceptionThrown");
+  assert.equal(frameError.exceptionDetails.executionContextId, navigated.id);
   await client.eval("frame.remove()");
   await client.event("Page.frameDetached", e => e.frameId === navigated.auxData.frameId);
   await assert.rejects(client.eval("true", navigated.id));
@@ -145,6 +177,11 @@ try {
   await childClient.eval("console.warn('worker')");
   const workerLog = await childClient.event("Runtime.consoleAPICalled", e => e.type === "warning");
   assert.equal(workerLog.executionContextId, workerContext.id);
+  await client.eval("job.onerror = event => event.preventDefault(); job.postMessage('fail')");
+  const workerError = await childClient.event("Runtime.exceptionThrown");
+  assert.equal(workerError.exceptionDetails.executionContextId, workerContext.id);
+  assert.equal(workerError.exceptionDetails.url, worker.url);
+  assert.match(workerError.exceptionDetails.exception.description, /worker failure/);
   await client.eval("job.onmessage = () => { globalThis.workerResumed = true }; job.postMessage(0)");
   await childClient.event("Debugger.paused");
   assert.equal(await client.eval("firstRan"), true);

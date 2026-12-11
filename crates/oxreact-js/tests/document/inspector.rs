@@ -23,6 +23,12 @@ globalThis.profileWork = function profileWork() {
   while (Date.now() < end) count++;
   return count;
 };
+globalThis.throwInApp = value => {
+  if (value) throw value;
+  const error = new Error("app failure");
+  error.marker = 42;
+  throw error;
+};
 //# sourceMappingURL=app.js.map"#;
 
 const AUTHORED: &str = r#"export function measured(n: number): number {
@@ -65,7 +71,12 @@ fn debug_window_frames_and_worker_over_cdp() {
                 })
                 .to_string(),
                 "/src/math.ts" => AUTHORED.into(),
-                "/worker.js" => "self.onmessage = () => { debugger; postMessage(42); };".into(),
+                "/worker.js" => r#"self.onmessage = event => {
+                    if (event.data === "fail") throw new Error("worker failure");
+                    debugger;
+                    postMessage(42);
+                };"#
+                .into(),
                 _ => {
                     let entry = assets.entry(path)?;
                     return Some((entry.mime.into(), entry.bytes.to_vec()));

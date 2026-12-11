@@ -479,13 +479,20 @@ fn origin<'s>(
     name: &str,
     module: bool,
 ) -> Option<v8::ScriptOrigin<'s>> {
+    // V8 exposes exception objects only for scripts whose origin permits
+    // error details. App-owned scripts in this realm meet that condition.
+    let shared = crate::inspector::InspectorSession::current(scope).is_some()
+        && Url::parse(name).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https" | "blob")
+                && url.origin() == registry(scope).document.origin()
+        });
     let name = v8::String::new(scope, name)?;
     Some(v8::ScriptOrigin::new(
         scope,
         name.into(),
         0,
         0,
-        false,
+        shared,
         -1,
         None,
         false,

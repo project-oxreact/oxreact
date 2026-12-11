@@ -420,6 +420,7 @@ impl<'engine> DocumentRunner<'engine> {
         let mut isolate = DocumentIsolate::new();
         let mut break_on_start = false;
         if let Some((target, wait)) = sources.inspector.take() {
+            sources.add_script_error_observer(Arc::new(crate::inspector::ExceptionObserver));
             shutdown.watch_inspector(&target);
             isolate.inspect(target);
             break_on_start = wait;

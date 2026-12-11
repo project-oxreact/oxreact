@@ -5572,6 +5572,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     const host = global.__oxreact as {
       logError?(message: string): void;
       locateError?(error: unknown): [string, number, number, string];
+      mirrorReportedError?(error: unknown): void;
       notifyScriptError?(error: unknown, filename: string, lineno: number, colno: number, message: string, defaultPrevented: boolean): void;
       reportScriptError?(error: unknown, filename: string, lineno: number, colno: number, message: string): void;
     } | undefined;
@@ -5583,18 +5584,19 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       }
       const details = typeof error === "object" && error !== null ? error as Error : undefined;
       const message = reported ?? `Uncaught ${typeof details?.message === "string" ? `${details.name ?? "Error"}: ${details.message}` : String(error)}`;
-      const log = () => {
+      const log = (willNotify: boolean) => {
         const text = typeof details?.stack === "string" ? `Uncaught ${details.stack}` : message;
         host?.logError?.(text);
-        (global.console as { error(error: unknown): void } | undefined)?.error(error);
+        if (willNotify && host?.mirrorReportedError) host.mirrorReportedError(error);
+        else (global.console as { error(error: unknown): void } | undefined)?.error(error);
       };
-      if (reporting) { log(); return; }
+      if (reporting) { log(false); return; }
       reporting = true;
       let prevented = false;
       try {
         const event = new ErrorEvent("error", { cancelable: true, error, message, filename, lineno, colno });
         prevented = !dispatchTrustedEvent(view, event);
-        if (!prevented) log();
+        if (!prevented) log(true);
       } finally { reporting = false; }
       try { host?.notifyScriptError?.(error, filename, lineno, colno, message, prevented); } catch { /* a retired frame has no host */ }
     };
