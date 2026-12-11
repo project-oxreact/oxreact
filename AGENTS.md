@@ -29,7 +29,7 @@ you can.
 | Area | Paths |
 | --- | --- |
 | dom | `packages/@oxreact/dom` (the JavaScript DOM, events, CSSOM, observers, timers, History and every Web API facade, including Canvas 2D's recorder, FontFace, storage, crypto, clipboard and files, and the journal encoder); `crates/oxreact-js` (the V8 embedding, module loader, event loop, `__oxreact` bindings, structuredClone); `crates/oxreact-journal`; `crates/oxreact-net`; `crates/oxreact-native` and `crates/oxreact-native-macros` (native modules for apps) |
-| engine | `crates/oxreact-mirror`, `crates/oxreact-style`, `crates/oxreact-layout`, `crates/oxreact-text`, `crates/oxreact-assets`, and code forked from Blitz |
+| engine | `crates/oxreact-mirror`, `crates/oxreact-style`, `crates/oxreact-layout`, `crates/oxreact-text`, `crates/oxreact-assets`, `crates/oxreact-a11y`, and code forked from Blitz |
 | gpu | `crates/oxreact-paint`, `crates/oxreact-compositor`, `crates/oxreact-gpu` (with `shaders/*.wgsl`), `crates/oxreact-canvas`, `crates/oxreact-updater`, `crates/oxreact-host` (with the `oxreact-runtime` binary that wires the areas together) |
 | tools | `crates/oxreact-cli`, `packages/oxreact`, `packages/@oxreact/vite-plugin`, the optional compatibility modules (`packages/@oxreact/tauri`, `crates/oxreact-tauri`, `crates/oxreact-tauri-macros`), `npm/` (the per-platform binary packages), `tests/`, `apps/`, `vendor/`, `.github/`, `scripts/`, `deny.toml`, the root `Cargo.toml` and `package.json`, `rust-toolchain.toml` |
 | docs | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `NOTICE`, `AGENTS.md`, `docs/`, `skills/`, `site/` (the documentation site) |
