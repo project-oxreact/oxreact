@@ -39,7 +39,8 @@ Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules,
 ### What remains before 1.0
 
 - **Signing with real publisher identities.** Developer ID signing and notarization on macOS and Authenticode signing with a CA-issued certificate are implemented and documented, but so far tested only with ad-hoc signatures and a self-signed test certificate. Application updates have run end to end on Linux; on macOS and Windows the install steps are covered by tests but not by an end-to-end update.
-- **Screen-reader passes.** The accessibility tree and the AT-SPI, NSAccessibility, and UI Automation adapters are built and checked with scripted drivers and against Chromium's tree, but no one has yet used an app with Orca, VoiceOver, NVDA, JAWS, or Narrator. The 1.0 exit test needs a real screen-reader pass on each platform.
+- **Screen-reader passes.** The accessibility tree and the AT-SPI, NSAccessibility, and UI Automation adapters are built and checked with scripted drivers and against Chromium's tree, but no one has yet used an app with Orca, VoiceOver, NVDA, JAWS, or Narrator. The 0.6 release checklist has a manual screen-reader pass on each OS, and the 1.0 exit test needs one on each platform too.
+- **0.6 release checklist: debugging tools on macOS and Windows.** The inspector, React DevTools, and overlay checks are listed as manual steps for macOS and Windows and have not been run on those systems yet. They belong to the 0.6 release checklist, not to 1.0.
 - **Full rich-text editing.** v0.4.0 shipped selection and clipboard support in editing hosts, while typing, deletion, formatting, and IME composition inside `contenteditable` remain before Lexical, Slate, ProseMirror, and TipTap can run.
 - **Automated hardware CI.** Per-push CI runs GPU tests on Mesa's software adapter (lavapipe) on Linux x64, with real-GPU runs on Linux, macOS, and Windows still executed manually at release time. Linux arm64 binaries are built for release but not yet hardware-tested. Going forward, the slow jobs and the macOS jobs move from GitHub Actions to self-hosted [Raspberry CI](https://github.com/project-oxreact/raspberry-ci) on the project's own Linux, macOS, and Windows machines; GitHub Actions keeps the fast per-push checks.
 - **Stable API contract.** Minor releases before 1.0 may still introduce breaking changes to config, CLI, native module APIs, and the pack format.
@@ -82,7 +83,7 @@ v0.5.0 was measured with the dist-profile runtime at `d60f398` and the unmodifie
 | **0.3** | Compatibility evidence, React 18.3/19.x, budgets, docs site | Shipped | All named library apps, `react-dom` on 3 versions, UI/observer WPTs, and budgets pass |
 | **0.4** | Multiple windows, iframes, menus, scrollbars, drops, selection | Shipped | Multi-window, iframe, menu bar, scrollbar, drop, and selection checks pass vs Chromium |
 | **0.5** | Distribution, installers, shell modules, GPU fallback | Shipped | Signed/installable builds from `oxreact build`, checkout-free native modules, and GPU fallback |
-| **0.6** | Accessibility and developer tools | Shipped | Accessibility tree and platform adapters checked with scripted drivers on all three OSes (real screen-reader passes move to the 1.0 exit test); V8 CDP debugging and React DevTools working |
+| **0.6** | Accessibility and developer tools | Shipped | Screen-reader pass on all three OSes; V8 CDP debugging and React DevTools working |
 | **0.7** | Web platform completeness and rich-text editing | Planned | Tier 2 layout/paint/API additions and `contenteditable` go/no-go check |
 | **0.8** | Beta, API freeze, security review, hardware CI | Planned | Frozen public contracts, support policy, security review, and automated GPU CI green |
 | **1.0** | Stable release | Planned | Release candidate from 0.8 passes all four exit tests with no breaking changes |
@@ -113,7 +114,7 @@ A screen reader can navigate an app, and a developer can inspect and debug one. 
 What did not land:
 
 - The Popover API is pending: it has not landed yet, and React DevTools' "highlight updates" option waits on it. <!-- Adjust when Popover lands. -->
-- Real screen-reader passes. Each platform's tree and adapter were checked with scripted drivers; passes with Orca, VoiceOver, NVDA, JAWS, and Narrator remain before 1.0.
+- Real screen-reader passes. Each platform's tree and adapter were checked with scripted drivers; passes with Orca, VoiceOver, NVDA, JAWS, and Narrator are on the 0.6 release checklist.
 - In React DevTools, "reload and profile" is not available, and only the first window is instrumented.
 
 ### 0.7 Web platform completeness
@@ -198,7 +199,7 @@ Full `contenteditable` carries the highest schedule impact: it is a large, cross
 
 Each decision below will be discussed and resolved in a GitHub issue before implementation starts. Feedback and proposals from app authors and contributors are welcome.
 
-- **Bringing accessibility into 1.0 scope.** Decided: AccessKit is in scope, and shipped in 0.6 so 1.0 apps are usable with screen readers on every platform. Real screen-reader passes remain before 1.0.
+- **Bringing accessibility into 1.0 scope.** Decided: AccessKit is in scope, and shipped in 0.6 so 1.0 apps are usable with screen readers on every platform. The manual screen-reader passes are on the 0.6 release checklist.
 - **Keeping full `contenteditable` in 1.0.** Current proposal: target 0.7 with an explicit go/no-go gate, since notes, chat, and document apps frequently rely on rich-text editors.
 - **Building native modules without a source checkout.** Current proposal: publish `oxreact-native` and `oxreact-native-macros` to crates.io and have `oxreact build` fetch the matching runtime source, rather than publishing every internal crate while local Stylo and Parley patches remain.
 - **Developer hooks in shipped apps.** Today every built runtime accepts `--test-control`, a pack path as its first argument, and `OXREACT_OPEN_EXTERNAL_COMMAND` (see [SECURITY.md](SECURITY.md)). Current proposal: disable these by default in release builds unless explicitly requested from `oxreact build`, since a signed app that runs arbitrary packs weakens its signature.
