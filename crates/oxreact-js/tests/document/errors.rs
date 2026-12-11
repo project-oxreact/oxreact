@@ -390,3 +390,21 @@ fn a_thrown_object_keeps_its_v8_message_for_observers() {
     // keeps its message, located at its throw.
     assert_eq!(*seen, [(true, false, 4), (true, true, 2)]);
 }
+
+#[test]
+fn handling_an_early_rejection_keeps_the_order_of_the_others() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.order = [];
+            addEventListener("unhandledrejection", e => { e.preventDefault(); order.push(e.reason); });
+            const a = Promise.reject("A");
+            for (const letter of ["B", "C", "D"]) Promise.reject(letter);
+            a.catch(() => {});
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("order.join('')").unwrap(), r#""BCD""#);
+}

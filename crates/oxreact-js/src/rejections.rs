@@ -70,7 +70,8 @@ extern "C" fn on_reject(message: v8::PromiseRejectMessage) {
                 return;
             };
             if let Some(index) = state.pending.iter().position(|e| e.promise == promise) {
-                state.pending.swap_remove(index);
+                // In order: the others are still reported in the order they were rejected.
+                state.pending.remove(index);
             } else if let Some(index) = state
                 .reported
                 .iter()
