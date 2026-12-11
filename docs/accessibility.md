@@ -34,7 +34,7 @@ For a reproducible inspection, request `a11y.dump` with empty parameters on a te
 
 ## Responding to assistive actions
 
-Screen readers can request focus or invoke a control directly. Put activation behavior on the control's ordinary click handler. A checkbox or radio button uses its DOM activation behavior, including cancellation. Apply `aria-disabled="true"` to each disabled custom control. In 0.6, a disabled ARIA group alone leaves its descendant controls actionable. An otherwise visible disabled control stays in the tree and ignores activation.
+Screen readers can request focus or invoke a control directly. Put activation behavior on the control's ordinary click handler. A checkbox or radio button uses its DOM activation behavior, including cancellation. Focusable descendants inherit `aria-disabled="true"` from a group. An explicit `aria-disabled="false"` on a descendant overrides that inherited state. An otherwise visible disabled control stays in the tree and ignores activation.
 
 Requests are checked again before dispatch. For example, hiding an iframe while a click is queued prevents the click from reaching the old control. Closing a window or deactivating its accessibility session also retires queued requests. A selection request is discarded if intervening edits or reflow have invalidated its text positions.
 

@@ -63,4 +63,15 @@ test("accessibility semantics match pinned Chromium", {
       assert.equal(actual.level, reference.properties.find(p => p.name === "level").value.value, tag);
     }
   });
+
+  await t.test("focusable descendants inherit aria-disabled until overridden", async () => {
+    await markup('<div id="group" role="group" aria-disabled="true"><button id="save">Save</button><div aria-disabled="false"><button id="cancel">Cancel</button></div><div id="static" role="button">Static</div></div>');
+    for (const id of ["save", "cancel", "static"]) {
+      const { actual, reference } = await compare(id);
+      assert.equal(!!actual.disabled, !!reference.properties.find(p => p.name === "disabled")?.value.value, id);
+    }
+    await edit('document.querySelector("#group").setAttribute("aria-disabled", "false")');
+    const { actual } = await compare("save");
+    assert.ok(!actual.disabled);
+  });
 });

@@ -57,7 +57,14 @@ fn excluded(doc: &Document, id: NodeId) -> bool {
                 .is_some_and(|v| v.eq_ignore_ascii_case("hidden"))
 }
 
-fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url::Url) -> Node {
+fn properties(
+    doc: &Document,
+    names: &Names,
+    id: NodeId,
+    role: Role,
+    base: &url::Url,
+    inherited_disabled: bool,
+) -> Node {
     let attr = |name| doc.attribute_str(id, name);
     let tag = doc.html_element(id);
     let state = doc.control_state(id);
@@ -77,7 +84,9 @@ fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url:
     if let Some(value) = attr("placeholder") {
         node.set_placeholder(value);
     }
-    let disabled = has(ElementState::DISABLED) || attr_true(doc, id, "aria-disabled");
+    let disabled = has(ElementState::DISABLED)
+        || attr_true(doc, id, "aria-disabled")
+        || inherited_disabled && roles::focusable(doc, id);
     if disabled {
         node.set_disabled();
     }
@@ -282,20 +291,41 @@ pub fn build(
         Some(id) => vec![id],
         None => doc.flat_children(doc.root()).into_owned(),
     };
+    let aria_disabled = |id| match doc.attribute_str(id, "aria-disabled") {
+        Some(v) if v.eq_ignore_ascii_case("true") => Some(true),
+        Some(v) if v.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
+    };
+    let modal_disabled = names
+        .modal
+        .and_then(|id| {
+            std::iter::successors(doc.flat_parent(id), |&p| doc.flat_parent(p))
+                .find_map(aria_disabled)
+        })
+        .unwrap_or(false);
     let mut stack: Vec<_> = roots
         .iter()
         .rev()
-        .map(|&id| (id, 0, true, properties::LiveContext::default()))
+        .map(|&id| {
+            (
+                id,
+                0,
+                true,
+                modal_disabled,
+                properties::LiveContext::default(),
+            )
+        })
         .collect();
     let mut focus = None;
     let mut live_relevant = std::collections::BTreeMap::new();
-    while let Some((id, parent, parent_visible, live)) = stack.pop() {
+    while let Some((id, parent, parent_visible, inherited_disabled, live)) = stack.pop() {
         if excluded(doc, id) {
             continue;
         }
         let visible = doc.computed_style(id).map_or(parent_visible, |css| {
             *css.get_visibility() == style::computed_values::visibility::T::Visible
         });
+        let disabled = aria_disabled(id).unwrap_or(inherited_disabled);
         let mut children_parent = parent;
         let role = roles::role(doc, id);
         let live = live.child(doc, id, role);
@@ -333,11 +363,11 @@ pub fn build(
                                 readers.push(id);
                             }
                         }
-                        properties(doc, &names, id, role, base)
+                        properties(doc, &names, id, role, base, disabled)
                     })
                     .clone()
             } else {
-                properties(doc, &names, id, role, base)
+                properties(doc, &names, id, role, base, disabled)
             })
         } else {
             None
@@ -367,7 +397,7 @@ pub fn build(
                 doc.flat_children(id)
                     .iter()
                     .rev()
-                    .map(|&c| (c, children_parent, visible, live)),
+                    .map(|&c| (c, children_parent, visible, disabled, live)),
             );
         }
     }

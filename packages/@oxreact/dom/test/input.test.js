@@ -566,3 +566,23 @@ test("the native context menu targets its node with a cancelable nonlocated poin
   installInput(document, { inputResult() {} }).performAccessibility(nodeId(button), "showContextMenu", 1);
   assert.deepEqual(events, [["contextmenu", -1, 0, 1, "mouse", false, true, true]]);
 });
+
+test("accessibility activation rechecks inherited aria-disabled", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const group = document.appendChild(document.createElement("div"));
+  const button = group.appendChild(document.createElement("button"));
+  const dispatch = installInput(document, { inputResult() {} }).performAccessibility;
+  let clicks = 0;
+  button.onclick = () => clicks++;
+  group.setAttribute("aria-disabled", "true");
+  dispatch(nodeId(button), "click", 1);
+  assert.equal(clicks, 0);
+  button.setAttribute("aria-disabled", "false");
+  dispatch(nodeId(button), "click", 2);
+  assert.equal(clicks, 1);
+  group.removeAttribute("aria-disabled");
+  button.removeAttribute("aria-disabled");
+  button.addEventListener("pointerdown", () => group.setAttribute("aria-disabled", "true"));
+  dispatch(nodeId(button), "click", 3);
+  assert.equal(clicks, 1);
+});
