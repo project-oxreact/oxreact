@@ -528,6 +528,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     )
                 });
         style.box_paint.background_propagated = self.propagation == Some(node);
+        style.stacking.top_layer_order = self.document.top_layer_order(owner);
         let state = self.document.control_state(owner);
         if self.document.html_element(owner) == Some("button")
             && data.css.as_ref().is_some_and(|css| {

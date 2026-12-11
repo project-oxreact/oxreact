@@ -55,6 +55,7 @@ struct Changes<'a> {
     sheets: BTreeMap<u32, Vec<Box<[u16]>>>,
     listeners: u8,
     focused: Option<NodeId>,
+    top_layer_clock: u32,
     selection: Option<DocumentSelection>,
     scroll_commands: Vec<ScrollCommand>,
     image_sources: Vec<ImageSource>,
@@ -107,6 +108,7 @@ impl Document {
             sheets: BTreeMap::new(),
             listeners: self.window_listeners,
             focused: self.focused,
+            top_layer_clock: self.top_layer_clock,
             selection: self.document_selection,
             scroll_commands: Vec::new(),
             image_sources: Vec::new(),
@@ -208,6 +210,7 @@ impl Document {
             sheets,
             listeners,
             focused,
+            top_layer_clock,
             selection,
             scroll_commands,
             image_sources,
@@ -231,6 +234,7 @@ impl Document {
         self.sheets.extend(sheets);
         self.window_listeners = listeners;
         self.focused = focused;
+        self.top_layer_clock = top_layer_clock;
         self.document_selection = selection;
         self.scroll_commands.extend(scroll_commands);
         self.image_sources.extend(image_sources);
@@ -448,6 +452,7 @@ impl Changes<'_> {
                         inline: Vec::new(),
                         state: 0,
                         state_mask: 0,
+                        top_layer: None,
                         value: None,
                         text_edit: None,
                         image_generation: 0,
@@ -526,9 +531,20 @@ impl Changes<'_> {
             Opcode::SetState
                 if oxreact_types::journal::ElementState::from_bits(b | c).is_some() =>
             {
+                let open = oxreact_types::journal::ElementState::POPOVER_OPEN.bits();
+                let clock = self.top_layer_clock;
                 let element = self.element_mut(id)?;
+                let was_open = element.state & open != 0;
                 element.state = (element.state & !c) | (b & c);
                 element.state_mask |= c;
+                let is_open = element.state & open != 0;
+                // The top layer is ordered by when each element joined it.
+                if is_open && !was_open {
+                    element.top_layer = Some(clock);
+                    self.top_layer_clock += 1;
+                } else if !is_open {
+                    element.top_layer = None;
+                }
                 self.mark_dirty(id)
             }
             Opcode::SetValue if c == 0 => {

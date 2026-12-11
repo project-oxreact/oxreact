@@ -61,3 +61,49 @@ fn an_open_popover_is_a_fixed_box_centered_in_the_viewport() {
     let border = fragment.border;
     assert_eq!(border.left, 3.0, "`border: solid` is medium wide");
 }
+
+fn set_open(fixture: &mut Fixture, id: u32, open: bool) {
+    let bit = ElementState::POPOVER_OPEN.bits();
+    fixture
+        .journal
+        .record(Opcode::SetState, 0, id, if open { bit } else { 0 }, bit)
+        .unwrap();
+}
+
+#[test]
+fn open_popovers_join_the_top_layer_in_the_order_they_opened() {
+    let mut fixture = Fixture::new("body { margin: 0 }");
+    let first = fixture.element(BODY, "div", &[("popover", "manual")]);
+    let second = fixture.element(BODY, "div", &[("popover", "manual")]);
+    let third = fixture.element(BODY, "div", &[("popover", "manual")]);
+    let ordinary = fixture.element(BODY, "div", &[("style", "position: fixed; z-index: 99999")]);
+    // Opened out of document order; the first one is closed and opened again.
+    set_open(&mut fixture, third, true);
+    set_open(&mut fixture, first, true);
+    set_open(&mut fixture, second, true);
+    set_open(&mut fixture, first, false);
+    set_open(&mut fixture, first, true);
+    let tree = layout(&fixture.pack());
+    let order = |owner| super::find(&tree, owner).style.stacking.top_layer_order;
+    assert_eq!(order(third), Some(0));
+    assert_eq!(order(second), Some(2));
+    assert_eq!(
+        order(first),
+        Some(3),
+        "closing and opening again goes on top"
+    );
+    assert_eq!(order(ordinary), None);
+}
+
+#[test]
+fn a_closed_popover_has_no_top_layer_place() {
+    let mut fixture = Fixture::new("body { margin: 0 } [popover] { display: block }");
+    let popover = fixture.element(BODY, "div", &[("popover", "manual")]);
+    set_open(&mut fixture, popover, true);
+    set_open(&mut fixture, popover, false);
+    let tree = layout(&fixture.pack());
+    assert_eq!(
+        super::find(&tree, popover).style.stacking.top_layer_order,
+        None
+    );
+}
