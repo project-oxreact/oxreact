@@ -18,7 +18,7 @@ use crate::{LayoutEngine, controls, query::Geometry};
 #[derive(Default)]
 pub(crate) struct Tracking {
     pub semantics: oxreact_a11y::ProjectionCache,
-    pub previous: Option<AccessibleDocument>,
+    pub fields: BTreeMap<NodeId, (ax::NodeId, ax::Node)>,
     pub only_field_layout: bool,
 }
 
@@ -383,7 +383,14 @@ pub(crate) fn attach(
     let mut runs = Vec::new();
     let mut line_base = 0;
     let mut selections = BTreeMap::new();
-    for (&owner, field) in &layout.editing {
+    let fields: &mut dyn Iterator<Item = _> = if fields_only {
+        &mut owners
+            .keys()
+            .filter_map(|id| layout.editing.get_key_value(id))
+    } else {
+        &mut layout.editing.iter()
+    };
+    for (&owner, field) in fields {
         let Some(&index) = owners.get(&owner) else {
             continue;
         };
@@ -558,38 +565,40 @@ pub(crate) fn attach(
 /// The engine's textarea patch replaces only these editing fragments. Keep
 /// all other names, geometry, line links and run maps from the last layout.
 pub(crate) fn patch_fields(
-    tree: &mut AccessibleDocument,
+    cached: &mut BTreeMap<NodeId, (ax::NodeId, ax::Node)>,
     owners: &std::collections::BTreeSet<NodeId>,
     document: DocumentId,
     ids: &mut A11yNodeIds,
     geometry: &Geometry<'_>,
     layout: &LayoutEngine,
-) -> Result<(), EngineError> {
+) -> Result<oxreact_types::a11y::A11yFieldPatch, EngineError> {
+    let root = ids
+        .id_for(A11yNode::Dom(document.node(geometry.document.root())))
+        .ok_or_else(|| EngineError::Resource("accessibility node IDs exhausted".into()))?;
     let mut fields = AccessibleDocument {
-        root: tree.root,
-        focus: tree.focus,
-        nodes: Vec::new(),
+        root,
+        focus: None,
+        nodes: owners.iter().map(|owner| cached[owner].clone()).collect(),
         live_relevant: BTreeMap::new(),
     };
-    let mut old_runs = std::collections::BTreeSet::new();
-    for (id, node) in &tree.nodes {
-        if let Some(A11yNode::Dom(owner)) = ids.resolve(ax::TreeId::ROOT, *id)
-            && owners.contains(&owner.node)
-        {
-            old_runs.extend(node.children().iter().copied());
-            fields.nodes.push((*id, node.clone()));
-        }
-    }
+    let mut old_runs: Vec<_> = fields
+        .nodes
+        .iter()
+        .flat_map(|(_, node)| node.children().iter().copied())
+        .filter(|id| {
+            matches!(
+                ids.resolve(ax::TreeId::ROOT, *id),
+                Some(A11yNode::TextRun { .. })
+            )
+        })
+        .collect();
     attach(&mut fields, document, ids, geometry, layout, true)?;
-    let mut patch: BTreeMap<_, _> = fields.nodes.into_iter().collect();
-    tree.nodes.retain_mut(|(id, node)| {
-        if let Some(new) = patch.remove(id) {
-            *node = new;
-            true
-        } else {
-            !old_runs.contains(id)
-        }
-    });
-    tree.nodes.extend(patch);
-    Ok(())
+    for (owner, field) in owners.iter().zip(&fields.nodes) {
+        cached.insert(*owner, field.clone());
+    }
+    old_runs.retain(|id| ids.resolve(ax::TreeId::ROOT, *id).is_none());
+    Ok(oxreact_types::a11y::A11yFieldPatch {
+        nodes: fields.nodes,
+        retired: old_runs,
+    })
 }

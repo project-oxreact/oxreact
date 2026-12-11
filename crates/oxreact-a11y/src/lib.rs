@@ -319,10 +319,7 @@ pub fn build(
                             .chain(names.targets(id, "aria-labelledby"))
                             .chain(names.targets(id, "aria-describedby"))
                         {
-                            let readers = cache.dependents.entry(source).or_default();
-                            if !readers.contains(&id) {
-                                readers.push(id);
-                            }
+                            cache.dependents.entry(source).or_default().insert(id);
                         }
                         properties(doc, &names, id, role, base)
                     })

@@ -14,7 +14,7 @@ use crate::names::pseudo_text;
 pub struct ProjectionCache {
     pub(crate) properties: BTreeMap<NodeId, Node>,
     styles: BTreeMap<NodeId, StyleInputs>,
-    pub(crate) dependents: BTreeMap<NodeId, Vec<NodeId>>,
+    pub(crate) dependents: BTreeMap<NodeId, BTreeSet<NodeId>>,
     dirty: BTreeSet<NodeId>,
     rescan: bool,
     restyled: BTreeSet<NodeId>,

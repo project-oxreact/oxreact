@@ -64,21 +64,17 @@ pub(crate) fn pseudo_text(doc: &Document, id: NodeId, pseudo: PseudoElement) -> 
         .collect()
 }
 
-// Compared only within one DOM tree scope when a name source is ambiguous.
-fn tree_position(doc: &Document, mut id: NodeId) -> Vec<usize> {
-    let mut path = Vec::new();
-    while let Some(parent) = doc.parent(id) {
-        path.push(
-            doc.children(parent)
-                .unwrap_or_default()
-                .iter()
-                .position(|&c| c == id)
-                .unwrap(),
-        );
-        id = parent;
+// Sparse candidates arrive in mirror-ID order. Resolve ambiguities with one
+// preorder walk, including each connected shadow tree in its own DOM order.
+fn tree_ranks(doc: &Document) -> BTreeMap<NodeId, usize> {
+    let mut ranks = BTreeMap::new();
+    let mut pending = vec![doc.root()];
+    while let Some(id) = pending.pop() {
+        ranks.insert(id, ranks.len());
+        pending.extend(doc.children(id).unwrap_or_default().iter().rev().copied());
+        pending.extend(doc.shadow_root(id));
     }
-    path.reverse();
-    path
+    ranks
 }
 
 impl<'a> Names<'a> {
@@ -90,6 +86,8 @@ impl<'a> Names<'a> {
             title: String::new(),
             modal: None,
         };
+        let ranks = std::cell::OnceCell::new();
+        let rank = |id: &NodeId| ranks.get_or_init(|| tree_ranks(doc))[id];
         let mut labels = Vec::new();
         let mut titles = Vec::new();
         let mut record = |id, scope| {
@@ -97,7 +95,7 @@ impl<'a> Names<'a> {
                 let ids = index.ids.entry(scope).or_default();
                 ids.entry(value)
                     .and_modify(|existing| {
-                        if sparse && tree_position(doc, id) < tree_position(doc, *existing) {
+                        if sparse && rank(&id) < rank(existing) {
                             *existing = id;
                         }
                     })
@@ -140,7 +138,7 @@ impl<'a> Names<'a> {
             }
         }
         if sparse && titles.len() > 1 {
-            titles.sort_by_cached_key(|&id| tree_position(doc, id));
+            titles.sort_by_cached_key(rank);
         }
         index.title = titles
             .into_iter()
@@ -166,7 +164,7 @@ impl<'a> Names<'a> {
         }
         if sparse {
             for labels in index.labels.values_mut().filter(|ids| ids.len() > 1) {
-                labels.sort_by_cached_key(|&id| tree_position(doc, id));
+                labels.sort_by_cached_key(rank);
             }
         }
         index

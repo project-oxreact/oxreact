@@ -79,6 +79,16 @@ pub trait DocumentEngine {
         self.accessibility_document(id, ids)
     }
 
+    /// Consume only edits whose effects are confined to published textareas.
+    /// None requests a complete projection and leaves pending changes intact.
+    fn accessibility_field_patch(
+        &mut self,
+        _id: crate::DocumentId,
+        _ids: &mut crate::a11y::A11yNodeIds,
+    ) -> Result<Option<crate::a11y::A11yFieldPatch>, EngineError> {
+        Ok(None)
+    }
+
     /// Content rectangle of an iframe in the last layout, before transforms.
     fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
         self.snapshot()

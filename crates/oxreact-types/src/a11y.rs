@@ -91,6 +91,14 @@ pub struct AccessibleDocument {
     pub live_relevant: BTreeMap<NodeId, String>,
 }
 
+/// Independent editable-field replacements in document coordinates. Retired
+/// run IDs have already been invalidated in the active window's ID registry.
+#[derive(Debug, Default)]
+pub struct A11yFieldPatch {
+    pub nodes: Vec<(NodeId, accesskit::Node)>,
+    pub retired: Vec<NodeId>,
+}
+
 /// Identity on the document thread. A DOM identity includes the document and
 /// the mirror node's slot *and* generation. Synthetic nodes share the same
 /// AccessKit ID space. Text run indices are local to their owner; retire a run

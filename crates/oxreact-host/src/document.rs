@@ -993,6 +993,68 @@ mod tests {
     }
 
     #[test]
+    fn accessibility_field_edits_keep_frame_coordinates_and_survive_a_full_rebuild() {
+        use oxreact_types::a11y::accesskit::Role;
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, rx) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner
+            .eval(
+                "const topField=document.body.appendChild(document.createElement('textarea'));
+            const frame=document.body.appendChild(document.createElement('iframe'));
+            frame.style.marginLeft='40px';
+            const child=frame.contentDocument;
+            const field=child.body.appendChild(child.createElement('textarea'));
+            field.setAttribute('aria-label','Notes');",
+            )
+            .unwrap();
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let full = rx.try_recv().unwrap().update;
+        let (id, original) = full
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Notes"))
+            .unwrap();
+        runner.eval("field.value='Edited'").unwrap();
+        runner.frame(tick).unwrap();
+        let patch = rx.try_recv().unwrap();
+        assert!(patch.follows(1, Some(0)));
+        let field = patch.update.nodes.iter().find(|(k, _)| k == id).unwrap();
+        assert_eq!(field.1.bounds(), original.bounds());
+        assert_eq!(field.1.value(), Some("Edited"));
+        assert!(
+            patch
+                .update
+                .nodes
+                .iter()
+                .all(|(k, n)| k == id || n.role() == Role::TextRun)
+        );
+
+        // The root can consume its local patch before the child requests a
+        // complete projection in the same checkpoint.
+        runner
+            .eval("topField.value='Root edit'; field.setAttribute('aria-label','Renamed')")
+            .unwrap();
+        runner.frame(tick).unwrap();
+        let mixed = rx.try_recv().unwrap();
+        assert!(mixed.follows(1, Some(1)));
+        assert!(
+            mixed.update.nodes.iter().any(
+                |(_, n)| n.role() == Role::MultilineTextInput && n.value() == Some("Root edit")
+            )
+        );
+        assert!(
+            mixed
+                .update
+                .nodes
+                .iter()
+                .any(|(k, n)| k == id && n.label() == Some("Renamed"))
+        );
+    }
+
+    #[test]
     fn native_selection_checks_the_field_after_an_intervening_dom_edit() {
         use oxreact_types::a11y::accesskit::{Action, ActionData, ActionRequest, TreeId};
         let pack = fixture_pack();
