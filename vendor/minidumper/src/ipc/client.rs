@@ -56,7 +56,10 @@ impl Client {
                 // while a mach port name is limited to 128 including null, so
                 // the length is already effectively checked here
                 let port_name = std::ffi::CString::new(path.to_str().ok_or(Error::InvalidPortName)?).map_err(|_err| Error::InvalidPortName)?;
-                let port = crash_context::ipc::Client::create(&port_name)?;
+                static LOOKUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                let port = lookup_before(&LOOKUP, deadline, move || {
+                    crash_context::ipc::Client::create(&port_name).map_err(Error::from)
+                })?;
             } else {
                 compile_error!("unimplemented target platform");
             }
@@ -256,6 +259,51 @@ impl Client {
         self.socket.send_vectored(&io_bufs)?;
         Ok(())
     }
+}
+
+// Bootstrap lookup has no timeout parameter. Admit at most one lookup even
+// if launchd stops answering and the supervisor retries with fresh endpoints.
+#[cfg(any(target_os = "macos", test))]
+fn lookup_before<T: Send + 'static>(
+    active: &'static std::sync::atomic::AtomicBool,
+    deadline: std::time::Instant,
+    lookup: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    use std::{io, sync::{atomic::Ordering, mpsc}};
+    if active.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+    }
+    struct Slot(&'static std::sync::atomic::AtomicBool);
+    impl Drop for Slot {
+        fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+    }
+    let slot = Slot(active);
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new().name("crash-bootstrap".into()).spawn(move || {
+        let result = lookup();
+        drop(slot);
+        let _ = tx.send(result);
+    })?;
+    rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .map_err(|e| io::Error::from(match e {
+            mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
+            mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
+        }))?
+}
+
+#[test]
+fn stalled_lookup_releases_caller_and_limits_workers() {
+    use std::{sync::{atomic::AtomicBool, mpsc}, time::{Duration, Instant}};
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    let (finish, wait) = mpsc::channel();
+    let expired = lookup_before(&ACTIVE, Instant::now() + Duration::from_millis(20), move || {
+        wait.recv().unwrap();
+        Ok(())
+    });
+    assert!(matches!(expired, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut));
+    let busy = lookup_before(&ACTIVE, Instant::now(), || Ok(()));
+    assert!(matches!(busy, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock));
+    finish.send(()).unwrap();
 }
 
 fn until<T>(
