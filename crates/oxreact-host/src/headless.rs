@@ -45,9 +45,26 @@ use crate::{
 
 /// Run an offscreen document and serve the opted-in local test-control socket.
 pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result<(), HostError> {
+    run_headless_control_recorded(request, socket, None, false)
+}
+
+/// [`run_headless_control`], recording the journal and frames to `record` and
+/// warning about forced layouts when asked.
+pub fn run_headless_control_recorded(
+    request: ScreenshotRequest,
+    socket: &Path,
+    record: Option<&Path>,
+    forced_layout: bool,
+) -> Result<(), HostError> {
     crate::process_start();
     let viewport = screenshot_viewport(&request)?;
     let pack = Arc::new(open_pack(&request.input)?);
+    let recorder = record
+        .map(|path| crate::journal_tap::start(path, &pack))
+        .transpose()?;
+    let tap = recorder
+        .clone()
+        .map(|recorder| recorder as Arc<dyn oxreact_journal::JournalTap>);
     let label = crate::native::primary_label(crate::document::manifest(&pack)?.as_ref()).to_owned();
     initialize_v8();
     let (document, render, hits) = pipeline::connect(pipeline::StartupReplay::Disabled);
@@ -124,6 +141,8 @@ pub fn run_headless_control(request: ScreenshotRequest, socket: &Path) -> Result
                         window: window_sink,
                         native: native.map(NativeRuntime::primary),
                         updater: None,
+                        tap,
+                        forced_layout,
                     },
                     crate::document::DocumentControl {
                         frame_demand: demand,

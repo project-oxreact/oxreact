@@ -506,7 +506,7 @@ Version 2 packs keep the index, MIME strings and per-entry SHA-256 digests in me
 
 A standalone pack uses v2 by default. When packaging an executable, the CLI selects v2 only if every runtime slice advertises support. Older or unidentified templates receive v1. The v1 reader retains its startup snapshot and appended-pack CRC check.
 
-The `oxreact` CLI has five commands: `pack` packs a built directory directly, `inspect` dumps a pack, `dev` runs the live-reload loop, `build` builds and packs an app as above, and `screenshot` renders an HTML file, directory or pack headlessly to PNG.
+The `oxreact` CLI has six commands: `pack` packs a built directory directly, `inspect` dumps a pack or a journal recording, `dev` runs the live-reload loop, `build` builds and packs an app as above, `screenshot` renders an HTML file, directory or pack headlessly to PNG, and `replay` plays back a journal recording without JavaScript.
 
 ### Dev loop: `oxreact dev`
 
@@ -518,7 +518,7 @@ The `oxreact` CLI has five commands: `pack` packs a built directory directly, `i
 
 - Planned: the V8 inspector exposes the Chrome DevTools Protocol for breakpoints and CPU profiles.
 
-- `oxreact inspect --dump-pack <file>` validates and dumps an `.oxpak`, a packed binary or a `document.bin`, with `--json` for JSON. Overlays for layout boxes, paint flashing, layer borders, overdraw and the atlases are planned (§16).
+- `oxreact inspect --dump-pack <file>` validates and dumps an `.oxpak`, a packed binary or a `document.bin`, with `--json` for JSON. `oxreact inspect --journal <file>` summarizes a journal recording (see `--record-journal` and `oxreact replay`). Overlays for layout boxes, paint flashing, layer borders, overdraw and the atlases are planned (§16).
 
 ```tsx
 // src/main.tsx: the same file Vite would run in a browser

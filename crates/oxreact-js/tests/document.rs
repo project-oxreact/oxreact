@@ -21,12 +21,16 @@ mod editing_tests;
 mod errors_tests;
 #[path = "document/fonts.rs"]
 mod font_tests;
+#[path = "document/forced_layout.rs"]
+mod forced_layout_tests;
 #[path = "document/frames.rs"]
 mod frames_tests;
 #[path = "document/idle.rs"]
 mod idle_tests;
 #[path = "document/input.rs"]
 mod input_tests;
+#[path = "document/journal_tap.rs"]
+mod journal_tap_tests;
 #[path = "document/local_storage.rs"]
 mod local_storage_tests;
 #[path = "document/native.rs"]

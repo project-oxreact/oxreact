@@ -892,3 +892,80 @@ fn invalid_gpu_backend_env_reports_configuration_error() {
         "expected full diagnostic report on stderr, got:\n{stderr}"
     );
 }
+
+/// Record a real headless session, then replay the file with the same binary.
+/// The session is killed, as a crashed app would be, so the file has no End
+/// event: replay must still play what was written and then say it was cut.
+#[test]
+fn a_recorded_headless_session_replays_without_javascript() {
+    let dir = std::env::temp_dir().join(format!("oxreact-host-record-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tap = dir.join("session.oxjtap");
+    let socket = dir.join("control.sock");
+    let mut session = Command::new(env!("CARGO_BIN_EXE_oxreact-runtime"))
+        .arg(pack().with_file_name("runtime-control.oxpak"))
+        .arg("--headless")
+        .arg("--test-control")
+        .arg(&socket)
+        .arg("--record-journal")
+        .arg(&tap)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut replayed = None;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(200));
+        if !tap.is_file() {
+            continue;
+        }
+        let output = timeout::output(
+            Command::new(env!("CARGO_BIN_EXE_oxreact-runtime"))
+                .arg("--replay")
+                .arg(&tap),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        if String::from_utf8_lossy(&output.stdout).contains("frame 1:") {
+            replayed = Some(output);
+            break;
+        }
+    }
+    let _ = session.kill();
+    let stderr = {
+        use std::io::Read;
+        let mut text = String::new();
+        let _ = session.stderr.take().unwrap().read_to_string(&mut text);
+        text
+    };
+    let _ = session.wait();
+    let output = replayed.unwrap_or_else(|| panic!("no frame was recorded\n{stderr}"));
+    assert!(
+        stderr.contains("recording the journal to") && stderr.contains("the app's text and assets"),
+        "{stderr}"
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.starts_with("journal "), "{text}");
+    assert!(text.contains("frame 1: "), "{text}");
+    // The live file had no End event yet, so replay reports the cut.
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cut short"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn replay_refuses_a_file_that_is_not_a_recording() {
+    let file = std::env::temp_dir().join(format!("oxreact-host-notatap-{}", std::process::id()));
+    std::fs::write(&file, b"not a recording at all").unwrap();
+    let output = timeout::output(
+        Command::new(env!("CARGO_BIN_EXE_oxreact-runtime"))
+            .arg("--replay")
+            .arg(&file),
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not a journal tap file"));
+}
