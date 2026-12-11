@@ -358,3 +358,28 @@ test("changing or removing popovertarget forgets the element popoverTargetElemen
   button.popoverTargetElement = popover;
   assert.equal(button.popoverTargetElement, popover, "assigning twice is not a change to the attribute");
 });
+
+test("popovertarget buttons in a disabled fieldset do not invoke, except inside its first legend", () => {
+  const { make, document } = page();
+  const popover = make({ popover: "manual", id: "p" });
+  const fieldset = make({}, document.body, "fieldset");
+  const legend = make({}, fieldset, "legend");
+  const inside = make({ popovertarget: "p" }, legend, "button");
+  const button = make({ popovertarget: "p" }, fieldset, "button");
+  const input = make({ popovertarget: "p", type: "button" }, fieldset, "input");
+  const invokes = control => {
+    const states = [];
+    popover.addEventListener("beforetoggle", event => states.push(event.newState), { once: true });
+    control.click();
+    if (states.length > 0) popover.hidePopover();
+    return states.length > 0;
+  };
+  assert.equal(invokes(button), true);
+  assert.equal(invokes(input), true);
+  fieldset.setAttribute("disabled", "");
+  assert.equal(invokes(button), false, "a control in a disabled fieldset does not invoke");
+  assert.equal(invokes(input), false);
+  assert.equal(invokes(inside), true, "the first legend's controls stay enabled");
+  fieldset.removeAttribute("disabled");
+  assert.equal(invokes(button), true, "enabled again");
+});
