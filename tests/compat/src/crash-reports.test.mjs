@@ -11,12 +11,20 @@ import { fileURLToPath } from "node:url";
 import { OxreactDriver } from "./oxreact-driver.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
-const runtime = process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug", process.platform === "win32" ? "oxreact-runtime.exe" : "oxreact-runtime");
+const runtime =
+  process.env.OXREACT_RUNTIME_BIN ??
+  path.join(
+    root,
+    "target/debug",
+    process.platform === "win32" ? "oxreact-runtime.exe" : "oxreact-runtime"
+  );
 const fixture = path.join(root, "crates/oxreact-host/tests/fixtures/runtime.oxpak");
 const api = 'globalThis[Symbol.for("oxreact.native")].crashReporter';
 
 async function query(driver, expression) {
-  await driver.eval(`globalThis.crashReply = null; (${expression}).then(value => globalThis.crashReply = {value}, e => globalThis.crashReply = {error:String(e)}); 0`);
+  await driver.eval(
+    `globalThis.crashReply = null; (${expression}).then(value => globalThis.crashReply = {value}, e => globalThis.crashReply = {error:String(e)}); 0`
+  );
   for (let attempt = 0; attempt < 100; attempt++) {
     const reply = await driver.eval("crashReply");
     if (reply) {
@@ -28,134 +36,218 @@ async function query(driver, expression) {
   assert.fail("crash reporter promise did not settle");
 }
 
-test("panics on runtime threads leave reports the next launch can read", {
-  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 120000,
-}, async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-crash-"));
-  const launch = () => OxreactDriver.launch({ binaryPath: runtime, args: [fixture], width: 100, height: 80, env: {XDG_DATA_HOME:home} });
-  let driver;
-  try {
-    driver = await launch();
-    for (const thread of ["document", "main", "render", "worker-pool", "io", "web-worker", "native"]) {
-      await query(driver,`${api}.setExtra("channel","local")`);
-      if (thread === "web-worker") {
-        await driver.eval('globalThis.worker = new Worker(URL.createObjectURL(new Blob(["self.onmessage = () => {}"], {type:"text/javascript"}))); 0');
-      }
-      const exited = once(driver._child, "exit");
-      void driver.request("crash.panic", {thread}, 3000).catch(() => {});
-      assert.deepEqual(await exited, [101, null],thread);
-      await driver.close();
+test(
+  "panics on runtime threads leave reports the next launch can read",
+  {
+    skip: process.env.OXREACT_GPU_TESTS !== "1",
+    timeout: 120000,
+  },
+  async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-crash-"));
+    const launch = () =>
+      OxreactDriver.launch({
+        binaryPath: runtime,
+        args: [fixture],
+        width: 100,
+        height: 80,
+        env: { XDG_DATA_HOME: home },
+      });
+    let driver;
+    try {
       driver = await launch();
-      const reports = await query(driver,`${api}.pending()`);
-      assert.equal(reports.length, 1,thread);
-      const [report] = reports;
-      assert.equal(report.thread.kind, thread);
-      assert.equal(report.kind, "panic");
-      assert.equal(report.recovered, false);
-      assert.equal(report.extra.channel, "local");
-      assert.ok(report.backtrace.length);
-      await query(driver,`${api}.acknowledge(${JSON.stringify(report.id)})`);
-      assert.deepEqual(await query(driver,`${api}.pending()`), []);
+      for (const thread of [
+        "document",
+        "main",
+        "render",
+        "worker-pool",
+        "io",
+        "web-worker",
+        "native",
+      ]) {
+        await query(driver, `${api}.setExtra("channel","local")`);
+        if (thread === "web-worker") {
+          await driver.eval(
+            'globalThis.worker = new Worker(URL.createObjectURL(new Blob(["self.onmessage = () => {}"], {type:"text/javascript"}))); 0'
+          );
+        }
+        const exited = once(driver._child, "exit", { signal: AbortSignal.timeout(15000) });
+        void driver.request("crash.panic", { thread }, 3000).catch(() => {});
+        assert.deepEqual(await exited, [101, null], thread);
+        await driver.close();
+        driver = await launch();
+        const reports = await query(driver, `${api}.pending()`);
+        assert.equal(reports.length, 1, thread);
+        const [report] = reports;
+        assert.equal(report.thread.kind, thread);
+        assert.equal(report.kind, "panic");
+        assert.equal(report.recovered, false);
+        assert.equal(report.extra.channel, "local");
+        assert.ok(report.backtrace.length);
+        await query(driver, `${api}.acknowledge(${JSON.stringify(report.id)})`);
+        assert.deepEqual(await query(driver, `${api}.pending()`), []);
+      }
+    } finally {
+      await driver?.close();
+      fs.rmSync(home, { recursive: true, force: true });
     }
-  } finally {
-    await driver?.close();
-    fs.rmSync(home, {recursive:true,force:true});
   }
-});
+);
 
-test("a shipped app reads its reports while rejecting fault injection", {
-  skip: process.env.OXREACT_WINDOW_TESTS !== "1", timeout: 90000,
-}, async () => {
-  const project = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-crash-app-"));
-  const env = {...process.env, XDG_DATA_HOME:path.join(project,"data")};
-  const cli = process.env.OXREACT_BIN ?? path.join(path.dirname(runtime),process.platform==="win32"?"oxreact.exe":"oxreact");
-  const output = path.join(project,"reader");
-  const pack = path.join(project,"reader.oxpak");
-  const binary = process.platform === "darwin" ? output+".app/Contents/MacOS/reader" : output+(process.platform === "win32"?".exe":"");
-  let driver, child;
-  try {
-    fs.mkdirSync(path.join(project,"dist"));
-    fs.writeFileSync(path.join(project,"package.json"),JSON.stringify({name:"crash-reader",version:"1.0.0"}));
-    fs.writeFileSync(path.join(project,"dist/index.html"),'<body><script type="module" src="/app.js"></script>');
-    fs.writeFileSync(path.join(project,"dist/app.js"),`
+test(
+  "a shipped app reads its reports while rejecting fault injection",
+  {
+    skip: process.env.OXREACT_WINDOW_TESTS !== "1",
+    timeout: 90000,
+  },
+  async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-crash-app-"));
+    const env = { ...process.env, XDG_DATA_HOME: path.join(project, "data") };
+    const cli =
+      process.env.OXREACT_BIN ??
+      path.join(path.dirname(runtime), process.platform === "win32" ? "oxreact.exe" : "oxreact");
+    const output = path.join(project, "reader");
+    const pack = path.join(project, "reader.oxpak");
+    const binary =
+      process.platform === "darwin"
+        ? output + ".app/Contents/MacOS/reader"
+        : output + (process.platform === "win32" ? ".exe" : "");
+    let driver, child;
+    try {
+      fs.mkdirSync(path.join(project, "dist"));
+      fs.writeFileSync(
+        path.join(project, "package.json"),
+        JSON.stringify({ name: "crash-reader", version: "1.0.0" })
+      );
+      fs.writeFileSync(
+        path.join(project, "dist/index.html"),
+        '<body><script type="module" src="/app.js"></script>'
+      );
+      fs.writeFileSync(
+        path.join(project, "dist/app.js"),
+        `
       const reporter = ${api};
       reporter.pending().then(reports => reporter.acknowledge(reports.map(report => report.id)));
-    `);
-    const build = () => execFileSync(cli,["build",project,"--skip-app-build","--no-installer","--runtime",runtime,
-      "--out",output,"--oxpak-out",pack],{timeout:30000});
-    build();
-    const rejected = spawnSync(binary,["--test-control",path.join(project,"disabled.sock")],{env,encoding:"utf8",timeout:5000});
-    assert.equal(rejected.status,1);
-    assert.match(rejected.stderr,/test-control disabled/);
-    const launch = () => OxreactDriver.launch({binaryPath:runtime,args:[pack],env,width:100,height:80});
-    driver = await launch();
-    const directory=await query(driver,`${api}.directory()`);
-    const crash = async () => {
-      const exit=once(driver._child,"exit");
-      void driver.request("crash.panic",{thread:"main"},3000).catch(()=>{});
-      assert.deepEqual(await exit,[101,null]);
-      await driver.close();
-      driver=null;
-    };
-    await crash();
-    assert.equal(fs.readdirSync(directory).filter(p=>p.endsWith(".json")).length,1);
-    child=spawn(binary,[],{env,stdio:"ignore"});
-    for(let i=0;i<400 && fs.readdirSync(directory).some(p=>p.endsWith(".json"));i++)await delay(25);
-    assert.deepEqual(fs.readdirSync(directory),[]);
-    const exit=once(child,"exit"); child.kill(); await exit; child=null;
+    `
+      );
+      const build = () =>
+        execFileSync(
+          cli,
+          [
+            "build",
+            project,
+            "--skip-app-build",
+            "--no-installer",
+            "--runtime",
+            runtime,
+            "--out",
+            output,
+            "--oxpak-out",
+            pack,
+          ],
+          { timeout: 30000 }
+        );
+      build();
+      const rejected = spawnSync(binary, ["--test-control", path.join(project, "disabled.sock")], {
+        env,
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      assert.equal(rejected.status, 1);
+      assert.match(rejected.stderr, /test-control disabled/);
+      const launch = () =>
+        OxreactDriver.launch({ binaryPath: runtime, args: [pack], env, width: 100, height: 80 });
+      driver = await launch();
+      const directory = await query(driver, `${api}.directory()`);
+      const crash = async () => {
+        const exit = once(driver._child, "exit", { signal: AbortSignal.timeout(15000) });
+        void driver.request("crash.panic", { thread: "main" }, 3000).catch(() => {});
+        assert.deepEqual(await exit, [101, null]);
+        await driver.close();
+        driver = null;
+      };
+      await crash();
+      assert.equal(fs.readdirSync(directory).filter((p) => p.endsWith(".json")).length, 1);
+      child = spawn(binary, [], { env, stdio: "ignore" });
+      for (let i = 0; i < 400 && fs.readdirSync(directory).some((p) => p.endsWith(".json")); i++)
+        await delay(25);
+      assert.deepEqual(fs.readdirSync(directory), []);
+      const exit = once(child, "exit");
+      child.kill();
+      await exit;
+      child = null;
 
-    fs.writeFileSync(path.join(project,"oxreact.config.json"),'{"crashReports":false}');
-    build();
-    driver=await launch();
-    assert.equal(await query(driver,`${api}.directory()`),null);
-    await crash();
-    assert.deepEqual(fs.readdirSync(directory),[]);
-  } finally {
-    if(child && child.exitCode===null && child.signalCode===null) {const exit=once(child,"exit");child.kill();await exit;}
-    await driver?.close();
-    fs.rmSync(project,{recursive:true,force:true});
-  }
-});
-
-test("the native crash monitor leaves a minidump the next launch can acknowledge", {
-  skip:process.env.OXREACT_GPU_TESTS!=="1", timeout:60000,
-}, async () => {
-  const home=fs.mkdtempSync(path.join(os.tmpdir(),"oxreact-native-crash-"));
-  const launch=()=>OxreactDriver.launch({binaryPath:runtime,args:[fixture],env:{XDG_DATA_HOME:home},width:100,height:80});
-  let driver;
-  try {
-    driver=await launch();
-    await driver.nextPresented();
-    await query(driver,`${api}.setExtra("channel","test")`);
-    const pid=driver._child.pid;
-    const exit=once(driver._child,"exit");
-    void driver.request("crash.signal",{},10000).catch(()=>{});
-    const [code,signal]=await exit;
-    if(process.platform==="linux")assert.equal(signal,"SIGSEGV");
-    else assert.ok(code!==0 || signal);
-    await driver.close(); driver=await launch();
-    const [report]=await query(driver,`${api}.pending()`);
-    assert.equal(report.process.pid,pid);
-    assert.equal(report.kind,process.platform==="linux"?"signal":"exception");
-    assert.equal(report.extra.channel,"test");
-    assert.equal(report.minidump,report.id+".dmp");
-    const directory=await query(driver,`${api}.directory()`);
-    const file=path.join(directory,report.minidump);
-    const dump=fs.readFileSync(file);
-    assert.equal(dump.toString("ascii",0,4),"MDMP");
-    const count=dump.readUInt32LE(8), table=dump.readUInt32LE(12);
-    let exception;
-    for(let i=0;i<count;i++){
-      const entry=table+i*12;
-      if(dump.readUInt32LE(entry)===6)exception=dump.readUInt32LE(entry+8);
+      fs.writeFileSync(path.join(project, "oxreact.config.json"), '{"crashReports":false}');
+      build();
+      driver = await launch();
+      assert.equal(await query(driver, `${api}.directory()`), null);
+      await crash();
+      assert.deepEqual(fs.readdirSync(directory), []);
+    } finally {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const exit = once(child, "exit");
+        child.kill();
+        await exit;
+      }
+      await driver?.close();
+      fs.rmSync(project, { recursive: true, force: true });
     }
-    assert.ok(exception);
-    assert.ok(dump.readUInt32LE(exception));
-    if(process.platform==="linux")assert.equal(dump.readUInt32LE(exception+8),11);
-    await query(driver,`${api}.acknowledge(${JSON.stringify(report.id)})`);
-    assert.equal(fs.existsSync(file),false);
-  } finally {
-    await driver?.close();
-    fs.rmSync(home,{recursive:true,force:true});
   }
-});
+);
+
+test(
+  "the native crash monitor leaves a minidump the next launch can acknowledge",
+  {
+    skip: process.env.OXREACT_GPU_TESTS !== "1",
+    timeout: 60000,
+  },
+  async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-native-crash-"));
+    const launch = () =>
+      OxreactDriver.launch({
+        binaryPath: runtime,
+        args: [fixture],
+        env: { XDG_DATA_HOME: home },
+        width: 100,
+        height: 80,
+      });
+    let driver;
+    try {
+      driver = await launch();
+      await driver.nextPresented();
+      await query(driver, `${api}.setExtra("channel","test")`);
+      const pid = driver._child.pid;
+      const exit = once(driver._child, "exit", { signal: AbortSignal.timeout(15000) });
+      void driver.request("crash.signal", {}, 10000).catch(() => {});
+      const [code, signal] = await exit;
+      if (process.platform === "linux") assert.equal(signal, "SIGSEGV");
+      else assert.ok(code !== 0 || signal);
+      await driver.close();
+      driver = await launch();
+      const [report] = await query(driver, `${api}.pending()`);
+      assert.equal(report.process.pid, pid);
+      assert.equal(report.kind, process.platform === "linux" ? "signal" : "exception");
+      assert.equal(report.extra.channel, "test");
+      assert.equal(report.minidump, report.id + ".dmp");
+      const directory = await query(driver, `${api}.directory()`);
+      const file = path.join(directory, report.minidump);
+      const dump = fs.readFileSync(file);
+      assert.equal(dump.toString("ascii", 0, 4), "MDMP");
+      const count = dump.readUInt32LE(8),
+        table = dump.readUInt32LE(12);
+      let exception;
+      for (let i = 0; i < count; i++) {
+        const entry = table + i * 12;
+        if (dump.readUInt32LE(entry) === 6) exception = dump.readUInt32LE(entry + 8);
+      }
+      assert.ok(exception);
+      assert.ok(dump.readUInt32LE(exception));
+      const expectedCode = { linux: 11, darwin: 5, win32: 0xc0000005 };
+      assert.equal(dump.readUInt32LE(exception + 8), expectedCode[process.platform]);
+      await query(driver, `${api}.acknowledge(${JSON.stringify(report.id)})`);
+      assert.equal(fs.existsSync(file), false);
+    } finally {
+      await driver?.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+);
