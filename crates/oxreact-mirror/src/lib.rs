@@ -289,7 +289,7 @@ impl Node {
 
 impl Element {
     fn accessibility_name_candidate(&self) -> bool {
-        self.namespace == ns!(html) && matches!(&*self.name, "label" | "title" | "dialog")
+        self.namespace == ns!(html) && matches!(&*self.name, "label" | "title" | "dialog" | "base")
             || self.attr(&ns!(), &markup5ever::local_name!("id")).is_some()
     }
 

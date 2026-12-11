@@ -119,7 +119,10 @@ impl DocumentRunner<'_> {
                 return Ok(None);
             }
             let input = Local::new(scope, &realm.input);
-            let dispatch = function(scope, input.into(), "performAccessibility")?;
+            let checkpoint = function(scope, input.into(), "checkpoint")?;
+            let module = runtime_module(scope, "oxreact-runtime:///accessibility.js")?;
+            let dispatch = function(scope, module, "performAccessibility")?;
+            let document = Local::new(scope, &realm.document);
             let node = v8::Integer::new_from_unsigned(scope, target.node.raw());
             let method =
                 v8::String::new(scope, method).ok_or_else(|| setup("accessibility action"))?;
@@ -201,7 +204,15 @@ impl DocumentRunner<'_> {
             let applied = call(
                 scope,
                 dispatch,
-                &[node.into(), method.into(), time.into(), data, menu_callback],
+                &[
+                    document.into(),
+                    checkpoint.into(),
+                    node.into(),
+                    method.into(),
+                    time.into(),
+                    data,
+                    menu_callback,
+                ],
             )
             .map_err(js_error)?;
             if realm.is_active(scope) {

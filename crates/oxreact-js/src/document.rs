@@ -2055,6 +2055,18 @@ pub(crate) fn runtime_module<'s>(
     }
 }
 
+fn document_base_changed(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    _: v8::ReturnValue<'_>,
+) {
+    if let Some(url) = crate::bindings::string(scope, args.get(0)) {
+        with_bridge(scope, |b| {
+            b.dirty |= b.engine.set_document_fallback_base(&url)
+        });
+    }
+}
+
 fn document_url_changed(
     scope: &mut PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,

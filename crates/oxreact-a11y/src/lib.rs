@@ -57,27 +57,27 @@ fn excluded(doc: &Document, id: NodeId) -> bool {
                 .is_some_and(|v| v.eq_ignore_ascii_case("hidden"))
 }
 
-fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url::Url) -> Node {
+fn properties(
+    doc: &Document,
+    id: NodeId,
+    role: Role,
+    base: &url::Url,
+    inherited_disabled: bool,
+) -> Node {
     let attr = |name| doc.attribute_str(id, name);
     let tag = doc.html_element(id);
     let state = doc.control_state(id);
     let has = |bit: ElementState| state.bits() & bit.bits() != 0;
     let mut node = Node::new(role);
-    let (name, used_title) = names.name(id, role);
-    if !name.is_empty() {
-        node.set_label(name);
-    }
-    let description = names.description(id, used_title);
-    if !description.is_empty() {
-        node.set_description(description);
-    }
     if let Some(value) = attr("id") {
         node.set_author_id(value);
     }
     if let Some(value) = attr("placeholder") {
         node.set_placeholder(value);
     }
-    let disabled = has(ElementState::DISABLED) || attr_true(doc, id, "aria-disabled");
+    let disabled = has(ElementState::DISABLED)
+        || attr_true(doc, id, "aria-disabled")
+        || inherited_disabled && roles::focusable(doc, id);
     if disabled {
         node.set_disabled();
     }
@@ -152,9 +152,18 @@ fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url:
     }
     if role == Role::Heading {
         let level = attr("aria-level")
-            .and_then(|n| n.parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .or_else(|| tag.and_then(|t| t.strip_prefix('h')?.parse().ok()))
+            .filter(|v| !v.is_empty())
+            .map(|v| v.trim().parse::<i32>().unwrap_or(0).max(1) as usize)
+            .filter(|n| *n <= 9)
+            .or(match tag {
+                Some("h1") => Some(1),
+                Some("h2") => Some(2),
+                Some("h3") => Some(3),
+                Some("h4") => Some(4),
+                Some("h5") => Some(5),
+                Some("h6") => Some(6),
+                _ => None,
+            })
             .unwrap_or(2);
         node.set_level(level - 1);
     }
@@ -241,7 +250,7 @@ pub fn build(
         .as_deref_mut()
         .is_some_and(|cache| cache.refresh_styles(doc));
     let sparse = cache.is_some() && !initial;
-    let names = Names::index(doc, sparse, |id| {
+    let mut names = Names::index(doc, sparse, |id| {
         if initial && let Some(cache) = cache.as_deref_mut() {
             cache.sample_style(doc, id);
         }
@@ -255,6 +264,8 @@ pub fn build(
             start.elapsed().as_micros()
         );
     }
+    let effective_base = names.base_href.and_then(|href| base.join(href).ok());
+    let base = effective_base.as_ref().unwrap_or(base);
     let mut web = Node::new(Role::RootWebArea);
     if !names.title.is_empty() {
         web.set_label(names.title.clone());
@@ -273,20 +284,42 @@ pub fn build(
         Some(id) => vec![id],
         None => doc.flat_children(doc.root()).into_owned(),
     };
+    let aria_disabled = |id| match doc.attribute_str(id, "aria-disabled") {
+        Some(v) if v.eq_ignore_ascii_case("true") => Some(true),
+        Some(v) if v.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
+    };
+    let modal_disabled = names
+        .modal
+        .and_then(|id| {
+            std::iter::successors(doc.flat_parent(id), |&p| doc.flat_parent(p))
+                .find_map(aria_disabled)
+        })
+        .unwrap_or(false);
     let mut stack: Vec<_> = roots
         .iter()
         .rev()
-        .map(|&id| (id, 0, true, properties::LiveContext::default()))
+        .map(|&id| {
+            (
+                id,
+                0,
+                true,
+                modal_disabled,
+                properties::LiveContext::default(),
+            )
+        })
         .collect();
+    let mut name_updates = Vec::new();
     let mut focus = None;
     let mut live_relevant = std::collections::BTreeMap::new();
-    while let Some((id, parent, parent_visible, live)) = stack.pop() {
+    while let Some((id, parent, parent_visible, inherited_disabled, live)) = stack.pop() {
         if excluded(doc, id) {
             continue;
         }
         let visible = doc.computed_style(id).map_or(parent_visible, |css| {
             *css.get_visibility() == style::computed_values::visibility::T::Visible
         });
+        let disabled = aria_disabled(id).unwrap_or(inherited_disabled);
         let mut children_parent = parent;
         let role = roles::role(doc, id);
         let live = live.child(doc, id, role);
@@ -312,20 +345,13 @@ pub fn build(
                     .properties
                     .entry(id)
                     .or_insert_with(|| {
-                        for source in names
-                            .labels(id)
-                            .iter()
-                            .copied()
-                            .chain(names.targets(id, "aria-labelledby"))
-                            .chain(names.targets(id, "aria-describedby"))
-                        {
-                            cache.dependents.entry(source).or_default().insert(id);
-                        }
-                        properties(doc, &names, id, role, base)
+                        name_updates.push((nodes.len(), id));
+                        properties(doc, id, role, base, disabled)
                     })
                     .clone()
             } else {
-                properties(doc, &names, id, role, base)
+                name_updates.push((nodes.len(), id));
+                properties(doc, id, role, base, disabled)
             })
         } else {
             None
@@ -355,7 +381,7 @@ pub fn build(
                 doc.flat_children(id)
                     .iter()
                     .rev()
-                    .map(|&c| (c, children_parent, visible, live)),
+                    .map(|&c| (c, children_parent, visible, disabled, live)),
             );
         }
     }
@@ -365,11 +391,118 @@ pub fn build(
         .flat_map(|(index, (_, node))| node.children().iter().map(move |&child| (child, index)))
         .collect();
     let mut claimed = std::collections::BTreeSet::new();
+    let mut appended = std::collections::BTreeMap::<usize, Vec<ax::NodeId>>::new();
     let mut order: Vec<_> = exposed
         .iter()
         .map(|(&id, &(_, index))| (index, id))
         .collect();
     order.sort_unstable();
+    for &(index, id) in &order {
+        let resolve = |target: NodeId| exposed.get(&target).map(|&(ax, _)| ax);
+        let targets = |attr| {
+            names
+                .targets(id, attr)
+                .into_iter()
+                .filter_map(resolve)
+                .collect::<Vec<_>>()
+        };
+        let labels = if doc.attribute_str(id, "aria-labelledby").is_some() {
+            targets("aria-labelledby")
+        } else {
+            names
+                .labels(id)
+                .iter()
+                .copied()
+                .filter_map(resolve)
+                .collect()
+        };
+        if !labels.is_empty() {
+            nodes[index].1.set_labelled_by(labels);
+        }
+        let described = targets("aria-describedby");
+        if !described.is_empty() {
+            nodes[index].1.set_described_by(described);
+        }
+        let controls = targets("aria-controls");
+        if !controls.is_empty() {
+            nodes[index].1.set_controls(controls);
+        }
+        if let Some(target) = targets("aria-activedescendant").first() {
+            nodes[index].1.set_active_descendant(*target);
+        }
+        // Native text fields own only their editor runs, even when empty.
+        if doc.is_text_control(id) {
+            continue;
+        }
+        for target in names.targets(id, "aria-owns") {
+            let Some(owned) = resolve(target) else {
+                continue;
+            };
+            let Some(&old_parent) = parents.get(&owned) else {
+                continue;
+            };
+            if claimed.contains(&owned)
+                || std::iter::successors(Some(index), |&p| parents.get(&nodes[p].0).copied())
+                    .any(|p| nodes[p].0 == owned)
+            {
+                continue;
+            }
+            claimed.insert(owned);
+            names.owned.entry(id).or_default().push(target);
+            names.transferred.insert(target);
+            appended.entry(old_parent).or_default();
+            appended.entry(index).or_default().push(owned);
+            parents.insert(owned, index);
+        }
+    }
+    // Validate against the current parent graph above, then rewrite each original
+    // sibling list once. Listed native children follow all unlisted children.
+    for (index, tail) in appended {
+        let parent = &mut nodes[index].1;
+        #[cfg(test)]
+        tests::SIBLING_VISITS.set(tests::SIBLING_VISITS.get() + parent.children().len());
+        let children = parent
+            .children()
+            .iter()
+            .filter(|id| !claimed.contains(id))
+            .copied()
+            .chain(tail)
+            .collect::<Vec<_>>();
+        parent.set_children(children);
+    }
+    for (index, id) in name_updates {
+        let node = &mut nodes[index].1;
+        let (name, used_title) = names.name(id, node.role());
+        let description = names.description(id, used_title);
+        if !name.is_empty() {
+            node.set_label(name.as_str());
+        }
+        if !description.is_empty() {
+            node.set_description(description.as_str());
+        }
+        if let Some(cache) = cache.as_deref_mut() {
+            let cached = cache
+                .properties
+                .get_mut(&id)
+                .expect("newly projected element");
+            if !name.is_empty() {
+                cached.set_label(name);
+            }
+            if !description.is_empty() {
+                cached.set_description(description);
+            }
+            for source in names
+                .labels(id)
+                .iter()
+                .copied()
+                .chain(names.targets(id, "aria-labelledby"))
+                .chain(names.targets(id, "aria-describedby"))
+                .chain(names.owned.get(&id).into_iter().flatten().copied())
+            {
+                cache.dependents.entry(source).or_default().insert(id);
+            }
+        }
+    }
     // Native selects expose their displayed option label, including the
     // initial default selection before the first live form-state journal.
     let mut options = std::collections::BTreeMap::<_, Vec<usize>>::new();
@@ -407,64 +540,6 @@ pub fn build(
             .unwrap_or_default()
             .to_owned();
         nodes[index].1.set_value(value);
-    }
-    for (index, id) in order {
-        let resolve = |target: NodeId| exposed.get(&target).map(|&(ax, _)| ax);
-        let targets = |attr| {
-            names
-                .targets(id, attr)
-                .into_iter()
-                .filter_map(resolve)
-                .collect::<Vec<_>>()
-        };
-        let labels = if doc.attribute_str(id, "aria-labelledby").is_some() {
-            targets("aria-labelledby")
-        } else {
-            names
-                .labels(id)
-                .iter()
-                .copied()
-                .filter_map(resolve)
-                .collect()
-        };
-        if !labels.is_empty() {
-            nodes[index].1.set_labelled_by(labels);
-        }
-        let described = targets("aria-describedby");
-        if !described.is_empty() {
-            nodes[index].1.set_described_by(described);
-        }
-        let controls = targets("aria-controls");
-        if !controls.is_empty() {
-            nodes[index].1.set_controls(controls);
-        }
-        if let Some(target) = targets("aria-activedescendant").first() {
-            nodes[index].1.set_active_descendant(*target);
-        }
-        for owned in targets("aria-owns") {
-            let Some(&old_parent) = parents.get(&owned) else {
-                continue;
-            };
-            if claimed.contains(&owned)
-                || std::iter::successors(Some(index), |&p| parents.get(&nodes[p].0).copied())
-                    .any(|p| nodes[p].0 == owned)
-            {
-                continue;
-            }
-            claimed.insert(owned);
-            // Listed DOM children move behind the owner's unlisted native
-            // children, in the order given by aria-owns, just like transfers.
-            let children = nodes[old_parent]
-                .1
-                .children()
-                .iter()
-                .copied()
-                .filter(|&n| n != owned)
-                .collect::<Vec<_>>();
-            nodes[old_parent].1.set_children(children);
-            nodes[index].1.push_child(owned);
-            parents.insert(owned, index);
-        }
     }
     // Resolve required ARIA contexts after ownership has established the
     // accessible parent. Generic wrappers are transparent to this lookup.
@@ -511,7 +586,15 @@ pub fn build(
             node.set_label(label);
         }
     }
-    collections::apply(&mut nodes);
+    collections::apply(&mut nodes, |ax_id| {
+        let A11yNode::Dom(item) = ids.resolve(ax::TreeId::ROOT, ax_id)? else {
+            return None;
+        };
+        doc.attribute_str(item.node, "aria-setsize")?
+            .trim()
+            .parse()
+            .ok()
+    });
     Ok(AccessibleDocument {
         root,
         focus,
@@ -523,6 +606,72 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    thread_local! {
+        pub(super) static SIBLING_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn wide_ownership_visits_each_original_sibling_once() {
+        use oxreact_journal::{BatchDecoder, BatchWriter};
+        use oxreact_types::journal::{AtomKind, Opcode};
+        const COUNT: u32 = 512;
+        let root = NodeId::from_raw(1);
+        let mut doc = Document::new(root, style::context::QuirksMode::NoQuirks).unwrap();
+        let mut writer = BatchWriter::new();
+        let mut atom = |kind, text: &str| {
+            writer
+                .intern(kind, &text.encode_utf16().collect::<Vec<_>>())
+                .unwrap()
+        };
+        let ns = atom(AtomKind::Namespace, "http://www.w3.org/1999/xhtml");
+        let tag = atom(AtomKind::Tag, "div");
+        let id = atom(AtomKind::Attribute, "id");
+        let owns = atom(AtomKind::Attribute, "aria-owns");
+        writer.record(Opcode::CreateElement, 0, 2, tag, ns).unwrap();
+        writer.record(Opcode::Insert, 0, 1, 2, 0).unwrap();
+        let mut claims = Vec::new();
+        for child in 3..COUNT + 3 {
+            let name = format!("child{child}");
+            writer
+                .record(Opcode::CreateElement, 0, child, tag, ns)
+                .unwrap();
+            writer
+                .record(Opcode::SetAttr, 0, child, id, name.as_str())
+                .unwrap();
+            writer.record(Opcode::Insert, 0, 2, child, 0).unwrap();
+            claims.push(name);
+        }
+        claims.reverse();
+        writer
+            .record(Opcode::SetAttr, 0, 2, owns, claims.join(" ").as_str())
+            .unwrap();
+        let mut decoder = BatchDecoder::new(root).unwrap();
+        for batch in writer.finish() {
+            doc.apply_journal(&mut decoder, &batch).unwrap();
+        }
+        SIBLING_VISITS.set(0);
+        let mut ids = A11yNodeIds::default();
+        let tree = build(
+            &doc,
+            DocumentId::ROOT,
+            &mut ids,
+            &"https://app.test/".parse().unwrap(),
+            None,
+            |_| Rect::default(),
+        )
+        .unwrap();
+        let children = tree.nodes[1].1.children();
+        let expected: Vec<_> = (3..COUNT + 3)
+            .rev()
+            .map(|id| {
+                ids.id_for(A11yNode::Dom(DocumentId::ROOT.node(NodeId::from_raw(id))))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(children, expected);
+        assert_eq!(SIBLING_VISITS.get(), COUNT as usize);
+    }
+
     #[test]
     fn interactive_and_heading_names_can_come_from_content() {
         for role in [Role::Button, Role::Heading, Role::Link] {

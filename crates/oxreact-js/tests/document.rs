@@ -1406,3 +1406,58 @@ fn inactive_accessibility_never_enters_the_tree_builder() {
         .unwrap();
     assert_eq!(commits, 3);
 }
+
+#[test]
+fn accessibility_action_module_loads_once_on_first_action() {
+    use oxreact_types::a11y::{
+        A11yNode,
+        accesskit::{Action, ActionRequest, NodeId as AxId, TreeId},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    support::initialize_v8();
+    let trace = Trace::default();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let runtime = runtime_sources();
+    let observed = Arc::clone(&reads);
+    let sources = ScriptSources::new(
+        |_| None,
+        move |path| {
+            if path == "/accessibility.js" {
+                observed.fetch_add(1, Ordering::Relaxed);
+            }
+            runtime(path)
+        },
+    );
+    let mut runner = DocumentRunner::new(
+        options(Instant::now(), true),
+        &fixture(&[]),
+        sources,
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        Instant::now,
+    )
+    .unwrap();
+    runner
+        .eval("globalThis.invocations = 0; document.body.addEventListener('contextmenu', () => ++invocations)")
+        .unwrap();
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        0,
+        "action module read at startup"
+    );
+    for expected in 1..=2 {
+        runner
+            .dispatch_accessibility_action(
+                A11yNode::Dom(oxreact_types::DocumentId::ROOT.node(BODY)),
+                &ActionRequest {
+                    target_tree: TreeId::ROOT,
+                    target_node: AxId(1),
+                    action: Action::ShowContextMenu,
+                    data: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(runner.eval("invocations").unwrap(), expected.to_string());
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+    }
+}

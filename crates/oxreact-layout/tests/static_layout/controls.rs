@@ -1456,3 +1456,124 @@ fn local_field_projection_in_a_ten_thousand_node_document() {
     );
     assert!(engine.accessibility_dirty());
 }
+
+#[test]
+fn editable_ownership_keeps_full_and_updated_trees_connected() {
+    use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+    use oxreact_types::{
+        DocumentId,
+        a11y::{A11yNodeIds, accesskit as ax},
+    };
+
+    struct Changes;
+    impl TreeChangeHandler for Changes {
+        fn node_added(&mut self, _: &NodeRef) {}
+        fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
+        fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
+        fn node_removed(&mut self, _: &NodeRef) {}
+    }
+    let mut fixture = Fixture::new("");
+    let field = fixture.element(BODY, "textarea", &[("aria-owns", "target")]);
+    fixture.element(BODY, "button", &[("id", "target")]);
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    let mut consumer: Option<Tree> = None;
+    let mut previous = std::collections::BTreeMap::new();
+    for value in ["first", "two\nlines"] {
+        let mut w = BatchWriter::new();
+        w.record(Opcode::SetValue, 0, field, value, 0).unwrap();
+        w.record(Opcode::Focus, 0, field, 0, 0).unwrap();
+        apply(&mut engine, &mut journal, w);
+        engine.update_layout(&frame()).unwrap();
+        let tree = engine
+            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        let fresh = engine
+            .accessibility_document(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        assert_eq!(tree.nodes, fresh.nodes);
+        let update = ax::TreeUpdate {
+            tree: consumer.is_none().then(|| ax::TreeInfo::new(tree.root)),
+            tree_id: ax::TreeId::ROOT,
+            focus: tree.focus.unwrap(),
+            nodes: tree
+                .nodes
+                .iter()
+                .filter(|(id, node)| previous.get(id) != Some(node))
+                .cloned()
+                .collect(),
+        };
+        previous = tree.nodes.into_iter().collect();
+        if let Some(tree) = &mut consumer {
+            tree.update_and_process_changes(update, &mut Changes);
+        } else {
+            consumer = Some(Tree::new(update, true));
+        }
+        assert_eq!(
+            consumer
+                .as_ref()
+                .unwrap()
+                .state()
+                .focus()
+                .unwrap()
+                .document_range()
+                .text(),
+            value
+        );
+    }
+}
+
+#[test]
+fn owned_text_invalidates_cached_owner_and_its_name_readers() {
+    use oxreact_types::{DocumentId, a11y::A11yNodeIds};
+    let mut fixture = Fixture::new("");
+    let owner = fixture.element(BODY, "button", &[("id", "owner"), ("aria-owns", "target")]);
+    fixture.text(owner, "One");
+    let former = fixture.element(BODY, "button", &[("id", "former")]);
+    fixture.text(former, "Old");
+    let target = fixture.element(former, "span", &[("id", "target")]);
+    fixture.text(target, "Two");
+    let text = fixture.next;
+    fixture.element(
+        BODY,
+        "button",
+        &[("id", "reader"), ("aria-labelledby", "owner")],
+    );
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    for value in ["Two", "Changed"] {
+        if value == "Changed" {
+            let mut w = BatchWriter::new();
+            w.record(Opcode::SetText, 0, text, value, 0).unwrap();
+            apply(&mut engine, &mut journal, w);
+        }
+        engine.update_layout(&frame()).unwrap();
+        let tree = engine
+            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        let fresh = engine
+            .accessibility_document(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        assert_eq!(tree.nodes, fresh.nodes);
+        for (id, expected) in [
+            ("owner", format!("One {value}")),
+            ("reader", format!("One {value}")),
+            ("former", "Old".into()),
+        ] {
+            let node = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.author_id() == Some(id))
+                .unwrap();
+            assert_eq!(node.1.label(), Some(expected.as_str()));
+        }
+    }
+}

@@ -66,7 +66,9 @@ pub fn apply(doc: &Document, id: NodeId, node: &mut Node) {
     {
         node.set_multiselectable();
     }
-    if let Some(level) = integer("aria-level") {
+    if role != Role::Heading
+        && let Some(level) = integer("aria-level")
+    {
         node.set_level(level - 1);
     }
     for (name, setter) in [
@@ -96,13 +98,48 @@ pub fn apply(doc: &Document, id: NodeId, node: &mut Node) {
         role,
         Role::Slider | Role::SpinButton | Role::ProgressIndicator | Role::Meter
     ) {
-        let range = tag == Some("input") && role == Role::Slider;
-        let min = number("aria-valuemin")
-            .or_else(|| number("min"))
-            .or(range.then_some(0.));
-        let max = number("aria-valuemax")
-            .or_else(|| number("max"))
-            .or(range.then_some(100.));
+        let midpoint = |min: f64, max: f64| min.midpoint(max);
+        let (native_min, native_max, native_value) = match tag {
+            Some("progress") => {
+                let max = number("max").filter(|v| *v > 0.).unwrap_or(1.);
+                (
+                    Some(0.),
+                    Some(max),
+                    attr("value").map(|_| number("value").unwrap_or(0.).clamp(0., max)),
+                )
+            }
+            Some("meter") => {
+                let min = number("min").unwrap_or(0.);
+                let max = number("max").unwrap_or(1.).max(min);
+                (
+                    Some(min),
+                    Some(max),
+                    Some(number("value").unwrap_or(0.).clamp(min, max)),
+                )
+            }
+            Some("input") => {
+                let range = role == Role::Slider;
+                let min = number("min").or(range.then_some(0.));
+                let max = number("max").or(range.then_some(100.));
+                let mut value = control_value(doc, id)
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite());
+                if let (true, Some(min), Some(max)) = (range, min, max) {
+                    value = Some(
+                        value
+                            .unwrap_or_else(|| midpoint(min, max))
+                            .min(max)
+                            .max(min),
+                    );
+                }
+                (min, max, value)
+            }
+            _ if role == Role::SpinButton => (None, None, None),
+            _ => (Some(0.), Some(100.), None),
+        };
+        let min = number("aria-valuemin").or(native_min);
+        let max = number("aria-valuemax").or(native_max);
         if let Some(n) = min {
             node.set_min_numeric_value(n);
         }
@@ -110,18 +147,22 @@ pub fn apply(doc: &Document, id: NodeId, node: &mut Node) {
             node.set_max_numeric_value(n);
         }
         let value = number("aria-valuenow")
-            .or_else(|| control_value(doc, id).parse().ok())
-            .filter(|n| n.is_finite())
-            .or_else(|| {
-                range.then(|| {
-                    let min = min.unwrap_or(0.);
-                    min + (max.unwrap_or(100.) - min).max(0.) / 2.
-                })
+            .map(|value| {
+                if tag == Some("progress") || role == Role::SpinButton {
+                    value
+                } else {
+                    value
+                        .min(max.unwrap_or(f64::MAX))
+                        .max(min.unwrap_or(f64::MIN))
+                }
+            })
+            .or(native_value)
+            .or_else(|| match (role, min, max) {
+                (Role::Slider, Some(min), Some(max)) => Some(midpoint(min, max)),
+                (Role::Meter, min, _) => min,
+                _ => None,
             });
-        if let Some(mut n) = value {
-            if range {
-                n = n.min(max.unwrap_or(100.)).max(min.unwrap_or(0.));
-            }
+        if let Some(n) = value {
             node.set_numeric_value(n);
         }
         if let Some(v) = attr("aria-valuetext") {

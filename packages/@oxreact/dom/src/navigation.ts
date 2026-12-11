@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { Document, documentServiceBase, installLinkNavigation, openExternal, reflectedEvent, setDocumentURL } from "./document.js";
+import { Document, fallbackBaseURL, documentServiceBase, installLinkNavigation, openExternal, reflectedEvent, setDocumentURL } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
 import { cloneError, transferList } from "./worker.js";
 import { MessageEvent } from "./timing.js";
@@ -16,6 +16,7 @@ type Host = URLHost & {
   windowInfo?(key: string, name?: string): string | undefined;
   cloneMessage(value: unknown): unknown;
   postTask(task: () => void): void;
+  documentBaseChanged?(url: string): void;
   documentURLChanged?(url: string): void;
   navigationWarning(message: string): void;
 };
@@ -83,6 +84,7 @@ export function installFrameMessaging(global: Record<PropertyKey, unknown>, docu
 }
 
 export function installNavigation(global: Record<PropertyKey, unknown>, document: Document, host: Host) {
+  host.documentBaseChanged?.(fallbackBaseURL(document));
   const start = host.parseURL(document.URL);
   if (start === undefined) throw new TypeError("Invalid document URL");
   const effectiveOrigin = host.parseURL(documentServiceBase(document))?.origin ?? start.origin;
@@ -103,6 +105,7 @@ export function installNavigation(global: Record<PropertyKey, unknown>, document
   }
   function commitURL(url: string): void {
     setDocumentURL(document, url);
+    host.documentBaseChanged?.(fallbackBaseURL(document));
     host.documentURLChanged?.(url);
   }
   function set(entry: Entry, replace: boolean): void {

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { noteUserActivation } from "./activation.js";
 import {
-  connectedInputTarget, focusedElement, detailsForSummary, disabledControl, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
+  connectedInputTarget, focusedElement, detailsForSummary, accessibilityDisabled, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
   nativeRead, replaceAccessibleText, setAccessibleSelection, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
-import { dispatchTrustedEvent, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
+import { dispatchTrustedEvent, runNativeTask, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
 import { scrollAccessibility } from "./scroll.js";
 import { isEditingHost } from "./editing/host.js";
 import { replaceHostText } from "./editing/paste.js";
@@ -34,13 +34,18 @@ function targetCenter(target: Element, clip: boolean): { clientX: number; client
 export type MenuAction = (op: "accessibility", action: string, target: Element) => boolean;
 
 /** Native accessibility actions target a specific live node without moving the mouse. */
-export function performAccessibility(document: Document, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): boolean | void {
+export function performAccessibility(document: Document, checkpoint: (() => void) | undefined, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): boolean | void {
+  const run = () => applyAction(document, id, action, time, data, menu);
+  return checkpoint ? runNativeTask(checkpoint, run) : run();
+}
+
+function applyAction(document: Document, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): boolean | void {
   const target = connectedInputTarget(document, id);
   if ((action.startsWith("scroll") || action === "setScrollOffset") && (target instanceof Element || target instanceof Document)) {
     scrollAccessibility(target, action, data);
     return;
   }
-  if (!(target instanceof Element) || disabledControl(target) || target.getAttribute("aria-disabled") === "true") return;
+  if (!(target instanceof Element) || accessibilityDisabled(target)) return;
   if (menu?.("accessibility", action, target)) return action === "focus" && focusedElement(document, false) === target;
   if (action === "showContextMenu") {
     dispatchTrustedEvent(target, new PointerEvent("contextmenu", {
@@ -87,7 +92,7 @@ export function performAccessibility(document: Document, id: number, action: str
   if (action === "replaceSelectedText" && typeof data === "string") {
     if (target instanceof HTMLElement && isEditingHost(target) && target.getAttribute("aria-readonly") !== "true") {
       HTMLElement.prototype.focus.call(target);
-      if (target.isConnected && target.ownerDocument === document) replaceHostText(target, data, time);
+      if (target.isConnected && target.ownerDocument === document && !accessibilityDisabled(target)) replaceHostText(target, data, time);
     } else replaceAccessibleText(target, data, time);
     return;
   }
@@ -104,7 +109,7 @@ export function performAccessibility(document: Document, id: number, action: str
   const live = () => target.isConnected && target.ownerDocument === document;
   noteUserActivation(document);
   if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
-  if (!live() || disabledControl(target)) return;
+  if (!live() || accessibilityDisabled(target)) return;
 
   const init = {
     ...pointerEvents, view: document.defaultView,
@@ -115,7 +120,7 @@ export function performAccessibility(document: Document, id: number, action: str
   if (mouseEvents && live()) dispatchTrustedEvent(target, new MouseEvent("mousedown", { ...init, buttons: 1 }), time);
   if (live()) dispatchTrustedEvent(target, new PointerEvent("pointerup", init), time);
   if (mouseEvents && live()) dispatchTrustedEvent(target, new MouseEvent("mouseup", init), time);
-  if (live() && !disabledControl(target)) {
+  if (live() && !accessibilityDisabled(target)) {
     dispatchTrustedEvent(target, new PointerEvent("click", { ...init, buttons: 1, detail: 1 }), time);
   }
 }

@@ -1527,6 +1527,17 @@ function focusable(element: HTMLElement, known = new Map<Element, boolean>()): b
   return displayed(element, known) && !["hidden", "collapse"].includes(renderedStyle(element, "visibility"));
 }
 
+/** The nearest explicit ARIA state governs focusable descendants. */
+export function accessibilityDisabled(element: Element): boolean {
+  if (disabledControl(element)) return true;
+  for (let current: Element | null = element; current; current = flatParentElement(current)) {
+    const state = current.getAttribute("aria-disabled")?.toLowerCase();
+    if (state === "false") return false;
+    if (state === "true") return current === element || implementsNode(element, HTMLElement) && focusable(element);
+  }
+  return false;
+}
+
 /** The element and its flat tree ancestors, which hover, active and focus-within state follow. */
 export function elementChain(target: Node | null): Element[] {
   const chain: Element[] = [];

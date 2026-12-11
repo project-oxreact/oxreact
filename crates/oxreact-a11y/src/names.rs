@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Name and description sources share ID lookup, but have different precedence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oxreact_mirror::Document;
 use oxreact_types::{NodeId, a11y::accesskit::Role};
@@ -19,6 +19,9 @@ pub(crate) struct Names<'a> {
     doc: &'a Document,
     ids: BTreeMap<NodeId, BTreeMap<&'a str, NodeId>>,
     labels: BTreeMap<NodeId, Vec<NodeId>>,
+    pub base_href: Option<&'a str>,
+    pub owned: BTreeMap<NodeId, Vec<NodeId>>,
+    pub transferred: BTreeSet<NodeId>,
     pub title: String,
     pub modal: Option<NodeId>,
 }
@@ -83,13 +86,17 @@ impl<'a> Names<'a> {
             doc,
             ids: BTreeMap::new(),
             labels: BTreeMap::new(),
+            base_href: None,
+            owned: BTreeMap::new(),
+            transferred: BTreeSet::new(),
             title: String::new(),
             modal: None,
         };
         let ranks = std::cell::OnceCell::new();
         let rank = |id: &NodeId| ranks.get_or_init(|| tree_ranks(doc))[id];
         let mut labels = Vec::new();
-        let mut titles = Vec::new();
+        let mut head_candidates = Vec::new();
+
         let mut record = |id, scope| {
             if let Some(value) = doc.attribute_str(id, "id").filter(|s| !s.is_empty()) {
                 let ids = index.ids.entry(scope).or_default();
@@ -102,8 +109,11 @@ impl<'a> Names<'a> {
                     .or_insert(id);
             }
             match doc.html_element(id) {
+                Some("base") if scope == doc.root() && doc.attribute_str(id, "href").is_some() => {
+                    head_candidates.push(id)
+                }
                 Some("label") => labels.push(id),
-                Some("title") if scope == doc.root() => titles.push(id),
+                Some("title") if scope == doc.root() => head_candidates.push(id),
                 Some("dialog")
                     if doc.control_state(id).bits()
                         & oxreact_types::journal::ElementState::TOPMOST_MODAL.bits()
@@ -137,11 +147,17 @@ impl<'a> Names<'a> {
                 }
             }
         }
-        if sparse && titles.len() > 1 {
-            titles.sort_by_cached_key(rank);
+        if sparse && head_candidates.len() > 1 {
+            head_candidates.sort_by_cached_key(rank);
         }
-        index.title = titles
+        index.base_href = head_candidates
+            .iter()
+            .copied()
+            .find(|&id| doc.html_element(id) == Some("base"))
+            .and_then(|id| doc.attribute_str(id, "href"));
+        index.title = head_candidates
             .into_iter()
+            .filter(|&id| doc.html_element(id) == Some("title"))
             .map(|id| normalize(&raw_text(doc, id)))
             .find(|s| !s.is_empty())
             .unwrap_or_default();
@@ -296,20 +312,39 @@ impl<'a> Names<'a> {
         }
     }
 
+    fn inline_context(&self, id: NodeId) -> Option<NodeId> {
+        use style::values::specified::box_::DisplayInside;
+        std::iter::successors(Some(id), |&id| self.doc.flat_parent(id)).find(|&id| {
+            self.doc.computed_style(id).is_some_and(|style| {
+                let display = style.get_display();
+                display.outside() == DisplayOutside::Block
+                    || !matches!(
+                        display.inside(),
+                        DisplayInside::Flow | DisplayInside::Contents | DisplayInside::None
+                    )
+            })
+        })
+    }
+
     fn contents(&self, root: NodeId, skip: Option<NodeId>, include_hidden: bool) -> String {
         enum Visit {
             Enter(NodeId),
+            Space,
             Exit(NodeId, bool),
         }
         let doc = self.doc;
-        let mut result = String::new();
+        let mut result = Vec::new();
         let mut stack = vec![Visit::Enter(root)];
         while let Some(visit) = stack.pop() {
             let id = match visit {
+                Visit::Space => {
+                    result.push(u16::from(b' '));
+                    continue;
+                }
                 Visit::Exit(id, block) => {
-                    result.push_str(&pseudo_text(doc, id, PseudoElement::After));
+                    result.extend(pseudo_text(doc, id, PseudoElement::After).encode_utf16());
                     if block {
-                        result.push(' ');
+                        result.push(u16::from(b' '));
                     }
                     continue;
                 }
@@ -320,7 +355,7 @@ impl<'a> Names<'a> {
             }
             if doc.is_text(id) {
                 if include_hidden || !doc.flat_parent(id).is_some_and(|n| self.hidden(n)) {
-                    result.push_str(&String::from_utf16_lossy(doc.text(id).unwrap_or_default()));
+                    result.extend_from_slice(doc.text(id).unwrap_or_default());
                 }
                 continue;
             }
@@ -337,9 +372,9 @@ impl<'a> Names<'a> {
                         _ => None,
                     });
                 if let Some(s) = replacement {
-                    result.push(' ');
-                    result.push_str(&s);
-                    result.push(' ');
+                    result.push(u16::from(b' '));
+                    result.extend(s.encode_utf16());
+                    result.push(u16::from(b' '));
                     continue;
                 }
             }
@@ -347,13 +382,30 @@ impl<'a> Names<'a> {
                 .computed_style(id)
                 .is_some_and(|c| c.get_display().outside() == DisplayOutside::Block);
             if block {
-                result.push(' ');
+                result.push(u16::from(b' '));
             }
-            result.push_str(&pseudo_text(doc, id, PseudoElement::Before));
+            result.extend(pseudo_text(doc, id, PseudoElement::Before).encode_utf16());
             stack.push(Visit::Exit(id, block));
-            stack.extend(doc.flat_children(id).iter().rev().map(|&c| Visit::Enter(c)));
+            let children = doc.flat_children(id);
+            if let Some(owned) = self.owned.get(&id) {
+                // Inline text still shares its original formatting context after reparenting.
+                for (i, &child) in owned.iter().enumerate().rev() {
+                    stack.push(Visit::Enter(child));
+                    let previous = if i > 0 { owned[i - 1] } else { id };
+                    if self.inline_context(previous) != self.inline_context(child) {
+                        stack.push(Visit::Space);
+                    }
+                }
+            }
+            stack.extend(
+                children
+                    .iter()
+                    .rev()
+                    .filter(|c| !self.transferred.contains(c))
+                    .map(|&c| Visit::Enter(c)),
+            );
         }
-        normalize(&result)
+        normalize(&String::from_utf16_lossy(&result))
     }
 
     pub fn name(&self, id: NodeId, role: Role) -> (String, bool) {
@@ -473,16 +525,16 @@ impl<'a> Names<'a> {
 }
 
 fn raw_text(doc: &Document, id: NodeId) -> String {
-    let mut out = String::new();
+    let mut out = Vec::new();
     let mut stack = vec![id];
     while let Some(id) = stack.pop() {
         if doc.is_text(id) {
-            out.push_str(&String::from_utf16_lossy(doc.text(id).unwrap_or_default()));
+            out.extend_from_slice(doc.text(id).unwrap_or_default());
         } else {
             stack.extend(doc.children(id).unwrap_or_default().iter().rev().copied());
         }
     }
-    out
+    String::from_utf16_lossy(&out)
 }
 
 pub(crate) fn control_value(doc: &Document, id: NodeId) -> String {
