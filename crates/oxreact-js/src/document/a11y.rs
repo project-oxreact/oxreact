@@ -38,6 +38,7 @@ pub(super) struct Accessibility {
     viewport: Option<WindowLayout>,
     sink: Option<Box<dyn Fn(A11yUpdate)>>,
     dumps: Vec<DumpReply>,
+    timings: bool,
 }
 
 impl Accessibility {
@@ -52,6 +53,7 @@ impl Accessibility {
         self.documents.clear();
         self.ids.clear();
         self.focus = None;
+        self.timings = false;
         self.viewport = None;
     }
 
@@ -117,6 +119,8 @@ impl DocumentRunner<'_> {
     pub fn activate_accessibility(&mut self, epoch: u64) {
         self.clear_accessibility_cache();
         self.accessibility.reset();
+        self.accessibility.timings =
+            std::env::var_os("OXREACT_ENGINE_TIMINGS").is_some_and(|v| v == "1");
         self.accessibility.epoch = Some(epoch);
         self.realm.demand.request_frame();
     }
@@ -150,7 +154,7 @@ impl DocumentRunner<'_> {
     /// Bind both native range endpoints to the same live editable target.
     /// Offsets are DOM UTF-16, in anchor/focus order (including backward ranges).
     pub fn resolve_accessibility_selection(
-        &self,
+        &mut self,
         epoch: u64,
         request: &ActionRequest,
     ) -> Option<(DocumentNode, u32, u32)> {
@@ -163,6 +167,38 @@ impl DocumentRunner<'_> {
         let A11yNode::Dom(owner) = self.resolve_accessibility_action(epoch, request)? else {
             return None;
         };
+        let realm = std::iter::once(&mut self.realm)
+            .chain(&mut self.children)
+            .find(|r| r.document_id == owner.document)?;
+        let valid = self.isolate.enter(realm, |scope, realm| {
+            if !realm.is_active(scope) {
+                return None;
+            }
+            realm.layout(scope).ok()?;
+            with_bridge(scope, |bridge| {
+                if !bridge.engine.accessibility_dirty() {
+                    return Some(true);
+                }
+                let mut current = A11yNodeIds::default();
+                let doc = bridge
+                    .engine
+                    .accessibility_document(owner.document, &mut current)
+                    .ok()?;
+                let supported = doc.nodes.iter().any(|(id, n)| {
+                    current.resolve(TreeId::ROOT, *id) == Some(A11yNode::Dom(owner))
+                        && n.supports_action(ax::Action::SetTextSelection)
+                });
+                Some(
+                    supported
+                        && [selection.anchor, selection.focus]
+                            .iter()
+                            .all(|p| self.accessibility.ids.same_text_run(p.node, &current)),
+                )
+            })
+        })?;
+        if !valid {
+            return None;
+        }
         let ids = &self.accessibility.ids;
         Some((
             owner,
@@ -223,6 +259,7 @@ impl DocumentRunner<'_> {
         {
             return Ok(());
         }
+        let start = self.accessibility.timings.then(std::time::Instant::now);
         let mut temporary = A11yNodeIds::default();
         let active = self.accessibility.epoch;
         let ids = if active.is_some() {
@@ -363,7 +400,18 @@ impl DocumentRunner<'_> {
             }
         }
         if let Some(epoch) = active {
+            let total = update.nodes.len();
+            let before = self.accessibility.sequence;
             self.accessibility.publish(update, epoch)?;
+            if let Some(start) = start {
+                eprintln!(
+                    "oxreact-accessibility frame={} projection_us={} nodes={} published={}",
+                    tick.sequence,
+                    start.elapsed().as_micros(),
+                    total,
+                    self.accessibility.sequence != before
+                );
+            }
             for realm in &mut self.children {
                 if self.accessibility.documents.contains(&realm.document_id)
                     && !documents.contains(&realm.document_id)
@@ -415,6 +463,11 @@ fn dump(update: &TreeUpdate, live_relevant: &BTreeMap<NodeId, String>) -> Value 
             "labelledBy":links(node.labelled_by()),"describedBy":links(node.described_by()),"controls":links(node.controls()),"activeDescendant":node.active_descendant().map(|n|n.0.to_string()),
             "focusable":node.supports_action(ax::Action::Focus), "url":node.url(),
         });
+        if node.row_index().is_some() || node.row_count().is_some() || node.column_index().is_some()
+        {
+            entry["table"] = json!({"row":node.row_index(),"column":node.column_index(),"rowSpan":node.row_span(),
+                "columnSpan":node.column_span(),"rows":node.row_count(),"columns":node.column_count()});
+        }
         if let Some(selection) = node.text_selection() {
             let position =
                 |p: ax::TextPosition| json!({"run":p.node.0.to_string(),"index":p.character_index});
