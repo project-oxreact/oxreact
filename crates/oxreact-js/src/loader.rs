@@ -65,6 +65,7 @@ pub struct ScriptSources {
     pub(crate) storage_root: Option<std::path::PathBuf>,
     pub(crate) shutdown: crate::DocumentShutdown,
     pub(crate) native: Option<std::sync::Arc<dyn oxreact_types::native::NativeDispatcher>>,
+    pub(crate) error_observers: crate::ScriptErrorObservers,
 }
 
 impl ScriptSources {
@@ -101,7 +102,14 @@ impl ScriptSources {
             storage_root: None,
             shutdown: Default::default(),
             native: None,
+            error_observers: Default::default(),
         }
+    }
+
+    /// Report every uncaught script failure of this document, its frames and
+    /// its workers to `observer`.
+    pub fn add_script_error_observer(&self, observer: Arc<dyn crate::ScriptErrorObserver>) {
+        self.error_observers.add(observer);
     }
 
     /// Expose the app runtime's native modules to the document's JavaScript.
@@ -172,6 +180,7 @@ impl ScriptSources {
             runtime: Arc::clone(&self.runtime),
             dev: self.dev,
             blobs: self.blobs.clone(),
+            error_observers: self.error_observers.clone(),
         }
     }
 }
@@ -184,6 +193,7 @@ pub(crate) struct SharedSources {
     runtime: Arc<RuntimeLookup>,
     dev: bool,
     blobs: crate::BlobRegistry,
+    error_observers: crate::ScriptErrorObservers,
 }
 
 impl From<SharedSources> for ScriptSources {
@@ -204,6 +214,7 @@ impl From<SharedSources> for ScriptSources {
             storage_root: None,
             shutdown: Default::default(),
             native: None,
+            error_observers: shared.error_observers,
         }
     }
 }
@@ -301,6 +312,14 @@ pub(crate) fn install_dev_fetch(scope: &mut PinScope<'_, '_>, fetch: Local<'_, v
 
 pub(crate) fn pack_entry(scope: &mut PinScope<'_, '_>, path: &str) -> EntryResult {
     registry(scope).sources.entry(path)
+}
+
+/// The script error observers of the document or worker this realm belongs to.
+pub(crate) fn error_observers(scope: &PinScope<'_, '_>) -> crate::ScriptErrorObservers {
+    scope
+        .context_slot::<Loader>()
+        .map(|loader| loader.sources.error_observers.clone())
+        .unwrap_or_default()
 }
 
 fn registry<'a>(scope: &'a PinScope<'_, '_>) -> &'a Loader {

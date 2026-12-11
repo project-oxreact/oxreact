@@ -274,17 +274,13 @@ impl TaskLoop {
         let deadline = v8::Number::new(scope, deadline);
         call(scope, begin, &[deadline.into()])?;
         let next = Local::new(scope, &self.next_idle);
-        let mut error = None;
         while scope.get_current_context().get_microtask_queue().is_some()
             && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)
         {
-            let result = call(scope, callback, &[]);
+            crate::errors::call_reporting(scope, callback, &[]);
             scope.perform_microtask_checkpoint();
-            if let Err(failed) = result {
-                error.get_or_insert(failed);
-            }
         }
-        error.map_or(Ok(()), Err)
+        Ok(())
     }
 
     pub(crate) fn has_animation_callbacks(&self, scope: &mut PinScope<'_, '_>) -> bool {
@@ -300,9 +296,7 @@ impl TaskLoop {
         deadline_ms: f64,
         max_tasks: usize,
     ) -> Result<usize, TaskError> {
-        let mut error = None;
-        let count = self.run_ready_with(scope, deadline_ms, max_tasks, &mut collect(&mut error));
-        error.map_or(Ok(count), Err)
+        Ok(self.run_ready_with(scope, deadline_ms, max_tasks, &mut report_failures()))
     }
 
     /// Like `run_ready`, but `invoke` calls each callback and reports its
@@ -362,9 +356,7 @@ impl TaskLoop {
         scope: &mut PinScope<'_, '_>,
         vsync_ms: f64,
     ) -> Result<(), TaskError> {
-        let mut error = None;
-        self.run_animation_with(scope, vsync_ms, &mut collect(&mut error))?;
-        error.map_or(Ok(()), Err)
+        self.run_animation_with(scope, vsync_ms, &mut report_failures())
     }
 
     /// Runs the rAF snapshot, calling each callback through `invoke`.
@@ -392,18 +384,11 @@ impl TaskLoop {
 pub(crate) type Invoke<'a> =
     dyn for<'s> FnMut(&mut PinScope<'s, '_>, Local<'s, Function>, &[Local<'s, Value>]) -> bool + 'a;
 
-/// Calls through `call`, keeping the first failure.
-fn collect(
-    error: &mut Option<TaskError>,
-) -> impl for<'s> FnMut(&mut PinScope<'s, '_>, Local<'s, Function>, &[Local<'s, Value>]) -> bool + '_
-{
-    move |scope, callback, args| match call(scope, callback, args) {
-        Ok(_) => true,
-        Err(failed) => {
-            error.get_or_insert(failed);
-            false
-        }
-    }
+/// Calls a task callback and reports each exception it throws, so a batch
+/// reports every failure and not only the first.
+fn report_failures()
+-> impl for<'s> FnMut(&mut PinScope<'s, '_>, Local<'s, Function>, &[Local<'s, Value>]) -> bool {
+    |scope, callback, args| crate::errors::call_reporting(scope, callback, args).is_some()
 }
 
 fn binding(

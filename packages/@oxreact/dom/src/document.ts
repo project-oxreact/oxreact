@@ -5504,23 +5504,32 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     const view = state.view;
     const host = global.__oxreact as {
       logError?(message: string): void;
+      locateError?(error: unknown): [string, number, number, string];
+      notifyScriptError?(error: unknown, filename: string, lineno: number, colno: number, message: string, defaultPrevented: boolean): void;
       reportScriptError?(error: unknown, filename: string, lineno: number, colno: number, message: string): void;
     } | undefined;
     let reporting = false;
     const report = (error: unknown, filename = "", lineno = 0, colno = 0, reported?: string) => {
+      if (reported === undefined && filename === "" && lineno === 0 && host?.locateError !== undefined) {
+        // An error the page reports itself is located where it was created.
+        try { [filename, lineno, colno, reported] = host.locateError(error); } catch { /* a retired frame has no host */ }
+      }
       const details = typeof error === "object" && error !== null ? error as Error : undefined;
-      const message = reported ?? (typeof details?.message === "string" ? details.message : String(error));
-      const console = global.console as { error(error: unknown): void } | undefined;
+      const message = reported ?? `Uncaught ${typeof details?.message === "string" ? `${details.name ?? "Error"}: ${details.message}` : String(error)}`;
       const log = () => {
-        host?.logError?.(typeof details?.stack === "string" ? details.stack : message);
-        console?.error(error);
+        const text = typeof details?.stack === "string" ? `Uncaught ${details.stack}` : message;
+        host?.logError?.(text);
+        (global.console as { error(error: unknown): void } | undefined)?.error(error);
       };
       if (reporting) { log(); return; }
       reporting = true;
+      let prevented = false;
       try {
         const event = new ErrorEvent("error", { cancelable: true, error, message, filename, lineno, colno });
-        if (dispatchTrustedEvent(view, event)) log();
+        prevented = !dispatchTrustedEvent(view, event);
+        if (!prevented) log();
       } finally { reporting = false; }
+      try { host?.notifyScriptError?.(error, filename, lineno, colno, message, prevented); } catch { /* a retired frame has no host */ }
     };
     if (host !== undefined) host.reportScriptError = report;
     global.reportError ??= function reportError(error: unknown) {

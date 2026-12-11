@@ -87,8 +87,9 @@ fn fake_clock_drives_task_turns_microtasks_and_frames() {
     assert_eq!(runtime.next_timer_deadline(scope), None);
 
     read_fixture(scope, fixture, "seedFailures");
-    let error = runtime.run_frame(scope, 19.0, 20.0, 10).unwrap_err();
-    assert!(error.to_string().contains("timer error"));
+    // A callback that throws is reported where it ran and does not stop the
+    // turn: the callbacks after it, and the frame's, still run.
+    runtime.run_frame(scope, 19.0, 20.0, 10).unwrap();
     assert_eq!(
         read_fixture(scope, fixture, "drain"),
         "throwing task microtask|timer after error|frame after error"

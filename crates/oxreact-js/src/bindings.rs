@@ -270,6 +270,14 @@ pub(crate) fn install(
         ("selectDetached", v8::Function::new(scope, select_detached)),
         ("measureText", v8::Function::new(scope, measure_text)),
         ("logError", v8::Function::new(scope, log_error)),
+        (
+            "locateError",
+            v8::Function::new(scope, crate::errors::locate_error),
+        ),
+        (
+            "notifyScriptError",
+            v8::Function::new(scope, crate::errors::notify_script_error),
+        ),
     ] {
         set(scope, host, name, callback?.into())?;
     }

@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: MIT
+
+//! The one place a script failure is classified as reportable.
+//!
+//! Every uncaught exception in a document, a frame or a worker ends here: a
+//! task callback that threw, `reportError`, a listener that threw, a script's
+//! top level, or an exception that reached the top of a V8 call with no
+//! handler (a `queueMicrotask` callback). The page's `error` listeners run
+//! first. Then each registered [`ScriptErrorObserver`] sees the failure once,
+//! with the original value, while it is still in the context it came from.
+//!
+//! This follows Blink: a failure that an `error` listener cancels is not
+//! logged to the console or sent to the inspector, so observers receive
+//! `default_prevented` and decide for themselves.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+
+use v8::{Function, Local, Message, Object, PinScope, Value};
+
+use crate::bindings::{get, string};
+
+/// What kind of failure was reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptErrorKind {
+    /// An exception nothing caught.
+    Uncaught,
+    /// A promise rejected with no handler.
+    UnhandledRejection,
+}
+
+/// Where the failure happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorRealm {
+    /// A window's isolate, including its same-origin frames.
+    Window,
+    /// A dedicated worker.
+    Worker,
+}
+
+/// One reported failure.
+#[derive(Debug)]
+pub struct ScriptError<'a, 's> {
+    /// Identifies the report, so a later revocation can name it.
+    pub id: u64,
+    pub kind: ScriptErrorKind,
+    pub realm: ErrorRealm,
+    /// The thrown value, or the rejection reason.
+    pub value: Local<'s, Value>,
+    /// V8's message for the failure, when it has one.
+    pub message: Option<Local<'s, Message>>,
+    /// Script URL, or empty when unknown.
+    pub filename: &'a str,
+    /// 1-based, or 0 when unknown.
+    pub line: u32,
+    /// 1-based, or 0 when unknown.
+    pub column: u32,
+    /// The text of `ErrorEvent.message`, such as `Uncaught Error: x`.
+    pub text: &'a str,
+    /// Whether an `error` listener called `preventDefault()`.
+    pub default_prevented: bool,
+}
+
+/// Receives every reported script failure of the isolates it is registered with.
+pub trait ScriptErrorObserver: Send + Sync {
+    /// Called once per failure, on the thread that owns the isolate.
+    fn reported<'s>(&self, scope: &mut PinScope<'s, '_>, error: &ScriptError<'_, 's>);
+
+    /// A promise reported as an unhandled rejection later got a handler.
+    fn rejection_handled(&self, _scope: &mut PinScope<'_, '_>, _id: u64) {}
+}
+
+/// The observers shared by a document, its frames and its workers.
+#[derive(Clone, Default)]
+pub struct ScriptErrorObservers(Arc<RwLock<Vec<Arc<dyn ScriptErrorObserver>>>>);
+
+impl ScriptErrorObservers {
+    pub fn add(&self, observer: Arc<dyn ScriptErrorObserver>) {
+        self.0.write().unwrap().push(observer);
+    }
+
+    fn snapshot(&self) -> Vec<Arc<dyn ScriptErrorObserver>> {
+        self.0.read().unwrap().clone()
+    }
+}
+
+impl std::fmt::Debug for ScriptErrorObservers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptErrorObservers")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a failure is attributed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Location {
+    pub filename: String,
+    pub line: u32,
+    pub column: u32,
+    pub text: String,
+}
+
+/// Chromium locates an Error where it was created, and any other thrown value
+/// where it was thrown.
+pub(crate) fn locate<'s>(
+    scope: &mut PinScope<'s, '_>,
+    exception: Local<'s, Value>,
+    message: Option<Local<'s, Message>>,
+) -> (Location, Local<'s, Message>) {
+    let message = match message {
+        Some(message) if !exception.is_native_error() => message,
+        _ => v8::Exception::create_message(scope, exception),
+    };
+    let filename = message
+        .get_script_resource_name(scope)
+        .filter(|name| name.is_string())
+        .map(|name| name.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    let line = message.get_line_number(scope).unwrap_or_default();
+    let column = if line == 0 {
+        0
+    } else {
+        message.get_start_column() + 1
+    };
+    let text = message.get(scope).to_rust_string_lossy(scope);
+    let location = Location {
+        filename,
+        line: u32::try_from(line).unwrap_or(u32::MAX),
+        column: u32::try_from(column).unwrap_or(u32::MAX),
+        text,
+    };
+    (location, message)
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Tells the observers of this isolate about a failure.
+pub(crate) fn notify<'s>(
+    scope: &mut PinScope<'s, '_>,
+    kind: ScriptErrorKind,
+    realm: ErrorRealm,
+    value: Local<'s, Value>,
+    message: Option<Local<'s, Message>>,
+    location: &Location,
+    default_prevented: bool,
+) {
+    let observers = crate::loader::error_observers(scope).snapshot();
+    if observers.is_empty() {
+        return;
+    }
+    let error = ScriptError {
+        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        kind,
+        realm,
+        value,
+        message,
+        filename: &location.filename,
+        line: location.line,
+        column: location.column,
+        text: &location.text,
+        default_prevented,
+    };
+    for observer in observers {
+        observer.reported(scope, &error);
+    }
+}
+
+/// Reports an exception a native caller caught from a task: the document's JS
+/// fires `error` at the window and then calls back into [`notify_script_error`].
+pub(crate) fn report_caught<'s>(
+    scope: &mut PinScope<'s, '_>,
+    exception: Local<'s, Value>,
+    message: Option<Local<'s, Message>>,
+) {
+    if scope.is_execution_terminating() {
+        return;
+    }
+    if crate::worker::in_worker(scope) {
+        crate::worker::report_exception(scope, exception, message);
+        return;
+    }
+    let (location, message) = locate(scope, exception, message);
+    let global = scope.get_current_context().global(scope);
+    let report = get(scope, global, "__oxreact")
+        .and_then(|host| Local::<Object>::try_from(host).ok())
+        .and_then(|host| get(scope, host, "reportScriptError"))
+        .and_then(|report| Local::<Function>::try_from(report).ok());
+    let Some(report) = report else {
+        notify(
+            scope,
+            ScriptErrorKind::Uncaught,
+            ErrorRealm::Window,
+            exception,
+            Some(message),
+            &location,
+            false,
+        );
+        return;
+    };
+    let (Some(filename), Some(text)) = (
+        v8::String::new(scope, &location.filename),
+        v8::String::new(scope, &location.text),
+    ) else {
+        return;
+    };
+    let line = v8::Integer::new_from_unsigned(scope, location.line);
+    let column = v8::Integer::new_from_unsigned(scope, location.column);
+    let receiver = global.into();
+    v8::tc_scope!(let scope, scope);
+    let _ = report.call(
+        scope,
+        receiver,
+        &[
+            exception,
+            filename.into(),
+            line.into(),
+            column.into(),
+            text.into(),
+        ],
+    );
+}
+
+/// Calls `function`; an exception it throws is reported, not returned.
+pub(crate) fn call_reporting<'s>(
+    scope: &mut PinScope<'s, '_>,
+    function: Local<'s, Function>,
+    args: &[Local<'s, Value>],
+) -> Option<Local<'s, Value>> {
+    let receiver = scope.get_current_context().global(scope);
+    let failure = {
+        v8::tc_scope!(let scope, scope);
+        match function.call(scope, receiver.into(), args) {
+            Some(value) => return Some(value),
+            None => (scope.exception(), scope.message()),
+        }
+    };
+    if let (Some(exception), message) = failure {
+        report_caught(scope, exception, message);
+    }
+    None
+}
+
+/// `host.locateError(error)`: `[filename, line, column, text]` for an error
+/// the page reports itself, as `reportError` does.
+pub(crate) fn locate_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut result: v8::ReturnValue<'_>,
+) {
+    let (location, _) = locate(scope, args.get(0), None);
+    let (Some(filename), Some(text)) = (
+        v8::String::new(scope, &location.filename),
+        v8::String::new(scope, &location.text),
+    ) else {
+        return;
+    };
+    let line = v8::Integer::new_from_unsigned(scope, location.line);
+    let column = v8::Integer::new_from_unsigned(scope, location.column);
+    let values = v8::Array::new_with_elements(
+        scope,
+        &[filename.into(), line.into(), column.into(), text.into()],
+    );
+    result.set(values.into());
+}
+
+/// `host.notifyScriptError(error, filename, line, column, text, defaultPrevented)`,
+/// called by the document's `report` after `error` listeners ran.
+pub(crate) fn notify_script_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _: v8::ReturnValue<'_>,
+) {
+    let location = Location {
+        filename: string(scope, args.get(1)).unwrap_or_default(),
+        line: args.get(2).uint32_value(scope).unwrap_or_default(),
+        column: args.get(3).uint32_value(scope).unwrap_or_default(),
+        text: string(scope, args.get(4)).unwrap_or_default(),
+    };
+    notify(
+        scope,
+        ScriptErrorKind::Uncaught,
+        ErrorRealm::Window,
+        args.get(0),
+        None,
+        &location,
+        args.get(5).is_true(),
+    );
+}
+
+/// Installs the listener for exceptions that reach the top of a V8 call.
+pub(crate) fn install_isolate(isolate: &mut v8::Isolate) {
+    isolate.add_message_listener_with_error_level(on_message, v8::MessageErrorLevel::ERROR);
+}
+
+unsafe extern "C" fn on_message(message: Local<Message>, exception: Local<Value>) {
+    // SAFETY: V8 calls the listener on the isolate's thread with its message.
+    v8::callback_scope!(unsafe scope, message);
+    if scope.is_execution_terminating() {
+        return;
+    }
+    report_caught(scope, exception, Some(message));
+}

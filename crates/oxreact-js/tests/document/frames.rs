@@ -129,7 +129,7 @@ fn navigate_frame_documents_in_parser_order_and_cancel_replaced_loads() {
         r#"[true,true,12,true,null,"about:srcdoc","http://oxreact.invalid/preview/"]"#);
     assert_eq!(
         runner.eval("let reported; proxy.onerror = message => { reported = message; return true }; proxy.reportError(new Error('after navigation')); reported").unwrap(),
-        r#""after navigation""#
+        r#""Uncaught Error: after navigation""#
     );
     runner.eval("f.src = '/served/page.html'; f.removeAttribute('srcdoc'); f.srcdoc = 'superseded'; f.removeAttribute('srcdoc')").unwrap();
     network_tests::await_result(&mut runner, "events.length > 6 ? true : null");

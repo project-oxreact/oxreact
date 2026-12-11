@@ -1469,7 +1469,7 @@ impl Realm {
                     v8::PromiseState::Pending => break,
                     v8::PromiseState::Rejected => {
                         let error = promise.result(scope);
-                        report(scope, error);
+                        report(scope, error, None);
                     }
                     v8::PromiseState::Fulfilled => {}
                 }
@@ -1545,9 +1545,7 @@ impl Realm {
                 break;
             };
             let dispatch = Local::new(scope, &self.network);
-            if let Err(error) = call(scope, dispatch, &[event]) {
-                report_message(scope, &error.to_string());
-            }
+            crate::errors::call_reporting(scope, dispatch, &[event]);
             self.tasks.checkpoint_after_startup(scope);
             if (self.clock)() >= deadline {
                 break;
@@ -1559,9 +1557,7 @@ impl Realm {
                 let Some(message) = native::next(scope) else {
                     break;
                 };
-                if let Err(error) = call(scope, dispatch, &[message]) {
-                    report_message(scope, &error.to_string());
-                }
+                crate::errors::call_reporting(scope, dispatch, &[message]);
                 self.tasks.checkpoint_after_startup(scope);
                 if (self.clock)() >= deadline {
                     break;
@@ -1577,9 +1573,7 @@ impl Realm {
                 let Some(packet) = worker::next(scope) else {
                     break;
                 };
-                if let Err(error) = call(scope, dispatch, &[packet]) {
-                    report_message(scope, &error.to_string());
-                }
+                crate::errors::call_reporting(scope, dispatch, &[packet]);
                 self.tasks.checkpoint_after_startup(scope);
                 if (self.clock)() >= deadline {
                     break;
@@ -1927,11 +1921,14 @@ fn execute_script(
                 }),
                 None,
             ),
-            None => (None, scope.exception()),
+            None => (
+                None,
+                scope.exception().map(|error| (error, scope.message())),
+            ),
         }
     };
-    if let Some(error) = error {
-        report(scope, error);
+    if let Some((error, message)) = error {
+        report(scope, error, message);
     }
     pending
 }
@@ -1940,44 +1937,32 @@ fn report_message(scope: &mut PinScope<'_, '_>, message: &str) {
     if scope.is_execution_terminating() {
         return;
     }
-    if let Some(message) = v8::String::new(scope, message) {
-        let error = v8::Exception::error(scope, message);
-        let global = scope.get_current_context().global(scope);
-        if let Ok(report) = function(scope, global, "reportError") {
-            let _ = call(scope, report, &[error]);
-        }
-    }
-}
-
-fn report<'s>(scope: &mut PinScope<'s, '_>, error: Local<'s, Value>) {
-    if scope.is_execution_terminating() {
+    let (Some(text), Some(empty)) = (v8::String::new(scope, message), v8::String::new(scope, ""))
+    else {
         return;
-    }
+    };
+    let error = v8::Exception::error(scope, text);
+    let zero = v8::Integer::new_from_unsigned(scope, 0);
     let global = scope.get_current_context().global(scope);
     if let Some(host) =
         get(scope, global, "__oxreact").and_then(|host| Local::<Object>::try_from(host).ok())
         && let Ok(report) = function(scope, host, "reportScriptError")
     {
-        let message = v8::Exception::create_message(scope, error);
-        let source = message
-            .get_script_resource_name(scope)
-            .filter(|value| value.is_string())
-            .unwrap_or_else(|| v8::String::empty(scope).into());
-        let line = message.get_line_number(scope).unwrap_or_default();
-        let column = if line == 0 {
-            0
-        } else {
-            message.get_start_column() + 1
-        };
-        let line = v8::Integer::new_from_unsigned(scope, line as u32);
-        let column = v8::Integer::new_from_unsigned(scope, column as u32);
-        let text = message.get(scope);
-        let _ = call(
+        // A failure of the runtime's own: `message` is its whole text.
+        crate::errors::call_reporting(
             scope,
             report,
-            &[error, source, line.into(), column.into(), text.into()],
+            &[error, empty.into(), zero.into(), zero.into(), text.into()],
         );
     }
+}
+
+fn report<'s>(
+    scope: &mut PinScope<'s, '_>,
+    error: Local<'s, Value>,
+    message: Option<Local<'s, v8::Message>>,
+) {
+    crate::errors::report_caught(scope, error, message);
 }
 
 pub(crate) fn runtime_module<'s>(
