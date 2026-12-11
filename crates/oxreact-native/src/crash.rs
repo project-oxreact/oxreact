@@ -184,7 +184,7 @@ impl CrashReports {
                 ids.push((key, id.to_owned()));
             }
         }
-        ids.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        ids.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
         Ok(ids.into_iter().map(|(_, id)| id).collect())
     }
     fn read(&self, id: &str) -> io::Result<Option<CrashReport>> {
@@ -433,6 +433,20 @@ pub fn mark_recovered(id: Option<String>) {
     }
 }
 
+/// Exercise the real panic hook on a test-control-selected thread. Exit during
+/// the unwind so a pool's catch boundary cannot keep the fixture alive.
+#[doc(hidden)]
+pub fn panic_for_test() -> ! {
+    struct Exit;
+    impl Drop for Exit {
+        fn drop(&mut self) {
+            std::process::exit(101)
+        }
+    }
+    let _exit = Exit;
+    panic!("panic requested by test control");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,18 +536,4 @@ mod tests {
         assert!(!dump.exists());
         assert_eq!(store.pending().unwrap().len(), COUNT - 1);
     }
-}
-
-/// Exercise the real panic hook on a test-control-selected thread. Exit during
-/// the unwind so a pool's catch boundary cannot keep the fixture alive.
-#[doc(hidden)]
-pub fn panic_for_test() -> ! {
-    struct Exit;
-    impl Drop for Exit {
-        fn drop(&mut self) {
-            std::process::exit(101)
-        }
-    }
-    let _exit = Exit;
-    panic!("panic requested by test control");
 }
