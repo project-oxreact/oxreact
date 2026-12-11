@@ -240,3 +240,41 @@ test("showPopover({ source }) names the invoker in the events", async () => {
   assert.deepEqual(seen, [button, button]);
   assert.throws(() => popover.showPopover({ source: {} }), TypeError);
 });
+
+test("showModal hides the auto and hint popovers, not the manual ones", () => {
+  const { make, document, log, watch } = page();
+  const auto = make({ popover: "auto" });
+  const hint = make({ popover: "hint" });
+  const manual = make({ popover: "manual" });
+  const dialog = make({}, document.body, "dialog");
+  for (const [name, element] of [["auto", auto], ["hint", hint], ["manual", manual]]) watch(element, name);
+  auto.showPopover();
+  manual.showPopover();
+  hint.showPopover();
+  log.length = 0;
+  dialog.showModal();
+  assert.equal(dialog.open, true);
+  assert.deepEqual(log.filter(entry => entry.includes("beforetoggle")).sort(), ["auto:beforetoggle:open>closed", "hint:beforetoggle:open>closed"]);
+  assert.equal(manual.togglePopover(), false, "the manual popover was still showing");
+});
+
+test("a dialog is a modal or a popover, not both at once", () => {
+  const { make, document } = page();
+  const shown = make({ popover: "auto" }, document.body, "dialog");
+  shown.showPopover();
+  assert.throws(() => shown.showModal(), { name: "InvalidStateError" });
+  shown.hidePopover();
+  shown.showModal();
+  assert.throws(() => shown.showPopover(), { name: "InvalidStateError" });
+  assert.throws(() => shown.togglePopover(), { name: "InvalidStateError" });
+  assert.doesNotThrow(() => shown.hidePopover());
+  assert.equal(shown.open, true);
+  shown.close();
+  shown.showPopover();
+  assert.throws(() => shown.showModal(), { name: "InvalidStateError" }, "showing as a popover again");
+
+  const plain = make({ popover: "manual" }, document.body, "dialog");
+  plain.show();
+  assert.doesNotThrow(() => plain.showPopover(), "a non-modal open dialog can also be a popover");
+  assert.equal(plain.togglePopover(), false);
+});

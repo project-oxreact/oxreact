@@ -16,7 +16,7 @@
 // `commandfor` invokers, no `popover` on SVG elements.
 
 import {
-  Document, Element, flatTreeParent, focus, focusable, focusedElement, HTMLButtonElement, HTMLElement, HTMLInputElement, implementsNode,
+  Document, Element, flatTreeParent, focus, focusable, focusedElement, HTMLButtonElement, HTMLDialogElement, HTMLElement, HTMLInputElement, implementsNode, isModalDialog,
   Node, popoverHooks, queueDocumentTask, ShadowRoot, shadowIncludingContains, stateOn,
 } from "./document.js";
 import { dispatchTrustedEvent, DOMException, ToggleEvent } from "./events.js";
@@ -94,6 +94,10 @@ function valid(element: HTMLElement, expectedShowing: boolean, throwExceptions: 
   }
   if (expectedDocument !== null && element.ownerDocument !== expectedDocument) {
     if (throwExceptions) fail("InvalidStateError", "Invalid when the document changes while showing or hiding a popover element.");
+    return false;
+  }
+  if (isModalDialog(element)) {
+    if (throwExceptions) fail("InvalidStateError", "The element is a modal dialog, which is already in the top layer.");
     return false;
   }
   return true;
@@ -329,6 +333,12 @@ popoverHooks.removed = (document: Document, node: Node): void => {
       state.toggle = null;
     }
   }
+};
+
+popoverHooks.modalOpening = (dialog: HTMLDialogElement): void => {
+  if (states.get(dialog)?.showing) fail("InvalidStateError", "The dialog is showing as a popover and cannot be opened as a modal.");
+  // Everything the modal could be dismissed by light dismiss closes first; manual popovers stay.
+  hideAllUntil(dialog.ownerDocument, true, true);
 };
 
 popoverHooks.closeRequest = (document: Document): void => {
