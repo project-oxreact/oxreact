@@ -224,7 +224,7 @@ for (const report of await crashReporter.pending()) {
 }
 ```
 
-`pending()` returns earlier runs' reports, newest first. Each version-1 JSON file includes the app and runtime identity, process uptime, thread, failure location and stack, known window, annotations and recovery status. Stack addresses and the executable build ID help resolve stripped frames if you retain symbols for your build. Oxreact 0.6 does not publish symbol files.
+`pending()` returns earlier runs' reports, newest first. Each version-1 JSON file includes the app and runtime identity, process uptime, thread, failure location and stack, known window, annotations and recovery status. Stack addresses and the executable build ID help resolve stripped frames if you retain symbols for your build. If symbol lookup exceeds one second, the runtime saves the report with an availability message in the stack field. Oxreact 0.6 does not publish symbol files.
 
 The store keeps the newest 20 reports and limits each JSON file to 64 KiB. `directory()` gives its path, or `null` when unavailable. `acknowledge()` accepts one ID or an array. Clear an annotation with `setExtra(key, null)`. Keep credentials and personal information out of annotations. Ask for the user's consent before sending crash data.
 
