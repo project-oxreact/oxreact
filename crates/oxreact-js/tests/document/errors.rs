@@ -435,3 +435,29 @@ fn a_handler_added_during_another_rejections_event_stops_its_report() {
         "observers are not told about the handled one either"
     );
 }
+
+#[test]
+fn reporting_a_rejection_does_not_run_the_reasons_to_string() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.conversions = 0;
+            addEventListener("unhandledrejection", e => e.preventDefault());
+            Promise.reject({ toString() { ++conversions; return "custom reason"; } });
+            Promise.reject(Object.assign(new Error("boxed"), { toString() { ++conversions; return "custom error"; } }));
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("conversions").unwrap(), "0");
+    let mut texts = recorder.texts();
+    texts.sort_unstable();
+    assert_eq!(
+        texts,
+        [
+            "Uncaught (in promise) Error: boxed",
+            "Uncaught (in promise) [object Object]"
+        ]
+    );
+}

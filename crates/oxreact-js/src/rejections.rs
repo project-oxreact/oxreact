@@ -204,10 +204,12 @@ fn fire(
         .is_none_or(|proceed| proceed.is_true())
 }
 
-/// `String(reason)` as far as it can be computed without throwing.
+/// The reason as V8 prints it without running the page's code: `String(reason)`
+/// for a primitive, `Error: message` for an Error and `[object Object]` for
+/// an object, whatever `toString` the page gave it.
 fn describe(scope: &mut PinScope<'_, '_>, reason: Local<'_, Value>) -> String {
     v8::tc_scope!(let scope, scope);
-    reason.to_string(scope).map_or_else(
+    reason.to_detail_string(scope).map_or_else(
         || "[object]".into(),
         |text| text.to_rust_string_lossy(scope),
     )
