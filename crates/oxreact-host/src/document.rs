@@ -466,6 +466,10 @@ pub(crate) fn run_packed(
             pipeline.painter.child_painters(),
         )
     });
+    let window_context = runtime
+        .document
+        .as_ref()
+        .map(|window| Arc::clone(&window.context));
     let mut runner = match runner(
         &pack,
         pipeline.painter,
@@ -498,6 +502,14 @@ pub(crate) fn run_packed(
     #[cfg(target_os = "linux")]
     if let Some((activate, resources, painter)) = menu_services {
         runner.enable_window_menu(move || menu_document(&resources, &painter), activate);
+    }
+    if let Some(window) = window_context {
+        let tasks = wake_tasks.clone();
+        if let Some(publish) = window.connect_accessibility(Box::new(move |request| {
+            let _ = tasks.send(DocumentTask::Accessibility(request));
+        })) {
+            runner.set_accessibility_sink(publish);
+        }
     }
     runner.set_network_wakeup(wake_tasks);
     if let Err(error) = runner.frame(initial.tick) {
