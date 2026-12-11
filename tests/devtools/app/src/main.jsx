@@ -37,6 +37,12 @@ function FramedContent() {
   return <div id="framed" style={{ padding: 6, margin: 4, background: "#fc6" }}>in a frame</div>;
 }
 
+// Reads layout while rendering, after the click handler changed the DOM.
+function Measure() {
+  const height = document.getElementById("box").offsetHeight;
+  return <p id="measured">box is {height}px</p>;
+}
+
 function Heavy({ round }) {
   busy(12);
   return <p id="heavy-output">heavy {round}</p>;
@@ -61,6 +67,7 @@ function Framed() {
 function App() {
   const [count, setCount] = useState(0);
   const [round, setRound] = useState(0);
+  const [measure, setMeasure] = useState(false);
   return (
     <Theme.Provider value="dark">
       <h1 id="title">Fixture</h1>
@@ -71,6 +78,17 @@ function App() {
       <Scroller />
       <button id="heavy" onClick={() => setRound((value) => value + 1)}>heavy</button>
       <button id="open-window" onClick={() => { window.__opened = String(window.open("/", "aux") !== null); }}>open</button>
+      <button
+        id="measure"
+        onClick={() => {
+          // A DOM write, then a render that reads layout: a forced layout in render.
+          document.getElementById("box").style.width = "240px";
+          setMeasure(true);
+        }}
+      >
+        measure
+      </button>
+      {measure && <Measure />}
       <Heavy round={round} />
       <Framed />
     </Theme.Provider>

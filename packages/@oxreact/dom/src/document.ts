@@ -5697,7 +5697,12 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
         if (willNotify && host?.mirrorReportedError) host.mirrorReportedError(error);
         else (global.console as { error(error: unknown): void } | undefined)?.error(error);
       };
-      if (reporting) { log(false); return; }
+      const notify = (prevented: boolean) => {
+        try { host?.notifyScriptError?.(error, filename, lineno, colno, message, prevented); } catch { /* a retired frame has no host */ }
+      };
+      // A failure while an error is being reported fires no event, but the
+      // observers (the debugger, native modules) still hear it.
+      if (reporting) { log(false); notify(false); return; }
       reporting = true;
       let prevented = false;
       try {
@@ -5705,7 +5710,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
         prevented = !dispatchTrustedEvent(view, event);
         if (!prevented) log(true);
       } finally { reporting = false; }
-      try { host?.notifyScriptError?.(error, filename, lineno, colno, message, prevented); } catch { /* a retired frame has no host */ }
+      notify(prevented);
     };
     if (host !== undefined) host.reportScriptError = report;
     host?.setRejectionDispatcher?.((type, promise, reason, text) => {
