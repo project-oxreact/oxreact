@@ -3098,6 +3098,19 @@ export function setAccessibleValue(target: Element, value: string | number, time
   dispatchTrustedEvent(target, new Event("change", { bubbles: true }), time);
 }
 
+export function setAccessibleSelection(target: Element, offsets: unknown, time: number): boolean {
+  if (!textControl(target) || !Array.isArray(offsets) || offsets.length !== 2) return false;
+  const [anchor, extent] = offsets;
+  const valid = (offset: unknown): offset is number =>
+    typeof offset === "number" && Number.isInteger(offset) && offset >= 0 && offset <= target.value.length;
+  if (!valid(anchor) || !valid(extent)) return false;
+  const document = target.ownerDocument;
+  // Chromium exposes the new selection to synchronous focus listeners.
+  setTextSelection(target, Math.min(anchor, extent), Math.max(anchor, extent), anchor > extent ? "backward" : "forward");
+  focus(document, target, false, time);
+  return target.isConnected && focusedElement(document, false) === target;
+}
+
 export function replaceAccessibleText(target: Element, value: string, time: number): void {
   if (!textControl(target) || target.readOnly || disabledControl(target) || target.getAttribute("aria-readonly") === "true") return;
   const document = target.ownerDocument;

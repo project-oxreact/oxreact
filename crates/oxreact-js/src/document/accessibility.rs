@@ -13,6 +13,15 @@ impl DocumentRunner<'_> {
         match request {
             A11yRequest::Activate { epoch } => self.activate_accessibility(epoch),
             A11yRequest::Deactivate { epoch } => self.deactivate_accessibility(epoch),
+            A11yRequest::Action { epoch, request }
+                if request.action == Action::SetTextSelection =>
+            {
+                if let Some((field, anchor, focus)) =
+                    self.resolve_accessibility_selection(epoch, &request)
+                {
+                    self.dispatch_dom_action(field, &request, Some((anchor, focus)))?;
+                }
+            }
             A11yRequest::Action { epoch, request } => {
                 if let Some(target) = self.resolve_accessibility_action(epoch, &request) {
                     self.dispatch_accessibility_action(target, &request)?;
@@ -31,6 +40,15 @@ impl DocumentRunner<'_> {
         let A11yNode::Dom(target) = target else {
             return Ok(());
         };
+        self.dispatch_dom_action(target, request, None)
+    }
+
+    fn dispatch_dom_action(
+        &mut self,
+        target: oxreact_types::DocumentNode,
+        request: &ActionRequest,
+        selection: Option<(u32, u32)>,
+    ) -> Result<(), DocumentError> {
         let method = match (request.action, &request.data) {
             (Action::ScrollIntoView, None | Some(ActionData::ScrollHint(_))) => "scrollIntoView",
             (Action::ScrollUp, None | Some(ActionData::ScrollUnit(_))) => "scrollUp",
@@ -54,6 +72,7 @@ impl DocumentRunner<'_> {
             (Action::Decrement, None) => "decrement",
             (Action::Click, None) => "click",
             (Action::Focus, None) => "focus",
+            (Action::SetTextSelection, Some(ActionData::SetTextSelection(_))) => "setTextSelection",
             (Action::Blur, None) => "blur",
             (Action::SetValue, Some(ActionData::Value(_))) => "setValue",
             (Action::SetValue, Some(ActionData::NumericValue(value))) if value.is_finite() => {
@@ -107,6 +126,14 @@ impl DocumentRunner<'_> {
                     let x = v8::Number::new(scope, x);
                     let y = v8::Number::new(scope, y);
                     v8::Array::new_with_elements(scope, &[x.into(), y.into()]).into()
+                }
+                Some(ActionData::SetTextSelection(_)) => {
+                    let Some((anchor, focus)) = selection else {
+                        return Ok(false);
+                    };
+                    let anchor = v8::Integer::new_from_unsigned(scope, anchor);
+                    let focus = v8::Integer::new_from_unsigned(scope, focus);
+                    v8::Array::new_with_elements(scope, &[anchor.into(), focus.into()]).into()
                 }
                 Some(ActionData::ScrollHint(hint)) => v8::String::new(
                     scope,
