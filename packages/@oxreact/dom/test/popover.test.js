@@ -383,3 +383,42 @@ test("popovertarget buttons in a disabled fieldset do not invoke, except inside 
   fieldset.removeAttribute("disabled");
   assert.equal(invokes(button), true, "enabled again");
 });
+
+test("removing a showing auto popover hides the popovers nested above it, without events", async () => {
+  const { make, document, log, watch, later } = page();
+  for (const childType of ["auto", "hint"]) {
+    const parent = make({ popover: "auto" });
+    const invoker = make({}, parent, "button");
+    const child = make({ popover: childType });
+    const unrelated = make({ popover: "manual" });
+    parent.showPopover();
+    child.showPopover({ source: invoker });
+    unrelated.showPopover();
+    await later();
+    log.length = 0;
+    watch(parent, "parent");
+    watch(child, "child");
+    parent.remove();
+    // `hidePopover()` on a hidden popover is nothing, and on a showing one it would have events.
+    child.hidePopover();
+    await later();
+    assert.deepEqual(log, [], `${childType}: no toggle events for either`);
+    document.body.append(parent);
+    assert.doesNotThrow(() => child.showPopover(), `${childType}: the child can be shown again`);
+    assert.equal(unrelated.togglePopover(), false, `${childType}: an unrelated manual popover kept showing`);
+    child.hidePopover();
+    parent.hidePopover();
+    log.length = 0;
+  }
+});
+
+test("removing a showing auto child leaves its parent showing", () => {
+  const { make } = page();
+  const parent = make({ popover: "auto" });
+  const invoker = make({}, parent, "button");
+  const child = make({ popover: "auto" });
+  parent.showPopover();
+  child.showPopover({ source: invoker });
+  child.remove();
+  assert.equal(parent.togglePopover(), false, "the parent was still showing");
+});

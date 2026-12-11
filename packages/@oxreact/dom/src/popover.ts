@@ -329,6 +329,8 @@ popoverHooks.removed = (document: Document, node: Node): void => {
     // A removed popover hides without events or focus changes, as in browsers.
     const state = stateOf(popover);
     if (state.showing) {
+      // What is stacked above it was opened from it, so it goes too, as hiding does.
+      const above = stackedAbove(popover);
       state.showing = false;
       state.invoker = null;
       state.previousFocus = null;
@@ -336,9 +338,23 @@ popoverHooks.removed = (document: Document, node: Node): void => {
       forget(popover);
       if (state.toggle !== null) state.toggle.cancelled = true;
       state.toggle = null;
+      for (const nested of above) {
+        if (!stateOf(nested).showing || shadowIncludingContains(node, nested)) continue;
+        hide(nested, false, false, false, null, null);
+      }
     }
   }
 };
+
+/** The showing popovers above this one: hints above autos, and later ones above earlier. */
+function stackedAbove(popover: HTMLElement): HTMLElement[] {
+  const popovers = popoversOf(popover.ownerDocument);
+  const type = stateOf(popover).type;
+  const index = (type === "auto" ? popovers.auto : popovers.hint).indexOf(popover);
+  if (index === -1) return [];
+  if (type === "auto") return [...popovers.auto.slice(index + 1), ...popovers.hint];
+  return popovers.hint.slice(index + 1);
+}
 
 popoverHooks.modalOpening = (dialog: HTMLDialogElement): void => {
   if (states.get(dialog)?.showing) fail("InvalidStateError", "The dialog is showing as a popover and cannot be opened as a modal.");

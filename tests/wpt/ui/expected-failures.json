@@ -329,8 +329,6 @@
     "html/semantics/popovers/popover-overlay.html::dialog.showPopover() should put popover dialog in top layer": "The `overlay` CSS property is not implemented.",
     "html/semantics/popovers/popover-overlay.html::div.showPopover() should put popover div in top layer": "The `overlay` CSS property is not implemented.",
     "html/semantics/popovers/popover-removal-2.html::Moving popover between documents shouldn't cause issues": "Open, not yet investigated: Cannot read properties of null (reading 'querySelector')",
-    "html/semantics/popovers/popover-removal-hides.html::Removing a showing popover=auto hides its popover=auto child": "Removing a showing auto popover leaves its nested auto popover showing.",
-    "html/semantics/popovers/popover-removal-hides.html::Removing a showing popover=auto hides its popover=hint child": "Removing a showing auto popover leaves its nested hint popover showing.",
     "html/semantics/popovers/popover-remove-attribute-during-focusing-steps.html::Remove popover attribute during the popover focusing steps": "Open, not yet investigated: assert_equals: two toggle events should be dispatched expected 2 but got 1",
     "html/semantics/popovers/popover-self-invoke.html::touch on a popover button that is its own target should open it.": "test-control input has no touch pointer, so touch actions cannot be sent.",
     "html/semantics/popovers/popover-shadow-dom.html::Popover ancestor relationships are within a root, not within the document": "Declarative shadow DOM (`<template shadowrootmode>`) is not implemented, so the page's shadow root is null.",
