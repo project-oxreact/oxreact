@@ -120,6 +120,17 @@ struct DevArgs {
     /// because the DOM just changed, with both code sites
     #[arg(long = "forced-layout")]
     forced_layout: bool,
+    /// Connect React DevTools: run `npx react-devtools` (the same version as
+    /// react-devtools-core, installed in the app) and give HOST:PORT only if
+    /// it is not 127.0.0.1:8097. `OXREACT_REACT_DEVTOOLS` does the same
+    #[arg(
+        long = "react-devtools",
+        value_name = "HOST:PORT",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = ""
+    )]
+    react_devtools: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -400,6 +411,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 prepare_only: args.prepare_only,
                 record_journal: args.record_journal,
                 forced_layout: args.forced_layout,
+                react_devtools: args.react_devtools.or_else(|| {
+                    std::env::var("OXREACT_REACT_DEVTOOLS")
+                        .ok()
+                        .filter(|value| !value.trim().is_empty())
+                }),
             })?;
             if args.prepare_only {
                 println!(

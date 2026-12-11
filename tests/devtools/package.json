@@ -1,0 +1,15 @@
+{
+  "name": "@oxreact/devtools-tests",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Runs oxreact dev --react-devtools against a scripted DevTools frontend.",
+  "scripts": {
+    "test": "node --test src/*.test.mjs"
+  },
+  "devDependencies": {
+    "react-devtools-core": "8.0.0",
+    "ws": "7.5.14"
+  }
+}
