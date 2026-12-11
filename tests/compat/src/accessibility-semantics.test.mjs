@@ -74,4 +74,20 @@ test("accessibility semantics match pinned Chromium", {
     const { actual } = await compare("save");
     assert.ok(!actual.disabled);
   });
+
+  await t.test("native and ARIA range values match Chromium", async () => {
+    const roles = { progressbar: "ProgressIndicator", meter: "Meter", slider: "Slider" };
+    await markup('<progress id="p"></progress><meter id="m"></meter><div id="s" role="slider"></div><div id="am" role="meter"></div><div id="ap" role="progressbar"></div>');
+    for (const script of ["", 'for (const e of [p,m]) e.setAttribute("value",".5"); s.setAttribute("aria-valuenow","10")',
+      'p.setAttribute("value","bad"); m.setAttribute("min","3"); m.setAttribute("max","2"); s.setAttribute("aria-valuenow","120")',
+      'p.setAttribute("max","0"); m.removeAttribute("value"); am.setAttribute("aria-valuemin","10"); ap.setAttribute("aria-valuenow","0")']) {
+      if (script) await edit(script);
+      for (const id of ["p", "m", "s", "am", "ap"]) {
+        const { reference, actual } = await compare(id);
+        const prop = name => reference.properties.find(p => p.name === name)?.value.value;
+        assert.deepEqual([actual.role, actual.numericValue, actual.min, actual.max],
+          [roles[reference.role.value], reference.value?.value ?? null, prop("valuemin"), prop("valuemax")], id);
+      }
+    }
+  });
 });

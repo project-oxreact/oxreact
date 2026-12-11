@@ -69,6 +69,7 @@ fn explicit_role(doc: &Document, id: NodeId) -> Option<Role> {
             "slider" => Role::Slider,
             "spinbutton" => Role::SpinButton,
             "progressbar" => Role::ProgressIndicator,
+            "meter" => Role::Meter,
             "menu" => Role::Menu,
             "menubar" => Role::MenuBar,
             "menuitem" => Role::MenuItem,
@@ -121,6 +122,8 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
             "tel" => Role::PhoneNumberInput,
             _ => Role::TextInput,
         },
+        "progress" => Role::ProgressIndicator,
+        "meter" => Role::Meter,
         "textarea" => Role::MultilineTextInput,
         "select"
             if attr("multiple").is_some()
