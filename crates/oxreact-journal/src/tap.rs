@@ -766,11 +766,19 @@ pub trait JournalTap: Send + Sync {
 /// instead of slowing the app.
 const QUEUE: usize = 4096;
 
+/// What the writer thread reads while it runs. It does not own the recorder:
+/// a thread that held the recorder would keep its sender open for as long as
+/// it waited for another event, and dropping the last caller's handle could
+/// never end the recording.
+struct Shared {
+    stopped: AtomicBool,
+    noted: AtomicU32,
+}
+
 /// Writes a tap file on its own thread.
 pub struct TapRecorder {
     sender: Mutex<Option<mpsc::SyncSender<Event>>>,
-    stopped: AtomicBool,
-    noted: AtomicU32,
+    shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<io::Result<()>>>>,
     /// Only the root document is recorded.
     root: DocumentId,
@@ -789,14 +797,16 @@ impl TapRecorder {
             writer.write(&Event::Asset(asset))?;
         }
         let (sender, receiver) = mpsc::sync_channel::<Event>(QUEUE);
-        let recorder = Arc::new(Self {
-            sender: Mutex::new(Some(sender)),
+        let shared = Arc::new(Shared {
             stopped: AtomicBool::new(false),
             noted: AtomicU32::new(header.flags),
+        });
+        let recorder = Arc::new(Self {
+            sender: Mutex::new(Some(sender)),
+            shared: Arc::clone(&shared),
             thread: Mutex::new(None),
             root: DocumentId::ROOT,
         });
-        let recorder_for_thread = Arc::clone(&recorder);
         let handle = thread::Builder::new()
             .name("oxreact-journal-tap".into())
             .spawn(move || {
@@ -818,8 +828,8 @@ impl TapRecorder {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
-                let mut flags = recorder_for_thread.noted.load(Ordering::Acquire);
-                if result.is_err() || recorder_for_thread.stopped.load(Ordering::Acquire) {
+                let mut flags = shared.noted.load(Ordering::Acquire);
+                if result.is_err() || shared.stopped.load(Ordering::Acquire) {
                     flags |= flags::INCOMPLETE;
                 }
                 let finished = writer.finish(flags).map(drop);
@@ -836,14 +846,14 @@ impl TapRecorder {
         };
         if sender.try_send(event).is_err() {
             // Full or the writer failed: stop here and say so in `End`.
-            self.stopped.store(true, Ordering::Release);
+            self.shared.stopped.store(true, Ordering::Release);
             *guard = None;
         }
     }
 
     /// Whether the recording was cut short.
     pub fn is_incomplete(&self) -> bool {
-        self.stopped.load(Ordering::Acquire)
+        self.shared.stopped.load(Ordering::Acquire)
     }
 
     /// Ends the file and waits for the writer. Idempotent.
@@ -870,7 +880,8 @@ impl fmt::Debug for TapRecorder {
 impl JournalTap for TapRecorder {
     fn batch(&self, document: DocumentId, bytes: &[u8], staged: &[(u32, &[u8])]) {
         if document != self.root {
-            self.noted
+            self.shared
+                .noted
                 .fetch_or(flags::EMBEDDED_DOCUMENTS, Ordering::AcqRel);
             return;
         }
@@ -886,7 +897,8 @@ impl JournalTap for TapRecorder {
 
     fn frame(&self, frame: Frame) {
         if frame.document != self.root.0 {
-            self.noted
+            self.shared
+                .noted
                 .fetch_or(flags::EMBEDDED_DOCUMENTS, Ordering::AcqRel);
             return;
         }
@@ -894,7 +906,7 @@ impl JournalTap for TapRecorder {
     }
 
     fn note(&self, flags: u32) {
-        self.noted.fetch_or(flags, Ordering::AcqRel);
+        self.shared.noted.fetch_or(flags, Ordering::AcqRel);
     }
 }
 
@@ -1238,5 +1250,22 @@ mod tests {
         *lock.lock().unwrap() = true;
         wake.notify_all();
         recorder.finish().unwrap();
+    }
+
+    #[test]
+    fn dropping_the_last_handle_finishes_the_file() {
+        let sink = Shared::default();
+        let recorder = TapRecorder::start(sink.clone(), &header(), []).unwrap();
+        recorder.batch(DocumentId::ROOT, &[1, 2, 3], &[]);
+        recorder.frame(frame(1));
+        drop(recorder);
+        let bytes = sink.0.lock().unwrap().clone();
+        let mut reader = TapReader::new(bytes.as_slice()).unwrap();
+        while reader.next_event().unwrap().is_some() {}
+        assert_eq!(
+            reader.end_flags(),
+            Some(flags::REMOTE_ASSETS),
+            "a recorder dropped without `finish` still ends its file, complete"
+        );
     }
 }
