@@ -690,6 +690,93 @@ mod tests {
     }
 
     #[test]
+    fn native_selection_checks_the_field_after_an_intervening_dom_edit() {
+        use oxreact_types::a11y::accesskit::{Action, ActionData, ActionRequest, TreeId};
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, rx) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const field = document.body.appendChild(document.createElement('textarea')); field.value='A😀'; field.focus(); field.setSelectionRange(1,3,'backward')").unwrap();
+        runner.activate_accessibility(12);
+        runner.frame(tick).unwrap();
+        let tree = rx.recv().unwrap().update;
+        let field = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let request = ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: field.0,
+            data: Some(ActionData::SetTextSelection(
+                *field.1.text_selection().unwrap(),
+            )),
+        };
+        let (_, anchor, focus) = runner
+            .resolve_accessibility_selection(12, &request)
+            .unwrap();
+        assert_eq!((anchor, focus), (3, 1));
+        runner.eval("field.value='changed'").unwrap();
+        assert!(
+            runner
+                .resolve_accessibility_selection(12, &request)
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an Excalidraw pack in OXREACT_A11Y_EXCALIDRAW_PACK"]
+    fn measure_accessibility_on_excalidraw() {
+        let path = std::env::var_os("OXREACT_A11Y_EXCALIDRAW_PACK").unwrap();
+        let pack = Arc::new(open_pack(Path::new(&path)).unwrap());
+        let (_services, mut runner, _, mut tick) = test_runner(&pack, FrameDemand::default());
+        tick.viewport.css = Size {
+            width: 1280.,
+            height: 800.,
+        };
+        tick.viewport.scale = 1.;
+        tick.viewport.device = [1280, 800];
+        runner.set_accessibility_sink(|update| {
+            eprintln!(
+                "accessibility {:?} sequence={} emitted={}",
+                update.kind,
+                update.sequence,
+                update.update.nodes.len()
+            )
+        });
+        for _ in 0..30 {
+            tick.sequence += 1;
+            runner.frame(tick).unwrap();
+        }
+        let count = runner
+            .eval("document.querySelectorAll('button').length")
+            .unwrap();
+        assert!(
+            count.parse::<usize>().unwrap() >= 5,
+            "app toolbar did not mount: {count}"
+        );
+        runner.activate_accessibility(1);
+        tick.sequence += 1;
+        runner.frame(tick).unwrap();
+        for seq in 0..12 {
+            runner
+                .eval(&format!(
+                    "document.querySelector('button').setAttribute('aria-label', 'Tool {seq}')"
+                ))
+                .unwrap();
+            tick.sequence += 1;
+            runner.frame(tick).unwrap();
+        }
+        // Mount a normal textarea on the loaded editor page to repeatedly
+        // exercise its scoped layout path without replaying pointer gestures.
+        runner.eval("globalThis.axBenchField = document.body.appendChild(document.createElement('textarea')); axBenchField.focus()").unwrap();
+        tick.sequence += 1;
+        runner.frame(tick).unwrap();
+        for _ in 0..12 {
+            runner.eval("axBenchField.value += 'x'").unwrap();
+            tick.sequence += 1;
+            runner.frame(tick).unwrap();
+        }
+    }
+
+    #[test]
     fn paint_follows_frame_focus_and_native_activation_without_a_journal_edit() {
         use oxreact_types::{DocumentId, render::FrameFocus};
         let pack = fixture_pack();
