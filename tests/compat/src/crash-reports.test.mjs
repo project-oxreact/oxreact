@@ -276,6 +276,12 @@ test(
       await driver.nextPresented();
       await query(driver, `${api}.setExtra("channel","test")`);
       const pid = driver._child.pid;
+      if (process.platform === "darwin") {
+        const previous = await macMonitor(pid);
+        process.kill(previous.pid, "SIGTERM");
+        await macMonitor(pid, previous.pid);
+        assert.ok(!fs.existsSync(previous.endpoint), "old Mach helper endpoint was retired");
+      }
       const exit = once(driver._child, "exit", { signal: AbortSignal.timeout(15000) });
       void driver.request("crash.signal", {}, 10000).catch(() => {});
       const [code, signal] = await exit;
@@ -316,6 +322,23 @@ test(
     }
   }
 );
+
+async function macMonitor(parent, previous = 0) {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", timeout: 2000 });
+    for (const row of rows.split("\n")) {
+      const child = row.match(/^\s*(\d+)\s+(\d+)\s+.* --crash-monitor ([0-9a-f]{32})$/);
+      if (!child || Number(child[2]) !== parent || Number(child[1]) === previous) continue;
+      const endpoint = `/tmp/oxc-${child[3]}`;
+      if (fs.existsSync(path.join(endpoint, "server", "annotations.json"))) {
+        return { pid: Number(child[1]), endpoint };
+      }
+    }
+    await delay(25);
+  }
+  assert.fail("macOS helper did not finish registration");
+}
 
 async function findMonitor(pid, previous = null) {
   const until = Date.now() + 8000;

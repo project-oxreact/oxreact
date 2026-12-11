@@ -73,7 +73,7 @@ impl CrashHandler {
     /// This is done automatically when [`CrashHandler`] is dropped.
     #[inline]
     pub fn detach(self) {
-        state::detach(false);
+        state::detach();
     }
 
     // Raises the specified user exception
@@ -85,6 +85,6 @@ impl CrashHandler {
 
 impl Drop for CrashHandler {
     fn drop(&mut self) {
-        state::detach(false);
+        state::detach();
     }
 }
