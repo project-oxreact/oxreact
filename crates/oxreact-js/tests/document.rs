@@ -427,6 +427,25 @@ impl MirrorRead for Engine {
 }
 
 impl DocumentEngine for Engine {
+    fn accessibility_document(
+        &self,
+        document: oxreact_types::DocumentId,
+        ids: &mut oxreact_types::a11y::A11yNodeIds,
+    ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
+        use oxreact_types::a11y::{
+            A11yNode, AccessibleDocument,
+            accesskit::{Node, Role},
+        };
+        self.trace("accessibility projection");
+        let root = ids.id_for(A11yNode::Dom(document.node(ROOT))).unwrap();
+        Ok(AccessibleDocument {
+            root,
+            focus: None,
+            nodes: vec![(root, Node::new(Role::RootWebArea))],
+            live_relevant: Default::default(),
+        })
+    }
+
     fn flush(&mut self, batch: DecodedBatch<'_>) -> Result<FlushReport, EngineError> {
         if let Some(on_flush) = &mut self.on_flush {
             on_flush(batch);
@@ -1325,4 +1344,36 @@ fn a_child_frame_flushes_once_and_only_the_window_publishes() {
         "an unchanged child must let the window sleep"
     );
     assert!(runner.remove_child_document(child));
+}
+
+#[test]
+fn inactive_accessibility_never_enters_the_tree_builder() {
+    support::initialize_v8();
+    let trace = Trace::default();
+    let origin = Instant::now();
+    let mut runner = DocumentRunner::new(
+        options(origin, false),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace.clone())),
+        move || origin,
+    )
+    .unwrap();
+    runner.set_accessibility_sink(|_| {});
+    let calls = || {
+        trace
+            .borrow()
+            .iter()
+            .filter(|item| item.as_str() == "accessibility projection")
+            .count()
+    };
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert_eq!(calls(), 0);
+    runner.activate_accessibility(1);
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    assert_eq!(calls(), 1);
+    runner.deactivate_accessibility(1);
+    runner.frame(tick(origin, 3, 48)).unwrap();
+    assert_eq!(calls(), 1);
 }

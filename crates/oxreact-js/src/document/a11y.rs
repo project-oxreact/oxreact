@@ -22,6 +22,7 @@ pub(super) struct Accessibility {
     sequence: Option<u64>,
     previous: BTreeMap<NodeId, Node>,
     focus: Option<NodeId>,
+    viewport: Option<(oxreact_types::render::Viewport, f32)>,
     sink: Option<Box<dyn Fn(A11yUpdate)>>,
     dumps: Vec<DumpReply>,
 }
@@ -37,6 +38,7 @@ impl Accessibility {
         self.previous.clear();
         self.ids.clear();
         self.focus = None;
+        self.viewport = None;
     }
 
     fn publish(&mut self, mut update: TreeUpdate, epoch: u64) -> Result<(), DocumentError> {
@@ -90,7 +92,16 @@ impl DocumentRunner<'_> {
         self.accessibility.sink = Some(Box::new(sink));
     }
 
+    fn clear_accessibility_cache(&mut self) {
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            self.isolate.enter(realm, |scope, _| {
+                with_bridge(scope, |b| b.engine.clear_accessibility_cache())
+            });
+        }
+    }
+
     pub fn activate_accessibility(&mut self, epoch: u64) {
+        self.clear_accessibility_cache();
         self.accessibility.reset();
         self.accessibility.epoch = Some(epoch);
         self.realm.demand.request_frame();
@@ -98,6 +109,7 @@ impl DocumentRunner<'_> {
 
     pub fn deactivate_accessibility(&mut self, epoch: u64) {
         if self.accessibility.epoch == Some(epoch) {
+            self.clear_accessibility_cache();
             self.accessibility.reset();
         }
     }
@@ -135,6 +147,15 @@ impl DocumentRunner<'_> {
         tick: &FrameTick,
     ) -> Result<(), DocumentError> {
         let inset = self.bar_height();
+        if self.accessibility.epoch.is_some()
+            && self.accessibility.dumps.is_empty()
+            && self.accessibility.viewport == Some((tick.viewport, inset))
+            && !self.isolate.enter(&mut self.realm, |scope, _| {
+                with_bridge(scope, |b| b.engine.accessibility_dirty())
+            })
+        {
+            return Ok(());
+        }
         let mut temporary = A11yNodeIds::default();
         let active = self.accessibility.epoch;
         let ids = if active.is_some() {
@@ -154,7 +175,11 @@ impl DocumentRunner<'_> {
             .isolate
             .enter(&mut self.realm, |scope, realm| {
                 with_bridge(scope, |bridge| {
-                    bridge.engine.accessibility_document(realm.document_id, ids)
+                    if active.is_some() {
+                        bridge.engine.project_accessibility(realm.document_id, ids)
+                    } else {
+                        bridge.engine.accessibility_document(realm.document_id, ids)
+                    }
                 })
             })
             .map_err(DocumentError::Engine)?;
@@ -188,6 +213,7 @@ impl DocumentRunner<'_> {
         }
         if let Some(epoch) = active {
             self.accessibility.publish(update, epoch)?;
+            self.accessibility.viewport = Some((tick.viewport, inset));
         }
         Ok(())
     }
