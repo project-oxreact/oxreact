@@ -69,6 +69,8 @@ pub struct CommittedFrame {
     pub publication: Option<FramePublication>,
     /// Active in-page drag image overlay composited over the frame.
     pub drag_overlay: Option<crate::DragOverlay>,
+    /// The render thread's developer overlays; `None` unless one is on.
+    pub debug: Option<Arc<crate::DebugView>>,
 }
 
 #[derive(Clone, Copy, Debug)]

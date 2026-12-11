@@ -591,6 +591,10 @@ impl DebugOverlays {
         Self(self.0 | other.0)
     }
 
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
     pub const fn toggled(self, other: Self) -> Self {
         Self(self.0 ^ other.0)
     }

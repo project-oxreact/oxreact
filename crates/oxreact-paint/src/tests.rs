@@ -660,6 +660,7 @@ fn removing_a_document_invalidates_only_its_own_display_item() {
         viewport,
         frame: make_frame(&[left, right]),
         drag_overlay: None,
+        debug: None,
         publication: None,
     };
     assert_eq!(
@@ -735,6 +736,7 @@ fn presented_overlay_hits_respect_visibility_transforms_and_occlusion() {
         frame,
         publication: None,
         drag_overlay: None,
+        debug: None,
     };
     let snapshot = crate::HitSnapshot::new(&commit);
     assert!(snapshot.scrollbar_at(point(115., 6.)).is_none());
@@ -841,6 +843,7 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
             epoch: 0,
         },
         drag_overlay: None,
+        debug: None,
         publication: None,
     });
     let hit = |x, y| crate::hit_test(&snapshot, point(x, y));

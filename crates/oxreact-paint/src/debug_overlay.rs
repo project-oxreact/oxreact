@@ -9,6 +9,8 @@
 
 use oxreact_types::{Rect, render::DebugOverlays};
 
+use crate::{Frame, project_bounds, world_transforms};
+
 use crate::{
     BorderSide, BorderStyle, DisplayItem, ItemId, PaintColor, Primitive, RoundedRect,
     input::{FragmentKind, MirrorRead},
@@ -129,4 +131,58 @@ pub(crate) fn build(
             );
         }
     }
+}
+
+/// What the render thread tells the renderer to draw for the `paint-flash`,
+/// `layers`, `tiles`, `overdraw` and `atlas` overlays. Rects are in window CSS
+/// pixels. The page never sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugView {
+    pub mask: DebugOverlays,
+    /// Rects the last frames damaged and the opacity each is drawn with, which
+    /// fades to zero.
+    pub flashes: Box<[(Rect, f32)]>,
+    pub layers: Box<[(Rect, LayerKind)]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerKind {
+    /// A scroll frame's scrollport.
+    Scroll,
+    /// An effect group that is drawn into its own offscreen surface.
+    Effect,
+}
+
+/// The scroll frames and the offscreen effect groups of a frame, projected
+/// into window space with the scroll offsets and animations it currently has.
+pub fn layers(frame: &Frame) -> Vec<(Rect, LayerKind)> {
+    let trees = &frame.property_trees;
+    let world = world_transforms(trees);
+    let mut layers = Vec::new();
+    // Index 0 of each tree is the window itself.
+    for scroll in trees.scrolls.iter().skip(1) {
+        if let Some(rect) = world
+            .get(scroll.space.0 as usize)
+            .and_then(|matrix| project_bounds(scroll.scrollport, *matrix))
+        {
+            layers.push((rect, LayerKind::Scroll));
+        }
+    }
+    for effect in trees.effects.iter().skip(1) {
+        let offscreen = effect.opacity < 1.0
+            || !effect.filters.is_empty()
+            || !effect.backdrop.is_empty()
+            || effect.blend != crate::input::BlendMode::Normal
+            || effect.isolated;
+        if !offscreen {
+            continue;
+        }
+        if let Some(rect) = world
+            .get(effect.space.0 as usize)
+            .and_then(|matrix| project_bounds(effect.bounds.rect, *matrix))
+        {
+            layers.push((rect, LayerKind::Effect));
+        }
+    }
+    layers
 }

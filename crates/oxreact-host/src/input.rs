@@ -1316,6 +1316,7 @@ mod tests {
             frame,
             publication: None,
             drag_overlay: None,
+            debug: None,
         };
         let snapshot = HitSnapshot::new(&committed);
         let mut router = InputRouter::default();

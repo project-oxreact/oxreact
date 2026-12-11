@@ -175,6 +175,7 @@ impl Scene {
             frame: build_frame(&self.tree, &self.mirror, prefix, self.viewport.scale).unwrap(),
             publication: None,
             drag_overlay: None,
+            debug: None,
         }
     }
 

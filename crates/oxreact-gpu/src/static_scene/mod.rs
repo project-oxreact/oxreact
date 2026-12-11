@@ -443,6 +443,7 @@ impl StaticRenderer {
             frame: overlay.image.frame.clone(),
             publication: None,
             drag_overlay: None,
+            debug: None,
         };
         let data = self.prepare(&drag_frame)?;
         let target = Target::new(&self.device, size);
