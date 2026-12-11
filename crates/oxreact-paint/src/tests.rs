@@ -3,7 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
-    ClipShape, DisplayItem, Primitive, RoundedRect, build_resolved_frame, hit_test_tree, input::*,
+    ClipShape, DisplayItem, Primitive, RoundedRect, build_resolved_frame, hit_test_tree,
+    hit_test_tree_all, input::*,
 };
 use kurbo::Shape;
 use oxreact_types::{
@@ -253,6 +254,47 @@ fn invisible_and_pointer_excluded_regions_pass_hits_through() {
     assert_eq!(
         hit_test_tree(&frame.hit_test, &frame.property_trees, point(5.0, 5.0)),
         Some(node(2))
+    );
+}
+
+#[test]
+fn every_element_under_a_point_is_listed_topmost_first() {
+    let tree = tree([
+        fragment(1, None, &[2, 3, 4], PaintValues::default()),
+        fragment(2, Some(1), &[], ink()),
+        fragment(4, Some(1), &[], ink()),
+        fragment(
+            3,
+            Some(1),
+            &[],
+            PaintValues {
+                pointer_events: false,
+                ..ink()
+            },
+        ),
+    ]);
+    let mut mirror = Mirror::default();
+    mirror.parent.insert(node(2), node(1));
+    mirror.parent.insert(node(3), node(1));
+    mirror.parent.insert(node(4), node(1));
+    let frame = build_resolved_frame(&tree, &mirror, ResourceSeq(0)).unwrap();
+    let all = hit_test_tree_all(&frame.hit_test, &frame.property_trees, point(5.0, 5.0));
+    assert_eq!(
+        all,
+        [node(4), node(2)],
+        "the last painted is topmost; pointer-events: none is left out"
+    );
+    assert_eq!(
+        all.len(),
+        all.iter().collect::<std::collections::HashSet<_>>().len()
+    );
+    assert_eq!(
+        hit_test_tree(&frame.hit_test, &frame.property_trees, point(5.0, 5.0)),
+        Some(node(4)),
+        "the single hit is the first of the list"
+    );
+    assert!(
+        hit_test_tree_all(&frame.hit_test, &frame.property_trees, point(500.0, 500.0)).is_empty()
     );
 }
 
