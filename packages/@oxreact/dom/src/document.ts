@@ -185,6 +185,7 @@ type DocumentState = {
 type PlatformActions = {
   /** On macOS only the Command key makes a Select All shortcut. */
   mac?: boolean;
+  windows?: boolean;
   clipboard?: (target: Element, key: string, time: number) => void;
   open?: (accept: string[], multiple: boolean) => Promise<DOMFile[] | null>;
   save?: (url: string, name: string) => void;
@@ -3246,7 +3247,34 @@ function lineEnd(value: string, position: number): number {
 
 const movementKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
 
-function moveTextCaret(control: TextControl, event: KeyboardEvent): void {
+let wordSegmenter: Intl.Segmenter | undefined;
+
+function moveWord(value: string, offset: number, forward: boolean, windows: boolean): number {
+  // V8 embeddings without ICU still group marks with their base character.
+  const parts = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? (wordSegmenter ??= new Intl.Segmenter(undefined, { granularity: "word" })).segment(value)
+    : Array.from(value.matchAll(/[\p{L}\p{M}\p{N}_]+|\s+|[^\s\p{L}\p{M}\p{N}_]+/gu),
+        m => ({ segment: m[0], index: m.index, isWordLike: /^[\p{L}\p{M}\p{N}_]/u.test(m[0]) }));
+  let previousStart = 0;
+  let punctuation = false;
+  let nextEnd: number | undefined;
+  for (const { segment, index, isWordLike } of parts) {
+    const space = /^\s+$/u.test(segment);
+    const punct = !space && !isWordLike;
+    if (!forward && index >= offset) break;
+    if (!space && !(punct && punctuation)) previousStart = index;
+    if (forward && nextEnd !== undefined) {
+      if (!(punct && punctuation) && !(windows && space)) break;
+      nextEnd = index + segment.length;
+    } else if (forward && !space && index + segment.length > offset) {
+      nextEnd = index + segment.length;
+    }
+    punctuation = punct;
+  }
+  return forward ? nextEnd ?? value.length : previousStart;
+}
+
+function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean): void {
   const value = control.value;
   const { start, end, direction } = selectionFor(control);
   const focus = direction === "backward" ? start : end;
@@ -3256,10 +3284,10 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent): void {
   let next: number;
   switch (event.key) {
     case "ArrowLeft":
-      next = !event.shiftKey && start !== end ? start : previousCharacter(value, focus);
+      next = word ? moveWord(value, focus, false, false) : !event.shiftKey && start !== end ? start : previousCharacter(value, focus);
       break;
     case "ArrowRight":
-      next = !event.shiftKey && start !== end ? end : nextCharacter(value, focus);
+      next = word ? moveWord(value, focus, true, !!documents.get(control.ownerDocument)!.platform?.windows) : !event.shiftKey && start !== end ? end : nextCharacter(value, focus);
       break;
     case "ArrowUp": {
       const line = lineStart(value, focus);
@@ -3346,7 +3374,9 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
       !key.altKey && !key.shiftKey) {
     return menuEdit(document, "selectAll", time, target);
   }
-  if (!key.isComposing && key.type === "keydown" && !key.altKey && target === focusedElement(document) &&
+  const word = (key.key === "ArrowLeft" || key.key === "ArrowRight") && !key.metaKey &&
+    (documents.get(document)!.platform?.mac ? key.altKey && !key.ctrlKey : key.ctrlKey && !key.altKey);
+  if (!key.isComposing && key.type === "keydown" && (!key.altKey || word) && target === focusedElement(document) &&
       target.isConnected && !disabledControl(target) && textControl(target)) {
     const letter = key.key.toLowerCase();
     if ((key.ctrlKey || key.metaKey) && (letter === "z" || letter === "y" && !key.shiftKey)) {
@@ -3357,7 +3387,7 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
       return false;
     }
     if (movementKeys.has(key.key)) {
-      moveTextCaret(target, key);
+      moveTextCaret(target, key, word);
       return false;
     }
   }
