@@ -710,8 +710,11 @@ mod tests {
     }
 
     #[test]
-    fn native_selection_checks_the_field_after_an_intervening_dom_edit() {
-        use oxreact_types::a11y::accesskit::{Action, ActionData, ActionRequest, TreeId};
+    fn queued_native_selection_preserves_backward_endpoints_and_rejects_old_ranges() {
+        use oxreact_types::a11y::{
+            A11yRequest,
+            accesskit::{Action, ActionData, ActionRequest, TreeId},
+        };
         let pack = fixture_pack();
         let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
         let (tx, rx) = mpsc::channel();
@@ -720,25 +723,56 @@ mod tests {
         runner.activate_accessibility(12);
         runner.frame(tick).unwrap();
         let tree = rx.recv().unwrap().update;
-        let field = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let (_, field) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
         let request = ActionRequest {
             action: Action::SetTextSelection,
             target_tree: TreeId::ROOT,
-            target_node: field.0,
+            target_node: tree.focus,
             data: Some(ActionData::SetTextSelection(
-                *field.1.text_selection().unwrap(),
+                *field.text_selection().unwrap(),
             )),
         };
-        let (_, anchor, focus) = runner
-            .resolve_accessibility_selection(12, &request)
+        runner.eval("field.setSelectionRange(0,0)").unwrap();
+        let (tasks, incoming) = mpsc::channel();
+        let (reply, replies) = mpsc::channel();
+        let select = |epoch| {
+            tasks
+                .send(DocumentTask::Accessibility(A11yRequest::Action {
+                    epoch,
+                    request: request.clone(),
+                }))
+                .unwrap()
+        };
+        let read = || {
+            tasks
+                .send(DocumentTask::Eval {
+                    script: "[field.selectionStart, field.selectionEnd, field.selectionDirection]"
+                        .into(),
+                    reply: reply.clone(),
+                })
+                .unwrap()
+        };
+        select(11);
+        read();
+        select(12);
+        read();
+        tasks
+            .send(DocumentTask::Eval {
+                script: "field.value='edited'".into(),
+                reply: mpsc::channel().0,
+            })
             .unwrap();
-        assert_eq!((anchor, focus), (3, 1));
-        runner.eval("field.value='changed'").unwrap();
-        assert!(
-            runner
-                .resolve_accessibility_selection(12, &request)
-                .is_none()
-        );
+        select(12);
+        read();
+        drop(tasks);
+        runner.run(incoming, |_| {}).unwrap();
+        for expected in [
+            r#"[0,0,"forward"]"#,
+            r#"[1,3,"backward"]"#,
+            r#"[6,6,"forward"]"#,
+        ] {
+            assert_eq!(replies.recv().unwrap().unwrap(), expected);
+        }
     }
 
     #[test]
