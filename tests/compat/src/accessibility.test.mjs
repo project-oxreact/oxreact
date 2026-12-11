@@ -97,6 +97,7 @@ async function compareWindowTree(dpr) {
       const rect = await page.locator("#save").boundingBox();
       for (const key of Object.keys(rect)) assert.ok(Math.abs(actual[key] - rect[key]) <= 1, key);
     }
+    await compareDialogs(page, cdp, driver);
     await compareComposedNames(page, cdp, driver);
     const makeFrames = `
       const outer = document.createElement("iframe");
@@ -190,6 +191,41 @@ async function compareComposedNames(page, cdp, driver) {
     for (const [id, expected] of [["team", name], ["shadow-label", shadowName]]) {
       assert.ok(nodes.some(n => !n.ignored && n.role.value === "button" && n.name.value === expected), expected);
       assert.equal(actual.nodes.find(n => n.authorId === id)?.name, expected, id);
+    }
+  }
+}
+
+async function compareDialogs(page, cdp, driver) {
+  const setup = `
+    document.title = 'Dialog comparisons';
+    const mount = document.createElement("section");
+    mount.id = "dialogs";
+    mount.innerHTML = '<button id="background">Background probe</button>' +
+      '<div role="dialog" aria-modal="true" aria-label="ARIA probe"><button id="ariaButton">ARIA button</button></div>' +
+      '<dialog id="firstDialog" aria-label="First probe"><button>First button</button></dialog>' +
+      '<dialog id="lastDialog" aria-label="Last probe"><button>Last button</button></dialog>';
+    document.body.appendChild(mount);
+  `;
+  const names = ["Background probe", "ARIA probe", "ARIA button", "First probe", "First button", "Last probe", "Last button"];
+  for (const change of [setup, 'document.querySelector("#ariaButton").focus()',
+    'document.querySelector("#lastDialog").showModal()', 'document.querySelector("#firstDialog").showModal()',
+    'document.querySelector("#firstDialog").close()', 'document.querySelector("#lastDialog").removeAttribute("open")',
+    'document.querySelector("#lastDialog").remove()', 'document.querySelector("#firstDialog").show()', 'document.querySelector("#firstDialog").close()',
+    'document.querySelector("#firstDialog").showModal()', 'document.querySelector("#firstDialog").remove()']) {
+    await page.evaluate(change);
+    await driver.eval(change);
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    const tree = await driver.accessibilityTree();
+    const title = nodes.find(n => n.role.value === "RootWebArea").name.value;
+    assert.equal(tree.nodes.find(n => n.role === "Window").name, title);
+    for (const name of names) {
+      const expected = nodes.find(n => !n.ignored && n.name.value === name && ["button", "dialog"].includes(n.role.value));
+      const actual = tree.nodes.find(n => n.name === name && ["Button", "Dialog"].includes(n.role));
+      assert.equal(!!actual, !!expected, change + " / " + name);
+      if (actual) {
+        assert.equal(actual.modal, !!expected.properties.find(p => p.name === "modal")?.value.value, name);
+        assert.equal(tree.focus === actual.id, !!expected.properties.find(p => p.name === "focused")?.value.value, name);
+      }
     }
   }
 }
