@@ -41,8 +41,41 @@ if ($FixturePid -le 0) { throw "Expected fixture process ID" }
 Add-Type -ReferencedAssemblies @([System.Windows.Automation.Automation].Assembly.Location,
     [System.Windows.Automation.AutomationProperty].Assembly.Location, [System.Windows.Rect].Assembly.Location) -TypeDefinition @'
 using System;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
+using System.Windows;
 using System.Windows.Automation;
+
+public static class FixtureMenuBar {
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern IntPtr GetMenu(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern int GetMenuString(IntPtr menu, uint item, StringBuilder text, int count, uint flags);
+    [DllImport("user32.dll")]
+    static extern bool GetMenuItemRect(IntPtr hwnd, IntPtr menu, uint item, out RECT rect);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    public static string FirstLabel(IntPtr menu) {
+        var text = new StringBuilder(256);
+        GetMenuString(menu, 0, text, text.Capacity, 0x400); // MF_BYPOSITION
+        return text.ToString();
+    }
+    public static Point? FirstItemCenter(IntPtr hwnd, IntPtr menu) {
+        // UIA FromPoint takes physical screen coordinates.
+        var previous = SetThreadDpiAwarenessContext(new IntPtr(-3)); // per-monitor aware
+        try {
+            RECT rect;
+            if (!GetMenuItemRect(hwnd, menu, 0, out rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top)
+                return null;
+            return new Point((rect.Left + rect.Right) / 2.0, (rect.Top + rect.Bottom) / 2.0);
+        } finally {
+            if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous);
+        }
+    }
+}
+
 public sealed class FixtureEvents : IDisposable {
     readonly int pid;
     public int Focus, Names, Live;
@@ -160,10 +193,51 @@ try {
         $null = Wait-For "disclosure closed" { $expand.Current.ExpandCollapseState -eq "Collapsed" }
     } else { Write-Output "ExpandCollapsePattern unavailable" }
 
-    $menu = Control "Fixture" $type::MenuItem
+    # Muda attaches an HMENU to the HWND. The bar belongs to the Win32
+    # non-client provider, while the document controls belong to AccessKit.
+    $hwnd = [IntPtr]::new($window.Current.NativeWindowHandle)
+    if ($hwnd -eq [IntPtr]::Zero) { throw "Fixture window has no UIA NativeWindowHandle" }
+    $nativeBar = Wait-For "an attached HMENU on fixture HWND=$hwnd" {
+        $handle = [FixtureMenuBar]::GetMenu($hwnd)
+        if ($handle -ne [IntPtr]::Zero) { return $handle }
+    }
+    $caption = [FixtureMenuBar]::FirstLabel($nativeBar)
+    Write-Host "Win32 HWND=$hwnd HMENU=$nativeBar first caption='$caption'"
+    $observed = @{ Hit = "no visible item rectangle"; Parent = ""; Route = "window tree" }
+    try {
+        $menu = Wait-For "Fixture MenuItem in the native MenuBar" {
+            $route = "window tree"
+            $item = Find-Named ($element::FromHandle($hwnd)) "Fixture" $type::MenuItem
+            if (-not $item) {
+                $point = [FixtureMenuBar]::FirstItemCenter($hwnd, $nativeBar)
+                if ($null -eq $point) { return }
+                $item = $element::FromPoint($point)
+                if ($null -eq $item) { return }
+                $info = $item.Current
+                $observed.Hit = "$point PID=$($info.ProcessId) $($info.ControlType.ProgrammaticName) '$($info.Name)'"
+                if ($info.ProcessId -ne $FixturePid -or $info.ControlType -ne $type::MenuItem -or $info.Name -cne "Fixture") { return }
+                $route = "UIA hit test"
+            }
+            $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($item)
+            if ($parent) {
+                $observed.Parent = $parent.Current.ControlType.ProgrammaticName
+                if ($parent.Current.ControlType -eq $type::MenuBar) {
+                    $observed.Route = $route
+                    return (Find-Named $parent "Fixture" $type::MenuItem)
+                }
+            }
+        }
+    } catch {
+        Write-Host "UIA menu hit=$($observed.Hit) parent=$($observed.Parent)"
+        throw
+    }
+    Write-Host "UIA found MenuBar > Fixture MenuItem via $($observed.Route)"
     $menu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    # Win32 exposes an open popup menu as a separate desktop child.
+    # The Win32 proxy can parent the open popup under its menu item or
+    # expose it as a separate desktop child.
     $command = Wait-For "native Mark reviewed command" {
+        $item = Find-Named $menu "Mark reviewed" $type::MenuItem
+        if ($item) { return $item }
         foreach ($top in (Top-Level)) {
             $item = Find-Named $top "Mark reviewed" $type::MenuItem
             if ($item) { return $item }
