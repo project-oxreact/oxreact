@@ -782,11 +782,7 @@ fn idb_commit(
         }
         return;
     };
-    let deadline = net
-        .shutdown
-        .deadline()
-        .unwrap_or_else(|| Instant::now() + STORAGE_CLOSE_BUDGET);
-    match store.write_database(&name, revision, data, deadline) {
+    match store.write_database(&name, revision, data, &net.shutdown) {
         Ok(written) => result.set_bool(written),
         Err(error) => crate::bindings::throw(scope, &error.to_string(), false),
     }
