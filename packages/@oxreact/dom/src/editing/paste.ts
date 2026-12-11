@@ -5,7 +5,7 @@ import { childrenOf, DOMParser, Element, Text } from "../document.js";
 import type { Node } from "../document.js";
 import { dispatchTrustedEvent, InputEvent } from "../events.js";
 import type { DataTransfer } from "../clipboard.js";
-import { nodeIndex, StaticRange } from "../range.js";
+import { nodeIndex, StaticRange, type Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { atoms, blockOf, blockTags, computed, deleteSelection, documentClip, isBlock } from "./copy.js";
 import { editingState } from "./host.js";
@@ -413,10 +413,32 @@ export function pasteIntoHost(target: Element, text: string | null, html: string
   // A listener may have moved the selection or ended editing.
   const live = documentClip(document);
   if (live === null || live.host === null) return;
-  const host = live.host;
-  const selection = documentSelection(document);
-  if (!live.range.collapsed) deleteSelection(live.range, host, false);
-  if (selection.anchorNode === null || !host.contains(selection.anchorNode)) return;
+  if (insertAtSelection(live.host, live.range, normalized, html, plaintext)) {
+    dispatchTrustedEvent(live.host, new InputEvent("input", plaintext ? { ...init, data: normalized } : init), time);
+  }
+}
+
+/** A native replacement uses the current selection and the normal typing events. */
+export function replaceHostText(host: Element, text: string, time: number): void {
+  const document = host.ownerDocument;
+  const clip = documentClip(document);
+  if (clip?.host !== host || (clip.range.collapsed && text === "")) return;
+  const init = { inputType: "insertText", data: text, bubbles: true, composed: true };
+  if (!dispatchTrustedEvent(host, new InputEvent("beforeinput", {
+    ...init, cancelable: true, targetRanges: [new StaticRange(clip.range)],
+  }), time)) return;
+  const live = documentClip(document);
+  if (!host.isConnected || live?.host !== host || document.activeElement !== host || host.getAttribute("aria-readonly") === "true") return;
+  if (insertAtSelection(host, live.range, text.replace(/\r\n?/g, "\n"), null, editingState(host) === "plaintext-only")) {
+    dispatchTrustedEvent(host, new InputEvent("input", init), time);
+  }
+}
+
+function insertAtSelection(host: Element, range: Range,
+                           normalized: string, html: string | null, plaintext: boolean): boolean {
+  const selection = documentSelection(host.ownerDocument);
+  if (!range.collapsed) deleteSelection(range, host, false);
+  if (selection.anchorNode === null || !host.contains(selection.anchorNode)) return false;
   const at: Point = [selection.anchorNode, selection.anchorOffset];
   if (plaintext || html === null && preservesLines(at[0])) {
     selection.collapse(...insertRaw(host, at, normalized));
@@ -427,5 +449,5 @@ export function pasteIntoHost(target: Element, text: string | null, html: string
     if (pasted.html) for (const node of added) if (node.parentNode !== null) simplifyStyles(node);
     selection.collapse(...mergeText(texts, caret));
   }
-  dispatchTrustedEvent(host, new InputEvent("input", plaintext ? { ...init, data: normalized } : init), time);
+  return true;
 }

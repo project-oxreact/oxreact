@@ -435,7 +435,7 @@ Consider a click on a span inside a button, on a 2× display. Release produces p
 
 - **Form controls.** Buttons, checkboxes, radios, ranges, text fields and selects are drawn by Oxreact from the UA stylesheet, so `appearance: none` and Tailwind’s preflight reset behave as in browsers. An open `<select>` is a top-layer popup in the same window on desktop and the platform picker on mobile.
 
-- **Assistive technology (planned).** A screen reader’s activate action arrives through AccessKit as a click on the node. Set value goes through the same path as typing.
+- **Assistive technology (planned).** A screen reader’s activate action arrives through AccessKit as a click on the node. Changing a text field’s whole value fires trusted `input` and `change` events when the value changes. Replacing selected text follows the typing path, beginning with a cancelable `beforeinput` and firing `input` after the edit.
 
 ## §10 Threads and memory
 

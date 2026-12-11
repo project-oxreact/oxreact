@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod accessibility;
 mod activation;
 #[cfg(target_os = "macos")]
 mod apple_events;
@@ -460,6 +461,7 @@ impl OpenReply {
 }
 
 enum Event {
+    DocumentAccessibility(AppWindowId, accessibility::DocumentOutput),
     Shortcut(AppWindowId, oxreact_types::native::ShortcutEvent),
     #[cfg(any(target_os = "macos", windows))]
     DesktopTray(crate::shell::tray::Command),
@@ -577,6 +579,7 @@ impl WindowProxy {
 }
 
 enum WindowUpdate {
+    Accessibility(oxreact_types::a11y::A11yRequest),
     RequestRedraw(Instant),
     #[cfg(windows)]
     WakeRenderAt(Instant),
@@ -858,7 +861,7 @@ impl App {
         let mut attrs = Window::default_attributes()
             .with_title(&title)
             .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
-            .with_visible(!system.presents_while_hidden);
+            .with_visible(false);
         attrs = if let Some([width, height]) = initial_size {
             attrs.with_inner_size(PhysicalSize::new(width, height))
         } else {
@@ -883,21 +886,6 @@ impl App {
                 .map_err(|error| failure("WindowError", error))?,
         );
         drop(window_start);
-        if let Some(placement) = placement {
-            if placement.fullscreen {
-                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-            } else if placement.maximized {
-                window.set_maximized(true);
-            }
-        }
-        let mut window_state = window_state::Tracker::new(
-            self.window_state_store.clone(),
-            label.clone(),
-            persistent,
-            can_place,
-            saved,
-        );
-        window_state.observe(&window, Instant::now(), false);
         let lease = reserved.unwrap_or_else(|| {
             let events = self.proxy.clone();
             context::Lease::new(
@@ -945,6 +933,35 @@ impl App {
                     events: self.proxy.clone(),
                     address,
                 };
+                let accessibility = accessibility::WindowAdapter::new(events, &window, {
+                    let events = self.proxy.clone();
+                    move |request| {
+                        let _ = events.send_event(Event::Update(
+                            address,
+                            WindowUpdate::Accessibility(request),
+                        ));
+                    }
+                });
+                // AppKit needs a mapped window to obtain its first Metal drawable.
+                // Other backends reveal the window after the first presentation.
+                if !system.presents_while_hidden {
+                    window.set_visible(true);
+                }
+                if let Some(placement) = placement {
+                    if placement.fullscreen {
+                        window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                    } else if placement.maximized {
+                        window.set_maximized(true);
+                    }
+                }
+                let mut window_state = window_state::Tracker::new(
+                    self.window_state_store.clone(),
+                    label.clone(),
+                    persistent,
+                    can_place,
+                    saved,
+                );
+                window_state.observe(&window, Instant::now(), false);
                 let stores = ControlStores {
                     clipboard: self.clipboard.clone(),
                     file_dialogs: self.file_dialogs.clone(),
@@ -984,6 +1001,7 @@ impl App {
                 })?;
                 Ok(WindowState::new(
                     Arc::clone(&window),
+                    accessibility,
                     title,
                     threads,
                     proxy,
@@ -1280,6 +1298,13 @@ impl ApplicationHandler<Event> for App {
                     controller.handle(message, |window, event| {
                         let _ = events.send_event(Event::Shortcut(window, event));
                     });
+                }
+            }
+            Event::DocumentAccessibility(id, output) => {
+                if let Ok(address) = self.windows.lookup(Some(id))
+                    && let Some(window) = self.windows.get_mut(address)
+                {
+                    window.accessibility_output(output);
                 }
             }
             Event::Shortcut(owner, event) => {

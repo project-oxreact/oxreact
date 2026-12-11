@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { replaceHostText } from "../dist/editing/paste.js";
 import { parse } from "parse5";
 import { installDocumentBindings, installDOM, installPlatform } from "@oxreact/dom";
 import { keyboardDefault, menuEdit } from "../dist/document.js";
@@ -303,4 +304,16 @@ test("on macOS Control+A and Control+E go to the ends of a field's line", () => 
   assert.deepEqual(press("E", true, 6, 6), [6, 9, "forward"]);
   assert.deepEqual(press("A", true, 6, 8, "forward"), [4, 8, "forward"]);
   assert.deepEqual(press("E", true, 6, 8, "backward"), [6, 9, "backward"]);
+});
+
+test("native selection replacement edits the focused host once and honors beforeinput cancellation", () => {
+  const { root, selection, events } = marked(host("one [two]"));
+  root.addEventListener("beforeinput", e => e.preventDefault(), { once: true });
+  replaceHostText(root, "three", 1);
+  assert.equal(root.textContent, "one two");
+  replaceHostText(root, "three", 2);
+  assert.equal(root.textContent, "one three");
+  assert.equal(selection.isCollapsed, true);
+  assert.deepEqual(events.map(e => [e.type, e.inputType, e.isTrusted]),
+    [["beforeinput", "insertText", true], ["beforeinput", "insertText", true], ["input", "insertText", true]]);
 });
