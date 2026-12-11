@@ -39,7 +39,13 @@ impl PackedMaps {
         } else {
             &map_url
         };
-        self.normalize(&mut map, base, 0, &mut remaining)?;
+        let mut missing = None;
+        self.normalize(&mut map, base, 0, &mut remaining, &mut missing)?;
+        if let Some(url) = missing {
+            eprintln!(
+                "oxreact inspector: source map for {script}: original source unavailable in pack: {url}"
+            );
+        }
         let bytes = serde_json::to_vec(&map).map_err(|e| e.to_string())?;
         // Leave space for base64 expansion and the scriptParsed envelope.
         if bytes.len() > (MAX_MESSAGE - 8192) / 4 * 3 {
@@ -89,6 +95,7 @@ impl PackedMaps {
         base: &Url,
         depth: usize,
         remaining: &mut usize,
+        missing: &mut Option<Url>,
     ) -> Result<(), String> {
         if depth > 12 || map["version"] != 3 {
             return Err("unsupported or nested too deeply".into());
@@ -105,7 +112,7 @@ impl PackedMaps {
                     }
                 }
                 let nested = section.get_mut("map").ok_or("section missing map")?;
-                self.normalize(nested, &base, depth + 1, remaining)?;
+                self.normalize(nested, &base, depth + 1, remaining, missing)?;
             }
             return Ok(());
         }
@@ -138,10 +145,12 @@ impl PackedMaps {
             *remaining = remaining
                 .checked_sub(url.as_str().len().saturating_sub(name.len()))
                 .ok_or("source map too large")?;
-            if content.is_null()
-                && let Some(bytes) = self.read(&url, remaining)?
-            {
-                *content = String::from_utf8(bytes).map_err(|e| e.to_string())?.into();
+            if content.is_null() {
+                if let Some(bytes) = self.read(&url, remaining)? {
+                    *content = String::from_utf8(bytes).map_err(|e| e.to_string())?.into();
+                } else if missing.is_none() {
+                    *missing = Some(url.clone());
+                }
             }
             *source = url.as_str().into();
         }
@@ -197,13 +206,17 @@ mod tests {
         ] {
             let mut map = json!({"version": 3, "sources": ["file.ts"], "sourceRoot": root});
             let mut remaining = MAX_MESSAGE;
-            maps.normalize(&mut map, &base, 0, &mut remaining).unwrap();
+            let mut missing = None;
+            maps.normalize(&mut map, &base, 0, &mut remaining, &mut missing)
+                .unwrap();
+            assert_eq!(missing.unwrap().as_str(), expected);
+            assert_eq!(map["sourcesContent"], json!([null]));
             assert_eq!(map["sources"][0], expected);
         }
         let mut malformed = json!({"version": 3, "sections": [42]});
         let mut remaining = MAX_MESSAGE;
         assert!(
-            maps.normalize(&mut malformed, &base, 0, &mut remaining)
+            maps.normalize(&mut malformed, &base, 0, &mut remaining, &mut None)
                 .is_err()
         );
     }
