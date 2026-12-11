@@ -226,6 +226,8 @@ function validateUpdater(u: OxreactUpdaterConfig): void {
 }
 
 export interface OxreactConfig {
+  /** Save crash reports locally (default true). */
+  crashReports?: boolean;
   distribution?: OxreactDistributionConfig;
   shell?: OxreactShellConfig;
   updater?: OxreactUpdaterConfig;
@@ -244,6 +246,7 @@ export interface OxreactConfig {
 }
 
 export interface ResolvedOxreactConfig {
+  crashReports?: boolean;
   distribution: {
     identifier: string;
     version: string;
@@ -332,6 +335,9 @@ export function validateConfig(config: unknown): asserts config is OxreactConfig
     ) {
       throw new RangeError("oxreact.config.window.height must be a positive number");
     }
+  }
+  if (c.crashReports !== undefined && typeof c.crashReports !== "boolean") {
+    throw new TypeError("oxreact.config.crashReports must be a boolean");
   }
   if (c.assets !== undefined) {
     if (!Array.isArray(c.assets)) {
@@ -476,6 +482,7 @@ export async function resolveConfig(
   return {
     name,
     distribution,
+    ...(raw.crashReports !== undefined && {crashReports: raw.crashReports}),
     ...(raw.shell !== undefined && {shell: resolveShellConfig(raw.shell)}),
     ...(raw.updater !== undefined && {
       updater: {
