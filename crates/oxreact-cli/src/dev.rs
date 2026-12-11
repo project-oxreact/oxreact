@@ -31,6 +31,13 @@ const READY_PREFIX: &str = "OXREACT_DEV_READY ";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const PACK_ENTRY_HTML: &str = "/index.html";
 
+/// How the runtime starts the inspector and the address passed to it.
+#[derive(Clone, Debug)]
+pub enum DevInspector {
+    Listen(String),
+    Break(String),
+}
+
 /// Options for `oxreact dev`.
 #[derive(Clone, Debug)]
 pub struct DevOptions {
@@ -51,6 +58,8 @@ pub struct DevOptions {
     pub record_journal: Option<PathBuf>,
     /// Warn when a layout read forces the engine to lay out.
     pub forced_layout: bool,
+    /// The selected runtime debugger option with its loopback address.
+    pub inspector: Option<DevInspector>,
     /// Start Vite, write the dev pack, and stop without launching the runtime.
     pub prepare_only: bool,
 }
@@ -642,6 +651,12 @@ fn spawn_runtime(
     }
     if options.headless {
         cmd.arg("--headless");
+    }
+    if let Some(inspector) = &options.inspector {
+        cmd.arg(match inspector {
+            DevInspector::Listen(address) => format!("--inspect={address}"),
+            DevInspector::Break(address) => format!("--inspect-brk={address}"),
+        });
     }
     if options.forced_layout {
         cmd.arg("--forced-layout");

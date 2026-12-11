@@ -95,8 +95,9 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
 
     let entry_html = raw_cfg.build.entry_html.as_deref().unwrap_or("index.html");
     let html_path = web_dir.join(entry_html);
-    let include_sourcemaps =
-        options.include_sourcemaps || raw_cfg.build.include_sourcemaps.unwrap_or(false);
+    let developer_hooks = options.developer_hooks || raw_cfg.build.developer_hooks;
+    let include_sourcemaps = developer_hooks
+        && (options.include_sourcemaps || raw_cfg.build.include_sourcemaps.unwrap_or(false));
 
     let pack_options = PackOptions {
         web_dir: web_dir.clone(),
@@ -148,7 +149,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
     let (pack, artifacts) = pack_directory_with(
         &pack_options,
         raw_cfg.shell.as_ref(),
-        Some(options.developer_hooks || raw_cfg.build.developer_hooks),
+        Some(developer_hooks),
         Some(&distribution),
         !options.no_installer,
         raw_cfg.updater.as_ref(),

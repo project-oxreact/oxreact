@@ -515,6 +515,27 @@ fn oxreact_driver_controls_the_real_runtime() {
 }
 
 #[test]
+fn debugger_startup_wait_accepts_quit_before_the_first_frame() {
+    if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let fixture = pack();
+    let output = timeout::output(
+        Command::new("node")
+            .arg(fixture.with_file_name("inspector-shutdown-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_oxreact-runtime"))
+            .arg(fixture),
+        Duration::from_secs(25),
+    )
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn app_quit_stops_a_busy_document_before_render_teardown() {
     if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
         return;

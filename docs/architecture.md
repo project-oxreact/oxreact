@@ -220,7 +220,7 @@ One interface over the engines Oxreact can embed.
 
 - **Backends:** V8 through rusty_v8 by default. QuickJS-ng for small and JIT-less targets.
 
-- **Built so far:** V8 only, with compiled modules kept in an on-disk code cache. Fast native calls, startup snapshots, the inspector and the QuickJS-ng backend are planned.
+- **Built so far:** V8 with an on-disk module code cache and an opt-in inspector. Each inspected window or worker owns its V8 inspector on its isolate thread. A process-wide loopback listener queues protocol messages for those threads. A stopped isolate services debugger messages while ordinary document tasks wait. Fast native calls, startup snapshots and the QuickJS-ng backend are planned.
 
 ## §3 Frame lifecycle
 
@@ -516,7 +516,7 @@ The `oxreact` CLI has six commands: `pack` packs a built directory directly, `in
 
 - Planned: React DevTools runs standalone and connects through `react-devtools-core`.
 
-- Planned: the V8 inspector exposes the Chrome DevTools Protocol for breakpoints and CPU profiles.
+- `oxreact dev --inspect` starts the V8 inspector and prints the Chrome DevTools URL. `--inspect-brk` waits before the first application statement. Windows and workers can be paused and profiled independently. See [Chrome DevTools](debugging.md#chrome-devtools) for source maps, target selection and VS Code attachment.
 
 - `oxreact inspect --dump-pack <file>` validates and dumps an `.oxpak`, a packed binary or a `document.bin`, with `--json` for JSON. `oxreact inspect --journal <file>` summarizes a journal recording (see `--record-journal` and `oxreact replay`). Overlays for layout boxes, paint flashing, layer borders, overdraw and the atlases are planned (§16).
 

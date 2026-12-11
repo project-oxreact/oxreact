@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use oxreact_cli::build::{BuildOptions, build_app};
-use oxreact_cli::dev::{DevOptions, run_dev};
+use oxreact_cli::dev::{DevInspector, DevOptions, run_dev};
 use oxreact_cli::error::CliError;
 use oxreact_cli::inspect::{format_inspection, inspect_path};
 use oxreact_cli::journal::{format_journal, inspect_journal};
@@ -109,6 +109,12 @@ struct DevArgs {
     /// Run the runtime without a window (requires --test-control)
     #[arg(long)]
     headless: bool,
+    /// Enable the runtime debugger on loopback (default 127.0.0.1:9229).
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="9229", value_name="HOST:PORT", conflicts_with_all=["inspect_brk", "prepare_only"])]
+    inspect: Option<String>,
+    /// Enable the debugger and stop before the first application statement.
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="9229", value_name="HOST:PORT", conflicts_with="prepare_only")]
+    inspect_brk: Option<String>,
     /// Write the dev pack and stop without launching the runtime
     #[arg(long = "prepare-only")]
     prepare_only: bool,
@@ -400,6 +406,10 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 prepare_only: args.prepare_only,
                 record_journal: args.record_journal,
                 forced_layout: args.forced_layout,
+                inspector: args
+                    .inspect
+                    .map(DevInspector::Listen)
+                    .or_else(|| args.inspect_brk.map(DevInspector::Break)),
             })?;
             if args.prepare_only {
                 println!(
@@ -603,5 +613,26 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 Ok(())
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debugger_flags_preserve_the_project_and_require_a_runtime() {
+        let Command::Dev(dev) = Cli::try_parse_from(["oxreact", "dev", "--inspect", "./project"])
+            .unwrap()
+            .command
+        else {
+            panic!("expected dev command");
+        };
+        assert_eq!(dev.dir, PathBuf::from("./project"));
+        assert_eq!(dev.inspect.as_deref(), Some("9229"));
+        assert!(
+            Cli::try_parse_from(["oxreact", "dev", "--inspect-brk=0", "--prepare-only"]).is_err()
+        );
+        assert!(Cli::try_parse_from(["oxreact", "dev", "--inspect", "--inspect-brk"]).is_err());
     }
 }

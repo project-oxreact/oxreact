@@ -16,6 +16,7 @@ mod icon;
 mod idle_trim;
 mod ime;
 mod input;
+mod inspector;
 mod journal_tap;
 mod memory;
 mod menu;
@@ -191,6 +192,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
                             native: None,
                             updater: false,
                             tap: None,
+                            inspector: None,
                             forced_layout: false,
                         },
                         InitialViewport { tick, media },

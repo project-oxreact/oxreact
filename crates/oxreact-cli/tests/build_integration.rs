@@ -74,6 +74,7 @@ fs.writeFileSync(
 );
 fs.writeFileSync("build/assets/app.css", "body{margin:0}\n");
 fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
+fs.writeFileSync("build/assets/main.js.map", "{}");
 "#,
     )
     .unwrap();
@@ -85,6 +86,7 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
   window: { resizable: false },
   build: {
     command: "node build.mjs",
+    includeSourcemaps: true,
     env: { OXREACT_BUILD_BANNER: "from-config-env" },
     distDir: "build",
   },
@@ -141,6 +143,7 @@ fs.writeFileSync("build/assets/main.js", "export const ok = true;\n");
     assert!(paths.contains(&"/__oxreact/manifest.json"));
     assert!(paths.contains(&"/assets/app.css"));
     assert!(paths.contains(&"/assets/main.js"));
+    assert!(!paths.contains(&"/assets/main.js.map"));
     let manifest = read_manifest_from_binary(&out_exe);
     assert_eq!(manifest["window"]["resizable"], false);
     assert_eq!(manifest["version"], 1);
