@@ -73,11 +73,19 @@ impl InitialViewport {
     /// The host sends preferences before its first frame. Consume that prefix
     /// before constructing the realm, leaving later tasks on the queue.
     pub fn receive(tasks: &Receiver<DocumentTask>) -> Option<Self> {
+        Self::receive_with_title(tasks).map(|(viewport, _)| viewport)
+    }
+
+    /// Window titles and media preferences can arrive in either order before
+    /// the render thread issues its first tick.
+    pub fn receive_with_title(tasks: &Receiver<DocumentTask>) -> Option<(Self, Option<String>)> {
         let mut media = MediaState::default();
+        let mut title = None;
         loop {
             match tasks.recv().ok()? {
                 DocumentTask::Media(next) => media = next,
-                DocumentTask::Frame(tick) => return Some(Self { tick, media }),
+                DocumentTask::WindowTitle(next) => title = Some(next),
+                DocumentTask::Frame(tick) => return Some((Self { tick, media }, title)),
                 _ => return None,
             }
         }

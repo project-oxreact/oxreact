@@ -230,7 +230,7 @@ impl DocumentRunner<'_> {
         ))
     }
 
-    pub(super) fn set_accessibility_title(&mut self, title: String) {
+    pub fn set_accessibility_title(&mut self, title: String) {
         if self.accessibility.title.as_ref() != Some(&title) {
             self.accessibility.title = Some(title);
             self.accessibility.viewport = None;
