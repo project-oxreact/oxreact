@@ -3514,6 +3514,7 @@ dependencies = [
 name = "oxreact-journal"
 version = "0.5.2"
 dependencies = [
+ "crc32fast",
  "oxreact-types",
 ]
 
