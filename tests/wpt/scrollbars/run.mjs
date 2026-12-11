@@ -77,7 +77,10 @@ async function referencePairs(engine, entries, out, bins) {
     if (engine === "native") {
       // The upstream page can throw during parsing, before the first poll.
       fs.appendFileSync(path.join(resources, "testdriver-vendor.js"),
-        '\nwindow.addEventListener("error", event => { window.__scrollbarReftestError ??= event.message; });\n');
+        '\nwindow.addEventListener("error", event => { window.__scrollbarReftestError ??= event.message; });\n' +
+        // Only the document element can be fullscreen here, so a request on any other
+        // element fires fullscreenerror, and the page never sees fullscreenchange.
+        'window.addEventListener("fullscreenerror", event => { window.__scrollbarReftestError ??= "fullscreenerror on " + event.target.localName; });\n');
     }
     if (engine === "chromium") {
       server = await startStaticServer({ routes: [{ prefix: "/", dir: root }] });
@@ -150,7 +153,7 @@ export async function runScrollbars({ engine, out, filter = "" }) {
   const knownPairs = engine === "native" ? prerequisites.nativePairs : prerequisites.chromiumPairs;
   for (const entry of report.pairs.filter(entry => !entry.pass)) {
     const reason = knownPairs[entry.file];
-    const knownResult = reason === "activationHitTest" ? entry.error === "Uncaught Error: document.elementsFromPoint unsupported"
+    const knownResult = reason === "elementFullscreen" ? entry.error === "fullscreenerror on div"
       : reason && entry.comparisons?.some(comparison => !comparison.pass);
     if (knownResult) entry.prerequisite = prerequisites.reasons[reason];
     else {

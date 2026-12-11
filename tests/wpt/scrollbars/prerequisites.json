@@ -3,7 +3,7 @@
     "bodyLoad": "Packed pages do not bind the HTML body onload content attribute. No upstream subtest registered.",
     "outerWidth": "The native window lacks outerWidth, which this page uses as the unguttered width.",
     "writingMode": "Layout lacks vertical-lr and vertical-rl. In both intrinsic-size pairs only the row using vertical writing differs.",
-    "activationHitTest": "The WPT activation click requires document.elementsFromPoint. It throws before it can request fullscreen on the target div.",
+    "elementFullscreen": "The WPT activation click reaches the page, which asks the target div for fullscreen. Only the document element can be fullscreen here, so the request fires fullscreenerror and the page never gets fullscreenchange.",
     "namedElement": "The script uses a bare element ID as a window property. Native pages require an explicit lookup.",
     "chromiumFullscreen": "Pinned headless Chromium disagrees with this fullscreen reference with classic gutters."
   },
@@ -117,10 +117,10 @@
     "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-001.html": "writingMode",
     "css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-002.html": "writingMode",
     "css/css-overflow/scrollbar-gutter-dynamic-001.html": "namedElement",
-    "css/css-overflow/scrollbar-gutter-fullscreen-001.html": "activationHitTest",
-    "css/css-overflow/scrollbar-gutter-fullscreen-002.html": "activationHitTest",
-    "css/css-overflow/scrollbar-gutter-fullscreen-003.html": "activationHitTest",
-    "css/css-overflow/scrollbar-gutter-fullscreen-004.html": "activationHitTest",
+    "css/css-overflow/scrollbar-gutter-fullscreen-001.html": "elementFullscreen",
+    "css/css-overflow/scrollbar-gutter-fullscreen-002.html": "elementFullscreen",
+    "css/css-overflow/scrollbar-gutter-fullscreen-003.html": "elementFullscreen",
+    "css/css-overflow/scrollbar-gutter-fullscreen-004.html": "elementFullscreen",
     "css/css-overflow/scrollbar-gutter-scroll-into-view.html": "writingMode",
     "css/css-overflow/scrollbar-gutter-vertical-lr-002.html": "writingMode",
     "css/css-overflow/scrollbar-gutter-vertical-rl-002.html": "writingMode"
