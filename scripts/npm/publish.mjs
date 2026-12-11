@@ -8,7 +8,11 @@
 // publish it cannot hold back oxreact.
 //
 // A version npm already has is skipped, so a release that failed part-way can
-// be run again. A prerelease version (one with a "-", such as 0.2.0-rc.1) goes
+// be run again. After each publish the script waits until the registry serves
+// the version, and stops if it never does: `npm publish` can exit 0 and print
+// "+ name@version" for a version npm only staged (it then waits for approval
+// with 2FA), and a package that pins a missing version is broken for everyone
+// who installs it. Nothing else is published after such a failure. A prerelease version (one with a "-", such as 0.2.0-rc.1) goes
 // to the "next" dist-tag; a plain publish would make it "latest" for everyone.
 //
 // Usage:
@@ -47,10 +51,53 @@ export function distTag(version) {
 
 /** Whether npm already has `name@version`. Any failure other than a 404 is an error. */
 export function isPublished(name, version, run = runNpm) {
-  const res = run(["view", `${name}@${version}`, "version", "--json"]);
+  const res = run(["view", `${name}@${version}`, "version", "--json", "--prefer-online"]);
   if (res.status === 0) return res.stdout.trim() !== "";
   if (/\bE404\b|404 Not Found/.test(res.stderr)) return false;
   throw new Error(`npm view ${name}@${version} failed:\n${res.stderr}`);
+}
+
+/** How long to wait for the registry to serve a version after publishing it. */
+export const VISIBLE_POLL_MS = 15_000;
+export const VISIBLE_TIMEOUT_MS = 10 * 60_000;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function stagedHelp(name) {
+  return (
+    `npm may have staged it instead of publishing it: run 'npm stage list ${name}' and ` +
+    `'npm stage approve <id>' (needs 2FA), or check the package on npmjs.com. ` +
+    `Nothing after it was published; run the release again once it is live.`
+  );
+}
+
+/**
+ * Polls until the registry serves `name@version`. A failed `npm view` counts
+ * as "not yet"; the last one is reported if the version never shows up.
+ */
+function waitUntilVisible(name, version, { run, sleep, now, intervalMs, timeoutMs, log }) {
+  const start = now();
+  let lastError = "";
+  for (;;) {
+    try {
+      if (isPublished(name, version, run)) return;
+      lastError = "";
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    const waited = now() - start;
+    if (waited >= timeoutMs) {
+      throw new Error(
+        `${name}@${version}: npm publish succeeded, but the registry has not served the version ` +
+          `after ${Math.round(waited / 1000)} s. ${stagedHelp(name)}` +
+          (lastError ? `\nLast npm view error: ${lastError}` : ""),
+      );
+    }
+    log(`waiting for ${name}@${version} to appear on the registry (${Math.round(waited / 1000)} s)`);
+    sleep(Math.min(intervalMs, timeoutMs - waited));
+  }
 }
 
 export function publishAll({
@@ -59,6 +106,11 @@ export function publishAll({
   provenance = true,
   run = runNpm,
   log = console.log,
+  echo = (text, stream) => stream.write(text),
+  sleep = sleepSync,
+  now = Date.now,
+  pollMs = VISIBLE_POLL_MS,
+  timeoutMs = VISIBLE_TIMEOUT_MS,
 } = {}) {
   // Read every manifest first, so a missing package stops the release before
   // anything is published.
@@ -82,8 +134,19 @@ export function publishAll({
     if (provenance) args.push("--provenance");
     if (dryRun) args.push("--dry-run");
     log(`${dryRun ? "would publish" : "publish"} ${name}@${version} (${tag})`);
-    const res = run(args, { cwd: dir, stdio: ["ignore", "inherit", "inherit"] });
-    if (res.status !== 0) throw new Error(`npm publish failed for ${name}@${version}`);
+    const res = run(args, { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    if (res.stdout) echo(res.stdout, process.stdout);
+    if (res.stderr) echo(res.stderr, process.stderr);
+    if (res.status !== 0) {
+      if (/\bE409\b|previously staged/i.test(res.stderr)) {
+        throw new Error(`npm refused to publish ${name}@${version}: it is already staged. ${stagedHelp(name)}`);
+      }
+      throw new Error(`npm publish failed for ${name}@${version}`);
+    }
+    if (!dryRun) {
+      waitUntilVisible(name, version, { run, sleep, now, intervalMs: pollMs, timeoutMs, log });
+      log(`${name}@${version} is on the registry`);
+    }
     results.push({ name, version, action: dryRun ? "dry-run" : "published", tag });
   }
   return results;
