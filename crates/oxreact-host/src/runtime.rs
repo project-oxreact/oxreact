@@ -268,6 +268,7 @@ fn run(
                 gpu_adapter,
                 exit_after_first_frame: args.exit_after_first_frame,
                 test_control: args.test_control,
+                record_journal: None,
                 native,
             },
             args.activation,

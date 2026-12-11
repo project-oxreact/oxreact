@@ -82,6 +82,8 @@ pub struct WindowRequest {
     pub gpu_adapter: GpuAdapter,
     pub exit_after_first_frame: bool,
     pub test_control: Option<PathBuf>,
+    /// Record the primary window's journal and frames to this file.
+    pub record_journal: Option<PathBuf>,
     /// An app runtime's native modules.
     pub native: Option<Arc<dyn NativeDispatcher>>,
 }
@@ -118,6 +120,11 @@ pub(crate) fn run_window_detailed(
     crate::process_start();
     let setup_start = oxreact_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(open_pack(&request.input)?);
+    let recorder = request
+        .record_journal
+        .as_deref()
+        .map(|path| crate::journal_tap::start(path, &pack))
+        .transpose()?;
     let manifest = manifest(&pack)?;
     let updater = crate::updater::UpdaterService::from_manifest(manifest.as_ref());
     let Some(mut desktop) = activation::DesktopLaunches::start(
@@ -268,6 +275,8 @@ pub(crate) fn run_window_detailed(
         clipboard: MemoryClipboard::default(),
         file_dialogs: FileDialogQueue::default(),
         request,
+        recorder,
+        recorder_claimed: false,
         pack,
         icon,
         settings,
@@ -701,6 +710,9 @@ struct App {
     dialog_shown: bool,
     memory: crate::memory::Trimmer,
     request: WindowRequest,
+    /// The recording; the primary window takes it, later windows only note it.
+    recorder: Option<Arc<oxreact_journal::TapRecorder>>,
+    recorder_claimed: bool,
     pack: Arc<Pack>,
     icon: Option<winit::window::Icon>,
     settings: WindowSettings,
@@ -722,6 +734,19 @@ struct App {
 }
 
 impl App {
+    /// The first window records; a later one is only noted in the file.
+    fn recorder_for_window(&mut self) -> Option<Arc<dyn oxreact_journal::JournalTap>> {
+        let recorder = Arc::clone(self.recorder.as_ref()?);
+        if std::mem::replace(&mut self.recorder_claimed, true) {
+            oxreact_journal::JournalTap::note(
+                &*recorder,
+                oxreact_journal::tap_flags::OTHER_WINDOWS,
+            );
+            return None;
+        }
+        Some(recorder)
+    }
+
     fn deliver_activations(&mut self) {
         self.desktop.deliver(
             &self.windows,
@@ -932,6 +957,7 @@ impl App {
         }
         context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial());
         let context = Arc::new(context);
+        let tap = self.recorder_for_window();
         let address = self
             .windows
             .insert_reserved(window.id(), lease.handle.id, |address| {
@@ -976,6 +1002,7 @@ impl App {
                     &proxy,
                     self.request.test_control.as_ref().map(|_| stores.clone()),
                     system,
+                    tap,
                 )
                 .inspect_err(|_| {
                     if let Some(native) = &native {
@@ -1595,6 +1622,11 @@ impl ApplicationHandler<Event> for App {
 
     fn exiting(&mut self, _events: &ActiveEventLoop) {
         self.save_all_window_states();
+        if let Some(recorder) = self.recorder.take()
+            && let Err(error) = recorder.finish()
+        {
+            eprintln!("oxreact: the journal recording failed: {error}");
+        }
         #[cfg(target_os = "linux")]
         {
             self.wayland_drops = None;
@@ -1680,6 +1712,7 @@ impl WindowSystem {
 }
 
 impl Threads {
+    #[allow(clippy::too_many_arguments)]
     fn start(
         window: Arc<Window>,
         pack: Arc<Pack>,
@@ -1688,6 +1721,7 @@ impl Threads {
         proxy: &WindowProxy,
         stores: Option<ControlStores>,
         system: WindowSystem,
+        tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
     ) -> Result<Self, HostError> {
         // macOS and winit's Windows backend hand out the window's native
         // handle only on the main thread. Eagerly try the primary backend's
@@ -1766,7 +1800,7 @@ impl Threads {
                     window: window_sink,
                     native,
                     updater,
-                    tap: None,
+                    tap,
                 },
                 DocumentControl {
                     frame_demand: demand,
