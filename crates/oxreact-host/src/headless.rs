@@ -56,6 +56,16 @@ pub fn run_headless_control_recorded(
     record: Option<&Path>,
     forced_layout: bool,
 ) -> Result<(), HostError> {
+    run_headless_with_inspector(request, socket, record, forced_layout, None)
+}
+
+pub(crate) fn run_headless_with_inspector(
+    request: ScreenshotRequest,
+    socket: &Path,
+    record: Option<&Path>,
+    forced_layout: bool,
+    inspector: Option<&crate::inspector::Inspector>,
+) -> Result<(), HostError> {
     crate::process_start();
     let viewport = screenshot_viewport(&request)?;
     let pack = Arc::new(open_pack(&request.input)?);
@@ -86,6 +96,17 @@ pub fn run_headless_control_recorded(
     let clipboard = MemoryClipboard::default();
     let service_clipboard = clipboard.clone();
     let (submit, events) = mpsc::channel();
+    let inspector = inspector
+        .map(|service| {
+            service.window(
+                true,
+                &label,
+                &crate::document::document_location(&pack)?.0,
+                &tasks,
+                |_| {},
+            )
+        })
+        .transpose()?;
     let commit = submit.clone();
     let canvas = submit.clone();
     let document =
@@ -143,6 +164,7 @@ pub fn run_headless_control_recorded(
                         updater: None,
                         tap,
                         forced_layout,
+                        inspector,
                     },
                     crate::document::DocumentControl {
                         frame_demand: demand,

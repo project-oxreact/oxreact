@@ -123,6 +123,7 @@ pub(crate) struct DocumentChannels {
     pub(crate) tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
     /// Warn when a layout read forces a layout. A developer hook.
     pub(crate) forced_layout: bool,
+    pub(crate) inspector: Option<crate::inspector::WindowInspector>,
 }
 
 pub(crate) struct DocumentControl {
@@ -151,6 +152,7 @@ pub(crate) struct HostRuntime {
     pub(crate) tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
     /// Warn when a layout read forces a layout. A developer hook.
     pub(crate) forced_layout: bool,
+    pub(crate) inspector: Option<crate::inspector::WindowInspector>,
 }
 
 pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
@@ -261,6 +263,7 @@ pub(crate) fn runner<'pack>(
         updater,
         tap,
         forced_layout,
+        inspector,
     } = channels;
     let InitialViewport {
         tick: initial_tick,
@@ -299,6 +302,9 @@ pub(crate) fn runner<'pack>(
             .with_blob_registry(registry.clone())
             .with_host_requests(host_requests)
             .with_shutdown(shutdown);
+    if let Some(inspector) = inspector {
+        sources = sources.with_inspector(inspector.target, inspector.wait);
+    }
     sources.window_context = context;
     sources.origins = origins;
     let sources = if let Some(canvas) = canvas.clone() {
@@ -478,6 +484,7 @@ pub(crate) fn run_packed(
             updater: has_updater,
             tap: runtime.tap,
             forced_layout: runtime.forced_layout,
+            inspector: runtime.inspector,
         },
         initial,
         runtime.test_control,
@@ -620,6 +627,7 @@ mod tests {
                 native: None,
                 updater: false,
                 tap: None,
+                inspector: None,
                 forced_layout: false,
             },
             first,

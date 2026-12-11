@@ -614,6 +614,7 @@ mod tests {
                 native: None,
                 updater: false,
                 tap: Some(recorder.clone()),
+                inspector: None,
                 forced_layout: false,
             },
             InitialViewport {

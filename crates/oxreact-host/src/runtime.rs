@@ -17,8 +17,9 @@ use oxreact_types::native::NativeDispatcher;
 use oxreact_types::pack::runtime_hooks::RuntimeHooks;
 
 use crate::{
-    GpuAdapter, ScreenshotRequest, WindowRequest, error_dialog, render_headless,
-    run_headless_control_recorded,
+    GpuAdapter, ScreenshotRequest, WindowRequest, error_dialog,
+    headless::run_headless_with_inspector,
+    render_headless,
     window::{WindowRunError, run_window_detailed},
 };
 
@@ -56,6 +57,12 @@ struct Args {
     /// Enable the local test-control socket.
     #[arg(long, conflicts_with = "screenshot")]
     test_control: Option<PathBuf>,
+    /// Start a loopback Chrome DevTools endpoint (default 127.0.0.1:9229).
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="9229", value_name="HOST:PORT", value_parser=crate::inspector::parse_address, conflicts_with_all=["inspect_brk", "screenshot", "replay", "exit_after_first_frame"])]
+    inspect: Option<std::net::SocketAddr>,
+    /// Start the debugger and wait before the first application statement.
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="9229", value_name="HOST:PORT", value_parser=crate::inspector::parse_address, conflicts_with_all=["screenshot", "replay", "exit_after_first_frame"])]
+    inspect_brk: Option<std::net::SocketAddr>,
     /// Run an interactive test session without a window.
     #[arg(long, requires = "test_control", conflicts_with_all = ["screenshot", "exit_after_first_frame"])]
     headless: bool,
@@ -91,6 +98,9 @@ struct Args {
 impl Args {
     fn validate_hooks(&self, policy: RuntimeHooks) -> Result<(), &'static str> {
         if policy == RuntimeHooks::Disabled {
+            if self.inspect.is_some() || self.inspect_brk.is_some() {
+                return Err("this app was built with the inspector disabled");
+            }
             if self.input.is_some() {
                 return Err("this app was built with the runtime pack argument disabled");
             }
@@ -267,6 +277,11 @@ fn run(
             "desktop activation requires a window".into(),
         ));
     }
+    let inspector = args
+        .inspect
+        .or(args.inspect_brk)
+        .map(|address| crate::inspector::Inspector::bind(address, args.inspect_brk.is_some()))
+        .transpose()?;
     let input = match args.input {
         Some(path) => path,
         None => env::current_exe()?,
@@ -295,7 +310,7 @@ fn run(
         })?;
         fs::write(out, png)?;
     } else if args.headless {
-        run_headless_control_recorded(
+        run_headless_with_inspector(
             ScreenshotRequest {
                 input,
                 width: args.width.unwrap_or(800),
@@ -309,6 +324,7 @@ fn run(
                 .expect("clap requires --test-control"),
             record_journal.as_deref(),
             forced_layout,
+            inspector.as_ref(),
         )?;
     } else {
         run_window_detailed(
@@ -327,6 +343,7 @@ fn run(
             args.activation,
             Some(gpu_config),
             !automated,
+            inspector,
         )
         .map_err(|error| match error {
             WindowRunError::Host(host) => RunError::Other(Box::new(host)),
@@ -433,6 +450,8 @@ mod tests {
             vec!["app", "--record-journal", "session.oxjtap"],
             vec!["app", "--replay", "session.oxjtap"],
             vec!["app", "--forced-layout"],
+            vec!["app", "--inspect"],
+            vec!["app", "--inspect-brk=0"],
         ] {
             let args = Args::try_parse_from(argv).unwrap();
             assert!(args.validate_hooks(RuntimeHooks::Disabled).is_err());
@@ -442,6 +461,23 @@ mod tests {
         }
         let normal = Args::try_parse_from(["app"]).unwrap();
         assert!(normal.validate_hooks(RuntimeHooks::Disabled).is_ok());
+    }
+
+    #[test]
+    fn inspection_preserves_positional_input_and_excludes_batch_modes() {
+        let args = Args::try_parse_from(["runtime", "--inspect", "app.oxpak"]).unwrap();
+        assert_eq!(args.inspect.unwrap().port(), 9229);
+        assert_eq!(args.input.unwrap(), Path::new("app.oxpak"));
+        for other in [
+            vec!["--inspect-brk"],
+            vec!["--replay", "a"],
+            vec!["--screenshot", "--out", "a"],
+            vec!["--exit-after-first-frame"],
+        ] {
+            assert!(
+                Args::try_parse_from(["runtime", "--inspect"].into_iter().chain(other)).is_err()
+            );
+        }
     }
 
     #[test]

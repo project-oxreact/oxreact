@@ -108,7 +108,7 @@ impl From<HostError> for WindowRunError {
 }
 
 pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
-    run_window_detailed(request, Vec::new(), None, false).map_err(|error| match error {
+    run_window_detailed(request, Vec::new(), None, false, None).map_err(|error| match error {
         WindowRunError::Host(host) => host,
         WindowRunError::Graphics { error, .. } => failure("GpuError", error),
     })
@@ -119,6 +119,7 @@ pub(crate) fn run_window_detailed(
     argv: Vec<std::ffi::OsString>,
     gpu_config: Option<GpuSelectionConfig>,
     show_error_dialog: bool,
+    inspector: Option<crate::inspector::Inspector>,
 ) -> Result<(), WindowRunError> {
     crate::process_start();
     let setup_start = oxreact_gpu::StartupSpan::new("pack-v8-and-event-loop");
@@ -280,6 +281,7 @@ pub(crate) fn run_window_detailed(
         request,
         recorder,
         recorder_claimed: false,
+        inspector,
         pack,
         icon,
         settings,
@@ -609,6 +611,7 @@ enum WindowUpdate {
 
 #[derive(Debug)]
 enum Command {
+    DebuggerPaused(bool),
     Viewport(Option<Viewport>),
     Redraw {
         at: Instant,
@@ -718,6 +721,7 @@ struct App {
     /// The recording; the primary window takes it, later windows only note it.
     recorder: Option<Arc<oxreact_journal::TapRecorder>>,
     recorder_claimed: bool,
+    inspector: Option<crate::inspector::Inspector>,
     pack: Arc<Pack>,
     icon: Option<winit::window::Icon>,
     settings: WindowSettings,
@@ -1023,6 +1027,9 @@ impl App {
                     system,
                     tap,
                     self.request.forced_layout,
+                    self.inspector
+                        .as_ref()
+                        .map(|s| (s, primary, title.as_str())),
                 )
                 .inspect_err(|_| {
                     if let Some(native) = &native {
@@ -1751,6 +1758,7 @@ impl Threads {
         system: WindowSystem,
         tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
         forced_layout: bool,
+        inspector: Option<(&crate::inspector::Inspector, bool, &str)>,
     ) -> Result<Self, HostError> {
         // macOS and winit's Windows backend hand out the window's native
         // handle only on the main thread. Eagerly try the primary backend's
@@ -1770,6 +1778,20 @@ impl Threads {
         let document_thread = Arc::new(Mutex::new(None));
         let (commands, requests) = mpsc::channel();
         let (tasks, document_tasks) = mpsc::channel();
+        let inspector = inspector
+            .map(|(service, primary, title)| {
+                let pause = commands.clone();
+                service.window(
+                    primary,
+                    title,
+                    &proxy.document.location,
+                    &tasks,
+                    move |paused| {
+                        let _ = pause.send(Command::DebuggerPaused(paused));
+                    },
+                )
+            })
+            .transpose()?;
         let media = desktop_media(window.theme());
         tasks
             .send(DocumentTask::Media(media))
@@ -1831,6 +1853,7 @@ impl Threads {
                     updater,
                     tap,
                     forced_layout,
+                    inspector,
                 },
                 DocumentControl {
                     frame_demand: demand,
@@ -2077,6 +2100,7 @@ fn run_render(
     let mut presented = false;
     let mut retry_start = None;
     let mut document_redraw = false;
+    let mut debugger_paused = false;
     let mut memory_visibility = WindowVisibilityUpdate::default();
     let mut wake_after_latch = false;
     let mut idle = None;
@@ -2102,9 +2126,9 @@ fn run_render(
             capture = None;
         }
         let wake = [
-            retry_start,
+            retry_start.filter(|_| !debugger_paused),
             pending
-                .filter(|_| presented)
+                .filter(|_| presented && !debugger_paused)
                 .map(|tick| tick.commit_deadline),
             capture.as_ref().map(|capture| capture.deadline),
             idle_trim.deadline(),
@@ -2124,6 +2148,19 @@ fn run_render(
         let deadline_wake = matches!(&request, Ok(Command::WakeRender));
         match request {
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Command::DebuggerPaused(paused)) => {
+                debugger_paused = paused;
+                if !paused && let Some(viewport) = viewport {
+                    clock.reset();
+                    let tick = clock.tick(Instant::now(), viewport);
+                    pending = Some(tick);
+                    last_tick = pending;
+                    if !channel.offer(tick) {
+                        break;
+                    }
+                    request_frame = true;
+                }
+            }
             Ok(Command::Viewport(next)) => {
                 on_screen = false;
                 retry_start = None;
@@ -2131,7 +2168,9 @@ fn run_render(
                 wake_after_latch = false;
                 viewport = next;
                 clock.reset();
-                pending = next.map(|viewport| clock.tick(Instant::now(), viewport));
+                pending = next
+                    .filter(|_| !debugger_paused)
+                    .map(|viewport| clock.tick(Instant::now(), viewport));
                 last_tick = pending;
                 channel.discard_pending();
                 if pending.is_some_and(|tick| !channel.offer(tick)) {
@@ -2159,7 +2198,8 @@ fn run_render(
             }
             Ok(Command::Redraw { at, refresh }) => {
                 clock.refresh(refresh);
-                if let Some(viewport) = viewport
+                if !debugger_paused
+                    && let Some(viewport) = viewport
                     && pending.is_none()
                 {
                     let tick = clock.tick(at, viewport);
@@ -2236,7 +2276,8 @@ fn run_render(
                 if !channel.committed() {
                     break;
                 }
-                if pending.is_none()
+                if !debugger_paused
+                    && pending.is_none()
                     && let Some(tick) = last_tick
                     && !wake_window(proxy, &clock, tick)
                 {
@@ -2248,6 +2289,9 @@ fn run_render(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         request_frame |= pipeline.input.poll();
+        if debugger_paused {
+            continue;
+        }
         if request_frame {
             wake_after_latch = pending.is_some();
             if !wake_after_latch && let Some(tick) = last_tick {

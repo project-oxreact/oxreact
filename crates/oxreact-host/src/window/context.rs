@@ -387,6 +387,7 @@ mod tests {
                 native: None,
                 updater: false,
                 tap: None,
+                inspector: None,
                 forced_layout: false,
             },
             tick(),
