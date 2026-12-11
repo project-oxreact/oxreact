@@ -1469,3 +1469,71 @@ fn accessibility_action_module_loads_once_on_first_action() {
         assert_eq!(reads.load(Ordering::Relaxed), 1);
     }
 }
+
+#[test]
+fn menu_command_flushes_accessibility_while_presentation_is_stalled() {
+    support::initialize_v8();
+    let run_case = |active: bool| {
+        let trace = Trace::default();
+        let origin = Instant::now();
+        let (host_tx, _host_rx) = mpsc::channel();
+        let mut runner = DocumentRunner::new(
+            options(origin, true),
+            &fixture(&[]),
+            sources(|_| None).with_host_requests(host_tx),
+            Box::new(Engine::new(trace.clone())),
+            Box::new(Paint(trace.clone())),
+            move || origin,
+        )
+        .unwrap();
+        runner.set_accessibility_sink(|_| {});
+        runner
+            .eval(
+                r#"
+                const native = globalThis[Symbol.for("oxreact.native")];
+                globalThis.statusEl = document.body.appendChild(document.createElement("div"));
+                statusEl.setAttribute("role", "status");
+                native.window.setMenu([{
+                  label: "Fixture",
+                  submenu: [{
+                    id: "review",
+                    label: "Mark reviewed",
+                    click: () => { statusEl.textContent = "Reviewed"; },
+                  }],
+                }]);
+                "#,
+            )
+            .unwrap();
+        runner
+            .host_reply(1, Ok(oxreact_types::host::HostValue::Done))
+            .unwrap();
+        runner.run_ready().unwrap();
+        if active {
+            runner.activate_accessibility(1);
+        }
+        let (tasks, receive) = mpsc::channel();
+        tasks.send(DocumentTask::Menu("review".into())).unwrap();
+        let (reply, text) = mpsc::channel();
+        tasks
+            .send(DocumentTask::Eval {
+                script: "statusEl.textContent".into(),
+                reply,
+            })
+            .unwrap();
+        drop(tasks);
+        runner
+            .run(receive, |_| panic!("unexpected renderer tick"))
+            .unwrap();
+        let projections = trace
+            .borrow()
+            .iter()
+            .filter(|item| item.as_str() == "accessibility projection")
+            .count();
+        (projections, text.try_recv().unwrap().unwrap())
+    };
+
+    // Inactive accessibility skips projection; active accessibility flushes
+    // layout and projects without waiting for a frame tick.
+    assert_eq!(run_case(false), (0, r#""Reviewed""#.into()));
+    assert_eq!(run_case(true), (1, r#""Reviewed""#.into()));
+}

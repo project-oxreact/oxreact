@@ -755,8 +755,14 @@ impl<'engine> DocumentRunner<'engine> {
                         Ok(())
                     })?,
                     DocumentTask::WindowMenu(model) => self.update_window_menu(model)?,
-                    DocumentTask::Menu(id) => self.menu(&id)?,
-                    DocumentTask::MenuEdit(edit) => self.menu_message("edit", edit.as_str())?,
+                    DocumentTask::Menu(id) => {
+                        self.menu(&id)?;
+                        accessibility_action = true;
+                    }
+                    DocumentTask::MenuEdit(edit) => {
+                        self.menu_message("edit", edit.as_str())?;
+                        accessibility_action = true;
+                    }
                     DocumentTask::FontResult { face, result } => self.font_result(face, result)?,
                     DocumentTask::Eval { script, reply } => {
                         let _ = reply.send(self.eval(&script));
