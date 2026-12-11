@@ -582,14 +582,17 @@ mod tests {
         pack: &Arc<Pack>,
         demand: FrameDemand,
     ) -> (
-        HostService,
+        (
+            HostService,
+            mpsc::Receiver<oxreact_types::render::ResourceMessage>,
+        ),
         DocumentRunner<'_>,
         Arc<FrameMailbox>,
         FrameTick,
     ) {
         initialize_v8();
         let mailbox = Arc::new(FrameMailbox::default());
-        let (resources, _updates) = resource_channel();
+        let (resources, updates) = resource_channel();
         let painter = Painter::new(Arc::clone(&mailbox), resources.clone());
         let first = crate::static_tick(Viewport {
             css: Size {
@@ -631,7 +634,7 @@ mod tests {
             move || first.vsync,
         )
         .unwrap();
-        (host_service, runner, mailbox, first)
+        ((host_service, updates), runner, mailbox, first)
     }
 
     fn fixture_pack() -> Arc<Pack> {
