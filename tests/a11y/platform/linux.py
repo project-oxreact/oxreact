@@ -79,6 +79,25 @@ def service_tool(name):
          if (p := Path(directory, name)).is_file()), None)
 
 
+def read_application(pid, read):
+    from gi.repository import Atspi, Gio, GLib
+
+    desktop = Atspi.get_desktop(0)
+    try:
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app and app.get_process_id() == pid:
+                return read(app)
+    except GLib.Error as error:
+        # libatspi can return the vanished object's path as its entire error.
+        missing = error.domain == "atspi_error" and error.code == 1 and (
+            error.message.startswith("/org/a11y/atspi/accessible/") or error.message == "defunct")
+        if not missing and not error.matches(Gio.dbus_error_quark(), Gio.DBusError.UNKNOWN_OBJECT):
+            raise
+        desktop.clear_cache()
+    return None
+
+
 def inspect_window(pid, *, events, chromium):
     import gi
     gi.require_version("Atspi", "2.0")
@@ -92,18 +111,11 @@ def inspect_window(pid, *, events, chromium):
             return read()
         return wait_for(description, poll)
 
-    desktop = Atspi.get_desktop(0)
+    app = observe("the launched process on AT-SPI", lambda: read_application(pid, lambda root: root))
 
-    def find_app():
-        for i in range(desktop.get_child_count()):
-            app = desktop.get_child_at_index(i)
-            if app and app.get_process_id() == pid:
-                return app
-        return None
-
-    app = observe("the launched process on AT-SPI", find_app)
-
-    def find_node(role, name, root=app):
+    def find_node(role, name, root=None):
+        if root is None:
+            return read_application(pid, lambda root: find_node(role, name, root))
         pending = [root]
         while pending:
             node = pending.pop()
@@ -188,9 +200,12 @@ def inspect_window(pid, *, events, chromium):
         close = observe("second window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Close second window"))
         second = top_window(close)
         assert second != primary and find_node(Atspi.Role.HEADING, "Second window", second)
+        def window_gone(window):
+            return read_application(pid, lambda root: all(
+                root.get_child_at_index(i) != window for i in range(root.get_child_count())))
+
         activate(close)
-        observe("second window to disappear", lambda: second not in [
-            app.get_child_at_index(i) for i in range(app.get_child_count())])
+        observe("second window to disappear", lambda: window_gone(second))
         # AccessKit may hold the old provider object past window destruction.
         # Open the same document again so a mistakenly reused close action has an observable effect.
         activate(opener)
@@ -207,8 +222,7 @@ def inspect_window(pid, *, events, chromium):
         focus(reopened_close)
         observe("focus on replacement after stale close", lambda: reopened_close in focused)
         activate(reopened_close)
-        observe("reopened window to close", lambda: reopened not in [
-            app.get_child_at_index(i) for i in range(app.get_child_count())])
+        observe("reopened window to close", lambda: window_gone(reopened))
         surviving = observe("original window", lambda: find_node(Atspi.Role.PUSH_BUTTON, "Count 1"))
         focus(surviving)
         activate(surviving)
