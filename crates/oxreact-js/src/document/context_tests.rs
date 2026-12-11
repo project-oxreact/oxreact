@@ -102,7 +102,7 @@ fn document(attr: &RefCell<Attribute>, fail: bool) -> RealmInit<'static, '_> {
         move |path| {
             let dist =
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/@oxreact/dom/dist");
-            if fail && path == "/index.js" {
+            if fail && path == "/runtime.js" {
                 return Some(
                     "
                     export * from './original.js';
@@ -112,7 +112,7 @@ fn document(attr: &RefCell<Attribute>, fail: bool) -> RealmInit<'static, '_> {
                 );
             }
             let name = if path == "/original.js" {
-                "index.js"
+                "runtime.js"
             } else {
                 path.strip_prefix('/')?
             };

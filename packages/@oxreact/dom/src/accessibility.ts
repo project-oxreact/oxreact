@@ -4,7 +4,7 @@ import {
   connectedInputTarget, focusedElement, detailsForSummary, accessibilityDisabled, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
   nativeRead, replaceAccessibleText, setAccessibleSelection, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
-import { dispatchTrustedEvent, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
+import { dispatchTrustedEvent, runNativeTask, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
 import { scrollAccessibility } from "./scroll.js";
 import { isEditingHost } from "./editing/host.js";
 import { replaceHostText } from "./editing/paste.js";
@@ -34,7 +34,12 @@ function targetCenter(target: Element, clip: boolean): { clientX: number; client
 export type MenuAction = (op: "accessibility", action: string, target: Element) => boolean;
 
 /** Native accessibility actions target a specific live node without moving the mouse. */
-export function performAccessibility(document: Document, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): boolean | void {
+export function performAccessibility(document: Document, checkpoint: (() => void) | undefined, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): boolean | void {
+  const run = () => applyAction(document, id, action, time, data, menu);
+  return checkpoint ? runNativeTask(checkpoint, run) : run();
+}
+
+function applyAction(document: Document, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): boolean | void {
   const target = connectedInputTarget(document, id);
   if ((action.startsWith("scroll") || action === "setScrollOffset") && (target instanceof Element || target instanceof Document)) {
     scrollAccessibility(target, action, data);

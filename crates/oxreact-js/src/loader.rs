@@ -16,7 +16,7 @@ use v8::{Local, PinScope};
 
 use crate::{context_slots::ContextSlots, module_cache};
 
-pub(crate) const RUNTIME_ENTRY: &str = "oxreact-runtime:///index.js";
+pub(crate) const RUNTIME_ENTRY: &str = "oxreact-runtime:///runtime.js";
 pub(crate) const RUNTIME_JOURNAL: &str = "oxreact-runtime:///journal.js";
 pub(crate) const RUNTIME_WORKER: &str = "oxreact-runtime:///worker-global.js";
 
