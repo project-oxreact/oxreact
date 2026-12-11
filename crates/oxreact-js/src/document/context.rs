@@ -314,17 +314,17 @@ impl<'engine> RealmInit<'_, 'engine> {
         platform::install(scope, host, sources.host_requests.take(), sources.updater)
             .ok_or_else(|| setup("failed to install host services"))?;
         let dev = sources.dev;
-        native::install(
-            scope,
-            host,
-            sources.native.take(),
-            if child {
-                None
-            } else {
-                sources.window_context.clone()
-            },
-        )
-        .ok_or_else(|| setup("failed to install native module bindings"))?;
+        // Each native window owns its app bindings. A child may reuse its
+        // initial about:blank global on navigation.
+        if !child {
+            native::install(
+                scope,
+                host,
+                sources.native.take(),
+                sources.window_context.clone(),
+            )
+            .ok_or_else(|| setup("failed to install native module bindings"))?;
+        }
         // Detection reports through the page's console, so it turns that on.
         let forced_layout = sources.forced_layout && !child;
         let console = bindings::console_enabled(dev || forced_layout, options.test_control);
@@ -343,6 +343,14 @@ impl<'engine> RealmInit<'_, 'engine> {
         bindings::install(scope, host, console, forced_layout)
             .ok_or_else(|| setup("failed to install native bindings"))?;
         navigation::install(scope, host).ok_or_else(|| setup("failed to install URL bindings"))?;
+        if !child
+            && oxreact_native::crash::current().is_some_and(|store| store.directory().is_some())
+        {
+            let changed = Function::new(scope, super::document_url_changed)
+                .ok_or_else(|| setup("document URL notification"))?;
+            set(scope, host, "documentURLChanged", changed.into())
+                .ok_or_else(|| setup("document URL notification"))?;
+        }
         input::install(scope, host).ok_or_else(|| setup("failed to install inputResult"))?;
         wasm::install(scope, host)
             .ok_or_else(|| setup("failed to install WebAssembly task tracking"))?;
