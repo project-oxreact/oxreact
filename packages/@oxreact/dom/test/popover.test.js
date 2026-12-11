@@ -422,3 +422,32 @@ test("removing a showing auto child leaves its parent showing", () => {
   child.remove();
   assert.equal(parent.togglePopover(), false, "the parent was still showing");
 });
+
+test("light dismiss runs after mouseup and before click", async () => {
+  const { bootstrapDocument, installInput } = await import("@oxreact/dom");
+  const { Journal } = await import("@oxreact/dom/journal");
+  const { nodeId } = await import("../dist/document.js");
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const root = document.appendChild(document.createElement("html"));
+  const body = root.appendChild(document.createElement("body"));
+  const target = body.appendChild(document.createElement("button"));
+  const popover = body.appendChild(document.createElement("div"));
+  popover.setAttribute("popover", "auto");
+  const dispatch = installInput(document, { inputResult() {}, postTask() {} });
+  const seen = [];
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) document.addEventListener(type, () => seen.push(type));
+  popover.addEventListener("beforetoggle", event => seen.push(`beforetoggle ${event.newState}`));
+  let time = 0;
+  const pointer = (type, buttons) => dispatch({
+    id: 1, type, target: nodeId(target), related: 0, time: time += 5, cancelable: true, fields: {
+      pointerType: "mouse", pointerId: 1, button: 0, buttons, isPrimary: true,
+      boundaryUpdate: false, x: 5, y: 5, pressure: buttons ? 0.5 : 0, samples: [], clickCount: null,
+      ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    },
+  });
+  popover.showPopover();
+  seen.length = 0;
+  pointer("pointerdown", 1);
+  pointer("pointerup", 0);
+  assert.deepEqual(seen, ["pointerdown", "mousedown", "pointerup", "mouseup", "beforetoggle closed", "click"]);
+});
