@@ -255,10 +255,13 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
                 .chain(devtools.iter().map(|(endpoint, _)| endpoint.origin()))
                 .collect(),
             native_modules: project.raw.native.modules.clone(),
-            prelude: match crate::native::preludes(&project.dir, &project.raw.preludes)
-                .map(|prelude| with_devtools(devtools.map(|(_, prelude)| prelude), prelude))
-            {
-                Ok(prelude) => prelude,
+            // The DevTools backend runs first, then the app's own preludes.
+            preludes: match crate::native::preludes(&project.dir, &project.raw.preludes) {
+                Ok(app) => devtools
+                    .map(|(_, prelude)| prelude)
+                    .into_iter()
+                    .chain(app)
+                    .collect(),
                 Err(error) => {
                     stop(&mut vite);
                     return Err(error);
@@ -422,21 +425,6 @@ fn react_devtools_prelude(
     }
     let prelude = prelude(&endpoint, &backend);
     Ok((endpoint, prelude))
-}
-
-/// The DevTools prelude runs first, then the app's own preludes.
-fn with_devtools(
-    devtools: Option<crate::pack::Prelude>,
-    app: Option<crate::pack::Prelude>,
-) -> Option<crate::pack::Prelude> {
-    match (devtools, app) {
-        (Some(mut devtools), Some(app)) => {
-            devtools.source.push(b'\n');
-            devtools.source.extend(app.source);
-            Some(devtools)
-        }
-        (devtools, app) => devtools.or(app),
-    }
 }
 
 /// Finds `@oxreact/vite-plugin`'s long-running launcher.
@@ -607,8 +595,9 @@ struct DevPackInput<'a> {
     window: crate::pack::PackWindow,
     network_allow: Vec<String>,
     native_modules: Vec<String>,
-    /// A classic script to run first, inlined into the dev document.
-    prelude: Option<crate::pack::Prelude>,
+    /// Classic scripts to run first, in order, each inlined into the dev
+    /// document as a script of its own so a directive in one stays a directive.
+    preludes: Vec<crate::pack::Prelude>,
     /// Normalized PNG window icon packed at `/__oxreact/icon.png`.
     window_icon_png: Option<Vec<u8>>,
 }
@@ -619,10 +608,14 @@ fn write_dev_pack(
     html: &str,
     input: DevPackInput<'_>,
 ) -> Result<PathBuf, CliError> {
-    let html = match &input.prelude {
-        Some(prelude) => crate::pack::inject_inline_prelude(html, &prelude.source),
-        None => html.to_owned(),
-    };
+    // Each goes first in `<head>`, so the last is injected first.
+    let html = input
+        .preludes
+        .iter()
+        .rev()
+        .fold(html.to_owned(), |html, prelude| {
+            crate::pack::inject_inline_prelude(&html, &prelude.source)
+        });
     let html = html.as_str();
     let compiled = compile_html_to_document_bin(html, PACK_ENTRY_HTML)?;
 
@@ -763,7 +756,7 @@ mod tests {
             },
             network_allow: allow,
             native_modules: Vec::new(),
-            prelude: None,
+            preludes: Vec::new(),
             window_icon_png: None,
         }
     }
@@ -792,10 +785,10 @@ mod tests {
         let pack = dir.path().join("dev.oxpak");
         let mut with_native = input("http://127.0.0.1:5173", Vec::new());
         with_native.native_modules = vec!["demo".into()];
-        with_native.prelude = Some(crate::pack::Prelude {
+        with_native.preludes = vec![crate::pack::Prelude {
             path: "/__oxreact/prelude.js".into(),
             source: b"globalThis.shim = '</script>';".to_vec(),
-        });
+        }];
         write_dev_pack(
             &pack,
             "<html><head><script type=module src=/src/main.tsx></script></head></html>",
@@ -926,21 +919,25 @@ mod tests {
     }
 
     #[test]
-    fn the_devtools_prelude_runs_before_the_apps_own() {
+    fn the_devtools_prelude_runs_before_the_apps_own_as_a_script_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("dev.oxpak");
         let prelude = |source: &str| crate::pack::Prelude {
             path: "/p.js".into(),
             source: source.as_bytes().to_vec(),
         };
-        let both = with_devtools(Some(prelude("devtools();")), Some(prelude("app();"))).unwrap();
-        assert_eq!(
-            String::from_utf8(both.source).unwrap(),
-            "devtools();\napp();"
+        let mut options = input("http://127.0.0.1:5173", Vec::new());
+        options.preludes = vec![prelude("devtools();"), prelude("\"use strict\"; app();")];
+        write_dev_pack(&pack, "<html><head></head></html>", options).unwrap();
+        let bytes = fs::read(&pack).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        // The app's directive would not be one inside the DevTools script.
+        assert!(
+            text.contains(
+                r#"<head><script>devtools();</script><script>"use strict"; app();</script></head>"#
+            ),
+            "{text}"
         );
-        assert_eq!(
-            with_devtools(None, Some(prelude("app();"))).unwrap().source,
-            b"app();"
-        );
-        assert!(with_devtools(None, None).is_none());
     }
 
     #[test]
