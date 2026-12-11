@@ -29,6 +29,7 @@ struct WindowLayout {
 
 #[derive(Default)]
 pub(super) struct Accessibility {
+    title: Option<String>,
     ids: A11yNodeIds,
     epoch: Option<u64>,
     sequence: Option<u64>,
@@ -207,6 +208,16 @@ impl DocumentRunner<'_> {
         ))
     }
 
+    pub(super) fn set_accessibility_title(&mut self, title: String) {
+        if self.accessibility.title.as_ref() != Some(&title) {
+            self.accessibility.title = Some(title);
+            self.accessibility.viewport = None;
+            if self.accessibility.requested() {
+                self.realm.demand.request_frame();
+            }
+        }
+    }
+
     pub(super) fn request_accessibility_dump(&mut self, reply: DumpReply) {
         if let Err(error) = self.realm.check_test_control() {
             let _ = reply.send(Err(error));
@@ -323,6 +334,16 @@ impl DocumentRunner<'_> {
                     })
                 })
                 .map_err(DocumentError::Engine)?;
+            if key == app.0
+                && let Some(title) = self.accessibility.title.as_deref().or_else(|| {
+                    local
+                        .iter()
+                        .find(|(id, _)| *id == root)
+                        .and_then(|(_, n)| n.label())
+                })
+            {
+                window_node.set_label(title);
+            }
             if let Some(index) = owner_index {
                 let (_, owner): &mut (NodeId, Node) = &mut nodes[index];
                 owner.push_child(root);

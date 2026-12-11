@@ -168,6 +168,8 @@ pub enum DocumentTask {
     FullscreenChanged {
         fullscreen: bool,
     },
+    /// Native title for the synthetic accessibility window.
+    WindowTitle(String),
     /// The window gained or lost focus, or was hidden (occluded, minimised)
     /// or shown.
     WindowState {
@@ -718,6 +720,7 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::FullscreenChanged { fullscreen } => {
                         self.fullscreen_changed(fullscreen)?
                     }
+                    DocumentTask::WindowTitle(title) => self.set_accessibility_title(title),
                     DocumentTask::WindowState { focused, visible } => {
                         self.window_state(focused, visible)?
                     }
