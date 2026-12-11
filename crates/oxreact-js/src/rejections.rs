@@ -129,6 +129,12 @@ fn flush(scope: &mut PinScope<'_, '_>) -> bool {
         }
     }
     for entry in pending {
+        // An earlier event's listener may have added a handler to this promise.
+        // That arrived while the list was out of the isolate state, so ask the
+        // promise itself.
+        if Local::new(scope, &entry.promise).has_handler() {
+            continue;
+        }
         let context = Local::new(scope, &entry.context);
         let scope = &mut v8::ContextScope::new(scope, context);
         let Some(function) = dispatcher(scope) else {

@@ -408,3 +408,30 @@ fn handling_an_early_rejection_keeps_the_order_of_the_others() {
     runner.run_ready().unwrap();
     assert_eq!(runner.eval("order.join('')").unwrap(), r#""BCD""#);
 }
+
+#[test]
+fn a_handler_added_during_another_rejections_event_stops_its_report() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.order = [];
+            let later;
+            addEventListener("unhandledrejection", e => {
+              e.preventDefault();
+              order.push(e.reason);
+              if (e.reason === "first") later.catch(() => {});
+            });
+            Promise.reject("first");
+            later = Promise.reject("second");
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("order.join(',')").unwrap(), r#""first""#);
+    assert_eq!(
+        recorder.texts(),
+        ["Uncaught (in promise) first"],
+        "observers are not told about the handled one either"
+    );
+}
