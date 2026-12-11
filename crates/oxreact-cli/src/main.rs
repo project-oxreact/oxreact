@@ -116,6 +116,10 @@ struct DevArgs {
     /// app's text and assets; replay it with `oxreact replay`
     #[arg(long = "record-journal", value_name = "FILE")]
     record_journal: Option<PathBuf>,
+    /// Warn in the console when a layout read forces the engine to lay out
+    /// because the DOM just changed, with both code sites
+    #[arg(long = "forced-layout")]
+    forced_layout: bool,
 }
 
 #[derive(Debug, Args)]
@@ -395,6 +399,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 headless: args.headless,
                 prepare_only: args.prepare_only,
                 record_journal: args.record_journal,
+                forced_layout: args.forced_layout,
             })?;
             if args.prepare_only {
                 println!(

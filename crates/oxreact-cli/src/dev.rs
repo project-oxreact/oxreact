@@ -49,6 +49,8 @@ pub struct DevOptions {
     pub headless: bool,
     /// Record the session's journal and frames to this file, for `oxreact replay`.
     pub record_journal: Option<PathBuf>,
+    /// Warn when a layout read forces the engine to lay out.
+    pub forced_layout: bool,
     /// Start Vite, write the dev pack, and stop without launching the runtime.
     pub prepare_only: bool,
 }
@@ -640,6 +642,9 @@ fn spawn_runtime(
     }
     if options.headless {
         cmd.arg("--headless");
+    }
+    if options.forced_layout {
+        cmd.arg("--forced-layout");
     }
     if let Some(file) = &options.record_journal {
         cmd.arg("--record-journal").arg(file);
