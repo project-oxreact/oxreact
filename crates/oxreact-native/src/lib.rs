@@ -37,6 +37,8 @@
 pub mod bridge;
 #[cfg(feature = "crash-reports")]
 pub mod crash;
+#[cfg(feature = "crash-reports")]
+pub use crash::{CrashReport, CrashReports};
 
 pub use bridge::{
     AboutInfo, Activation, ActivationSource, AppWindowId, CloseRequest, DialogRequest, Menu,

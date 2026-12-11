@@ -332,16 +332,24 @@ impl CrashReports {
     }
     fn publish(&self, report: &mut CrashReport) -> io::Result<()> {
         // Escaped control characters can expand sixfold in JSON.
-        while serde_json::to_vec(&report)?.len() > LIMIT && !report.backtrace.is_empty() {
-            report.backtrace.truncate(
-                report
-                    .backtrace
-                    .floor_char_boundary(report.backtrace.len() / 2),
-            );
+        while serde_json::to_vec(&report)?.len() > LIMIT {
+            if !report.backtrace.is_empty() {
+                report.backtrace.truncate(
+                    report
+                        .backtrace
+                        .floor_char_boundary(report.backtrace.len() / 2),
+                );
+            } else if report.extra.pop_last().is_none() {
+                return Err(invalid("crash metadata exceeds size limit"));
+            }
         }
         self.write(report)?;
-        for old in self.ids()?.into_iter().skip(COUNT) {
-            self.acknowledge(&old)?;
+        // Publication has committed. Concurrent acknowledgement or a cleanup
+        // failure must not roll back a minidump that a reader can already open.
+        if let Ok(ids) = self.ids() {
+            for old in ids.into_iter().skip(COUNT) {
+                let _ = self.acknowledge(&old);
+            }
         }
         Ok(())
     }
@@ -613,6 +621,41 @@ mod tests {
                 .status()
                 .unwrap()
                 .success()
+        );
+    }
+
+    #[test]
+    fn escaped_annotations_and_stack_stay_within_the_json_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CrashReports::new(
+            Some(root.path().into()),
+            CrashApp {
+                name: "test".into(),
+                identifier: "test".into(),
+                version: None,
+            },
+            Instant::now(),
+        );
+        let id = store.record("panic", "failure", None).unwrap().unwrap();
+        let mut report = store.read(&id).unwrap().unwrap();
+        report.backtrace = "é".repeat(12000);
+        // Include an oversized annotation snapshot from a monitor so even a
+        // fully trimmed stack cannot make the first serialization fit.
+        for key in 0..40 {
+            report.extra.insert(key.to_string(), "\0".repeat(256));
+        }
+        report.message = "\0".repeat(2048);
+        store.publish(&mut report).unwrap();
+        let saved = store.read(&id).unwrap().unwrap();
+        assert_eq!(saved.message, report.message);
+        assert!(saved.extra.len() < 40);
+        assert!(
+            root.path()
+                .join(format!("{id}.json"))
+                .metadata()
+                .unwrap()
+                .len()
+                <= LIMIT as u64
         );
     }
 
