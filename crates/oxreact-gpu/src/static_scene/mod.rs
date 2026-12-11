@@ -2,6 +2,7 @@
 
 mod background;
 mod color;
+mod debug;
 mod depth;
 mod effects;
 mod instances;
@@ -17,7 +18,7 @@ use oxreact_paint::{
 use oxreact_types::{
     NodeId,
     fragment::{BlendMode, FragmentId},
-    render::{FrameId, ResourceMessage, ResourceSeq, Viewport},
+    render::{DebugOverlays, FrameId, ResourceMessage, ResourceSeq, Viewport},
 };
 use wgpu::util::DeviceExt;
 
@@ -49,6 +50,8 @@ pub struct StaticRenderer {
     tiles: Option<TileCache>,
     tile_stats: TileStats,
     drag_cache: Option<CachedDragImage>,
+    /// The tiles the last cached render re-rastered or shifted.
+    debug_tiles: Vec<(PixelRect, debug::TileMark)>,
     in_flight: Option<wgpu::SubmissionIndex>,
 }
 
@@ -177,6 +180,7 @@ impl StaticRenderer {
             tiles: None,
             tile_stats: TileStats::default(),
             drag_cache: None,
+            debug_tiles: Vec::new(),
             in_flight: None,
         }
     }
@@ -375,8 +379,58 @@ impl StaticRenderer {
         if let Some((drag_target, origin, area)) = overlay {
             self.composite_drag_overlay(&mut encoder, &target, &drag_target, origin, area);
         }
+        self.draw_debug_overlays(&mut encoder, &target, frame)?;
         self.submit_frame(encoder)?;
         Ok(target.texture)
+    }
+
+    /// Draws the developer overlays over `target`, which the caller then
+    /// presents. Nothing is created when none is on.
+    fn draw_debug_overlays(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        frame: &CommittedFrame,
+    ) -> Result<(), Error> {
+        // The tile marks belong to one frame.
+        let tiles = std::mem::take(&mut self.debug_tiles);
+        let lists = debug::lists(frame, &tiles);
+        if lists.is_empty() {
+            return Ok(());
+        }
+        let size = frame.viewport.device;
+        let scale = frame.viewport.scale as f32;
+        for list in &lists {
+            let overlay = Target::new(&self.device, size);
+            drop(overlay.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+            let data = self.prepare(list)?;
+            if !data.instances.is_empty() {
+                let raster =
+                    self.raster
+                        .bind(&self.device, &data, &[[0, 0, size[0], size[1]]], scale)?;
+                let mut passes = Passes {
+                    device: &self.device,
+                    encoder,
+                    raster,
+                    effects: &self.effects,
+                    nodes: &list.frame.property_trees.effects,
+                    masks: &data.masks,
+                    size,
+                    scale,
+                };
+                passes.group(EffectId(0), &overlay, &data.batches);
+            }
+            self.effects.draw_in(
+                &self.device,
+                encoder,
+                target,
+                [&overlay.view, &self.placeholder, &self.placeholder],
+                Params::overlay(1.0, [0, 0]),
+                true,
+                None,
+            );
+        }
+        Ok(())
     }
 
     fn prepare_drag_overlay(
@@ -548,6 +602,24 @@ impl StaticRenderer {
             .filter(|cache| cache.viewport == viewport)
             .unwrap_or_else(|| TileCache::new(&self.device, viewport, self.supports_view_formats));
         let updates = cache.updates(frame);
+        self.debug_tiles = if frame
+            .debug
+            .as_deref()
+            .is_some_and(|view| view.mask.contains(DebugOverlays::TILES))
+        {
+            cache
+                .tiles
+                .iter()
+                .zip(&updates)
+                .filter_map(|(tile, update)| match update {
+                    Update::Keep => None,
+                    Update::Rasterize => Some((tile.area, debug::TileMark::Rasterized)),
+                    Update::Shift { .. } => Some((tile.area, debug::TileMark::Shifted)),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let areas: Vec<_> = cache
             .tiles
             .iter()
@@ -616,9 +688,18 @@ impl StaticRenderer {
         let cached_scene = cache.scene.clone();
         self.tile_stats = stats;
         self.tiles = Some(cache);
-        let Some((drag_target, origin, area)) = self.prepare_drag_overlay(frame)? else {
+        let drag = self.prepare_drag_overlay(frame)?;
+        let debug = frame
+            .frame
+            .overlay_items
+            .as_ref()
+            .is_some_and(|items| !items.is_empty())
+            || frame.debug.is_some();
+        if drag.is_none() && !debug {
+            self.debug_tiles.clear();
             return Ok(cached_scene.texture);
-        };
+        }
+        // The retained scene stays free of overlay pixels: draw on a copy.
         let output = Target::scene(&self.device, viewport.device, self.supports_view_formats);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         tiles::copy(
@@ -628,7 +709,10 @@ impl StaticRenderer {
             &output,
             [0, 0, viewport.device[0], viewport.device[1]],
         );
-        self.composite_drag_overlay(&mut encoder, &output, &drag_target, origin, area);
+        if let Some((drag_target, origin, area)) = drag {
+            self.composite_drag_overlay(&mut encoder, &output, &drag_target, origin, area);
+        }
+        self.draw_debug_overlays(&mut encoder, &output, frame)?;
         self.submit_frame(encoder)?;
         Ok(output.texture)
     }
