@@ -66,8 +66,8 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `env` | object | `{}` | Extra environment variables for that command, such as `VITE_*` settings |
 | `distDir` | string | `dist/`, else `build/` | The build output to pack, relative to the app |
 | `entryHtml` | string | `index.html` | The entry page, relative to `distDir` |
-| `includeSourcemaps` | boolean | `false` | Pack `.map` files too |
-| `developerHooks` | boolean | `false` | Allow test control, a runtime pack argument, and the `OXREACT_OPEN_EXTERNAL_COMMAND` override in this build |
+| `includeSourcemaps` | boolean | `false` | Include external `.map` files in a developer-hooks build |
+| `developerHooks` | boolean | `false` | Allow test control, debugger attachment, a runtime pack argument, and the `OXREACT_OPEN_EXTERNAL_COMMAND` override in this build |
 | `runtime` | string | The runtime from the `@oxreact/cli-<os>-<cpu>` package | An `oxreact-runtime` binary to pack onto instead |
 | `out` | string | `dist/<name>` | Where to write the app, relative to the app's directory |
 
@@ -216,7 +216,7 @@ Runs the app's build, then packs its output into a native app.
 | `--artifacts-json <file>` | Write the final installer records as JSON, for [`oxreact update sign --from-artifacts`](updater.md#3-build-sign-and-publish-a-release) |
 | `--dry-run` | Print the planned installer path, kind, target architectures and macOS signing commands as JSON without running the app build or writing output |
 | `--skip-app-build` | Don't run the app's build command; pack what is there |
-| `--include-sourcemaps` | Pack `.map` files too |
+| `--include-sourcemaps` | Include external `.map` files in a developer-hooks build |
 | `--developer-hooks` | Enable developer hooks for this build, such as a harness that drives the executable via `--test-control` |
 
 ### `oxreact types [dir]`
@@ -281,7 +281,7 @@ Packs a built directory without running a build.
 | `--html <file>` | The entry page (default `<web-dir>/index.html`) |
 | `--name <name>` | The app name in the pack's manifest |
 | `--native-module <name>` | Enable a native module the runtime provides (repeatable) |
-| `--include-sourcemaps` | Pack `.map` files too |
+| `--include-sourcemaps` | Include external `.map` files in a developer-hooks build |
 
 ### `oxreact update`
 

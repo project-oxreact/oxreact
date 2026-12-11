@@ -30,8 +30,8 @@ hands over only `http`, `https` and `mailto` URLs.
 
 ## Developer and test hooks
 
-`oxreact build` disables three developer hooks in the executable it produces.
-The app loads its own pack, rejects requests for test control, and opens
+`oxreact build` disables developer hooks in the executable it produces.
+The app loads its own pack, rejects requests for test control and debugger attachment, and opens
 external URLs with the platform handler. This applies to the prebuilt
 runtime and to apps with native modules.
 
@@ -51,6 +51,13 @@ provide the following hooks:
   can open (mode 0600, created in a private directory). On Windows it is a
   named pipe whose access list admits only the current user, which refuses
   remote clients and which another process cannot create first.
+- **`--inspect` and `--inspect-brk`** open the Chrome DevTools Protocol on a
+  loopback TCP port. A debugger can evaluate JavaScript with the app's
+  privileges, read live objects and take heap snapshots. Any local process
+  able to reach the listener can discover the target URLs, including their
+  random identifiers. The listener checks the HTTP Host and browser Origin.
+  Start the inspector only when you trust the other processes that can
+  reach it. It stays off until either flag is passed.
 - **A pack argument.** An app given a path as its first argument runs that
   `.oxpak` or packed binary instead of its own pack.
 - **`OXREACT_OPEN_EXTERNAL_COMMAND`** replaces the program that opens
