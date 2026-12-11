@@ -298,8 +298,17 @@ function invoke(path: readonly PathStruct[], index: number, event: Event, state:
     listenerDepth++;
     try {
       const callback = listener.callback;
-      if (typeof callback === "function") callback.call(target, event);
-      else callback.handleEvent(event);
+      // The runtime calls the listener itself and reports a throw from where
+      // it happened; without one, the catch below reports it from here.
+      const call = (globalThis as { __oxreact?: { callListener?(fn: Function, receiver: unknown, event: Event): void } }).__oxreact?.callListener;
+      if (typeof callback === "function") {
+        if (call !== undefined) call(callback, target, event);
+        else callback.call(target, event);
+      } else {
+        const method = callback.handleEvent;
+        if (call !== undefined && typeof method === "function") call(method, callback, event);
+        else callback.handleEvent(event);
+      }
     } catch (error) {
       report(error);
     } finally {
