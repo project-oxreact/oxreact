@@ -59,6 +59,16 @@ test("the window accessibility tree follows finalized layout, control state and 
       const drink = nodes.find(n => n.role.value === "combobox" && n.name.value === "Drink");
       assert.equal(byAuthor("drink").value, drink.value.value);
       assert.equal(byAuthor("tea").selected, drink.value.value === "Tea");
+      assert.ok(!byAuthor("skip-wrapper") && byAuthor("promoted"));
+      const marker = byAuthor("numbered").children.map(id => tree.nodes.find(n => n.id === id)).find(n => n.role === "ListMarker");
+      assert.equal(marker.value.trim(), "7.");
+      const generated = byAuthor("decorated").children.map(id => tree.nodes.find(n => n.id === id)?.value);
+      assert.deepEqual(generated.map(s => s.trim()), ["Open","new","window"]);
+      assert.ok(nodes.some(n => n.role.value === "table" && n.name.value === "Scores"));
+      assert.equal(byAuthor("grid").table.rows, 2);
+      assert.equal(byAuthor("grid").table.columns, 3);
+      assert.equal(byAuthor("score").table.column, 1);
+      assert.equal(byAuthor("score").table.row, 1);
       assert.equal(byAuthor("notes").value, "one\ntwo");
       assert.equal(byAuthor("range").numericValue, 2);
       assert.equal(byAuthor("range").value, "Medium");
