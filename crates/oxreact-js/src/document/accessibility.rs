@@ -16,6 +16,9 @@ impl DocumentRunner<'_> {
             return Ok(());
         };
         let method = match (request.action, &request.data) {
+            (Action::Expand, None) => "expand",
+            (Action::Collapse, None) => "collapse",
+            (Action::ShowContextMenu, None) => "showContextMenu",
             (Action::Increment, None) => "increment",
             (Action::Decrement, None) => "decrement",
             (Action::Click, None) => "click",

@@ -1479,7 +1479,7 @@ function updateEditability(root: Node, inherited: boolean): void {
 }
 
 function naturalTabIndex(element: HTMLElement): number {
-  return formControl(element) || implementsNode(element, HTMLIFrameElement) ||
+  return formControl(element) || implementsNode(element, HTMLIFrameElement) || detailsForSummary(element) !== null ||
     (element.localName === "a" || element.localName === "area") && element.hasAttribute("href") ? 0 : -1;
 }
 
@@ -2719,11 +2719,21 @@ function toggling(input: HTMLInputElement, event: MouseEvent): (canceled: boolea
   };
 }
 
+export function detailsForSummary(element: Element): Element | null {
+  const parent = element.parentElement;
+  return element.namespaceURI === HTML_NAMESPACE && element.localName === "summary" && parent?.localName === "details" &&
+    [...parent.children].find(child => child.namespaceURI === HTML_NAMESPACE && child.localName === "summary") === element ? parent : null;
+}
+
 function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolean) => void) | undefined {
   if (disabledControl(element)) return () => {};
   if (implementsNode(element, HTMLInputElement) && (element.type === "checkbox" || element.type === "radio")) {
     return toggling(element, event);
   }
+  const details = detailsForSummary(element);
+  if (details) return canceled => {
+    if (!canceled && detailsForSummary(element) === details) details.toggleAttribute("open");
+  };
   const platform = documents.get(element.ownerDocument)?.platform;
   if (implementsNode(element, HTMLInputElement) && element.type === "file" && platform?.open !== undefined) {
     const open = platform.open;

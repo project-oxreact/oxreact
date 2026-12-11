@@ -465,3 +465,49 @@ test("assistive step actions use native numeric limits and direct ARIA keys to t
     ["keydown", "ArrowDown", true], ["keyup", "ArrowDown", true]]);
   assert.equal(slider.hasAttribute("aria-valuenow"), false);
 });
+
+test("native expand and collapse use Chromium's treeitem keys or a cancelable disclosure click", () => {
+  // Chromium 159 AXObject::RequestExpandAction / RequestCollapseAction and
+  // ui::SupportsArrowKeysForExpandCollapse (treeitem only).
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const details = body.appendChild(document.createElement("details"));
+  const summary = details.appendChild(document.createElement("summary"));
+  const apply = installInput(document, { inputResult() {} }).performAccessibility;
+  let clicks = 0;
+  summary.addEventListener("click", () => ++clicks);
+  summary.addEventListener("click", e => e.preventDefault(), { once: true });
+  apply(nodeId(summary), "expand", 1);
+  assert.equal(details.hasAttribute("open"), false);
+  apply(nodeId(summary), "expand", 2);
+  apply(nodeId(summary), "expand", 3);
+  assert.equal(details.hasAttribute("open"), true);
+  apply(nodeId(summary), "collapse", 4);
+  assert.equal(details.hasAttribute("open"), false);
+  assert.equal(clicks, 3);
+  const item = body.appendChild(document.createElement("div"));
+  item.setAttribute("role", "treeitem");
+  item.setAttribute("aria-expanded", "false");
+  const keys = [];
+  item.addEventListener("keydown", e => {
+    keys.push(e.key);
+    item.setAttribute("aria-expanded", String(e.key === "ArrowRight"));
+  });
+  apply(nodeId(item), "expand", 5);
+  apply(nodeId(item), "collapse", 6);
+  assert.deepEqual(keys, ["ArrowRight", "ArrowLeft"]);
+});
+
+test("the native context menu targets its node with a cancelable nonlocated pointer event", () => {
+  // Chromium 159.0.8154.6 Shift+F10 trace; AXObject::OnNativeShowContextMenuAction
+  // invokes the same ShowNonLocatedContextMenu with the target override.
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const button = document.appendChild(document.createElement("html")).appendChild(document.createElement("button"));
+  const events = [];
+  for (const type of ["keydown", "click", "contextmenu", "keyup"]) button.addEventListener(type, e => {
+    e.preventDefault();
+    events.push([e.type, e.button, e.buttons, e.pointerId, e.pointerType, e.isPrimary, e.isTrusted, e.defaultPrevented]);
+  });
+  installInput(document, { inputResult() {} }).performAccessibility(nodeId(button), "showContextMenu", 1);
+  assert.deepEqual(events, [["contextmenu", -1, 0, 1, "mouse", false, true, true]]);
+});

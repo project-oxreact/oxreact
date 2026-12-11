@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { noteUserActivation } from "./activation.js";
 import {
-  connectedInputTarget, disabledControl, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
+  connectedInputTarget, detailsForSummary, disabledControl, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
   nativeRead, replaceAccessibleText, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
 import { dispatchTrustedEvent, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
@@ -18,12 +18,42 @@ function arrowKey(target: Element, key: keyof typeof arrowCodes, time: number): 
   if (target.isConnected && target.ownerDocument === document) dispatchTrustedEvent(target, new KeyboardEvent("keyup", init), time);
 }
 
+function targetCenter(target: Element, clip: boolean): { clientX: number; clientY: number } {
+  const document = target.ownerDocument;
+  if (!documentJournal(document)?.hasSink) return { clientX: 0, clientY: 0 };
+  const box = nativeRead(target, 1) as { x: number; y: number; width: number; height: number };
+  const view = document.defaultView as { innerWidth?: number; innerHeight?: number } | null;
+  const center = (start: number, size: number, viewport?: number) => {
+    if (!clip || viewport === undefined) return Math.floor(start + size / 2);
+    return Math.floor((Math.min(viewport, Math.max(0, start)) + Math.min(viewport, Math.max(0, start + size))) / 2);
+  };
+  return { clientX: center(box.x, box.width, view?.innerWidth), clientY: center(box.y, box.height, view?.innerHeight) };
+}
+
 /** Native accessibility actions target a specific live node without moving the mouse. */
 export function performAccessibility(document: Document, id: number, action: string, time: number, data?: unknown): void {
   const target = connectedInputTarget(document, id);
-  if (!(target instanceof Element) || disabledControl(target)) return;
+  if (!(target instanceof Element) || disabledControl(target) || target.getAttribute("aria-disabled") === "true") return;
+  if (action === "showContextMenu") {
+    dispatchTrustedEvent(target, new PointerEvent("contextmenu", {
+      ...pointerEvents, ...targetCenter(target, true), view: document.defaultView,
+      pointerId: 1, pointerType: "mouse", button: -1,
+    }), time);
+    return;
+  }
+  if (action === "expand" || action === "collapse") {
+    if (target.localName === "select") return;
+    const details = detailsForSummary(target);
+    const state = details ? String(details.hasAttribute("open")) : target.getAttribute("aria-expanded");
+    if ((state !== "true" && state !== "false") || (state === "true") === (action === "expand")) return;
+    if (target.getAttribute("role") === "treeitem") {
+      arrowKey(target, action === "expand" ? "ArrowRight" : "ArrowLeft", time);
+      return;
+    }
+    action = "click";
+  }
   if (action === "increment" || action === "decrement") {
-    if (target.getAttribute("aria-disabled") === "true" || target.getAttribute("aria-readonly") === "true") return;
+    if (target.getAttribute("aria-readonly") === "true") return;
     if (target instanceof HTMLInputElement && (target.type === "range" || target.type === "number")) {
       if (!target.readOnly) {
         noteUserActivation(document);
@@ -67,13 +97,9 @@ export function performAccessibility(document: Document, id: number, action: str
   if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
   if (!live() || disabledControl(target)) return;
 
-  const box = documentJournal(document)?.hasSink
-    ? nativeRead(target, 1) as { x: number; y: number; width: number; height: number }
-    : undefined;
   const init = {
     ...pointerEvents, view: document.defaultView,
-    clientX: box ? Math.floor(box.x + box.width / 2) : 0,
-    clientY: box ? Math.floor(box.y + box.height / 2) : 0,
+    ...targetCenter(target, false),
     pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0,
   };
   const mouseEvents = dispatchTrustedEvent(target, new PointerEvent("pointerdown", { ...init, buttons: 1 }), time);
