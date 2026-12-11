@@ -10,7 +10,7 @@ import type { JournalAtom } from "./journal.js";
 import {
   aliasEventTarget, CompositionEvent, createLegacyEvent, CustomEvent, defaultPassive, dispatchTrustedEvent, DOMException,
   ErrorEvent, PromiseRejectionEvent, Event, eventActivation, EventTarget, eventParent, FocusEvent, InputEvent, installShadowTrees, installDocumentWindow,
-  KeyboardEvent, listenerFlagsChanged, MouseEvent, observeListenerFlags, PointerEvent, ProgressEvent, retarget, SubmitEvent, UIEvent,
+  KeyboardEvent, listenerFlagsChanged, MouseEvent, observeListenerFlags, PointerEvent, ProgressEvent, retarget, SubmitEvent, ToggleEvent, UIEvent,
   WheelEvent, Window,
 } from "./events.js";
 import { dataset, DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
@@ -210,7 +210,7 @@ function nodeState(node: Node): NodeState { return nodes.get(node)!; }
 
 export function childrenOf(node: Node): readonly Node[] { return nodeState(node).children ?? noChildren; }
 
-function ownerOf(node: Node): Document {
+export function ownerOf(node: Node): Document {
   return implementsNode(node, Document) ? node : nodeState(node).owner!;
 }
 
@@ -1425,6 +1425,23 @@ Object.defineProperty(NamedNodeMap.prototype, Symbol.toStringTag, { value: "Name
 
 const attributeChanged: unique symbol = sharedSymbol("document.attributeChanged") as typeof attributeChanged;
 
+/**
+ * Where document.ts calls the Popover API, which popover.ts installs after
+ * this module has loaded. Until then nothing is a popover.
+ */
+export const popoverHooks = {
+  /** A node was removed: popovers inside it stop showing. */
+  removed(_document: Document, _node: Node): void {},
+  /** The activation behavior of a button or input that names a popover. */
+  invoker(_element: HTMLElement): ((canceled: boolean) => void) | undefined { return undefined; },
+  /** Escape on a page: closes the topmost popover. */
+  closeRequest(_document: Document): void {},
+  /** A trusted primary pointer press or release was dispatched. */
+  pointer(_document: Document, _type: "pointerdown" | "pointerup", _target: Node): void {},
+  /** The `popover` attribute of an element changed. */
+  attributeChanged(_element: HTMLElement): void {},
+};
+
 export function stateOn(element: Element, mask: number, enabled: boolean): void {
   journalFor(element)?.record(Opcode.SetState, nodeId(element), enabled ? mask : 0, mask);
 }
@@ -1517,7 +1534,7 @@ function displayed(element: Element, known: Map<Element, boolean>): boolean {
   return visible;
 }
 
-function focusable(element: HTMLElement, known = new Map<Element, boolean>()): boolean {
+export function focusable(element: HTMLElement, known = new Map<Element, boolean>()): boolean {
   if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
   if (!/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && naturalTabIndex(element) < 0 && !isEditingHost(element)) return false;
   return displayed(element, known) && !["hidden", "collapse"].includes(renderedStyle(element, "visibility"));
@@ -1596,7 +1613,7 @@ export function focusedFrameDocument(document: Document): Document {
   return document;
 }
 
-function focus(document: Document, next: HTMLElement | null, preventScroll: boolean, time?: number): void {
+export function focus(document: Document, next: HTMLElement | null, preventScroll: boolean, time?: number): void {
   if (next !== null && !focusable(next)) return;
   const state = documents.get(document)!;
   if (!state.frames) {
@@ -2097,6 +2114,7 @@ export class HTMLElement extends Element {
   }
 
   [attributeChanged](name: string, _oldValue?: string | null): void {
+    if (name === "popover") popoverHooks.attributeChanged(this);
     if (name === "contenteditable") {
       const parent = this.parentElement;
       updateEditability(this, parent !== null && !!nodeState(parent).editable);
@@ -2116,7 +2134,7 @@ export class HTMLElement extends Element {
 reflect(HTMLElement.prototype, { title: "title", lang: "lang", dir: "dir", accessKey: "accesskey" });
 reflect(HTMLElement.prototype, { hidden: "hidden", draggable: "draggable" }, true);
 // GlobalEventHandlers: HTML and SVG elements, documents and windows share them.
-const globalEventHandlers = ["click", "dblclick", "input", "change", "focus", "blur", "error", "load", "reset", "submit", "beforeinput",
+const globalEventHandlers = ["click", "dblclick", "input", "change", "toggle", "beforetoggle", "focus", "blur", "error", "load", "reset", "submit", "beforeinput",
   "focusin", "focusout", "select", "selectstart", "selectionchange", "search", "cancel", "copy", "cut", "paste", "compositionstart", "compositionupdate", "compositionend", "keydown", "keyup", "keypress", "wheel", "touchmove", "mousedown", "mouseup", "mousemove",
   "mouseover", "mouseout", "mouseenter", "mouseleave", "pointerdown", "pointerup", "pointermove", "pointercancel",
   "pointerover", "pointerout", "pointerenter", "pointerleave", "gotpointercapture", "lostpointercapture",
@@ -2732,6 +2750,8 @@ export function detailsForSummary(element: Element): Element | null {
 
 function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolean) => void) | undefined {
   if (disabledControl(element)) return () => {};
+  const invoker = popoverHooks.invoker(element);
+  if (invoker !== undefined) return invoker;
   if (implementsNode(element, HTMLInputElement) && (element.type === "checkbox" || element.type === "radio")) {
     return toggling(element, event);
   }
@@ -3261,6 +3281,7 @@ export function menuEdit(document: Document, command: string, time: number, targ
 
 export function keyboardDefault(document: Document, target: Element, key: KeyboardEvent, time: number, text: string | null): boolean {
   if (key.type === "keydown" && key.key === "Escape" && !key.ctrlKey && !key.altKey && !key.metaKey) {
+    if (!key.isComposing) popoverHooks.closeRequest(document);
     const session = compositions.get(document);
     if (session !== undefined) inputComposition(document, nodeId(session.control), "end", "", null, time);
     else if (!key.isComposing && implementsNode(target, HTMLInputElement) && target.type === "search" && editable(target) &&
@@ -4036,6 +4057,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     }
     const document = ownerOf(parent);
     const state = documents.get(document)!;
+    popoverHooks.removed(document, child);
     state.inputDetached?.(child);
     const active = state.active;
     if (active !== null && shadowIncludingContains(child, active)) {
@@ -5539,7 +5561,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   const interfaces = {
     Window: windowType, Node, Element, CharacterData, Text, Comment, DocumentFragment,
     Document, XMLDocument, DOMParser, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
-    PointerEvent, WheelEvent, InputEvent, SubmitEvent, ErrorEvent, PromiseRejectionEvent, ProgressEvent,
+    PointerEvent, WheelEvent, InputEvent, SubmitEvent, ToggleEvent, ErrorEvent, PromiseRejectionEvent, ProgressEvent,
     CSSStyleSheet, CSSRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
     SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
     AbstractRange, NodeRange, StaticRange, Range,

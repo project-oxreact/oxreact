@@ -12,7 +12,7 @@ import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
   flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
-  notePointerModality, onInputDetach, onInputWindowBlur, shadowIncludingContains, spaceActivates, updatePointerSelection,
+  notePointerModality, onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
@@ -308,6 +308,7 @@ class InputController {
       }
       canceled = !dispatchTrustedEvent(target, event, time);
     }
+    if ((pressed || type === "pointerup") && fields.isPrimary) popoverHooks.pointer(this.document, type, target ?? this.document);
     if (pressed && fields.isPrimary) pointer.suppressMouse = canceled;
     const mouse = fields.isPrimary && !pointer.suppressMouse;
     const disabled = target !== null && elementChain(target).some(disabledControl);

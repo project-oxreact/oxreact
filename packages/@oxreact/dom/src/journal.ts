@@ -74,6 +74,7 @@ export const ElementState = {
   PlaceholderShown: 1 << 10,
   Invalid: 1 << 11,
   Editable: 1 << 12,
+  PopoverOpen: 1 << 13,
 } as const;
 
 export const ListenerFlags = {

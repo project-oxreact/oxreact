@@ -8,9 +8,11 @@ export {
 } from "./document.js";
 // Registers per-tag element interfaces with document.js, so it loads after it.
 export * from "./html-elements.js";
+// Adds the Popover API to the element interfaces, so it loads after them.
+import "./popover.js";
 export {
   Event, CompositionEvent, CustomEvent, EventTarget, DOMException, ErrorEvent, PromiseRejectionEvent, FocusEvent, InputEvent, KeyboardEvent, MouseEvent, PointerEvent,
-  ProgressEvent, SubmitEvent, UIEvent, WheelEvent, Window,
+  ProgressEvent, SubmitEvent, ToggleEvent, UIEvent, WheelEvent, Window,
 } from "./events.js";
 export { DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 export { CSSStyleDeclaration } from "./style.js";

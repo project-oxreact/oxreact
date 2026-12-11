@@ -1033,6 +1033,25 @@ export class SubmitEvent extends Event {
   }
 }
 
+export class ToggleEvent extends Event {
+  readonly oldState: string;
+  readonly newState: string;
+  readonly source: EventTarget | null;
+
+  constructor(type: string, init: EventInit & { oldState?: string; newState?: string; source?: EventTarget | null } | null = {}) {
+    if (arguments.length === 0) throw new TypeError("Failed to construct 'ToggleEvent': 1 argument required, but only 0 present.");
+    init ??= {};
+    super(type, init);
+    this.oldState = String(init.oldState ?? "");
+    this.newState = String(init.newState ?? "");
+    const source = init.source ?? null;
+    if (source !== null && !(source instanceof EventTarget)) {
+      throw new TypeError("Failed to construct 'ToggleEvent': Failed to read the 'source' property from 'ToggleEventInit': Failed to convert value to 'Element'.");
+    }
+    this.source = source;
+  }
+}
+
 export class ErrorEvent extends Event {
   readonly error: unknown;
   readonly message: string;

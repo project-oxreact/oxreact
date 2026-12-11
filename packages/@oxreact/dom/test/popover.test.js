@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: MIT
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { installDOM } from "@oxreact/dom";
+
+function page() {
+  const global = {};
+  const document = installDOM(global);
+  const make = (attrs = {}, parent = document.body, tag = "div") => {
+    const element = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, value);
+    parent.append(element);
+    return element;
+  };
+  const log = [];
+  const watch = (element, name) => {
+    for (const type of ["beforetoggle", "toggle"]) {
+      element.addEventListener(type, event => log.push(`${name}:${type}:${event.oldState}>${event.newState}`));
+    }
+  };
+  const later = () => new Promise(resolve => setTimeout(resolve, 5));
+  return { global, document, make, log, watch, later };
+}
+
+test("popover reflects the attribute's state, with invalid values manual", () => {
+  const { make } = page();
+  const element = make();
+  assert.equal(element.popover, null);
+  for (const [value, state] of [["", "auto"], ["auto", "auto"], ["AUTO", "auto"], ["manual", "manual"], ["Hint", "hint"], ["bogus", "manual"]]) {
+    element.setAttribute("popover", value);
+    assert.equal(element.popover, state, JSON.stringify(value));
+  }
+  element.popover = "manual";
+  assert.equal(element.getAttribute("popover"), "manual");
+  element.popover = null;
+  assert.equal(element.hasAttribute("popover"), false);
+});
+
+test("showPopover and hidePopover throw for what cannot be a popover and nothing else", () => {
+  const { make, document } = page();
+  const plain = make();
+  assert.throws(() => plain.showPopover(), { name: "NotSupportedError" });
+  assert.throws(() => plain.hidePopover(), { name: "NotSupportedError" });
+  assert.throws(() => plain.togglePopover(), { name: "NotSupportedError" });
+  const detached = document.createElement("div");
+  detached.setAttribute("popover", "");
+  assert.throws(() => detached.showPopover(), { name: "InvalidStateError" });
+  assert.doesNotThrow(() => detached.hidePopover(), "hiding what is hidden is nothing");
+  const popover = make({ popover: "" });
+  popover.showPopover();
+  assert.doesNotThrow(() => popover.showPopover(), "showing what is showing is nothing");
+  popover.hidePopover();
+  assert.doesNotThrow(() => popover.hidePopover());
+});
+
+test("events: beforetoggle at once, toggle later, and one toggle for quick changes", async () => {
+  const { make, log, watch, later } = page();
+  const popover = make({ popover: "manual" });
+  watch(popover, "p");
+  popover.showPopover();
+  assert.deepEqual(log, ["p:beforetoggle:closed>open"]);
+  await later();
+  assert.deepEqual(log, ["p:beforetoggle:closed>open", "p:toggle:closed>open"]);
+  log.length = 0;
+  popover.hidePopover();
+  popover.showPopover();
+  popover.hidePopover();
+  assert.deepEqual(log, ["p:beforetoggle:open>closed", "p:beforetoggle:closed>open", "p:beforetoggle:open>closed"]);
+  log.length = 0;
+  await later();
+  assert.deepEqual(log, ["p:toggle:open>closed"], "one toggle from where it started to where it ended");
+});
+
+test("a canceled beforetoggle keeps a popover from showing, and hiding cannot be canceled", async () => {
+  const { make, log, watch, later } = page();
+  const popover = make({ popover: "manual" });
+  watch(popover, "p");
+  popover.addEventListener("beforetoggle", event => event.cancelable && event.preventDefault(), { once: true });
+  popover.showPopover();
+  await later();
+  assert.deepEqual(log, ["p:beforetoggle:closed>open"], "no toggle");
+  assert.equal(popover.togglePopover(), true);
+  const hide = event => assert.equal(event.cancelable, false);
+  popover.addEventListener("beforetoggle", hide);
+  popover.hidePopover();
+});
+
+test("togglePopover returns whether the popover shows, and force decides", () => {
+  const { make } = page();
+  const popover = make({ popover: "manual" });
+  assert.equal(popover.togglePopover(), true);
+  assert.equal(popover.togglePopover(), false);
+  assert.equal(popover.togglePopover(true), true);
+  assert.equal(popover.togglePopover(true), true);
+  assert.equal(popover.togglePopover({ force: false }), false);
+  assert.equal(popover.togglePopover(false), false);
+});
+
+test("an auto popover closes the others unless it is inside one, and a manual one closes nothing", async () => {
+  const { make, log, watch, later } = page();
+  const a = make({ popover: "" });
+  const b = make({ popover: "" });
+  const inner = make({ popover: "" }, a);
+  const manual = make({ popover: "manual" });
+  for (const [element, name] of [[a, "a"], [b, "b"], [inner, "inner"], [manual, "manual"]]) watch(element, name);
+  a.showPopover();
+  inner.showPopover();
+  manual.showPopover();
+  await later();
+  log.length = 0;
+  assert.equal(a.togglePopover(true), true, "the outer one stayed open under its nested popover");
+  log.length = 0;
+  b.showPopover();
+  assert.deepEqual(log.filter(entry => entry.includes("beforetoggle")), [
+    "b:beforetoggle:closed>open", "inner:beforetoggle:open>closed", "a:beforetoggle:open>closed",
+  ]);
+  assert.equal(manual.togglePopover(), false, "the manual popover was still showing");
+});
+
+test("hiding an auto popover hides the ones opened after it", () => {
+  const { make } = page();
+  const a = make({ popover: "" });
+  const b = make({ popover: "" }, a);
+  const c = make({ popover: "" }, b);
+  a.showPopover(); b.showPopover(); c.showPopover();
+  a.hidePopover();
+  for (const element of [a, b, c]) assert.equal(element.togglePopover(true) && element.togglePopover(false), false);
+});
+
+test("a hint popover leaves auto popovers open and closes other hints", () => {
+  const { make, log, watch } = page();
+  const auto = make({ popover: "" });
+  const first = make({ popover: "hint" });
+  const second = make({ popover: "hint" });
+  for (const [element, name] of [[auto, "auto"], [first, "first"], [second, "second"]]) watch(element, name);
+  auto.showPopover(); first.showPopover();
+  log.length = 0;
+  second.showPopover();
+  assert.deepEqual(log, ["second:beforetoggle:closed>open", "first:beforetoggle:open>closed"]);
+  assert.equal(auto.togglePopover(true), true);
+});
+
+test("a showing popover that is removed hides with no events, and one whose type changes hides", async () => {
+  const { make, log, watch, later, document } = page();
+  const gone = make({ popover: "manual" });
+  watch(gone, "gone");
+  gone.showPopover();
+  await later();
+  log.length = 0;
+  gone.remove();
+  await later();
+  assert.deepEqual(log, []);
+  assert.equal(gone.isConnected, false);
+  assert.throws(() => gone.showPopover(), { name: "InvalidStateError" });
+  document.body.append(gone);
+  const changed = make({ popover: "manual" });
+  watch(changed, "changed");
+  changed.showPopover();
+  await later();
+  log.length = 0;
+  changed.setAttribute("popover", "");
+  assert.deepEqual(log, ["changed:beforetoggle:open>closed"]);
+  assert.equal(changed.togglePopover(), true, "it was hidden, so toggling shows it");
+  changed.removeAttribute("popover");
+  assert.throws(() => changed.showPopover(), { name: "NotSupportedError" });
+});
+
+test("invokers: popovertarget and popovertargetaction", () => {
+  const { make, document, global } = page();
+  const popover = make({ popover: "manual", id: "p" });
+  const toggler = make({ popovertarget: "p" }, document.body, "button");
+  toggler.type = "button";
+  const shower = make({ popovertarget: "p", popovertargetaction: "show" }, document.body, "button");
+  const hider = make({ popovertarget: "p", popovertargetaction: "HIDE" }, document.body, "button");
+  assert.equal(toggler.popoverTargetElement, popover);
+  assert.equal(toggler.popoverTargetAction, "toggle");
+  assert.equal(hider.popoverTargetAction, "hide");
+  hider.setAttribute("popovertargetaction", "bogus");
+  assert.equal(hider.popoverTargetAction, "toggle");
+  hider.setAttribute("popovertargetaction", "hide");
+  toggler.click();
+  assert.equal(popover.togglePopover(true), true, "the click showed it");
+  popover.hidePopover();
+  shower.click(); shower.click();
+  assert.equal(popover.togglePopover(true), true);
+  hider.click(); hider.click();
+  assert.equal(popover.togglePopover(true), true, "hidden by the click, shown by the check");
+  popover.hidePopover();
+  const input = make({ type: "button", popovertarget: "p" }, document.body, "input");
+  input.click();
+  assert.equal(popover.togglePopover(true), true);
+  assert(global.HTMLInputElement && "popoverTargetElement" in input);
+  const other = make();
+  const stray = document.createElement("div");
+  toggler.popoverTargetElement = stray;
+  assert.equal(toggler.popoverTargetElement, null, "an element in another tree is not visible to it");
+  toggler.popoverTargetElement = other;
+  assert.equal(toggler.popoverTargetElement, other, "an element set from script wins");
+  toggler.popoverTargetElement = null;
+  assert.equal(toggler.hasAttribute("popovertarget"), false);
+});
+
+test("a submit button of a form is not an invoker", () => {
+  const { make, document } = page();
+  const popover = make({ popover: "manual", id: "p" });
+  const form = make({}, document.body, "form");
+  form.addEventListener("submit", event => event.preventDefault());
+  const submit = make({ popovertarget: "p" }, form, "button");
+  submit.click();
+  assert.equal(popover.togglePopover(true), true, "still hidden before this check");
+  popover.hidePopover();
+  submit.type = "button";
+  submit.click();
+  assert.equal(popover.togglePopover(true), true);
+});
+
+test("ToggleEvent carries its states and source", () => {
+  const { global, document } = page();
+  const source = document.createElement("button");
+  const event = new global.ToggleEvent("toggle", { oldState: "open", newState: "closed", source });
+  assert.equal(event.oldState, "open");
+  assert.equal(event.newState, "closed");
+  assert.equal(event.source, source);
+  assert.equal(new global.ToggleEvent("toggle").oldState, "");
+  assert.equal(new global.ToggleEvent("toggle").source, null);
+  assert.throws(() => new global.ToggleEvent("toggle", { source: {} }), TypeError);
+  assert.throws(() => new global.ToggleEvent(), TypeError);
+});
+
+test("showPopover({ source }) names the invoker in the events", async () => {
+  const { make, document, later } = page();
+  const popover = make({ popover: "manual" });
+  const button = make({}, document.body, "button");
+  const seen = [];
+  popover.addEventListener("beforetoggle", event => seen.push(event.source));
+  popover.addEventListener("toggle", event => seen.push(event.source));
+  popover.showPopover({ source: button });
+  await later();
+  assert.deepEqual(seen, [button, button]);
+  assert.throws(() => popover.showPopover({ source: {} }), TypeError);
+});
