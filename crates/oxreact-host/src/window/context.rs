@@ -12,7 +12,11 @@ use oxreact_types::host::{
 use url::Url;
 type SendEvent = Arc<dyn Fn(Event) -> bool + Send + Sync>;
 
-use super::{Event, app_location};
+use super::{
+    Event,
+    accessibility::{DocumentOutput, PendingPublications},
+    app_location,
+};
 use crate::failure;
 
 #[derive(Clone, Default)]
@@ -55,6 +59,7 @@ impl Lease {
                 session: Arc::new(Mutex::new(session)),
                 name: Default::default(),
                 inbox: Default::default(),
+                publications: Default::default(),
                 events_sink: Default::default(),
                 id,
                 events,
@@ -70,6 +75,7 @@ impl Drop for Lease {
     fn drop(&mut self) {
         self.handle.closed.store(true, Ordering::Release);
         *self.handle.inbox.lock().unwrap() = Inbox::default();
+        self.handle.take_publications();
     }
 }
 
@@ -84,6 +90,7 @@ pub(super) struct Handle {
     group: Arc<Mutex<Vec<Weak<Handle>>>>,
     name: Mutex<String>,
     inbox: Mutex<Inbox>,
+    publications: Mutex<PendingPublications>,
     events_sink: Mutex<Option<Weak<dyn oxreact_types::native::NativeEvents>>>,
     pub(super) id: AppWindowId,
     events: SendEvent,
@@ -92,6 +99,23 @@ pub(super) struct Handle {
 }
 
 impl Handle {
+    pub(super) fn take_publications(&self) -> PendingPublications {
+        std::mem::take(&mut *self.publications.lock().unwrap())
+    }
+
+    fn publish(&self, update: oxreact_types::a11y::A11yUpdate) {
+        let wake = {
+            let mut pending = self.publications.lock().unwrap();
+            !self.closed() && pending.push(update)
+        };
+        if wake {
+            (self.events)(Event::DocumentAccessibility(
+                self.id,
+                DocumentOutput::PublicationsReady,
+            ));
+        }
+    }
+
     pub(super) fn emit(&self, event: &str, payload: &str) {
         let sink = self
             .events_sink
@@ -175,7 +199,6 @@ impl WindowContext for Context {
         &self,
         receive: oxreact_types::host::AccessibilityReceiver,
     ) -> Option<oxreact_types::host::AccessibilityPublisher> {
-        use super::accessibility::DocumentOutput;
         let window = &self.current;
         if window.closed()
             || !(window.events)(Event::DocumentAccessibility(
@@ -187,13 +210,8 @@ impl WindowContext for Context {
         }
         let window = Arc::downgrade(window);
         Some(Box::new(move |update| {
-            if let Some(window) = window.upgrade()
-                && !window.closed()
-            {
-                (window.events)(Event::DocumentAccessibility(
-                    window.id,
-                    DocumentOutput::Tree(Box::new(update)),
-                ));
+            if let Some(window) = window.upgrade() {
+                window.publish(update);
             }
         }))
     }
@@ -441,9 +459,11 @@ mod tests {
                 focus: NodeId(1),
             },
         };
-        publish(focus.clone());
+        for _ in 0..1_000 {
+            publish(focus.clone());
+        }
         assert!(
-            matches!(events.try_recv(), Ok(Event::DocumentAccessibility(owner, DocumentOutput::Tree(tree))) if owner == id && *tree == focus)
+            matches!(events.try_recv(), Ok(Event::DocumentAccessibility(owner, DocumentOutput::PublicationsReady)) if owner == id)
         );
         drop(lease);
         publish(focus);

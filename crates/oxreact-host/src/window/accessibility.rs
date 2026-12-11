@@ -10,7 +10,53 @@ use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
 pub(super) enum DocumentOutput {
     Ready(oxreact_types::host::AccessibilityReceiver),
-    Tree(Box<A11yUpdate>),
+    PublicationsReady,
+}
+
+/// Keep short bursts of focus and live-region transitions in order. If the
+/// event loop falls further behind, the document must start a new baseline.
+const MAX_PENDING: usize = 8;
+
+#[derive(Default)]
+pub(super) struct PendingPublications {
+    updates: Vec<A11yUpdate>,
+    overflowed: bool,
+}
+
+impl PendingPublications {
+    /// Only the transition from empty needs to wake the window thread.
+    pub(super) fn push(&mut self, update: A11yUpdate) -> bool {
+        let wake = self.updates.is_empty();
+        if let Some(first) = self.updates.first() {
+            if update.epoch < first.epoch {
+                return false;
+            }
+            if update.epoch > first.epoch {
+                self.updates.clear();
+                self.overflowed = false;
+            }
+        }
+        if self.updates.len() == MAX_PENDING {
+            self.overflowed = true;
+        } else {
+            self.updates.push(update);
+        }
+        wake
+    }
+
+    fn deliver(self, handlers: &Handlers, mut apply: impl FnMut(A11yUpdate)) {
+        let resync = self
+            .updates
+            .first()
+            .filter(|_| self.overflowed)
+            .map(|u| u.epoch);
+        for update in self.updates {
+            apply(update);
+        }
+        if let Some(epoch) = resync {
+            handlers.request_full(epoch);
+        }
+    }
 }
 
 pub(super) struct WindowAdapter {
@@ -111,6 +157,10 @@ impl WindowAdapter {
         }
     }
 
+    pub(super) fn is_active(&self) -> bool {
+        self.handlers.active_epoch().is_some()
+    }
+
     pub(super) fn process_event(&mut self, window: &Window, event: &WindowEvent) {
         if self.trace
             && let WindowEvent::Focused(focused) = event
@@ -172,7 +222,12 @@ impl WindowAdapter {
         self.document.forward(self.handlers.active_epoch(), request);
     }
 
-    pub(super) fn document_output(&mut self, window: &Window, output: DocumentOutput) {
+    pub(super) fn document_output(
+        &mut self,
+        window: &Window,
+        output: DocumentOutput,
+        handle: &super::context::Handle,
+    ) {
         match output {
             DocumentOutput::Ready(receive) => {
                 if self.trace {
@@ -183,10 +238,10 @@ impl WindowAdapter {
                 }
                 self.document.connect(self.handlers.active_epoch(), receive)
             }
-            DocumentOutput::Tree(update) => {
+            DocumentOutput::PublicationsReady => handle.take_publications().deliver(&self.handlers, |update| {
                 let epoch = update.epoch;
                 let sequence = update.sequence;
-                self.document.apply(&self.handlers, *update, |tree| {
+                self.document.apply(&self.handlers, update, |tree| {
                     self.adapter.update_if_active(|| {
                         if self.trace {
                             eprintln!("oxreact-accessibility adapter window={:?} epoch={epoch} sequence={sequence} focus={:?} nodes={}",
@@ -195,7 +250,7 @@ impl WindowAdapter {
                         tree
                     })
                 });
-            }
+            }),
         }
     }
 }
