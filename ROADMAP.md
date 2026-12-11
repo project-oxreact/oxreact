@@ -113,7 +113,7 @@ A screen reader can navigate an app, and a developer can inspect and debug one. 
 
 What did not land:
 
-- The Popover API is pending: it has not landed yet, and React DevTools' "highlight updates" option waits on it. <!-- Adjust when Popover lands. -->
+- Parts of the Popover API: `::backdrop` and inertness behind a modal dialog, `command` and `commandfor`, `interestfor`, anchor positioning, the `overlay` property, fullscreen elements in the top layer, and touch light dismiss. The API itself and React DevTools' "highlight updates" option work; [docs/popover.md](docs/popover.md) lists the gaps.
 - Real screen-reader passes. Each platform's tree and adapter were checked with scripted drivers; passes with Orca, VoiceOver, NVDA, JAWS, and Narrator are on the 0.6 release checklist.
 - In React DevTools, "reload and profile" is not available, and only the first window is instrumented.
 
