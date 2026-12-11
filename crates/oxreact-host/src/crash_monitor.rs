@@ -36,10 +36,63 @@ static MONITOR: Mutex<Option<Monitor>> = Mutex::new(None);
 
 #[derive(Serialize, Deserialize)]
 struct Parent {
+    peer: Peer,
     pid: u32,
     started_at: u64,
     app: CrashApp,
     directory: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Peer {
+    protocol: u32,
+    image: String,
+}
+
+impl Peer {
+    fn local() -> io::Result<Self> {
+        // Stripped images without a linker identity use a streaming digest,
+        // computed only once per process and outside the crashing thread.
+        static IMAGE: OnceLock<String> = OnceLock::new();
+        let image = match (crash::runtime_build_id(), IMAGE.get()) {
+            (Some(id), _) => id.to_owned(),
+            (_, Some(id)) => id.clone(),
+            _ => {
+                #[cfg(target_os = "linux")]
+                let path = Path::new("/proc/self/exe");
+                #[cfg(not(target_os = "linux"))]
+                let path = std::env::current_exe()?;
+                let mut file = File::open(path)?;
+                let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+                let mut block = [0; 32768];
+                loop {
+                    let n = file.read(&mut block)?;
+                    if n == 0 {
+                        break;
+                    }
+                    hash.update(&block[..n]);
+                }
+                let id: String = hash
+                    .finish()
+                    .as_ref()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                IMAGE.get_or_init(|| id).clone()
+            }
+        };
+        Ok(Self { protocol: 1, image })
+    }
+
+    fn verify(&self, remote: &Self) -> io::Result<()> {
+        if self == remote {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "incompatible crash monitor protocol or image",
+            ))
+        }
+    }
 }
 
 /// Inherited stdin is held open until the signal handler has detached.
@@ -57,6 +110,7 @@ impl Drop for Endpoint {
         // Only remove the endpoint this parent exclusively created.
         let _ = fs::remove_file(self.0.join("server").join("ipc"));
         let _ = fs::remove_file(self.0.join("server").join("annotations.json"));
+        let _ = fs::remove_file(self.0.join("server").join("ready"));
         let _ = fs::remove_dir(self.0.join("server"));
         let _ = fs::remove_dir(&self.0);
     }
@@ -238,9 +292,14 @@ fn attach(store: &'static CrashReports, shutdown: Arc<OnceLock<Instant>>) -> io:
         .pipe
         .as_mut()
         .ok_or_else(|| io::Error::other("missing helper pipe"))?;
+    let peer = Peer::local()?;
     serde_json::to_writer(
         &mut *pipe,
         &Parent {
+            peer: Peer {
+                protocol: peer.protocol,
+                image: peer.image.clone(),
+            },
             pid: std::process::id(),
             started_at: store.started_at(),
             app: store.app().clone(),
@@ -253,6 +312,19 @@ fn attach(store: &'static CrashReports, shutdown: Arc<OnceLock<Instant>>) -> io:
     let client = loop {
         if shutdown.get().is_some() {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let ready = dir.join("server").join("ready");
+        match File::open(ready) {
+            Ok(file) => peer.verify(&serde_json::from_reader(file.take(4096))?)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if Instant::now() >= deadline || monitor.child.lock().unwrap().try_wait()?.is_some()
+                {
+                    return Err(io::Error::other("missing crash monitor handshake"));
+                }
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            Err(e) => return Err(e),
         }
         let attempt = deadline.min(Instant::now() + Duration::from_millis(250));
         match Client::with_deadline(SocketName::from(socket.as_path()), attempt) {
@@ -416,12 +488,17 @@ pub(crate) fn serve(token: &str) -> io::Result<()> {
         return Err(io::Error::other("missing crash monitor owner"));
     }
     let parent: Parent = serde_json::from_str(&line)?;
+    let peer = Peer::local()?;
+    peer.verify(&parent.peer)?;
     // Only the first helper may bind or unlink sockets in the parent endpoint.
     fs::create_dir(dir.join("server"))?;
     let _cleanup = Cleanup(&dir);
     let socket = dir.join("server").join("ipc");
     let mut server =
         Server::with_name(SocketName::from(socket.as_path())).map_err(io::Error::other)?;
+    let mut ready = NamedTempFile::new_in(dir.join("server"))?;
+    serde_json::to_writer(&mut ready, &peer)?;
+    ready.persist(dir.join("server").join("ready"))?;
     let shutdown = Arc::new(AtomicBool::new(false));
     let owner = shutdown.clone();
     thread::Builder::new()
@@ -446,6 +523,7 @@ struct Cleanup<'a>(&'a Path);
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.0.join("server").join("annotations.json"));
+        let _ = fs::remove_file(self.0.join("server").join("ready"));
         let _ = fs::remove_dir(self.0.join("server"));
         let _ = fs::remove_dir(self.0);
     }
@@ -454,6 +532,27 @@ impl Drop for Cleanup<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_requires_matching_protocol_and_image() {
+        let peer = Peer::local().unwrap();
+        assert!(!peer.image.is_empty());
+        assert!(peer.verify(&Peer::local().unwrap()).is_ok());
+        assert!(
+            peer.verify(&Peer {
+                protocol: peer.protocol + 1,
+                image: peer.image.clone()
+            })
+            .is_err()
+        );
+        assert!(
+            peer.verify(&Peer {
+                protocol: peer.protocol,
+                image: String::new()
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     fn oversized_dump_is_deleted_and_acknowledged_as_a_minimal_report() {

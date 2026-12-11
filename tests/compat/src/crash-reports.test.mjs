@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -36,6 +37,29 @@ test("the local crash store has no network feature dependencies", () => {
       /\b(?:oxreact_net|reqwest|hyper|ureq)::|\b(?:TcpStream|TcpListener|UdpSocket)\b/,
       source
     );
+  }
+});
+
+test("an incompatible owner header is rejected before the helper opens its endpoint", () => {
+  const token = randomBytes(16).toString("hex");
+  const base = process.platform === "win32" ? os.tmpdir() : "/tmp";
+  const dir = path.join(base, `oxc-${token}`);
+  fs.mkdirSync(dir, { mode: 0o700 });
+  try {
+    const input = JSON.stringify({
+      peer: { protocol: 0, image: "old-build" },
+      pid: process.pid, started_at: 0, directory: dir,
+      app: { name: "fixture", identifier: "test.peer", version: null },
+    }) + "\n";
+    const run = spawnSync(runtime, ["--crash-monitor", token], {
+      input, encoding: "utf8", timeout: 5000,
+    });
+    assert.ifError(run.error);
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /incompatible crash monitor protocol or image/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

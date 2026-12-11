@@ -193,10 +193,9 @@ fn bounded(text: &str, limit: usize) -> &str {
 impl CrashReports {
     #[doc(hidden)]
     pub fn new(directory: Option<PathBuf>, app: CrashApp, start: Instant) -> Self {
-        static BUILD_ID: OnceLock<Option<String>> = OnceLock::new();
         let build_id = directory
             .as_ref()
-            .and_then(|_| BUILD_ID.get_or_init(build_id).clone());
+            .and_then(|_| runtime_build_id().map(str::to_owned));
         let mut store = Self {
             build_id,
             directory,
@@ -898,9 +897,19 @@ impl fmt::Write for LimitedText {
     }
 }
 
+/// Linker identity recorded by this runtime's crash reporter.
+pub fn runtime_build_id() -> Option<&'static str> {
+    static ID: OnceLock<Option<String>> = OnceLock::new();
+    ID.get_or_init(build_id).as_deref()
+}
+
 fn build_id() -> Option<String> {
     use object::Object;
-    let data = object::read::ReadCache::new(File::open(env::current_exe().ok()?).ok()?);
+    #[cfg(target_os = "linux")]
+    let executable = Path::new("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    let executable = env::current_exe().ok()?;
+    let data = object::read::ReadCache::new(File::open(executable).ok()?);
     let obj = object::File::parse(&data).ok()?;
     let hex = |v: &[u8]| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
     if let Ok(Some(id)) = obj.build_id() {
