@@ -129,6 +129,12 @@ impl Document {
         self.node(id)?.element()?.text_edit.as_deref()
     }
 
+    pub fn is_text_control(&self, id: NodeId) -> bool {
+        self.node(id)
+            .and_then(|n| n.element())
+            .is_some_and(Element::is_text_control)
+    }
+
     pub fn input_kind(&self, id: NodeId) -> Option<InputKind> {
         self.node(id)?.element()?.input_kind()
     }

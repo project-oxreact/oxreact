@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { chromium } from "playwright-core";
+import { findChromiumPath, chromiumRenderOptions } from "../../../scripts/chromium-path.mjs";
+import { OxreactDriver } from "./oxreact-driver.mjs";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const bin = name => path.join(root, "target/debug", name + (process.platform === "win32" ? ".exe" : ""));
+
+test("accessibility semantics match pinned Chromium", {
+  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
+}, async t => {
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), "oxreact-ax-semantics-"));
+  t.after(() => fs.rm(work, { recursive: true, force: true }));
+  await fs.writeFile(path.join(work, "index.html"), "<!doctype html><body></body>");
+  const pack = path.join(work, "fixture.oxpak");
+  execFileSync(process.env.OXREACT_BIN ?? bin("oxreact"), ["pack", work, "--html", path.join(work, "index.html"), "--out", pack], { timeout: 15000 });
+  const driver = await OxreactDriver.launch({ binaryPath: process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
+    args: [pack], gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
+  t.after(() => driver.close());
+  const browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(pathToFileURL(path.join(work, "index.html")).href);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Accessibility.enable");
+  async function edit(script) {
+    await page.evaluate(script);
+    await driver.eval(script);
+  }
+  const markup = html => edit("document.body.innerHTML = " + JSON.stringify(html));
+  async function compare(id) {
+    const { root } = await cdp.send("DOM.getDocument");
+    const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#" + id });
+    const { node } = await cdp.send("DOM.describeNode", { nodeId });
+    const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { backendNodeId: node.backendNodeId });
+    const reference = nodes.find(n => n.backendDOMNodeId === node.backendNodeId);
+    const tree = await driver.accessibilityTree();
+    const actual = tree.nodes.find(n => n.authorId === id);
+    assert.ok(reference && actual, id);
+    return { reference, actual, tree, nodes };
+  }
+
+  await t.test("native text fields leave owned targets under their original parent", async () => {
+    for (const tag of ["input", "textarea"]) {
+      await markup(`<${tag} aria-owns="target"></${tag}><div role="group" aria-label="Original"><button id="target">Two</button></div>`);
+      const { reference, actual, tree, nodes } = await compare("target");
+      const parent = nodes.find(n => n.nodeId === reference.parentId);
+      assert.equal(tree.nodes.find(n => n.children.includes(actual.id)).name, parent.name.value);
+    }
+  });
+});

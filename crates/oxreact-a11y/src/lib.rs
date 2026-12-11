@@ -444,6 +444,10 @@ pub fn build(
         if let Some(target) = targets("aria-activedescendant").first() {
             nodes[index].1.set_active_descendant(*target);
         }
+        // Native text fields own only their editor runs, even when empty.
+        if doc.is_text_control(id) {
+            continue;
+        }
         for owned in targets("aria-owns") {
             let Some(&old_parent) = parents.get(&owned) else {
                 continue;
