@@ -394,14 +394,19 @@ impl CrashReports {
             thread: CrashThread {
                 name: name.map(|v| self.clean(v, 128)),
                 kind: KIND
-                    .with(Cell::get)
+                    .try_with(Cell::get)
+                    .ok()
+                    .flatten()
                     .unwrap_or_else(|| thread_kind(name))
                     .into(),
             },
             message: self.clean(message, 2048),
             location: location.map(|v| self.clean(v, 1024)),
             backtrace: String::new(),
-            window: WINDOW.with_borrow(|window| window.clone()),
+            window: WINDOW
+                .try_with(|window| window.try_borrow().ok()?.clone())
+                .ok()
+                .flatten(),
             recovered: false,
             extra: self.extra.try_lock().map(|e| e.clone()).unwrap_or_default(),
             minidump: None,
@@ -625,7 +630,9 @@ pub fn install_hook() {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
             if let Some(reports) = current()
-                && !RECORDING.replace(true)
+                && RECORDING
+                    .try_with(|flag| !flag.replace(true))
+                    .unwrap_or(false)
             {
                 let message = info.payload_as_str().unwrap_or("Rust panic");
                 let location = info.location().map(|v| v.to_string());
@@ -633,8 +640,12 @@ pub fn install_hook() {
                     .record("panic", message, location.as_deref())
                     .ok()
                     .flatten();
-                LAST.with_borrow_mut(|last| *last = id);
-                RECORDING.set(false);
+                let _ = LAST.try_with(|slot| {
+                    if let Ok(mut last) = slot.try_borrow_mut() {
+                        *last = id;
+                    }
+                });
+                let _ = RECORDING.try_with(|flag| flag.set(false));
             }
             previous(info);
         }));
@@ -650,7 +661,9 @@ pub fn caught<F: FnOnce() -> R + panic::UnwindSafe, R>(f: F) -> thread::Result<R
 }
 #[doc(hidden)]
 pub fn take_panic_id() -> Option<String> {
-    LAST.take()
+    LAST.try_with(|slot| slot.try_borrow_mut().ok()?.take())
+        .ok()
+        .flatten()
 }
 #[doc(hidden)]
 pub fn mark_recovered(id: Option<String>) {
@@ -695,6 +708,17 @@ mod tests {
             },
             Instant::now(),
         )
+    }
+
+    #[test]
+    fn reporting_omits_busy_thread_local_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = test_store(dir.path());
+        WINDOW.with_borrow_mut(|_| {
+            let (report, _) = store.capture("panic", "cleanup", None);
+            assert!(report.window.is_none());
+        });
+        LAST.with_borrow_mut(|_| assert!(take_panic_id().is_none()));
     }
 
     #[test]
