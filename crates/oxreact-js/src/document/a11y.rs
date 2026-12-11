@@ -24,7 +24,7 @@ struct WindowLayout {
     inset: f32,
     focused: DocumentId,
     menu: Option<DocumentId>,
-    children: Vec<(ContextKey, DocumentNode)>,
+    children: BTreeMap<DocumentNode, ContextKey>,
 }
 
 #[derive(Default)]
@@ -236,11 +236,11 @@ impl DocumentRunner<'_> {
                 .iter()
                 .filter_map(|realm| {
                     Some((
-                        realm.key,
                         self.isolate
                             .frames
                             .as_ref()?
                             .accessibility_owner(realm.key)?,
+                        realm.key,
                     ))
                 })
                 .collect(),
@@ -360,13 +360,13 @@ impl DocumentRunner<'_> {
                         node.clear_bounds();
                     }
                 }
-                if node.role() != ax::Role::Iframe {
+                if layout.children.is_empty() {
                     continue;
                 }
                 let Some(A11yNode::Dom(owner)) = ids.resolve(TreeId::ROOT, *id) else {
                     continue;
                 };
-                let Some((child, _)) = layout.children.iter().find(|(_, o)| *o == owner) else {
+                let Some(child) = layout.children.get(&owner) else {
                     continue;
                 };
                 let embedding = self.isolate.enter(realm, |scope, _| {
