@@ -85,6 +85,7 @@ fn debug_window_frames_and_worker_over_cdp() {
             Some(("text/javascript".into(), source.into_bytes()))
         })
         .with_shutdown(shutdown)
+        .with_forced_layout_detection()
         .with_inspector(target, true);
         let trace = Trace::default();
         let packed = pack.document_bytes().unwrap();

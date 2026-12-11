@@ -408,11 +408,26 @@ impl Protocol {
                 }
             }
             "Runtime.consoleAPICalled" => {
+                let warning = event["params"]["type"] == "warning";
                 let frames = event["params"]["stackTrace"]["callFrames"].as_array_mut()?;
-                let wrappers = frames
+                let mut wrappers = frames
                     .iter()
                     .take_while(|f| f["url"] == "oxreact-runtime:///console.js")
                     .count();
+                // The layout detector warns synchronously from the journal.
+                // DevTools should link to the read that forced the layout.
+                if warning
+                    && frames
+                        .get(wrappers)
+                        .is_some_and(|f| f["url"] == "oxreact-runtime:///journal.js")
+                    && let Some(app) = frames.iter().position(|f| {
+                        f["url"]
+                            .as_str()
+                            .is_some_and(|url| !url.starts_with("oxreact-runtime:"))
+                    })
+                {
+                    wrappers = app;
+                }
                 if wrappers == 0 {
                     return None;
                 }

@@ -93,10 +93,20 @@ try {
 
   step = "console and profiler";
   await client.eval("console.warn('inspect', {answer: 42})\n//# sourceURL=http://oxreact.invalid/print.js");
-  const log = await client.event("Runtime.consoleAPICalled", e => e.type === "warning");
+  const log = await client.event("Runtime.consoleAPICalled", e => e.type === "warning" && e.args[0].value === "inspect");
   assert.equal(log.stackTrace.callFrames[0].url, "http://oxreact.invalid/print.js");
   const properties = await client.call("Runtime.getProperties", { objectId: log.args[1].objectId, ownProperties: true });
   assert.equal(properties.result.find(p => p.name === "answer").value.value, 42);
+  await client.eval(`const app = document.getElementById("app");
+    app.getBoundingClientRect();
+    app.style.width = "55px";
+    app.getBoundingClientRect(); 0
+    //# sourceURL=http://oxreact.invalid/resize.js`);
+  const forced = await client.event("Runtime.consoleAPICalled", e =>
+    e.type === "warning" && typeof e.args[0]?.value === "string" &&
+    e.args[0].value.startsWith("Forced synchronous layout:") && e.args[0].value.includes("/resize.js"));
+  assert.match(forced.args[0].value, /read:[\s\S]*resize.js[\s\S]*after this change:[\s\S]*resize.js/);
+  assert.equal(forced.stackTrace.callFrames[0].url, "http://oxreact.invalid/resize.js");
   await client.call("Profiler.enable");
   await client.call("Profiler.start");
   assert.ok(await client.eval("profileWork()") > 0);
