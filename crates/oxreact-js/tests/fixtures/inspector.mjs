@@ -142,6 +142,19 @@ try {
   assert.equal(plain.url, parsed.url);
   assert.match(source.split("\n")[plain.lineNumber], /throw value/);
 
+  step = "late rejection handler";
+  await client.eval(`setTimeout(() => {
+    Promise.reject(new Error("same turn")).catch(() => {});
+    globalThis.latePromise = Promise.reject(new Error("late handler"));
+  }, 0); 0`);
+  const rejection = (await client.event("Runtime.exceptionThrown")).exceptionDetails;
+  assert.match(rejection.text, /Uncaught \(in promise\)/);
+  assert.match(rejection.exception.description, /late handler/);
+  await client.eval("setTimeout(() => latePromise.catch(() => {}), 0); 0");
+  const revoked = await client.event("Runtime.exceptionRevoked");
+  assert.equal(revoked.exceptionId, rejection.exceptionId);
+  assert.ok(!client.events.some(e => e.method === "Runtime.exceptionThrown"));
+
   step = "heap snapshot";
   await client.call("HeapProfiler.enable");
   await client.call("HeapProfiler.takeHeapSnapshot");
