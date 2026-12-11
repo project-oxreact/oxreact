@@ -51,8 +51,10 @@ pub(super) struct DocumentIsolate<'engine> {
 
 impl<'engine> DocumentIsolate<'engine> {
     pub(super) fn new() -> Self {
+        let mut v8 = v8::Isolate::new(crate::isolate_params());
+        crate::errors::install_isolate(&mut v8);
         Self {
-            v8: v8::Isolate::new(crate::isolate_params()),
+            v8,
             bridges: BTreeMap::new(),
             frames: None,
         }
@@ -622,7 +624,7 @@ fn report_callback_error(
     let error = Local::new(scope, args.get(1));
     let scope = &mut v8::ContextScope::new(scope, context);
     if !super::frames::retired(scope) {
-        super::report(scope, error);
+        super::report(scope, error, None);
     }
 }
 

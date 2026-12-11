@@ -6,6 +6,7 @@
     { "source": "docs/distribution.md", "slug": "distribution", "nav": "Desktop distribution" },
     { "source": "docs/updater.md", "slug": "updater", "nav": "Application updates" },
     { "source": "docs/native-modules.md", "slug": "native-modules", "nav": "Native modules" },
+    { "source": "docs/debugging.md", "slug": "debugging", "nav": "Debugging" },
     { "source": "docs/migrating.md", "slug": "migrating", "nav": "Migrating an app" },
     { "source": "docs/support.md", "slug": "support", "nav": "Support table" },
     { "source": "docs/architecture.md", "slug": "architecture", "nav": "Architecture" },

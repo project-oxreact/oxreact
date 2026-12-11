@@ -32,7 +32,7 @@ test("the realm global is an EventTarget and supports strict unqualified calls",
     const thrown = Error("test");
     addEventListener("error", event => {
       assert.equal(event.error, thrown);
-      assert.equal(event.message, "test");
+      assert.equal(event.message, "Uncaught Error: test");
       assert.equal(event.isTrusted, true);
       event.preventDefault();
       calls++;

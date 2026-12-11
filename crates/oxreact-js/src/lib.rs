@@ -22,6 +22,7 @@ mod crypto;
 mod css;
 mod data;
 pub mod document;
+mod errors;
 mod fonts;
 mod idb_coordinator;
 mod input;
@@ -62,6 +63,9 @@ pub(crate) fn initialize_test_v8() {
 
 pub use canvas::CanvasBackend;
 pub use data::{BlobAsset, BlobRegistry};
+pub use errors::{
+    ErrorRealm, ScriptError, ScriptErrorKind, ScriptErrorObserver, ScriptErrorObservers,
+};
 pub use loader::ScriptSources;
 pub use shutdown::DocumentShutdown;
 pub use storage::app_data_directory;

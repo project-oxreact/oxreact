@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+
+//! Uncaught script failures: what the page's `error` listeners see and what a
+//! registered observer is told, for each way a failure can arise.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use oxreact_js::{ErrorRealm, ScriptError, ScriptErrorKind, ScriptErrorObserver};
+
+use super::*;
+
+type Seen = (ScriptErrorKind, ErrorRealm, String, u32, bool, bool);
+
+#[derive(Default)]
+struct Recorder(Mutex<Vec<Seen>>);
+
+impl ScriptErrorObserver for Recorder {
+    fn reported<'s>(&self, _: &mut v8::PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
+        self.0.lock().unwrap().push((
+            error.kind,
+            error.realm,
+            error.text.to_owned(),
+            error.line,
+            error.default_prevented,
+            error.value.is_native_error(),
+        ));
+    }
+}
+
+impl Recorder {
+    fn texts(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|seen| seen.2.clone())
+            .collect()
+    }
+}
+
+fn runner(
+    source: ScriptSources,
+    recorder: &Arc<Recorder>,
+) -> (DocumentRunner<'static>, Instant, Rc<Cell<Instant>>) {
+    support::initialize_v8();
+    source.add_script_error_observer(recorder.clone());
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        source,
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    (runner, origin, clock)
+}
+
+#[test]
+fn every_failure_in_a_batch_is_reported_with_its_error_and_location() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, origin, clock) = runner(sources(|_| None), &recorder);
+    clock.set(origin + Duration::from_millis(16));
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    runner
+        .eval(
+            r#"globalThis.log = [];
+            addEventListener("error", e => log.push([
+              e.message, e.error instanceof Error, e.lineno > 0, e.colno > 0, e.filename !== "",
+            ]));
+            setTimeout(() => { throw new Error("first timer"); }, 0);
+            setTimeout(() => { throw new Error("second timer"); }, 0);
+            queueMicrotask(() => { throw new Error("microtask"); });
+            document.body.addEventListener("click", () => { throw new Error("listener"); });
+            document.body.click();
+            reportError(new Error("explicit"));"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    clock.set(origin + Duration::from_millis(32));
+    runner
+        .eval(r#"requestAnimationFrame(() => { throw new Error("frame"); }); 0"#)
+        .unwrap();
+    runner.frame(tick(origin, 2, 32)).unwrap();
+    runner.run_ready().unwrap();
+
+    let page: Vec<(String, bool, bool, bool, bool)> =
+        serde_json::from_str(&runner.eval("log").unwrap()).unwrap();
+    let mut messages: Vec<_> = page.iter().map(|event| event.0.as_str()).collect();
+    messages.sort_unstable();
+    assert_eq!(
+        messages,
+        [
+            "Uncaught Error: explicit",
+            "Uncaught Error: first timer",
+            "Uncaught Error: frame",
+            "Uncaught Error: listener",
+            "Uncaught Error: microtask",
+            "Uncaught Error: second timer",
+        ]
+    );
+    for event in &page {
+        assert!(event.1, "{event:?}: event.error is the Error");
+        assert!(event.2 && event.3 && event.4, "{event:?}: has a location");
+    }
+    let mut observed = recorder.texts();
+    observed.sort_unstable();
+    assert_eq!(observed, messages);
+    for (kind, realm, _, line, prevented, native_error) in recorder.0.lock().unwrap().iter() {
+        assert_eq!(
+            (*kind, *realm, *prevented, *native_error),
+            (ScriptErrorKind::Uncaught, ErrorRealm::Window, false, true)
+        );
+        assert!(*line > 0);
+    }
+}
+
+#[test]
+fn a_listener_that_cancels_the_event_is_visible_to_observers() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"addEventListener("error", e => e.preventDefault());
+            setTimeout(() => { throw "a string"; }, 0); 0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    let seen = recorder.0.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].2, "Uncaught a string");
+    assert!(seen[0].4, "default_prevented");
+    assert!(!seen[0].5, "a thrown string is not an Error");
+}
+
+#[test]
+fn a_worker_failure_reaches_the_observer_of_its_document() {
+    let recorder = Arc::new(Recorder::default());
+    let files: HashMap<String, (String, Vec<u8>)> = HashMap::from([(
+        "/w.js".to_owned(),
+        (
+            "text/javascript".to_owned(),
+            b"setTimeout(() => { throw new Error('in worker'); }, 0);".to_vec(),
+        ),
+    )]);
+    let (mut runner, ..) = runner(sources(move |path| files.get(path).cloned()), &recorder);
+    runner
+        .eval(r#"globalThis.log = []; const w = new Worker("/w.js"); w.onerror = e => log.push(e.message); 0"#)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while recorder.0.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the worker error never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+        runner.run_ready().unwrap();
+    }
+    let seen = recorder.0.lock().unwrap();
+    assert_eq!(seen[0].1, ErrorRealm::Worker);
+    assert_eq!(seen[0].2, "Uncaught Error: in worker");
+}

@@ -401,6 +401,7 @@ impl Spawn {
             commands,
         } = self;
         let mut isolate = v8::Isolate::new(crate::isolate_params());
+        crate::errors::install_isolate(&mut isolate);
         if control.attach(isolate.thread_safe_handle()) {
             let setup = Setup {
                 url,
@@ -834,7 +835,7 @@ fn run_classic(scope: &mut PinScope<'_, '_>, source: &str, name: &str) {
 
 /// Fires `error` at the worker global and, unless a handler canceled it,
 /// sends it to the Worker object, as HTML's "report an exception" does.
-fn report_exception<'s>(
+pub(crate) fn report_exception<'s>(
     scope: &mut PinScope<'s, '_>,
     exception: Local<'s, Value>,
     message: Option<Local<'s, v8::Message>>,
@@ -842,36 +843,17 @@ fn report_exception<'s>(
     if scope.is_execution_terminating() {
         return;
     }
-    // Chromium locates an Error where it was created, and any other thrown
-    // value where it was thrown.
-    let message = match message {
-        Some(message) if !exception.is_native_error() => message,
-        _ => v8::Exception::create_message(scope, exception),
-    };
-    let filename = message
-        .get_script_resource_name(scope)
-        .filter(|name| name.is_string())
-        .map(|name| name.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    let lineno = message.get_line_number(scope).unwrap_or_default();
-    let colno = if lineno == 0 {
-        0
-    } else {
-        message.get_start_column() + 1
-    };
-    let text = message.get(scope).to_rust_string_lossy(scope);
-    let lineno = u32::try_from(lineno).unwrap_or(u32::MAX);
-    let colno = u32::try_from(colno).unwrap_or(u32::MAX);
+    let (location, message) = crate::errors::locate(scope, exception, message);
     let unhandled = match state(scope).report.clone() {
         Some(report) => {
             let report = Local::new(scope, report);
-            let filename_value = v8::String::new(scope, &filename);
-            let text_value = v8::String::new(scope, &text);
+            let filename_value = v8::String::new(scope, &location.filename);
+            let text_value = v8::String::new(scope, &location.text);
             let (Some(filename_value), Some(text_value)) = (filename_value, text_value) else {
                 return;
             };
-            let line = v8::Integer::new_from_unsigned(scope, lineno);
-            let column = v8::Integer::new_from_unsigned(scope, colno);
+            let line = v8::Integer::new_from_unsigned(scope, location.line);
+            let column = v8::Integer::new_from_unsigned(scope, location.column);
             let args = [
                 exception,
                 filename_value.into(),
@@ -883,14 +865,28 @@ fn report_exception<'s>(
         }
         None => true,
     };
+    crate::errors::notify(
+        scope,
+        crate::ScriptErrorKind::Uncaught,
+        crate::ErrorRealm::Worker,
+        exception,
+        Some(message),
+        &location,
+        !unhandled,
+    );
     if unhandled && !scope.is_execution_terminating() {
         state(scope).outbox.send(Report::Error {
-            message: text,
-            filename,
-            lineno,
-            colno,
+            message: location.text,
+            filename: location.filename,
+            lineno: location.line,
+            colno: location.column,
         });
     }
+}
+
+/// Whether this isolate runs a worker.
+pub(crate) fn in_worker(scope: &PinScope<'_, '_>) -> bool {
+    scope.get_slot::<WorkerState>().is_some()
 }
 
 fn post_to_document(
