@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
 use accesskit_winit::Adapter;
-use oxreact_types::a11y::{A11yRequest, A11yUpdate};
+use oxreact_types::a11y::{A11yActionToken, A11yRequest, A11yUpdate};
 use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
 pub(super) enum DocumentOutput {
@@ -159,7 +159,7 @@ impl WindowAdapter {
                         "oxreact-accessibility host window={id:?} activate epoch={epoch} focused={focused}"
                     );
                 }
-                A11yRequest::Action { epoch, request } => {
+                A11yRequest::Action { epoch, request, .. } => {
                     // Avoid logging field values and other action payloads.
                     eprintln!(
                         "oxreact-accessibility host window={id:?} action={:?} target={:?} epoch={epoch} focused={focused}",
@@ -210,7 +210,7 @@ impl Drop for WindowAdapter {
 
 struct Lifetime {
     epoch: u64,
-    active: bool,
+    session: Option<Arc<()>>,
     dispatch: Box<dyn Fn(A11yRequest) + Send + Sync>,
 }
 
@@ -230,7 +230,7 @@ impl Handlers {
         Self(Arc::new(Shared {
             lifetime: Mutex::new(Some(Lifetime {
                 epoch: 0,
-                active: false,
+                session: None,
                 dispatch: Box::new(dispatch),
             })),
             publication: Mutex::default(),
@@ -250,7 +250,7 @@ impl Handlers {
             .epoch
             .checked_add(1)
             .expect("accessibility epochs exhausted");
-        lifetime.active = true;
+        lifetime.session = Some(Arc::new(()));
         (lifetime.dispatch)(A11yRequest::Activate {
             epoch: lifetime.epoch,
         });
@@ -262,13 +262,13 @@ impl Handlers {
             .lock()
             .unwrap()
             .as_ref()
-            .filter(|l| l.active)
+            .filter(|l| l.session.is_some())
             .map(|l| l.epoch)
     }
 
     pub(super) fn request_full(&self, epoch: u64) {
         if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_mut()
-            && lifetime.active
+            && lifetime.session.is_some()
             && lifetime.epoch == epoch
         {
             Self::activate(lifetime);
@@ -297,9 +297,10 @@ impl ActivationHandler for Handlers {
 impl ActionHandler for Handlers {
     fn do_action(&mut self, request: ActionRequest) {
         if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_ref()
-            && lifetime.active
+            && let Some(session) = &lifetime.session
         {
             (lifetime.dispatch)(A11yRequest::Action {
+                session: A11yActionToken::new(session),
                 epoch: lifetime.epoch,
                 request,
             });
@@ -311,9 +312,8 @@ impl DeactivationHandler for Handlers {
     fn deactivate_accessibility(&mut self) {
         let _publication = self.0.publication.lock().unwrap();
         if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_mut()
-            && lifetime.active
+            && lifetime.session.take().is_some()
         {
-            lifetime.active = false;
             (lifetime.dispatch)(A11yRequest::Deactivate {
                 epoch: lifetime.epoch,
             });

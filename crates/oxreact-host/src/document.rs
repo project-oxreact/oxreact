@@ -820,6 +820,7 @@ mod tests {
             .iter()
             .find(|(_, n)| n.role() == Role::TextInput)
             .unwrap();
+        let session = Arc::new(());
         let (tasks, incoming) = mpsc::channel();
         for (action, data) in [
             (Action::Focus, None),
@@ -827,6 +828,7 @@ mod tests {
         ] {
             tasks
                 .send(DocumentTask::Accessibility(A11yRequest::Action {
+                    session: oxreact_types::a11y::A11yActionToken::new(&session),
                     epoch: 1,
                     request: ActionRequest {
                         action,
@@ -889,9 +891,11 @@ mod tests {
         runner.eval("field.setSelectionRange(0,0)").unwrap();
         let (tasks, incoming) = mpsc::channel();
         let (reply, replies) = mpsc::channel();
+        let session = Arc::new(());
         let select = |epoch| {
             tasks
                 .send(DocumentTask::Accessibility(A11yRequest::Action {
+                    session: oxreact_types::a11y::A11yActionToken::new(&session),
                     epoch,
                     request: request.clone(),
                 }))

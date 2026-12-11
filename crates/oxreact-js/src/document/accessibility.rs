@@ -13,7 +13,7 @@ impl DocumentRunner<'_> {
         match request {
             A11yRequest::Activate { epoch } => self.activate_accessibility(epoch),
             A11yRequest::Deactivate { epoch } => self.deactivate_accessibility(epoch),
-            A11yRequest::Action { epoch, request }
+            A11yRequest::Action { epoch, request, .. }
                 if request.action == Action::SetTextSelection =>
             {
                 if let Some((field, anchor, focus)) =
@@ -23,7 +23,7 @@ impl DocumentRunner<'_> {
                     return Ok(true);
                 }
             }
-            A11yRequest::Action { epoch, request } => {
+            A11yRequest::Action { epoch, request, .. } => {
                 if let Some(target) = self.resolve_accessibility_action(epoch, &request) {
                     self.dispatch_accessibility_action(target, &request)?;
                     return Ok(true);
