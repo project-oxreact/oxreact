@@ -60,6 +60,8 @@ pub struct DevOptions {
     pub forced_layout: bool,
     /// The selected runtime debugger option with its loopback address.
     pub inspector: Option<DevInspector>,
+    /// Developer overlays to start with: a comma list such as `layout,tiles`.
+    pub debug_overlays: Option<String>,
     /// Start Vite, write the dev pack, and stop without launching the runtime.
     pub prepare_only: bool,
 }
@@ -140,6 +142,12 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         return Err(CliError::Usage(
             "--headless requires --test-control <socket>".to_owned(),
         ));
+    }
+    if let Some(list) = &options.debug_overlays {
+        list.parse::<oxreact_types::render::DebugOverlays>()
+            .map_err(|error| {
+                CliError::Usage(format!("invalid --debug-overlays {list:?}: {error}"))
+            })?;
     }
     let cwd = env::current_dir().map_err(|source| CliError::Io {
         path: PathBuf::from("."),
@@ -663,6 +671,9 @@ fn spawn_runtime(
     }
     if let Some(file) = &options.record_journal {
         cmd.arg("--record-journal").arg(file);
+    }
+    if let Some(list) = &options.debug_overlays {
+        cmd.arg("--debug-overlays").arg(list);
     }
     cmd.spawn().map_err(|source| CliError::CommandFailed {
         command: runtime_path.display().to_string(),

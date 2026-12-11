@@ -314,4 +314,5 @@ fn dev_offers_record_journal_and_forced_layout() {
     let output = run(&["dev", "--help"]);
     assert!(stdout(&output).contains("--record-journal"));
     assert!(stdout(&output).contains("--forced-layout"));
+    assert!(stdout(&output).contains("--debug-overlays"));
 }

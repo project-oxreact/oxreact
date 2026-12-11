@@ -126,6 +126,11 @@ struct DevArgs {
     /// because the DOM just changed, with both code sites
     #[arg(long = "forced-layout")]
     forced_layout: bool,
+    /// Draw developer overlays: a comma list of layout, layout-all,
+    /// paint-flash, layers, tiles, overdraw and atlas, or all. In a window,
+    /// Ctrl+Alt+Shift with 1 to 7 toggles them and 0 clears them
+    #[arg(long = "debug-overlays", value_name = "LIST")]
+    debug_overlays: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -209,6 +214,10 @@ struct ScreenshotArgs {
     /// Path to oxreact-runtime binary (or set OXREACT_RUNTIME_BIN)
     #[arg(long)]
     runtime: Option<PathBuf>,
+    /// Draw developer overlays: a comma list of layout, layout-all,
+    /// paint-flash, layers, tiles, overdraw and atlas, or all
+    #[arg(long, value_name = "LIST")]
+    overlays: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -410,6 +419,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     .inspect
                     .map(DevInspector::Listen)
                     .or_else(|| args.inspect_brk.map(DevInspector::Break)),
+                debug_overlays: args.debug_overlays,
             })?;
             if args.prepare_only {
                 println!(
@@ -497,6 +507,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 gpu_adapter: args.gpu_adapter,
                 runtime_binary: args.runtime,
                 timeout_secs: args.timeout,
+                overlays: args.overlays,
             })?;
             println!("wrote screenshot {}", args.out.display());
             Ok(())
