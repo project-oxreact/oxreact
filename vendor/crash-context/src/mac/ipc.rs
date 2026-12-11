@@ -174,7 +174,7 @@ macro_rules! msg {
 /// Sends a [`CrashContext`] from a crashing process to another process running
 /// a [`Server`] with the same name
 pub struct Client {
-    port: port::mach_port_t,
+    service: OwnedPort<false>,
 }
 
 impl Client {
@@ -196,14 +196,19 @@ impl Client {
                 &mut task_bootstrap_port
             ));
 
+            let bootstrap = OwnedPort::<false> {
+                port: task_bootstrap_port,
+            };
             let mut port = 0;
             kern!(bootstrap::bootstrap_look_up(
-                task_bootstrap_port,
+                bootstrap.port,
                 name.as_ptr(),
                 &mut port
             ));
 
-            Ok(Self { port })
+            Ok(Self {
+                service: OwnedPort { port },
+            })
         }
     }
 
@@ -254,7 +259,7 @@ impl Client {
                     // We don't send the trailer, that's added by the kernel
                     size: std::mem::size_of::<CrashContextMessage>() as u32
                         - std::mem::size_of::<MachMsgTrailer>() as u32,
-                    remote_port: self.port,
+                    remote_port: self.service.port,
                     local_port: port::MACH_PORT_NULL,
                     voucher_port: port::MACH_PORT_NULL,
                     id: 0,
@@ -337,12 +342,15 @@ impl Server {
             ));
 
             let mut port = 0;
+            let bootstrap = OwnedPort::<false> {
+                port: task_bootstrap_port,
+            };
             // Note that Breakpad uses bootstrap_register instead of this function as
             // MacOS 10.5 apparently deprecated bootstrap_register and then provided
             // bootstrap_check_in, but broken. However, 10.5 had its most recent update
             // over 13 years ago, and is not supported by Apple, so why should we?
             kern!(bootstrap::bootstrap_check_in(
-                task_bootstrap_port,
+                bootstrap.port,
                 name.as_ptr(),
                 &mut port,
             ));
@@ -495,7 +503,9 @@ impl Acknowledger {
 
 /// Used by [`Sender::send_crash_context`] to create a port to receive the
 /// external process's response to sending a [`CrashContext`]
-struct AckReceiver {
+type AckReceiver = OwnedPort<true>;
+
+struct OwnedPort<const RECEIVE: bool> {
     port: port::mach_port_t,
 }
 
@@ -519,6 +529,7 @@ impl AckReceiver {
                 &mut port
             ));
 
+            let owner = Self { port };
             kern!(mach_port::mach_port_insert_right(
                 mach_task_self(),
                 port,
@@ -526,7 +537,7 @@ impl AckReceiver {
                 msg::MACH_MSG_TYPE_MAKE_SEND
             ));
 
-            Ok(Self { port })
+            Ok(owner)
         }
     }
 
@@ -572,11 +583,15 @@ impl AckReceiver {
     }
 }
 
-impl Drop for AckReceiver {
+impl<const RECEIVE: bool> Drop for OwnedPort<RECEIVE> {
     fn drop(&mut self) {
         // SAFETY: syscall
         unsafe {
-            mach_port::mach_port_deallocate(mach_task_self(), self.port);
+            if RECEIVE {
+                mach_port::mach_port_destroy(mach_task_self(), self.port);
+            } else {
+                mach_port::mach_port_deallocate(mach_task_self(), self.port);
+            }
         }
     }
 }
@@ -630,6 +645,18 @@ mod tests {
         );
         assert_eq!(references, 1);
         assert_eq!(
+            unsafe { mach_port_get_refs(task, port, port::MACH_PORT_RIGHT_SEND, &mut references) },
+            KERN_SUCCESS
+        );
+        assert_eq!(references, 0);
+
+        for _ in 0..32 {
+            let client = super::Client::create(&name).unwrap();
+            assert_eq!(client.service.port, port);
+            drop(client);
+        }
+        assert_eq!(
+            // SAFETY: the server still owns the receive right in this task.
             unsafe { mach_port_get_refs(task, port, port::MACH_PORT_RIGHT_SEND, &mut references) },
             KERN_SUCCESS
         );

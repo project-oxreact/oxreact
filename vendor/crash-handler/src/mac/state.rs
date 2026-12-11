@@ -76,7 +76,7 @@ struct AllocatedPort {
 impl Drop for AllocatedPort {
     fn drop(&mut self) {
         unsafe {
-            mp::mach_port_deallocate(mach_task_self(), self.port);
+            mp::mach_port_destroy(mach_task_self(), self.port);
         }
     }
 }
@@ -99,15 +99,20 @@ impl HandlerInner {
 
             let current_task = mach_task_self();
 
-            // Restore the previous ports
+            let mut result = Ok(());
             for pp in &self.previous.ports[..self.previous.count] {
-                kern_ret(|| {
+                if let Err(error) = kern_ret(|| {
                     task_set_exception_ports(current_task, pp.mask, pp.port, pp.behavior, pp.flavor)
-                })?;
+                }) {
+                    result = Err(error);
+                }
+                // task_swap_exception_ports returned an owned send reference.
+                if pp.port != MACH_PORT_NULL {
+                    mp::mach_port_deallocate(current_task, pp.port);
+                }
             }
+            result
         }
-
-        Ok(())
     }
 
     /// SAFETY: syscalls
