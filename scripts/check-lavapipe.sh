@@ -92,6 +92,9 @@ timeout 900 npm run scenes:check --workspace=@oxreact/excalidraw-native
 echo "==> Excalidraw end-to-end flow (Chromium and native gating, DOM compared at every checkpoint)"
 timeout 1200 npm run e2e --workspace=@oxreact/excalidraw-native
 
+echo "==> Desktop accessibility against pinned Chromium"
+timeout 420 node --test tests/compat/src/accessibility*.test.mjs
+
 # 10. Platform report (R3 report-only).
 echo "==> Platform report (@oxreact/platform-report)"
 OXREACT_LAVAPIPE_RESULT=passed timeout 900 npm test --workspace=@oxreact/platform-report

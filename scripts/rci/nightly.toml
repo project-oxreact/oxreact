@@ -154,6 +154,7 @@ timeout 600 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
   --runtime target/debug/oxreact-runtime
 
 timeout 900 npm run scenes:check --workspace=@oxreact/excalidraw-native
+OXREACT_GPU_TESTS=1 OXREACT_GPU_ADAPTER=software timeout 420 node --test tests/compat/src/accessibility*.test.mjs
 OXREACT_GPU_TESTS=1 timeout 900 npm test --workspace=@oxreact/platform-report
 
 # Report-only suites (do not fail the nightly gate)

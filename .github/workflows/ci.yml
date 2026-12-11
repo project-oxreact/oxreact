@@ -326,6 +326,12 @@ jobs:
           OXREACT_GPU_TESTS: "1"
         run: timeout 1200 npm run e2e --workspace=@oxreact/excalidraw-native
 
+      - name: Compare desktop accessibility with pinned Chromium
+        env:
+          OXREACT_GPU_TESTS: "1"
+          OXREACT_GPU_ADAPTER: software
+        run: timeout 420 node --test tests/compat/src/accessibility*.test.mjs
+
       - name: Write the platform report (R3 report-only)
         env:
           OXREACT_GPU_TESTS: "1"

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { buildDir as excalidrawBuild } from "../../excalidraw/src/build.mjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
 import { OxreactDriver } from "./oxreact-driver.mjs";
 import { waitForExpr, waitForFonts } from "./scripts/library-helpers.mjs";
@@ -49,7 +51,7 @@ async function runApp(app, scenario) {
   let native, chromium;
   try {
     const appDir = path.join(root, "apps", app);
-    let dist = process.env.OXREACT_A11Y_EXCALIDRAW_DIST;
+    let dist = process.env.OXREACT_A11Y_EXCALIDRAW_DIST ?? excalidrawBuild;
     if (app !== "excalidraw") {
       dist = path.join(work, "dist");
       execFileSync(process.execPath, [path.join(root, "node_modules/vite/bin/vite.js"), "build", "--outDir", dist],
@@ -77,8 +79,8 @@ async function runApp(app, scenario) {
           for (const [role, name, properties = {}, count = 1] of checks) {
             const matches = nodes.filter(n => n.role === role && n.name === name);
             assert.equal(matches.length, count, `${engine} ${label}: ${role} "${name}" count`);
-            for (const n of matches) for (const [key, value] of Object.entries(properties)) {
-              assert.deepEqual(n[key], value, `${engine} ${label}: ${role} "${name}" ${key}`);
+            for (const [key, value] of Object.entries(properties)) {
+              assert.deepEqual(matches.map(n => n[key]), Array(count).fill(value), `${engine} ${label}: ${role} "${name}" ${key}`);
             }
           }
         }
@@ -170,7 +172,8 @@ const scenarios = {
 
 for (const [app, scenario] of Object.entries(scenarios)) {
   test(`${app} accessibility follows the app across interactions`, {
-    skip: process.env.OXREACT_GPU_TESTS !== "1" || (app === "excalidraw" && !process.env.OXREACT_A11Y_EXCALIDRAW_DIST),
+    skip: process.env.OXREACT_GPU_TESTS !== "1" || (app === "excalidraw" &&
+      !process.env.OXREACT_A11Y_EXCALIDRAW_DIST && !existsSync(path.join(excalidrawBuild, "index.html"))),
     timeout: 120_000,
   }, () => runApp(app, scenario));
 }
