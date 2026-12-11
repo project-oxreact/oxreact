@@ -165,7 +165,10 @@ Turn them on any of these ways:
   and the page does not see it. On macOS use Control+Option+Shift. The runtime
   prints the overlays that are on, for example `oxreact: overlays: layout, tiles`.
   On a layout where AltGr counts as Ctrl+Alt, AltGr+Shift+digit is the chord
-  too, so an app run with hooks on cannot type those characters.
+  too, so an app run with hooks on cannot type those characters. While an
+  input method is composing, the digit goes to it and to the page, not to the
+  chord. Holding one chord digit and pressing another works: each key is kept
+  from the page until its own release.
 - Test control: `overlays.set` with `{"names": "layout-all"}` (it replaces the
   whole set) and `overlays.get`, or `setOverlays()` and `overlays()` on the
   driver in `tests/compat`. A change draws on the next frame.
