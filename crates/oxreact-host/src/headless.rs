@@ -223,6 +223,13 @@ pub(crate) fn run_headless_with_inspector(
         request_document_stop(&shutdown, &session.tasks, &pending_canvas);
         let document = join_scoped_document_thread(doc);
         drop(session);
+        // The document thread is done producing; end the file before the
+        // process can exit, so a clean quit leaves a complete recording.
+        if let Some(recorder) = &recorder
+            && let Err(error) = recorder.finish()
+        {
+            eprintln!("oxreact: the journal recording failed: {error}");
+        }
         if let Some(native) = &exit_native {
             native.detach();
             native.exit();
