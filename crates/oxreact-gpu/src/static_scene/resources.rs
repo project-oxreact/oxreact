@@ -67,7 +67,35 @@ pub(super) struct Resources {
     belt: StagingBelt,
 }
 
+/// One atlas page as the atlas overlay shows it.
+pub(super) struct AtlasPage {
+    pub view: wgpu::TextureView,
+    /// An R8 glyph coverage page rather than a colour page.
+    pub coverage: bool,
+    /// The fraction of the page's area that is allocated.
+    pub used: f32,
+}
+
 impl Resources {
+    pub fn atlas_pages(&self) -> Vec<AtlasPage> {
+        self.pages
+            .iter()
+            .flatten()
+            .map(|page| {
+                let mut allocated = 0u64;
+                page.allocator.for_each_allocated_rectangle(|_, rectangle| {
+                    let size = rectangle.size();
+                    allocated += size.width.max(0) as u64 * size.height.max(0) as u64;
+                });
+                AtlasPage {
+                    view: page.view.clone(),
+                    coverage: page.format == wgpu::TextureFormat::R8Unorm,
+                    used: (allocated as f64 / (f64::from(page.side).powi(2))) as f32,
+                }
+            })
+            .collect()
+    }
+
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             watermark: ResourceSeq(0),

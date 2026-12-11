@@ -669,6 +669,22 @@ export class OxreactDriver extends AppDriver {
     throw new Error("frame.screenshot returned neither pngBase64 nor a readable path");
   }
 
+  /**
+   * Sets the window's developer overlays and returns the names that are on.
+   * `names` is a list or a comma string of layout, layout-all, paint-flash,
+   * layers, tiles, overdraw and atlas, or "all" or "none". The window draws the
+   * change on its next frame, so wait for idle before a screenshot.
+   */
+  async setOverlays(names) {
+    const list = Array.isArray(names) ? names.join(",") : names;
+    return (await this.request("overlays.set", { names: list })).overlays;
+  }
+
+  /** The names of the overlays that are on. */
+  async overlays() {
+    return (await this.request("overlays.get")).overlays;
+  }
+
   async close() {
     if (this._closed) return;
     try {

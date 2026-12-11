@@ -89,16 +89,36 @@ func inspect(_ pid: pid_t) throws {
     }
 
     let field = try control(kAXTextFieldRole, "Display name")
-    func focus(_ element: AXUIElement) throws {
-        try check(AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue), "set focus")
-        _ = try waitFor("focus readback") { (attribute(element, kAXFocusedAttribute) as? Bool) == true ? true : nil }
+    func focus(_ element: AXUIElement, _ id: String) throws {
+        func snapshot() -> String {
+            func same(_ key: String, _ target: AXUIElement) -> Bool {
+                guard let value = attribute(app, key) else { return false }
+                return CFEqual(value, target)
+            }
+            var focused: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, kAXFocusedAttribute as CFString, &focused)
+            let active = NSRunningApplication(processIdentifier: pid)?.isActive
+            let key = same(kAXFocusedWindowAttribute, main)
+            let current = same(kAXFocusedUIElementAttribute, element)
+            let title = attribute(main, kAXTitleAttribute) as? String
+            return "appActive=\(String(describing: active)) focusedWindow=\(key) " +
+                   "focusedUIElement=\(current) AXFocused=\(String(describing: focused)) " +
+                   "AXError=\(status.rawValue) windowTitle=\(title ?? "unavailable")"
+        }
+        print("Request focus on \(id), \(snapshot())")
+        try check(AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue), "set focus on \(id)")
+        do {
+            _ = try waitFor("focus readback on \(id)") { (attribute(element, kAXFocusedAttribute) as? Bool) == true ? true : nil }
+        } catch {
+            throw Failure("\(error); \(snapshot())")
+        }
     }
-    try focus(field)
-    try focus(button)
+    try focus(field, "name")
+    try focus(button, "counter")
     _ = try waitFor("AX focus notification") { events.focused ? true : nil }
     try press(button)
     _ = try control(kAXButtonRole, "Count 1")
-    try focus(field)
+    try focus(field, "name")
     if try settable(field, kAXValueAttribute) {
         try check(AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "Robin" as CFString), "set AXValue")
         _ = try waitFor("edited value") { attribute(field, kAXValueAttribute) as? String == "Robin" ? true : nil }

@@ -14,9 +14,13 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 const fixture = path.join(root, "tests/a11y/basic.html");
 const bin = name => path.join(root, "target/debug", name + (process.platform === "win32" ? ".exe" : ""));
 
-test("the window accessibility tree follows finalized layout, control state and focus", {
-  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
-}, async () => {
+for (const dpr of [1, 2]) {
+  test(`the window accessibility tree follows layout, control state and focus at DPR ${dpr}`, {
+    skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
+  }, () => compareWindowTree(dpr));
+}
+
+async function compareWindowTree(dpr) {
   const work = await fs.mkdtemp(path.join(os.tmpdir(), "oxreact-a11y-"));
   let driver, browser;
   try {
@@ -24,9 +28,9 @@ test("the window accessibility tree follows finalized layout, control state and 
     execFileSync(process.env.OXREACT_BIN ?? bin("oxreact"),
       ["pack", path.dirname(fixture), "--html", fixture, "--out", pack], { timeout: 15_000 });
     driver = await OxreactDriver.launch({ binaryPath: process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
-      args: [pack], width: 800, height: 600, gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
+      args: [pack], width: 800, height: 600, dpr, gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
     browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });
-    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 }, deviceScaleFactor: dpr });
     await page.setContent(await fs.readFile(fixture, "utf8"));
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Accessibility.enable");
@@ -93,6 +97,7 @@ test("the window accessibility tree follows finalized layout, control state and 
       const rect = await page.locator("#save").boundingBox();
       for (const key of Object.keys(rect)) assert.ok(Math.abs(actual[key] - rect[key]) <= 1, key);
     }
+    await compareComposedNames(page, cdp, driver);
     const makeFrames = `
       const outer = document.createElement("iframe");
       outer.id = "outer";
@@ -151,4 +156,40 @@ test("the window accessibility tree follows finalized layout, control state and 
     await browser?.close();
     await fs.rm(work, { force: true, recursive: true });
   }
-});
+}
+
+// Slot reassignment and a stylesheet mutation change the composed name even
+// when the shadow button and its own attributes stay the same.
+async function compareComposedNames(page, cdp, driver) {
+  const mount = `
+    const host = document.createElement("div");
+    host.innerHTML = '<span slot="primary">Blue</span><span slot="alternate">Green</span>';
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: "open" });
+    root.innerHTML = '<style>button::after { content: " team" }</style>' +
+      '<button id="team"><slot name="primary"></slot></button>' +
+      '<button id="shadow-label" aria-labelledby="firstname">In shadow</button>';
+    window.teamHost = host;
+  `;
+  await page.evaluate(mount);
+  await driver.eval(mount);
+  const rename = `
+    teamHost.shadowRoot.querySelector("slot").name = "alternate";
+    teamHost.shadowRoot.querySelector("style").textContent = 'button::after { content: " group" }';
+  `;
+  for (const [mutation, name, shadowName] of [
+    ["", "Blue team", "In shadow team"],
+    [rename, "Green group", "In shadow group"],
+  ]) {
+    if (mutation) {
+      await page.evaluate(mutation);
+      await driver.eval(mutation);
+    }
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    const actual = await driver.accessibilityTree();
+    for (const [id, expected] of [["team", name], ["shadow-label", shadowName]]) {
+      assert.ok(nodes.some(n => !n.ignored && n.role.value === "button" && n.name.value === expected), expected);
+      assert.equal(actual.nodes.find(n => n.authorId === id)?.name, expected, id);
+    }
+  }
+}

@@ -27,6 +27,8 @@ pub struct ScreenshotOptions {
     pub gpu_adapter: String,
     pub runtime_binary: Option<PathBuf>,
     pub timeout_secs: u64,
+    /// Developer overlays to draw: a comma list such as `layout-all,tiles`.
+    pub overlays: Option<String>,
 }
 
 struct TempFileGuard(PathBuf);
@@ -49,6 +51,11 @@ pub fn run_screenshot(options: &ScreenshotOptions) -> Result<(), CliError> {
         )));
     }
 
+    if let Some(list) = &options.overlays {
+        list.parse::<oxreact_types::render::DebugOverlays>()
+            .map_err(|error| CliError::Usage(format!("invalid --overlays {list:?}: {error}")))?;
+    }
+
     let input = fs::canonicalize(&options.input).map_err(|source| CliError::Io {
         path: options.input.clone(),
         source,
@@ -66,7 +73,8 @@ pub fn run_screenshot(options: &ScreenshotOptions) -> Result<(), CliError> {
         })?;
     }
 
-    let mut child = Command::new(&runtime)
+    let mut command = Command::new(&runtime);
+    command
         .arg(&pack_path)
         .args(["--screenshot", "--out"])
         .arg(&options.out)
@@ -79,7 +87,11 @@ pub fn run_screenshot(options: &ScreenshotOptions) -> Result<(), CliError> {
             &options.dpr.to_string(),
             "--gpu-adapter",
             &options.gpu_adapter,
-        ])
+        ]);
+    if let Some(list) = &options.overlays {
+        command.args(["--debug-overlays", list]);
+    }
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

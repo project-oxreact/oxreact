@@ -14,8 +14,9 @@ use oxreact_types::{
 use serde_json::json;
 use winit::{
     dpi::PhysicalSize,
-    event::{Ime, WindowEvent},
+    event::{ElementState, Ime, WindowEvent},
     event_loop::ActiveEventLoop,
+    keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::{Fullscreen, Window},
 };
 
@@ -106,6 +107,10 @@ pub(super) struct WindowState {
     commit_deadline: Option<Instant>,
     occluded: bool,
     pub(super) shown: bool,
+    modifiers: ModifiersState,
+    /// The digit whose press was the overlay chord, so its release is kept from
+    /// the page too.
+    swallowed_chord: Option<KeyCode>,
 }
 
 impl WindowState {
@@ -152,6 +157,8 @@ impl WindowState {
             commit_deadline: None,
             occluded: false,
             shown: false,
+            modifiers: ModifiersState::empty(),
+            swallowed_chord: None,
         };
         if cfg!(target_os = "macos") {
             state.start_key_decisions();
@@ -663,6 +670,12 @@ impl WindowState {
                 control::dom_task(request, tasks, reply);
             }
             Request::MemorySample {} => self.send(Command::MemorySample(reply)),
+            Request::Overlays { names } => {
+                control::send(
+                    reply,
+                    control::overlays(&self.threads.overlays, names.as_deref()),
+                );
+            }
             Request::WaitIdle { frames } => self.send(Command::WaitIdle { frames, reply }),
             Request::NextPresented(_) => self.send(Command::NextPresented(PresentationProbe {
                 after: received_at,
@@ -712,12 +725,54 @@ impl WindowState {
         let _ = self.threads.commands.send(command);
     }
 
+    /// Handles the developer overlay chord: flips the overlay, says so on
+    /// stderr, and keeps the key from the page. Returns whether the key was
+    /// the chord's, press or release.
+    fn overlay_chord(&mut self, event: &WindowEvent) -> bool {
+        use crate::overlay_control::{Chord, overlay_chord};
+        let overlays = &self.threads.overlays;
+        let WindowEvent::KeyboardInput { event: key, .. } = event else {
+            return false;
+        };
+        if !overlays.chord_enabled() {
+            return false;
+        }
+        match key.state {
+            ElementState::Pressed => {
+                let Some(chord) = overlay_chord(self.modifiers, key.physical_key) else {
+                    return false;
+                };
+                if let PhysicalKey::Code(code) = key.physical_key {
+                    self.swallowed_chord = Some(code);
+                }
+                if !key.repeat {
+                    let mask = match chord {
+                        Chord::Toggle(overlay) => overlays.toggle(overlay),
+                        Chord::Clear => overlays.set(oxreact_types::render::DebugOverlays::NONE),
+                    };
+                    eprintln!("oxreact: overlays: {mask}");
+                }
+                true
+            }
+            ElementState::Released => {
+                matches!(key.physical_key, PhysicalKey::Code(code) if self.swallowed_chord == Some(code))
+                    && self.swallowed_chord.take().is_some()
+            }
+        }
+    }
+
     pub(super) fn window_event(&mut self, event: WindowEvent) {
         if let Some(accessibility) = &mut self.accessibility {
-            accessibility.adapter.process_event(&self.window, &event);
+            accessibility.process_event(&self.window, &event);
         }
         if let WindowEvent::Ime(ime) = event {
             self.native_ime(ime);
+            return;
+        }
+        if let WindowEvent::ModifiersChanged(modifiers) = &event {
+            self.modifiers = modifiers.state();
+        }
+        if self.overlay_chord(&event) {
             return;
         }
         if !self.control_ime_pending {
@@ -788,7 +843,7 @@ impl WindowState {
 
     pub(super) fn accessibility_output(&mut self, output: super::accessibility::DocumentOutput) {
         if let Some(adapter) = &mut self.accessibility {
-            adapter.document_output(output);
+            adapter.document_output(&self.window, output);
         }
     }
 
@@ -796,7 +851,7 @@ impl WindowState {
         match update {
             WindowUpdate::Accessibility(request) => {
                 if let Some(adapter) = &mut self.accessibility {
-                    adapter.receive(request);
+                    adapter.receive(&self.window, request);
                 }
             }
             WindowUpdate::RequestRedraw(at) if !self.occluded => {

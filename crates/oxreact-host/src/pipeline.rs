@@ -28,6 +28,15 @@ pub(crate) enum StartupReplay {
 pub(crate) fn connect(
     startup: StartupReplay,
 ) -> (DocumentPipeline, RenderPipeline, Arc<HitSnapshots>) {
+    connect_with(startup, Arc::default())
+}
+
+/// [`connect`] with the window's developer overlay state, which both threads
+/// read.
+pub(crate) fn connect_with(
+    startup: StartupReplay,
+    overlays: Arc<oxreact_types::render::DebugOverlayState>,
+) -> (DocumentPipeline, RenderPipeline, Arc<HitSnapshots>) {
     let mailbox = Arc::new(FrameMailbox::default());
     let (sender, receiver) = resource_channel();
     let hits = Arc::new(HitSnapshots::default());
@@ -37,7 +46,8 @@ pub(crate) fn connect(
         painter: Painter::new(mailbox.clone(), sender.clone())
             .with_scroll_offsets(Arc::clone(&scroll))
             .with_hit_snapshots(Arc::clone(&hits))
-            .with_drag_overlay(Arc::clone(&drag_overlay)),
+            .with_drag_overlay(Arc::clone(&drag_overlay))
+            .with_debug_overlays(Arc::clone(&overlays)),
         resources: sender,
         canvas: None,
         pending_canvas: Arc::new(PendingCanvasRequests::default()),
@@ -45,7 +55,8 @@ pub(crate) fn connect(
     let render = RenderPipeline {
         compositor: Compositor::new(mailbox, Arc::clone(&hits))
             .with_scroll_offsets(Arc::clone(&scroll))
-            .with_drag_overlay(drag_overlay),
+            .with_drag_overlay(drag_overlay)
+            .with_debug_overlays(overlays),
         hits: Arc::clone(&hits),
         mouse: PresentedMouse::default(),
         receiver,

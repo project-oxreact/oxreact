@@ -177,6 +177,10 @@ pub struct Fragment {
     pub border_box: Rect,
     pub padding: Edges<f32>,
     pub border: Edges<f32>,
+    /// The used margins around the border box. They are not part of the box
+    /// and nothing paints in them; consumers that show the CSS box model,
+    /// such as the layout overlay, read them here.
+    pub margin: Edges<f32>,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
     pub scrollable_overflow: Rect,

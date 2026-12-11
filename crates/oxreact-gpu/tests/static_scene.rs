@@ -175,6 +175,7 @@ impl Scene {
             frame: build_frame(&self.tree, &self.mirror, prefix, self.viewport.scale).unwrap(),
             publication: None,
             drag_overlay: None,
+            debug: None,
         }
     }
 
@@ -207,6 +208,7 @@ fn fragment(
         border_box: rect,
         padding: Edges::default(),
         border: Edges::default(),
+        margin: Edges::default(),
         first_baseline: None,
         last_baseline: None,
         scrollable_overflow: rect,

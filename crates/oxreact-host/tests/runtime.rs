@@ -20,6 +20,7 @@ fn request() -> ScreenshotRequest {
         dpr: 1.5,
         gpu_adapter: GpuAdapter::Auto,
         native: None,
+        debug_overlays: Default::default(),
     }
 }
 
@@ -532,6 +533,34 @@ fn debugger_startup_wait_accepts_quit_before_the_first_frame() {
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn developer_overlays_switch_through_test_control_and_leave_no_trace() {
+    if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let fixtures = pack().parent().unwrap().to_owned();
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/oxreact-host-overlays-test-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&output).unwrap();
+    let run = timeout::output(
+        Command::new("node")
+            .arg(fixtures.join("overlays-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_oxreact-runtime"))
+            .arg(fixtures.join("runtime-control.oxpak"))
+            .arg(&output),
+        Duration::from_secs(55),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(output).unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
     );
 }
 
