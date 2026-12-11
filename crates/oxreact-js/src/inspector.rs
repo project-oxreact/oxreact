@@ -6,7 +6,7 @@ use std::{
     fmt, io,
     net::SocketAddr,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 mod embedding;
+pub(crate) mod maps;
+mod page;
+pub(crate) use page::FrameId;
 mod transport;
 pub use embedding::{InspectedIsolate, InspectorSession};
 pub use transport::InspectorServer;
@@ -79,6 +82,7 @@ impl InspectorRegistry {
             connection: Mutex::default(),
             wake: Box::new(wake),
             wake_pending: AtomicBool::new(false),
+            signal: Arc::default(),
         });
         let mut state = self.state.lock().unwrap();
         if state.closed {
@@ -99,6 +103,7 @@ impl InspectorRegistry {
             registry: self.clone(),
             id,
             target,
+            pause_changed: None,
         })
     }
 
@@ -157,13 +162,48 @@ struct Target {
     connection: Mutex<Option<Arc<Link>>>,
     wake: Box<dyn Fn() + Send + Sync>,
     wake_pending: AtomicBool,
+    signal: Arc<PauseSignal>,
 }
 
 impl Target {
     fn notify(&self) {
+        self.signal.wake();
         if !self.wake_pending.swap(true, Ordering::AcqRel) {
             (self.wake)();
         }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PauseSignal {
+    state: Mutex<(u64, bool)>,
+    changed: Condvar,
+}
+
+impl PauseSignal {
+    fn wake(&self) {
+        self.state.lock().unwrap().0 += 1;
+        self.changed.notify_one();
+    }
+
+    pub(crate) fn close(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_one();
+    }
+
+    fn generation(&self) -> Option<u64> {
+        let (generation, closed) = *self.state.lock().unwrap();
+        (!closed).then_some(generation)
+    }
+
+    fn wait(&self, generation: u64) {
+        drop(
+            self.changed
+                .wait_while(self.state.lock().unwrap(), |state| {
+                    !state.1 && state.0 == generation
+                })
+                .unwrap(),
+        );
     }
 }
 
@@ -171,6 +211,7 @@ pub struct InspectorTarget {
     registry: InspectorRegistry,
     id: String,
     target: Arc<Target>,
+    pause_changed: Option<Box<dyn Fn(bool) + Send + Sync>>,
 }
 
 impl fmt::Debug for InspectorTarget {
@@ -183,6 +224,20 @@ impl fmt::Debug for InspectorTarget {
 }
 
 impl InspectorTarget {
+    /// Called on the isolate thread when debugger waits begin and end.
+    pub fn with_pause_listener(mut self, listener: impl Fn(bool) + Send + Sync + 'static) -> Self {
+        self.pause_changed = Some(Box::new(listener));
+        self
+    }
+
+    pub(crate) fn registry(&self) -> InspectorRegistry {
+        self.registry.clone()
+    }
+
+    pub(crate) fn signal(&self) -> &Arc<PauseSignal> {
+        &self.target.signal
+    }
+
     pub fn frontend_url(&self) -> String {
         frontend_url(self.registry.addr, &self.id)
     }

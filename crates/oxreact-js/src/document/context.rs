@@ -44,6 +44,7 @@ pub(super) struct RealmInit<'pack, 'engine> {
 
 pub(super) struct DocumentIsolate<'engine> {
     pub(super) frames: Option<Box<super::frames::FrameTree<'engine>>>,
+    pub(super) inspector: Option<Rc<crate::inspector::InspectorSession>>,
     v8: v8::OwnedIsolate,
     // Context bindings point into these allocations. Drop the isolate first.
     bridges: BTreeMap<ContextKey, Pin<Box<RefCell<Bridge<'engine>>>>>,
@@ -57,7 +58,15 @@ impl<'engine> DocumentIsolate<'engine> {
             v8,
             bridges: BTreeMap::new(),
             frames: None,
+            inspector: None,
         }
+    }
+
+    pub(super) fn inspect(&mut self, target: crate::inspector::InspectorTarget) {
+        self.inspector = Some(crate::inspector::InspectorSession::install(
+            &mut self.v8,
+            target,
+        ));
     }
 
     pub(super) fn heap_sample(&mut self) -> serde_json::Value {
@@ -119,6 +128,12 @@ impl<'engine> DocumentIsolate<'engine> {
         v8::scope!(let scope, &mut self.v8);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
+        if !child && let Some(inspector) = &self.inspector {
+            let url = Url::parse(&init.options.url).map_err(setup)?;
+            inspector.set_maps(init.sources.inspector_maps(&url));
+            let origin = url.origin().ascii_serialization();
+            inspector.frame_created(scope, &init.options.url, &origin, None, None);
+        }
         if self.frames.is_some() {
             let null = v8::null(scope);
             let object = v8::Object::with_prototype_and_properties(scope, null.into(), &[], &[]);
@@ -143,6 +158,7 @@ impl<'engine> DocumentIsolate<'engine> {
             Ok(realm)
         });
         if realm.is_err() {
+            crate::inspector::InspectorSession::frame_destroyed(scope, false);
             let key = ContextKey::current(scope);
             context.detach_global();
             scope.clear_context_slots();

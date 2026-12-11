@@ -3,7 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     fmt,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{Arc, atomic::Ordering},
 };
 
@@ -19,10 +19,15 @@ use super::{InspectorTarget, Link, MAX_MESSAGE};
 
 const GROUP: i32 = 1;
 
+#[cfg(test)]
+thread_local! {
+    static INSTALLED: Cell<usize> = const { Cell::new(0) };
+}
+
 /// Keeps the session, channel and client on the isolate thread and disposes
 /// all of them before disposing their isolate.
 pub struct InspectedIsolate {
-    session: InspectorSession,
+    session: Rc<InspectorSession>,
     isolate: OwnedIsolate,
 }
 
@@ -36,19 +41,8 @@ impl fmt::Debug for InspectedIsolate {
 
 impl InspectedIsolate {
     pub fn new(mut isolate: OwnedIsolate, target: InspectorTarget) -> Self {
-        let default_context = Rc::new(DefaultContext(Cell::new(None)));
-        let client = V8InspectorClient::new(Box::new(Client(default_context.clone())));
-        let inspector = V8Inspector::create(&mut isolate, client);
-        Self {
-            session: InspectorSession {
-                target,
-                attached: RefCell::default(),
-                root: RefCell::default(),
-                inspector,
-                default_context,
-            },
-            isolate,
-        }
+        let session = InspectorSession::install(&mut isolate, target);
+        Self { session, isolate }
     }
 
     pub fn parts(&mut self) -> (&mut Isolate, &InspectorSession) {
@@ -60,14 +54,18 @@ impl InspectedIsolate {
 /// the session is disconnected before its inspector is destroyed.
 pub struct InspectorSession {
     target: InspectorTarget,
-    attached: RefCell<Option<Attachment>>,
+    pub(super) protocol: Rc<Protocol>,
+    pub(super) attached: RefCell<Option<Attachment>>,
     root: RefCell<Option<v8::Global<Context>>>,
     inspector: V8Inspector,
-    default_context: Rc<DefaultContext>,
+    default_context: DefaultContext,
+    paused: Cell<bool>,
+    waiting: Cell<bool>,
+    break_next: Cell<bool>,
 }
 
-struct Attachment {
-    link: Arc<Link>,
+pub(super) struct Attachment {
+    pub(super) link: Arc<Link>,
     session: Rc<V8InspectorSession>,
 }
 
@@ -80,6 +78,88 @@ impl fmt::Debug for InspectorSession {
 }
 
 impl InspectorSession {
+    #[cfg(test)]
+    pub(crate) fn installation_count() -> usize {
+        INSTALLED.get()
+    }
+
+    pub(crate) fn install(isolate: &mut Isolate, target: InspectorTarget) -> Rc<Self> {
+        // SAFETY: The client lives inside this isolate's inspector, which its
+        // owner drops before disposing the isolate. Only its pause callback uses the pointer.
+        let raw = unsafe { isolate.as_raw_isolate_ptr() };
+        #[cfg(test)]
+        INSTALLED.set(INSTALLED.get() + 1);
+        let session = Rc::new_cyclic(|owner| {
+            let client = V8InspectorClient::new(Box::new(Client {
+                owner: owner.clone(),
+                raw,
+            }));
+            let worker_origin = match target.target.kind {
+                super::TargetKind::Window => None,
+                super::TargetKind::Worker => url::Url::parse(&target.target.url)
+                    .ok()
+                    .map(|url| url.origin().ascii_serialization()),
+            };
+            Self {
+                target,
+                protocol: Rc::new(Protocol {
+                    worker_origin,
+                    ..Default::default()
+                }),
+                attached: RefCell::default(),
+                root: RefCell::default(),
+                inspector: V8Inspector::create(isolate, client),
+                default_context: DefaultContext(Cell::new(None)),
+                paused: Cell::new(false),
+                waiting: Cell::new(false),
+                break_next: Cell::new(false),
+            }
+        });
+        isolate.set_slot(Rc::downgrade(&session));
+        session
+    }
+
+    pub(crate) fn current(scope: &PinScope) -> Option<Rc<Self>> {
+        scope.get_slot::<Weak<Self>>()?.upgrade()
+    }
+
+    pub(crate) fn set_maps(&self, maps: Option<super::maps::PackedMaps>) {
+        self.protocol.maps.replace(maps);
+    }
+
+    fn paused_changed(&self, paused: bool) {
+        if let Some(notify) = &self.target.pause_changed {
+            notify(paused);
+        }
+    }
+
+    pub(crate) fn wait_for_start(&self, scope: &PinScope) {
+        self.waiting.set(true);
+        self.paused_changed(true);
+        let signal = self.target.signal();
+        while let Some(generation) = signal.generation() {
+            self.pump(scope);
+            if !self.waiting.get() {
+                self.break_next.set(true);
+                break;
+            }
+            signal.wait(generation);
+        }
+        self.waiting.set(false);
+        self.paused_changed(false);
+    }
+
+    pub(crate) fn before_script(scope: &PinScope) {
+        if let Some(owner) = Self::current(scope)
+            && owner.break_next.replace(false)
+            && let Some(active) = owner.attached.borrow().as_ref()
+        {
+            active
+                .session
+                .schedule_pause_on_next_statement(b"Break on start"[..].into(), b"{}"[..].into());
+        }
+    }
+
     pub fn context_created(
         &self,
         scope: &PinScope,
@@ -113,6 +193,16 @@ impl InspectorSession {
         self.inspector.context_destroyed(context);
     }
 
+    fn dispatch(&self, session: &V8InspectorSession, link: &Link, command: &str) {
+        if matches!(self.target.target.kind, super::TargetKind::Window)
+            && let Ok(request) = serde_json::from_str(command)
+            && self.protocol.page.dispatch(&request, link)
+        {
+            return;
+        }
+        session.dispatch_protocol_message(command.as_bytes().into());
+    }
+
     /// Run on a wake from the transport. A finite batch yields to other
     /// document work even if a client continuously submits commands.
     pub fn pump(&self, scope: &PinScope) {
@@ -131,9 +221,10 @@ impl InspectorSession {
             .map(|active| active.session.clone());
         let session = active.unwrap_or_else(|| {
             self.attached.take();
+            self.protocol.page.enabled.set(false);
             let session = Rc::new(self.inspector.connect(
                 GROUP,
-                Channel::new(Box::new(Output(link.clone()))),
+                Channel::new(Box::new(Output(link.clone(), self.protocol.clone()))),
                 StringView::empty(),
                 V8InspectorClientTrustLevel::FullyTrusted,
             ));
@@ -156,7 +247,7 @@ impl InspectorSession {
                 if *link.cancel.borrow() {
                     return;
                 }
-                session.dispatch_protocol_message(command.text.as_bytes().into());
+                self.dispatch(&session, &link, &command.text);
             }
             target.notify();
         });
@@ -184,18 +275,132 @@ impl DefaultContext {
     }
 }
 
-struct Client(Rc<DefaultContext>);
+struct Client {
+    owner: Weak<InspectorSession>,
+    raw: v8::UnsafeRawIsolatePtr,
+}
 
 impl V8InspectorClientImpl for Client {
     fn ensure_default_context_in_group(&self, group: i32) -> Option<Local<'_, Context>> {
-        if group == GROUP { self.0.0.get() } else { None }
+        if group != GROUP {
+            return None;
+        }
+        self.owner.upgrade()?.default_context.0.get()
+    }
+
+    fn run_if_waiting_for_debugger(&self, _: i32) {
+        if let Some(owner) = self.owner.upgrade() {
+            owner.waiting.set(false);
+        }
+    }
+
+    fn quit_message_loop_on_pause(&self) {
+        if let Some(owner) = self.owner.upgrade() {
+            owner.paused.set(false);
+        }
+    }
+
+    fn run_message_loop_on_pause(&self, _: i32) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let Some((link, session)) = owner
+            .attached
+            .borrow()
+            .as_ref()
+            .map(|active| (active.link.clone(), active.session.clone()))
+        else {
+            return;
+        };
+        // SAFETY: V8 enters this callback on the owner thread with the paused
+        // isolate current. The scope and local handles end before the callback returns.
+        let mut isolate = unsafe { Isolate::from_raw_isolate_ptr(self.raw) };
+        // SAFETY: This is V8's synchronous inspector callback for this isolate.
+        v8::callback_scope!(unsafe scope, &mut isolate);
+        let root = owner
+            .root
+            .borrow()
+            .as_ref()
+            .map(|root| Local::new(scope, root));
+        owner.paused.set(true);
+        owner.paused_changed(true);
+        owner.default_context.during(root, || {
+            let signal = owner.target.signal();
+            while let Some(generation) = signal.generation() {
+                if !owner.paused.get() || *link.cancel.borrow() {
+                    break;
+                }
+                let command = link.commands.lock().unwrap().try_recv();
+                if let Ok(command) = command {
+                    owner.dispatch(&session, &link, &command.text);
+                } else {
+                    signal.wait(generation);
+                }
+            }
+        });
+        owner.paused.set(false);
+        owner.paused_changed(false);
     }
 }
 
-struct Output(Arc<Link>);
+#[derive(Default)]
+pub(super) struct Protocol {
+    worker_origin: Option<String>,
+    pub(super) page: super::page::Page,
+    maps: RefCell<Option<super::maps::PackedMaps>>,
+}
+
+impl Protocol {
+    fn notification(&self, message: &str) -> Option<String> {
+        let mut event: serde_json::Value = serde_json::from_str(message).ok()?;
+        match event["method"].as_str()? {
+            "Runtime.executionContextCreated" => {
+                let context = &mut event["params"]["context"];
+                let origin = match &self.worker_origin {
+                    Some(origin) => origin.clone(),
+                    None => self.page.origin(context["auxData"]["frameId"].as_str()?)?,
+                };
+                context["origin"] = origin.into();
+            }
+            "Debugger.scriptParsed" => {
+                let params = &mut event["params"];
+                let reference = params["sourceMapURL"].as_str()?;
+                if reference.is_empty() {
+                    return None;
+                }
+                let maps = self.maps.borrow();
+                let maps = maps.as_ref()?;
+                let script = params["url"].as_str()?;
+                match maps.inline(script, reference) {
+                    Ok(Some(map)) => params["sourceMapURL"] = map.into(),
+                    Ok(None) => return None,
+                    Err(error) => {
+                        eprintln!("oxreact inspector: source map for {script}: {error}");
+                        return None;
+                    }
+                }
+            }
+            "Runtime.consoleAPICalled" => {
+                let frames = event["params"]["stackTrace"]["callFrames"].as_array_mut()?;
+                let wrappers = frames
+                    .iter()
+                    .take_while(|f| f["url"] == "oxreact-runtime:///console.js")
+                    .count();
+                if wrappers == 0 {
+                    return None;
+                }
+                frames.drain(..wrappers);
+            }
+            _ => return None,
+        }
+        Some(event.to_string())
+    }
+}
+
+struct Output(Arc<Link>, Rc<Protocol>);
 
 impl Output {
-    fn send(&self, message: v8::UniquePtr<StringBuffer>) {
+    fn send(&self, message: v8::UniquePtr<StringBuffer>, notification: bool) {
         let buffer = message.unwrap();
         let view = buffer.string();
         if view.len() > MAX_MESSAGE {
@@ -208,16 +413,25 @@ impl Output {
             Some(bytes) => String::from_utf8_lossy(bytes).into_owned(),
             None => view.to_string(),
         };
+        let message = if notification
+            && (message.starts_with(r#"{"method":"Runtime.executionContextCreated""#)
+                || message.starts_with(r#"{"method":"Runtime.consoleAPICalled""#)
+                || message.starts_with(r#"{"method":"Debugger.scriptParsed""#))
+        {
+            self.1.notification(&message).unwrap_or(message)
+        } else {
+            message
+        };
         self.0.reply(message);
     }
 }
 
 impl ChannelImpl for Output {
     fn send_response(&self, _: i32, message: v8::UniquePtr<StringBuffer>) {
-        self.send(message);
+        self.send(message, false);
     }
     fn send_notification(&self, message: v8::UniquePtr<StringBuffer>) {
-        self.send(message);
+        self.send(message, true);
     }
     fn flush_protocol_notifications(&self) {}
 }

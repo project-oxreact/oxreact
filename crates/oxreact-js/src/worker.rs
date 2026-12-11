@@ -11,7 +11,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
@@ -90,44 +90,18 @@ enum Command {
     /// The worker's network transport has a packet.
     Wake,
     Terminate,
-}
-
-/// Stops one worker from the document thread. The worker thread registers
-/// its isolate before it runs any JavaScript.
-#[derive(Default)]
-struct Control(Mutex<(bool, Option<v8::IsolateHandle>)>);
-
-impl Control {
-    fn terminate(&self) {
-        let mut state = self.0.lock().unwrap();
-        state.0 = true;
-        if let Some(isolate) = &state.1 {
-            isolate.terminate_execution();
-        }
-    }
-
-    fn attach(&self, isolate: v8::IsolateHandle) -> bool {
-        let mut state = self.0.lock().unwrap();
-        if !state.0 {
-            state.1 = Some(isolate);
-        }
-        !state.0
-    }
-
-    fn is_terminated(&self) -> bool {
-        self.0.lock().unwrap().0
-    }
+    InspectorReady,
 }
 
 struct Handle {
     commands: Sender<Command>,
-    control: Arc<Control>,
+    control: crate::DocumentShutdown,
     thread: JoinHandle<()>,
 }
 
 impl Handle {
     fn stop(self) -> JoinHandle<()> {
-        self.control.terminate();
+        self.control.close();
         let _ = self.commands.send(Command::Terminate);
         self.thread
     }
@@ -297,7 +271,7 @@ fn start(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, _: R
     let name = string(scope, args.get(3)).unwrap_or_default();
     let state = workers(scope);
     let (commands, inbox) = mpsc::channel();
-    let control = Arc::new(Control::default());
+    let control = crate::DocumentShutdown::default();
     let worker = Spawn {
         url,
         module,
@@ -309,7 +283,7 @@ fn start(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, _: R
             sender: state.sender.clone(),
             wake: Arc::clone(&state.wake),
         },
-        control: Arc::clone(&control),
+        control: control.clone(),
         inbox,
         commands: commands.clone(),
     };
@@ -370,7 +344,7 @@ struct Spawn {
     sources: SharedSources,
     console: bool,
     outbox: Outbox,
-    control: Arc<Control>,
+    control: crate::DocumentShutdown,
     inbox: Receiver<Command>,
     commands: Sender<Command>,
 }
@@ -378,7 +352,7 @@ struct Spawn {
 /// What the worker realm's bindings share, kept in the worker isolate.
 struct WorkerState {
     outbox: Outbox,
-    control: Arc<Control>,
+    control: crate::DocumentShutdown,
     closing: bool,
     report: Option<Global<Function>>,
 }
@@ -402,7 +376,37 @@ impl Spawn {
         } = self;
         let mut isolate = v8::Isolate::new(crate::isolate_params());
         crate::errors::install_isolate(&mut isolate);
-        if control.attach(isolate.thread_safe_handle()) {
+        if control.attach(isolate.thread_safe_handle()).is_ok() {
+            let inspector = if let Some(registry) = &sources.inspector_registry {
+                let wake = commands.clone();
+                let target = registry.register(
+                    crate::inspector::TargetKind::Worker,
+                    if name.is_empty() {
+                        url.to_string()
+                    } else {
+                        name.clone()
+                    },
+                    url.to_string(),
+                    move || {
+                        let _ = wake.send(Command::InspectorReady);
+                    },
+                );
+                match target {
+                    Ok(target) => {
+                        control.watch_inspector(&target);
+                        Some(crate::inspector::InspectorSession::install(
+                            &mut isolate,
+                            target,
+                        ))
+                    }
+                    Err(error) => {
+                        eprintln!("oxreact-js: worker inspector: {error}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             let setup = Setup {
                 url,
                 module,
@@ -410,12 +414,20 @@ impl Spawn {
                 sources,
                 console,
                 outbox: outbox.clone(),
-                control: Arc::clone(&control),
+                control: control.clone(),
                 commands,
             };
             match Realm::new(&mut isolate, setup) {
-                Ok(mut realm) => realm.run(&mut isolate, &inbox),
-                Err(error) if !control.is_terminated() => {
+                Ok(mut realm) => {
+                    realm.run(&mut isolate, &inbox);
+                    if let Some(inspector) = &inspector {
+                        v8::scope!(let scope, &mut isolate);
+                        let context = Local::new(scope, &realm.context);
+                        let scope = &mut v8::ContextScope::new(scope, context);
+                        inspector.context_destroyed(scope, context);
+                    }
+                }
+                Err(error) if !control.is_closed() => {
                     eprintln!("oxreact-js: worker setup failed: {error}");
                     outbox.send(Report::Failed);
                 }
@@ -433,7 +445,7 @@ struct Setup {
     sources: SharedSources,
     console: bool,
     outbox: Outbox,
-    control: Arc<Control>,
+    control: crate::DocumentShutdown,
     commands: Sender<Command>,
 }
 
@@ -469,10 +481,20 @@ impl Realm {
         v8::scope!(let scope, isolate);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
+        let sources = ScriptSources::from(sources);
+        if let Some(inspector) = crate::inspector::InspectorSession::current(scope) {
+            inspector.set_maps(sources.inspector_maps(&url));
+            inspector.context_created(
+                scope,
+                context,
+                url.as_str(),
+                &serde_json::json!({"isDefault":true}),
+                true,
+            );
+        }
         let origin = Instant::now();
         let host = install_task_host(scope, move || millis(Instant::now(), origin))
             .map_err(|error| error.to_string())?;
-        let sources = ScriptSources::from(sources);
         crate::broadcast::install(scope, host, url.origin(), sources.origins.broadcast.clone())
             .ok_or("broadcast bindings")?;
         let broadcasts = commands.clone();
@@ -617,6 +639,15 @@ impl Realm {
             };
             loop {
                 match command {
+                    Ok(Command::InspectorReady) => {
+                        v8::scope!(let scope, isolate);
+                        let context = Local::new(scope, &self.context);
+                        let scope = &mut v8::ContextScope::new(scope, context);
+                        if let Some(inspector) = crate::inspector::InspectorSession::current(scope)
+                        {
+                            inspector.pump(scope);
+                        }
+                    }
                     Ok(Command::Message(message)) => pending.push_back(message),
                     Ok(Command::Wake) => self.network_queued.store(false, Ordering::Release),
                     Ok(Command::Terminate) | Err(RecvTimeoutError::Disconnected) => return,
@@ -740,13 +771,13 @@ fn next_frame(origin: Instant, now: Instant) -> Instant {
 
 fn stopped(scope: &mut PinScope<'_, '_>) -> bool {
     let state = state(scope);
-    state.closing || state.control.is_terminated()
+    state.closing || state.control.is_closed()
 }
 
 /// The entry script did not load: fire `error` at the Worker and stop.
 fn fail(scope: &mut PinScope<'_, '_>) {
     let state = state(scope);
-    if !state.control.is_terminated() {
+    if !state.control.is_closed() {
         state.outbox.send(Report::Failed);
     }
     state.closing = true;
@@ -976,9 +1007,9 @@ fn fetch_script(
             (url.to_string(), Some(mime), bytes.into())
         }
         "http" | "https" => {
-            let control = Arc::clone(&state(scope).control);
+            let control = state(scope).control.clone();
             let (response, body) =
-                network::fetch_blocking(scope, url.clone(), &|| control.is_terminated())
+                network::fetch_blocking(scope, url.clone(), &|| control.is_closed())
                     .ok_or(Unavailable)?;
             if !(200..300).contains(&response.status) {
                 return Err(Unavailable);

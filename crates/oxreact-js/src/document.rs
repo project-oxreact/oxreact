@@ -148,6 +148,8 @@ pub enum DocumentTask {
     NativeReady,
     /// A worker posted a message, failed or closed (coalesced).
     WorkerReady,
+    /// A debugger attached, disconnected or queued a command.
+    InspectorReady,
     ImageResult {
         target: NodeId,
         generation: u32,
@@ -416,6 +418,12 @@ impl<'engine> DocumentRunner<'engine> {
         let origins = sources.origins.clone();
         let blobs = sources.blobs.clone();
         let mut isolate = DocumentIsolate::new();
+        let mut break_on_start = false;
+        if let Some((target, wait)) = sources.inspector.take() {
+            shutdown.watch_inspector(&target);
+            isolate.inspect(target);
+            break_on_start = wait;
+        }
         let clock: Rc<dyn Fn() -> Instant> = Rc::new(clock);
         isolate.frames = factory.map(|factory| {
             Box::new(frames::FrameTree::new(
@@ -440,6 +448,12 @@ impl<'engine> DocumentRunner<'engine> {
         })?;
         shutdown.attach(isolate.handle())?;
         isolate.enter(&mut realm, |scope, realm| {
+            if break_on_start
+                && let Some(inspector) = crate::inspector::InspectorSession::current(scope)
+            {
+                inspector.wait_for_start(scope);
+                shutdown.check()?;
+            }
             let startup = realm.advance_startup(scope);
             if !shutdown.is_closed() {
                 startup?;
@@ -673,6 +687,12 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::NativeReady => {
                         self.realm.native_queued.store(false, Ordering::Release)
                     }
+                    DocumentTask::InspectorReady => self.with_realm(|scope, _| {
+                        if let Some(inspector) = crate::inspector::InspectorSession::current(scope)
+                        {
+                            inspector.pump(scope);
+                        }
+                    }),
                     DocumentTask::WorkerReady => {
                         self.realm.worker_queued.store(false, Ordering::Release)
                     }

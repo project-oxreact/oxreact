@@ -29,6 +29,8 @@ mod frames_tests;
 mod idle_tests;
 #[path = "document/input.rs"]
 mod input_tests;
+#[path = "document/inspector.rs"]
+mod inspector_tests;
 #[path = "document/journal_tap.rs"]
 mod journal_tap_tests;
 #[path = "document/local_storage.rs"]
