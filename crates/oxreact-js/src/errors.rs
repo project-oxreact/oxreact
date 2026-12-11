@@ -16,7 +16,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use v8::{Function, Local, Message, Object, PinScope, Value};
+use v8::{Function, Global, Local, Message, Object, PinScope, Value};
 
 use crate::bindings::{get, string};
 
@@ -213,19 +213,35 @@ pub(crate) fn report_caught<'s>(
     let line = v8::Integer::new_from_unsigned(scope, location.line);
     let column = v8::Integer::new_from_unsigned(scope, location.column);
     let receiver = global.into();
-    v8::tc_scope!(let scope, scope);
-    let _ = report.call(
-        scope,
-        receiver,
-        &[
-            exception,
-            filename.into(),
-            line.into(),
-            column.into(),
-            text.into(),
-        ],
-    );
+    // The page's `report` hands the failure back through `notifyScriptError`;
+    // keep the V8 message here for it, newest last, so a nested report works.
+    let held = (Global::new(scope, exception), Global::new(scope, message));
+    if let Some(held_messages) = scope.get_slot_mut::<HeldMessages>() {
+        held_messages.0.push(held);
+    } else {
+        scope.set_slot(HeldMessages(vec![held]));
+    }
+    {
+        v8::tc_scope!(let scope, scope);
+        let _ = report.call(
+            scope,
+            receiver,
+            &[
+                exception,
+                filename.into(),
+                line.into(),
+                column.into(),
+                text.into(),
+            ],
+        );
+    }
+    if let Some(held_messages) = scope.get_slot_mut::<HeldMessages>() {
+        held_messages.0.pop();
+    }
 }
+
+/// V8 messages of failures whose page `report` is running, newest last.
+struct HeldMessages(Vec<(Global<Value>, Global<Message>)>);
 
 /// Calls `function`; an exception it throws is reported, not returned.
 pub(crate) fn call_reporting<'s>(
@@ -254,7 +270,19 @@ pub(crate) fn locate_error<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut result: v8::ReturnValue<'_>,
 ) {
-    let (location, _) = locate(scope, args.get(0), None);
+    let (mut location, _) = locate(scope, args.get(0), None);
+    if !args.get(0).is_native_error()
+        && let Some((filename, line, column)) = page_caller(scope)
+    {
+        // A value that is not an Error is located where `reportError` was
+        // called, not inside the runtime's own wrapper.
+        location = Location {
+            filename,
+            line,
+            column,
+            ..location
+        };
+    }
     let (Some(filename), Some(text)) = (
         v8::String::new(scope, &location.filename),
         v8::String::new(scope, &location.text),
@@ -270,6 +298,21 @@ pub(crate) fn locate_error<'s>(
     result.set(values.into());
 }
 
+/// The innermost frame of the running JavaScript that is not the runtime's.
+fn page_caller(scope: &mut PinScope<'_, '_>) -> Option<(String, u32, u32)> {
+    let trace = v8::StackTrace::current_stack_trace(scope, 32)?;
+    (0..trace.get_frame_count()).find_map(|index| {
+        let frame = trace.get_frame(scope, index)?;
+        let name = frame.get_script_name(scope)?.to_rust_string_lossy(scope);
+        if name.starts_with("oxreact-runtime:") {
+            return None;
+        }
+        let line = u32::try_from(frame.get_line_number()).ok()?;
+        let column = u32::try_from(frame.get_column()).ok()?;
+        Some((name, line, column))
+    })
+}
+
 /// `host.notifyScriptError(error, filename, line, column, text, defaultPrevented)`,
 /// called by the document's `report` after `error` listeners ran.
 pub(crate) fn notify_script_error<'s>(
@@ -283,12 +326,20 @@ pub(crate) fn notify_script_error<'s>(
         column: args.get(3).uint32_value(scope).unwrap_or_default(),
         text: string(scope, args.get(4)).unwrap_or_default(),
     };
+    // The V8 message of the failure being reported, if it is this value: a
+    // thrown non-Error keeps where it was thrown, and observers keep its stack.
+    let message = scope
+        .get_slot::<HeldMessages>()
+        .and_then(|held| held.0.last())
+        .filter(|(value, _)| *value == args.get(0))
+        .map(|(_, message)| message.clone())
+        .map(|message| Local::new(scope, message));
     notify(
         scope,
         ScriptErrorKind::Uncaught,
         ErrorRealm::Window,
         args.get(0),
-        None,
+        message,
         &location,
         args.get(5).is_true(),
     );

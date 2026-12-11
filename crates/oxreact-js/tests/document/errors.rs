@@ -346,3 +346,47 @@ fn an_iframe_error_reaches_the_observers_of_its_window() {
         ]
     );
 }
+
+#[derive(Default)]
+struct Messages(Mutex<Vec<(bool, bool, u32)>>);
+
+impl ScriptErrorObserver for Messages {
+    fn reported<'s>(&self, _: &mut v8::PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((error.value.is_object(), error.message.is_some(), error.line));
+    }
+}
+
+#[test]
+fn a_thrown_object_keeps_its_v8_message_for_observers() {
+    let messages = Arc::new(Messages::default());
+    support::initialize_v8();
+    let source = sources(|_| None);
+    source.add_script_error_observer(messages.clone());
+    let origin = Instant::now();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        source,
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        Instant::now,
+    )
+    .unwrap();
+    runner
+        .eval("setTimeout(() => {\n  throw { marker: 43 };\n}, 0);\nreportError({ marker: 44 }); 0")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while messages.0.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "the timer never fired");
+        runner.run_ready().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let seen = messages.0.lock().unwrap();
+    // reportError has no V8 message but is located at its call; a thrown value
+    // keeps its message, located at its throw.
+    assert_eq!(*seen, [(true, false, 4), (true, true, 2)]);
+}
