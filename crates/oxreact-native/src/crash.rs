@@ -29,30 +29,43 @@ static REPORTS: OnceLock<CrashReports> = OnceLock::new();
 // deadline. Recovery updates use the same FIFO so they follow publication.
 const WRITE_BUDGET: Duration = Duration::from_secs(3);
 type Job = Box<dyn FnOnce() + Send>;
-static WRITER: OnceLock<io::Result<mpsc::SyncSender<Job>>> = OnceLock::new();
+type JobQueue = OnceLock<io::Result<mpsc::SyncSender<Job>>>;
+static WRITER: JobQueue = OnceLock::new();
+static SYMBOLIZER: JobQueue = OnceLock::new();
 
-fn submit(job: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
-    let writer = WRITER
+fn enqueue(
+    queue: &'static JobQueue,
+    name: &'static str,
+    capacity: usize,
+    job: Job,
+) -> io::Result<()> {
+    queue
         .get_or_init(|| {
-            let (tx, rx) = mpsc::sync_channel::<Job>(32);
-            thread::Builder::new()
-                .name("oxreact-crash-writer".into())
-                .spawn(move || {
-                    RECORDING.set(true);
-                    for job in rx {
-                        job();
-                    }
-                })?;
+            let (tx, rx) = mpsc::sync_channel::<Job>(capacity);
+            thread::Builder::new().name(name.into()).spawn(move || {
+                RECORDING.set(true);
+                for job in rx {
+                    job();
+                }
+            })?;
             Ok(tx)
         })
         .as_ref()
-        .map_err(io::Error::other)?;
+        .map_err(io::Error::other)?
+        .try_send(job)
+        .map_err(|_| io::Error::other("crash reporting queue unavailable"))
+}
+
+fn submit(job: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(1);
-    writer
-        .try_send(Box::new(move || {
+    enqueue(
+        &WRITER,
+        "oxreact-crash-writer",
+        32,
+        Box::new(move || {
             let _ = tx.send(job());
-        }))
-        .map_err(|_| io::Error::other("crash writer unavailable"))?;
+        }),
+    )?;
     match rx.recv_timeout(WRITE_BUDGET) {
         Ok(result) => result,
         // Already queued. If the app recovers, it may now mark this ID as
@@ -379,9 +392,21 @@ impl CrashReports {
         (report, Backtrace::force_capture())
     }
     fn finish(&self, mut report: CrashReport, trace: Backtrace) -> io::Result<()> {
-        let mut text = LimitedText(String::new());
-        let _ = write!(text, "{trace:#}");
-        report.backtrace = self.clean(&text.0, 24576);
+        // Loading cold debug symbols can take longer than the entire panic
+        // budget. Leave time for the JSON write even if symbol lookup stalls.
+        let (tx, rx) = mpsc::sync_channel(1);
+        let resolve = Box::new(move || {
+            let mut text = LimitedText(String::new());
+            let _ = write!(text, "{trace:#}");
+            let _ = tx.send(text.0);
+        });
+        report.backtrace = if enqueue(&SYMBOLIZER, "oxreact-crash-symbols", 1, resolve).is_ok()
+            && let Ok(text) = rx.recv_timeout(Duration::from_secs(1))
+        {
+            self.clean(&text, 24576)
+        } else {
+            "Stack symbols unavailable within the crash reporting deadline".into()
+        };
         report.runtime.build_id = build_id();
         self.publish(&mut report)
     }
@@ -667,6 +692,22 @@ mod tests {
             assert!(caught(|| panic!("nested")).is_err());
             assert_eq!(store.ids().unwrap().len(), 1);
             assert_eq!(PREVIOUS.load(Ordering::Relaxed), 2);
+
+            let (release, stalled) = mpsc::channel();
+            enqueue(
+                &SYMBOLIZER,
+                "oxreact-crash-symbols",
+                1,
+                Box::new(move || {
+                    let _ = stalled.recv_timeout(Duration::from_secs(15));
+                }),
+            )
+            .unwrap();
+            let id = store.record("v8-oom", "exhausted", None).unwrap().unwrap();
+            let saved = store.read(&id).unwrap().unwrap();
+            assert_eq!(saved.kind, "v8-oom");
+            assert!(saved.backtrace.contains("deadline"));
+            release.send(()).unwrap();
 
             // The hook must return even when local report I/O stalls. Queue a
             // stand-in for slow I/O, release it after the hook's deadline, and
