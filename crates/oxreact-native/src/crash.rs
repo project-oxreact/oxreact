@@ -138,7 +138,7 @@ pub struct CrashReports {
     start: Instant,
     since: u64,
     extra: Mutex<BTreeMap<String, String>>,
-    monitor_annotations: OnceLock<PathBuf>,
+    monitor_annotations: Mutex<Option<PathBuf>>,
     home: Option<String>,
 }
 
@@ -177,7 +177,7 @@ impl CrashReports {
             start,
             since: now().saturating_sub(start.elapsed().as_millis() as u64),
             extra: Mutex::default(),
-            monitor_annotations: OnceLock::new(),
+            monitor_annotations: Mutex::default(),
             home: env::home_dir()
                 .and_then(|p| p.into_os_string().into_string().ok())
                 .filter(|p| p.len() > 1),
@@ -207,28 +207,45 @@ impl CrashReports {
             return Err(invalid("crash annotation exceeds size limit"));
         }
         let mut extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = extra.clone();
         let key = self.clean(key, 64);
         if let Some(value) = value {
-            if extra.len() >= 16 && !extra.contains_key(&key) {
+            if next.len() >= 16 && !next.contains_key(&key) {
                 return Err(invalid("too many crash annotations"));
             }
-            extra.insert(key, self.clean(value, 256));
+            next.insert(key, self.clean(value, 256));
         } else {
-            extra.remove(&key);
+            next.remove(&key);
         }
-        if let Some(path) = self.monitor_annotations.get() {
-            sync_annotations(path, &extra)?;
+        if let Some(path) = self
+            .monitor_annotations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            sync_annotations(path, &next)?;
         }
+        *extra = next;
         Ok(())
     }
     /// Publish a consistent annotation snapshot for the out-of-process monitor.
     #[doc(hidden)]
     pub fn monitor_annotations(&self, path: PathBuf) -> io::Result<()> {
         let extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+        let mut endpoint = self
+            .monitor_annotations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         sync_annotations(&path, &extra)?;
+        *endpoint = Some(path);
+        Ok(())
+    }
+    #[doc(hidden)]
+    pub fn clear_monitor_annotations(&self) {
         self.monitor_annotations
-            .set(path)
-            .map_err(|_| io::Error::other("monitor already installed"))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
     #[doc(hidden)]
     pub fn app(&self) -> &CrashApp {
@@ -667,6 +684,57 @@ pub fn panic_for_test() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_store(dir: &Path) -> CrashReports {
+        CrashReports::new(
+            Some(dir.into()),
+            CrashApp {
+                name: "probe".into(),
+                identifier: "test.store".into(),
+                version: None,
+            },
+            Instant::now(),
+        )
+    }
+
+    #[test]
+    fn replaced_monitor_gets_the_current_annotations() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = test_store(&dir.path().join("reports"));
+        let first = dir.path().join("first.json");
+        let second = dir.path().join("second.json");
+        store.monitor_annotations(first.clone()).unwrap();
+        store.set_extra("channel", "old").unwrap();
+        store.monitor_annotations(second.clone()).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
+        assert!(
+            store
+                .monitor_annotations(dir.path().join("missing/annotations"))
+                .is_err()
+        );
+        store.set_extra("channel", "new").unwrap();
+        assert_eq!(fs::read_to_string(&first).unwrap(), r#"{"channel":"old"}"#);
+        assert_eq!(fs::read_to_string(&second).unwrap(), r#"{"channel":"new"}"#);
+        store.clear_monitor_annotations();
+        store.remove_extra("channel").unwrap();
+        assert_eq!(fs::read_to_string(&second).unwrap(), r#"{"channel":"new"}"#);
+    }
+
+    #[test]
+    fn failed_annotation_sync_preserves_the_previous_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = test_store(dir.path());
+        store.set_extra("channel", "old").unwrap();
+        let monitor = tempfile::tempdir().unwrap();
+        store
+            .monitor_annotations(monitor.path().join("annotations.json"))
+            .unwrap();
+        monitor.close().unwrap();
+        assert!(store.set_extra("channel", "new").is_err());
+        assert_eq!(store.extra.lock().unwrap()["channel"], "old");
+        assert!(store.remove_extra("channel").is_err());
+        assert_eq!(store.extra.lock().unwrap()["channel"], "old");
+    }
 
     #[test]
     fn caught_hook_reports_recovery_and_chains_the_previous_hook() {
