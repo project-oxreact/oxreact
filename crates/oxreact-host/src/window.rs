@@ -2137,6 +2137,11 @@ fn run_render(
         {
             gpu.with_scene(|scene| scene.trim(oxreact_gpu::Trim::All));
         }
+        if capture.is_some() {
+            // A paused document produces no frame ticks; the overlay mask may
+            // have changed since the last one.
+            pipeline.latch_debug(Instant::now());
+        }
         if capture.as_mut().is_some_and(|capture| {
             capture.complete(
                 current_viewport_frame(pipeline, viewport),

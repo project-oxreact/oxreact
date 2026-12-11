@@ -564,6 +564,30 @@ fn developer_overlays_switch_through_test_control_and_leave_no_trace() {
     );
 }
 
+/// Needs a window system and the inspector: the overlays are cleared while
+/// the document is paused, and the capture must not show them.
+#[test]
+fn clearing_the_overlays_while_paused_clears_them_from_a_capture() {
+    if std::env::var("OXREACT_WINDOW_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let fixtures = pack().parent().unwrap().to_owned();
+    let run = timeout::output(
+        Command::new("node")
+            .arg(fixtures.join("overlays-paused-driver.mjs"))
+            .arg(env!("CARGO_BIN_EXE_oxreact-runtime"))
+            .arg(fixtures.join("runtime-control.oxpak")),
+        Duration::from_secs(55),
+    )
+    .unwrap();
+    assert!(
+        run.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 #[test]
 fn app_quit_stops_a_busy_document_before_render_teardown() {
     if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {

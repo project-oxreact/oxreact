@@ -536,8 +536,10 @@ impl Compositor {
     }
 
     /// Updates the frame's developer-overlay view for `now`. Returns whether
-    /// it changed and whether a flash is still fading.
-    fn latch_debug(&mut self, now: Instant) -> (bool, bool) {
+    /// it changed and whether a flash is still fading. A frame tick does it
+    /// with the rest of the latch; a caller that renders the current frame
+    /// without a tick (a screenshot of a paused document) does it alone.
+    pub fn latch_debug(&mut self, now: Instant) -> (bool, bool) {
         let mask = self.debug.get();
         let births = std::mem::take(&mut self.flash_births);
         if mask.contains(DebugOverlays::PAINT_FLASH) {
