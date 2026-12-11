@@ -141,8 +141,8 @@ struct DomNode {
     template_content: Option<NodeId>,
     /// The shadow root this element hosts.
     shadow_root: Option<NodeId>,
-    /// The slot this slottable was last assigned to. Readers check it with
-    /// [`Document::assigned_slot`], since the slot's list is the source.
+    /// Reverse edge of the slot's ordered list. Replay updates both edges
+    /// together. Moving a light child can still invalidate its host.
     assigned_slot: Option<NodeId>,
     /// A slot's assigned nodes, or a document's or shadow root's adopted
     /// stylesheets, in order.
@@ -425,7 +425,7 @@ impl Document {
         let node = self.node(id)?;
         let slot = node.assigned_slot?;
         let host = self.shadow_host(self.containing_shadow_root(slot)?)?;
-        (node.parent == Some(host) && self.node(slot)?.list.contains(&id)).then_some(slot)
+        (node.parent == Some(host)).then_some(slot)
     }
 
     /// A slot's assigned nodes that are still its host's children.
@@ -433,20 +433,17 @@ impl Document {
         let Some(node) = self.node(slot).filter(|_| self.is_slot(slot)) else {
             return Cow::Borrowed(&[]);
         };
-        if node
-            .list
-            .iter()
-            .all(|&id| self.assigned_slot(id) == Some(slot))
-        {
+        let Some(host) = self
+            .containing_shadow_root(slot)
+            .and_then(|r| self.shadow_host(r))
+        else {
+            return Cow::Borrowed(&[]);
+        };
+        let belongs = |&id: &NodeId| self.parent(id) == Some(host);
+        if node.list.iter().all(belongs) {
             Cow::Borrowed(&node.list)
         } else {
-            Cow::Owned(
-                node.list
-                    .iter()
-                    .copied()
-                    .filter(|&id| self.assigned_slot(id) == Some(slot))
-                    .collect(),
-            )
+            Cow::Owned(node.list.iter().copied().filter(belongs).collect())
         }
     }
 

@@ -714,15 +714,15 @@ impl Changes<'_> {
                     if !matches!(node.kind, NodeKind::Element(_) | NodeKind::Text(_)) {
                         return Err(invalid);
                     }
-                    if let Some(previous) = node.assigned_slot.filter(|&slot| slot != id)
+                    let previous = node.assigned_slot;
+                    if let Some(previous) = previous.filter(|&slot| slot != id)
                         && let Ok(previous) = self.node_mut(previous)
                     {
                         previous.list.retain(|&node| node != slotted);
                     }
-                    self.node_mut(slotted)?.assigned_slot = Some(id);
-                    let list = &mut self.node_mut(id)?.list;
-                    if !list.contains(&slotted) {
-                        list.push(slotted);
+                    if previous != Some(id) {
+                        self.node_mut(slotted)?.assigned_slot = Some(id);
+                        self.node_mut(id)?.list.push(slotted);
                     }
                     self.mark_dirty(slotted)?;
                 }
@@ -1760,6 +1760,47 @@ mod tests {
             "an empty slot renders its fallback"
         );
         assert_eq!(doc.assigned_slot(text), None);
+    }
+
+    #[test]
+    fn wide_slot_projects_assignments_in_order_after_reassignment() {
+        let (mut doc, mut decoder, [host, shadow, slot, ..]) = shadow_fixture();
+        let mut w = BatchWriter::new();
+        w.record(Opcode::AssignSlot, 0, slot.raw(), 0, 0).unwrap();
+        for id in 10..10_010 {
+            w.record(Opcode::CreateText, 0, id, "x", 0).unwrap();
+            w.record(Opcode::Insert, 0, host.raw(), id, 0).unwrap();
+            w.record(Opcode::AssignSlot, 0, slot.raw(), id, 0).unwrap();
+        }
+        for batch in w.finish() {
+            doc.apply_journal(&mut decoder, &batch).unwrap();
+        }
+        let start = std::time::Instant::now();
+        let assigned = doc.assigned_nodes(slot);
+        assert_eq!(assigned.len(), 10_000);
+        for (i, &child) in assigned.iter().enumerate() {
+            assert_eq!(child.raw() as usize, i + 10);
+            assert_eq!(doc.assigned_slot(child), Some(slot));
+        }
+        eprintln!("10k slot children and their parents: {:?}", start.elapsed());
+        let other = 10_010;
+        flush(
+            &mut doc,
+            &mut decoder,
+            &[
+                (Opcode::CreateElement, other, 2.into(), 3),
+                (Opcode::Insert, shadow.raw(), other.into(), 0),
+                (Opcode::AssignSlot, other, 10.into(), 0),
+                (Opcode::AssignSlot, other, 10.into(), 0),
+            ],
+        )
+        .unwrap();
+        assert_eq!(doc.assigned_nodes(slot).len(), 9_999);
+        assert_eq!(doc.assigned_nodes(slot)[0].raw(), 11);
+        assert_eq!(
+            &*doc.assigned_nodes(NodeId::from_raw(other)),
+            &[NodeId::from_raw(10)]
+        );
     }
 
     #[test]
