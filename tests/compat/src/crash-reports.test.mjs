@@ -40,7 +40,8 @@ test("the local crash store has no network feature dependencies", () => {
   }
 });
 
-test("an incompatible owner header is rejected before the helper opens its endpoint", () => {
+// Spawns the runtime binary, which only the jobs that set OXREACT_GPU_TESTS build.
+test("an incompatible owner header is rejected before the helper opens its endpoint", { skip: process.env.OXREACT_GPU_TESTS !== "1" }, () => {
   const token = randomBytes(16).toString("hex");
   const base = process.platform === "win32" ? os.tmpdir() : "/tmp";
   const dir = path.join(base, `oxc-${token}`);
