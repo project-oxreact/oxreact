@@ -302,7 +302,9 @@ impl<'engine> RealmInit<'_, 'engine> {
             },
         )
         .ok_or_else(|| setup("failed to install native module bindings"))?;
-        let console = bindings::console_enabled(dev, options.test_control);
+        // Detection reports through the page's console, so it turns that on.
+        let forced_layout = sources.forced_layout && !child;
+        let console = bindings::console_enabled(dev || forced_layout, options.test_control);
         worker::install(scope, host, &sources, console)
             .ok_or_else(|| setup("failed to install worker bindings"))?;
         if !child && let Some(context) = sources.window_context.take() {
@@ -315,7 +317,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             .filter(|_| !child)
             .map(|sink| crate::bindings::Tap { sink, origin: None });
         loader::install(scope, url, sources);
-        bindings::install(scope, host, console)
+        bindings::install(scope, host, console, forced_layout)
             .ok_or_else(|| setup("failed to install native bindings"))?;
         navigation::install(scope, host).ok_or_else(|| setup("failed to install URL bindings"))?;
         input::install(scope, host).ok_or_else(|| setup("failed to install inputResult"))?;
@@ -339,7 +341,12 @@ impl<'engine> RealmInit<'_, 'engine> {
         }
         let api = runtime_module(scope, RUNTIME_ENTRY)?;
         let journal_module = runtime_module(scope, RUNTIME_JOURNAL)?;
-        let constructor = function(scope, journal_module, "Journal")?;
+        let journal_class = if forced_layout {
+            "TracingJournal"
+        } else {
+            "Journal"
+        };
+        let constructor = function(scope, journal_module, journal_class)?;
         let sink = get(scope, host, "flush").ok_or_else(|| setup("missing journal sink"))?;
         let journal = constructor
             .new_instance(scope, &[sink])

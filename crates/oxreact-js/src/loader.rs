@@ -67,6 +67,8 @@ pub struct ScriptSources {
     pub(crate) native: Option<std::sync::Arc<dyn oxreact_types::native::NativeDispatcher>>,
     /// Records the window's top-level document for replay. A developer hook.
     pub(crate) journal_tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
+    /// Warn when a layout read forces the engine to lay out. A developer hook.
+    pub(crate) forced_layout: bool,
 }
 
 impl ScriptSources {
@@ -104,7 +106,14 @@ impl ScriptSources {
             shutdown: Default::default(),
             native: None,
             journal_tap: None,
+            forced_layout: false,
         }
+    }
+
+    /// Warn, through the page's console, when a layout read forces a layout.
+    pub fn with_forced_layout_detection(mut self) -> Self {
+        self.forced_layout = true;
+        self
     }
 
     /// Record every journal flush and frame of the top-level document to `tap`.
@@ -214,6 +223,7 @@ impl From<SharedSources> for ScriptSources {
             shutdown: Default::default(),
             native: None,
             journal_tap: None,
+            forced_layout: false,
         }
     }
 }

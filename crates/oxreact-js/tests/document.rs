@@ -19,6 +19,8 @@ mod dompurify_tests;
 mod editing_tests;
 #[path = "document/fonts.rs"]
 mod font_tests;
+#[path = "document/forced_layout.rs"]
+mod forced_layout_tests;
 #[path = "document/frames.rs"]
 mod frames_tests;
 #[path = "document/idle.rs"]

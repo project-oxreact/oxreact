@@ -301,6 +301,7 @@ pub(crate) fn install(
     scope: &mut PinScope<'_, '_>,
     host: Local<'_, v8::Object>,
     console: bool,
+    forced_layout: bool,
 ) -> Option<()> {
     for (name, value) in [
         ("os", std::env::consts::OS),
@@ -322,6 +323,10 @@ pub(crate) fn install(
         ("logError", v8::Function::new(scope, log_error)),
     ] {
         set(scope, host, name, callback?.into())?;
+    }
+    if forced_layout {
+        let generation = v8::Function::new(scope, layout_generation)?;
+        set(scope, host, "layoutGeneration", generation.into())?;
     }
     if console {
         let write = v8::Function::new(scope, console_write)?;
@@ -406,6 +411,16 @@ fn query(
         },
         Err(error) => throw_document(scope, error),
     }
+}
+
+/// The fragment tree's generation: it moves when the engine lays out again.
+fn layout_generation(
+    scope: &mut PinScope<'_, '_>,
+    _: v8::FunctionCallbackArguments,
+    mut result: v8::ReturnValue,
+) {
+    let generation = with_bridge(scope, |bridge| bridge.engine.snapshot().0.generation);
+    result.set_double(generation as f64);
 }
 
 fn scroll_offset(
