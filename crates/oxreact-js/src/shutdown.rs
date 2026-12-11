@@ -9,7 +9,9 @@ use oxreact_types::{engine::EngineError, render::ResourceSendError};
 
 use crate::document::DocumentError;
 
-pub(crate) const STORAGE_CLOSE_BUDGET: Duration = Duration::from_secs(2);
+// A loaded disk can take over four seconds for each of the file and directory
+// syncs. Give the whole document drain ten seconds, shared by all its origins.
+pub(crate) const STORAGE_CLOSE_BUDGET: Duration = Duration::from_secs(10);
 
 /// A per-document stop signal shared with the host. Close it before tearing
 /// down render services, then send `DocumentTask::Shutdown` to wake an idle
@@ -68,6 +70,11 @@ impl DocumentShutdown {
         }
         *registered = Some(isolate);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_at(&self, deadline: Instant) {
+        self.0.deadline.set(deadline).unwrap();
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
