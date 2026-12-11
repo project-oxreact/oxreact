@@ -61,7 +61,7 @@ fn normal_batches_and_idb_commits_outlive_the_lock_budget() {
         thread::sleep(LOCK_WAIT + Duration::from_millis(100));
         resume_local.send(()).unwrap();
         resume_idb.send(()).unwrap();
-        assert!(commit.join().unwrap().unwrap());
+        assert_eq!(commit.join().unwrap().unwrap(), DatabaseCommit::Published);
         assert!(retry.recv_timeout(Duration::from_millis(150)).is_err());
         drop(release_retry);
         GATES
@@ -82,4 +82,40 @@ fn normal_batches_and_idb_commits_outlive_the_lock_budget() {
         other.read_database(&name, None).unwrap(),
         (1, Some(vec![2]))
     );
+}
+
+#[test]
+fn shutdown_observes_the_atomic_rename_even_if_directory_sync_is_blocked() {
+    for renamed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::new("slow", Some(dir.path()), "https://example.org").unwrap();
+        let shutdown = DocumentShutdown::default();
+        let root = &storage.0.root;
+        let name = vec![65];
+        let path = if renamed {
+            root.clone()
+        } else {
+            root.join(format!("{}.pending", database_name(&name)))
+        };
+        let (entered, release) = hold_sync(path);
+        thread::scope(|scope| {
+            let commit = scope.spawn(|| storage.write_database(&name, 0, Some(vec![1]), &shutdown));
+            entered.recv_timeout(Duration::from_secs(10)).unwrap();
+            shutdown.close_at(Instant::now() + Duration::from_millis(100));
+            let result = commit.join().unwrap();
+            if renamed {
+                assert_eq!(result.unwrap(), DatabaseCommit::Published);
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            }
+            release.send(()).unwrap();
+        });
+        let _lock = Storage::lock_at(root, None).unwrap();
+        let expected = if renamed {
+            (1, Some(vec![1]))
+        } else {
+            (0, None)
+        };
+        assert_eq!(storage.read_database(&name, None).unwrap(), expected);
+    }
 }

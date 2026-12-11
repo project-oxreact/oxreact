@@ -70,6 +70,11 @@ impl DocumentShutdown {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn close_at(&self, deadline: Instant) {
+        self.0.deadline.set(deadline).unwrap();
+    }
+
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.0.deadline.get().copied()
     }

@@ -66,6 +66,23 @@ pub(crate) enum Mutation {
     Changed { old_value: Option<Vec<u16>> },
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum DatabaseCommit {
+    Published,
+    Conflict,
+    /// Shutdown stopped observing an OS rename already in progress.
+    Closing,
+}
+
+#[derive(Default)]
+enum Publication {
+    #[default]
+    Preparing,
+    Cancelled,
+    Renaming,
+    Published,
+}
+
 enum WriterMessage {
     Change(Change),
     Flush {
@@ -202,37 +219,32 @@ impl Storage {
         Ok(lock)
     }
 
-    fn publish_at(
-        root: &Path,
-        name: &str,
-        deadline: impl Fn() -> Option<Instant>,
+    fn stage(
+        pending: &Path,
         write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     ) -> io::Result<()> {
-        let pending = root.join(format!("{name}.pending"));
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         options.mode(0o600);
-        let file = options.open(&pending)?;
+        let file = options.open(pending)?;
         let mut writer = BufWriter::new(file);
         write(&mut writer)?;
         writer.flush()?;
         let file = writer.into_inner().map_err(|error| error.into_error())?;
         #[cfg(test)]
-        slow_disk::before_sync(&pending);
-        file.sync_all()?;
-        if let Some(deadline) = deadline() {
-            time_remaining(deadline)?;
-        }
-        fs::rename(pending, root.join(name))?;
+        slow_disk::before_sync(pending);
+        file.sync_all()
+    }
+
+    fn sync_directory(root: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        slow_disk::before_sync(root);
         #[cfg(unix)]
-        {
-            File::open(root)?.sync_all()
-        }
+        File::open(root)?.sync_all()?;
         #[cfg(not(unix))]
-        {
-            Ok(())
-        }
+        let _ = root;
+        Ok(())
     }
 
     pub(crate) fn read_database(
@@ -271,35 +283,69 @@ impl Storage {
         revision: u32,
         data: Option<Vec<u8>>,
         shutdown: &DocumentShutdown,
-    ) -> io::Result<bool> {
+    ) -> io::Result<DatabaseCommit> {
         let name = database_name(name);
         let storage = self.clone();
         let closing = shutdown.clone();
-        run_before(
+        let publication = Arc::new(Mutex::new(Publication::Preparing));
+        let worker = publication.clone();
+        let result = run_before(
             || shutdown.deadline(),
             move || {
-                let _lock = Self::lock_at(&storage.0.root, closing.deadline())?;
+                let root = &storage.0.root;
+                let lock = Self::lock_at(root, closing.deadline())?;
                 if storage.database_file(&name)?.0 != revision {
-                    return Ok(false);
+                    return Ok(DatabaseCommit::Conflict);
                 }
                 let next = revision
                     .checked_add(1)
                     .ok_or_else(|| io::Error::other("IndexedDB revision exhausted"))?;
-                Self::publish_at(
-                    &storage.0.root,
-                    &name,
-                    || closing.deadline(),
-                    |file| {
-                        file.write_all(&next.to_le_bytes())?;
-                        if let Some(bytes) = data {
-                            file.write_all(&bytes)?;
-                        }
-                        Ok(())
-                    },
-                )?;
-                Ok(true)
+                let pending = root.join(format!("{name}.pending"));
+                Self::stage(&pending, |file| {
+                    file.write_all(&next.to_le_bytes())?;
+                    if let Some(bytes) = data {
+                        file.write_all(&bytes)?;
+                    }
+                    Ok(())
+                })?;
+                {
+                    let mut state = worker.lock().unwrap();
+                    if matches!(*state, Publication::Cancelled) {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    if let Some(deadline) = closing.deadline() {
+                        time_remaining(deadline)?;
+                    }
+                    *state = Publication::Renaming;
+                }
+                fs::rename(pending, root.join(&name)).inspect_err(|err| {
+                    if closing.is_closed() {
+                        eprintln!("oxreact IndexedDB rename failed on close: {err}");
+                    }
+                })?;
+                *worker.lock().unwrap() = Publication::Published;
+                drop(lock);
+                // Readers can already see the new revision. Report a durability
+                // warning separately if syncing the directory fails.
+                if let Err(error) = Self::sync_directory(root) {
+                    eprintln!(
+                        "oxreact IndexedDB published {name} but could not sync its directory: {error}"
+                    );
+                }
+                Ok(DatabaseCommit::Published)
             },
-        )
+        );
+        if let Err(error) = &result
+            && is_deadline_error(error)
+        {
+            let mut state = publication.lock().unwrap();
+            match *state {
+                Publication::Published => return Ok(DatabaseCommit::Published),
+                Publication::Renaming => return Ok(DatabaseCommit::Closing),
+                _ => *state = Publication::Cancelled,
+            }
+        }
+        result
     }
 }
 
@@ -367,16 +413,26 @@ fn canonical_root(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+#[derive(Debug)]
+struct DeadlineExpired;
+impl std::fmt::Display for DeadlineExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("storage deadline expired")
+    }
+}
+impl std::error::Error for DeadlineExpired {}
+
+fn is_deadline_error(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<DeadlineExpired>())
+}
+
 fn time_remaining(deadline: Instant) -> io::Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|duration| !duration.is_zero())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "IndexedDB storage deadline expired",
-            )
-        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, DeadlineExpired))
 }
 
 const LOCAL_STORAGE_DEBOUNCE: Duration = Duration::from_millis(75);
@@ -433,15 +489,16 @@ fn persist_local_storage(
     for change in changes {
         apply_change(&mut entries, change);
     }
-    Storage::publish_at(
-        root,
-        "local-storage.json",
-        || deadline,
-        |file| {
-            serde_json::to_writer(file, &entries)?;
-            Ok(())
-        },
-    )
+    let pending = root.join("local-storage.json.pending");
+    Storage::stage(&pending, |file| {
+        serde_json::to_writer(file, &entries)?;
+        Ok(())
+    })?;
+    if let Some(deadline) = deadline {
+        time_remaining(deadline)?;
+    }
+    fs::rename(pending, root.join("local-storage.json"))?;
+    Storage::sync_directory(root)
 }
 
 fn local_storage_writer(root: PathBuf, receiver: Receiver<WriterMessage>) {

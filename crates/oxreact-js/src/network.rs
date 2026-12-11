@@ -18,7 +18,7 @@ use crate::{
     context_slots::ContextSlots,
     loader::{self, ScriptSources},
     shutdown::STORAGE_CLOSE_BUDGET,
-    storage::{Change, Mutation, Storage, apply_change},
+    storage::{Change, DatabaseCommit, Mutation, Storage, apply_change},
 };
 
 #[derive(Default, Deserialize)]
@@ -783,7 +783,13 @@ fn idb_commit(
         return;
     };
     match store.write_database(&name, revision, data, &net.shutdown) {
-        Ok(written) => result.set_bool(written),
+        Ok(DatabaseCommit::Published) => result.set_bool(true),
+        Ok(DatabaseCommit::Conflict) => result.set_bool(false),
+        Ok(DatabaseCommit::Closing) => {
+            // V8 is shutting down. An in-flight rename has no observable
+            // transaction result until the kernel returns.
+            scope.terminate_execution();
+        }
         Err(error) => crate::bindings::throw(scope, &error.to_string(), false),
     }
 }
