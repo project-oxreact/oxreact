@@ -187,3 +187,47 @@ fn publication_allows_reentrant_actions_and_fences_unix_reactivation() {
     );
     handlers.publish(1, || panic!("stale delta reached the new native tree"));
 }
+
+#[test]
+fn retiring_one_window_disconnects_pending_and_late_native_callbacks() {
+    let (send, requests) = mpsc::channel();
+    let mut closing = Handlers::new(move |req| send.send(req).unwrap());
+    let mut late = closing.clone();
+    let (send, other_requests) = mpsc::channel();
+    let mut other = Handlers::new(move |req| send.send(req).unwrap());
+
+    closing.request_initial_tree();
+    other.request_initial_tree();
+    assert_eq!(requests.recv().unwrap(), A11yRequest::Activate { epoch: 1 });
+    assert_eq!(
+        other_requests.recv().unwrap(),
+        A11yRequest::Activate { epoch: 1 }
+    );
+    closing.retire();
+    late.do_action(focus_request());
+    late.deactivate_accessibility();
+    late.request_initial_tree();
+    late.request_full(1);
+    late.publish(1, || panic!("late publication reached a closed window"));
+    assert_eq!(late.active_epoch(), None);
+    assert_eq!(requests.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+
+    other.do_action(focus_request());
+    assert_eq!(
+        other_requests.recv().unwrap(),
+        A11yRequest::Action {
+            epoch: 1,
+            request: focus_request()
+        }
+    );
+    other.deactivate_accessibility();
+    assert_eq!(
+        other_requests.recv().unwrap(),
+        A11yRequest::Deactivate { epoch: 1 }
+    );
+    other.request_initial_tree();
+    assert_eq!(
+        other_requests.recv().unwrap(),
+        A11yRequest::Activate { epoch: 2 }
+    );
+}

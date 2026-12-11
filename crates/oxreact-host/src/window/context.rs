@@ -176,20 +176,26 @@ impl WindowContext for Context {
         receive: oxreact_types::host::AccessibilityReceiver,
     ) -> Option<oxreact_types::host::AccessibilityPublisher> {
         use super::accessibility::DocumentOutput;
-        let events = self.current.events.clone();
-        let id = self.current.id;
-        events(Event::DocumentAccessibility(
-            id,
-            DocumentOutput::Ready(receive),
-        ))
-        .then(|| {
-            Box::new(move |update| {
-                events(Event::DocumentAccessibility(
-                    id,
+        let window = &self.current;
+        if window.closed()
+            || !(window.events)(Event::DocumentAccessibility(
+                window.id,
+                DocumentOutput::Ready(receive),
+            ))
+        {
+            return None;
+        }
+        let window = Arc::downgrade(window);
+        Some(Box::new(move |update| {
+            if let Some(window) = window.upgrade()
+                && !window.closed()
+            {
+                (window.events)(Event::DocumentAccessibility(
+                    window.id,
                     DocumentOutput::Tree(Box::new(update)),
                 ));
-            }) as oxreact_types::host::AccessibilityPublisher
-        })
+            }
+        }))
     }
 
     fn shortcut_client(&self) -> Option<Arc<dyn oxreact_types::native::ShortcutClient>> {
@@ -399,6 +405,49 @@ mod tests {
         )
         .unwrap();
         (runner, mailbox, updates)
+    }
+
+    #[test]
+    fn closing_the_window_disconnects_its_accessibility_publisher() {
+        use super::super::accessibility::DocumentOutput;
+        use accesskit::{NodeId, TreeId, TreeUpdate};
+        use oxreact_types::a11y::{A11yUpdate, FullOrDelta};
+
+        let ids = Ids::default();
+        let (send, events) = mpsc::channel();
+        let lease = Lease::new(
+            ids.reserve(),
+            Arc::new(move |e| send.send(e).is_ok()),
+            None,
+            false,
+        );
+        let id = lease.handle.id;
+        let pack = fixture_pack();
+        let url = crate::document::document_location(&pack).unwrap().0;
+        let context = Context::new(ids, &lease, url, pack, "main".into());
+        let publish = context.connect_accessibility(Box::new(|_| {})).unwrap();
+        assert!(
+            matches!(events.try_recv(), Ok(Event::DocumentAccessibility(owner, DocumentOutput::Ready(_))) if owner == id)
+        );
+        let focus = A11yUpdate {
+            epoch: 1,
+            sequence: 1,
+            kind: FullOrDelta::Delta,
+            update: TreeUpdate {
+                tree_id: TreeId::ROOT,
+                tree: None,
+                nodes: Vec::new(),
+                focus: NodeId(1),
+            },
+        };
+        publish(focus.clone());
+        assert!(
+            matches!(events.try_recv(), Ok(Event::DocumentAccessibility(owner, DocumentOutput::Tree(tree))) if owner == id && *tree == focus)
+        );
+        drop(lease);
+        publish(focus);
+        assert!(context.connect_accessibility(Box::new(|_| {})).is_none());
+        assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
 
     #[test]

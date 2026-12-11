@@ -301,7 +301,7 @@ pub(crate) fn run_window_detailed(
     }
     for mut window in app.windows.drain().chain(app.retiring.into_values()) {
         window.save_state_now();
-        window.detach_native();
+        window.detach_window_services();
         shutdown = shutdown.and(window.threads.stop());
     }
     if let Some(native) = &app.native {

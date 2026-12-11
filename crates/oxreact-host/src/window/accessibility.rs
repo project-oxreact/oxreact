@@ -127,19 +127,26 @@ impl WindowAdapter {
     }
 }
 
-#[derive(Default)]
+impl Drop for WindowAdapter {
+    fn drop(&mut self) {
+        // Unix unregisters asynchronously. Disable every callback clone before
+        // dropping the platform adapter, including on failed window startup.
+        self.handlers.retire();
+    }
+}
+
 struct Lifetime {
     epoch: u64,
     active: bool,
+    dispatch: Box<dyn Fn(A11yRequest) + Send + Sync>,
 }
 
 struct Shared {
-    lifetime: Mutex<Lifetime>,
+    lifetime: Mutex<Option<Lifetime>>,
     // The Unix adapter calls deactivate *after* releasing its internal lock,
     // on the same bus thread that will next activate it. Finish any old
     // publication before letting that thread initialize another native tree.
     publication: Mutex<()>,
-    dispatch: Box<dyn Fn(A11yRequest) + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -148,9 +155,12 @@ pub(super) struct Handlers(Arc<Shared>);
 impl Handlers {
     pub(super) fn new(dispatch: impl Fn(A11yRequest) + Send + Sync + 'static) -> Self {
         Self(Arc::new(Shared {
-            lifetime: Mutex::default(),
+            lifetime: Mutex::new(Some(Lifetime {
+                epoch: 0,
+                active: false,
+                dispatch: Box::new(dispatch),
+            })),
             publication: Mutex::default(),
-            dispatch: Box::new(dispatch),
         }))
     }
 
@@ -158,26 +168,37 @@ impl Handlers {
         Adapter::with_direct_handlers(events, window, self.clone(), self.clone(), self.clone())
     }
 
-    fn activate(&self, lifetime: &mut Lifetime) {
+    fn retire(&self) {
+        self.0.lifetime.lock().unwrap().take();
+    }
+
+    fn activate(lifetime: &mut Lifetime) {
         lifetime.epoch = lifetime
             .epoch
             .checked_add(1)
             .expect("accessibility epochs exhausted");
         lifetime.active = true;
-        (self.0.dispatch)(A11yRequest::Activate {
+        (lifetime.dispatch)(A11yRequest::Activate {
             epoch: lifetime.epoch,
         });
     }
 
     pub(super) fn active_epoch(&self) -> Option<u64> {
-        let lifetime = self.0.lifetime.lock().unwrap();
-        lifetime.active.then_some(lifetime.epoch)
+        self.0
+            .lifetime
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|l| l.active)
+            .map(|l| l.epoch)
     }
 
     pub(super) fn request_full(&self, epoch: u64) {
-        let mut lifetime = self.0.lifetime.lock().unwrap();
-        if lifetime.active && lifetime.epoch == epoch {
-            self.activate(&mut lifetime);
+        if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_mut()
+            && lifetime.active
+            && lifetime.epoch == epoch
+        {
+            Self::activate(lifetime);
         }
     }
 
@@ -193,16 +214,19 @@ impl Handlers {
 
 impl ActivationHandler for Handlers {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        self.activate(&mut self.0.lifetime.lock().unwrap());
+        if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_mut() {
+            Self::activate(lifetime);
+        }
         None
     }
 }
 
 impl ActionHandler for Handlers {
     fn do_action(&mut self, request: ActionRequest) {
-        let lifetime = self.0.lifetime.lock().unwrap();
-        if lifetime.active {
-            (self.0.dispatch)(A11yRequest::Action {
+        if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_ref()
+            && lifetime.active
+        {
+            (lifetime.dispatch)(A11yRequest::Action {
                 epoch: lifetime.epoch,
                 request,
             });
@@ -213,10 +237,11 @@ impl ActionHandler for Handlers {
 impl DeactivationHandler for Handlers {
     fn deactivate_accessibility(&mut self) {
         let _publication = self.0.publication.lock().unwrap();
-        let mut lifetime = self.0.lifetime.lock().unwrap();
-        if lifetime.active {
+        if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_mut()
+            && lifetime.active
+        {
             lifetime.active = false;
-            (self.0.dispatch)(A11yRequest::Deactivate {
+            (lifetime.dispatch)(A11yRequest::Deactivate {
                 epoch: lifetime.epoch,
             });
         }
