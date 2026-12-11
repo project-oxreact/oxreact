@@ -1126,6 +1126,8 @@ fn accessibility_cache_matches_fresh_projection_after_mutations() {
     fixture.text(source, "Begin");
     let text = fixture.next;
     let button = fixture.element(BODY, "button", &[("aria-labelledby", "source")]);
+    let duplicate = fixture.element(BODY, "span", &[("id", "source")]);
+    fixture.text(duplicate, "Alternate");
     let other = fixture.element(BODY, "textarea", &[("aria-label", "Notes")]);
     let pack = fixture.pack();
     let (tx, _rx) = resource_channel();
@@ -1133,7 +1135,7 @@ fn accessibility_cache_matches_fresh_projection_after_mutations() {
         StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
     let mut journal = decoder(&pack);
     let mut ids = A11yNodeIds::default();
-    for mutation in 0..6 {
+    for mutation in 0..8 {
         let mut w = BatchWriter::new();
         match mutation {
             1 => w.record(Opcode::SetText, 0, text, "Proceed", 0).unwrap(),
@@ -1143,6 +1145,12 @@ fn accessibility_cache_matches_fresh_projection_after_mutations() {
             3 => w.record(Opcode::Focus, 0, button, 0, 0).unwrap(),
             4 => w.record(Opcode::Remove, 0, BODY, source, 0).unwrap(),
             5 => w.record(Opcode::Insert, 0, BODY, source, 0).unwrap(),
+            6 => {
+                w.record(Opcode::Remove, 0, BODY, source, 0).unwrap();
+                w.record(Opcode::Insert, 0, BODY, source, duplicate)
+                    .unwrap()
+            }
+            7 => w.record(Opcode::Remove, 0, BODY, duplicate, 0).unwrap(),
             _ => (),
         }
         if mutation > 0 {
@@ -1159,7 +1167,12 @@ fn accessibility_cache_matches_fresh_projection_after_mutations() {
         assert_eq!(actual.nodes, oracle.nodes);
         assert_eq!(actual.focus, oracle.focus);
         assert_eq!(actual.live_relevant, oracle.live_relevant);
-        if mutation == 1 {
+        if mutation == 4 || mutation == 5 {
+            assert!(actual.nodes.iter().any(|(_, n)| n.role()
+                == oxreact_types::a11y::accesskit::Role::Button
+                && n.label() == Some("Alternate")));
+        }
+        if mutation == 1 || mutation == 6 {
             assert!(
                 actual
                     .nodes

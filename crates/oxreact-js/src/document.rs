@@ -73,11 +73,19 @@ impl InitialViewport {
     /// The host sends preferences before its first frame. Consume that prefix
     /// before constructing the realm, leaving later tasks on the queue.
     pub fn receive(tasks: &Receiver<DocumentTask>) -> Option<Self> {
+        Self::receive_with_title(tasks).map(|(viewport, _)| viewport)
+    }
+
+    /// Window titles and media preferences can arrive in either order before
+    /// the render thread issues its first tick.
+    pub fn receive_with_title(tasks: &Receiver<DocumentTask>) -> Option<(Self, Option<String>)> {
         let mut media = MediaState::default();
+        let mut title = None;
         loop {
             match tasks.recv().ok()? {
                 DocumentTask::Media(next) => media = next,
-                DocumentTask::Frame(tick) => return Some(Self { tick, media }),
+                DocumentTask::WindowTitle(next) => title = Some(next),
+                DocumentTask::Frame(tick) => return Some((Self { tick, media }, title)),
                 _ => return None,
             }
         }
@@ -153,6 +161,11 @@ pub enum DocumentTask {
     WorkerReady,
     /// A debugger attached, disconnected or queued a command.
     InspectorReady,
+    /// Fault injection from the host test-control endpoint.
+    CrashForTest {
+        worker: bool,
+        accepted: std::sync::mpsc::Sender<bool>,
+    },
     ImageResult {
         target: NodeId,
         generation: u32,
@@ -168,6 +181,8 @@ pub enum DocumentTask {
     FullscreenChanged {
         fullscreen: bool,
     },
+    /// Native title for the synthetic accessibility window.
+    WindowTitle(String),
     /// The window gained or lost focus, or was hidden (occluded, minimised)
     /// or shown.
     WindowState {
@@ -631,6 +646,7 @@ impl<'engine> DocumentRunner<'engine> {
                 self.update_viewport(tick, media)?;
             }
             let mut only_hints = true;
+            let mut accessibility_action = false;
             while !messages.is_empty() {
                 self.shutdown.check()?;
                 let message = messages.pop_front().unwrap();
@@ -697,6 +713,13 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::NativeReady => {
                         self.realm.native_queued.store(false, Ordering::Release)
                     }
+                    DocumentTask::CrashForTest { worker, accepted } => {
+                        if !worker {
+                            oxreact_native::crash::panic_for_test();
+                        }
+                        let sent = self.with_realm(|scope, _| crate::worker::panic_for_test(scope));
+                        let _ = accepted.send(sent);
+                    }
                     DocumentTask::InspectorReady => self.with_realm(|scope, _| {
                         if let Some(inspector) = crate::inspector::InspectorSession::current(scope)
                         {
@@ -718,6 +741,7 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::FullscreenChanged { fullscreen } => {
                         self.fullscreen_changed(fullscreen)?
                     }
+                    DocumentTask::WindowTitle(title) => self.set_accessibility_title(title),
                     DocumentTask::WindowState { focused, visible } => {
                         self.window_state(focused, visible)?
                     }
@@ -737,7 +761,9 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::Eval { script, reply } => {
                         let _ = reply.send(self.eval(&script));
                     }
-                    DocumentTask::Accessibility(request) => self.accessibility_request(request)?,
+                    DocumentTask::Accessibility(request) => {
+                        accessibility_action |= self.accessibility_request(request)?;
+                    }
                     DocumentTask::AccessibilityDump(reply) => {
                         self.request_accessibility_dump(reply)
                     }
@@ -769,6 +795,9 @@ impl<'engine> DocumentRunner<'engine> {
                     self.realm.demand.request_frame();
                 }
                 self.run_ready()?;
+                if accessibility_action && self.accessibility.requested() {
+                    self.flush_accessibility_actions()?;
+                }
             }
             idle_pumps = memory::IdlePumps::after(Instant::now());
         }

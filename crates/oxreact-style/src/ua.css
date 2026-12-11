@@ -148,3 +148,5 @@ th { font-weight: bold; text-align: -moz-center-or-inherit; }
 [dir="ltr" i] { direction: ltr; unicode-bidi: isolate; }
 bdi { unicode-bidi: isolate; }
 bdo[dir] { unicode-bidi: isolate-override; }
+
+dialog:not([open]) { display: none; }

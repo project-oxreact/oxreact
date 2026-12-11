@@ -390,3 +390,242 @@ fn a_thrown_object_keeps_its_v8_message_for_observers() {
     // keeps its message, located at its throw.
     assert_eq!(*seen, [(true, false, 4), (true, true, 2)]);
 }
+
+#[test]
+fn handling_an_early_rejection_keeps_the_order_of_the_others() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.order = [];
+            addEventListener("unhandledrejection", e => { e.preventDefault(); order.push(e.reason); });
+            const a = Promise.reject("A");
+            for (const letter of ["B", "C", "D"]) Promise.reject(letter);
+            a.catch(() => {});
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("order.join('')").unwrap(), r#""BCD""#);
+}
+
+#[test]
+fn a_handler_added_during_another_rejections_event_stops_its_report() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.order = [];
+            let later;
+            addEventListener("unhandledrejection", e => {
+              e.preventDefault();
+              order.push(e.reason);
+              if (e.reason === "first") later.catch(() => {});
+            });
+            Promise.reject("first");
+            later = Promise.reject("second");
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("order.join(',')").unwrap(), r#""first""#);
+    assert_eq!(
+        recorder.texts(),
+        ["Uncaught (in promise) first"],
+        "observers are not told about the handled one either"
+    );
+}
+
+#[test]
+fn reporting_a_rejection_does_not_run_the_reasons_to_string() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.conversions = 0;
+            addEventListener("unhandledrejection", e => e.preventDefault());
+            Promise.reject({ toString() { ++conversions; return "custom reason"; } });
+            Promise.reject(Object.assign(new Error("boxed"), { toString() { ++conversions; return "custom error"; } }));
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("conversions").unwrap(), "0");
+    let mut texts = recorder.texts();
+    texts.sort_unstable();
+    assert_eq!(
+        texts,
+        [
+            "Uncaught (in promise) Error: boxed",
+            "Uncaught (in promise) [object Object]"
+        ]
+    );
+}
+
+#[derive(Default)]
+struct Locations(Mutex<Vec<(String, String, u32, u32)>>);
+
+impl ScriptErrorObserver for Locations {
+    fn reported<'s>(&self, _: &mut v8::PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
+        self.0.lock().unwrap().push((
+            error.text.to_owned(),
+            error.filename.to_owned(),
+            error.line,
+            error.column,
+        ));
+    }
+}
+
+#[test]
+fn a_primitive_rejection_is_located_where_it_was_rejected() {
+    support::initialize_v8();
+    let locations = Arc::new(Locations::default());
+    let source = sources(|_| None);
+    source.add_script_error_observer(locations.clone());
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        source,
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner
+        .eval(
+            r#"addEventListener("unhandledrejection", e => e.preventDefault());
+            function rejectHere() {
+              return Promise.reject("primitive");
+            }
+            setTimeout(() => rejectHere(), 0);
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    let seen = locations.0.lock().unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].0, "Uncaught (in promise) primitive");
+    assert_ne!(seen[0].1, "", "the script that rejected");
+    assert_eq!(seen[0].2, 3, "the line of Promise.reject");
+    assert!(seen[0].3 > 0);
+}
+
+#[derive(Default)]
+struct Ledger {
+    reported: Mutex<Vec<u64>>,
+    forgotten: Mutex<Vec<u64>>,
+    handled: Mutex<Vec<u64>>,
+}
+
+impl ScriptErrorObserver for Ledger {
+    fn reported<'s>(&self, _: &mut v8::PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
+        self.reported.lock().unwrap().push(error.id);
+    }
+
+    fn rejection_handled(&self, _: &mut v8::PinScope<'_, '_>, id: u64) {
+        self.handled.lock().unwrap().push(id);
+    }
+
+    fn rejection_forgotten(&self, _: &mut v8::PinScope<'_, '_>, id: u64) {
+        self.forgotten.lock().unwrap().push(id);
+    }
+}
+
+#[test]
+fn observers_hear_when_an_old_rejection_stops_being_tracked() {
+    support::initialize_v8();
+    let ledger = Arc::new(Ledger::default());
+    let source = sources(|_| None);
+    source.add_script_error_observer(ledger.clone());
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        source,
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner
+        .eval(
+            r#"addEventListener("unhandledrejection", e => e.preventDefault());
+            globalThis.promises = [];
+            for (let i = 0; i < 1003; i++) promises.push(Promise.reject(i));
+            0"#,
+        )
+        .unwrap();
+    // Each flush pass takes the whole batch, so the limit applies across it.
+    runner.run_ready().unwrap();
+    let reported = ledger.reported.lock().unwrap().clone();
+    let forgotten = ledger.forgotten.lock().unwrap().clone();
+    assert_eq!(reported.len(), 1003);
+    assert_eq!(
+        forgotten,
+        reported[..3],
+        "the three oldest were dropped, in order"
+    );
+    // A late handler on a forgotten one is no longer announced; on a kept one it still is.
+    runner
+        .eval("promises[0].catch(() => {}); promises[1002].catch(() => {}); 0")
+        .unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(*ledger.handled.lock().unwrap(), [reported[1002]]);
+}
+
+#[test]
+fn an_error_reported_inside_an_error_listener_still_reaches_the_observers() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            r#"globalThis.heard = [];
+            addEventListener("error", e => {
+              heard.push(e.message);
+              reportError(new Error("second"));
+            }, { once: true });
+            reportError(new Error("first"));
+            0"#,
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    // The page's own listener is not re-entered by the nested report...
+    assert_eq!(
+        runner.eval("heard.join('|')").unwrap(),
+        r#""Uncaught Error: first""#
+    );
+    // ...but the observers (the debugger, native modules) hear both.
+    let mut texts = recorder.texts();
+    texts.sort_unstable();
+    assert_eq!(texts, ["Uncaught Error: first", "Uncaught Error: second"]);
+}
+
+#[test]
+fn a_listener_that_throws_a_primitive_is_located_at_the_throw() {
+    let recorder = Arc::new(Recorder::default());
+    let (mut runner, ..) = runner(sources(|_| None), &recorder);
+    runner
+        .eval(
+            "globalThis.lines = [];\n\
+             addEventListener('error', e => { lines.push(e.lineno); e.preventDefault(); });\n\
+             document.body.addEventListener('click', () => {\n\
+               throw 'primitive';\n\
+             });\n\
+             \n\
+             document.body.click();\n\
+             0",
+        )
+        .unwrap();
+    runner.run_ready().unwrap();
+    // Line 4 is the `throw`; line 7 is the `click()` that dispatched it.
+    assert_eq!(runner.eval("lines.join(',')").unwrap(), r#""4""#);
+    let seen = recorder.0.lock().unwrap();
+    assert_eq!((seen[0].2.as_str(), seen[0].3), ("Uncaught primitive", 4));
+}

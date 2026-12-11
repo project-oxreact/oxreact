@@ -3,20 +3,50 @@
 //! messages on a window-addressed channel. Iframes share their window's tree.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 
 pub use accesskit;
 use accesskit::{ActionRequest, NodeId, TreeId, TreeUpdate};
 
 use crate::{DocumentId, DocumentNode};
 
+/// A queued action does not keep its native session alive. The window owns
+/// the only strong reference, replacing it for each new activation.
+#[derive(Clone, Debug)]
+pub struct A11yActionToken(Weak<()>);
+
+impl A11yActionToken {
+    pub fn new(session: &Arc<()>) -> Self {
+        Self(Arc::downgrade(session))
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
+
+impl PartialEq for A11yActionToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 /// Main to document. Each initial-tree request starts a fresh window-local
 /// epoch, even if the adapter never sent a deactivation. Ignore a deactivation
 /// or action whose epoch is no longer active.
 #[derive(Clone, Debug, PartialEq)]
 pub enum A11yRequest {
-    Activate { epoch: u64 },
-    Deactivate { epoch: u64 },
-    Action { epoch: u64, request: ActionRequest },
+    Activate {
+        epoch: u64,
+    },
+    Deactivate {
+        epoch: u64,
+    },
+    Action {
+        epoch: u64,
+        session: A11yActionToken,
+        request: ActionRequest,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -340,7 +370,10 @@ mod tests {
         let first_id = ids.id_for(first).unwrap();
         let second_id = ids.id_for(second).unwrap();
 
+        let owner = Arc::new(());
+        let session = A11yActionToken::new(&owner);
         let request = std::thread::spawn(move || A11yRequest::Action {
+            session,
             epoch: 2,
             request: ActionRequest {
                 target_tree: TreeId::ROOT,
@@ -360,7 +393,10 @@ mod tests {
         })
         .join()
         .unwrap();
-        let A11yRequest::Action { epoch: 2, request } = request else {
+        let A11yRequest::Action {
+            epoch: 2, request, ..
+        } = request
+        else {
             panic!("expected an action for the active window epoch");
         };
         assert_eq!(

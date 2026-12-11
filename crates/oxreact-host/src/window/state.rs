@@ -126,6 +126,7 @@ impl WindowState {
         lease: super::context::Lease,
         window_state: crate::window_state::Tracker,
     ) -> Self {
+        let _ = threads.tasks.send(DocumentTask::WindowTitle(title.clone()));
         let size = window.inner_size();
         let scale = window.scale_factor();
         let mut state = Self {
@@ -264,6 +265,10 @@ impl WindowState {
             WindowOp::Focus => self.focus(),
             WindowOp::SetTitle(title) => {
                 self.window.set_title(&title);
+                let _ = self
+                    .threads
+                    .tasks
+                    .send(DocumentTask::WindowTitle(title.clone()));
                 self.title = title;
             }
             WindowOp::SetZoom(zoom) => {
@@ -669,6 +674,13 @@ impl WindowState {
             Request::AccessibilityDump(_) | Request::Eval { .. } | Request::QueryRect { .. } => {
                 control::dom_task(request, tasks, reply);
             }
+            Request::CrashSignal {} => control::send(reply, crate::crash_monitor::forced_fault()),
+            Request::CrashPanic {
+                thread: crate::crash::Thread::Render,
+            } => self.send(Command::CrashForTest),
+            Request::CrashPanic { thread } => {
+                control::send(reply, crate::crash::inject(thread, tasks))
+            }
             Request::MemorySample {} => self.send(Command::MemorySample(reply)),
             Request::Overlays { names } => {
                 control::send(
@@ -760,7 +772,7 @@ impl WindowState {
 
     pub(super) fn window_event(&mut self, event: WindowEvent) {
         if let Some(accessibility) = &mut self.accessibility {
-            accessibility.adapter.process_event(&self.window, &event);
+            accessibility.process_event(&self.window, &event);
         }
         if let WindowEvent::Ime(ime) = event {
             self.native_ime(ime);
@@ -840,7 +852,7 @@ impl WindowState {
 
     pub(super) fn accessibility_output(&mut self, output: super::accessibility::DocumentOutput) {
         if let Some(adapter) = &mut self.accessibility {
-            adapter.document_output(output);
+            adapter.document_output(&self.window, output);
         }
     }
 
@@ -848,7 +860,7 @@ impl WindowState {
         match update {
             WindowUpdate::Accessibility(request) => {
                 if let Some(adapter) = &mut self.accessibility {
-                    adapter.receive(request);
+                    adapter.receive(&self.window, request);
                 }
             }
             WindowUpdate::RequestRedraw(at) if !self.occluded => {

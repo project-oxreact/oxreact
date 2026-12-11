@@ -68,6 +68,11 @@ pub trait ScriptErrorObserver: Send + Sync {
 
     /// A promise reported as an unhandled rejection later got a handler.
     fn rejection_handled(&self, _scope: &mut PinScope<'_, '_>, _id: u64) {}
+
+    /// A reported rejection aged out of the set the runtime keeps for
+    /// `rejection_handled`, so it will never be announced as handled. Drop
+    /// whatever was kept for `id`. Called in the realm that reported it.
+    fn rejection_forgotten(&self, _scope: &mut PinScope<'_, '_>, _id: u64) {}
 }
 
 /// The observers shared by a document, its frames and its workers.
@@ -261,6 +266,30 @@ pub(crate) fn call_reporting<'s>(
         report_caught(scope, exception, message);
     }
     None
+}
+
+/// `host.callListener(function, receiver, event)`: calls an event listener and
+/// reports what it throws from here. A JavaScript `catch` runs after the frame
+/// that threw is gone, so a thrown primitive would be located at the dispatch;
+/// V8's message, taken at the throw, names the `throw` itself.
+pub(crate) fn call_listener<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _: v8::ReturnValue<'_>,
+) {
+    let Ok(function) = Local::<Function>::try_from(args.get(0)) else {
+        return;
+    };
+    let failure = {
+        v8::tc_scope!(let scope, scope);
+        if function.call(scope, args.get(1), &[args.get(2)]).is_some() {
+            return;
+        }
+        (scope.exception(), scope.message())
+    };
+    if let (Some(exception), message) = failure {
+        report_caught(scope, exception, message);
+    }
 }
 
 /// `host.locateError(error)`: `[filename, line, column, text]` for an error

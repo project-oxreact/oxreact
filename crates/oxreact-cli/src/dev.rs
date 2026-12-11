@@ -62,6 +62,9 @@ pub struct DevOptions {
     pub inspector: Option<DevInspector>,
     /// Developer overlays to start with: a comma list such as `layout,tiles`.
     pub debug_overlays: Option<String>,
+    /// Connect React DevTools' backend: `""` for 127.0.0.1:8097, or `PORT`,
+    /// `HOST` or `HOST:PORT`.
+    pub react_devtools: Option<String>,
     /// Start Vite, write the dev pack, and stop without launching the runtime.
     pub prepare_only: bool,
 }
@@ -123,6 +126,8 @@ struct DevNativeManifest {
 
 #[derive(Debug, Serialize)]
 struct DevPackManifest<'a> {
+    #[serde(rename = "crashReports", skip_serializing_if = "Option::is_none")]
+    crash_reports: Option<bool>,
     distribution: crate::distribution::AppIdentity,
     #[serde(skip_serializing_if = "Option::is_none")]
     shell: Option<&'a crate::config::shell::ShellConfig>,
@@ -189,6 +194,11 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         source,
     })?;
 
+    let devtools = match &options.react_devtools {
+        Some(value) => Some(react_devtools_prelude(&project.dir, value)?),
+        None => None,
+    };
+
     let launcher = find_dev_launcher(&project.dir)?;
     let mut vite = spawn_launcher(&launcher, &project, &work_dir, &host, port)?;
 
@@ -224,6 +234,7 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
         &pack_path,
         &html,
         DevPackInput {
+            crash_reports: project.raw.crash_reports,
             distribution: distribution.identity,
             shell: project.raw.shell.as_ref(),
             project: project_url.as_ref().map(url::Url::as_str),
@@ -238,10 +249,22 @@ pub fn run_dev(options: &DevOptions) -> Result<DevSummary, CliError> {
                 height,
                 ..project.pack_window()
             },
-            network_allow: project.raw.network.allow.clone(),
+            network_allow: project
+                .raw
+                .network
+                .allow
+                .iter()
+                .cloned()
+                .chain(devtools.iter().map(|(endpoint, _)| endpoint.origin()))
+                .collect(),
             native_modules: project.raw.native.modules.clone(),
-            prelude: match crate::native::preludes(&project.dir, &project.raw.preludes) {
-                Ok(prelude) => prelude,
+            // The DevTools backend runs first, then the app's own preludes.
+            preludes: match crate::native::preludes(&project.dir, &project.raw.preludes) {
+                Ok(app) => devtools
+                    .map(|(_, prelude)| prelude)
+                    .into_iter()
+                    .chain(app)
+                    .collect(),
                 Err(error) => {
                     stop(&mut vite);
                     return Err(error);
@@ -382,6 +405,29 @@ fn free_port(host: &str) -> Result<u16, CliError> {
         })?
         .port();
     Ok(port)
+}
+
+/// The endpoint and prelude for `--react-devtools`, checked before anything
+/// is started so a missing package or a bad value fails at once.
+fn react_devtools_prelude(
+    app_dir: &Path,
+    value: &str,
+) -> Result<(crate::react_devtools::Endpoint, crate::pack::Prelude), CliError> {
+    use crate::react_devtools::{Endpoint, find_backend, prelude};
+    let endpoint = Endpoint::parse(value)?;
+    let backend = find_backend(app_dir)?;
+    if let Some(warning) = backend.version_warning() {
+        eprintln!("{warning}");
+    }
+    if !endpoint.is_loopback() {
+        eprintln!(
+            "oxreact dev: React DevTools will connect to {}, which is not this machine. \
+             The frontend can read and change this app's state.",
+            endpoint.origin()
+        );
+    }
+    let prelude = prelude(&endpoint, &backend);
+    Ok((endpoint, prelude))
 }
 
 /// Finds `@oxreact/vite-plugin`'s long-running launcher.
@@ -540,6 +586,7 @@ fn read_launcher_report(work_dir: &Path) -> Result<LauncherReport, CliError> {
 }
 
 struct DevPackInput<'a> {
+    crash_reports: Option<bool>,
     distribution: crate::distribution::AppIdentity,
     shell: Option<&'a crate::config::shell::ShellConfig>,
     project: Option<&'a str>,
@@ -552,8 +599,9 @@ struct DevPackInput<'a> {
     window: crate::pack::PackWindow,
     network_allow: Vec<String>,
     native_modules: Vec<String>,
-    /// A classic script to run first, inlined into the dev document.
-    prelude: Option<crate::pack::Prelude>,
+    /// Classic scripts to run first, in order, each inlined into the dev
+    /// document as a script of its own so a directive in one stays a directive.
+    preludes: Vec<crate::pack::Prelude>,
     /// Normalized PNG window icon packed at `/__oxreact/icon.png`.
     window_icon_png: Option<Vec<u8>>,
 }
@@ -564,10 +612,14 @@ fn write_dev_pack(
     html: &str,
     input: DevPackInput<'_>,
 ) -> Result<PathBuf, CliError> {
-    let html = match &input.prelude {
-        Some(prelude) => crate::pack::inject_inline_prelude(html, &prelude.source),
-        None => html.to_owned(),
-    };
+    // Each goes first in `<head>`, so the last is injected first.
+    let html = input
+        .preludes
+        .iter()
+        .rev()
+        .fold(html.to_owned(), |html, prelude| {
+            crate::pack::inject_inline_prelude(&html, &prelude.source)
+        });
     let html = html.as_str();
     let compiled = compile_html_to_document_bin(html, PACK_ENTRY_HTML)?;
 
@@ -581,6 +633,7 @@ fn write_dev_pack(
     }
 
     let manifest = DevPackManifest {
+        crash_reports: input.crash_reports,
         distribution: input.distribution,
         shell: input.shell,
         version: 1,
@@ -687,6 +740,7 @@ mod tests {
 
     fn input<'a>(origin: &'a str, allow: Vec<String>) -> DevPackInput<'a> {
         DevPackInput {
+            crash_reports: None,
             distribution: crate::distribution::AppIdentity {
                 identifier: "org.example.counter".into(),
                 version: "1.2.3".into(),
@@ -708,7 +762,7 @@ mod tests {
             },
             network_allow: allow,
             native_modules: Vec::new(),
-            prelude: None,
+            preludes: Vec::new(),
             window_icon_png: None,
         }
     }
@@ -737,10 +791,10 @@ mod tests {
         let pack = dir.path().join("dev.oxpak");
         let mut with_native = input("http://127.0.0.1:5173", Vec::new());
         with_native.native_modules = vec!["demo".into()];
-        with_native.prelude = Some(crate::pack::Prelude {
+        with_native.preludes = vec![crate::pack::Prelude {
             path: "/__oxreact/prelude.js".into(),
             source: b"globalThis.shim = '</script>';".to_vec(),
-        });
+        }];
         write_dev_pack(
             &pack,
             "<html><head><script type=module src=/src/main.tsx></script></head></html>",
@@ -868,6 +922,28 @@ mod tests {
             serde_json::json!(["http://127.0.0.1:5173", "ws://127.0.0.1:5173"])
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_devtools_prelude_runs_before_the_apps_own_as_a_script_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("dev.oxpak");
+        let prelude = |source: &str| crate::pack::Prelude {
+            path: "/p.js".into(),
+            source: source.as_bytes().to_vec(),
+        };
+        let mut options = input("http://127.0.0.1:5173", Vec::new());
+        options.preludes = vec![prelude("devtools();"), prelude("\"use strict\"; app();")];
+        write_dev_pack(&pack, "<html><head></head></html>", options).unwrap();
+        let bytes = fs::read(&pack).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        // The app's directive would not be one inside the DevTools script.
+        assert!(
+            text.contains(
+                r#"<head><script>devtools();</script><script>"use strict"; app();</script></head>"#
+            ),
+            "{text}"
+        );
     }
 
     #[test]

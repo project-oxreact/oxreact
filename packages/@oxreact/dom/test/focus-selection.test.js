@@ -157,3 +157,27 @@ test("a script that selects inside an editing host focuses it", () => {
   selection.removeAllRanges();
   assert.equal(document.activeElement, host);
 });
+
+test("nested modal dialogs confine focus and restore it on close", () => {
+  const document = installDOM({});
+  const append = tag => document.body.appendChild(document.createElement(tag));
+  const outside = append("button");
+  const first = append("dialog");
+  const second = append("dialog");
+  const field = first.appendChild(document.createElement("input"));
+  assert.throws(() => document.createElement("dialog").showModal(), { name: "InvalidStateError" });
+  outside.focus();
+  first.showModal();
+  assert.equal(document.activeElement, field);
+  outside.focus();
+  assert.equal(document.activeElement, field);
+  second.showModal();
+  assert.equal(document.activeElement, second);
+  second.close("accepted");
+  assert.equal(second.returnValue, "accepted");
+  assert.equal(document.activeElement, field);
+  first.close();
+  assert.equal(document.activeElement, outside);
+  first.show();
+  assert.throws(() => first.showModal(), { name: "InvalidStateError" });
+});

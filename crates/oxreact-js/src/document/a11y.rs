@@ -29,6 +29,7 @@ struct WindowLayout {
 
 #[derive(Default)]
 pub(super) struct Accessibility {
+    title: Option<String>,
     ids: A11yNodeIds,
     epoch: Option<u64>,
     sequence: Option<u64>,
@@ -132,10 +133,10 @@ impl DocumentRunner<'_> {
         }
     }
 
-    /// Look up the target in the last published tree. The DOM action dispatcher
-    /// revalidates connectedness and state after any intervening JS mutations.
+    /// Validate the published capability against pending DOM and layout changes
+    /// in the target document and every embedding frame before dispatch.
     pub fn resolve_accessibility_action(
-        &self,
+        &mut self,
         epoch: u64,
         request: &ActionRequest,
     ) -> Option<A11yNode> {
@@ -148,7 +149,61 @@ impl DocumentRunner<'_> {
         {
             return None;
         }
-        state.ids.resolve(request.target_tree, request.target_node)
+        let target = state
+            .ids
+            .resolve(request.target_tree, request.target_node)?;
+        let A11yNode::Dom(mut owner) = target else {
+            return None;
+        };
+        let main = self.realm.document_id;
+        let menu = self.live_menu().map(|(_, id)| id);
+        let mut embedding = false;
+        loop {
+            let realm = std::iter::once(&mut self.realm)
+                .chain(&mut self.children)
+                .find(|r| r.document_id == owner.document)?;
+            let key = realm.key;
+            self.isolate.enter(realm, |scope, realm| {
+                if !realm.is_active(scope) {
+                    return None;
+                }
+                realm.layout(scope).ok()?;
+                with_bridge(scope, |bridge| {
+                    if embedding {
+                        bridge.engine.intersection_embedding(owner.node)?.viewport?;
+                    }
+                    if !bridge.engine.accessibility_dirty() {
+                        return Some(());
+                    }
+                    let mut current = A11yNodeIds::default();
+                    let tree = bridge
+                        .engine
+                        .accessibility_document(owner.document, &mut current)
+                        .ok()?;
+                    let (_, node) = tree.nodes.iter().find(|(id, _)| {
+                        current.resolve(TreeId::ROOT, *id) == Some(A11yNode::Dom(owner))
+                    })?;
+                    if !embedding {
+                        if !node.supports_action(request.action) {
+                            return None;
+                        }
+                        if let Some(ax::ActionData::SetTextSelection(selection)) = &request.data
+                            && ![selection.anchor, selection.focus]
+                                .iter()
+                                .all(|p| self.accessibility.ids.same_text_run(p.node, &current))
+                        {
+                            return None;
+                        }
+                    }
+                    Some(())
+                })
+            })?;
+            if owner.document == main || Some(owner.document) == menu {
+                return Some(target);
+            }
+            owner = self.isolate.frames.as_ref()?.accessibility_owner(key)?;
+            embedding = true;
+        }
     }
 
     /// Bind both native range endpoints to the same live editable target.
@@ -167,44 +222,22 @@ impl DocumentRunner<'_> {
         let A11yNode::Dom(owner) = self.resolve_accessibility_action(epoch, request)? else {
             return None;
         };
-        let realm = std::iter::once(&mut self.realm)
-            .chain(&mut self.children)
-            .find(|r| r.document_id == owner.document)?;
-        let valid = self.isolate.enter(realm, |scope, realm| {
-            if !realm.is_active(scope) {
-                return None;
-            }
-            realm.layout(scope).ok()?;
-            with_bridge(scope, |bridge| {
-                if !bridge.engine.accessibility_dirty() {
-                    return Some(true);
-                }
-                let mut current = A11yNodeIds::default();
-                let doc = bridge
-                    .engine
-                    .accessibility_document(owner.document, &mut current)
-                    .ok()?;
-                let supported = doc.nodes.iter().any(|(id, n)| {
-                    current.resolve(TreeId::ROOT, *id) == Some(A11yNode::Dom(owner))
-                        && n.supports_action(ax::Action::SetTextSelection)
-                });
-                Some(
-                    supported
-                        && [selection.anchor, selection.focus]
-                            .iter()
-                            .all(|p| self.accessibility.ids.same_text_run(p.node, &current)),
-                )
-            })
-        })?;
-        if !valid {
-            return None;
-        }
         let ids = &self.accessibility.ids;
         Some((
             owner,
             ids.text_offset(owner, selection.anchor)?,
             ids.text_offset(owner, selection.focus)?,
         ))
+    }
+
+    pub fn set_accessibility_title(&mut self, title: String) {
+        if self.accessibility.title.as_ref() != Some(&title) {
+            self.accessibility.title = Some(title);
+            self.accessibility.viewport = None;
+            if self.accessibility.requested() {
+                self.realm.demand.request_frame();
+            }
+        }
     }
 
     pub(super) fn request_accessibility_dump(&mut self, reply: DumpReply) {
@@ -323,6 +356,16 @@ impl DocumentRunner<'_> {
                     })
                 })
                 .map_err(DocumentError::Engine)?;
+            if key == app.0
+                && let Some(title) = self.accessibility.title.as_deref().or_else(|| {
+                    local
+                        .iter()
+                        .find(|(id, _)| *id == root)
+                        .and_then(|(_, n)| n.label())
+                })
+            {
+                window_node.set_label(title);
+            }
             if let Some(index) = owner_index {
                 let (_, owner): &mut (NodeId, Node) = &mut nodes[index];
                 owner.push_child(root);

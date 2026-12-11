@@ -88,15 +88,27 @@ function Find-Named($Root, $Name, $Type) {
 }
 $type = [System.Windows.Automation.ControlType]
 $proc = Get-Process -Id $FixturePid
-$window = Wait-For "fixture HWND" {
-    $proc.Refresh()
-    if ($proc.HasExited) { throw "Fixture exited" }
-    if ($proc.MainWindowHandle -ne [IntPtr]::Zero) { $element::FromHandle($proc.MainWindowHandle) }
+$byProcess = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $FixturePid)
+function Top-Level { $element::RootElement.FindAll($scope::Children, $byProcess) }
+# MainWindowHandle can describe a startup/helper window. Identify the fixture
+# by its live document and reacquire each candidate across provider activation.
+try {
+    $window = Wait-For "the fixture window with its Native accessibility heading" {
+        if ($proc.HasExited) { throw "Fixture exited" }
+        foreach ($top in (Top-Level)) {
+            if (Find-Named $top "Native accessibility" $type::Text) { return $top }
+        }
+    }
+} catch {
+    foreach ($top in (Top-Level)) {
+        $info = $top.Current
+        Write-Output "UIA candidate HWND=$($info.NativeWindowHandle) class=$($info.ClassName) framework=$($info.FrameworkId) name=$($info.Name)"
+    }
+    throw
 }
 function Control($Name, $Kind) { Wait-For $Name { Find-Named $window $Name $Kind } }
 function Invoke-Control($Node) { $Node.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
 
-$null = Control "Native accessibility" $type::Text
 $button = Control "Count 0" $type::Button
 $rectangle = $button.Current.BoundingRectangle
 if ($rectangle.IsEmpty -or $rectangle.Width -le 0 -or $rectangle.Height -le 0) { throw "Invalid button bounds" }
@@ -116,15 +128,13 @@ try {
     $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $value.SetValue("Robin")
     $null = Wait-For "edited value" { $value.Current.Value -eq "Robin" }
-    $text = $null
-    if ($field.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$text)) {
-        $range = $text.DocumentRange
-        if ($range.GetText(-1).TrimEnd() -ne "Robin") { throw "TextPattern returned the wrong field value" }
-        $range.MoveEndpointByRange("End", $range, "Start")
-        $null = $range.MoveEndpointByUnit("End", "Character", 2)
-        $range.Select()
-        $null = Wait-For "selected text" { $text.GetSelection()[0].GetText(-1) -eq "Ro" }
-    } else { Write-Output "TextPattern unavailable" }
+    $text = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    $range = $text.DocumentRange
+    if ($range.GetText(-1).TrimEnd() -ne "Robin") { throw "TextPattern returned the wrong field value" }
+    $range.MoveEndpointByRange("End", $range, "Start")
+    $null = $range.MoveEndpointByUnit("End", "Character", 2)
+    $range.Select()
+    $null = Wait-For "selected text" { $text.GetSelection()[0].GetText(-1) -eq "Ro" }
     $toggle = (Control "Announce changes" $type::CheckBox).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
     if ($toggle.Current.ToggleState -ne "On") { throw "Checkbox initially off" }
     $toggle.Toggle()
@@ -153,8 +163,6 @@ try {
     $menu = Control "Fixture" $type::MenuItem
     $menu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     # Win32 exposes an open popup menu as a separate desktop child.
-    $byProcess = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $FixturePid)
-    function Top-Level { $element::RootElement.FindAll($scope::Children, $byProcess) }
     $command = Wait-For "native Mark reviewed command" {
         foreach ($top in (Top-Level)) {
             $item = Find-Named $top "Mark reviewed" $type::MenuItem

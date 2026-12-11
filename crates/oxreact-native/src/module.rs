@@ -347,6 +347,25 @@ impl fmt::Debug for App {
 }
 
 impl App {
+    /// Local reports left by earlier runs of this app.
+    pub fn crash_reports(&self) -> &crate::crash::CrashReports {
+        crate::crash::current().unwrap_or_else(|| {
+            static EMPTY: std::sync::LazyLock<crate::crash::CrashReports> =
+                std::sync::LazyLock::new(|| {
+                    crate::crash::CrashReports::new(
+                        None,
+                        crate::crash::CrashApp {
+                            name: String::new(),
+                            identifier: String::new(),
+                            version: None,
+                        },
+                        std::time::Instant::now(),
+                    )
+                });
+            &EMPTY
+        })
+    }
+
     fn new() -> Self {
         let host = Arc::new(OnceLock::new());
         let primary = WindowSlot {
@@ -1307,13 +1326,23 @@ impl NativeDispatcher for Dispatcher {
         match entry.command.invoke(self.app.clone(), call.args) {
             Invocation::Blocking(run) => {
                 runtime.spawn_blocking(move || {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-                        .unwrap_or_else(|_| Self::error(format_args!("command {name:?} panicked")));
+                    let result = crate::crash::in_thread("native", || {
+                        crate::crash::caught(std::panic::AssertUnwindSafe(run))
+                    })
+                    .unwrap_or_else(|_| Self::error(format_args!("command {name:?} panicked")));
                     reply(result);
                 });
             }
             Invocation::Async(future) => {
-                let task = runtime.spawn(future);
+                let mut future = future;
+                let task = runtime.spawn(std::future::poll_fn(move |cx| {
+                    crate::crash::in_thread("native", || {
+                        crate::crash::caught(std::panic::AssertUnwindSafe(|| {
+                            future.as_mut().poll(cx)
+                        }))
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    })
+                }));
                 runtime.spawn(async move {
                     reply(task.await.unwrap_or_else(|_| {
                         Self::error(format_args!("command {name:?} panicked"))
@@ -1344,7 +1373,7 @@ impl NativeDispatcher for Dispatcher {
                 let mut handled = false;
                 for (name, handler) in &self.modules.shortcut_handlers {
                     if enabled.contains(name) {
-                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if crate::crash::caught(std::panic::AssertUnwindSafe(|| {
                             handler(&self.app, event)
                         }))
                         .is_ok()
@@ -1363,7 +1392,7 @@ impl NativeDispatcher for Dispatcher {
                 let mut handled = false;
                 for (name, handler) in &self.modules.tray_handlers {
                     if enabled.contains(name) {
-                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        match crate::crash::caught(std::panic::AssertUnwindSafe(|| {
                             handler(&self.app, event)
                         })) {
                             Ok(()) => handled = true,
@@ -1380,7 +1409,7 @@ impl NativeDispatcher for Dispatcher {
                 let mut handled = false;
                 for (name, handler) in &self.modules.notification_handlers {
                     if enabled.contains(name) {
-                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if crate::crash::caught(std::panic::AssertUnwindSafe(|| {
                             handler(&self.app, *event)
                         }))
                         .is_ok()
@@ -1400,7 +1429,7 @@ impl NativeDispatcher for Dispatcher {
         let mut handled = false;
         for (name, handler) in &self.modules.activation_handlers {
             if enabled.contains(name) {
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match crate::crash::caught(std::panic::AssertUnwindSafe(|| {
                     handler(&self.app, activation)
                 })) {
                     Ok(matched) => handled |= matched,
@@ -1423,7 +1452,7 @@ impl NativeDispatcher for Dispatcher {
         let id = id.to_owned();
         self.app.runtime().spawn_blocking(move || {
             for handler in handlers {
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&app, &id)))
+                if crate::crash::caught(std::panic::AssertUnwindSafe(|| handler(&app, &id)))
                     .is_err()
                 {
                     eprintln!("oxreact-native: a menu handler panicked on {id:?}");
@@ -1458,7 +1487,7 @@ impl NativeDispatcher for Dispatcher {
         let report = report.clone();
         self.app.runtime().spawn_blocking(move || {
             for handler in handlers {
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&app, &report)))
+                if crate::crash::caught(std::panic::AssertUnwindSafe(|| handler(&app, &report)))
                     .is_err()
                 {
                     eprintln!("oxreact-native: a script error handler panicked");

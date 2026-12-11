@@ -14,8 +14,10 @@ use crate::{ScriptError, ScriptErrorKind, ScriptErrorObserver, context_slots::Co
 pub(crate) struct ExceptionObserver;
 
 // Stored with the originating realm, which can disappear before a handler is added.
+// The runtime tracks a bounded number of reported rejections and says when it
+// drops one (`rejection_forgotten`), so this holds at most that many.
 #[derive(Default)]
-struct PendingRejections(BTreeMap<u64, u32>);
+pub(super) struct PendingRejections(pub(super) BTreeMap<u64, u32>);
 
 impl ScriptErrorObserver for ExceptionObserver {
     fn reported<'s>(&self, scope: &mut PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
@@ -57,6 +59,12 @@ impl ScriptErrorObserver for ExceptionObserver {
                 .unwrap()
                 .0
                 .insert(error.id, id);
+        }
+    }
+
+    fn rejection_forgotten(&self, scope: &mut PinScope<'_, '_>, id: u64) {
+        if let Some(pending) = scope.context_slot_mut::<PendingRejections>() {
+            pending.0.remove(&id);
         }
     }
 

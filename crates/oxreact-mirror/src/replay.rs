@@ -220,7 +220,9 @@ impl Document {
             ..
         } = changes;
         if let (Some(accumulated), Some(batch)) = (&mut self.accessibility, accessibility) {
+            let accumulated = &mut accumulated.changes;
             accumulated.nodes.extend(batch.nodes);
+            accumulated.released.extend(released.iter().copied());
             accumulated.rebuild_scope |= batch.rebuild_scope;
             accumulated.pending |= batch.pending;
             accumulated.outside_text_edit |= batch.outside_text_edit;
@@ -279,6 +281,16 @@ impl Document {
         for (slot, entry) in slots {
             let entry = match entry {
                 Slot::Live(dom) => {
+                    if let Some(tracking) = &mut self.accessibility {
+                        if dom
+                            .element()
+                            .is_some_and(super::Element::accessibility_name_candidate)
+                        {
+                            tracking.names.insert(dom.id);
+                        } else {
+                            tracking.names.remove(&dom.id);
+                        }
+                    }
                     if let Some(Slot::Live(node)) = self.slots.get_mut(&slot)
                         && node.id == dom.id
                     {
@@ -303,6 +315,9 @@ impl Document {
             self.slots.insert(slot, entry);
         }
         for id in &released {
+            if let Some(tracking) = &mut self.accessibility {
+                tracking.names.remove(id);
+            }
             self.snapshots.remove(id);
             self.selector_dirty.remove(id);
             self.selector_pending.remove(id);
@@ -1236,6 +1251,53 @@ mod tests {
         assert!(!doc.accessibility_changes().unwrap().pending);
         doc.set_accessibility_tracking(false);
         assert!(doc.accessibility_changes().is_none());
+    }
+
+    #[test]
+    fn indexed_name_sources_follow_committed_attributes_and_releases() {
+        let (mut doc, mut decoder) = setup();
+        let id = NodeId::from_raw(CHILD);
+        let create = [
+            (Opcode::DefineAtom, 1, "div".into(), 1),
+            (Opcode::DefineAtom, 2, "id".into(), 2),
+            (Opcode::CreateElement, CHILD, 1.into(), 0),
+        ];
+        flush(&mut doc, &mut decoder, &create).unwrap();
+        assert!(doc.accessibility_name_candidates().is_none());
+        doc.set_accessibility_tracking(true);
+        let remove = (Opcode::RemoveAttr, CHILD, 2.into(), 0);
+        let mut writer = BatchWriter::new();
+        writer
+            .record(Opcode::SetAttr, 0, CHILD, 2, "source")
+            .unwrap();
+        doc.apply_journal(&mut decoder, &writer.finish()[0])
+            .unwrap();
+        assert!(doc.accessibility_name_candidates().unwrap().contains(&id));
+        assert!(
+            flush(
+                &mut doc,
+                &mut decoder,
+                &[remove, (Opcode::Remove, ROOT, CHILD.into(), 0)]
+            )
+            .is_err()
+        );
+        assert!(doc.accessibility_name_candidates().unwrap().contains(&id));
+        flush(&mut doc, &mut decoder, &[remove]).unwrap();
+        assert!(doc.accessibility_name_candidates().unwrap().is_empty());
+        flush(
+            &mut doc,
+            &mut decoder,
+            &[(Opcode::Release, CHILD, 0.into(), 0)],
+        )
+        .unwrap();
+        assert!(
+            doc.take_accessibility_changes()
+                .unwrap()
+                .released
+                .contains(&id)
+        );
+        doc.set_accessibility_tracking(false);
+        assert!(doc.accessibility_name_candidates().is_none());
     }
 
     #[test]

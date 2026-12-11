@@ -153,6 +153,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         Some(&distribution),
         !options.no_installer,
         raw_cfg.updater.as_ref(),
+        raw_cfg.crash_reports,
     )?;
     let output = pack
         .output

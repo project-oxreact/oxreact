@@ -174,8 +174,10 @@ pub(crate) fn desktop_media(theme: Option<Theme>) -> MediaState {
 pub(crate) fn open_pack(path: &Path) -> Result<Pack, HostError> {
     let file = File::open(path)
         .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))?;
-    Pack::open_file(file)
-        .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))
+    let pack = Pack::open_file(file)
+        .map_err(|error| failure("PackError", format_args!("{}: {error}", path.display())))?;
+    crate::crash::configure(&pack)?;
+    Ok(pack)
 }
 
 fn v8_worker_count(available_cpus: usize) -> u32 {
@@ -188,6 +190,7 @@ pub(crate) fn initialize_v8() {
         let cpus = thread::available_parallelism().map_or(1, |n| n.get());
         let platform = v8::new_default_platform(v8_worker_count(cpus), false);
         v8::V8::initialize_platform(platform.make_shared());
+        oxreact_js::install_fatal_handler();
         v8::V8::initialize();
         oxreact_layout::configure_worker_pool(cpus);
     });
@@ -277,6 +280,15 @@ pub(crate) fn runner<'pack>(
         Some(window) => (window.location, Some(window.context), window.origins),
         None => (entry, None, Default::default()),
     };
+    oxreact_native::crash::set_window(
+        context
+            .as_ref()
+            .map_or(oxreact_types::host::AppWindowId::PRIMARY, |w| {
+                w.current().id()
+            })
+            .to_string(),
+        url.as_str(),
+    );
     let registry = origins.blobs.for_document(&url);
     let engine_registry = registry.clone();
     let resolver: Arc<oxreact_assets::BlobResolver> = Arc::new(move |url| {
@@ -422,7 +434,7 @@ pub(crate) fn run_packed(
         frame_demand,
     } = control;
     let stop_tasks = wake_tasks.clone();
-    let Some(initial) = InitialViewport::receive(&tasks) else {
+    let Some((initial, title)) = InitialViewport::receive_with_title(&tasks) else {
         shutdown.close();
         let _ = stop_tasks.send(DocumentTask::Shutdown);
         return Ok(());
@@ -517,6 +529,9 @@ pub(crate) fn run_packed(
         })) {
             runner.set_accessibility_sink(publish);
         }
+    }
+    if let Some(title) = title {
+        runner.set_accessibility_title(title);
     }
     runner.set_network_wakeup(wake_tasks);
     if let Err(error) = runner.frame(initial.tick) {
@@ -710,6 +725,274 @@ mod tests {
     }
 
     #[test]
+    fn title_only_updates_rename_the_window_and_survive_reactivation() {
+        use oxreact_types::a11y::accesskit::Role;
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (send, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| send.send(update).unwrap());
+        runner.eval("document.title='Document title'").unwrap();
+        runner.set_accessibility_title("Native window".into());
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let full = updates.try_recv().unwrap().update;
+        let label = |role| {
+            full.nodes
+                .iter()
+                .find(|(_, n)| n.role() == role)
+                .unwrap()
+                .1
+                .label()
+        };
+        assert_eq!(label(Role::RootWebArea), Some("Document title"));
+        assert_eq!(label(Role::Window), Some("Native window"));
+        runner.set_accessibility_title("Renamed".into());
+        runner.frame(tick).unwrap();
+        let delta = updates.try_recv().unwrap().update;
+        assert_eq!(delta.nodes.len(), 1);
+        assert_eq!(delta.nodes[0].1.label(), Some("Renamed"));
+        runner.deactivate_accessibility(1);
+        runner.activate_accessibility(2);
+        runner.frame(tick).unwrap();
+        assert!(
+            updates
+                .try_recv()
+                .unwrap()
+                .update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Window && n.label() == Some("Renamed"))
+        );
+    }
+
+    #[test]
+    fn actions_recheck_connected_targets_and_frame_owners_before_publication() {
+        use oxreact_types::a11y::accesskit::{Action, ActionRequest, TreeId};
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, rx) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const f=document.body.appendChild(document.createElement('iframe')); const d=f.contentDocument; const b=d.body.appendChild(d.createElement('div')); b.setAttribute('role','button'); b.setAttribute('aria-label','Child')").unwrap();
+        runner.activate_accessibility(5);
+        runner.frame(tick).unwrap();
+        let full = rx.recv().unwrap();
+        let id = full
+            .update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Child"))
+            .unwrap()
+            .0;
+        let click = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None,
+        };
+        for (script, exposed) in [
+            ("f.style.display='none'", false),
+            ("f.style.display='block'", true),
+            ("b.setAttribute('role','group')", false),
+            ("b.setAttribute('role','button')", true),
+            ("b.setAttribute('aria-hidden','true')", false),
+            ("b.removeAttribute('aria-hidden')", true),
+            (
+                "const dialog=document.body.appendChild(document.createElement('dialog')); dialog.showModal()",
+                false,
+            ),
+            ("dialog.close()", true),
+            ("f.remove()", false),
+        ] {
+            runner.eval(script).unwrap();
+            assert_eq!(
+                runner.resolve_accessibility_action(5, &click).is_some(),
+                exposed,
+                "{script}"
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_queued_click_cannot_run_after_its_native_session_ends() {
+        use oxreact_types::a11y::{
+            A11yActionToken, A11yRequest,
+            accesskit::{Action, ActionRequest, TreeId},
+        };
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("let clicks=0; const b=document.body.appendChild(document.createElement('button')); b.onclick=()=>clicks++; b.focus()").unwrap();
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let tree = updates.try_recv().unwrap().update;
+        let session = Arc::new(());
+        let (tasks, incoming) = mpsc::channel();
+        tasks
+            .send(DocumentTask::Accessibility(A11yRequest::Action {
+                session: A11yActionToken::new(&session),
+                epoch: 1,
+                request: ActionRequest {
+                    target_tree: TreeId::ROOT,
+                    target_node: tree.focus,
+                    action: Action::Click,
+                    data: None,
+                },
+            }))
+            .unwrap();
+        // V8 is busy. The native session ends with its click still first in the queue.
+        drop(session);
+        tasks
+            .send(DocumentTask::Accessibility(A11yRequest::Deactivate {
+                epoch: 1,
+            }))
+            .unwrap();
+        let (reply, count) = mpsc::channel();
+        tasks
+            .send(DocumentTask::Eval {
+                script: "clicks".into(),
+                reply,
+            })
+            .unwrap();
+        drop(tasks);
+        runner.run(incoming, |_| {}).unwrap();
+        assert_eq!(count.try_recv().unwrap().unwrap(), "0");
+    }
+
+    #[test]
+    fn native_value_and_focus_reach_the_provider_while_presentation_is_stalled() {
+        use oxreact_types::a11y::{
+            A11yRequest,
+            accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
+        };
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, updates) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const field = document.body.appendChild(document.createElement('input')); field.value='Ada'").unwrap();
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let full = updates.try_recv().unwrap().update;
+        let (field, _) = full
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::TextInput)
+            .unwrap();
+        let session = Arc::new(());
+        let (tasks, incoming) = mpsc::channel();
+        for (action, data) in [
+            (Action::Focus, None),
+            (Action::SetValue, Some(ActionData::Value("Robin".into()))),
+        ] {
+            tasks
+                .send(DocumentTask::Accessibility(A11yRequest::Action {
+                    session: oxreact_types::a11y::A11yActionToken::new(&session),
+                    epoch: 1,
+                    request: ActionRequest {
+                        action,
+                        data,
+                        target_tree: TreeId::ROOT,
+                        target_node: *field,
+                    },
+                }))
+                .unwrap();
+        }
+        let (reply, value) = mpsc::channel();
+        tasks
+            .send(DocumentTask::Eval {
+                script: "field.value".into(),
+                reply,
+            })
+            .unwrap();
+        drop(tasks);
+        runner
+            .run(incoming, |_| panic!("unexpected renderer tick"))
+            .unwrap();
+        assert_eq!(value.try_recv().unwrap().unwrap(), r#""Robin""#);
+        let delta = updates
+            .try_recv()
+            .expect("UIA readback needs a published delta");
+        assert!(delta.follows(1, Some(0)));
+        assert_eq!(delta.update.focus, *field);
+        assert!(
+            delta
+                .update
+                .nodes
+                .iter()
+                .any(|(id, node)| id == field && node.value() == Some("Robin"))
+        );
+    }
+
+    #[test]
+    fn queued_native_selection_preserves_backward_endpoints_and_rejects_old_ranges() {
+        use oxreact_types::a11y::{
+            A11yRequest,
+            accesskit::{Action, ActionData, ActionRequest, TreeId},
+        };
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, rx) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const field = document.body.appendChild(document.createElement('textarea')); field.value='A😀'; field.focus(); field.setSelectionRange(1,3,'backward')").unwrap();
+        runner.activate_accessibility(12);
+        runner.frame(tick).unwrap();
+        let tree = rx.recv().unwrap().update;
+        let (_, field) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let request = ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: tree.focus,
+            data: Some(ActionData::SetTextSelection(
+                *field.text_selection().unwrap(),
+            )),
+        };
+        runner.eval("field.setSelectionRange(0,0)").unwrap();
+        let (tasks, incoming) = mpsc::channel();
+        let (reply, replies) = mpsc::channel();
+        let session = Arc::new(());
+        let select = |epoch| {
+            tasks
+                .send(DocumentTask::Accessibility(A11yRequest::Action {
+                    session: oxreact_types::a11y::A11yActionToken::new(&session),
+                    epoch,
+                    request: request.clone(),
+                }))
+                .unwrap()
+        };
+        let read = || {
+            tasks
+                .send(DocumentTask::Eval {
+                    script: "[field.selectionStart, field.selectionEnd, field.selectionDirection]"
+                        .into(),
+                    reply: reply.clone(),
+                })
+                .unwrap()
+        };
+        select(11);
+        read();
+        select(12);
+        read();
+        tasks
+            .send(DocumentTask::Eval {
+                script: "field.value='edited'".into(),
+                reply: mpsc::channel().0,
+            })
+            .unwrap();
+        select(12);
+        read();
+        drop(tasks);
+        runner.run(incoming, |_| {}).unwrap();
+        for expected in [
+            r#"[0,0,"forward"]"#,
+            r#"[1,3,"backward"]"#,
+            r#"[6,6,"forward"]"#,
+        ] {
+            assert_eq!(replies.recv().unwrap().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn native_selection_checks_the_field_after_an_intervening_dom_edit() {
         use oxreact_types::a11y::accesskit::{Action, ActionData, ActionRequest, TreeId};
         let pack = fixture_pack();
@@ -737,6 +1020,39 @@ mod tests {
         assert!(
             runner
                 .resolve_accessibility_selection(12, &request)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn native_selection_rejects_an_endpoint_after_line_reflow() {
+        use oxreact_types::a11y::accesskit::{Action, ActionData, ActionRequest, TreeId};
+        let pack = fixture_pack();
+        let (_services, mut runner, _, tick) = test_runner(&pack, FrameDemand::default());
+        let (tx, rx) = mpsc::channel();
+        runner.set_accessibility_sink(move |update| tx.send(update).unwrap());
+        runner.eval("const f=document.body.appendChild(document.createElement('textarea')); f.style.width='260px'; f.value='one two three four five six seven'; f.focus(); f.setSelectionRange(4,22,'backward')").unwrap();
+        runner.activate_accessibility(1);
+        runner.frame(tick).unwrap();
+        let tree = rx.recv().unwrap().update;
+        let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let request = ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: node.0,
+            data: Some(ActionData::SetTextSelection(
+                *node.1.text_selection().unwrap(),
+            )),
+        };
+        assert!(
+            runner
+                .resolve_accessibility_selection(1, &request)
+                .is_some()
+        );
+        runner.eval("f.style.width='45px'").unwrap();
+        assert!(
+            runner
+                .resolve_accessibility_selection(1, &request)
                 .is_none()
         );
     }
@@ -776,8 +1092,9 @@ mod tests {
                 .iter()
                 .filter(|(_, node)| node.role() == oxreact_types::a11y::accesskit::Role::TextRun)
                 .count();
+            let bytes = serde_json::to_vec(&update.update).unwrap().len();
             eprintln!(
-                "accessibility operation={operation} frame={} frame_to_sink_us={} emitted={} emitted_runs={runs}",
+                "accessibility operation={operation} frame={} frame_to_sink_us={} emitted={} emitted_runs={runs} update_json_bytes={bytes}",
                 tick.sequence,
                 published.duration_since(start).as_micros(),
                 nodes.len()

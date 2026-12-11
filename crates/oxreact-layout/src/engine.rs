@@ -992,6 +992,7 @@ impl DocumentEngine for StaticDocument<'_> {
     ) -> Result<oxreact_types::a11y::AccessibleDocument, EngineError> {
         self.document.set_accessibility_tracking(true);
         let mut cache = self.accessibility.take().unwrap_or_default();
+        cache.semantics.measure_timings = self.measure_timings;
         let changes = self
             .document
             .take_accessibility_changes()

@@ -12,9 +12,12 @@ publish.workspace = true
 oxreact-cli = { version = "=0.5.2", path = "../oxreact-cli" }
 
 [dependencies]
+crash-handler = "=0.8.1"
+minidumper = "=0.11.0"
+rayon = "1.12"
 accesskit.workspace = true
 accesskit_winit = { version = "=0.34.3", default-features = false, features = ["rwh_06", "accesskit_unix", "tokio"] }
-oxreact-native = { version = "=0.5.2", path = "../oxreact-native", default-features = false, features = ["io-runtime"] }
+oxreact-native = { version = "=0.5.2", path = "../oxreact-native", default-features = false, features = ["io-runtime","crash-reports"] }
 arboard.workspace = true
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
@@ -94,6 +97,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+# Canonical payload size for the opt-in accessibility publication benchmark.
+accesskit = { workspace = true, features = ["serde"] }
 
 # The Wayland IME test drives a compositor over a Unix socket.
 [target.'cfg(unix)'.dev-dependencies]

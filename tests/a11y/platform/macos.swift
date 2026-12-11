@@ -89,31 +89,59 @@ func inspect(_ pid: pid_t) throws {
     }
 
     let field = try control(kAXTextFieldRole, "Display name")
-    func focus(_ element: AXUIElement) throws {
-        try check(AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue), "set focus")
-        _ = try waitFor("focus readback") { (attribute(element, kAXFocusedAttribute) as? Bool) == true ? true : nil }
+    func focus(_ element: AXUIElement, _ id: String) throws {
+        func snapshot() -> String {
+            func same(_ key: String, _ target: AXUIElement) -> Bool {
+                guard let value = attribute(app, key) else { return false }
+                return CFEqual(value, target)
+            }
+            var focused: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, kAXFocusedAttribute as CFString, &focused)
+            let active = NSRunningApplication(processIdentifier: pid)?.isActive
+            let key = same(kAXFocusedWindowAttribute, main)
+            let current = same(kAXFocusedUIElementAttribute, element)
+            let title = attribute(main, kAXTitleAttribute) as? String
+            return "appActive=\(String(describing: active)) focusedWindow=\(key) " +
+                   "focusedUIElement=\(current) AXFocused=\(String(describing: focused)) " +
+                   "AXError=\(status.rawValue) windowTitle=\(title ?? "unavailable")"
+        }
+        print("Request focus on \(id), \(snapshot())")
+        try check(AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue), "set focus on \(id)")
+        do {
+            _ = try waitFor("focus readback on \(id)") { () -> Bool? in
+                guard (attribute(element, kAXFocusedAttribute) as? Bool) == true,
+                      let current = attribute(app, kAXFocusedUIElementAttribute) else { return nil }
+                return CFEqual(current, element) ? true : nil
+            }
+        } catch {
+            throw Failure("\(error); \(snapshot())")
+        }
     }
-    try focus(field)
-    try focus(button)
+    try focus(field, "name")
+    try focus(button, "counter")
+    guard (attribute(field, kAXFocusedAttribute) as? Bool) == false else {
+        throw Failure("Display name still reports focus after the button took focus")
+    }
     _ = try waitFor("AX focus notification") { events.focused ? true : nil }
     try press(button)
     _ = try control(kAXButtonRole, "Count 1")
-    try focus(field)
+    try focus(field, "name")
     if try settable(field, kAXValueAttribute) {
         try check(AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "Robin" as CFString), "set AXValue")
         _ = try waitFor("edited value") { attribute(field, kAXValueAttribute) as? String == "Robin" ? true : nil }
     } else { print("AXValue is read-only on this provider") }
-    if try settable(field, kAXSelectedTextRangeAttribute) {
-        var range = CFRange(location: 0, length: 2)
-        guard let value = AXValueCreate(.cfRange, &range) else { throw Failure("Cannot create AX text range") }
-        try check(AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value), "set selection")
-        _ = try waitFor("selected range") { () -> Bool? in
-            guard let raw = attribute(field, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID()
-                else { return nil }
-            var actual = CFRange()
-            return AXValueGetValue(raw as! AXValue, .cfRange, &actual) && actual.location == 0 && actual.length == 2 ? true : nil
-        }
-    } else { print("AXSelectedTextRange is read-only on this provider") }
+    guard try settable(field, kAXSelectedTextRangeAttribute) else {
+        throw Failure("Display name has no settable AXSelectedTextRange")
+    }
+    var range = CFRange(location: 0, length: 2)
+    guard let value = AXValueCreate(.cfRange, &range) else { throw Failure("Cannot create AX text range") }
+    try check(AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value), "set selection")
+    _ = try waitFor("selected range") { () -> Bool? in
+        guard let raw = attribute(field, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID()
+            else { return nil }
+        var actual = CFRange()
+        return AXValueGetValue(raw as! AXValue, .cfRange, &actual) && actual.location == 0 && actual.length == 2 ? true : nil
+    }
     let toggle = try control(kAXCheckBoxRole, "Announce changes")
     guard (attribute(toggle, kAXValueAttribute) as? NSNumber)?.boolValue == true else { throw Failure("Checkbox initially off") }
     try press(toggle)

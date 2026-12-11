@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
 use accesskit_winit::Adapter;
-use oxreact_types::a11y::{A11yRequest, A11yUpdate};
-use winit::{event_loop::ActiveEventLoop, window::Window};
+use oxreact_types::a11y::{A11yActionToken, A11yRequest, A11yUpdate};
+use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
 pub(super) enum DocumentOutput {
     Ready(oxreact_types::host::AccessibilityReceiver),
@@ -14,7 +14,8 @@ pub(super) enum DocumentOutput {
 }
 
 pub(super) struct WindowAdapter {
-    pub(super) adapter: Adapter,
+    adapter: Adapter,
+    trace: bool,
     handlers: Handlers,
     document: DocumentConnection,
 }
@@ -104,23 +105,95 @@ impl WindowAdapter {
         let handlers = Handlers::new(dispatch);
         Self {
             adapter: handlers.attach(events, window),
+            trace: std::env::var_os("OXREACT_ENGINE_TIMINGS").is_some_and(|v| v == "1"),
             handlers,
             document: Default::default(),
         }
     }
 
-    pub(super) fn receive(&mut self, request: A11yRequest) {
+    pub(super) fn process_event(&mut self, window: &Window, event: &WindowEvent) {
+        if self.trace
+            && let WindowEvent::Focused(focused) = event
+        {
+            eprintln!(
+                "oxreact-accessibility host window={:?} focus event={focused}",
+                window.id()
+            );
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(event, WindowEvent::Focused(_)) {
+            self.sync_appkit_focus(window);
+            return;
+        }
+        self.adapter.process_event(window, event);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_appkit_focus(&mut self, window: &Window) {
+        // winit queues an initial Focused(false). By delivery, our Metal
+        // window may already be key. AppKit's isKeyWindow is authoritative.
+        let focused = window.has_focus();
+        if self.trace {
+            eprintln!(
+                "oxreact-accessibility host window={:?} AppKit key={focused}",
+                window.id()
+            );
+        }
+        self.adapter
+            .process_event(window, &WindowEvent::Focused(focused));
+    }
+
+    pub(super) fn receive(&mut self, window: &Window, request: A11yRequest) {
+        // Seed AccessKit's placeholder with the current window focus before
+        // the document publishes its first tree, including for a late client.
+        #[cfg(target_os = "macos")]
+        if matches!(request, A11yRequest::Activate { .. }) {
+            self.sync_appkit_focus(window);
+        }
+        if self.trace {
+            let id = window.id();
+            let focused = window.has_focus();
+            match &request {
+                A11yRequest::Activate { epoch } => {
+                    eprintln!(
+                        "oxreact-accessibility host window={id:?} activate epoch={epoch} focused={focused}"
+                    );
+                }
+                A11yRequest::Action { epoch, request, .. } => {
+                    // Avoid logging field values and other action payloads.
+                    eprintln!(
+                        "oxreact-accessibility host window={id:?} action={:?} target={:?} epoch={epoch} focused={focused}",
+                        request.action, request.target_node
+                    );
+                }
+                A11yRequest::Deactivate { .. } => {}
+            }
+        }
         self.document.forward(self.handlers.active_epoch(), request);
     }
 
-    pub(super) fn document_output(&mut self, output: DocumentOutput) {
+    pub(super) fn document_output(&mut self, window: &Window, output: DocumentOutput) {
         match output {
             DocumentOutput::Ready(receive) => {
+                if self.trace {
+                    eprintln!(
+                        "oxreact-accessibility host window={:?} document connected",
+                        window.id()
+                    );
+                }
                 self.document.connect(self.handlers.active_epoch(), receive)
             }
             DocumentOutput::Tree(update) => {
+                let epoch = update.epoch;
+                let sequence = update.sequence;
                 self.document.apply(&self.handlers, *update, |tree| {
-                    self.adapter.update_if_active(|| tree)
+                    self.adapter.update_if_active(|| {
+                        if self.trace {
+                            eprintln!("oxreact-accessibility adapter window={:?} epoch={epoch} sequence={sequence} focus={:?} nodes={}",
+                                window.id(), tree.focus, tree.nodes.len());
+                        }
+                        tree
+                    })
                 });
             }
         }
@@ -137,7 +210,7 @@ impl Drop for WindowAdapter {
 
 struct Lifetime {
     epoch: u64,
-    active: bool,
+    session: Option<Arc<()>>,
     dispatch: Box<dyn Fn(A11yRequest) + Send + Sync>,
 }
 
@@ -157,7 +230,7 @@ impl Handlers {
         Self(Arc::new(Shared {
             lifetime: Mutex::new(Some(Lifetime {
                 epoch: 0,
-                active: false,
+                session: None,
                 dispatch: Box::new(dispatch),
             })),
             publication: Mutex::default(),
@@ -177,7 +250,7 @@ impl Handlers {
             .epoch
             .checked_add(1)
             .expect("accessibility epochs exhausted");
-        lifetime.active = true;
+        lifetime.session = Some(Arc::new(()));
         (lifetime.dispatch)(A11yRequest::Activate {
             epoch: lifetime.epoch,
         });
@@ -189,13 +262,13 @@ impl Handlers {
             .lock()
             .unwrap()
             .as_ref()
-            .filter(|l| l.active)
+            .filter(|l| l.session.is_some())
             .map(|l| l.epoch)
     }
 
     pub(super) fn request_full(&self, epoch: u64) {
         if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_mut()
-            && lifetime.active
+            && lifetime.session.is_some()
             && lifetime.epoch == epoch
         {
             Self::activate(lifetime);
@@ -224,9 +297,10 @@ impl ActivationHandler for Handlers {
 impl ActionHandler for Handlers {
     fn do_action(&mut self, request: ActionRequest) {
         if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_ref()
-            && lifetime.active
+            && let Some(session) = &lifetime.session
         {
             (lifetime.dispatch)(A11yRequest::Action {
+                session: A11yActionToken::new(session),
                 epoch: lifetime.epoch,
                 request,
             });
@@ -238,9 +312,8 @@ impl DeactivationHandler for Handlers {
     fn deactivate_accessibility(&mut self) {
         let _publication = self.0.publication.lock().unwrap();
         if let Some(lifetime) = self.0.lifetime.lock().unwrap().as_mut()
-            && lifetime.active
+            && lifetime.session.take().is_some()
         {
-            lifetime.active = false;
             (lifetime.dispatch)(A11yRequest::Deactivate {
                 epoch: lifetime.epoch,
             });

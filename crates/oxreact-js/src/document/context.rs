@@ -52,7 +52,7 @@ pub(super) struct DocumentIsolate<'engine> {
 
 impl<'engine> DocumentIsolate<'engine> {
     pub(super) fn new() -> Self {
-        let mut v8 = v8::Isolate::new(crate::isolate_params());
+        let mut v8 = crate::crash::new_isolate(crate::isolate_params());
         crate::errors::install_isolate(&mut v8);
         Self {
             v8,

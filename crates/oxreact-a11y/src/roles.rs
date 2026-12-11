@@ -3,7 +3,7 @@
 use oxreact_mirror::Document;
 use oxreact_types::{NodeId, a11y::accesskit::Role};
 
-pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
+fn explicit_role(doc: &Document, id: NodeId) -> Option<Role> {
     let attr = |name| doc.attribute_str(id, name);
     for token in attr("role").unwrap_or_default().split_ascii_whitespace() {
         let role = match token.to_ascii_lowercase().as_str() {
@@ -87,11 +87,20 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
             "columnheader" => Role::ColumnHeader,
             "rowheader" => Role::RowHeader,
             "tree" => Role::Tree,
+            "treegrid" => Role::TreeGrid,
             "treeitem" => Role::TreeItem,
             _ => continue,
         };
+        return Some(role);
+    }
+    None
+}
+
+pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
+    if let Some(role) = explicit_role(doc, id) {
         return role;
     }
+    let attr = |name| doc.attribute_str(id, name);
     let named = || {
         attr("aria-label").is_some() || attr("aria-labelledby").is_some() || attr("title").is_some()
     };
@@ -126,7 +135,14 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
         "img" if attr("alt") == Some("") && !named() && !focusable(doc, id) => Role::Unknown,
         "img" => Role::Image,
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Role::Heading,
-        "ul" | "ol" => Role::List,
+        "ul" | "ol" | "menu" => Role::List,
+        "li" if doc.flat_parent(id).is_some_and(|parent| {
+            matches!(doc.html_element(parent), Some("ul" | "ol" | "menu"))
+                && role(doc, parent) != Role::List
+        }) =>
+        {
+            Role::Unknown
+        }
         "li" => Role::ListItem,
         "p" => Role::Paragraph,
         "main" => Role::Main,
@@ -156,11 +172,39 @@ pub(crate) fn role(doc: &Document, id: NodeId) -> Role {
         "iframe" => Role::Iframe,
         "canvas" => Role::Canvas,
         "table" => Role::Table,
-        "thead" | "tbody" | "tfoot" => Role::RowGroup,
-        "tr" => Role::Row,
-        "td" => Role::Cell,
-        "th" if attr("scope") == Some("row") => Role::RowHeader,
-        "th" => Role::ColumnHeader,
+        tag @ ("thead" | "tbody" | "tfoot" | "tr" | "td" | "th") => {
+            let mut table = None;
+            let mut row = false;
+            for parent in std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n)) {
+                let native = match doc.html_element(parent) {
+                    Some("table") => Some(Role::Table),
+                    Some("tr") => Some(Role::Row),
+                    Some("thead" | "tbody" | "tfoot") => Some(Role::RowGroup),
+                    _ => None,
+                };
+                match explicit_role(doc, parent).or(native) {
+                    Some(role @ (Role::Table | Role::Grid | Role::TreeGrid)) => {
+                        table = Some(role);
+                        break;
+                    }
+                    Some(Role::Row) => row = true,
+                    Some(Role::RowGroup) | None => {}
+                    _ => return Role::GenericContainer,
+                }
+            }
+            let Some(table) = table else {
+                return Role::GenericContainer;
+            };
+            match tag {
+                "tr" => Role::Row,
+                "td" | "th" if !row => Role::GenericContainer,
+                "td" if matches!(table, Role::Grid | Role::TreeGrid) => Role::GridCell,
+                "td" => Role::Cell,
+                "th" if attr("scope") == Some("row") => Role::RowHeader,
+                "th" => Role::ColumnHeader,
+                _ => Role::RowGroup,
+            }
+        }
         "caption" => Role::Caption,
         _ if doc.is_svg_root(id) => Role::SvgRoot,
         _ => Role::GenericContainer,

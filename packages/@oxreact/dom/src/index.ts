@@ -3,7 +3,7 @@
 export {
   bootstrapDocument, createDocument, dispatchImageResult, dispatchWindowState, finishDocumentStartup, flushDocument, focusedFrameDocument, hasPendingRecords, installCSSOM, installDocumentBindings, installFrames, frameWriter, retireFrameDocument, installDOM, notifyWindowResize, runFocusFixup, Node, Element, CharacterData, Text, Comment,
   Document, XMLDocument, DOMParser, DocumentFragment, DocumentType, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLBRElement,
-  HTMLSelectElement, HTMLOptionElement, HTMLButtonElement, HTMLFormElement, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement,
+  HTMLSelectElement, HTMLOptionElement, HTMLButtonElement, HTMLDialogElement, HTMLFormElement, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement,
   HTMLTemplateElement, HTMLSlotElement, ShadowRoot,
 } from "./document.js";
 // Registers per-tag element interfaces with document.js, so it loads after it.

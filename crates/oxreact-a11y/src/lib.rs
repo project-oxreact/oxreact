@@ -138,7 +138,9 @@ fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url:
     if let Some(v @ ("true" | "false")) = attr("aria-expanded") {
         node.set_expanded(v == "true");
     }
-    if attr_true(doc, id, "aria-modal") {
+    if matches!(role, Role::Dialog | Role::AlertDialog)
+        && (attr_true(doc, id, "aria-modal") || has(ElementState::MODAL))
+    {
         node.set_modal();
     }
     if attr("required").is_some() || attr_true(doc, id, "aria-required") {
@@ -231,17 +233,27 @@ pub fn build(
             .ok_or_else(|| EngineError::Resource("accessibility node IDs exhausted".into()))
     };
     let root = allocate(doc.root())?;
-    if let Some(cache) = cache.as_deref_mut() {
-        // Structural edits may have detached an entire scope.
-        cache.begin_pass();
-    }
-    let names = Names::index(doc, |id| {
-        if let Some(cache) = cache.as_deref_mut() {
+    let scan_start = cache
+        .as_ref()
+        .is_some_and(|c| c.measure_timings)
+        .then(std::time::Instant::now);
+    let initial = cache
+        .as_deref_mut()
+        .is_some_and(|cache| cache.refresh_styles(doc));
+    let sparse = cache.is_some() && !initial;
+    let names = Names::index(doc, sparse, |id| {
+        if initial && let Some(cache) = cache.as_deref_mut() {
             cache.sample_style(doc, id);
         }
     });
     if let Some(cache) = cache.as_deref_mut() {
         cache.invalidate(doc);
+    }
+    if let Some(start) = scan_start {
+        eprintln!(
+            "oxreact-accessibility index_and_invalidation_us={}",
+            start.elapsed().as_micros()
+        );
     }
     let mut web = Node::new(Role::RootWebArea);
     if !names.title.is_empty() {
@@ -249,8 +261,19 @@ pub fn build(
     }
     let mut nodes = vec![(root, web)];
     let mut exposed = std::collections::BTreeMap::new();
-    let mut stack: Vec<_> = doc
-        .flat_children(doc.root())
+    let roots = match names.modal {
+        Some(id)
+            if std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n)).any(|n| {
+                doc.computed_style(n)
+                    .is_some_and(|s| s.get_display().is_none())
+            }) =>
+        {
+            vec![]
+        }
+        Some(id) => vec![id],
+        None => doc.flat_children(doc.root()).into_owned(),
+    };
+    let mut stack: Vec<_> = roots
         .iter()
         .rev()
         .map(|&id| (id, 0, true, properties::LiveContext::default()))
@@ -278,6 +301,13 @@ pub fn build(
             })
         } else if doc.html_element(id).is_some() || doc.is_svg_root(id) {
             Some(if let Some(cache) = cache.as_deref_mut() {
+                if cache
+                    .properties
+                    .get(&id)
+                    .is_some_and(|node| node.role() != role)
+                {
+                    cache.properties.remove(&id);
+                }
                 cache
                     .properties
                     .entry(id)
@@ -437,6 +467,51 @@ pub fn build(
             nodes[old_parent].1.set_children(children);
             nodes[index].1.push_child(owned);
             parents.insert(owned, index);
+        }
+    }
+    // Resolve required ARIA contexts after ownership has established the
+    // accessible parent. Generic wrappers are transparent to this lookup.
+    for (&id, &(ax_id, index)) in &exposed {
+        let role = nodes[index].1.role();
+        if !matches!(role, Role::ListItem | Role::ListBoxOption | Role::TreeItem)
+            || doc.attribute_str(id, "role").is_none()
+            || matches!(
+                (doc.html_element(id), role),
+                (Some("li"), Role::ListItem) | (Some("option"), Role::ListBoxOption)
+            )
+        {
+            continue;
+        }
+        let context = std::iter::successors(parents.get(&ax_id).copied(), |&p| {
+            parents.get(&nodes[p].0).copied()
+        })
+        .map(|p| nodes[p].1.role())
+        .find(|&r| r != Role::GenericContainer);
+        let native_list = role == Role::ListItem
+            && std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n))
+                .take_while(|&p| {
+                    matches!(roles::role(doc, p), Role::GenericContainer | Role::Unknown)
+                })
+                .any(|p| matches!(doc.html_element(p), Some("ul" | "ol" | "menu")));
+        if native_list
+            || matches!(
+                (role, context),
+                (_, Some(Role::Group))
+                    | (Role::ListItem, Some(Role::List))
+                    | (Role::ListBoxOption, Some(Role::ListBox))
+                    | (Role::TreeItem, Some(Role::Tree))
+            )
+        {
+            continue;
+        }
+        let node = &mut nodes[index].1;
+        node.set_role(Role::GenericContainer);
+        node.remove_action(Action::Click);
+        let (label, _) = names.name(id, Role::GenericContainer);
+        if label.is_empty() {
+            node.clear_label();
+        } else {
+            node.set_label(label);
         }
     }
     collections::apply(&mut nodes);

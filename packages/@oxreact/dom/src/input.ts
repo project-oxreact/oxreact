@@ -10,7 +10,7 @@ import { movementKeybinding } from "./editing/keybindings.js";
 import { moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
-  beginPointerSelection, changeStateChain, connectedInputTarget, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
+  beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
   flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
   notePointerModality, onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
@@ -473,6 +473,7 @@ class InputController {
     const init = { ...fields, isComposing: composing, ...pointerEvents, keyCode };
     const event = new KeyboardEvent(type, init);
     if (!dispatchTrustedEvent(target ?? this.document, event, time)) return true;
+    if (type === "keydown" && fields.key === "Escape" && !composing && dismissModal(this.document, time)) return true;
     const shortcut = fields.altKey || fields.ctrlKey || fields.metaKey;
     // Winit's logical character includes Option on macOS. Its Windows
     // backend filters out AltGr's synthetic Ctrl and Alt for hardware events.

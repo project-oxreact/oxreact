@@ -32,6 +32,21 @@ fn focus_request() -> ActionRequest {
     }
 }
 
+fn assert_focus(action: A11yRequest, expected_epoch: u64) -> A11yActionToken {
+    let A11yRequest::Action {
+        epoch,
+        session,
+        request,
+    } = action
+    else {
+        panic!("expected a native focus action");
+    };
+    assert_eq!(epoch, expected_epoch);
+    assert_eq!(request, focus_request());
+    assert!(session.is_current());
+    session
+}
+
 fn connect(doc: &mut DocumentConnection, active: Option<u64>) -> mpsc::Receiver<A11yRequest> {
     let (sender, receiver) = mpsc::channel();
     doc.connect(
@@ -79,7 +94,11 @@ fn adapter_requires_a_full_baseline_and_recovers_from_an_interrupted_sequence() 
     assert!(requests.try_recv().is_err());
     document.apply(&handlers, publication(1, 0), apply);
     document.apply(&handlers, publication(1, 1), apply);
+    handlers.do_action(focus_request());
+    forward(&mut document, &handlers);
+    let queued = assert_focus(requests.try_recv().unwrap(), 1);
     document.apply(&handlers, publication(1, 3), apply);
+    assert!(!queued.is_current());
     assert_eq!(publications.get(), 2);
     forward(&mut document, &handlers);
     assert_eq!(requests.try_recv(), Ok(A11yRequest::Activate { epoch: 2 }));
@@ -88,13 +107,7 @@ fn adapter_requires_a_full_baseline_and_recovers_from_an_interrupted_sequence() 
     assert_eq!(publications.get(), 3);
     handlers.do_action(focus_request());
     forward(&mut document, &handlers);
-    assert_eq!(
-        requests.try_recv(),
-        Ok(A11yRequest::Action {
-            epoch: 2,
-            request: focus_request()
-        })
-    );
+    assert_focus(requests.try_recv().unwrap(), 2);
     handlers.deactivate_accessibility();
     document.apply(&handlers, publication(2, 1), apply);
     assert_eq!(publications.get(), 3);
@@ -115,13 +128,7 @@ fn document_thread_publishes_full_then_delta_in_response_to_native_actions() {
                 Ok(A11yRequest::Activate { epoch: 1 })
             );
             send_update.send(publication(1, 0)).unwrap();
-            assert_eq!(
-                requests.recv_timeout(wait),
-                Ok(A11yRequest::Action {
-                    epoch: 1,
-                    request: focus_request()
-                })
-            );
+            assert_focus(requests.recv_timeout(wait).unwrap(), 1);
             send_update.send(publication(1, 1)).unwrap();
         });
         platform.request_initial_tree();
@@ -168,13 +175,7 @@ fn publication_allows_reentrant_actions_and_fences_unix_reactivation() {
             publishing.send(()).unwrap();
             retiring.recv_timeout(Duration::from_secs(2)).unwrap();
             reentrant.do_action(focus_request());
-            assert_eq!(
-                received.try_recv().unwrap(),
-                A11yRequest::Action {
-                    epoch: 1,
-                    request: focus_request()
-                }
-            );
+            assert_focus(received.try_recv().unwrap(), 1);
         });
     });
     assert_eq!(
@@ -203,7 +204,10 @@ fn retiring_one_window_disconnects_pending_and_late_native_callbacks() {
         other_requests.recv().unwrap(),
         A11yRequest::Activate { epoch: 1 }
     );
+    closing.do_action(focus_request());
+    let queued = assert_focus(requests.recv().unwrap(), 1);
     closing.retire();
+    assert!(!queued.is_current());
     late.do_action(focus_request());
     late.deactivate_accessibility();
     late.request_initial_tree();
@@ -213,14 +217,9 @@ fn retiring_one_window_disconnects_pending_and_late_native_callbacks() {
     assert_eq!(requests.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 
     other.do_action(focus_request());
-    assert_eq!(
-        other_requests.recv().unwrap(),
-        A11yRequest::Action {
-            epoch: 1,
-            request: focus_request()
-        }
-    );
+    let queued = assert_focus(other_requests.recv().unwrap(), 1);
     other.deactivate_accessibility();
+    assert!(!queued.is_current());
     assert_eq!(
         other_requests.recv().unwrap(),
         A11yRequest::Deactivate { epoch: 1 }

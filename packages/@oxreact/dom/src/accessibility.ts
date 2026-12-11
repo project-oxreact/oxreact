@@ -2,7 +2,7 @@
 import { noteUserActivation } from "./activation.js";
 import {
   connectedInputTarget, focusedElement, detailsForSummary, disabledControl, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
-  nativeRead, replaceAccessibleText, setAccessibleValue, stepAccessibleValue,
+  nativeRead, replaceAccessibleText, setAccessibleSelection, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
 import { dispatchTrustedEvent, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
 import { scrollAccessibility } from "./scroll.js";
@@ -83,6 +83,7 @@ export function performAccessibility(document: Document, id: number, action: str
     setAccessibleValue(target, data, time);
     return;
   }
+  if (action === "setTextSelection") return setAccessibleSelection(target, data, time);
   if (action === "replaceSelectedText" && typeof data === "string") {
     if (target instanceof HTMLElement && isEditingHost(target) && target.getAttribute("aria-readonly") !== "true") {
       HTMLElement.prototype.focus.call(target);
