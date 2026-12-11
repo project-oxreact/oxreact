@@ -513,3 +513,69 @@ fn a_primitive_rejection_is_located_where_it_was_rejected() {
     assert_eq!(seen[0].2, 3, "the line of Promise.reject");
     assert!(seen[0].3 > 0);
 }
+
+#[derive(Default)]
+struct Ledger {
+    reported: Mutex<Vec<u64>>,
+    forgotten: Mutex<Vec<u64>>,
+    handled: Mutex<Vec<u64>>,
+}
+
+impl ScriptErrorObserver for Ledger {
+    fn reported<'s>(&self, _: &mut v8::PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
+        self.reported.lock().unwrap().push(error.id);
+    }
+
+    fn rejection_handled(&self, _: &mut v8::PinScope<'_, '_>, id: u64) {
+        self.handled.lock().unwrap().push(id);
+    }
+
+    fn rejection_forgotten(&self, _: &mut v8::PinScope<'_, '_>, id: u64) {
+        self.forgotten.lock().unwrap().push(id);
+    }
+}
+
+#[test]
+fn observers_hear_when_an_old_rejection_stops_being_tracked() {
+    support::initialize_v8();
+    let ledger = Arc::new(Ledger::default());
+    let source = sources(|_| None);
+    source.add_script_error_observer(ledger.clone());
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        source,
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner
+        .eval(
+            r#"addEventListener("unhandledrejection", e => e.preventDefault());
+            globalThis.promises = [];
+            for (let i = 0; i < 1003; i++) promises.push(Promise.reject(i));
+            0"#,
+        )
+        .unwrap();
+    // Each flush pass takes the whole batch, so the limit applies across it.
+    runner.run_ready().unwrap();
+    let reported = ledger.reported.lock().unwrap().clone();
+    let forgotten = ledger.forgotten.lock().unwrap().clone();
+    assert_eq!(reported.len(), 1003);
+    assert_eq!(
+        forgotten,
+        reported[..3],
+        "the three oldest were dropped, in order"
+    );
+    // A late handler on a forgotten one is no longer announced; on a kept one it still is.
+    runner
+        .eval("promises[0].catch(() => {}); promises[1002].catch(() => {}); 0")
+        .unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(*ledger.handled.lock().unwrap(), [reported[1002]]);
+}

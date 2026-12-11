@@ -461,3 +461,82 @@ async fn dev_resources_read_sequentially_and_check_redirect_origins() {
     .await
     .unwrap();
 }
+
+#[test]
+fn a_forgotten_rejection_leaves_the_exception_map_and_a_kept_one_can_still_be_revoked() {
+    use crate::ScriptErrorObserver;
+    use crate::context_slots::ContextSlots;
+
+    crate::initialize_test_v8();
+    let registry = InspectorRegistry::new("127.0.0.1:9229".parse().unwrap());
+    let target = registry
+        .register(TargetKind::Window, "forgotten".into(), String::new(), || {})
+        .unwrap();
+    let target_id = target.id.clone();
+    let mut socket = registry.attach(&target_id).unwrap();
+    let mut inspected = InspectedIsolate::new(v8::Isolate::new(Default::default()), target);
+    let (isolate, inspector) = inspected.parts();
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    inspector.context_created(
+        scope,
+        context,
+        "forgotten",
+        &json!({"isDefault":true}),
+        true,
+    );
+    assert!(
+        socket
+            .incoming
+            .send(r#"{"id":1,"method":"Runtime.enable"}"#.into())
+    );
+    inspector.pump(scope);
+    let drain = |socket: &mut SocketSession| -> Vec<Value> {
+        std::iter::from_fn(|| socket.replies.try_recv().ok())
+            .map(|p| serde_json::from_str(&p.text).unwrap())
+            .collect()
+    };
+    drain(&mut socket);
+    let reason = v8::String::new(scope, "reason").unwrap().into();
+    fn report<'s>(scope: &mut v8::PinScope<'s, '_>, id: u64, value: v8::Local<'s, v8::Value>) {
+        use crate::{ErrorRealm, ScriptError, ScriptErrorKind, ScriptErrorObserver};
+        let error = ScriptError {
+            id,
+            kind: ScriptErrorKind::UnhandledRejection,
+            realm: ErrorRealm::Window,
+            value,
+            message: None,
+            filename: "http://oxreact.invalid/rejections.js",
+            line: 1,
+            column: 1,
+            text: "Uncaught (in promise) reason",
+            default_prevented: false,
+        };
+        ExceptionObserver.reported(scope, &error);
+    }
+    for id in 1..=3 {
+        report(scope, id, reason);
+    }
+    let size = |scope: &mut v8::PinScope<'_, '_>| {
+        scope
+            .context_slot::<super::exceptions::PendingRejections>()
+            .map_or(0, |pending| pending.0.len())
+    };
+    assert_eq!(size(scope), 3);
+    drain(&mut socket);
+
+    ExceptionObserver.rejection_forgotten(scope, 1);
+    assert_eq!(size(scope), 2, "the entry is dropped");
+    ExceptionObserver.rejection_handled(scope, 1);
+    assert!(
+        drain(&mut socket).is_empty(),
+        "nothing to revoke for a forgotten one"
+    );
+    ExceptionObserver.rejection_handled(scope, 2);
+    let revoked = drain(&mut socket);
+    assert_eq!(revoked.len(), 1);
+    assert_eq!(revoked[0]["method"], "Runtime.exceptionRevoked");
+    assert_eq!(size(scope), 1);
+    drop(socket);
+}

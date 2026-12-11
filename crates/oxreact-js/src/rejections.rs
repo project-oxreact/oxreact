@@ -176,10 +176,20 @@ fn flush(scope: &mut PinScope<'_, '_>) -> bool {
             &location,
             !proceed,
         );
+        let mut evicted = None;
         if let Some(state) = scope.get_slot_mut::<Rejections>() {
             state.reported.push_back(Reported { id, entry });
             if state.reported.len() > REPORTED_LIMIT {
-                state.reported.pop_front();
+                evicted = state.reported.pop_front();
+            }
+        }
+        // The oldest report will never be announced as handled: let the
+        // observers drop what they keep for it.
+        if let Some(evicted) = evicted {
+            let context = Local::new(scope, &evicted.entry.context);
+            let scope = &mut v8::ContextScope::new(scope, context);
+            for observer in errors::observers(scope) {
+                observer.rejection_forgotten(scope, evicted.id);
             }
         }
     }

@@ -68,6 +68,11 @@ pub trait ScriptErrorObserver: Send + Sync {
 
     /// A promise reported as an unhandled rejection later got a handler.
     fn rejection_handled(&self, _scope: &mut PinScope<'_, '_>, _id: u64) {}
+
+    /// A reported rejection aged out of the set the runtime keeps for
+    /// `rejection_handled`, so it will never be announced as handled. Drop
+    /// whatever was kept for `id`. Called in the realm that reported it.
+    fn rejection_forgotten(&self, _scope: &mut PinScope<'_, '_>, _id: u64) {}
 }
 
 /// The observers shared by a document, its frames and its workers.
