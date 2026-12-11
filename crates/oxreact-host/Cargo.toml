@@ -14,7 +14,7 @@ oxreact-cli = { version = "=0.5.2", path = "../oxreact-cli" }
 [dependencies]
 accesskit.workspace = true
 accesskit_winit = { version = "=0.34.3", default-features = false, features = ["rwh_06", "accesskit_unix", "tokio"] }
-oxreact-native = { version = "=0.5.2", path = "../oxreact-native", default-features = false, features = ["io-runtime"] }
+oxreact-native = { version = "=0.5.2", path = "../oxreact-native", default-features = false, features = ["io-runtime","crash-reports"] }
 arboard.workspace = true
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }

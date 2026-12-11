@@ -1994,14 +1994,15 @@ fn spawn(
     thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            let error =
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&proxy))) {
-                    Ok(result) => result.err(),
-                    Err(_) => Some(WorkerError::Host(failure(
-                        "ThreadError",
-                        format_args!("{name} panicked"),
-                    ))),
-                };
+            let error = match oxreact_native::crash::caught(std::panic::AssertUnwindSafe(|| {
+                work(&proxy)
+            })) {
+                Ok(result) => result.err(),
+                Err(_) => Some(WorkerError::Host(failure(
+                    "ThreadError",
+                    format_args!("{name} panicked"),
+                ))),
+            };
             if let Some(error) = error {
                 match error {
                     WorkerError::Host(error) => {

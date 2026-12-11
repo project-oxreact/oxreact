@@ -4,6 +4,7 @@
 mod canvas;
 mod clock;
 mod control;
+mod crash;
 mod document;
 mod drop;
 mod drop_cursor;
