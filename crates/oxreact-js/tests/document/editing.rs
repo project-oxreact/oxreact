@@ -1565,6 +1565,20 @@ fn native_scroll_actions_use_the_dom_scrollport_and_window_coordinates() {
         runner.eval("[pane.scrollLeft,pane.scrollTop]").unwrap(),
         "[36,22]"
     );
+    // The pinned AT-SPI ScrollTo(TOP_EDGE) trace preserves horizontal offset
+    // even when the target is entirely outside the horizontal scrollport.
+    send(
+        &mut runner,
+        item,
+        ax::Action::ScrollIntoView,
+        Some(ax::ActionData::ScrollHint(ax::ScrollHint::TopEdge)),
+    );
+    assert_eq!(
+        runner
+            .eval("[pane.scrollLeft,item.getBoundingClientRect().y]")
+            .unwrap(),
+        "[36,12]"
+    );
     send(
         &mut runner,
         item,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-import { connectedInputTarget, Document, Element, nativeRead, readScrollOffset, recordScroll } from "./document.js";
+import { shared } from "./related-realms.js";
+import { connectedInputTarget, Document, Element, embeddingFrame, nativeRead, readScrollOffset, recordScroll } from "./document.js";
 import { dispatchTrustedEvent, Event } from "./events.js";
 import type { CSSStyleDeclaration } from "./style.js";
 
@@ -19,11 +20,12 @@ type ScrollElement = Element & {
 };
 type View = { getComputedStyle(element: Element): CSSStyleDeclaration };
 type ScrollState = {
+  reveal: typeof scrollIntoView;
   offsets: WeakMap<Owner, Offset>;
   requested: WeakMap<Owner, Offset>;
   events: Set<Owner>;
 };
-const states = new WeakMap<Document, ScrollState>();
+const states = shared("scroll.states", () => new WeakMap<Document, ScrollState>());
 const zero = Object.freeze({ left: 0, top: 0 });
 
 function documentOf(owner: Owner): Document {
@@ -125,7 +127,7 @@ function programmaticallyScrollable(overflow: string): boolean {
 }
 
 function scrollIntoView(target: Element, arg: boolean | IntoView = true,
-                        point?: readonly number[], physical = false): void {
+                        native?: { hint: unknown; point?: readonly number[] }): void {
   const options: IntoView = typeof arg === "boolean" ? { block: arg ? "start" : "end" } : arg;
   const block = alignment(options?.block, "start");
   const inline = alignment(options?.inline, "nearest");
@@ -148,16 +150,18 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true,
     const owner = scrollOwner(node);
     const viewport = owner === document;
     const style = view.getComputedStyle(node);
-    const axisX = viewport || programmaticallyScrollable(style.getPropertyValue("overflow-x"));
-    const axisY = viewport || programmaticallyScrollable(style.getPropertyValue("overflow-y"));
+    const axisX = native?.hint !== "top" && native?.hint !== "bottom" &&
+      (viewport || programmaticallyScrollable(style.getPropertyValue("overflow-x")));
+    const axisY = native?.hint !== "left" && native?.hint !== "right" &&
+      (viewport || programmaticallyScrollable(style.getPropertyValue("overflow-y")));
     if (!axisX && !axisY) continue;
     const port = nativeRead(owner, 16) as { x: number; y: number; width: number; height: number } | undefined;
     if (port === undefined) continue;
     const rtl = style.getPropertyValue("direction") === "rtl";
-    const horizontal = !physical && rtl && inline === "start" ? "end" : !physical && rtl && inline === "end" ? "start" : inline;
+    const horizontal = !native && rtl && inline === "start" ? "end" : !native && rtl && inline === "end" ? "start" : inline;
     const current = offset(owner);
-    const dx = axisX ? delta(targetBox.left - movedX, targetBox.right - movedX, port.x, port.x + port.width, horizontal, point?.[0]) : 0;
-    const dy = axisY ? delta(targetBox.top - movedY, targetBox.bottom - movedY, port.y, port.y + port.height, block, point?.[1]) : 0;
+    const dx = axisX ? delta(targetBox.left - movedX, targetBox.right - movedX, port.x, port.x + port.width, horizontal, native?.point?.[0]) : 0;
+    const dy = axisY ? delta(targetBox.top - movedY, targetBox.bottom - movedY, port.y, port.y + port.height, block, native?.point?.[1]) : 0;
     if (dx !== 0 || dy !== 0) {
       write(owner, { left: current.left + dx, top: current.top + dy });
       // Enclosing scrollports see the distance the inner one actually moved.
@@ -181,16 +185,10 @@ export function scrollAccessibility(target: Element | Document, action: string, 
       data === "bottom" || data === "bottomRight" ? "end" : "nearest";
     const inline = point || data === "left" || data === "topLeft" ? "start" :
       data === "right" || data === "bottomRight" ? "end" : "nearest";
-    scrollIntoView(element, { block, inline }, point, true);
+    scrollIntoView(element, { block, inline }, { hint: data, point });
     // Each outer frame owns its own scroll state and installed CSSOM methods.
-    let view = document.defaultView;
-    while (view) {
-      const frame = (view as unknown as { frameElement?: ScrollElement & {
-        scrollIntoView(arg: IntoView): void;
-      } }).frameElement;
-      if (!frame?.isConnected) break;
-      frame.scrollIntoView({ block: "nearest", inline: "nearest" });
-      view = frame.ownerDocument.defaultView;
+    for (let frame = embeddingFrame(document); frame?.isConnected; frame = embeddingFrame(frame.ownerDocument)) {
+      states.get(frame.ownerDocument)?.reveal(frame, { block: "nearest", inline: "nearest" }, { hint: data });
     }
     return;
   }
@@ -217,7 +215,7 @@ export function scrollAccessibility(target: Element | Document, action: string, 
 }
 
 export function installScroll(global: Record<PropertyKey, unknown>, document: Document) {
-  const state: ScrollState = { offsets: new WeakMap(), requested: new WeakMap(), events: new Set() };
+  const state: ScrollState = { reveal: scrollIntoView, offsets: new WeakMap(), requested: new WeakMap(), events: new Set() };
   states.set(document, state);
   Object.defineProperties(Element.prototype, {
     scrollLeft: {

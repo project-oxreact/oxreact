@@ -1585,6 +1585,10 @@ export function ancestorsOfDocument(document: Document): Document[] {
   return path.reverse();
 }
 
+export function embeddingFrame(document: Document): HTMLIFrameElement | undefined {
+  return documents.get(document)?.frameOwner;
+}
+
 export function focusedFrameDocument(document: Document): Document {
   let child: Document | undefined;
   while ((child = childDocument(documents.get(document)!.active))) document = child;
