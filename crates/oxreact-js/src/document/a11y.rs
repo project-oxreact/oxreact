@@ -506,6 +506,12 @@ fn dump(update: &TreeUpdate, live_relevant: &BTreeMap<NodeId, String>) -> Value 
             "labelledBy":links(node.labelled_by()),"describedBy":links(node.described_by()),"controls":links(node.controls()),"activeDescendant":node.active_descendant().map(|n|n.0.to_string()),
             "focusable":node.supports_action(ax::Action::Focus), "url":node.url(),
         });
+        if let Some(size) = node.size_of_set() {
+            entry["setSize"] = json!(size);
+        }
+        if let Some(position) = node.position_in_set() {
+            entry["positionInSet"] = json!(position);
+        }
         if node.row_index().is_some() || node.row_count().is_some() || node.column_index().is_some()
         {
             entry["table"] = json!({"row":node.row_index(),"column":node.column_index(),"rowSpan":node.row_span(),

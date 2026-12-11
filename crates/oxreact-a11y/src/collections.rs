@@ -26,7 +26,7 @@ fn members(
     result
 }
 
-pub(crate) fn apply(nodes: &mut [(NodeId, Node)]) {
+pub(crate) fn apply(nodes: &mut [(NodeId, Node)], declared_size: impl Fn(NodeId) -> Option<usize>) {
     let index: BTreeMap<_, _> = nodes
         .iter()
         .enumerate()
@@ -41,7 +41,9 @@ pub(crate) fn apply(nodes: &mut [(NodeId, Node)]) {
                 let mut size = items.len();
                 for (position, item) in items.into_iter().enumerate() {
                     let pos = nodes[item].1.position_in_set().unwrap_or(position);
-                    size = size.max(pos.saturating_add(1));
+                    size = size
+                        .max(pos.saturating_add(1))
+                        .max(declared_size(nodes[item].0).unwrap_or(0));
                     nodes[item].1.set_position_in_set(pos);
                 }
                 nodes[i].1.set_size_of_set(size);

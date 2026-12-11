@@ -557,7 +557,15 @@ pub fn build(
             node.set_label(label);
         }
     }
-    collections::apply(&mut nodes);
+    collections::apply(&mut nodes, |ax_id| {
+        let A11yNode::Dom(item) = ids.resolve(ax::TreeId::ROOT, ax_id)? else {
+            return None;
+        };
+        doc.attribute_str(item.node, "aria-setsize")?
+            .trim()
+            .parse()
+            .ok()
+    });
     Ok(AccessibleDocument {
         root,
         focus,

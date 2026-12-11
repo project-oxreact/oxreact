@@ -24,9 +24,12 @@ test("accessibility semantics match pinned Chromium", {
   const driver = await OxreactDriver.launch({ binaryPath: process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
     args: [pack], gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
   t.after(() => driver.close());
-  const browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });
+  const options = chromiumRenderOptions();
+  const browser = await chromium.launch({ executablePath: findChromiumPath(), ...options,
+    args: [...options.args, "--force-renderer-accessibility"] });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   await page.goto(pathToFileURL(path.join(work, "index.html")).href);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Accessibility.enable");
@@ -89,5 +92,27 @@ test("accessibility semantics match pinned Chromium", {
           [roles[reference.role.value], reference.value?.value ?? null, prop("valuemin"), prop("valuemax")], id);
       }
     }
+  });
+
+  await t.test("virtual list totals follow the declared set across mounted slices", async () => {
+    await edit('document.title = "Virtual list comparison"');
+    // CDP omits set sizes. Chromium's Blink tree formatter includes the
+    // computed container size and the item's one-based position.
+    const internals = await page.context().newPage();
+    try {
+      for (const [position, total] of [[5, 100], [20, 100], [20, 80]]) {
+        await markup(`<ul id="items"><li id="item" aria-setsize="${total}" aria-posinset="${position}">Slice ${position} of ${total}</li></ul>`);
+        const { tree } = await compare("items");
+        await internals.goto("chrome://accessibility/");
+        await internals.locator("#apiType").selectOption("blink");
+        await internals.locator('button[id^="page_"][aria-label="Show accessibility tree for Virtual list comparison"]').click({ timeout: 3000 });
+        const dump = await internals.locator("pre").filter({ hasText: "rootWebArea" }).innerText({ timeout: 3000 });
+        const list = dump.split("\n").find(s => /\blist /.test(s) && /htmlTag='ul'/.test(s));
+        const item = dump.split("\n").find(s => /\blistItem /.test(s));
+        assert.ok(list && item);
+        assert.equal(tree.nodes.find(n => n.authorId === "items").setSize, Number(/setSize=(\d+)/.exec(list)[1]));
+        assert.equal(tree.nodes.find(n => n.authorId === "item").positionInSet + 1, Number(/posInSet=(\d+)/.exec(item)[1]));
+      }
+    } finally { await internals.close(); }
   });
 });
