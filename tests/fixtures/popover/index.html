@@ -140,6 +140,12 @@ const scenarios = {
     L("overlap, later on top", document.elementFromPoint(25, 25).id, document.elementFromPoint(5, 5).id);
     id("b").hidePopover(); id("b").showPopover();
     L("reopened goes on top", document.elementFromPoint(25, 25).id);
+    const stackAt = (x, y) => document.elementsFromPoint(x, y).map((e) => e.id || e.tagName).join(",");
+    L("stack at overlap", stackAt(25, 25), "|", stackAt(5, 5), "|", stackAt(515, 395));
+    id("late").style.pointerEvents = "none";
+    L("pointer-events none", document.elementFromPoint(25, 25).id, "|", stackAt(25, 25));
+    attempt("non-finite", () => document.elementsFromPoint(NaN, 1).length); L("outside", document.elementsFromPoint(-5, -5).length, document.elementsFromPoint(5000, 5).length);
+    id("late").style.pointerEvents = "";
     id("late").hidePopover(); L("hidden is gone", document.elementFromPoint(100, 60).id);
     return log;
   },
