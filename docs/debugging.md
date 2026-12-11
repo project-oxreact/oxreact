@@ -43,9 +43,8 @@ What to know:
   socket to a debugger. Without the flag, `oxreact dev` is unchanged.
 - **One window.** The standalone frontend keeps one backend and closes the
   older when another connects, so only the first window is instrumented. A
-  window made by `window.open` (it has an opener or a name) is left alone. A
-  `noopener` window with no name is indistinguishable from the first and would
-  connect too.
+  window made by `window.open` is left alone, `noopener` ones included: the
+  runtime says which window is the first.
 - **Frames.** React runs in the top document, so DevTools shows its tree. A
   same-origin iframe that React renders into with a portal is part of it, and
   the highlight and the picker place their boxes by the frame's offset. A

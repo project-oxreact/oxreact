@@ -114,6 +114,17 @@ test("a window opened by another is left alone, so the frontend keeps the first 
   assert.deepEqual({ ...run(`globalThis.opener = null; globalThis.name = "";`).__connected }, { host: "127.0.0.1", port: 8097 });
 });
 
+test("the host's word on which window is primary wins over opener and name", () => {
+  // A `noopener` window has no opener and no name, and is still not the first.
+  for (const setup of [`globalThis.opener = null; globalThis.name = ""; globalThis.__oxreact = { primaryWindow: false };`]) {
+    const context = run(setup);
+    assert.equal(context.__REACT_DEVTOOLS_GLOBAL_HOOK__, undefined, setup);
+    assert.equal(context.__connected, undefined, setup);
+  }
+  const primary = run(`globalThis.opener = null; globalThis.name = ""; globalThis.__oxreact = { primaryWindow: true };`);
+  assert.deepEqual({ ...primary.__connected }, { host: "127.0.0.1", port: 8097 });
+});
+
 test("a hook someone else installed is left alone and the backend still connects", () => {
   // Vite's React plugin and the browser extension install their own; the
   // backend's installHook returns without replacing it.
