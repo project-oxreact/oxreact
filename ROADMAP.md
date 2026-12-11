@@ -39,8 +39,8 @@ Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules,
 ### What remains before 1.0
 
 - **Signing with real publisher identities.** Developer ID signing and notarization on macOS and Authenticode signing with a CA-issued certificate are implemented and documented, but so far tested only with ad-hoc signatures and a self-signed test certificate. Application updates have run end to end on Linux; on macOS and Windows the install steps are covered by tests but not by an end-to-end update.
-- **Screen-reader passes.** The accessibility tree and the AT-SPI, NSAccessibility, and UI Automation adapters are built and checked with scripted drivers and against Chromium's tree, but no one has yet used an app with Orca, VoiceOver, NVDA, JAWS, or Narrator. The 0.6 release checklist has a manual screen-reader pass on each OS, and the 1.0 exit test needs one on each platform too.
-- **0.6 release checklist: debugging tools on macOS and Windows.** The inspector, React DevTools, and overlay checks are listed as manual steps for macOS and Windows and have not been run on those systems yet. They belong to the 0.6 release checklist, not to 1.0.
+- **Screen-reader passes on every release.** 0.6.0 was checked by hand with Orca, VoiceOver, Narrator, and NVDA on top of the scripted drivers and the comparisons with Chromium's tree. JAWS has not been tried, and the 1.0 exit test needs a pass on each platform again.
+- **Debugging tools on macOS and Windows.** The inspector, React DevTools, and overlays are verified on Linux and in CI. Their manual checks on macOS and Windows were not run for 0.6.0 and move to the 0.7 release checklist.
 - **Full rich-text editing.** v0.4.0 shipped selection and clipboard support in editing hosts, while typing, deletion, formatting, and IME composition inside `contenteditable` remain before Lexical, Slate, ProseMirror, and TipTap can run.
 - **Automated hardware CI.** Per-push CI runs GPU tests on Mesa's software adapter (lavapipe) on Linux x64, with real-GPU runs on Linux, macOS, and Windows still executed manually at release time. Linux arm64 binaries are built for release but not yet hardware-tested. Going forward, the slow jobs and the macOS jobs move from GitHub Actions to self-hosted [Raspberry CI](https://github.com/project-oxreact/raspberry-ci) on the project's own Linux, macOS, and Windows machines; GitHub Actions keeps the fast per-push checks.
 - **Stable API contract.** Minor releases before 1.0 may still introduce breaking changes to config, CLI, native module APIs, and the pack format.
@@ -60,15 +60,15 @@ Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules,
 
 Oxreact gates releases on five budgets, measured against unmodified Excalidraw v0.18.1 (full details in [docs/excalidraw.md](docs/excalidraw.md)):
 
-| Metric | Budget | Current (v0.5.0) |
+| Metric | Budget | Current (v0.6.0) |
 | --- | --- | --- |
-| Windowed startup to first frame (Linux) | Under 1,500 ms | 132.2 ms median |
-| Packed app size | Under 150 MiB | 101.7 MiB Linux x86_64 (macOS and Windows not re-measured; 85.1 and 90.8 MiB at v0.4.0) |
-| 1,000-element pan at 60 Hz | At least 95% frames on time | 300/300 frames on time (100%) |
-| Peak resident memory (reference workload, Linux) | At most 416 MiB | 418.3 MiB median on NVIDIA hardware, 81 MiB lower than v0.4.0 on the same machine (see below) |
-| Input-to-frame typing latency at 60 Hz (Linux) | p95 at most 50 ms | 33.1 ms p95 in Excalidraw text tool; 17.3 ms p95 in `<textarea>` |
+| Windowed startup to first frame (Linux) | Under 1,500 ms | 380.9 ms median cold start (0.5.2: 377.8 ms in the same run) |
+| Packed app size | Under 150 MiB | 107.1 MiB Linux x86_64, 5.4 MiB more than 0.5.2 (macOS and Windows not re-measured; 85.1 and 90.8 MiB at v0.4.0) |
+| 1,000-element pan at 60 Hz | At least 95% frames on time | Not re-measured for 0.6.0 (v0.5.0: 300/300 frames on time) |
+| Peak resident memory (reference workload, Linux) | At most 416 MiB | **Over budget:** 441.6 MiB median including the crash helper process; 425.0 MiB for the app process alone (0.5.2: 410.9 MiB in the same run) |
+| Input-to-frame typing latency at 60 Hz (Linux) | p95 at most 50 ms | 33.2 ms median per-run p95 in the Excalidraw text tool (0.5.2: 33.3 ms) |
 
-v0.5.0 was measured with the dist-profile runtime at `d60f398` and the unmodified Excalidraw v0.18.1 web build on a Linux x86_64 machine with an NVIDIA RTX 5070 (proprietary driver 620.73.04). The standalone executable was 106,643,000 bytes. v0.4.0's figures came from AMD hardware (RADV), and the NVIDIA driver adds about 100 MiB to the same binary's peak memory. On this machine the warm peak of an unchanged binary also drifts between about 390 and 520 MiB from hour to hour, so a fixed ceiling cannot tell a regression from that drift: twelve warm runs of v0.5.0 had a median of 406.9 MiB, and half of them were above 416 MiB. For v0.5.0 the memory gate was therefore an interleaved comparison with v0.4.0 on the same machine: over eight warm pairs, v0.5.0's median peak was 418.3 MiB against v0.4.0's 497.2 MiB, lower in every pair. With an empty driver shader cache, v0.5.0 peaked at 421.6 MiB (report only). With Mesa's software renderer, where GPU memory counts as process memory as it does on integrated GPUs, the peak fell from 1,076 MiB before this release's memory work to 659 MiB. Making the memory budget reproducible across GPU drivers is part of enforcing the budgets on real hardware (see the gpu area below).
+v0.6.0 was measured with the dist-profile runtime at `39ff33b` against 0.5.2's `ef95f89`, in ten interleaved pairs on the same Linux x86_64 machine with an NVIDIA RTX 5070, using the unmodified Excalidraw v0.18.1 web build. Later 0.6.0 commits change only the CLI's native-module template and the documentation. Startup is a cold start with fresh app and driver caches. Peak memory is the larger of the app process's own peak and the sampled total of its process tree, which in 0.6 includes the crash helper started beside each app (about 16 MiB, counting the binary pages it shares with the app in both processes). As in 0.5, the same binary's peak drifts by tens of MiB from hour to hour on this driver, so the memory gate is the interleaved comparison with the previous release. 0.6.0 fails it: its tree peak was higher than 0.5.2's in all ten pairs, and the app process alone was higher in seven. 0.6.0 shipped with the regression documented; finding the app process's growth and the helper's real cost is 0.7 work. v0.5.0's figures came from the same machine (132.2 ms startup, 418.3 MiB peak against v0.4.0's 497.2 MiB over eight warm pairs).
 
 ### What 1.0 does not promise
 
@@ -99,7 +99,7 @@ Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 - **0.5.0 (2026-12-07):** Installers for every platform (AppImage, DMG, per-user NSIS), a documented signing and notarization path, signed application updates, native modules without a source checkout with generated TypeScript types, tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, saved window state, Tauri 2 adapters for those plugins, GPU backend fallback with an error dialog, developer hooks disabled in built apps, AVIF decoding, and much lower memory use (one Vello renderer per window, smaller GPU allocations, a pack read on demand, and idle and hidden windows giving memory back).
 - **0.5.1 (2026-12-09):** The project is renamed from Strange Quark to Oxreact: packages, crates, the CLI, the config file, environment variables, the pack format's names and the repository. No other changes.
 - **0.5.2 (2026-12-09):** The main npm package is `@oxreact/cli`, because npm refused the name `oxreact`, and `oxreact types` declares `@oxreact/cli/native`.
-- **0.6.0 (2026-12-DD):** Screen-reader support through AccessKit (AT-SPI, NSAccessibility, and UI Automation) with assistive actions delivered as trusted events and `a11y.dump` for tests; debugging with Chrome DevTools or VS Code (`oxreact dev --inspect`), React DevTools (`--react-devtools`), developer overlays (`--debug-overlays`), forced-layout warnings (`--forced-layout`), and session recording and replay (`--record-journal`, `oxreact replay`); browser-style unhandled-rejection and error events, native `on_script_error`, and crash reports.
+- **0.6.0 (2026-12-11):** Screen-reader support through AccessKit (AT-SPI, NSAccessibility, and UI Automation) with assistive actions delivered as trusted events and `a11y.dump` for tests; debugging with Chrome DevTools or VS Code (`oxreact dev --inspect`), React DevTools (`--react-devtools`), developer overlays (`--debug-overlays`), forced-layout warnings (`--forced-layout`), and session recording and replay (`--record-journal`, `oxreact replay`); browser-style unhandled-rejection and error events, native `on_script_error`, and crash reports.
 
 ### 0.6 Accessibility and developer tools
 
@@ -114,7 +114,8 @@ A screen reader can navigate an app, and a developer can inspect and debug one. 
 What did not land:
 
 - Parts of the Popover API: `::backdrop` and inertness behind a modal dialog, `command` and `commandfor`, `interestfor`, anchor positioning, the `overlay` property, fullscreen elements in the top layer, and touch light dismiss. The API itself and React DevTools' "highlight updates" option work; [docs/popover.md](docs/popover.md) lists the gaps.
-- Real screen-reader passes. Each platform's tree and adapter were checked with scripted drivers; passes with Orca, VoiceOver, NVDA, JAWS, and Narrator are on the 0.6 release checklist.
+- A JAWS pass. Orca, VoiceOver, Narrator, and NVDA were checked by hand before release.
+- Manual checks of the debugging tools on macOS and Windows; they are verified on Linux and in CI.
 - In React DevTools, "reload and profile" is not available, and only the first window is instrumented.
 
 ### 0.7 Web platform completeness
@@ -127,6 +128,7 @@ High-value tier 2 web platform features move to tier 1.
 - Additional CSS paint and typography features: `mask-image`, `border-image`, `background-blend-mode`, `hyphens`, and `text-wrap`.
 - Declarative Shadow DOM, `moveBefore`, and transferring `MessagePort`s to workers.
 - Basic `<audio>` playback for UI and notification sounds (subject to the open audio decision below).
+- Peak memory back within the 416 MiB budget: 0.6.0's reference workload peaks 31 MiB above 0.5.2's, about half of it in the crash helper process.
 
 ### 0.8 Beta
 

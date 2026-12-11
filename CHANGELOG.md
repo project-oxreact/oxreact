@@ -12,7 +12,7 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
-## [0.6.0] - 2026-12-DD
+## [0.6.0] - 2026-12-11
 
 Each native window now exposes its document and controls to the desktop
 accessibility API. You can debug an app's JavaScript from
@@ -22,11 +22,11 @@ they do in a browser, and an app can read its own crash reports.
 
 Tests compare selected roles, names, states, relationships and bounds with
 pinned Chromium. Packaged-app drivers exercise AT-SPI on Linux,
-NSAccessibility on macOS and UI Automation on Windows. The Linux and macOS
-fixture checks passed. On Windows, the driver verified text selection and
-disclosure actions, then timed out locating the native menu. A manual
-screen-reader pass on each OS remains a 0.6 release gate. The release
-checklist also covers manual checks of the debugging tools on macOS and Windows.
+NSAccessibility on macOS and UI Automation on Windows, and pass on all
+three. Before release, the fixture apps were also checked by hand with Orca,
+VoiceOver, Narrator and NVDA. The debugging tools were verified on Linux and
+in CI; their manual checks on macOS and Windows were not run for this
+release.
 
 ### Added
 
@@ -197,6 +197,15 @@ checklist also covers manual checks of the debugging tools on macOS and Windows.
   The open desktop picker remains unimplemented. Native live-region
   announcements are adapter-specific. Exact filtering by `aria-relevant`
   is unavailable in 0.6.
+- Peak memory in the Excalidraw reference workload misses the 416 MiB
+  budget: 441.6 MiB median including the new crash helper process (about
+  16 MiB of it), against 410.9 MiB for 0.5.2 in the same interleaved run;
+  the app process alone peaked at 425.0 MiB. The standalone executable is
+  5.4 MiB larger. Startup and typing latency are unchanged. ROADMAP.md has
+  the full figures; the memory work continues in 0.7.
+- A screen reader's hit test (for example Narrator following the mouse) can
+  land on content that a scroll container or frame has clipped out of view,
+  because AccessKit's hit test ignores clipping.
 
 ## [0.5.2] - 2026-12-09
 
