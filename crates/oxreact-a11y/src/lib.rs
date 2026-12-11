@@ -96,6 +96,9 @@ fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url:
                 | Role::Switch
                 | Role::ListBoxOption
                 | Role::MenuItem
+                | Role::MenuItemCheckBox
+                | Role::MenuItemRadio
+                | Role::DisclosureTriangle
                 | Role::Tab
         )
     {
@@ -167,10 +170,21 @@ fn properties(doc: &Document, names: &Names, id: NodeId, role: Role, base: &url:
             | Role::UrlInput
             | Role::MultilineTextInput
     ) {
-        node.set_value(names::control_value(doc, id));
-        if !disabled && !readonly {
+        if matches!(tag, Some("input" | "textarea")) {
+            node.set_value(names::control_value(doc, id));
+        }
+        if !disabled && !readonly && matches!(tag, Some("input" | "textarea")) {
             node.add_action(Action::SetValue);
         }
+    }
+    if !disabled
+        && !readonly
+        && has(ElementState::EDITABLE)
+        && !doc
+            .flat_parent(id)
+            .is_some_and(|p| doc.control_state(p).bits() & ElementState::EDITABLE.bits() != 0)
+    {
+        node.add_action(Action::ReplaceSelectedText);
     }
     if tag == Some("summary")
         && let Some(parent) = doc.flat_parent(id)

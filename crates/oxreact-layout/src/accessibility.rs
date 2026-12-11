@@ -253,6 +253,7 @@ pub(crate) fn attach(
         owners.insert(target.node, i);
         if geometry.document.html_element(target.node).is_some() {
             node.add_action(ax::Action::ScrollIntoView);
+            node.add_action(ax::Action::ScrollToPoint);
         }
         let fragment = if *ax == tree.root {
             Some(geometry.viewport())

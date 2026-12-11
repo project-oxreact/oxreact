@@ -136,7 +136,9 @@ pub fn apply(doc: &Document, id: NodeId, node: &mut Node) {
         {
             node.add_action(Action::Increment);
             node.add_action(Action::Decrement);
-            node.add_action(Action::SetValue);
+            if tag == Some("input") && matches!(attr("type"), Some("range" | "number")) {
+                node.add_action(Action::SetValue);
+            }
         }
     }
 }
