@@ -121,6 +121,7 @@ The app handle also gives you:
 | `app.window().set_menu(Some(menu))` | Set the window's menu (see [Menus](#menus)) |
 | `app.dialog(DialogRequest::PickFiles { .. })` | Open a native file, folder or save dialog. It blocks the calling thread until the user answers, so call it from a sync command or `spawn_blocking`, never from an async command. Returns absolute paths, or `None` if cancelled |
 | `app.open_url(url)` | Open an `http`, `https` or `mailto` URL in the system's handler |
+| `app.on_script_error(|app, report| ..)` | Hear uncaught errors and unhandled rejections of the app's windows (see [Script errors](#script-errors)) |
 
 And `Module` has hooks besides commands:
 
@@ -680,6 +681,45 @@ download. `UpdateProgress` is `Started`, `Progress` or `Finished`. Without an
 failures are `UpdaterError::Failed { name, message }`, where `name` is one of
 the error names in the [guide](updater.md#javascript). `notes` and `pub_date`
 come from the unsigned part of the manifest: show them as plain text.
+
+## Script errors
+
+A module can hear every uncaught script error and unhandled promise rejection
+of the app's windows, their same-origin frames and their workers, without any
+JavaScript in the page. Register in `setup`:
+
+```rust
+Module::new("reports").setup(|app| {
+    app.on_script_error(|app, report| {
+        eprintln!(
+            "{:?} in {:?} at {}:{}:{}: {}",
+            report.kind, report.realm, report.filename, report.line, report.column, report.message
+        );
+        if let Some(stack) = &report.stack {
+            eprintln!("{stack}");
+        }
+    });
+})
+```
+
+A `ScriptErrorReport` has `kind` (`Uncaught` or `UnhandledRejection`), `realm`
+(`Window`, which includes its frames, or `Worker`), `message` (what the page's
+`ErrorEvent.message` holds, such as `Uncaught TypeError: x is not a function`),
+`filename`, `line` and `column` (1-based; 0 when unknown), `stack` (the thrown
+value's `stack`, cut to 16 KiB, when it has one) and `default_prevented`.
+
+The callback runs after the page's own `error` or `unhandledrejection`
+listeners, so `default_prevented` tells you whether the page handled the
+failure; decide for yourself whether to report those. It receives the `App` of
+the failing window and runs on a blocking thread, so it may take a moment but
+must not wait on the page. Reports are not ordered across threads, a callback
+that panics is caught and printed, and a page that fails in a tight loop has
+reports dropped once 256 are waiting. `on_script_error` returns a
+`Subscription`; `cancel()` stops the callback, and dropping it does not.
+
+A native module is part of the app, so this works in an app built with
+`oxreact build`. It reports only what a running page raises: a page that has
+hung, or a native crash, raises nothing.
 
 ## Tauri apps
 

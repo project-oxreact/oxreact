@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use oxreact_types::{
     host::{HostRequest, HostValue},
     native::{
-        CloseRequest, NativeCall, NativeDispatcher, NativeEvents, NativeHost, NativeReply, WindowOp,
+        CloseRequest, NativeCall, NativeDispatcher, NativeEvents, NativeHost, NativeReply,
+        ScriptErrorKind, ScriptErrorRealm, ScriptErrorReport, WindowOp,
     },
 };
 
@@ -16,6 +17,7 @@ use super::*;
 struct FakeDispatcher {
     calls: Mutex<Vec<(NativeCall, NativeReply)>>,
     events: Mutex<Option<Arc<dyn NativeEvents>>>,
+    script_errors: Mutex<Vec<ScriptErrorReport>>,
 }
 
 impl NativeDispatcher for FakeDispatcher {
@@ -31,6 +33,9 @@ impl NativeDispatcher for FakeDispatcher {
     }
     fn close_requested(&self) -> CloseRequest {
         CloseRequest::Allow
+    }
+    fn script_error(&self, report: &ScriptErrorReport) {
+        self.script_errors.lock().unwrap().push(report.clone());
     }
 }
 
@@ -237,5 +242,70 @@ fn menus_from_templates_reach_the_host_and_activations_reach_the_page() {
             id: 3,
             op: WindowOp::SetMenu(None)
         }
+    );
+}
+
+#[test]
+fn script_errors_of_the_window_reach_the_dispatcher() {
+    let mut h = Harness::new(Some(Arc::default()));
+    h.eval(
+        r#"
+        addEventListener("error", e => { if (e.message.includes("handled")) e.preventDefault(); });
+        setTimeout(() => { throw new TypeError("page"); }, 0);
+        setTimeout(() => { throw new Error("handled"); }, 0);
+        Promise.reject(new RangeError("rejected"));
+        0
+        "#,
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.native.script_errors.lock().unwrap().len() < 3 {
+        assert!(
+            Instant::now() < deadline,
+            "reports never arrived: {:?}",
+            h.native.script_errors.lock().unwrap()
+        );
+        h.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut reports = h.native.script_errors.lock().unwrap().clone();
+    reports.sort_by(|a, b| a.message.cmp(&b.message));
+    let summary: Vec<_> = reports
+        .iter()
+        .map(|r| (r.kind, r.realm, r.message.as_str(), r.default_prevented))
+        .collect();
+    use ScriptErrorKind::{Uncaught, UnhandledRejection};
+    assert_eq!(
+        summary,
+        [
+            (
+                UnhandledRejection,
+                ScriptErrorRealm::Window,
+                "Uncaught (in promise) RangeError: rejected",
+                false
+            ),
+            (
+                Uncaught,
+                ScriptErrorRealm::Window,
+                "Uncaught Error: handled",
+                true
+            ),
+            (
+                Uncaught,
+                ScriptErrorRealm::Window,
+                "Uncaught TypeError: page",
+                false
+            ),
+        ]
+    );
+    let page = reports
+        .iter()
+        .find(|r| r.message.ends_with("page"))
+        .unwrap();
+    assert!(page.line > 0 && page.column > 0 && !page.filename.is_empty());
+    assert!(
+        page.stack
+            .as_deref()
+            .unwrap()
+            .starts_with("TypeError: page")
     );
 }

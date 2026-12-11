@@ -154,6 +154,8 @@ impl ScriptSources {
         mut self,
         dispatcher: std::sync::Arc<dyn oxreact_types::native::NativeDispatcher>,
     ) -> Self {
+        self.error_observers
+            .add(Arc::new(crate::errors::NativeForwarder(dispatcher.clone())));
         self.native = Some(dispatcher);
         self
     }
@@ -317,6 +319,9 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: Scri
     } else {
         module_cache::root(sources.storage_root.as_deref())
     };
+    if scope.get_slot::<crate::ScriptErrorObservers>().is_none() {
+        scope.set_slot(sources.error_observers.clone());
+    }
     scope.set_context_slot(Loader {
         document,
         sources,
@@ -358,10 +363,14 @@ pub(crate) fn pack_entry(scope: &mut PinScope<'_, '_>, path: &str) -> EntryResul
 }
 
 /// The script error observers of the document or worker this realm belongs to.
+///
+/// A frame's context has no loader of its own; the isolate's observers, set
+/// by the first install, belong to the same window.
 pub(crate) fn error_observers(scope: &PinScope<'_, '_>) -> crate::ScriptErrorObservers {
     scope
         .context_slot::<Loader>()
         .map(|loader| loader.sources.error_observers.clone())
+        .or_else(|| scope.get_slot::<crate::ScriptErrorObservers>().cloned())
         .unwrap_or_default()
 }
 

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use oxreact_js::{ErrorRealm, ScriptError, ScriptErrorKind, ScriptErrorObserver};
 
 use super::*;
+use oxreact_js::document::ChildDocumentServices;
 
 type Seen = (ScriptErrorKind, ErrorRealm, String, u32, bool, bool);
 
@@ -130,7 +131,12 @@ fn a_listener_that_cancels_the_event_is_visible_to_observers() {
             setTimeout(() => { throw "a string"; }, 0); 0"#,
         )
         .unwrap();
-    runner.run_ready().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while recorder.0.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the timer never fired");
+        runner.run_ready().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let seen = recorder.0.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].2, "Uncaught a string");
@@ -278,4 +284,109 @@ fn a_worker_reports_unhandled_rejections() {
             true
         )
     );
+}
+
+#[test]
+fn an_iframe_error_reaches_the_observers_of_its_window() {
+    support::initialize_v8();
+    let recorder = Arc::new(Recorder::default());
+    let pack = domparser_tests::open_basic_pack();
+    let (resources, _updates) = resource_channel();
+    let painter = || Box::new(Paint(Trace::default()));
+    let script = r#"
+        const f = document.createElement('iframe');
+        f.srcdoc = '<script>setTimeout(() => { throw new Error("in frame") }, 0); Promise.reject(new Error("frame reject"))</script>';
+        document.body.append(f);
+    "#;
+    let assets = pack.clone();
+    let root = pack.document_bytes().unwrap();
+    let source = sources(move |path| {
+        if path == "/assets/main.js" {
+            return Some(("text/javascript".into(), script.as_bytes().to_vec()));
+        }
+        let asset = assets.entry(path)?;
+        Some((asset.mime.into(), asset.bytes.to_vec()))
+    });
+    source.add_script_error_observer(recorder.clone());
+    let mut runner = DocumentRunner::new_with_frame_factory(
+        options(Instant::now(), true),
+        root,
+        source,
+        Box::new(
+            StaticDocument::from_pack(&pack, URL.parse().unwrap(), resources.clone()).unwrap(),
+        ),
+        painter(),
+        Instant::now,
+        Default::default(),
+        Some(Box::new(|root, quirks, base| {
+            Ok(ChildDocumentServices {
+                canvas: None,
+                engine: Box::new(
+                    StaticDocument::blank(&pack, root, quirks, base.clone(), resources.clone())
+                        .unwrap(),
+                ),
+                painter: painter(),
+            })
+        })),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while recorder.0.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "reports never arrived");
+        runner.run_ready().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mut texts = recorder.texts();
+    texts.sort_unstable();
+    assert_eq!(
+        texts,
+        [
+            "Uncaught (in promise) Error: frame reject",
+            "Uncaught Error: in frame"
+        ]
+    );
+}
+
+#[derive(Default)]
+struct Messages(Mutex<Vec<(bool, bool, u32)>>);
+
+impl ScriptErrorObserver for Messages {
+    fn reported<'s>(&self, _: &mut v8::PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((error.value.is_object(), error.message.is_some(), error.line));
+    }
+}
+
+#[test]
+fn a_thrown_object_keeps_its_v8_message_for_observers() {
+    let messages = Arc::new(Messages::default());
+    support::initialize_v8();
+    let source = sources(|_| None);
+    source.add_script_error_observer(messages.clone());
+    let origin = Instant::now();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        source,
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        Instant::now,
+    )
+    .unwrap();
+    runner
+        .eval("setTimeout(() => {\n  throw { marker: 43 };\n}, 0);\nreportError({ marker: 44 }); 0")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while messages.0.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "the timer never fired");
+        runner.run_ready().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let seen = messages.0.lock().unwrap();
+    // reportError has no V8 message but is located at its call; a thrown value
+    // keeps its message, located at its throw.
+    assert_eq!(*seen, [(true, false, 4), (true, true, 2)]);
 }
