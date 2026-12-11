@@ -12,15 +12,15 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-oxreact-native = { version = "=0.6.0", path = "../oxreact-native", default-features = false, features = ["crash-reports", "io-runtime"] }
+oxreact-native = { version = "=0.6.1", path = "../oxreact-native", default-features = false, features = ["crash-reports", "io-runtime"] }
 base64 = "0.22"
 encoding_rs = "0.8"
 futures-util = { version = "0.3", features = ["sink"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 ring = "0.17"
-oxreact-assets = { version = "=0.6.0", path = "../oxreact-assets" }
+oxreact-assets = { version = "=0.6.1", path = "../oxreact-assets" }
 oxreact-journal.workspace = true
-oxreact-net = { version = "=0.6.0", path = "../oxreact-net" }
+oxreact-net = { version = "=0.6.1", path = "../oxreact-net" }
 oxreact-types.workspace = true
 percent-encoding = "2.3"
 data-url = "0.3.2"
@@ -39,7 +39,7 @@ path = "tests/v8_embedding.rs"
 
 [dev-dependencies]
 tempfile = "3"
-oxreact-style = { version = "=0.6.0", path = "../oxreact-style" }
-oxreact-compositor = { version = "=0.6.0", path = "../oxreact-compositor" }
-oxreact-layout = { version = "=0.6.0", path = "../oxreact-layout" }
-oxreact-paint = { version = "=0.6.0", path = "../oxreact-paint" }
+oxreact-style = { version = "=0.6.1", path = "../oxreact-style" }
+oxreact-compositor = { version = "=0.6.1", path = "../oxreact-compositor" }
+oxreact-layout = { version = "=0.6.1", path = "../oxreact-layout" }
+oxreact-paint = { version = "=0.6.1", path = "../oxreact-paint" }

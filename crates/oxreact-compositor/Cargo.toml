@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 arc-swap = "=1.9.5"
-oxreact-paint = { version = "=0.6.0", path = "../oxreact-paint" }
+oxreact-paint = { version = "=0.6.1", path = "../oxreact-paint" }
 oxreact-types.workspace = true
 puffin = "=0.20.0"
 

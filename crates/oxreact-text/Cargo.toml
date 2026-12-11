@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-oxreact-assets = { path = "../oxreact-assets", version = "=0.6.0" }
+oxreact-assets = { path = "../oxreact-assets", version = "=0.6.1" }
 oxreact-types.workspace = true
 parley.workspace = true
 stylo.workspace = true

@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 oxreact-types.workspace = true
-oxreact-mirror = { version = "=0.6.0", path = "../oxreact-mirror" }
+oxreact-mirror = { version = "=0.6.1", path = "../oxreact-mirror" }
 stylo.workspace = true
 url = "2.5"
 

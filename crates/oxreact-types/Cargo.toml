@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 accesskit.workspace = true
 crc32fast = "1.5"
-oxreact-native = { version = "=0.6.0", path = "../oxreact-native", default-features = false }
+oxreact-native = { version = "=0.6.1", path = "../oxreact-native", default-features = false }
 
 [dev-dependencies]
 accesskit_consumer.workspace = true

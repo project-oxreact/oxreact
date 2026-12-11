@@ -28,7 +28,7 @@ specta-typescript = { version = "=0.0.15", optional = true }
 specta-util = { version = "=0.0.15", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-oxreact-native-macros = { version = "=0.6.0", path = "../oxreact-native-macros", optional = true }
+oxreact-native-macros = { version = "=0.6.1", path = "../oxreact-native-macros", optional = true }
 tokio = { version = "1", optional = true }
 
 [dev-dependencies]

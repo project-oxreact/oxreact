@@ -1,6 +1,6 @@
 {
   "name": "@oxreact/tauri",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Tauri 2 frontend compatibility for Oxreact: window.__TAURI_INTERNALS__ over native modules.",
   "keywords": [
     "tauri",

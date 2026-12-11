@@ -13,9 +13,9 @@ pollster = "=0.4.0"
 color = "=0.3.3"
 guillotiere = "=0.7.0"
 oxreact-types.workspace = true
-oxreact-canvas = { version = "=0.6.0", path = "../oxreact-canvas" }
+oxreact-canvas = { version = "=0.6.1", path = "../oxreact-canvas" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
-oxreact-paint = { version = "=0.6.0", path = "../oxreact-paint" }
+oxreact-paint = { version = "=0.6.1", path = "../oxreact-paint" }
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "wgsl"] }
 
 vello = { version = "=0.12.0", default-features = false, features = ["wgpu"] }

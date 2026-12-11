@@ -7,7 +7,7 @@ members = ["crates/*"]
 exclude = ["vendor/crash-context", "vendor/minidump-writer", "vendor/crash-handler", "vendor/minidumper", "vendor/avif-parse", "vendor/mac-usernotifications", "vendor/parley_engine", "vendor/rav1d", "vendor/stylo"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/project-oxreact/oxreact"
@@ -16,8 +16,8 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-oxreact-journal = { path = "crates/oxreact-journal", version = "0.6.0" }
-oxreact-types = { path = "crates/oxreact-types", version = "0.6.0" }
+oxreact-journal = { path = "crates/oxreact-journal", version = "0.6.1" }
+oxreact-types = { path = "crates/oxreact-types", version = "0.6.1" }
 
 # Pins checked on crates.io on 2026-11-25. Exact pins (=) for the engines whose
 # APIs churn; move one in its own commit and say why.
