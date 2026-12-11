@@ -101,6 +101,9 @@ pub struct CrashRuntime {
 pub struct CrashProcess {
     pub pid: u32,
     pub uptime_ms: u64,
+    /// Together with pid identifies a producing run. Older v1 records lack this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_started_at: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CrashThread {
@@ -148,6 +151,7 @@ pub struct CrashReports {
     monitor_annotations: Mutex<Option<PathBuf>>,
     home: Option<String>,
     stage: OnceLock<DumpStage>,
+    run_lease: OnceLock<File>,
 }
 
 fn now() -> u64 {
@@ -187,6 +191,7 @@ impl CrashReports {
             extra: Mutex::default(),
             monitor_annotations: Mutex::default(),
             stage: OnceLock::new(),
+            run_lease: OnceLock::new(),
             home: env::home_dir()
                 .and_then(|p| p.into_os_string().into_string().ok())
                 .filter(|p| p.len() > 1),
@@ -240,6 +245,9 @@ impl CrashReports {
     /// Publish a consistent annotation snapshot for the out-of-process monitor.
     #[doc(hidden)]
     pub fn monitor_annotations(&self, path: PathBuf) -> io::Result<()> {
+        let dir = self.output_dir()?;
+        let _lock = self.lock_store(dir)?;
+        self.hold_run(dir, process::id(), self.since)?;
         let extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
         let mut endpoint = self
             .monitor_annotations
@@ -327,7 +335,7 @@ impl CrashReports {
         let mut reports = Vec::new();
         for id in self.ids()? {
             if let Some(report) = self.read(&id)?
-                && !(report.process.pid == process::id() && report.time >= self.since)
+                && !self.is_live(dir, &report)?
             {
                 reports.push(report);
                 if reports.len() == COUNT {
@@ -358,7 +366,6 @@ impl CrashReports {
     // A persistent lock outside the public report listing. Unlinking a lock
     // while there are waiters would let another writer lock a different inode.
     fn lock_store(&self, dir: &Path) -> io::Result<File> {
-        private_dir(dir)?;
         let state = dir.with_added_extension("state");
         private_dir(&state)?;
         let lock = File::options()
@@ -378,6 +385,43 @@ impl CrashReports {
                 }
                 Err(e) => return Err(e.into()),
             }
+        }
+    }
+    // The parent and monitor can both hold this run's shared lease. The OS
+    // releases it on abrupt process exit as well as on orderly shutdown.
+    fn hold_run(&self, dir: &Path, pid: u32, started: u64) -> io::Result<()> {
+        if self.run_lease.get().is_none() {
+            let state = dir.with_added_extension("state");
+            for entry in fs::read_dir(&state)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|n| n.starts_with("run-"))
+                    && !leased(&entry.path())?
+                {
+                    remove_file(&entry.path())?;
+                }
+            }
+            let lease = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(state.join(format!("run-{pid}-{started}")))?;
+            lease.lock_shared()?;
+            self.run_lease.set(lease).expect("store locked");
+        }
+        Ok(())
+    }
+    fn is_live(&self, dir: &Path, report: &CrashReport) -> io::Result<bool> {
+        match report.process.run_started_at {
+            Some(started) => leased(
+                &dir.with_added_extension("state")
+                    .join(format!("run-{}-{started}", report.process.pid)),
+            ),
+            None => Ok(report.process.pid == process::id() && report.time >= self.since),
         }
     }
     // All writers hold the store lock while publishing or deleting an index.
@@ -451,6 +495,7 @@ impl CrashReports {
     pub fn prepare_directory(&self) -> io::Result<&Path> {
         let dir = self.output_dir()?;
         let _lock = self.lock_store(dir)?;
+        private_dir(dir)?;
         if self.stage.get().is_none() {
             self.reconcile(dir)?;
             let directory = tempfile::Builder::new()
@@ -525,6 +570,7 @@ impl CrashReports {
             },
             process: CrashProcess {
                 pid,
+                run_started_at: Some(self.since),
                 uptime_ms: self.start.elapsed().as_millis() as u64,
             },
             thread: CrashThread {
@@ -571,6 +617,8 @@ impl CrashReports {
     fn publish(&self, report: &mut CrashReport) -> io::Result<()> {
         let dir = self.output_dir()?;
         let _lock = self.lock_store(dir)?;
+        private_dir(dir)?;
+        self.hold_run(dir, process::id(), self.since)?;
         self.reconcile(dir)?;
         self.publish_locked(report, dir)
     }
@@ -617,6 +665,8 @@ impl CrashReports {
     ) -> io::Result<()> {
         let dir = self.output_dir()?;
         let _lock = self.lock_store(dir)?;
+        private_dir(dir)?;
+        self.hold_run(dir, pid, started_at)?;
         self.reconcile(dir)?;
         let time = now();
         let mut prior = None;
@@ -658,6 +708,7 @@ impl CrashReports {
             },
             process: CrashProcess {
                 pid,
+                run_started_at: Some(started_at),
                 uptime_ms: time.saturating_sub(started_at),
             },
             thread: CrashThread {
@@ -689,6 +740,20 @@ impl CrashReports {
             return Err(e);
         }
         Ok(())
+    }
+}
+
+// Called under the store lock, which serializes creation and removal of leases.
+fn leased(path: &Path) -> io::Result<bool> {
+    let file = match File::options().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(e),
     }
 }
 
@@ -876,6 +941,42 @@ mod tests {
             },
             Instant::now(),
         )
+    }
+
+    #[test]
+    fn pending_waits_for_the_producing_run_to_end() {
+        const CHILD: &str = "OXREACT_TEST_LIVE_CRASH_PRODUCER";
+        if let Some(dir) = env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            let store = test_store(&dir);
+            let (mut report, _) = store.capture("panic", "recoverable", None);
+            store.publish(&mut report).unwrap();
+            fs::write(dir.join("ready"), []).unwrap();
+            io::stdin().read_to_end(&mut Vec::new()).unwrap();
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reports");
+        let observer = test_store(&dir);
+        let mut child = process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "crash::tests::pending_waits_for_the_producing_run_to_end",
+            ])
+            .env(CHILD, &dir)
+            .stdin(process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dir.join("ready").exists() {
+            assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());
+            thread::sleep(Duration::from_millis(10));
+        }
+        let active = observer.pending().unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert!(active.is_empty());
+        assert_eq!(observer.pending().unwrap().len(), 1);
     }
 
     #[test]
@@ -1114,7 +1215,8 @@ mod tests {
             store.finish(report, trace).unwrap();
         }
         assert!(store.pending().unwrap().is_empty());
-        store.since = u64::MAX; // Read the directory as the next launch.
+        drop(store); // Release the older run as a real exit would.
+        let store = test_store(&root);
         let reports = store.pending().unwrap();
         assert_eq!(reports.len(), COUNT);
         let r = &reports[0];
