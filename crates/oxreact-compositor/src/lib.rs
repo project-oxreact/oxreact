@@ -14,18 +14,22 @@ use std::{sync::Arc, time::Instant};
 
 use arc_swap::ArcSwapOption;
 use oxreact_paint::{
-    AnimationSample, CommittedFrame, Damage, DragOverlay, Frame, FramePublication, HitSnapshot,
-    build_drag_image_clipped, build_hit_test_for_document, build_window_frame, frame_damage,
-    hit_test_tree,
+    AnimationSample, CommittedFrame, Damage, DebugView, DragOverlay, Frame, FramePublication,
+    HitSnapshot, build_drag_image_clipped, build_hit_test_for_document,
+    build_window_frame_with_overlays, frame_damage, hit_test_tree,
 };
 use oxreact_types::{
     DocumentId, NodeId, Point, ScrollOffset,
     fragment::{FragmentTree, MirrorRead},
     render::{
-        DragImageFallback, DragImageSpec, FrameId, FramePainter, FrameTick, PaintError,
-        ResourceSender, ResourceSeq, Viewport,
+        DebugOverlayState, DebugOverlays, DragImageFallback, DragImageSpec, FrameId, FramePainter,
+        FrameTick, PaintError, ResourceSender, ResourceSeq, Viewport,
     },
 };
+
+/// How long a damage flash takes to fade out, and its opacity when it starts.
+const FLASH_FADE: std::time::Duration = std::time::Duration::from_millis(500);
+const FLASH_ALPHA: f32 = 0.35;
 
 /// A single slot. Publishing never queues behind an older pending commit.
 #[derive(Debug, Default)]
@@ -58,6 +62,9 @@ pub struct Painter {
     scroll: Arc<ScrollOffsets>,
     hit_snapshots: Arc<HitSnapshots>,
     drag_overlay: Arc<DragOverlaySlot>,
+    overlays: Arc<DebugOverlayState>,
+    /// The overlay mask `previous` was built with.
+    previous_overlays: DebugOverlays,
 }
 
 impl Painter {
@@ -75,6 +82,8 @@ impl Painter {
             scroll: Arc::default(),
             hit_snapshots: Arc::default(),
             drag_overlay: Arc::default(),
+            overlays: Arc::default(),
+            previous_overlays: DebugOverlays::NONE,
         }
     }
 
@@ -103,6 +112,13 @@ impl Painter {
 
     pub fn with_drag_overlay(mut self, drag_overlay: Arc<DragOverlaySlot>) -> Self {
         self.drag_overlay = drag_overlay;
+        self
+    }
+
+    /// The developer overlays this painter builds into its frames (`layout`
+    /// and `layout-all`; the others are the render thread's).
+    pub fn with_debug_overlays(mut self, overlays: Arc<DebugOverlayState>) -> Self {
+        self.overlays = overlays;
         self
     }
 }
@@ -192,6 +208,10 @@ impl FramePainter for Painter {
                     == oxreact_types::fragment::Visibility::Visible)
                 .then_some((focus.active_document, caret))
         });
+        let overlays = self
+            .overlays
+            .get()
+            .intersection(DebugOverlays::LAYOUT.union(DebugOverlays::LAYOUT_ALL));
         let mut clock = self.caret;
         let caret_visible = clock.sample(insertion, tick.vsync);
         let frame = match &self.previous {
@@ -207,6 +227,9 @@ impl FramePainter for Painter {
                     && menu == self.previous_menu
                     && menu.is_none_or(|(_, generation, _, _)| generation != 0)
                     && previous.frame.focus == focus
+                    // The hovered element moves without the tree changing.
+                    && !overlays.contains(DebugOverlays::LAYOUT)
+                    && overlays == self.previous_overlays
                     && previous.viewport == viewport =>
             {
                 let built = &previous.frame;
@@ -225,10 +248,11 @@ impl FramePainter for Painter {
                         Damage::Full
                     },
                     ime_area: built.ime_area,
+                    overlay_items: built.overlay_items.clone(),
                 }
             }
             previous => {
-                let mut frame = build_window_frame(
+                let mut frame = build_window_frame_with_overlays(
                     self.document_id(),
                     fragments,
                     mirror,
@@ -239,6 +263,7 @@ impl FramePainter for Painter {
                         focus,
                         caret_visible,
                     },
+                    overlays,
                 )?;
                 if let Some(previous) = previous {
                     frame.damage = frame_damage(previous, viewport, &frame);
@@ -254,6 +279,7 @@ impl FramePainter for Painter {
         self.caret = clock;
         self.caret_visible = caret_visible;
         self.previous_menu = menu;
+        self.previous_overlays = overlays;
         self.previous_generation = fragments.generation;
         self.previous_children = child_generations;
         let frame = Arc::new(CommittedFrame {
@@ -266,6 +292,7 @@ impl FramePainter for Painter {
                 committed: Instant::now(),
             }),
             drag_overlay: None,
+            debug: None,
         });
         self.mailbox.publish(Arc::clone(&frame));
         self.previous = Some(frame);
@@ -382,6 +409,11 @@ pub struct Compositor {
     scroll: Arc<ScrollOffsets>,
     drag_overlay: Arc<DragOverlaySlot>,
     overlay_generation: u64,
+    debug: Arc<DebugOverlayState>,
+    /// Damage the last adoption brought, waiting for the latch that stamps
+    /// it with a time.
+    flash_births: Vec<oxreact_types::Rect>,
+    flashes: Vec<(oxreact_types::Rect, Instant)>,
     pending: Option<Arc<CommittedFrame>>,
     current: Option<CommittedFrame>,
     presentation_dirty: bool,
@@ -403,6 +435,9 @@ impl Compositor {
             scroll: Arc::default(),
             drag_overlay: Arc::default(),
             overlay_generation: 0,
+            debug: Arc::default(),
+            flash_births: Vec::new(),
+            flashes: Vec::new(),
             pending: None,
             current: None,
             presentation_dirty: false,
@@ -418,6 +453,13 @@ impl Compositor {
 
     pub fn with_drag_overlay(mut self, drag_overlay: Arc<DragOverlaySlot>) -> Self {
         self.drag_overlay = drag_overlay;
+        self
+    }
+
+    /// The developer overlays the render thread draws: `paint-flash` and
+    /// `layers` are computed here, the rest by the renderer.
+    pub fn with_debug_overlays(mut self, overlays: Arc<DebugOverlayState>) -> Self {
+        self.debug = overlays;
         self
     }
 
@@ -462,7 +504,53 @@ impl Compositor {
             sample.running |= bars.running;
         }
         self.presentation_dirty |= sample.changed;
+        // Developer overlays never touch hit-test geometry, so they change the
+        // sample but not `presentation_dirty`.
+        let debug = self.latch_debug(now);
+        sample.changed |= debug.0;
+        sample.running |= debug.1;
         sample
+    }
+
+    /// Updates the frame's developer-overlay view for `now`. Returns whether
+    /// it changed and whether a flash is still fading.
+    fn latch_debug(&mut self, now: Instant) -> (bool, bool) {
+        let mask = self.debug.get();
+        let births = std::mem::take(&mut self.flash_births);
+        if mask.contains(DebugOverlays::PAINT_FLASH) {
+            self.flashes
+                .extend(births.into_iter().map(|rect| (rect, now)));
+            self.flashes
+                .retain(|(_, born)| now.saturating_duration_since(*born) < FLASH_FADE);
+        } else {
+            self.flashes.clear();
+        }
+        let Some(frame) = self.current.as_mut() else {
+            return (false, false);
+        };
+        let view = (!mask.is_empty()).then(|| {
+            Arc::new(DebugView {
+                mask,
+                flashes: self
+                    .flashes
+                    .iter()
+                    .map(|(rect, born)| {
+                        let age = now.saturating_duration_since(*born).as_secs_f32();
+                        (*rect, FLASH_ALPHA * (1.0 - age / FLASH_FADE.as_secs_f32()))
+                    })
+                    .collect(),
+                layers: if mask.contains(DebugOverlays::LAYERS) {
+                    oxreact_paint::layers(&frame.frame).into()
+                } else {
+                    Box::default()
+                },
+            })
+        });
+        let changed = frame.debug != view;
+        if changed {
+            frame.debug = view;
+        }
+        (changed, !self.flashes.is_empty())
     }
 
     /// Latch the latest drag image overlay whose resources have been applied.
@@ -525,6 +613,10 @@ impl Compositor {
             .current
             .as_ref()
             .and_then(|previous| previous.drag_overlay.clone());
+        frame.debug = self
+            .current
+            .as_ref()
+            .and_then(|previous| previous.debug.clone());
         self.presentation_dirty = true;
         let previous = self.current.replace(frame);
         let frame = self.current.as_ref().expect("candidate was adopted");
@@ -539,6 +631,17 @@ impl Compositor {
             }
             _ => &Damage::Full,
         };
+        if self.debug.get().contains(DebugOverlays::PAINT_FLASH) {
+            match damage {
+                Damage::Full => self.flash_births.push(oxreact_types::Rect::new(
+                    0.0,
+                    0.0,
+                    frame.viewport.css.width,
+                    frame.viewport.css.height,
+                )),
+                Damage::Rects { rects, .. } => self.flash_births.extend(rects.iter().copied()),
+            }
+        }
         Some(Adoption { frame, damage })
     }
 

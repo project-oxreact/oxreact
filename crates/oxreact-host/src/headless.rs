@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::overlay_control::OverlayControl;
 use oxreact_compositor::HitSnapshots;
 use oxreact_gpu::StaticRenderer;
 use oxreact_js::{DocumentShutdown, document::DocumentTask};
@@ -77,7 +78,11 @@ pub(crate) fn run_headless_with_inspector(
         .map(|recorder| recorder as Arc<dyn oxreact_journal::JournalTap>);
     let label = crate::native::primary_label(crate::document::manifest(&pack)?.as_ref()).to_owned();
     initialize_v8();
-    let (document, render, hits) = pipeline::connect(pipeline::StartupReplay::Disabled);
+    let overlays = Arc::new(oxreact_types::render::DebugOverlayState::new(
+        request.debug_overlays,
+    ));
+    let (document, render, hits) =
+        pipeline::connect_with(pipeline::StartupReplay::Disabled, Arc::clone(&overlays));
     let pending_canvas = document.pending_canvas();
     let shutdown = DocumentShutdown::default();
     let (tasks, document_tasks) = mpsc::channel();
@@ -141,6 +146,7 @@ pub(crate) fn run_headless_with_inspector(
     let (wake, demand) = FrameWake::pair(move || {
         let _ = signal.send(Event::Demand);
     });
+    let overlays = OverlayControl::new(overlays, demand.clone());
     let gpu = pollster::block_on(StaticRenderer::headless_on(request.gpu_adapter))
         .map_err(|error| failure("GpuError", error))?;
     let floor = Arc::new(Mutex::new(Instant::now()));
@@ -210,6 +216,7 @@ pub(crate) fn run_headless_with_inspector(
             menu_events,
             key_decisions: None,
             native: menu_native,
+            overlays,
         };
         let result = session.serve(socket, submit);
         let result = if session.quitting { Ok(()) } else { result };
@@ -268,6 +275,7 @@ struct Session {
     menu_events: mpsc::Sender<Event>,
     key_decisions: Option<KeyDecisions<MenuSelection>>,
     native: Option<Arc<dyn NativeDispatcher>>,
+    overlays: OverlayControl,
 }
 
 impl Session {
@@ -459,6 +467,9 @@ impl Session {
                 }
                 Request::MemorySample {} => control::memory_sample(&self.gpu, &self.tasks, reply),
                 Request::WindowList {} => control::send(reply, Ok(self.window_list())),
+                Request::Overlays { names } => {
+                    control::send(reply, control::overlays(&self.overlays, names.as_deref()));
+                }
                 Request::OpenWindow { .. } => {
                     control::send(
                         reply,

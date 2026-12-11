@@ -69,6 +69,10 @@ pub(crate) enum Request {
     MemorySample {},
     #[serde(rename = "a11y.dump")]
     AccessibilityDump(EmptyParams),
+    /// Sets the window's developer overlays to a comma list of names (or
+    /// `all`, `none`), or only reads them when `names` is absent.
+    #[serde(rename = "overlays.set")]
+    Overlays { names: Option<String> },
     #[serde(rename = "dom.eval")]
     Eval { script: String },
     #[serde(rename = "dom.queryRect")]
@@ -460,6 +464,23 @@ fn allocations_by_label<'a>(
     groups
 }
 
+/// `overlays.set` and `overlays.get`: the mask after the change, as the
+/// names of the overlays that are on.
+pub(crate) fn overlays(
+    control: &crate::overlay_control::OverlayControl,
+    names: Option<&str>,
+) -> Result<Value, HostError> {
+    let mask = match names {
+        Some(names) => control.set(
+            names
+                .parse::<oxreact_types::render::DebugOverlays>()
+                .map_err(|error| failure("ControlError", error))?,
+        ),
+        None => control.get(),
+    };
+    Ok(json!({ "overlays": mask.names().collect::<Vec<_>>() }))
+}
+
 /// Called on the render owner. Only the socket worker waits for the document.
 pub(crate) fn memory_sample(
     renderer: &oxreact_gpu::StaticRenderer,
@@ -638,6 +659,8 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
             | "frame.nextPresented"
             | "frame.screenshot"
             | "a11y.dump"
+            | "overlays.set"
+            | "overlays.get"
             | "dom.eval"
             | "dom.queryRect"
             | "clipboard.write"
@@ -656,7 +679,15 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
     ) {
         return rpc_error(id.clone(), -32601, "Method not found");
     }
-    let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+    // `overlays.get` is `overlays.set` without names.
+    let (method, params) = if method == "overlays.get" {
+        ("overlays.set", json!({}))
+    } else {
+        (
+            method,
+            value.get("params").cloned().unwrap_or_else(|| json!({})),
+        )
+    };
     let request: Request =
         match serde_json::from_value(json!({ "method": method, "params": params })) {
             Ok(request) => request,

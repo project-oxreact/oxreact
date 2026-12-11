@@ -96,6 +96,90 @@ Match `remoteHostHeader` to the host and port in the copied URL. Run
 **Attach to Oxreact** and evaluate `document.title` in the Debug Console
 for a window. Copy a fresh URL when you relaunch the app.
 
+## Layout and paint
+
+Two tools answer "why is this slow or in the wrong place". Both are developer
+hooks, so a build that disables hooks has neither.
+
+### Forced layout
+
+A layout read, such as `getBoundingClientRect()`, `offsetHeight` or
+`getComputedStyle(el).width`, normally returns what the last frame laid out. If
+the DOM changed since, the engine has to lay out first, and a loop that writes
+and reads in turn does that work again on every pass. Start the app with
+`oxreact dev --forced-layout` (or set `OXREACT_FORCED_LAYOUT=1`) and the
+console warns the first time each pair of code sites does it:
+
+```text
+Forced synchronous layout: a layout read made the engine lay out because the DOM changed after the last layout.
+read:
+    at measure (src/List.tsx:41:18)
+after this change:
+    at setHeight (src/List.tsx:37:5)
+```
+
+The first block is where the read ran and the second is the write that made it
+expensive. Each pair is reported once, and the first 50 pairs are kept. Ten
+forced layouts in one task add a `Layout thrashing` warning with the read's
+stack: do all the reads first, then the writes.
+
+A read inside a function component's render gets its own message, with the
+component's name when React gives one: measure in a layout effect instead. The
+render phase is told apart through React's own bookkeeping, so it works with
+React 18 and 19, in development and production builds, and with or without
+React DevTools. Class components' `render()` are reported as ordinary forced
+layouts.
+
+Limits: only the app's main document is watched, not iframes or workers. Reads
+the runtime makes itself, such as scrolling a caret into view, are not
+reported. Turning detection on turns the page's console on, because that is
+where warnings go.
+
+### Overlays
+
+Overlays draw on top of the window to show what the engine decided. They are
+composited after the page, like the drag image, so they never change the page's
+layout, hit testing, damage or tile cache, and with all of them off the runtime
+does no overlay work: a screenshot with them off is byte-identical to one from
+a build that does not have them.
+
+| # | Name | Shows |
+| --- | --- | --- |
+| 1 | `layout` | The element under the pointer, with Chrome's colors: margin orange, border yellow, padding green, content blue. |
+| 2 | `layout-all` | A one-pixel outline around every box on the page. |
+| 3 | `paint-flash` | Each region the frame repainted, as a red wash that fades over half a second. The first frame flashes the whole window. |
+| 4 | `layers` | The edges of the scroll frames (blue) and effect groups (purple) the compositor made. |
+| 5 | `tiles` | The tile grid, in 512 px tiles, as grey lines. Tiles that were rasterized again this frame are tinted red, and tiles that were only shifted are tinted yellow. |
+| 6 | `overdraw` | A heat map of how many times each pixel was drawn: clear for once, through to red for five or more. |
+| 7 | `atlas` | Each glyph and image atlas page as a thumbnail in the bottom-right corner, with a bar under it for how full the page is. |
+
+Turn them on any of these ways:
+
+- `oxreact dev --debug-overlays layout,tiles`. The names are comma-separated,
+  and `all` and `none` work too. The `oxreact-runtime` binary takes the same
+  `--debug-overlays`, and `OXREACT_DEBUG_OVERLAYS` is the variable. A bad name
+  in the flag is an error; a bad name in the variable is reported and ignored.
+- **Ctrl+Alt+Shift** with a digit in a window. The digit is the number in the
+  table: it flips that overlay, and **0** turns them all off. The chord is
+  matched on the physical key, so it does not depend on the keyboard layout,
+  and the page does not see it. On macOS use Control+Option+Shift. The runtime
+  prints the overlays that are on, for example `oxreact: overlays: layout, tiles`.
+  On a layout where AltGr counts as Ctrl+Alt, AltGr+Shift+digit is the chord
+  too, so an app run with hooks on cannot type those characters.
+- Test control: `overlays.set` with `{"names": "layout-all"}` (it replaces the
+  whole set) and `overlays.get`, or `setOverlays()` and `overlays()` on the
+  driver in `tests/compat`. A change draws on the next frame.
+- `oxreact screenshot app.oxpak --out shot.png --overlays layout-all,tiles`
+  renders a single frame with them, with no window.
+
+Notes. `layers` marks scroll frames and effect groups, not every compositing
+reason, and none of the overlays draw text labels. The overlay of an element
+that sits under an effect, such as an opacity group, is drawn with that effect,
+so a faded element has a faded box. `tiles` marks only the tiles the
+compositor retained between frames; with no retained scene, a frame shows the
+grid alone. Overdraw counts every draw of the frame, text and
+images included.
+
 ## Error reporting
 
 Uncaught errors and unhandled promise rejections behave as they do in a

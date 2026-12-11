@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 
+mod atlas;
 mod background;
 mod color;
+mod debug;
 mod depth;
 mod effects;
 mod instances;
+mod overdraw;
 mod paths;
 mod resources;
 mod tiles;
@@ -17,7 +20,7 @@ use oxreact_paint::{
 use oxreact_types::{
     NodeId,
     fragment::{BlendMode, FragmentId},
-    render::{FrameId, ResourceMessage, ResourceSeq, Viewport},
+    render::{DebugOverlays, FrameId, ResourceMessage, ResourceSeq, Viewport},
 };
 use wgpu::util::DeviceExt;
 
@@ -49,6 +52,11 @@ pub struct StaticRenderer {
     tiles: Option<TileCache>,
     tile_stats: TileStats,
     drag_cache: Option<CachedDragImage>,
+    /// The tiles the last cached render re-rastered or shifted.
+    debug_tiles: Vec<(PixelRect, debug::TileMark)>,
+    /// Built on first use by the overdraw overlay and dropped when it is off.
+    overdraw: Option<overdraw::Overdraw>,
+    atlas_view: Option<atlas::AtlasView>,
     in_flight: Option<wgpu::SubmissionIndex>,
 }
 
@@ -177,6 +185,9 @@ impl StaticRenderer {
             tiles: None,
             tile_stats: TileStats::default(),
             drag_cache: None,
+            debug_tiles: Vec::new(),
+            overdraw: None,
+            atlas_view: None,
             in_flight: None,
         }
     }
@@ -375,8 +386,114 @@ impl StaticRenderer {
         if let Some((drag_target, origin, area)) = overlay {
             self.composite_drag_overlay(&mut encoder, &target, &drag_target, origin, area);
         }
+        self.draw_debug_overlays(&mut encoder, &target, frame)?;
         self.submit_frame(encoder)?;
         Ok(target.texture)
+    }
+
+    /// Draws the developer overlays over `target`, which the caller then
+    /// presents. Nothing is created when none is on.
+    fn draw_debug_overlays(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        frame: &CommittedFrame,
+    ) -> Result<(), Error> {
+        // The tile marks belong to one frame.
+        let tiles = std::mem::take(&mut self.debug_tiles);
+        let atlas_on = frame
+            .debug
+            .as_deref()
+            .is_some_and(|view| view.mask.contains(DebugOverlays::ATLAS));
+        let pages = if atlas_on {
+            self.resources.atlas_pages()
+        } else {
+            self.atlas_view = None;
+            Vec::new()
+        };
+        let panels = atlas::layout(&pages, frame.viewport.device, frame.viewport.scale as f32);
+        let lists = debug::lists(frame, &tiles, &panels);
+        let overdraw = frame
+            .debug
+            .as_deref()
+            .is_some_and(|view| view.mask.contains(DebugOverlays::OVERDRAW));
+        if !overdraw {
+            self.overdraw = None;
+        }
+        if lists.is_empty() && !overdraw && panels.is_empty() {
+            return Ok(());
+        }
+        let size = frame.viewport.device;
+        let scale = frame.viewport.scale as f32;
+        if !panels.is_empty() {
+            let view = self
+                .atlas_view
+                .get_or_insert_with(|| atlas::AtlasView::new(&self.device));
+            let thumbnails = Target::new(&self.device, size);
+            drop(thumbnails.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+            view.draw(&self.device, encoder, &thumbnails, size, &pages, &panels);
+            self.effects.draw_in(
+                &self.device,
+                encoder,
+                target,
+                [&thumbnails.view, &self.placeholder, &self.placeholder],
+                Params::overlay(1.0, [0, 0]),
+                true,
+                None,
+            );
+        }
+        if overdraw {
+            let data = self.prepare(frame)?;
+            if !data.instances.is_empty() {
+                let overdraw = self
+                    .overdraw
+                    .get_or_insert_with(|| overdraw::Overdraw::new(&self.device, &self.raster));
+                let raster =
+                    self.raster
+                        .bind(&self.device, &data, &[[0, 0, size[0], size[1]]], scale)?;
+                let heat = overdraw.heat_map(&self.device, encoder, &raster, &data.batches, size);
+                self.effects.draw_in(
+                    &self.device,
+                    encoder,
+                    target,
+                    [&heat.view, &self.placeholder, &self.placeholder],
+                    Params::overlay(1.0, [0, 0]),
+                    true,
+                    None,
+                );
+            }
+        }
+        for list in &lists {
+            let overlay = Target::new(&self.device, size);
+            drop(overlay.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+            let data = self.prepare(list)?;
+            if !data.instances.is_empty() {
+                let raster =
+                    self.raster
+                        .bind(&self.device, &data, &[[0, 0, size[0], size[1]]], scale)?;
+                let mut passes = Passes {
+                    device: &self.device,
+                    encoder,
+                    raster,
+                    effects: &self.effects,
+                    nodes: &list.frame.property_trees.effects,
+                    masks: &data.masks,
+                    size,
+                    scale,
+                };
+                passes.group(EffectId(0), &overlay, &data.batches);
+            }
+            self.effects.draw_in(
+                &self.device,
+                encoder,
+                target,
+                [&overlay.view, &self.placeholder, &self.placeholder],
+                Params::overlay(1.0, [0, 0]),
+                true,
+                None,
+            );
+        }
+        Ok(())
     }
 
     fn prepare_drag_overlay(
@@ -443,6 +560,7 @@ impl StaticRenderer {
             frame: overlay.image.frame.clone(),
             publication: None,
             drag_overlay: None,
+            debug: None,
         };
         let data = self.prepare(&drag_frame)?;
         let target = Target::new(&self.device, size);
@@ -547,6 +665,24 @@ impl StaticRenderer {
             .filter(|cache| cache.viewport == viewport)
             .unwrap_or_else(|| TileCache::new(&self.device, viewport, self.supports_view_formats));
         let updates = cache.updates(frame);
+        self.debug_tiles = if frame
+            .debug
+            .as_deref()
+            .is_some_and(|view| view.mask.contains(DebugOverlays::TILES))
+        {
+            cache
+                .tiles
+                .iter()
+                .zip(&updates)
+                .filter_map(|(tile, update)| match update {
+                    Update::Keep => None,
+                    Update::Rasterize => Some((tile.area, debug::TileMark::Rasterized)),
+                    Update::Shift { .. } => Some((tile.area, debug::TileMark::Shifted)),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let areas: Vec<_> = cache
             .tiles
             .iter()
@@ -615,9 +751,18 @@ impl StaticRenderer {
         let cached_scene = cache.scene.clone();
         self.tile_stats = stats;
         self.tiles = Some(cache);
-        let Some((drag_target, origin, area)) = self.prepare_drag_overlay(frame)? else {
+        let drag = self.prepare_drag_overlay(frame)?;
+        let debug = frame
+            .frame
+            .overlay_items
+            .as_ref()
+            .is_some_and(|items| !items.is_empty())
+            || frame.debug.is_some();
+        if drag.is_none() && !debug {
+            self.debug_tiles.clear();
             return Ok(cached_scene.texture);
-        };
+        }
+        // The retained scene stays free of overlay pixels: draw on a copy.
         let output = Target::scene(&self.device, viewport.device, self.supports_view_formats);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         tiles::copy(
@@ -627,7 +772,10 @@ impl StaticRenderer {
             &output,
             [0, 0, viewport.device[0], viewport.device[1]],
         );
-        self.composite_drag_overlay(&mut encoder, &output, &drag_target, origin, area);
+        if let Some((drag_target, origin, area)) = drag {
+            self.composite_drag_overlay(&mut encoder, &output, &drag_target, origin, area);
+        }
+        self.draw_debug_overlays(&mut encoder, &output, frame)?;
         self.submit_frame(encoder)?;
         Ok(output.texture)
     }
@@ -782,6 +930,20 @@ struct Raster {
 }
 
 impl Raster {
+    fn shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("oxreact static draw shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!(
+                    "{}\n{}",
+                    crate::TEXT_COVERAGE_WGSL,
+                    include_str!("../../shaders/static.wgsl")
+                )
+                .into(),
+            ),
+        })
+    }
+
     fn new(device: &wgpu::Device) -> Self {
         let buffer = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -823,17 +985,7 @@ impl Raster {
             bind_group_layouts: &[Some(&layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("oxreact static draw shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                format!(
-                    "{}\n{}",
-                    crate::TEXT_COVERAGE_WGSL,
-                    include_str!("../../shaders/static.wgsl")
-                )
-                .into(),
-            ),
-        });
+        let shader = Self::shader(device);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("oxreact static primitive pipeline"),
             layout: Some(&pipeline_layout),
@@ -991,7 +1143,18 @@ struct BoundRaster<'a> {
 
 impl BoundRaster<'_> {
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, batches: &[Batch], area: PixelRect, view: u32) {
-        pass.set_pipeline(self.pipeline);
+        self.draw_with(self.pipeline, pass, batches, area, view);
+    }
+
+    fn draw_with(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[Batch],
+        area: PixelRect,
+        view: u32,
+    ) {
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.bindings, &[view * self.stride]);
         for batch in batches {
             let Some([x, y, w, h]) = intersection(batch.scissor, area) else {

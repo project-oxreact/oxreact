@@ -30,6 +30,10 @@ pub struct Frame {
     pub damage: Damage,
     /// Editing geometry in the focused document's viewport CSS coordinates.
     pub ime_area: Option<(oxreact_types::DocumentId, oxreact_types::fragment::ImeArea)>,
+    /// The `layout` and `layout-all` developer overlays, composited over the
+    /// finished scene. `None` unless one of them is on; they never take part
+    /// in hit testing or damage.
+    pub overlay_items: Option<Arc<Vec<DisplayItem>>>,
 }
 
 impl Frame {
@@ -65,6 +69,8 @@ pub struct CommittedFrame {
     pub publication: Option<FramePublication>,
     /// Active in-page drag image overlay composited over the frame.
     pub drag_overlay: Option<crate::DragOverlay>,
+    /// The render thread's developer overlays; `None` unless one is on.
+    pub debug: Option<Arc<crate::DebugView>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -394,6 +400,7 @@ pub(crate) fn build_resolved_frame(
         BTreeMap::new(),
         None,
         Default::default(),
+        Default::default(),
     )
 }
 
@@ -404,8 +411,11 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     children: BTreeMap<oxreact_types::DocumentNode, (FragmentTree, M)>,
     menu: Option<(FragmentTree, M, Rect)>,
     focus: oxreact_types::render::FrameFocus,
+    overlays: oxreact_types::render::DebugOverlays,
 ) -> Result<Frame, PaintError> {
     let mut paint = WindowPaint {
+        overlays,
+        overlay_items: Vec::new(),
         properties: PropertyBuilder::new(),
         display_list: Vec::new(),
         hit_regions: Vec::new(),
@@ -440,10 +450,18 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
         resource_updates,
         damage: Damage::Full,
         ime_area: None,
+        overlay_items: (!paint.overlay_items.is_empty()
+            || overlays.intersects(
+                oxreact_types::render::DebugOverlays::LAYOUT
+                    .union(oxreact_types::render::DebugOverlays::LAYOUT_ALL),
+            ))
+        .then(|| Arc::new(paint.overlay_items)),
     })
 }
 
 struct WindowPaint<M> {
+    overlays: oxreact_types::render::DebugOverlays,
+    overlay_items: Vec<DisplayItem>,
     properties: PropertyBuilder,
     display_list: Vec<DisplayItem>,
     hit_regions: Vec<HitRegion>,
@@ -468,6 +486,13 @@ impl<M: MirrorRead> WindowPaint<M> {
         self.properties.viewport = viewport;
         let fragments = prepare(tree, &mut self.properties)?;
         let hidden = self.properties.hidden_effects();
+        crate::debug_overlay::build(
+            self.overlays,
+            tree.document,
+            &fragments,
+            mirror,
+            &mut self.overlay_items,
+        );
         let mut result = Ok(());
         paint_order(&fragments, tree, |index, phase| {
             let paint = &fragments[index];

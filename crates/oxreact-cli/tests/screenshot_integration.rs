@@ -126,6 +126,57 @@ fn screenshot_passes_oxpak_directly_to_runtime_with_flags() {
 }
 
 #[test]
+fn screenshot_forwards_overlays_to_the_runtime_and_rejects_a_bad_list_first() {
+    let tmp =
+        std::env::temp_dir().join(format!("oxreact-cli-shot-overlays-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let args_log = tmp.join("args.txt");
+    let mock_runtime = write_mock_runtime(&tmp, &args_log, None);
+    let oxpak = repo_root().join("tests/fixtures/pack/basic.oxpak");
+    let out_png = tmp.join("out.png");
+    let shoot = |list: &str| {
+        Command::new(oxreact_bin())
+            .args([
+                "screenshot",
+                oxpak.to_str().unwrap(),
+                "--out",
+                out_png.to_str().unwrap(),
+                "--overlays",
+                list,
+                "--runtime",
+                mock_runtime.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    };
+
+    let bad = shoot("layuot");
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid --overlays"));
+    assert!(
+        !args_log.exists(),
+        "the runtime was not started for a bad list"
+    );
+
+    let good = shoot("layout-all,tiles");
+    assert!(
+        good.status.success(),
+        "{}",
+        String::from_utf8_lossy(&good.stderr)
+    );
+    let args = fs::read_to_string(&args_log).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    let at = args
+        .iter()
+        .position(|arg| *arg == "--debug-overlays")
+        .unwrap();
+    assert_eq!(args[at + 1], "layout-all,tiles");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn screenshot_packs_r1_html_case_with_assets_only_and_cleans_up_temp_oxpak() {
     let tmp = std::env::temp_dir().join(format!("oxreact-cli-shot-html-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);

@@ -5,7 +5,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
         mpsc,
     },
     time::Instant,
@@ -535,6 +535,187 @@ impl ResourceSender {
     }
 }
 
+/// The developer overlays a window can draw over its content. They are a
+/// debugging aid: nothing here reaches the page, the display list, hit testing
+/// or damage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DebugOverlays(u8);
+
+impl DebugOverlays {
+    pub const NONE: Self = Self(0);
+    /// The CSS box model of the hovered element.
+    pub const LAYOUT: Self = Self(1);
+    /// An outline of every fragment's border box.
+    pub const LAYOUT_ALL: Self = Self(1 << 1);
+    /// The rects each frame damaged, fading out.
+    pub const PAINT_FLASH: Self = Self(1 << 2);
+    /// Scroll frames and effect groups.
+    pub const LAYERS: Self = Self(1 << 3);
+    /// The tile grid and the tiles re-rastered this frame.
+    pub const TILES: Self = Self(1 << 4);
+    /// How many times each pixel was drawn.
+    pub const OVERDRAW: Self = Self(1 << 5);
+    /// The glyph and image atlas pages.
+    pub const ATLAS: Self = Self(1 << 6);
+    pub const ALL: Self = Self(0x7f);
+
+    /// Every overlay with its name, in the order the keyboard chord numbers
+    /// them: the chord's digit `n` toggles entry `n - 1`.
+    pub const NAMED: [(&'static str, Self); 7] = [
+        ("layout", Self::LAYOUT),
+        ("layout-all", Self::LAYOUT_ALL),
+        ("paint-flash", Self::PAINT_FLASH),
+        ("layers", Self::LAYERS),
+        ("tiles", Self::TILES),
+        ("overdraw", Self::OVERDRAW),
+        ("atlas", Self::ATLAS),
+    ];
+
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub const fn toggled(self, other: Self) -> Self {
+        Self(self.0 ^ other.0)
+    }
+
+    /// Parses a comma list such as `layout,tiles`. `all` and `none` are
+    /// accepted as whole values, the empty string is `none`, and an unknown
+    /// name is an error that lists the valid ones.
+    pub fn parse(text: &str) -> Result<Self, ParseDebugOverlaysError> {
+        let text = text.trim();
+        match text {
+            "" | "none" => return Ok(Self::NONE),
+            "all" => return Ok(Self::ALL),
+            _ => {}
+        }
+        let mut mask = Self::NONE;
+        for name in text.split(',').map(str::trim) {
+            let Some((_, overlay)) = Self::NAMED.iter().find(|(known, _)| *known == name) else {
+                return Err(ParseDebugOverlaysError(name.to_owned()));
+            };
+            mask = mask.union(*overlay);
+        }
+        Ok(mask)
+    }
+
+    /// The names of the overlays that are on, in chord order.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMED
+            .into_iter()
+            .filter(move |(_, overlay)| self.contains(*overlay))
+            .map(|(name, _)| name)
+    }
+}
+
+impl fmt::Display for DebugOverlays {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return f.write_str("none");
+        }
+        for (index, name) in self.names().enumerate() {
+            if index > 0 {
+                f.write_str(",")?;
+            }
+            f.write_str(name)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for DebugOverlays {
+    type Err = ParseDebugOverlaysError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text)
+    }
+}
+
+/// An overlay name that is not one of [`DebugOverlays::NAMED`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseDebugOverlaysError(String);
+
+impl fmt::Display for ParseDebugOverlaysError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unknown overlay `{}`; use a comma list of {}, or all or none",
+            self.0,
+            DebugOverlays::NAMED.map(|(name, _)| name).join(", ")
+        )
+    }
+}
+
+impl std::error::Error for ParseDebugOverlaysError {}
+
+/// The overlays a window currently shows, shared between the host that
+/// changes them and the threads that draw them. Reading is one relaxed atomic
+/// load; every change bumps a generation so a consumer that caches work can
+/// tell the mask moved.
+#[derive(Debug, Default)]
+pub struct DebugOverlayState {
+    mask: AtomicU8,
+    generation: AtomicU64,
+}
+
+impl DebugOverlayState {
+    pub fn new(initial: DebugOverlays) -> Self {
+        Self {
+            mask: AtomicU8::new(initial.bits()),
+            generation: AtomicU64::new(0),
+        }
+    }
+
+    pub fn get(&self) -> DebugOverlays {
+        DebugOverlays(self.mask.load(Ordering::Relaxed))
+    }
+
+    /// The mask and the number of changes made so far.
+    pub fn snapshot(&self) -> (DebugOverlays, u64) {
+        // The generation is bumped after the mask, so a reader that sees a
+        // generation also sees that mask or a later one.
+        let generation = self.generation.load(Ordering::Acquire);
+        (self.get(), generation)
+    }
+
+    /// Sets the mask; returns whether it changed.
+    pub fn set(&self, mask: DebugOverlays) -> bool {
+        let previous = self.mask.swap(mask.bits(), Ordering::Relaxed);
+        if previous == mask.bits() {
+            return false;
+        }
+        self.generation.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    /// Flips the given overlays; returns the new mask.
+    pub fn toggle(&self, overlays: DebugOverlays) -> DebugOverlays {
+        let previous = self.mask.fetch_xor(overlays.bits(), Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+        DebugOverlays(previous ^ overlays.bits())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,5 +791,84 @@ mod tests {
             Err(ResourceSendError::Disconnected),
         );
         assert_eq!(sender.watermark(), ResourceSeq(20));
+    }
+
+    #[test]
+    fn debug_overlays_parse_display_and_round_trip() {
+        assert_eq!(DebugOverlays::parse("").unwrap(), DebugOverlays::NONE);
+        assert_eq!(DebugOverlays::parse("none").unwrap(), DebugOverlays::NONE);
+        assert_eq!(DebugOverlays::parse("all").unwrap(), DebugOverlays::ALL);
+        let mask = DebugOverlays::parse(" tiles , layout ").unwrap();
+        assert_eq!(mask, DebugOverlays::LAYOUT.union(DebugOverlays::TILES));
+        // Display is in chord order and parses back to the same mask.
+        assert_eq!(mask.to_string(), "layout,tiles");
+        assert_eq!(mask.to_string().parse::<DebugOverlays>().unwrap(), mask);
+        assert_eq!(DebugOverlays::NONE.to_string(), "none");
+        for (name, overlay) in DebugOverlays::NAMED {
+            assert_eq!(DebugOverlays::parse(name).unwrap(), overlay);
+            assert_eq!(overlay.to_string(), name);
+            assert_eq!(overlay.bits().count_ones(), 1, "{name} is one bit");
+        }
+        assert_eq!(
+            DebugOverlays::ALL
+                .to_string()
+                .parse::<DebugOverlays>()
+                .unwrap(),
+            DebugOverlays::ALL
+        );
+        assert_eq!(
+            DebugOverlays::NAMED
+                .iter()
+                .fold(DebugOverlays::NONE, |all, (_, o)| all.union(*o)),
+            DebugOverlays::ALL
+        );
+    }
+
+    #[test]
+    fn debug_overlays_reject_unknown_names_and_say_which() {
+        for bad in [
+            "layuot",
+            "layout,",
+            "layout,,tiles",
+            "all,layout",
+            "None",
+            "layout tiles",
+        ] {
+            let error = DebugOverlays::parse(bad).unwrap_err().to_string();
+            assert!(error.contains("unknown overlay"), "{bad}: {error}");
+            assert!(
+                error.contains("paint-flash"),
+                "the message lists the valid names: {error}"
+            );
+        }
+        assert!(
+            DebugOverlays::parse("layuot")
+                .unwrap_err()
+                .to_string()
+                .contains("`layuot`")
+        );
+    }
+
+    #[test]
+    fn debug_overlay_state_counts_only_real_changes() {
+        let state = DebugOverlayState::default();
+        assert_eq!(state.snapshot(), (DebugOverlays::NONE, 0));
+        assert!(
+            !state.set(DebugOverlays::NONE),
+            "setting the same mask is not a change"
+        );
+        assert!(state.set(DebugOverlays::TILES));
+        assert_eq!(state.snapshot(), (DebugOverlays::TILES, 1));
+        assert!(!state.set(DebugOverlays::TILES));
+        assert_eq!(
+            state.toggle(DebugOverlays::LAYOUT),
+            DebugOverlays::TILES.union(DebugOverlays::LAYOUT)
+        );
+        assert_eq!(state.toggle(DebugOverlays::TILES), DebugOverlays::LAYOUT);
+        assert_eq!(state.snapshot(), (DebugOverlays::LAYOUT, 3));
+        assert_eq!(
+            DebugOverlayState::new(DebugOverlays::ATLAS).get(),
+            DebugOverlays::ATLAS
+        );
     }
 }
