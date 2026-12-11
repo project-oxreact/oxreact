@@ -205,11 +205,6 @@ contextual_test! {
         let _: MinidumpSystemInfo = dump.get_stream().expect("Couldn't find MinidumpSystemInfo");
 
         macro_rules! raw {
-            (get $kind:ident) => {{
-                dump
-                    .get_raw_stream($kind as u32)
-                    .expect(concat!("Couldn't find ", stringify!($kind)))
-            }};
             ($kind:ident) => {
                 let _ = dump
                     .get_raw_stream($kind as u32)
@@ -221,10 +216,9 @@ contextual_test! {
         raw!(LinuxProcStatus);
         raw!(LinuxLsbRelease);
 
-        let cmd_line = raw!(get LinuxCmdLine);
-        assert!(std::str::from_utf8(cmd_line).expect("cmd line was not utf8").ends_with("\0spawn_mmap_wait\0"));
-
-        raw!(LinuxEnviron);
+        for private in [LinuxCmdLine, LinuxEnviron] {
+            assert!(matches!(dump.get_raw_stream(private as u32), Err(minidump::Error::StreamNotFound)));
+        }
         raw!(LinuxAuxv);
         raw!(LinuxMaps);
         raw!(LinuxDsoDebug);
