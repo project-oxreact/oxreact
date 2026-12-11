@@ -116,10 +116,13 @@ test("syncVersions keeps internal workspace dependency pins in sync and catches 
     assert.match(cargoToml, /oxreact-journal = \{ path = "crates\/oxreact-journal", version = "0\.2\.0" \}/);
     const layout = fs.readFileSync(path.join(tmp, "crates/oxreact-layout/Cargo.toml"), "utf8");
     assert.match(layout, /oxreact-assets = \{ path = "\.\.\/oxreact-assets", version = "=0\.2\.0" \}/);
-    assert.doesNotMatch(layout, /version = "=?0\.1\.0"/);
+    // Crate names with digits (oxreact-a11y) are internal crates too.
+    assert.match(layout, /oxreact-a11y = \{ version = "=0\.2\.0", path = "\.\.\/oxreact-a11y" \}/);
+    assert.doesNotMatch(layout, new RegExp(`version = "=?${escapeRegExp(REPO_VERSION)}"`));
     const lock = fs.readFileSync(path.join(tmp, "Cargo.lock"), "utf8");
     assert.match(lock, /name = "oxreact-host"\nversion = "0\.2\.0"/);
-    assert.doesNotMatch(lock, /name = "oxreact-[a-z-]+"\nversion = "0\.1\.0"/);
+    assert.match(lock, /name = "oxreact-a11y"\nversion = "0\.2\.0"/);
+    assert.doesNotMatch(lock, new RegExp(`name = "oxreact-[a-z0-9-]+"\\nversion = "${escapeRegExp(REPO_VERSION)}"`));
 
     const recheck = syncVersions({ repoRoot: tmp, check: true });
     assert.equal(recheck.version, "0.2.0");

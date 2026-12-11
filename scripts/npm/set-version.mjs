@@ -170,12 +170,12 @@ function syncCargoVersions({ repoRoot, targetVersion, check, issues, updated, re
     },
     {
       files: manifests,
-      pattern: /^(oxreact-[a-z-]+\s*=\s*\{[^}\r\n]*\bversion\s*=\s*"=?)([^"]+)(")/gm,
+      pattern: /^(oxreact-[a-z0-9-]+\s*=\s*\{[^}\r\n]*\bversion\s*=\s*"=?)([^"]+)(")/gm,
       what: "internal crate version requirement",
     },
     {
       files: [path.join(repoRoot, "Cargo.lock")].filter((file) => fs.existsSync(file)),
-      pattern: /(\[\[package\]\]\r?\nname = "oxreact-[a-z-]+"\r?\nversion = ")([^"]+)(")/g,
+      pattern: /(\[\[package\]\]\r?\nname = "oxreact-[a-z0-9-]+"\r?\nversion = ")([^"]+)(")/g,
       what: "Cargo.lock entry",
     },
   ];
