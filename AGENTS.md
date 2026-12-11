@@ -16,9 +16,9 @@ describes the problem and the options.
 
 The supported scope is the desktop: Linux (Wayland and X11, Vulkan), macOS
 12+ (Metal) and Windows 10+ (Direct3D 12), in Compat mode (react-dom on
-oxreact-dom) on V8. Direct mode, QuickJS-ng, AccessKit, mobile, embedded and the
-web target are out of scope for now; open an issue before working on any
-of them.
+oxreact-dom) on V8, with accessibility through AccessKit. Direct mode,
+QuickJS-ng, mobile, embedded and the web target are out of scope for now;
+open an issue before working on any of them.
 
 ## Areas
 
