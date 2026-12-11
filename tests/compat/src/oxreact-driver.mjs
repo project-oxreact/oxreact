@@ -634,6 +634,10 @@ export class OxreactDriver extends AppDriver {
     );
   }
 
+  async accessibilityTree() {
+    return this.request("a11y.dump", {});
+  }
+
   async queryRect(selector) {
     const res = await this.request("dom.queryRect", { selector });
     return res?.rect ?? null;
