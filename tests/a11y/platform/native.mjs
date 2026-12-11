@@ -82,7 +82,7 @@ async function run() {
         timer = setTimeout(() => reject(new Error("Fixture did not present its first frame")), 90000);
       })]);
       clearTimeout(timer);
-      await checked(inspector, [...args, String(app.pid)], 100);
+      await checked(inspector, [...args, String(app.pid)], 120);
     } finally {
       clearTimeout(timer);
       stop();

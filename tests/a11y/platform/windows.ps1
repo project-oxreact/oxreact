@@ -50,9 +50,9 @@ using System.Windows;
 using System.Windows.Automation;
 
 public static class FixtureMenuBar {
-    const int OBJID_MENU = -3, ROLE_SYSTEM_MENUITEM = 0x0c, STATE_SYSTEM_FOCUSED = 0x4;
+    const int OBJID_MENU = -3, OBJID_CLIENT = -4, ROLE_SYSTEM_MENUITEM = 0x0c, STATE_SYSTEM_FOCUSED = 0x4;
     const uint WM_CANCELMODE = 0x001F, WM_SYSCOMMAND = 0x0112, SC_KEYMENU = 0xF100, KEYEVENTF_KEYUP = 2;
-    const byte VK_MENU = 0x12, VK_ESCAPE = 0x1B;
+    const byte VK_RETURN = 0x0D, VK_MENU = 0x12, VK_ESCAPE = 0x1B, VK_DOWN = 0x28;
     [StructLayout(LayoutKind.Sequential)]
     struct MENUBARINFO {
         public int Size;
@@ -60,6 +60,13 @@ public static class FixtureMenuBar {
         public IntPtr Menu, Popup;
         public uint FocusFlags;
     }
+    delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern int GetClassName(IntPtr hwnd, StringBuilder text, int count);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", SetLastError=true)]
@@ -76,9 +83,9 @@ public static class FixtureMenuBar {
         [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex=2, ArraySubType=UnmanagedType.Struct)] object[] children,
         out int obtained);
 
-    static bool ReadMenuBar(IntPtr hwnd, out MENUBARINFO info) {
+    static bool ReadMenuBar(IntPtr hwnd, int item, out MENUBARINFO info) {
         info = new MENUBARINFO { Size = Marshal.SizeOf(typeof(MENUBARINFO)) };
-        return GetMenuBarInfo(hwnd, OBJID_MENU, 0, ref info);
+        return GetMenuBarInfo(hwnd, OBJID_MENU, item, ref info);
     }
 
     public static void DescribeWindow(IntPtr hwnd) {
@@ -86,7 +93,7 @@ public static class FixtureMenuBar {
         Console.WriteLine("Win32 HWND={0} visible={1} foreground={2} foregroundHWND={3}",
             hwnd, IsWindowVisible(hwnd), foreground == hwnd, foreground);
         MENUBARINFO info;
-        if (ReadMenuBar(hwnd, out info)) {
+        if (ReadMenuBar(hwnd, 0, out info)) {
             Console.WriteLine("GetMenuBarInfo(OBJID_MENU) HMENU={0} popupHWND={1} rect=({2},{3})-({4},{5}) barFocused={6} itemFocused={7}",
                 info.Menu, info.Popup, info.Bar.Left, info.Bar.Top, info.Bar.Right, info.Bar.Bottom,
                 (info.FocusFlags & 1) != 0, (info.FocusFlags & 2) != 0);
@@ -95,47 +102,73 @@ public static class FixtureMenuBar {
         }
     }
 
-    // Finds the bar's item through MSAA. A simple child is an integer ID on the
-    // bar (1 to N, left to right); a child object exposes its own IAccessible
-    // and takes CHILDID_SELF (0). Either way the same pair reads its name,
-    // role and state.
-    static void FindMsaaMenuItem(IntPtr hwnd, string wanted, out Accessibility.IAccessible owner, out object id) {
-        Accessibility.IAccessible bar;
+    public static void DumpProcessWindows(int targetPid) {
+        EnumWindows((hwnd, _) => {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == (uint)targetPid) {
+                var title = new StringBuilder(256);
+                var cls = new StringBuilder(256);
+                GetWindowText(hwnd, title, title.Capacity);
+                GetClassName(hwnd, cls, cls.Capacity);
+                Console.WriteLine("Win32 process HWND={0} visible={1} class='{2}' title='{3}'",
+                    hwnd, IsWindowVisible(hwnd), cls, title);
+            }
+            return true;
+        }, IntPtr.Zero);
+    }
+
+    // Finds a menu item through MSAA on either OBJID_MENU (bar) or OBJID_CLIENT
+    // (open #32768 popup). A simple child is a 1-based integer ID on the
+    // container; a child object exposes its own IAccessible with CHILDID_SELF (0).
+    static bool TryFindMsaaMenuItem(IntPtr hwnd, int objectId, string wanted, bool log,
+            out Accessibility.IAccessible owner, out object id, out int position, out string summary) {
+        owner = null; id = null; position = 0; summary = "";
+        Accessibility.IAccessible container;
         var iid = typeof(Accessibility.IAccessible).GUID;
-        Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(hwnd, OBJID_MENU, ref iid, out bar));
-        var children = new object[bar.accChildCount];
-        Console.WriteLine("MSAA OBJID_MENU childCount={0}", children.Length);
+        if (AccessibleObjectFromWindow(hwnd, objectId, ref iid, out container) != 0 || container == null)
+            return false;
+        int count = container.accChildCount;
+        var children = new object[count];
+        if (log) Console.WriteLine("MSAA obj={0} childCount={1}", objectId, count);
         int obtained = 0;
-        if (children.Length > 0)
-            Marshal.ThrowExceptionForHR(AccessibleChildren(bar, 0, children.Length, children, out obtained));
+        if (count > 0 && AccessibleChildren(container, 0, count, children, out obtained) != 0)
+            return false;
         var seen = new StringBuilder();
         for (int i = 0; i < obtained; i++) {
             var child = children[i] as Accessibility.IAccessible;
             if (child == null && !(children[i] is int)) continue;
-            var item = child ?? bar;
+            var item = child ?? container;
             object itemId = child == null ? children[i] : 0;
             string name = (item.get_accName(itemId) ?? "").Replace("&", "");
             var role = item.get_accRole(itemId);
-            Console.WriteLine("MSAA menu child role={0} name='{1}'", role, name);
+            if (log) Console.WriteLine("MSAA menu child role={0} name='{1}'", role, name);
             seen.AppendFormat(" [role={0} '{1}']", role, name);
             if (Equals(role, ROLE_SYSTEM_MENUITEM) && name == wanted) {
                 owner = item;
                 id = itemId;
-                return;
+                position = i + 1;
+                summary = seen.ToString();
+                return true;
             }
         }
-        throw new InvalidOperationException("MSAA OBJID_MENU has no menu item (role 12) named '" + wanted
-            + "'; it exposes:" + (seen.Length == 0 ? " nothing" : seen.ToString()));
+        summary = seen.ToString();
+        return false;
+    }
+
+    static bool IsMsaaFocused(Accessibility.IAccessible owner, object id, out int state) {
+        state = 0;
+        try { state = Convert.ToInt32(owner.get_accState(id)); } catch (Exception) { }
+        return (state & STATE_SYSTEM_FOCUSED) != 0;
     }
 
     // True while the menu bar is active with the item focused: GetMenuBarInfo
     // (what the MSAA menu proxy reads) or the item's MSAA state says so.
     static bool MenuBarActive(IntPtr hwnd, Accessibility.IAccessible owner, object id, out string detail) {
         MENUBARINFO info;
-        bool win32 = ReadMenuBar(hwnd, out info) && (info.FocusFlags & 3) == 3;
-        int state = 0;
-        try { state = Convert.ToInt32(owner.get_accState(id)); } catch (Exception) { }
-        bool msaa = (state & STATE_SYSTEM_FOCUSED) != 0;
+        bool win32 = ReadMenuBar(hwnd, 0, out info) && (info.FocusFlags & 3) == 3;
+        int state;
+        bool msaa = IsMsaaFocused(owner, id, out state);
         detail = string.Format("GetMenuBarInfo barFocused={0} itemFocused={1}, MSAA accState=0x{2:x}",
             (info.FocusFlags & 1) != 0, (info.FocusFlags & 2) != 0, state);
         return win32 || msaa;
@@ -151,27 +184,47 @@ public static class FixtureMenuBar {
         return false;
     }
 
-    static void Key(byte key, bool up) { keybd_event(key, 0, up ? KEYEVENTF_KEYUP : 0, UIntPtr.Zero); }
+    static IntPtr WaitPopup(IntPtr hwnd, int itemIndex, int milliseconds) {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        do {
+            MENUBARINFO info;
+            if (ReadMenuBar(hwnd, itemIndex, out info) && info.Popup != IntPtr.Zero) return info.Popup;
+            Thread.Sleep(40);
+        } while (clock.ElapsedMilliseconds < milliseconds);
+        return IntPtr.Zero;
+    }
 
-    // What a keyboard or screen-reader user does: the menu bar is exposed as
-    // a menu item, and Alt (or the system's SC_KEYMENU, which Alt becomes)
-    // activates it with that item focused. Escape leaves menu mode again.
-    public static void OpenMenuWithKeyboard(IntPtr hwnd, string wanted) {
+    static void Key(byte key, bool up) { keybd_event(key, 0, up ? KEYEVENTF_KEYUP : 0, UIntPtr.Zero); }
+    static void Tap(byte key) { Key(key, false); Key(key, true); }
+
+    static void LeaveMenuMode(IntPtr hwnd, Accessibility.IAccessible owner, object id) {
+        Tap(VK_ESCAPE);
+        if (!WaitMenuBar(false, 800, hwnd, owner, id)) Tap(VK_ESCAPE);
+        if (!WaitMenuBar(false, 800, hwnd, owner, id)) PostMessage(hwnd, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
+        WaitMenuBar(false, 1500, hwnd, owner, id);
+    }
+
+    // What a keyboard or screen-reader user does: verify the menu bar item is
+    // exposed through MSAA, activate the bar with Alt (or SC_KEYMENU), open
+    // the submenu with Down (or Enter), confirm the command item is exposed on
+    // the open popup, and choose it with Enter.
+    public static void InvokeMenuCommandWithKeyboard(IntPtr hwnd, string barWanted, string commandWanted) {
         Accessibility.IAccessible owner;
         object id;
-        FindMsaaMenuItem(hwnd, wanted, out owner, out id);
-        Console.WriteLine("MSAA exposes '{0}' with role menu item", wanted);
-        string detail;
-        if (MenuBarActive(hwnd, owner, id, out detail)) { // a stray menu mode from earlier
-            Key(VK_ESCAPE, false); Key(VK_ESCAPE, true);
-            if (!WaitMenuBar(false, 1500, hwnd, owner, id)) PostMessage(hwnd, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
-            WaitMenuBar(false, 1500, hwnd, owner, id);
+        int itemIndex;
+        string seen;
+        if (!TryFindMsaaMenuItem(hwnd, OBJID_MENU, barWanted, true, out owner, out id, out itemIndex, out seen)) {
+            throw new InvalidOperationException("MSAA OBJID_MENU has no menu item (role 12) named '" + barWanted
+                + "'; it exposes:" + (seen.Length == 0 ? " nothing" : seen));
         }
+        Console.WriteLine("MSAA exposes '{0}' with role menu item (position {1})", barWanted, itemIndex);
+        string detail;
+        if (MenuBarActive(hwnd, owner, id, out detail)) LeaveMenuMode(hwnd, owner, id);
         bool foreground = SetForegroundWindow(hwnd);
         Thread.Sleep(200);
         Console.WriteLine("SetForegroundWindow={0} foreground={1}", foreground, GetForegroundWindow() == hwnd);
         string how = null;
-        Key(VK_MENU, false); Key(VK_MENU, true); // an Alt tap activates the menu bar
+        Tap(VK_MENU); // an Alt tap activates the menu bar
         if (WaitMenuBar(true, 1500, hwnd, owner, id)) how = "Alt";
         else {
             // Posted, not sent: the menu's modal loop runs inside this message.
@@ -181,16 +234,54 @@ public static class FixtureMenuBar {
         MenuBarActive(hwnd, owner, id, out detail);
         if (how == null) {
             DescribeWindow(hwnd);
-            throw new InvalidOperationException("Neither Alt nor SC_KEYMENU activated the menu bar with '" + wanted + "' focused: " + detail);
+            throw new InvalidOperationException("Neither Alt nor SC_KEYMENU activated the menu bar with '" + barWanted + "' focused: " + detail);
         }
-        Console.WriteLine("Menu bar active via {0} with '{1}' focused: {2}", how, wanted, detail);
-        Key(VK_ESCAPE, false); Key(VK_ESCAPE, true);
-        if (!WaitMenuBar(false, 1500, hwnd, owner, id)) PostMessage(hwnd, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
-        if (!WaitMenuBar(false, 1500, hwnd, owner, id)) {
-            DescribeWindow(hwnd);
-            throw new InvalidOperationException("The menu bar stayed active after Escape and WM_CANCELMODE");
+        Console.WriteLine("Menu bar active via {0} with '{1}' focused: {2}", how, barWanted, detail);
+        try {
+            Tap(VK_DOWN);
+            IntPtr popup = WaitPopup(hwnd, itemIndex, 1500);
+            if (popup == IntPtr.Zero) {
+                Tap(VK_RETURN);
+                popup = WaitPopup(hwnd, itemIndex, 1500);
+            }
+            if (popup == IntPtr.Zero) {
+                DescribeWindow(hwnd);
+                throw new InvalidOperationException("Opening '" + barWanted + "' by keyboard did not show a popup menu");
+            }
+            Accessibility.IAccessible cmdOwner = null;
+            object cmdId = null;
+            int cmdPos = 0;
+            string cmdSeen = "";
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 2000) {
+                if (TryFindMsaaMenuItem(popup, OBJID_CLIENT, commandWanted, false, out cmdOwner, out cmdId, out cmdPos, out cmdSeen))
+                    break;
+                Thread.Sleep(40);
+            }
+            if (cmdOwner == null) {
+                DescribeWindow(hwnd);
+                throw new InvalidOperationException("Open popup HWND=" + popup + " has no MSAA menu item named '"
+                    + commandWanted + "'; it exposes:" + (cmdSeen.Length == 0 ? " nothing" : cmdSeen));
+            }
+            int cmdState;
+            if (!IsMsaaFocused(cmdOwner, cmdId, out cmdState)) {
+                Tap(VK_DOWN);
+                var focusClock = System.Diagnostics.Stopwatch.StartNew();
+                while (focusClock.ElapsedMilliseconds < 1000 && !IsMsaaFocused(cmdOwner, cmdId, out cmdState)) {
+                    Thread.Sleep(40);
+                }
+            }
+            Console.WriteLine("Open popup HWND={0} exposes '{1}' (state=0x{2:x}); pressing Enter", popup, commandWanted, cmdState);
+            Tap(VK_RETURN);
+            if (!WaitMenuBar(false, 2000, hwnd, owner, id)) {
+                DescribeWindow(hwnd);
+                throw new InvalidOperationException("The menu stayed active after choosing '" + commandWanted + "'");
+            }
+            Console.WriteLine("Keyboard chose '{0}' and closed the menu", commandWanted);
+        } catch {
+            LeaveMenuMode(hwnd, owner, id);
+            throw;
         }
-        Console.WriteLine("Escape left the menu bar");
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -198,26 +289,11 @@ public static class FixtureMenuBar {
     [DllImport("user32.dll")] public static extern IntPtr GetMenu(IntPtr hwnd);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern int GetMenuString(IntPtr menu, uint item, StringBuilder text, int count, uint flags);
-    [DllImport("user32.dll")]
-    static extern bool GetMenuItemRect(IntPtr hwnd, IntPtr menu, uint item, out RECT rect);
-    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
     public static string FirstLabel(IntPtr menu) {
         var text = new StringBuilder(256);
         GetMenuString(menu, 0, text, text.Capacity, 0x400); // MF_BYPOSITION
         return text.ToString();
-    }
-    public static Point? FirstItemCenter(IntPtr hwnd, IntPtr menu) {
-        // UIA FromPoint takes physical screen coordinates.
-        var previous = SetThreadDpiAwarenessContext(new IntPtr(-3)); // per-monitor aware
-        try {
-            RECT rect;
-            if (!GetMenuItemRect(hwnd, menu, 0, out rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top)
-                return null;
-            return new Point((rect.Left + rect.Right) / 2.0, (rect.Top + rect.Bottom) / 2.0);
-        } finally {
-            if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous);
-        }
     }
 }
 
@@ -244,7 +320,7 @@ public sealed class FixtureEvents : IDisposable {
 }
 '@
 
-function Wait-For($Description, [scriptblock]$Read) {
+function Wait-For($Description, [scriptblock]$Read, [double]$TimeoutSeconds = 8) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         try {
@@ -252,7 +328,7 @@ function Wait-For($Description, [scriptblock]$Read) {
             if ($result) { return $result }
         } catch [System.Windows.Automation.ElementNotAvailableException] {}
         Start-Sleep -Milliseconds 80
-    } while ($clock.Elapsed.TotalSeconds -lt 8)
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     throw "Timed out waiting for $Description"
 }
 
@@ -348,73 +424,35 @@ try {
     }
     $caption = [FixtureMenuBar]::FirstLabel($nativeBar)
     Write-Host "Win32 HWND=$hwnd HMENU=$nativeBar first caption='$caption'"
-    $observed = @{ Hit = "no visible item rectangle"; Parent = ""; Route = "window tree" }
-    try {
-        $menu = Wait-For "Fixture MenuItem in the native MenuBar" {
-            $route = "window tree"
-            $item = Find-Named ($element::FromHandle($hwnd)) "Fixture" $type::MenuItem
-            if (-not $item) {
-                $point = [FixtureMenuBar]::FirstItemCenter($hwnd, $nativeBar)
-                if ($null -eq $point) { return }
-                $item = $element::FromPoint($point)
-                if ($null -eq $item) { return }
-                $info = $item.Current
-                $observed.Hit = "$point PID=$($info.ProcessId) $($info.ControlType.ProgrammaticName) '$($info.Name)'"
-                if ($info.ProcessId -ne $FixturePid -or $info.ControlType -ne $type::MenuItem -or $info.Name -cne "Fixture") { return }
-                $route = "UIA hit test"
-            }
-            $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($item)
-            if ($parent) {
-                $observed.Parent = $parent.Current.ControlType.ProgrammaticName
-                if ($parent.Current.ControlType -eq $type::MenuBar) {
-                    $observed.Route = $route
-                    return (Find-Named $parent "Fixture" $type::MenuItem)
-                }
-            }
-        }
-        $menu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-        Write-Host "UIA expanded MenuBar > Fixture MenuItem via $($observed.Route)"
-    } catch {
-        Write-Host "UIA menu lookup/expansion failed: $($_.Exception.Message)"
-        Write-Host "UIA menu hit=$($observed.Hit) parent=$($observed.Parent)"
-        [FixtureMenuBar]::DescribeWindow($hwnd)
-        try {
-            $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-            $child = $walker.GetFirstChild($element::FromHandle($hwnd))
-            if (-not $child) { Write-Host "UIA RawView direct children: none" }
-            while ($child) {
-                $info = $child.Current
-                Write-Host "UIA RawView child HWND=$($info.NativeWindowHandle) PID=$($info.ProcessId) type=$($info.ControlType.ProgrammaticName) class='$($info.ClassName)' name='$($info.Name)'"
-                $child = $walker.GetNextSibling($child)
-            }
-        } catch { Write-Host "UIA RawView read failed: $($_.Exception.Message)" }
-        # A keyboard or screen-reader user must be able to reach and open the menu.
-        # MSAA's default action on the bar item fails with E_FAIL on the runner, so
-        # open it the way the keyboard does and read the state back through MSAA.
-        [FixtureMenuBar]::OpenMenuWithKeyboard($hwnd, "Fixture")
-        Write-Host "PASS native menu reachable by keyboard: MSAA exposes Fixture as a menu item and Alt activates it"
-        $menu = $null
-    }
-    if ($menu) {
-        # The Win32 proxy can parent the open popup under its menu item or
-        # expose it as a separate desktop child.
-        $command = Wait-For "native Mark reviewed command" {
-            $item = Find-Named $menu "Mark reviewed" $type::MenuItem
-            if ($item) { return $item }
-            foreach ($top in (Top-Level)) {
-                $item = Find-Named $top "Mark reviewed" $type::MenuItem
-                if ($item) { return $item }
-            }
-        }
-        Invoke-Control $command
-        $null = Control "Reviewed" $type::Text
-    }
+    # Managed System.Windows.Automation (UIAutomationClient.dll) registers a
+    # legacy in-process HWND proxy that suppresses uiautomationcore's Non-Client
+    # Proxy, hiding Win32 HMENU bars from this process even though native UIA
+    # clients (Inspect, screen readers) see MenuBar "Application" > "Fixture".
+    # Verify the HMENU through MSAA and drive Fixture > Mark reviewed via the
+    # keyboard, then confirm the command's DOM update through UIA.
+    [FixtureMenuBar]::InvokeMenuCommandWithKeyboard($hwnd, "Fixture", "Mark reviewed")
+    $null = Control "Reviewed" $type::Text
+    Write-Host "PASS native menu accessible and Mark reviewed command ran via keyboard"
+
     Invoke-Control (Control "Open second window" $type::Button)
-    $second = Wait-For "independent second window" {
+    # Auxiliary windows stay hidden on Windows until their first GPU present.
+    # Cold software WARP runners take 10-14 s for a window's first present, so
+    # allow longer than the 8 s default wait used for in-window UIA updates.
+    try {
+        $second = Wait-For "independent second window" {
+            if ($proc.HasExited) { throw "Fixture exited while waiting for second window" }
+            foreach ($top in (Top-Level)) {
+                if ($top.Current.NativeWindowHandle -ne $window.Current.NativeWindowHandle -and
+                    (Find-Named $top "Second window" $type::Text)) { return $top }
+            }
+        } -TimeoutSeconds 45
+    } catch {
+        [FixtureMenuBar]::DumpProcessWindows($FixturePid)
         foreach ($top in (Top-Level)) {
-            if ($top.Current.NativeWindowHandle -ne $window.Current.NativeWindowHandle -and
-                (Find-Named $top "Second window" $type::Text)) { return $top }
+            $info = $top.Current
+            Write-Output "UIA candidate HWND=$($info.NativeWindowHandle) class=$($info.ClassName) framework=$($info.FrameworkId) name=$($info.Name)"
         }
+        throw
     }
     $hwnd = $second.Current.NativeWindowHandle
     Invoke-Control (Find-Named $second "Close second window" $type::Button)
