@@ -12,6 +12,14 @@ packages) and the Rust crates share one version number.
 
 ## [Unreleased]
 
+### Fixed
+
+- The npm publish script waits until the registry serves each package it
+  publishes, and stops, naming the package, if npm only staged it (`npm
+  publish` can exit 0 for a staged version). It also reports an `E409
+  previously staged` clearly. Before, a staged `@oxreact/cli-linux-arm64@0.6.0`
+  went unnoticed and `@oxreact/cli@0.6.0`, which pins it, was published.
+
 ## [0.6.0] - 2026-12-11
 
 Each native window now exposes its document and controls to the desktop
