@@ -5,7 +5,7 @@ pub(super) struct Event(pub minidumper::Client);
 
 // SAFETY: The client and connection are constructed before handler installation.
 // On Linux request_dump sends the borrowed context with stack I/O vectors and
-// waits for a fixed-size acknowledgement. It does not allocate or acquire an
+// waits for a fixed-size acknowledgement with a kernel timeout. It does not allocate or acquire an
 // app lock. The monitor owns all file, symbol and report work. On macOS the
 // crash handler suspends the other threads and sends the context via Mach IPC.
 #[allow(unsafe_code)]
