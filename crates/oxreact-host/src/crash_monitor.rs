@@ -166,9 +166,12 @@ pub(crate) fn forced_fault() -> Result<serde_json::Value, crate::HostError> {
         rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::SEGV)
             .map_err(|e| crate::failure("ControlError", e))?;
     }
-    #[cfg(not(target_os = "linux"))]
+    // macOS forwards SIGABRT through its installed Mach exception handler.
+    #[cfg(target_os = "macos")]
+    std::process::abort();
+    #[cfg(windows)]
     {
-        _handler.simulate_exception(None);
+        _handler.simulate_exception(Some(crash_handler::ExceptionCode::Segv as i32));
         std::process::exit(101);
     }
     #[cfg(target_os = "linux")]
@@ -263,7 +266,7 @@ pub(crate) fn serve(token: &str) -> io::Result<()> {
         return Err(io::Error::other("missing crash monitor owner"));
     }
     let parent: Parent = serde_json::from_str(&line)?;
-    let mut builder = fs::DirBuilder::new();
+    let builder = &mut fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

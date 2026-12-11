@@ -144,6 +144,7 @@ pub fn runtime_main(native: Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
 /// as its crash monitor must not start app code.
 pub fn runtime_main_with(native: impl FnOnce() -> Option<Arc<dyn NativeDispatcher>>) -> ExitCode {
     crate::process_start();
+    crate::crash::start();
 
     crate::memory::configure_arenas();
     let args = Args::parse();
@@ -156,7 +157,6 @@ pub fn runtime_main_with(native: impl FnOnce() -> Option<Arc<dyn NativeDispatche
             }
         };
     }
-    crate::crash::start();
     let _monitor = crate::crash_monitor::Lifetime;
     if args.third_party_notices {
         // A closed pipe or, for a Windows GUI app run without a redirect, a
