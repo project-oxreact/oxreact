@@ -11,9 +11,21 @@ use oxreact_types::{
 };
 use serde_json::{Value, json};
 
+use super::a11y_plane::Plane;
 use super::{DocumentError, DocumentRunner, setup, with_bridge};
+use crate::context_slots::ContextKey;
+use oxreact_types::{DocumentId, DocumentNode, Rect};
 
 pub(super) type DumpReply = Sender<Result<Value, DocumentError>>;
+
+#[derive(PartialEq)]
+struct WindowLayout {
+    viewport: oxreact_types::render::Viewport,
+    inset: f32,
+    focused: DocumentId,
+    menu: Option<DocumentId>,
+    children: Vec<(ContextKey, DocumentNode)>,
+}
 
 #[derive(Default)]
 pub(super) struct Accessibility {
@@ -21,8 +33,9 @@ pub(super) struct Accessibility {
     epoch: Option<u64>,
     sequence: Option<u64>,
     previous: BTreeMap<NodeId, Node>,
+    documents: std::collections::BTreeSet<DocumentId>,
     focus: Option<NodeId>,
-    viewport: Option<(oxreact_types::render::Viewport, f32)>,
+    viewport: Option<WindowLayout>,
     sink: Option<Box<dyn Fn(A11yUpdate)>>,
     dumps: Vec<DumpReply>,
 }
@@ -36,6 +49,7 @@ impl Accessibility {
         self.epoch = None;
         self.sequence = None;
         self.previous.clear();
+        self.documents.clear();
         self.ids.clear();
         self.focus = None;
         self.viewport = None;
@@ -133,6 +147,30 @@ impl DocumentRunner<'_> {
         state.ids.resolve(request.target_tree, request.target_node)
     }
 
+    /// Bind both native range endpoints to the same live editable target.
+    /// Offsets are DOM UTF-16, in anchor/focus order (including backward ranges).
+    pub fn resolve_accessibility_selection(
+        &self,
+        epoch: u64,
+        request: &ActionRequest,
+    ) -> Option<(DocumentNode, u32, u32)> {
+        let Some(ax::ActionData::SetTextSelection(selection)) = &request.data else {
+            return None;
+        };
+        if request.action != ax::Action::SetTextSelection {
+            return None;
+        }
+        let A11yNode::Dom(owner) = self.resolve_accessibility_action(epoch, request)? else {
+            return None;
+        };
+        let ids = &self.accessibility.ids;
+        Some((
+            owner,
+            ids.text_offset(owner, selection.anchor)?,
+            ids.text_offset(owner, selection.focus)?,
+        ))
+    }
+
     pub(super) fn request_accessibility_dump(&mut self, reply: DumpReply) {
         if let Err(error) = self.realm.check_test_control() {
             let _ = reply.send(Err(error));
@@ -145,14 +183,43 @@ impl DocumentRunner<'_> {
     pub(super) fn accessibility_checkpoint(
         &mut self,
         tick: &FrameTick,
+        active_document: DocumentId,
     ) -> Result<(), DocumentError> {
         let inset = self.bar_height();
+        let menu = self.live_menu().map(|(_, id)| id);
+        let focused = menu
+            .filter(|_| self.menu_active())
+            .unwrap_or(active_document);
+        let layout = WindowLayout {
+            viewport: tick.viewport,
+            inset,
+            menu,
+            focused,
+            children: self
+                .children
+                .iter()
+                .filter_map(|realm| {
+                    Some((
+                        realm.key,
+                        self.isolate
+                            .frames
+                            .as_ref()?
+                            .accessibility_owner(realm.key)?,
+                    ))
+                })
+                .collect(),
+        };
         if self.accessibility.epoch.is_some()
             && self.accessibility.dumps.is_empty()
-            && self.accessibility.viewport == Some((tick.viewport, inset))
-            && !self.isolate.enter(&mut self.realm, |scope, _| {
-                with_bridge(scope, |b| b.engine.accessibility_dirty())
-            })
+            && self.accessibility.viewport.as_ref() == Some(&layout)
+            && !std::iter::once(&mut self.realm)
+                .chain(&mut self.children)
+                .filter(|realm| self.accessibility.documents.contains(&realm.document_id))
+                .any(|realm| {
+                    self.isolate.enter(realm, |scope, _| {
+                        with_bridge(scope, |b| b.engine.accessibility_dirty())
+                    })
+                })
         {
             return Ok(());
         }
@@ -166,37 +233,121 @@ impl DocumentRunner<'_> {
         let window = ids
             .id_for(A11yNode::Window)
             .ok_or_else(|| setup("accessibility node IDs exhausted"))?;
-        let AccessibleDocument {
-            root,
-            focus,
-            mut nodes,
-            live_relevant,
-        } = self
-            .isolate
-            .enter(&mut self.realm, |scope, realm| {
-                with_bridge(scope, |bridge| {
-                    if active.is_some() {
-                        bridge.engine.project_accessibility(realm.document_id, ids)
-                    } else {
-                        bridge.engine.accessibility_document(realm.document_id, ids)
-                    }
-                })
-            })
-            .map_err(DocumentError::Engine)?;
         let mut window_node = Node::new(ax::Role::Window);
         window_node.set_transform(ax::Affine::scale(tick.viewport.scale));
-        let width = f64::from(tick.viewport.css.width);
-        let height = f64::from(tick.viewport.css.height);
-        window_node.set_bounds(ax::Rect::new(0., 0., width, height));
-        window_node.push_child(root);
-        if let Some((_, web)) = nodes.iter_mut().find(|(id, _)| *id == root) {
-            web.set_transform(ax::Affine::translate((0., f64::from(inset))));
-            web.set_bounds(ax::Rect::new(
-                0.,
-                0.,
-                width,
-                (height - f64::from(inset)).max(0.),
+        let width = tick.viewport.css.width;
+        let height = tick.viewport.css.height;
+        window_node.set_bounds(ax::Rect::new(0., 0., width.into(), height.into()));
+        let mut nodes = Vec::new();
+        let mut live_relevant = BTreeMap::new();
+        let mut focus = None;
+        let mut documents = std::collections::BTreeSet::new();
+        let app = (
+            self.realm.key,
+            None,
+            Plane::inset(inset),
+            Rect::new(0., 0., width, height - inset),
+        );
+        let mut pending = Vec::new();
+        if let Some(menu) = menu.and_then(|id| self.children.iter().find(|r| r.document_id == id)) {
+            pending.push((
+                menu.key,
+                None,
+                Plane::inset(0.),
+                Rect::new(0., 0., width, height),
             ));
+        }
+        pending.push(app);
+        while let Some((key, owner_index, plane, viewport)) = pending.pop() {
+            let realm = if key == self.realm.key {
+                &mut self.realm
+            } else {
+                let Some(realm) = self.children.iter_mut().find(|r| r.key == key) else {
+                    continue;
+                };
+                realm
+            };
+            let document = realm.document_id;
+            documents.insert(document);
+            let AccessibleDocument {
+                root,
+                focus: local_focus,
+                nodes: mut local,
+                live_relevant: relevant,
+            } = self
+                .isolate
+                .enter(realm, |scope, _| {
+                    with_bridge(scope, |b| {
+                        if active.is_some() {
+                            b.engine.project_accessibility(document, ids)
+                        } else {
+                            b.engine.accessibility_document(document, ids)
+                        }
+                    })
+                })
+                .map_err(DocumentError::Engine)?;
+            if let Some(index) = owner_index {
+                let (_, owner): &mut (NodeId, Node) = &mut nodes[index];
+                owner.push_child(root);
+                owner.set_clips_children();
+            } else {
+                window_node.push_child(root);
+            }
+            if document == focused {
+                focus = local_focus;
+            }
+            let start = nodes.len();
+            for (i, (id, node)) in local.iter_mut().enumerate() {
+                if *id == root {
+                    node.set_bounds(ax::Rect::new(
+                        0.,
+                        0.,
+                        viewport.size.width.into(),
+                        viewport.size.height.into(),
+                    ));
+                    node.set_clips_children();
+                }
+                if node.role() == ax::Role::TextRun
+                    && let Some(affine) = plane.affine()
+                {
+                    let local = node.transform().copied().unwrap_or(ax::Affine::IDENTITY);
+                    node.set_transform(affine * local);
+                } else if let Some(rect) = node.bounds() {
+                    let local = node
+                        .transform()
+                        .map_or(rect, |t| t.transform_rect_bbox(rect));
+                    node.clear_transform();
+                    if let Some(rect) = plane.rect(local) {
+                        node.set_bounds(rect);
+                    } else {
+                        node.clear_bounds();
+                    }
+                }
+                if node.role() != ax::Role::Iframe {
+                    continue;
+                }
+                let Some(A11yNode::Dom(owner)) = ids.resolve(TreeId::ROOT, *id) else {
+                    continue;
+                };
+                let Some((child, _)) = layout.children.iter().find(|(_, o)| *o == owner) else {
+                    continue;
+                };
+                let embedding = self.isolate.enter(realm, |scope, _| {
+                    with_bridge(scope, |b| b.engine.intersection_embedding(owner.node))
+                });
+                if let Some(embedding) = embedding
+                    && let Some(view) = embedding.viewport
+                {
+                    pending.push((
+                        *child,
+                        Some(start + i),
+                        plane.embed(embedding.to_parent),
+                        view,
+                    ));
+                }
+            }
+            live_relevant.extend(relevant);
+            nodes.append(&mut local);
         }
         nodes.push((window, window_node));
         let update = TreeUpdate {
@@ -213,7 +364,17 @@ impl DocumentRunner<'_> {
         }
         if let Some(epoch) = active {
             self.accessibility.publish(update, epoch)?;
-            self.accessibility.viewport = Some((tick.viewport, inset));
+            for realm in &mut self.children {
+                if self.accessibility.documents.contains(&realm.document_id)
+                    && !documents.contains(&realm.document_id)
+                {
+                    self.isolate.enter(realm, |scope, _| {
+                        with_bridge(scope, |b| b.engine.clear_accessibility_cache())
+                    });
+                }
+            }
+            self.accessibility.documents = documents;
+            self.accessibility.viewport = Some(layout);
         }
         Ok(())
     }
@@ -241,7 +402,7 @@ fn dump(update: &TreeUpdate, live_relevant: &BTreeMap<NodeId, String>) -> Value 
             json!({"x":r.x0,"y":r.y0,"width":r.width(),"height":r.height()})
         });
         let links = |nodes: &[NodeId]| nodes.iter().map(|n| n.0.to_string()).collect::<Vec<_>>();
-        nodes.push(json!({
+        let mut entry = json!({
             "id": id.0.to_string(), "children":node.children().iter().map(|i|i.0.to_string()).collect::<Vec<_>>(),
             "role":format!("{:?}",node.role()), "name":node.label(), "description":node.description(),
             "value":node.value(), "authorId":node.author_id(), "bounds":bounds,
@@ -253,7 +414,23 @@ fn dump(update: &TreeUpdate, live_relevant: &BTreeMap<NodeId, String>) -> Value 
             "numericValue":node.numeric_value(),"min":node.min_numeric_value(),"max":node.max_numeric_value(),
             "labelledBy":links(node.labelled_by()),"describedBy":links(node.described_by()),"controls":links(node.controls()),"activeDescendant":node.active_descendant().map(|n|n.0.to_string()),
             "focusable":node.supports_action(ax::Action::Focus), "url":node.url(),
-        }));
+        });
+        if let Some(selection) = node.text_selection() {
+            let position =
+                |p: ax::TextPosition| json!({"run":p.node.0.to_string(),"index":p.character_index});
+            entry["selection"] =
+                json!({"anchor":position(selection.anchor),"focus":position(selection.focus)});
+        }
+        if node.role() == ax::Role::TextRun {
+            entry["characterLengths"] = json!(node.character_lengths());
+            entry["wordStarts"] = json!(node.word_starts());
+            entry["direction"] = json!(node.text_direction().map(|d| format!("{d:?}")));
+        }
+        if node.scroll_x().is_some() || node.scroll_y().is_some() {
+            entry["scroll"] = json!({"x":node.scroll_x(),"minX":node.scroll_x_min(),"maxX":node.scroll_x_max(),
+                "y":node.scroll_y(),"minY":node.scroll_y_min(),"maxY":node.scroll_y_max()});
+        }
+        nodes.push(entry);
         stack.extend(
             node.children()
                 .iter()

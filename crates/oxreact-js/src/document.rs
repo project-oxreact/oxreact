@@ -3,6 +3,7 @@
 //! A window’s document thread. Host messages and replies own their data.
 
 mod a11y;
+mod a11y_plane;
 mod accessibility;
 mod context;
 #[cfg(test)]
@@ -1346,7 +1347,7 @@ impl<'engine> DocumentRunner<'engine> {
             )
         });
         if self.accessibility.requested() {
-            self.accessibility_checkpoint(&tick)?;
+            self.accessibility_checkpoint(&tick, focus.active_document)?;
         }
         let (frame, deadline) = self
             .isolate

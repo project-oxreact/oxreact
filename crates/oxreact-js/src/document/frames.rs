@@ -362,6 +362,15 @@ impl<'engine> FrameTree<'engine> {
     }
 
     /// Keep native engine snapshots borrowed only during the synchronous paint call.
+    pub(super) fn accessibility_owner(
+        &self,
+        key: ContextKey,
+    ) -> Option<oxreact_types::DocumentNode> {
+        let children = self.children.borrow();
+        let child = children.get(&key)?;
+        child.live.0.get().then_some(child.owner)
+    }
+
     pub(super) fn with_snapshots<R>(
         &self,
         paint: impl FnOnce(&[oxreact_types::render::EmbeddedDocument<'_>]) -> R,
