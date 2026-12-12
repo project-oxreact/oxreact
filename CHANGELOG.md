@@ -7,22 +7,29 @@ minor version may change behaviour that apps rely on; such changes are listed
 under **Changed**.
 
 All npm packages (`@oxreact/cli`, `@oxreact/vite-plugin`,
-`@oxreact/tauri` and the six `@oxreact/cli-<os>-<cpu>` binary
+`@oxreact/tauri` and the `@oxreact/cli-<os>-<cpu>` binary
 packages) and the Rust crates share one version number.
+`@oxreact/cli-linux-arm64` is left out of releases for now; its last
+version is 0.6.0.
 
 ## [Unreleased]
 
 ## [0.6.1] - 2026-12-11
 
-npm held back `@oxreact/cli-linux-arm64@0.6.0`, so `@oxreact/cli@0.6.0`
-cannot install its binary on Linux arm64. 0.6.1 publishes every package
-again and changes nothing else in the runtime, the CLI or the crates. On
-the other platforms 0.6.0 works; upgrading is optional there.
+0.6.1 changes nothing in the runtime, the CLI or the crates; it fixes the
+release tooling. npm staged `@oxreact/cli-linux-arm64` instead of publishing
+it, for 0.6.0 and again for 0.6.1, so 0.6.1 ships without a Linux arm64
+package. On Linux arm64, stay on 0.6.0 (`npm install -D @oxreact/cli@0.6.0`).
+On the other platforms, upgrading is optional.
+
+### Changed
+
+- **Linux arm64 is left out of releases for now.** The release workflow no
+  longer builds `@oxreact/cli-linux-arm64`, and `@oxreact/cli@0.6.1` does not
+  list it in its `optionalDependencies`.
 
 ### Fixed
 
-- **Linux arm64 installs.** `@oxreact/cli@0.6.1` and
-  `@oxreact/cli-linux-arm64@0.6.1` install together on Linux arm64.
 - The npm publish script waits until the registry serves every package it
   published before `@oxreact/cli` (one shared 20-minute deadline, not one wait
   per package), and stops before `@oxreact/cli`, naming each missing package,

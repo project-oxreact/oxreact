@@ -7,7 +7,7 @@ This package provides the `oxreact` CLI (backed by a platform-specific native bi
 ## Requirements
 
 - Node.js `>=22.18.0` (needed for native ESM and unflagged TypeScript config loading).
-- Prebuilt binaries are available for macOS arm64/x64, Linux arm64/x64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later), and Windows arm64/x64.
+- Prebuilt binaries are available for macOS arm64/x64, Linux x64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later), and Windows arm64/x64. Linux arm64 binaries are left out of releases for now; on Linux arm64, install `@oxreact/cli@0.6.0`.
 
 ## Install
 
