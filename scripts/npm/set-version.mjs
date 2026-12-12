@@ -73,7 +73,7 @@ export function syncVersions({ repoRoot = REPO_ROOT, version = null, check = fal
       // Platform packages live outside root npm workspaces and may not yet be
       // published at targetVersion; keeping optionalDependencies out of the
       // workspace manifest avoids breaking `npm ci`. `scripts/npm/stage.mjs`
-      // injects all 6 platform optionalDependencies into the staged package.
+      // injects the released platform optionalDependencies into the staged package.
       if (check) {
         issues.push(
           `${entry.dir}/package.json must not declare optionalDependencies in the workspace source (injected at stage time by scripts/npm/stage.mjs)`,

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Publishes the staged packages under target/npm/stage/ (scripts/npm/stage.mjs)
-// to npm: the six platform packages first, so `@oxreact/cli`'s
+// to npm: the released platform packages first, so `@oxreact/cli`'s
 // optionalDependencies resolve the moment it appears, then
 // @oxreact/vite-plugin, then @oxreact/cli, then @oxreact/tauri.
 // Nothing depends on the optional Tauri shim, so it goes last: a failure to
@@ -30,7 +30,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { npmCommand } from "./npm-command.mjs";
-import { JS_PACKAGES, PLATFORM_TARGETS, REPO_ROOT } from "./platforms.mjs";
+import { JS_PACKAGES, RELEASED_TARGETS, REPO_ROOT } from "./platforms.mjs";
 
 /** Runs npm and returns `{ status, stdout, stderr }`. */
 function runNpm(args, options = {}) {
@@ -43,7 +43,7 @@ function runNpm(args, options = {}) {
 /** The staged package directories, in publish order. */
 export function publishOrder(stageDir) {
   return [
-    ...PLATFORM_TARGETS.map((target) => path.join(stageDir, `cli-${target.id}`)),
+    ...RELEASED_TARGETS.map((target) => path.join(stageDir, `cli-${target.id}`)),
     ...["vite-plugin", "oxreact", "tauri"].map((id) => {
       if (!JS_PACKAGES.some((pkg) => pkg.id === id)) throw new Error(`unknown JS package ${id}`);
       return path.join(stageDir, id);

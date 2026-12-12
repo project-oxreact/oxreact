@@ -5,9 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { PLATFORM_TARGETS } from "../../../scripts/npm/platforms.mjs";
+import { PLATFORM_TARGETS, RELEASED_TARGETS } from "../../../scripts/npm/platforms.mjs";
 import { VISIBLE_TIMEOUT_MS, distTag, isPublished, publishAll } from "../../../scripts/npm/publish.mjs";
 
+// Stages every platform package, released or not, as a stale stage directory
+// could: publishAll must still publish only the released ones.
 function stage(version) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-npm-publish-"));
   const packages = [
@@ -22,6 +24,9 @@ function stage(version) {
   }
   return dir;
 }
+
+// The released platform packages plus @oxreact/vite-plugin, @oxreact/cli and @oxreact/tauri.
+const RELEASED_PACKAGES = RELEASED_TARGETS.length + 3;
 
 /**
  * A fake npm. `published` names answer `npm view`; everything else is a 404.
@@ -81,7 +86,7 @@ test("publishAll publishes platform packages first and skips versions npm alread
     assert.deepEqual(
       publishes.map((call) => call.cwd),
       [
-        ...PLATFORM_TARGETS.filter((t) => t.id !== "darwin-arm64").map((t) => `cli-${t.id}`),
+        ...RELEASED_TARGETS.filter((t) => t.id !== "darwin-arm64").map((t) => `cli-${t.id}`),
         "vite-plugin",
         "oxreact",
         "tauri",
@@ -95,7 +100,26 @@ test("publishAll publishes platform packages first and skips versions npm alread
       version: "0.1.0",
       action: "skipped",
     });
-    assert.equal(results.filter((r) => r.action === "published").length, 8);
+    assert.equal(results.filter((r) => r.action === "published").length, RELEASED_PACKAGES - 1);
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
+});
+
+test("publishAll leaves out a platform package that is not released", () => {
+  const unreleased = PLATFORM_TARGETS.filter((t) => t.released === false);
+  assert.deepEqual(unreleased.map((t) => t.id), ["linux-arm64"]);
+  const stageDir = stage("0.1.0");
+  try {
+    const npm = fakeNpm(new Set());
+    publishAll({ stageDir, run: npm.run, ...quiet, sleep: fakeClock().sleep });
+    for (const target of unreleased) {
+      assert.ok(!npm.calls.some((call) => call.cwd === `cli-${target.id}`), `published cli-${target.id}`);
+      assert.ok(
+        !npm.calls.some((call) => call.args[0] === "view" && call.args[1].startsWith(`${target.packageName}@`)),
+        `looked up ${target.packageName}`,
+      );
+    }
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }
@@ -132,7 +156,7 @@ test("a missing staged package stops the release before anything is published", 
   }
 });
 
-const staged = (id) => PLATFORM_TARGETS.find((t) => t.id === id).packageName;
+const staged = (id) => RELEASED_TARGETS.find((t) => t.id === id).packageName;
 const publishedNames = (npm) =>
   npm.calls.filter((call) => call.args[0] === "publish").map((call) => call.cwd);
 
@@ -142,7 +166,7 @@ test("a published version the registry serves is accepted at once, without waiti
     const clock = fakeClock();
     const npm = fakeNpm(new Set());
     const results = publishAll({ stageDir, run: npm.run, ...quiet, ...clock });
-    assert.equal(results.filter((r) => r.action === "published").length, 9);
+    assert.equal(results.filter((r) => r.action === "published").length, RELEASED_PACKAGES);
     assert.deepEqual(clock.sleeps, []);
     // Every publish is followed by a view that asks the registry, not the cache.
     const views = npm.calls.filter((call) => call.args[0] === "view");
@@ -155,7 +179,7 @@ test("a published version the registry serves is accepted at once, without waiti
 test("a version that becomes visible after a delay is waited for, then the release goes on", () => {
   const stageDir = stage("0.1.0");
   try {
-    const first = PLATFORM_TARGETS[0];
+    const first = RELEASED_TARGETS[0];
     const clock = fakeClock();
     const npm = fakeNpm(new Set(), { delays: { [first.packageName]: 3 } });
     const results = publishAll({
@@ -167,8 +191,8 @@ test("a version that becomes visible after a delay is waited for, then the relea
       timeoutMs: 600_000,
     });
     assert.deepEqual(clock.sleeps, [15_000, 15_000, 15_000]);
-    assert.equal(results.filter((r) => r.action === "published").length, 9);
-    assert.equal(publishedNames(npm).length, 9);
+    assert.equal(results.filter((r) => r.action === "published").length, RELEASED_PACKAGES);
+    assert.equal(publishedNames(npm).length, RELEASED_PACKAGES);
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }
@@ -177,7 +201,7 @@ test("a version that becomes visible after a delay is waited for, then the relea
 test("a version npm only staged stops the release before @oxreact/cli is published", () => {
   const stageDir = stage("0.1.0");
   try {
-    const second = PLATFORM_TARGETS[1];
+    const second = RELEASED_TARGETS[1];
     const clock = fakeClock();
     const npm = fakeNpm(new Set(), { delays: { [second.packageName]: Infinity } });
     assert.throws(
@@ -197,7 +221,7 @@ test("a version npm only staged stops the release before @oxreact/cli is publish
     // and @oxreact/tauri were not.
     assert.equal(clock.time, 1_200_000);
     assert.deepEqual(publishedNames(npm), [
-      ...PLATFORM_TARGETS.map((t) => `cli-${t.id}`),
+      ...RELEASED_TARGETS.map((t) => `cli-${t.id}`),
       "vite-plugin",
     ]);
   } finally {
@@ -208,7 +232,7 @@ test("a version npm only staged stops the release before @oxreact/cli is publish
 test("two staged packages are named together, and @oxreact/cli is not published", () => {
   const stageDir = stage("0.1.0");
   try {
-    const [first, , third] = PLATFORM_TARGETS;
+    const [first, , third] = RELEASED_TARGETS;
     const clock = fakeClock();
     const npm = fakeNpm(new Set(), {
       delays: { [first.packageName]: Infinity, [third.packageName]: Infinity },
@@ -221,7 +245,7 @@ test("two staged packages are named together, and @oxreact/cli is not published"
           assert.ok(error.message.includes(`npm stage list ${target.packageName}`), error.message);
         }
         // The packages that did appear are not blamed.
-        assert.ok(!error.message.includes(PLATFORM_TARGETS[1].packageName), error.message);
+        assert.ok(!error.message.includes(RELEASED_TARGETS[1].packageName), error.message);
         return true;
       },
     );
@@ -237,23 +261,23 @@ test("the registry delays of several packages overlap: the wait is the longest o
   const stageDir = stage("0.1.0");
   try {
     const clock = fakeClock();
-    // Each of the six platform packages takes 12 polls (3 min) to appear.
-    const delays = Object.fromEntries(PLATFORM_TARGETS.map((t) => [t.packageName, 12]));
+    // Each released platform package takes 12 polls (3 min) to appear.
+    const delays = Object.fromEntries(RELEASED_TARGETS.map((t) => [t.packageName, 12]));
     delays["@oxreact/cli"] = 12;
     const npm = fakeNpm(new Set(), { delays });
     // @oxreact/cli may only go out once every package before it is live.
     const run = (args, options = {}) => {
       if (args[0] === "publish" && path.basename(options.cwd) === "oxreact") {
-        for (const target of PLATFORM_TARGETS) {
+        for (const target of RELEASED_TARGETS) {
           assert.equal(npm.run(["view", `${target.packageName}@0.1.0`]).status, 0, target.packageName);
         }
       }
       return npm.run(args, options);
     };
     publishAll({ stageDir, run, ...quiet, ...clock, pollMs: 15_000 });
-    // Platform batch: 3 min. cli + tauri batch: 3 min. Not 8 x 3 min.
+    // Platform batch: 3 min. cli + tauri batch: 3 min. Not one wait per package.
     assert.equal(clock.time, 2 * 12 * 15_000);
-    assert.equal(publishedNames(npm).length, 9);
+    assert.equal(publishedNames(npm).length, RELEASED_PACKAGES);
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }
@@ -277,7 +301,7 @@ test("a staged @oxreact/tauri is reported after @oxreact/cli went out", () => {
 test("an E409 'previously staged' from npm publish fails with the same clear message", () => {
   const stageDir = stage("0.1.0");
   try {
-    const target = PLATFORM_TARGETS[2];
+    const target = RELEASED_TARGETS[2];
     const npm = fakeNpm(new Set(), { conflicts: new Set([target.packageName]) });
     assert.throws(
       () => publishAll({ stageDir, run: npm.run, ...quiet, sleep: fakeClock().sleep }),
@@ -290,7 +314,7 @@ test("an E409 'previously staged' from npm publish fails with the same clear mes
         return true;
       },
     );
-    assert.deepEqual(publishedNames(npm), PLATFORM_TARGETS.slice(0, 3).map((t) => `cli-${t.id}`));
+    assert.deepEqual(publishedNames(npm), RELEASED_TARGETS.slice(0, 3).map((t) => `cli-${t.id}`));
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }
@@ -308,7 +332,7 @@ test("a failed npm view while waiting is retried, and named if the version never
       }
       // Nothing is visible before the first publish; after the last package
       // before @oxreact/cli, the registry answers 503.
-      return publishes === PLATFORM_TARGETS.length + 1
+      return publishes === RELEASED_TARGETS.length + 1
         ? { status: 1, stdout: "", stderr: "npm error code E503\nnpm error 503 Service Unavailable" }
         : { status: 1, stdout: "", stderr: "npm error code E404\nnpm error 404 Not Found" };
     };
@@ -331,7 +355,7 @@ test("a dry run neither waits for the registry nor checks it after publishing", 
     assert.deepEqual(clock.sleeps, []);
     const kinds = npm.calls.map((call) => call.args[0]);
     // Each package: one view before its dry-run publish, none after.
-    assert.deepEqual(kinds, Array(9).fill(["view", "publish"]).flat());
+    assert.deepEqual(kinds, Array(RELEASED_PACKAGES).fill(["view", "publish"]).flat());
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }

@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import {
   JS_PACKAGES,
   PLATFORM_TARGETS,
+  RELEASED_TARGETS,
   REPO_ROOT,
   expectedFilesForPlatform,
   platformBinaries,
@@ -107,7 +108,7 @@ export function stagePackages({
   fs.mkdirSync(stageDir, { recursive: true });
 
   const expectedOptDeps = Object.fromEntries(
-    PLATFORM_TARGETS.map((t) => [t.packageName, resolvedVersion]).sort(([a], [b]) =>
+    RELEASED_TARGETS.map((t) => [t.packageName, resolvedVersion]).sort(([a], [b]) =>
       a.localeCompare(b),
     ),
   );
@@ -152,11 +153,12 @@ export function stagePackages({
     });
   }
 
-  // 2. Platform binary packages (`@oxreact/cli-<os>-<cpu>`).
+  // 2. Platform binary packages (`@oxreact/cli-<os>-<cpu>`): the released
+  //    ones, or the one --platform names.
   const missingPlatforms = [];
   const targetsToProcess = platformFilter
     ? PLATFORM_TARGETS.filter((t) => t.id === platformFilter)
-    : PLATFORM_TARGETS;
+    : RELEASED_TARGETS;
 
   for (const target of targetsToProcess) {
     const srcDir = path.join(repoRoot, target.dir);

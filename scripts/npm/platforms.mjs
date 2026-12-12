@@ -53,6 +53,10 @@ export const PLATFORM_TARGETS = [
     rustTriple: "aarch64-unknown-linux-gnu",
     exeSuffix: "",
     label: "Linux arm64 (glibc)",
+    // Left out of releases for now: npm staged this package instead of
+    // publishing it in 0.6.0 and again in 0.6.1, which held back
+    // @oxreact/cli. Its template and resolve-bin entry stay, so it can return.
+    released: false,
   },
   {
     id: "win32-x64",
@@ -77,6 +81,10 @@ export const PLATFORM_TARGETS = [
     label: "Windows arm64",
   },
 ];
+
+// The platform packages a release builds, stages and publishes, and the ones
+// @oxreact/cli lists in its optionalDependencies.
+export const RELEASED_TARGETS = PLATFORM_TARGETS.filter((target) => target.released !== false);
 
 export const JS_PACKAGES = [
   {

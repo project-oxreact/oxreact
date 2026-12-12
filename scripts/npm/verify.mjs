@@ -17,6 +17,7 @@ import {
   JS_PACKAGES,
   MIN_USER_NODE_ENGINE,
   PLATFORM_TARGETS,
+  RELEASED_TARGETS,
   REPO_ROOT,
   expectedFilesForPlatform,
   platformBinaries,
@@ -79,14 +80,14 @@ function validateManifestMetadata(pkg, entry, expectedVersion) {
       errors.push(`${label}: missing typed ./native entry point`);
     }
     const optDeps = pkg.optionalDependencies ?? {};
-    for (const target of PLATFORM_TARGETS) {
+    for (const target of RELEASED_TARGETS) {
       if (optDeps[target.packageName] !== expectedVersion) {
         errors.push(
           `${label}: optionalDependencies["${target.packageName}"] is "${optDeps[target.packageName]}", expected "${expectedVersion}"`,
         );
       }
     }
-    if (Object.keys(optDeps).length !== PLATFORM_TARGETS.length) {
+    if (Object.keys(optDeps).length !== RELEASED_TARGETS.length) {
       errors.push(`${label}: unexpected extra entries in optionalDependencies`);
     }
   } else if (entry.name === "@oxreact/vite-plugin") {
@@ -141,7 +142,7 @@ function defaultEntriesFromRepo(repoRoot) {
       staged: true,
       expectedFiles: [...p.expectedFiles].sort(),
     })),
-    ...PLATFORM_TARGETS.map((t) => {
+    ...RELEASED_TARGETS.map((t) => {
       const dir = path.join(repoRoot, t.dir);
       const hasBins = Object.values(platformBinaries(t)).every((name) => fs.existsSync(path.join(dir, "bin", name)));
       return {

@@ -9,7 +9,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { PLATFORM_TARGETS, REPO_ROOT } from "../../../scripts/npm/platforms.mjs";
+import { PLATFORM_TARGETS, RELEASED_TARGETS, REPO_ROOT } from "../../../scripts/npm/platforms.mjs";
 import { syncVersions } from "../../../scripts/npm/set-version.mjs";
 import { stagePackages } from "../../../scripts/npm/stage.mjs";
 import { verifyPackages } from "../../../scripts/npm/verify.mjs";
@@ -199,7 +199,7 @@ test("syncVersions handles CRLF Cargo.lock and Cargo.toml and preserves their li
   }
 });
 
-test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an isolated stageDir", () => {
+test("stagePackages and verifyPackages succeed for every released synthetic target in an isolated stageDir", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-npm-stage-all-"));
   try {
     const fakeTarget = path.join(tmp, "target");
@@ -207,6 +207,7 @@ test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an
     const manifestPath = path.join(tmp, "pack-manifest.json");
 
     const pin = writeSyntheticSource(fakeTarget, "0.2.0-rc.1");
+    // Binaries for every target, released or not: only the released ones are staged.
     writeSyntheticBinaries(fakeTarget, PLATFORM_TARGETS);
 
     const manifest = stagePackages({
@@ -219,7 +220,9 @@ test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an
     });
 
     assert.equal(manifest.version, "0.2.0-rc.1");
-    assert.equal(manifest.packages.length, 9);
+    assert.equal(manifest.packages.length, 3 + RELEASED_TARGETS.length);
+    assert.ok(!manifest.packages.some((p) => p.name === "@oxreact/cli-linux-arm64"));
+    assert.ok(!fs.existsSync(path.join(stageDir, "cli-linux-arm64")));
     assert.ok(manifest.packages.every((p) => p.staged));
     assert.ok(fs.existsSync(manifestPath));
 
@@ -227,10 +230,14 @@ test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an
     const stagedMainPkg = JSON.parse(
       fs.readFileSync(path.join(stageDir, "oxreact/package.json"), "utf8"),
     );
-    for (const target of PLATFORM_TARGETS) {
+    for (const target of RELEASED_TARGETS) {
       assert.equal(fs.readFileSync(path.join(stageDir, `cli-${target.id}/bin/runtime-source.json`), "utf8"), pin);
       assert.equal(stagedMainPkg.optionalDependencies[target.packageName], "0.2.0-rc.1");
     }
+    assert.deepEqual(
+      Object.keys(stagedMainPkg.optionalDependencies).sort(),
+      RELEASED_TARGETS.map((t) => t.packageName).sort(),
+    );
 
     // Confirm POSIX executable bit on Unix binaries.
     if (process.platform !== "win32") {
@@ -242,7 +249,7 @@ test("stagePackages and verifyPackages succeed for all 6 synthetic targets in an
     // Confirm verifyPackages runs npm pack --dry-run --json on every package and passes.
     const verified = verifyPackages({ repoRoot: REPO_ROOT, manifestPath, requireAll: true });
     assert.equal(verified.version, "0.2.0-rc.1");
-    assert.equal(verified.checked.length, 9);
+    assert.equal(verified.checked.length, 3 + RELEASED_TARGETS.length);
     assert.equal(verified.skipped.length, 0);
 
     // Inject an unexpected file into one staged package and verify it is caught.

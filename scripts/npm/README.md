@@ -1,25 +1,25 @@
 # Cutting an npm release for Oxreact
 
-This directory contains the release tooling for publishing `@oxreact/cli`, `@oxreact/vite-plugin`, the optional `@oxreact/tauri` compatibility module, and the six per-platform native binary packages (`@oxreact/cli-<os>-<cpu>`).
+This directory contains the release tooling for publishing `@oxreact/cli`, `@oxreact/vite-plugin`, the optional `@oxreact/tauri` compatibility module, and the per-platform native binary packages (`@oxreact/cli-<os>-<cpu>`). Five of the six are released; `@oxreact/cli-linux-arm64` is left out for now (see [Linux arm64 is left out for now](#linux-arm64-is-left-out-for-now)).
 
 ## Package layout
 
 | Package | Path | Contents |
 | --- | --- | --- |
-| `@oxreact/cli` | `packages/oxreact` | `defineConfig` / config loader (`dist/`) + `oxreact` CLI shim (`dist/cli.js`), with exact-version `optionalDependencies` on all 6 platform packages |
+| `@oxreact/cli` | `packages/oxreact` | `defineConfig` / config loader (`dist/`) + `oxreact` CLI shim (`dist/cli.js`), with exact-version `optionalDependencies` on the released platform packages |
 | `@oxreact/vite-plugin` | `packages/@oxreact/vite-plugin` | Vite plugin and `oxreact dev` launcher (`dist/`) |
 | `@oxreact/tauri` | `packages/@oxreact/tauri` | Optional Tauri 2 frontend shim: the `tauri()` oxreact.config helper (`dist/config.js`), the shim module (`dist/index.js`) and the classic script `oxreact build` loads from `node_modules` (`dist/tauri.classic.js`). Not a dependency of the other packages |
 | `@oxreact/cli-darwin-arm64` | `npm/cli-darwin-arm64` | `bin/oxreact`, `bin/oxreact-runtime` (`aarch64-apple-darwin`) |
 | `@oxreact/cli-darwin-x64` | `npm/cli-darwin-x64` | `bin/oxreact`, `bin/oxreact-runtime` (`x86_64-apple-darwin`) |
 | `@oxreact/cli-linux-x64` | `npm/cli-linux-x64` | `bin/oxreact`, `bin/oxreact-runtime`, `bin/oxreact-appimage` (`x86_64-unknown-linux-gnu`, `libc: ["glibc"]`) |
-| `@oxreact/cli-linux-arm64` | `npm/cli-linux-arm64` | `bin/oxreact`, `bin/oxreact-runtime`, `bin/oxreact-appimage` (`aarch64-unknown-linux-gnu`, `libc: ["glibc"]`) |
+| `@oxreact/cli-linux-arm64` | `npm/cli-linux-arm64` | Not released for now. `bin/oxreact`, `bin/oxreact-runtime`, `bin/oxreact-appimage` (`aarch64-unknown-linux-gnu`, `libc: ["glibc"]`) |
 | `@oxreact/cli-win32-x64` | `npm/cli-win32-x64` | `bin/oxreact.exe`, `bin/oxreact-runtime.exe` (`x86_64-pc-windows-msvc`) |
 | `@oxreact/cli-win32-arm64` | `npm/cli-win32-arm64` | `bin/oxreact.exe`, `bin/oxreact-runtime.exe` (`aarch64-pc-windows-msvc`) |
 
 The main package is scoped because npm refuses the unscoped name `oxreact`
 as too similar to `react` and `preact`. Its command is still `oxreact`.
 
-Platform package templates live under `npm/` (outside the root `workspaces` globs) so `npm ci` at the monorepo root does not try to resolve `os`/`cpu`-filtered binary packages. Likewise, `@oxreact/cli`'s `optionalDependencies` on the 6 platform packages are injected into the staged `package.json` by `scripts/npm/stage.mjs` (into `target/npm/stage/`) rather than committed in `packages/oxreact/package.json`, so `npm ci` in a clean checkout succeeds before a new version is published on npm.
+Platform package templates live under `npm/` (outside the root `workspaces` globs) so `npm ci` at the monorepo root does not try to resolve `os`/`cpu`-filtered binary packages. Likewise, `@oxreact/cli`'s `optionalDependencies` on the released platform packages are injected into the staged `package.json` by `scripts/npm/stage.mjs` (into `target/npm/stage/`) rather than committed in `packages/oxreact/package.json`, so `npm ci` in a clean checkout succeeds before a new version is published on npm.
 
 ## Minimum Node.js version for users (`>=22.18.0`)
 
@@ -32,11 +32,12 @@ Published packages declare `"engines": { "node": ">=22.18.0" }` (whereas develop
 ## Release workflow
 
 `.github/workflows/release.yml` runs the steps below in CI. Pushing a `v*`
-tag that matches the packages' version builds all six targets, checks that
-the Linux binaries need glibc 2.35 at most, smoke-tests the npm install on
-each runner that can run its own build, checks that `THIRD_PARTY_NOTICES.txt`
-is current, stages and verifies all nine packages, and publishes them with
-provenance through `scripts/npm/publish.mjs`. That script publishes the
+tag that matches the packages' version builds the five released targets,
+checks that the Linux binaries need glibc 2.35 at most, smoke-tests the npm
+install on each runner that can run its own build, checks that
+`THIRD_PARTY_NOTICES.txt` is current, stages and verifies the eight released
+packages, and publishes them with provenance through
+`scripts/npm/publish.mjs`. That script publishes the
 platform packages first and `@oxreact/tauri`, which nothing depends
 on, last, skips any version npm already has, so a release that
 failed part-way can run again, and sends a prerelease version (one with a
@@ -72,6 +73,23 @@ A manual dry run retains the artifacts in Actions.
 
 The repository must be public when the workflow publishes: npm records
 provenance only for public source repositories.
+
+### Linux arm64 is left out for now
+
+npm staged `@oxreact/cli-linux-arm64` instead of publishing it, for 0.6.0
+and again for 0.6.1 (`E409 ... previously staged version` on the next run).
+`@oxreact/cli@0.6.0` went out pinning the staged version, and the 0.6.1
+release stopped before `@oxreact/cli` and `@oxreact/tauri`. So
+`released: false` on its entry in `scripts/npm/platforms.mjs` keeps it out of
+`RELEASED_TARGETS`: `stage.mjs`, `verify.mjs` and `publish.mjs` skip it, and
+`@oxreact/cli`'s `optionalDependencies` do not list it. Its build line in
+`release.yml` is commented out. The package template in `npm/cli-linux-arm64`
+and its entry in `packages/oxreact/src/resolve-bin.ts` stay, and
+`set-version.mjs` still keeps its version in step. The last version on npm is
+0.6.0.
+
+To bring it back, drop `released: false`, restore the matrix line, and check
+on npmjs.com why npm stages this package's publishes before the next tag.
 
 ### crates.io credentials
 
@@ -197,14 +215,14 @@ This packs the staged host platform package, `@oxreact/cli`, `@oxreact/vite-plug
 ### 4. Publish (platform packages first)
 
 Make sure you are authenticated (`npm whoami`), then publish the staged
-packages. The script publishes the six platform packages before
+packages. The script publishes the released platform packages before
 `@oxreact/vite-plugin` and `@oxreact/cli`, so its
 `optionalDependencies` resolve as soon as it appears, then
 `@oxreact/tauri`, and it skips any version npm already has. The registry
 serves a new version a few minutes after `npm publish` returns, and `npm
 publish` can exit 0 and print `+ name@version` for a version npm only staged,
 while `@oxreact/cli` pins its platform packages exactly. So the script
-publishes every package before `@oxreact/cli` (the six platform packages and
+publishes every package before `@oxreact/cli` (the released platform packages and
 `@oxreact/vite-plugin`), then polls `npm view <name>@<version> --prefer-online`
 every 15 s until the registry serves all of them, against one shared deadline of
 20 minutes. If any is missing at the deadline it stops before publishing
