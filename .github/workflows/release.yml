@@ -15,6 +15,13 @@ on:
         description: "Publish to npm (otherwise build, stage and verify only)"
         type: boolean
         default: false
+      # The source archive records its commit, and publishing checks it
+      # against the one attached to the release. To finish a release from a
+      # later commit, build the archive from the release tag (e.g. v0.6.1).
+      source_revision:
+        description: "Build the runtime source archive from this tag or commit (default: the commit being run)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -40,9 +47,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.98.1"
-      - run: |
+      - name: Fetch the source revision
+        if: inputs.source_revision
+        env:
+          SOURCE_REVISION: ${{ inputs.source_revision }}
+        run: git fetch --no-tags --depth=1 origin "$SOURCE_REVISION"
+      - env:
+          SOURCE_REVISION: ${{ inputs.source_revision && 'FETCH_HEAD' || 'HEAD' }}
+        run: |
           npm ci
-          python3 -B scripts/native/runtime_source.py
+          python3 -B scripts/native/runtime_source.py --revision "$SOURCE_REVISION"
           python3 -B scripts/native/runtime_source.py --check target/native-source/*.tar.gz
           node scripts/native/check-packages.mjs target/native-source/registry
           scripts/native/test-release-assets.sh

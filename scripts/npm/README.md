@@ -71,6 +71,17 @@ Actual npm publication, including a manual run with `publish` enabled,
 checks the public release download and availability of both crates first.
 A manual dry run retains the artifacts in Actions.
 
+The source archive records the commit it was built from, so a manual run
+from a later commit fails that check. To finish a release from a later
+commit (as 0.6.1 was, from `main` after the Linux arm64 change), run the
+workflow with `publish` ticked and `source_revision` set to the release tag:
+the source job then builds the archive from the tag, byte for byte the one
+on the release, and `publish.mjs` skips every package npm already has:
+
+```sh
+gh workflow run release.yml --ref main -f publish=true -f source_revision=v0.6.1
+```
+
 The repository must be public when the workflow publishes: npm records
 provenance only for public source repositories.
 
@@ -193,6 +204,9 @@ For local testing, omit the target argument from the build commands above to pla
 ```sh
 node scripts/npm/stage.mjs
 ```
+
+On Linux arm64, which releases leave out for now, name the platform:
+`node scripts/npm/stage.mjs --platform linux-arm64`.
 
 `stage.mjs` writes publish-ready copies under `target/npm/stage/` (injecting the exact-version `optionalDependencies` into `target/npm/stage/oxreact/package.json`) and writes a JSON pack manifest (`target/npm/pack-manifest.json`) recording each package's version, expected file list, and binary sizes/SHA-256 digests.
 
