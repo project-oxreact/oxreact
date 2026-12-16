@@ -212,7 +212,7 @@ impl Bridge<'_> {
         self.overlay_dirty = true;
     }
 
-    fn flush(&mut self, bytes: &[u8]) -> Result<u32, String> {
+    fn flush(&mut self, bytes: &[u8]) -> Result<(u32, i64), String> {
         self.shutdown.check().map_err(|error| error.to_string())?;
         let batch = self
             .decoder
@@ -228,7 +228,7 @@ impl Bridge<'_> {
             .collect();
         let units: Vec<_> = strings.iter().map(AsRef::as_ref).collect();
         let staged = self.staging.resolve(&records, &units)?;
-        let count = self
+        let report = self
             .shutdown
             .engine(apply_batch(&mut *self.engine, &records, &units, &staged))
             .map_err(|error| error.to_string())?;
@@ -238,9 +238,10 @@ impl Bridge<'_> {
         let used = staged.iter().map(|(id, _)| *id).collect();
         batch.commit();
         self.staging.consume(used);
-        self.dirty |= count != 0;
+        self.dirty |= report.applied != 0;
         self.scroll_dirty |= scroll;
-        Ok(count)
+        let delta = self.staging.bitmap_delta(&records, &report.released);
+        Ok((report.applied, delta))
     }
 }
 
@@ -280,12 +281,21 @@ pub(crate) fn with_bridge<R>(
     f(&mut bridge.borrow_mut())
 }
 
+pub(crate) fn release_canvas_memory(scope: &mut PinScope<'_, '_>) {
+    if scope.context_slot::<BridgePointer>().is_some() {
+        let bytes = with_bridge(scope, |bridge| bridge.staging.release_bitmaps());
+        if bytes != 0 {
+            scope.adjust_amount_of_external_allocated_memory(-bytes);
+        }
+    }
+}
+
 fn apply_batch(
     engine: &mut dyn DocumentEngine,
     records: &[oxreact_types::journal::Record],
     strings: &[&[u16]],
     staged_bytes: &[(u32, &[u8])],
-) -> Result<u32, EngineError> {
+) -> Result<engine::FlushReport, EngineError> {
     let report = engine.flush(engine::DecodedBatch {
         records,
         strings,
@@ -301,7 +311,7 @@ fn apply_batch(
             ),
         });
     }
-    Ok(report.applied)
+    Ok(report)
 }
 
 pub(crate) fn install(
@@ -411,7 +421,14 @@ fn flush(
         Some(with_bridge(scope, |bridge| bridge.flush(bytes)))
     })();
     match value {
-        Some(Ok(count)) => result.set_uint32(count),
+        Some(Ok((count, delta))) => {
+            // Adjusting can trigger GC. Release the bridge borrow and the
+            // journal backing store before entering V8 again.
+            if delta != 0 {
+                scope.adjust_amount_of_external_allocated_memory(delta);
+            }
+            result.set_uint32(count);
+        }
         Some(Err(error)) => throw(scope, &error, false),
         None => throw(scope, "invalid journal buffer or length", false),
     }

@@ -91,6 +91,7 @@ impl ContextSlots for PinScope<'_, '_> {
     }
 
     fn clear_context_slots(&mut self) {
+        crate::bindings::release_canvas_memory(self);
         if let Some(key) = self.get_current_context().remove_slot::<ContextKey>() {
             self.get_slot_mut::<Contexts>()
                 .unwrap()

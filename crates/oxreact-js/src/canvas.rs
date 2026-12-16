@@ -21,9 +21,36 @@ type StagedBytes<'a> = Vec<(u32, &'a [u8])>;
 pub(crate) struct Staging {
     last_id: u32,
     bytes: BTreeMap<u32, Vec<u8>>,
+    // One logical RGBA backing store per live canvas, whether resident on
+    // the device or spilled to host memory. Retired GPU versions are not
+    // kept alive by the JS wrapper.
+    bitmaps: BTreeMap<NodeId, i64>,
 }
 
 impl Staging {
+    pub(crate) fn bitmap_delta(&mut self, records: &[Record], released: &[NodeId]) -> i64 {
+        let mut delta = 0;
+        for record in records.iter().filter(|r| r.op == Opcode::CanvasSize) {
+            let id = NodeId::from_raw(record.a);
+            // Ignore impossible texture extents, including overflowing
+            // dimensions supplied by script.
+            let bytes = if record.b <= 16384 && record.c <= 16384 {
+                i64::from(record.b) * i64::from(record.c) * 4
+            } else {
+                0
+            };
+            delta += bytes - self.bitmaps.insert(id, bytes).unwrap_or(0);
+        }
+        for id in released {
+            delta -= self.bitmaps.remove(id).unwrap_or(0);
+        }
+        delta
+    }
+
+    pub(crate) fn release_bitmaps(&mut self) -> i64 {
+        std::mem::take(&mut self.bitmaps).into_values().sum()
+    }
+
     fn insert(&mut self, bytes: Vec<u8>) -> Option<u32> {
         self.last_id = self.last_id.checked_add(1)?;
         self.bytes.insert(self.last_id, bytes);
@@ -324,6 +351,32 @@ fn encode_async(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_pressure_tracks_resizes_releases_and_context_retirement() {
+        let mut staging = Staging::default();
+        let size = |a, b, c| Record {
+            op: Opcode::CanvasSize,
+            a,
+            b,
+            c,
+            flags: 0,
+        };
+        assert_eq!(
+            staging.bitmap_delta(&[size(1, 1000, 700), size(2, 2, 4)], &[]),
+            2_800_032
+        );
+        assert_eq!(
+            staging.bitmap_delta(&[size(1, 10, 10), size(1, 10, 10)], &[]),
+            -2_799_600
+        );
+        assert_eq!(
+            staging.bitmap_delta(&[size(3, u32::MAX, u32::MAX)], &[NodeId::from_raw(1)]),
+            -400
+        );
+        assert_eq!(staging.release_bitmaps(), 32);
+        assert_eq!(staging.release_bitmaps(), 0);
+    }
 
     #[test]
     fn staged_bytes_are_checked_per_batch_and_consumed_only_after_acceptance() {
