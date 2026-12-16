@@ -20,6 +20,15 @@ use winit::dpi::PhysicalPosition;
 use crate::canvas::{Backend, PendingCanvasRequests, ReadCanvas};
 use crate::{HostError, failure, input::PresentedMouse, wheel::InputQueue};
 
+pub(crate) fn deliver_canvas_losses(
+    renderer: &mut StaticRenderer,
+    tasks: &mpsc::Sender<DocumentTask>,
+) {
+    for target in renderer.take_lost_canvases() {
+        let _ = tasks.send(DocumentTask::CanvasLost(target));
+    }
+}
+
 pub(crate) enum StartupReplay {
     Disabled,
     UntilFirstPresent,
@@ -158,7 +167,12 @@ impl RenderPipeline {
         Ok(())
     }
 
-    pub fn read_canvas(&mut self, renderer: &mut StaticRenderer, request: ReadCanvas) {
+    pub fn read_canvas(
+        &mut self,
+        renderer: &mut StaticRenderer,
+        request: ReadCanvas,
+        tasks: Option<&mpsc::Sender<DocumentTask>>,
+    ) {
         let pending = request
             .through
             .0
@@ -182,6 +196,9 @@ impl RenderPipeline {
             })
             .map_err(|error| error.to_string());
         let _ = request.reply.send(pixels);
+        if let Some(tasks) = tasks {
+            deliver_canvas_losses(renderer, tasks);
+        }
     }
 
     /// Adopt the newest commit without a renderer, for tests that compare

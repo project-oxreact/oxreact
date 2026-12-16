@@ -226,7 +226,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
             })
             .map_err(|error| failure("ThreadError", error))?;
         for request in readbacks {
-            render.read_canvas(&mut renderer, request);
+            render.read_canvas(&mut renderer, request, None);
         }
         document::join_scoped_document_thread(document)?
     })?;

@@ -368,7 +368,8 @@ impl Session {
                     continue;
                 }
                 Ok(Event::ReadCanvas(request)) => {
-                    self.render.read_canvas(&mut self.gpu, request);
+                    self.render
+                        .read_canvas(&mut self.gpu, request, Some(&self.tasks));
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -647,7 +648,10 @@ impl Session {
                     result?;
                     break;
                 }
-                Event::ReadCanvas(request) => self.render.read_canvas(&mut self.gpu, request),
+                Event::ReadCanvas(request) => {
+                    self.render
+                        .read_canvas(&mut self.gpu, request, Some(&self.tasks))
+                }
                 Event::Call(call) if self.inspected && matches!(call.request, Request::Quit {}) => {
                     self.paused_call(call);
                 }
@@ -689,6 +693,7 @@ impl Session {
             .gpu
             .render_cached(frame)
             .map_err(|error| failure("GpuError", error))?;
+        pipeline::deliver_canvas_losses(&mut self.gpu, &self.tasks);
         if read_back {
             self.gpu
                 .read_scene_rgba(&scene)

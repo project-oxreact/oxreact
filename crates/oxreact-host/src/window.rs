@@ -2312,7 +2312,7 @@ fn run_render(
             Ok(Command::ReadCanvas(request)) => gpu
                 .as_mut()
                 .unwrap()
-                .with_scene(|scene| pipeline.read_canvas(scene, request)),
+                .with_scene(|scene| pipeline.read_canvas(scene, request, Some(channel.sender()))),
             Ok(Command::Committed) => {
                 if !channel.committed() {
                     break;
@@ -2449,6 +2449,9 @@ fn run_render(
                 rendered_animating = animating;
             }
         }
+        gpu.as_mut()
+            .unwrap()
+            .with_scene(|scene| pipeline::deliver_canvas_losses(scene, channel.sender()));
         let encode = start.elapsed();
         timeline.encoded(&mut trace, encoded);
         // Ticks alone do not count: an app's rAF loop keeps them coming while

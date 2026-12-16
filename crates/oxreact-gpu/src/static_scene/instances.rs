@@ -453,23 +453,29 @@ impl Prepared {
                     scene.push(draw, props.effect, 0, scissor);
                 }
                 Primitive::Image(image) => {
-                    let resource = match image.source {
-                        ImageSource::Decoded(key) => {
-                            resources.get(item.document, ResourceKey::Image(key), prefix)?
-                        }
+                    let canvas;
+                    let levels = match image.source {
+                        ImageSource::Decoded(key) => resources
+                            .get(item.document, ResourceKey::Image(key), prefix)?
+                            .levels
+                            .as_slice(),
                         ImageSource::Canvas { id, .. } => {
-                            let Some(canvas) = resources.canvas(item.document, id, prefix) else {
-                                continue;
-                            };
-                            canvas
+                            canvas = resources.canvas_placement(
+                                device,
+                                queue,
+                                item.document,
+                                id,
+                                prefix,
+                            );
+                            canvas.as_slice()
                         }
                     };
-                    let Some(original) = resource.levels.first() else {
+                    let Some(original) = levels.first() else {
                         continue;
                     };
                     let world = scene.matrices[props.transform.0 as usize];
                     let level = mip_level(image.src, image.dst, world, scale, image.sampling);
-                    let placed = &resource.levels[level.min(resource.levels.len() - 1)];
+                    let placed = &levels[level.min(levels.len() - 1)];
                     draw.flags[2] = 4;
                     draw.flags[3] = (image.sampling == SamplingMode::Linear) as u32;
                     if matches!(image.source, ImageSource::Canvas { .. }) {

@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use std::{collections::HashMap, sync::mpsc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    sync::{Arc, mpsc},
+};
+
+use oxreact_canvas::Bitmap as CanvasBitmap;
+use vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
 
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use oxreact_types::{
@@ -48,6 +55,32 @@ impl Resource {
     }
 }
 
+struct CanvasVersion {
+    born: ResourceSeq,
+    freed: Option<ResourceSeq>,
+    last_use: Cell<ResourceSeq>,
+    bitmap: Option<CanvasBitmap>,
+}
+
+impl CanvasVersion {
+    fn at(&self, prefix: ResourceSeq) -> Option<&CanvasBitmap> {
+        if self.born > prefix || self.freed.is_some_and(|seq| prefix >= seq) {
+            return None;
+        }
+        self.last_use.set(self.last_use.get().max(prefix));
+        self.bitmap.as_ref()
+    }
+
+    fn resident_bytes(&self) -> u64 {
+        match &self.bitmap {
+            Some(CanvasBitmap::Resident(texture)) => {
+                u64::from(texture.width()) * u64::from(texture.height()) * 4
+            }
+            _ => 0,
+        }
+    }
+}
+
 /// Size of the staging belt's chunks, and the largest upload that goes through
 /// it. A staging belt keeps every chunk it ever grew for the life of the
 /// window, and a chunk is as large as the biggest upload it served, so one
@@ -61,7 +94,10 @@ pub(super) struct Resources {
     floor: ResourceSeq,
     entries: HashMap<(DocumentId, ResourceKey), Resource>,
     fonts: HashMap<(DocumentId, FontInstanceId), oxreact_canvas::Font>,
-    canvases: HashMap<(DocumentId, NodeId), Vec<Resource>>,
+    canvases: HashMap<(DocumentId, NodeId), Vec<CanvasVersion>>,
+    canvas_bytes: u64,
+    canvas_budget: u64,
+    pub lost_canvases: RefCell<std::collections::BTreeSet<oxreact_types::DocumentNode>>,
     canvas_states: HashMap<(DocumentId, NodeId), oxreact_canvas::Context>,
     pages: Vec<Option<Page>>,
     belt: StagingBelt,
@@ -103,6 +139,9 @@ impl Resources {
             entries: HashMap::new(),
             fonts: HashMap::new(),
             canvases: HashMap::new(),
+            canvas_bytes: 0,
+            canvas_budget: super::tiles::TEXTURE_BUDGET,
+            lost_canvases: Default::default(),
             canvas_states: HashMap::new(),
             pages: Vec::new(),
             belt: StagingBelt::new(device.clone(), BELT_CHUNK),
@@ -128,10 +167,10 @@ impl Resources {
             })
             .sum();
         atlases
+            + self.canvas_bytes
             + self
                 .entries
                 .values()
-                .chain(self.canvases.values().flatten())
                 .map(|resource| {
                     let bytes = if resource.coverage { 1 } else { 4 };
                     resource
@@ -172,24 +211,60 @@ impl Resources {
         document: DocumentId,
         id: NodeId,
         prefix: ResourceSeq,
-    ) -> Option<&Resource> {
+    ) -> Option<&CanvasBitmap> {
         self.canvases
             .get(&(document, id))?
             .iter()
             .rev()
-            .find(|version| version.born <= prefix && version.freed.is_none_or(|seq| prefix < seq))
+            .find_map(|v| v.at(prefix))
     }
 
-    pub fn canvas_bitmap(
+    /// A spilled canvas displayed by the DOM needs a texture only for
+    /// this scene. drawImage uses the host image directly instead.
+    pub fn canvas_placement(
         &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         document: DocumentId,
         id: NodeId,
         prefix: ResourceSeq,
-    ) -> Option<&wgpu::Texture> {
-        self.canvas(document, id, prefix)?
-            .levels
-            .first()
-            .map(|item| &item.texture)
+    ) -> Option<Placement> {
+        let bitmap = self.canvas(document, id, prefix)?;
+        let [w, h] = bitmap.size();
+        let texture = match bitmap {
+            CanvasBitmap::Blank(_) => return None,
+            CanvasBitmap::Resident(texture) => texture.clone(),
+            CanvasBitmap::Spilled(image) => {
+                let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+                let texture = texture(device, [w, h], crate::SCENE_FORMAT);
+                if pollster::block_on(scope.pop()).is_some() {
+                    self.lost_canvases.borrow_mut().insert(document.node(id));
+                    return None;
+                }
+                let upload = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+                queue.write_texture(
+                    texture.as_image_copy(),
+                    image.data.data(),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w * 4),
+                        rows_per_image: None,
+                    },
+                    extent(w, h),
+                );
+                if pollster::block_on(upload.pop()).is_some() {
+                    self.lost_canvases.borrow_mut().insert(document.node(id));
+                    return None;
+                }
+                texture
+            }
+        };
+        Some(Placement {
+            view: texture.create_view(&Default::default()),
+            texture,
+            rect: [0, 0, w, h],
+            slot: None,
+        })
     }
 
     pub fn drain(
@@ -395,7 +470,10 @@ impl Resources {
             .insert((document, id), oxreact_canvas::Context::default());
         let target = crate::validate_extent(device, size)
             .is_ok()
-            .then(|| texture(device, size, crate::SCENE_FORMAT));
+            .then_some(CanvasBitmap::Blank(size));
+        if target.is_none() && !size.contains(&0) {
+            self.lost_canvases.get_mut().insert(document.node(id));
+        }
         self.add_canvas_version(canvas, document, id, seq, target);
     }
 
@@ -405,29 +483,73 @@ impl Resources {
         document: DocumentId,
         id: NodeId,
         seq: ResourceSeq,
-        bitmap: Option<wgpu::Texture>,
+        bitmap: Option<CanvasBitmap>,
     ) {
         canvas.forget(document, oxreact_canvas::Source::Canvas(id));
         let versions = self.canvases.entry((document, id)).or_default();
         if let Some(previous) = versions.last_mut().filter(|v| v.freed.is_none()) {
             previous.freed = Some(seq);
         }
-        let levels = bitmap
-            .map(|texture| Placement {
-                view: texture.create_view(&Default::default()),
-                rect: [0, 0, texture.width(), texture.height()],
-                texture,
-                slot: None,
-            })
-            .into_iter()
-            .collect();
-        versions.push(Resource {
-            levels,
-            bearing: [0, 0],
-            coverage: false,
+        let version = CanvasVersion {
+            bitmap,
             born: seq,
             freed: None,
-        });
+            last_use: Cell::new(seq),
+        };
+        self.canvas_bytes += version.resident_bytes();
+        versions.push(version);
+    }
+
+    // Reclaim a batch at a time so a run of small allocations does not
+    // sort the whole cache for each new bitmap. Preserve every version
+    // still readable by an older frame, including versions of freed nodes.
+    fn spill_canvases(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        canvas: &mut oxreact_canvas::Renderer,
+    ) {
+        if self.canvas_bytes <= self.canvas_budget {
+            return;
+        }
+        let mut cold: Vec<_> = self
+            .canvases
+            .iter_mut()
+            .flat_map(|(&key, versions)| {
+                versions
+                    .iter_mut()
+                    .filter(|v| v.resident_bytes() > 0)
+                    .map(move |v| (key, v))
+            })
+            .collect();
+        cold.sort_unstable_by_key(|(_, v)| (v.last_use.get(), v.born));
+        for ((document, id), version) in cold {
+            if self.canvas_bytes <= self.canvas_budget - self.canvas_budget / 8 {
+                break;
+            }
+            let Some(CanvasBitmap::Resident(texture)) = &version.bitmap else {
+                continue;
+            };
+            let (width, height) = (texture.width(), texture.height());
+            let bytes = version.resident_bytes();
+            let pixels = crate::readback_rgba(device, queue, texture);
+            canvas.forget(document, oxreact_canvas::Source::Canvas(id));
+            version.bitmap = match pixels {
+                Ok(rgba) => Some(CanvasBitmap::Spilled(ImageData {
+                    data: Blob::new(Arc::new(rgba)),
+                    width,
+                    height,
+                    format: ImageFormat::Rgba8,
+                    alpha_type: ImageAlphaType::Alpha,
+                })),
+                Err(err) => {
+                    eprintln!("oxreact-gpu: cannot preserve canvas {id:?}: {err}");
+                    self.lost_canvases.get_mut().insert(document.node(id));
+                    None
+                }
+            };
+            self.canvas_bytes -= bytes;
+        }
     }
 
     fn submit_canvas(
@@ -454,10 +576,28 @@ impl Resources {
             return Ok(());
         };
         let state = self.canvas_states.entry((document, id)).or_default();
-        if let Some(texture) =
-            canvas.submit(document, id, state, &bitmap.texture, stream, &inputs)?
-        {
-            self.add_canvas_version(canvas, document, id, seq, Some(texture));
+        // wgpu otherwise panics on allocation failure. A failed texture
+        // can produce follow-up validation errors before the scope pops.
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = canvas.submit(document, id, state, bitmap, stream, &inputs);
+        let invalid = pollster::block_on(validation.pop());
+        if let Some(error) = pollster::block_on(oom.pop()) {
+            eprintln!("oxreact-gpu: lost canvas {id:?}: {error}");
+            canvas.release_vello();
+            self.lost_canvases.get_mut().insert(document.node(id));
+            self.add_canvas_version(canvas, document, id, seq, None);
+        } else if let Some(error) = invalid {
+            return Err(error.into());
+        } else if let Some(texture) = result? {
+            self.add_canvas_version(
+                canvas,
+                document,
+                id,
+                seq,
+                Some(CanvasBitmap::Resident(texture)),
+            );
+            self.spill_canvases(device, queue, canvas);
         }
         Ok(())
     }
@@ -687,7 +827,13 @@ impl Resources {
             self.release(resource.levels);
         }
         self.canvases.retain(|_, versions| {
-            versions.retain(|version| version.freed.is_none_or(|seq| watermark < seq));
+            versions.retain(|version| {
+                let keep = version.freed.is_none_or(|seq| watermark < seq);
+                if !keep {
+                    self.canvas_bytes -= version.resident_bytes();
+                }
+                keep
+            });
             !versions.is_empty()
         });
         self.floor = watermark;
@@ -722,7 +868,7 @@ struct CanvasInputs<'a> {
     document: DocumentId,
     entries: &'a HashMap<(DocumentId, ResourceKey), Resource>,
     fonts: &'a HashMap<(DocumentId, FontInstanceId), oxreact_canvas::Font>,
-    canvases: &'a HashMap<(DocumentId, NodeId), Vec<Resource>>,
+    canvases: &'a HashMap<(DocumentId, NodeId), Vec<CanvasVersion>>,
     prefix: ResourceSeq,
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
@@ -730,14 +876,12 @@ struct CanvasInputs<'a> {
 }
 
 impl CanvasInputs<'_> {
-    fn canvas(&self, id: NodeId) -> Option<&Placement> {
+    fn canvas(&self, id: NodeId) -> Option<&CanvasBitmap> {
         self.canvases
             .get(&(self.document, id))?
             .iter()
             .rev()
-            .find(|version| self.live(version))?
-            .levels
-            .first()
+            .find_map(|v| v.at(self.prefix))
     }
 
     fn live(&self, version: &Resource) -> bool {
@@ -750,9 +894,23 @@ impl oxreact_canvas::Inputs for CanvasInputs<'_> {
         self.fonts.get(&(self.document, id)).cloned()
     }
 
+    fn canvas_bitmap(&self, id: NodeId) -> Option<&CanvasBitmap> {
+        self.canvas(id)
+    }
+
     fn image(&self, source: oxreact_canvas::Source) -> Option<oxreact_canvas::Image> {
         let (placed, premultiplied) = match source {
-            oxreact_canvas::Source::Canvas(id) => (self.canvas(id)?, false),
+            oxreact_canvas::Source::Canvas(id) => {
+                let CanvasBitmap::Resident(texture) = self.canvas(id)? else {
+                    return None;
+                };
+                return Some(oxreact_canvas::Image {
+                    texture: texture.clone(),
+                    origin: [0, 0],
+                    size: [texture.width(), texture.height()],
+                    premultiplied: false,
+                });
+            }
             oxreact_canvas::Source::Decoded(id) => {
                 let entry = self
                     .entries
@@ -868,7 +1026,7 @@ fn half_size(bitmap: &Bitmap) -> Bitmap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{StaticRenderer, readback_rgba};
+    use crate::StaticRenderer;
     use std::sync::Arc;
 
     fn shaped_draw(mode: u32) -> Arc<[u8]> {
@@ -985,13 +1143,7 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(gpu.drain_resources(&updates).unwrap(), prefix);
-            let drawn = &gpu
-                .resources
-                .canvas(DocumentId::ROOT, canvas, prefix)
-                .unwrap()
-                .levels[0]
-                .texture;
-            readback_rgba(gpu.device(), gpu.queue(), drawn).unwrap()
+            gpu.read_canvas(canvas, prefix, None).unwrap().rgba
         };
         let fill = render(&mut gpu, 0);
         let stroke = render(&mut gpu, 1);
@@ -1013,5 +1165,102 @@ mod tests {
         };
         assert!(edges(&fill) > 20 && edges(&stroke) > 20);
         assert!(interior(&fill) > interior(&stroke) + 20);
+    }
+    fn canvas_command(op: u8, payload: Vec<u8>) -> Arc<[u8]> {
+        let mut stream = Vec::from(b"JCV1");
+        let padded = payload.len().next_multiple_of(8);
+        stream.extend((20 + padded as u32).to_le_bytes());
+        stream.extend(1u32.to_le_bytes());
+        stream.extend([op, 0, 0, 0]);
+        stream.extend((payload.len() as u32).to_le_bytes());
+        stream.extend(payload);
+        stream.resize(20 + padded, 0);
+        stream.into()
+    }
+
+    #[test]
+    fn spilled_versions_preserve_pixels_for_readback_sampling_and_incremental_draws() {
+        if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let mut gpu = pollster::block_on(StaticRenderer::headless()).unwrap();
+        gpu.resources.canvas_budget = 12;
+        let (sender, updates) = oxreact_types::render::resource_channel();
+        let source = NodeId::from_raw(1);
+        let copy = NodeId::from_raw(2);
+        let pixel = |id, x, color: [u8; 4]| {
+            let mut payload: Vec<_> = [x, 0, 1, 1u32]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            payload.extend(color);
+            ResourceUpdate::SubmitCanvas {
+                id,
+                stream: canvas_command(25, payload),
+            }
+        };
+        for id in [source, copy] {
+            sender
+                .send(ResourceUpdate::ResizeCanvas { id, size: [2, 1] })
+                .unwrap();
+        }
+        gpu.drain_resources(&updates).unwrap();
+        assert_eq!(gpu.resources.canvas_bytes, 0);
+        let red = [240, 20, 30, 255];
+        let blue = [10, 20, 250, 255];
+        let first = sender.send(pixel(source, 0, red)).unwrap();
+        sender.send(pixel(copy, 1, blue)).unwrap();
+        gpu.drain_resources(&updates).unwrap();
+        assert_eq!(gpu.resources.canvas_bytes, 8);
+        assert!(matches!(
+            gpu.resources.canvas(DocumentId::ROOT, source, first),
+            Some(CanvasBitmap::Spilled(_))
+        ));
+        let full = [0., 0., 2., 1.];
+        let mut payload = 1u32.to_le_bytes().to_vec();
+        payload.extend(source.raw().to_le_bytes());
+        payload.extend(full.into_iter().chain(full).flat_map(f64::to_le_bytes));
+        let copied = sender
+            .send(ResourceUpdate::SubmitCanvas {
+                id: copy,
+                stream: canvas_command(23, payload),
+            })
+            .unwrap();
+        let updated = sender.send(pixel(source, 1, blue)).unwrap();
+        gpu.drain_resources(&updates).unwrap();
+        let expected = [red, blue].concat();
+        assert_eq!(gpu.read_canvas(copy, copied, None).unwrap().rgba, expected);
+        assert_eq!(
+            gpu.read_canvas(source, updated, None).unwrap().rgba,
+            expected
+        );
+        assert_eq!(
+            gpu.read_canvas(source, first, Some(([-1, 0], [2, 1])))
+                .unwrap()
+                .rgba,
+            [[0; 4], red].concat()
+        );
+        let restored = gpu
+            .resources
+            .canvas_placement(gpu.device(), gpu.queue(), DocumentId::ROOT, copy, copied)
+            .unwrap();
+        assert_eq!(
+            crate::readback_rgba(gpu.device(), gpu.queue(), &restored.texture).unwrap(),
+            expected
+        );
+        sender
+            .send(ResourceUpdate::Free {
+                key: ResourceKey::Canvas(source),
+            })
+            .unwrap();
+        let last = sender
+            .send(ResourceUpdate::Free {
+                key: ResourceKey::Canvas(copy),
+            })
+            .unwrap();
+        gpu.drain_resources(&updates).unwrap();
+        gpu.retire_resources(last).unwrap();
+        assert_eq!(gpu.resources.canvas_bytes, 0);
+        assert!(gpu.resources.canvases.is_empty());
     }
 }

@@ -293,6 +293,11 @@ impl StaticRenderer {
         )
     }
 
+    /// Canvas contexts lost since the last delivery to this window.
+    pub fn take_lost_canvases(&mut self) -> Vec<oxreact_types::DocumentNode> {
+        self.resources.lost_canvases.take().into_iter().collect()
+    }
+
     /// Read a canvas at an already applied resource prefix. A rectangle may
     /// extend outside the bitmap, where its pixels are transparent black.
     pub fn read_canvas(
@@ -312,8 +317,9 @@ impl StaticRenderer {
         region: Option<([i32; 2], [u32; 2])>,
     ) -> Result<CanvasPixels, Error> {
         self.resources.verify_prefix(prefix)?;
-        let bitmap = self.resources.canvas_bitmap(document, id, prefix);
-        let bounds = bitmap.map_or([0, 0], |bitmap| [bitmap.width(), bitmap.height()]);
+        use oxreact_canvas::Bitmap;
+        let bitmap = self.resources.canvas(document, id, prefix);
+        let bounds = bitmap.map_or([0, 0], Bitmap::size);
         let (origin, size) = region.unwrap_or(([0, 0], bounds));
         let clipped = [0, 1].map(|axis| {
             let start = i64::from(origin[axis]);
@@ -323,10 +329,20 @@ impl StaticRenderer {
             (low as u32, (high - low).max(0) as u32)
         });
         let [(x, width), (y, height)] = clipped;
-        let mut rgba = if let Some(bitmap) = bitmap.filter(|_| width != 0 && height != 0) {
-            readback_region(&self.device, &self.queue, bitmap, [x, y], [width, height])?
-        } else {
-            Vec::new()
+        let mut rgba = match bitmap.filter(|_| width != 0 && height != 0) {
+            Some(Bitmap::Resident(texture)) => {
+                readback_region(&self.device, &self.queue, texture, [x, y], [width, height])?
+            }
+            Some(Bitmap::Spilled(image)) => {
+                let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+                for row in y..y + height {
+                    let start = (row as usize * bounds[0] as usize + x as usize) * 4;
+                    pixels.extend_from_slice(&image.data.data()[start..start + width as usize * 4]);
+                }
+                pixels
+            }
+            Some(Bitmap::Blank(_)) => vec![0; width as usize * height as usize * 4],
+            None => Vec::new(),
         };
         if [width, height] != size {
             let len = (size[0] as usize)

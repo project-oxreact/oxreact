@@ -34,6 +34,18 @@ try {
     values.push(pixel(frames[1].ctx));
     return values;
   })()`), [[255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255]]);
+  // Exercise the allocation failure path without exhausting the GPU.
+  await driver.eval(`(() => {
+    const canvas = window.tooLarge = document.createElement("canvas");
+    window.losses = 0;
+    canvas.addEventListener("contextlost", () => ++window.losses);
+    canvas.width = 1000000;
+    canvas.getContext("2d").fillRect(0, 0, 1, 1);
+    return [...canvas.getContext("2d").getImageData(0, 0, 1, 1).data];
+  })()`).then(pixel => assert.deepEqual(pixel, [0, 0, 0, 0]));
+  await driver.waitForIdle();
+  assert.equal(await driver.eval("window.losses"), 1);
+  assert.equal(await driver.eval("window.canvasAfterPaint()"), "19,87,155,255");
   let blob;
   for (let attempt = 0; attempt < 100 && !blob; attempt++) {
     blob = await driver.eval("window.canvasBlob ?? null");

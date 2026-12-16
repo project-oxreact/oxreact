@@ -318,6 +318,7 @@ fn readback_region(
     if buffer_size > device.limits().max_buffer_size {
         return Err("readback exceeds the GPU staging buffer limit".into());
     }
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("oxreact readback"),
         size: buffer_size,
@@ -325,6 +326,9 @@ fn readback_region(
         mapped_at_creation: false,
     });
 
+    if let Some(error) = pollster::block_on(oom.pop()) {
+        return Err(error.into());
+    }
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {

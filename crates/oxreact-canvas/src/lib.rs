@@ -31,6 +31,26 @@ pub enum Source {
     Decoded(u32),
 }
 
+/// Ordered canvas pixels. A resize needs no device allocation until a
+/// draw actually produces pixels. A spilled image is straight RGBA8 and
+/// can be sampled directly by Vello without restoring a persistent texture.
+#[derive(Clone, Debug)]
+pub enum Bitmap {
+    Blank([u32; 2]),
+    Resident(wgpu::Texture),
+    Spilled(ImageData),
+}
+
+impl Bitmap {
+    pub fn size(&self) -> [u32; 2] {
+        match self {
+            Self::Blank(size) => *size,
+            Self::Resident(texture) => [texture.width(), texture.height()],
+            Self::Spilled(image) => [image.width, image.height],
+        }
+    }
+}
+
 /// GPU image at the ordered draw's source version. Decoded images may occupy
 /// part of an atlas page, while canvas snapshots own their entire texture.
 #[derive(Debug, PartialEq, Eq)]
@@ -78,6 +98,8 @@ pub enum TextPaint {
 
 pub trait Inputs {
     fn image(&self, source: Source) -> Option<Image>;
+
+    fn canvas_bitmap(&self, id: NodeId) -> Option<&Bitmap>;
 
     fn font(&self, id: FontInstanceId) -> Option<Font>;
 
@@ -261,7 +283,7 @@ impl Renderer {
         document: DocumentId,
         id: NodeId,
         context: &mut Context,
-        bitmap: &wgpu::Texture,
+        bitmap: &Bitmap,
         stream: &[u8],
         inputs: &impl Inputs,
     ) -> Result<Option<wgpu::Texture>, Error> {
@@ -283,7 +305,10 @@ impl Renderer {
         playback.play(commands, &mut next)?;
         playback.finish_batch()?;
         *context = next;
-        Ok(playback.changed.then(|| playback.bitmap.clone()))
+        Ok(match &playback.bitmap {
+            Bitmap::Resident(texture) if playback.changed => Some(texture.clone()),
+            _ => None,
+        })
     }
 
     /// Forget a source whose bitmap was replaced or freed by the queue.
@@ -412,7 +437,7 @@ struct Playback<'a, I> {
     document: DocumentId,
     inputs: &'a I,
     id: NodeId,
-    bitmap: wgpu::Texture,
+    bitmap: Bitmap,
     scene: Scene,
     overrides: Vec<ImageData>,
     images: HashMap<Source, ImageData>,
@@ -514,7 +539,7 @@ impl<I: Inputs> Playback<'_, I> {
     }
 
     fn size(&self) -> [u32; 2] {
-        [self.bitmap.width(), self.bitmap.height()]
+        self.bitmap.size()
     }
 
     fn bounds(&self) -> Rect {
@@ -533,20 +558,29 @@ impl<I: Inputs> Playback<'_, I> {
         image
     }
 
+    fn previous_image(&mut self) -> Option<ImageData> {
+        match &self.bitmap {
+            Bitmap::Resident(texture) => Some(self.register_bitmap(texture.clone())),
+            Bitmap::Spilled(image) => Some(image.clone()),
+            Bitmap::Blank(_) => None,
+        }
+    }
+
     fn begin_batch(&mut self) {
         if !self.pending {
-            let bitmap = self.register_bitmap(self.bitmap.clone());
-            self.scene.draw_image(
-                image_brush(&bitmap, ImageQuality::Low, 1.0),
-                Affine::IDENTITY,
-            );
+            if let Some(bitmap) = self.previous_image() {
+                self.scene.draw_image(
+                    image_brush(&bitmap, ImageQuality::Low, 1.0),
+                    Affine::IDENTITY,
+                );
+            }
             self.pending = true;
         }
     }
 
     fn finish_batch(&mut self) -> Result<(), Error> {
         if self.pending {
-            self.bitmap = self.renderer.render(&self.scene, self.size())?;
+            self.bitmap = Bitmap::Resident(self.renderer.render(&self.scene, self.size())?);
             self.scene.reset();
             self.pending = false;
             self.changed = true;
@@ -665,8 +699,28 @@ impl<I: Inputs> Playback<'_, I> {
         }
         let image = if source == Source::Canvas(self.id) {
             self.finish_batch()?;
-            self.register_bitmap(self.bitmap.clone())
+            let Some(image) = self.previous_image() else {
+                return Ok(());
+            };
+            image
         } else if let Some(image) = self.images.get(&source) {
+            image.clone()
+        } else if let Source::Canvas(id) = source
+            && let Some(bitmap) = self.inputs.canvas_bitmap(id)
+            && !matches!(bitmap, Bitmap::Resident(_))
+        {
+            let Bitmap::Spilled(image) = bitmap else {
+                // A transparent source can still clear destination pixels
+                // under copy, source-in and other compositing operations.
+                let [w, h] = bitmap.size().map(f64::from);
+                if state.compose != Compose::SrcOver
+                    && !src.intersect(Rect::new(0., 0., w, h)).is_zero_area()
+                {
+                    self.draw(state, |_| {})?;
+                }
+                return Ok(());
+            };
+            self.images.insert(source, image.clone());
             image.clone()
         } else if let Some(data) = self.inputs.image(source) {
             let image = self.renderer.cached_image(self.document, source, data);
