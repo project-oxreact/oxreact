@@ -276,18 +276,17 @@ impl Renderer {
         }
     }
 
-    /// Replay the stream into a fresh bitmap version. State-only submits
+    /// Replay consecutive streams into a fresh bitmap version. State-only submits
     /// return no replacement and keep the last bitmap version visible.
-    pub fn submit(
+    pub fn submit<'a>(
         &mut self,
         document: DocumentId,
         id: NodeId,
         context: &mut Context,
         bitmap: &Bitmap,
-        stream: &[u8],
+        streams: impl Iterator<Item = &'a [u8]>,
         inputs: &impl Inputs,
     ) -> Result<Option<wgpu::Texture>, Error> {
-        let commands = wire::decode(stream)?;
         self.vello_mut()?;
         let mut next = context.clone();
         let mut playback = Playback {
@@ -302,7 +301,9 @@ impl Renderer {
             pending: false,
             changed: false,
         };
-        playback.play(commands, &mut next)?;
+        for stream in streams {
+            playback.play(wire::decode(stream)?, &mut next)?;
+        }
         playback.finish_batch()?;
         *context = next;
         Ok(match &playback.bitmap {
@@ -449,8 +450,29 @@ impl<I: Inputs> Playback<'_, I> {
     fn play(&mut self, commands: Vec<Command<'_>>, context: &mut Context) -> Result<(), Error> {
         let mut paths = HashMap::new();
         let mut paints = HashMap::new();
+        let mut previous = self.pending;
         for command in commands {
             let state = &mut context.state;
+            // State and path commands always run. Defer rasterizing the
+            // previous stream until we know whether the next draw erases
+            // it. Preserve the normal RGBA8 boundary for partial updates.
+            if previous
+                && matches!(
+                    command,
+                    Command::DrawRect(..)
+                        | Command::Image(..)
+                        | Command::DrawPath(Draw::Fill | Draw::Stroke, ..)
+                        | Command::Text(..)
+                        | Command::Pixels(..)
+                )
+            {
+                if !matches!(command, Command::DrawRect(Draw::Clear, rect)
+                    if state.clears_bitmap(rect, self.bounds()))
+                {
+                    self.finish_batch()?;
+                }
+                previous = false;
+            }
             match command {
                 Command::Save => context.stack.push(state.clone()),
                 Command::Restore => {
@@ -665,13 +687,7 @@ impl<I: Inputs> Playback<'_, I> {
             return;
         }
         let bounds = self.bounds();
-        if state.clips.is_empty()
-            && state.matrix == Affine::IDENTITY
-            && rect.x0.min(rect.x1) <= bounds.x0
-            && rect.y0.min(rect.y1) <= bounds.y0
-            && rect.x0.max(rect.x1) >= bounds.x1
-            && rect.y0.max(rect.y1) >= bounds.y1
-        {
+        if state.clears_bitmap(rect, bounds) {
             self.scene.reset();
             self.pending = true;
             return;
@@ -840,6 +856,22 @@ impl<I> Drop for Playback<'_, I> {
 }
 
 impl State {
+    fn clears_bitmap(&self, rect: Rect, bounds: Rect) -> bool {
+        if !self.clips.is_empty() || !self.invertible() || rect.is_zero_area() {
+            return false;
+        }
+        // A transformed bounding box alone would accept a rotated clear
+        // that leaves corners untouched. Test the four corners in user space.
+        let inverse = self.matrix.inverse();
+        let rect = rect.abs();
+        [bounds.x0, bounds.x1].into_iter().all(|x| {
+            [bounds.y0, bounds.y1].into_iter().all(|y| {
+                let point = inverse * vello::kurbo::Point::new(x, y);
+                (rect.x0..=rect.x1).contains(&point.x) && (rect.y0..=rect.y1).contains(&point.y)
+            })
+        })
+    }
+
     fn invertible(&self) -> bool {
         self.matrix.determinant() != 0.0
     }
@@ -896,6 +928,22 @@ fn image_brush(image: &ImageData, quality: ImageQuality, alpha: f32) -> ImageBru
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_clear_requires_every_bitmap_corner_and_no_clip() {
+        let bounds = Rect::new(0., 0., 100., 100.);
+        let mut state = State {
+            matrix: Affine::scale(2.),
+            ..State::default()
+        };
+        assert!(state.clears_bitmap(Rect::new(50., 50., 0., 0.), bounds));
+        assert!(!state.clears_bitmap(Rect::new(0., 0., 49.99, 50.), bounds));
+        state.matrix = Affine::translate((50., 50.)) * Affine::rotate(std::f64::consts::FRAC_PI_4);
+        assert!(!state.clears_bitmap(Rect::new(-50., -50., 50., 50.), bounds));
+        state.matrix = Affine::IDENTITY;
+        state.clips.push((Arc::new(BezPath::new()), Fill::NonZero));
+        assert!(!state.clears_bitmap(bounds, bounds));
+    }
 
     #[test]
     fn vello_runs_its_pre_fine_stages_on_the_cpu_only_on_warp() {

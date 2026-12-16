@@ -275,7 +275,7 @@ impl Resources {
         canvas: &mut oxreact_canvas::Renderer,
         receiver: &mpsc::Receiver<ResourceMessage>,
     ) -> Result<ResourceSeq, Error> {
-        self.apply(device, queue, effects, canvas, receiver.try_iter())
+        self.apply(device, queue, effects, canvas, receiver.try_iter(), false)
     }
 
     pub fn apply(
@@ -285,11 +285,40 @@ impl Resources {
         effects: &Effects,
         canvas: &mut oxreact_canvas::Renderer,
         messages: impl IntoIterator<Item = ResourceMessage>,
+        frame_only: bool,
     ) -> Result<ResourceSeq, Error> {
         let mut encoder = None;
-        let result = messages.into_iter().try_for_each(|message| {
-            self.apply_one(device, queue, effects, canvas, &mut encoder, message)
-        });
+        let mut messages = messages.into_iter().peekable();
+        let mut following = Vec::new();
+        let result = (|| {
+            while let Some(message) = messages.next() {
+                following.clear();
+                // Only the pinned frame can observe this range. Any other
+                // update is a barrier: in particular another canvas might
+                // sample the intermediate version.
+                if frame_only && let ResourceUpdate::SubmitCanvas { id, .. } = &message.update {
+                    let mut seq = message.seq;
+                    while let Some(next) = messages.next_if(|next| {
+                        next.document == message.document && seq.0.checked_add(1) == Some(next.seq.0)
+                            && matches!(&next.update, ResourceUpdate::SubmitCanvas { id: target, .. } if target == id)
+                    }) {
+                        seq = next.seq;
+                        if let ResourceUpdate::SubmitCanvas { stream, .. } = next.update {
+                            following.push(stream);
+                        }
+                    }
+                }
+                self.apply_one(
+                    device,
+                    queue,
+                    effects,
+                    canvas,
+                    &mut encoder,
+                    (message, &following),
+                )?;
+            }
+            Ok::<_, Error>(())
+        })();
         self.flush_uploads(queue, &mut encoder);
         result.map(|()| self.watermark)
     }
@@ -309,7 +338,7 @@ impl Resources {
         effects: &Effects,
         canvas: &mut oxreact_canvas::Renderer,
         encoder: &mut Option<wgpu::CommandEncoder>,
-        message: ResourceMessage,
+        (message, following): (ResourceMessage, &[Arc<[u8]>]),
     ) -> Result<(), Error> {
         let ResourceMessage {
             document,
@@ -407,7 +436,10 @@ impl Resources {
                 // Images uploaded earlier in the prefix must reach the GPU
                 // before the canvas samples them.
                 self.flush_uploads(queue, encoder);
-                self.submit_canvas(device, queue, effects, canvas, (document, id, seq), &stream)?;
+                let seq = ResourceSeq(seq.0 + following.len() as u64);
+                let streams =
+                    std::iter::once(stream.as_ref()).chain(following.iter().map(AsRef::as_ref));
+                self.submit_canvas(device, queue, effects, canvas, (document, id, seq), streams)?;
                 self.watermark = seq;
                 return Ok(());
             }
@@ -552,14 +584,14 @@ impl Resources {
         }
     }
 
-    fn submit_canvas(
+    fn submit_canvas<'a>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         effects: &Effects,
         canvas: &mut oxreact_canvas::Renderer,
         owner: (DocumentId, NodeId, ResourceSeq),
-        stream: &[u8],
+        streams: impl Iterator<Item = &'a [u8]>,
     ) -> Result<(), Error> {
         let (document, id, seq) = owner;
         let inputs = CanvasInputs {
@@ -580,7 +612,7 @@ impl Resources {
         // can produce follow-up validation errors before the scope pops.
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let result = canvas.submit(document, id, state, bitmap, stream, &inputs);
+        let result = canvas.submit(document, id, state, bitmap, streams, &inputs);
         let invalid = pollster::block_on(validation.pop());
         if let Some(error) = pollster::block_on(oom.pop()) {
             eprintln!("oxreact-gpu: lost canvas {id:?}: {error}");

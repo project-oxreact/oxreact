@@ -624,6 +624,14 @@ impl Compositor {
         })
     }
 
+    /// A drag overlay can pin an intermediate resource prefix of its own.
+    pub fn can_batch_frame(&self, prefix: ResourceSeq) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|frame| frame.frame.resource_updates == prefix)
+            && self.drag_overlay.snapshot().1.is_none()
+    }
+
     /// A late publication needs a second render tick even when the
     /// document has gone idle and no new input will wake the window.
     pub fn has_pending_frame(&self) -> bool {

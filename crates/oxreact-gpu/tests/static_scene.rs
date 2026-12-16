@@ -2892,3 +2892,47 @@ fn fluent_scrollbars_match_windows_chromium() {
         );
     }
 }
+
+#[test]
+fn canvas_frame_batches_keep_state_and_stop_at_an_intervening_sample() {
+    let Some(mut gpu) = gpu() else { return };
+    let source = NodeId::new(2, 0).unwrap();
+    let copy = NodeId::new(3, 0).unwrap();
+    let (send, messages) = oxreact_types::render::resource_channel();
+    for id in [source, copy] {
+        send.send(ResourceUpdate::ResizeCanvas { id, size: [3, 1] })
+            .unwrap();
+    }
+    let submit = |id, records: &[(u8, Vec<u8>)]| {
+        send.send(ResourceUpdate::SubmitCanvas {
+            id,
+            stream: canvas_stream(records),
+        })
+        .unwrap()
+    };
+    let full = [0., 0., 3., 1.];
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let [paint, set] = canvas_paint(red);
+    submit(source, &[paint, set, (14, canvas_rect(full))]);
+    // This erases all the pixels, but inherits the fill paint.
+    submit(
+        source,
+        &[(16, canvas_rect(full)), (14, canvas_rect([0., 0., 1., 1.]))],
+    );
+    submit(source, &[(14, canvas_rect([1., 0., 1., 1.]))]);
+    submit(copy, &[canvas_draw_image(1, source.raw(), full, full)]);
+    let [paint, set] = canvas_paint(blue);
+    let end = submit(source, &[paint, set, (14, canvas_rect(full))]);
+    assert_eq!(gpu.apply_frame_resources(messages.try_iter()).unwrap(), end);
+    // Only two source versions and one copy were materialized.
+    assert_eq!(gpu.canvas_texture_bytes(), 3 * 3 * 4);
+    assert_eq!(
+        gpu.read_canvas(copy, end, None).unwrap().rgba,
+        [red, red, [0; 4]].concat()
+    );
+    assert_eq!(
+        gpu.read_canvas(source, end, None).unwrap().rgba,
+        [blue; 3].concat()
+    );
+}

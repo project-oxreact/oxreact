@@ -295,6 +295,23 @@ impl StaticRenderer {
             &self.effects,
             &mut self.canvas,
             messages,
+            false,
+        )
+    }
+
+    /// Apply a complete frame prefix. Adjacent writes to one canvas can
+    /// share playback because no readback or frame needs an interior prefix.
+    pub fn apply_frame_resources(
+        &mut self,
+        messages: impl IntoIterator<Item = ResourceMessage>,
+    ) -> Result<ResourceSeq, Error> {
+        self.resources.apply(
+            &self.device,
+            &self.queue,
+            &self.effects,
+            &mut self.canvas,
+            messages,
+            true,
         )
     }
 

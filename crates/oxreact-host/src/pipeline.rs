@@ -317,6 +317,8 @@ impl RenderPipeline {
             let batch: Vec<_> = batch.collect();
             log.extend(batch.iter().cloned());
             renderer.apply_resources(batch)
+        } else if count > 1 && self.compositor.can_batch_frame(prefix) {
+            renderer.apply_frame_resources(batch)
         } else {
             renderer.apply_resources(batch)
         }
