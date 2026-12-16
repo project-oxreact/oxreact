@@ -2589,11 +2589,11 @@ fn run_render(
         } else if presentation.published_hits && !proxy.send(WindowUpdate::Presented) {
             break;
         }
-        if request_frame || channel.wake.requested() {
-            document_redraw = true;
-            if !wake_window(proxy, &clock, tick) {
-                break;
-            }
+        document_redraw |= request_frame || channel.wake.requested();
+        // Committed can arrive just before the latch, after the deadline.
+        // Retry that commit without forcing another document animation tick.
+        if (document_redraw || pipeline.has_pending_frame()) && !wake_window(proxy, &clock, tick) {
+            break;
         }
     }
     timeline.write().map_err(WorkerError::Host)

@@ -139,6 +139,10 @@ pub(crate) struct Presentation {
 }
 
 impl RenderPipeline {
+    pub fn has_pending_frame(&self) -> bool {
+        self.compositor.has_pending_frame()
+    }
+
     pub fn clear_startup_resources(&mut self) {
         self.startup_resources = None;
     }
@@ -284,22 +288,22 @@ impl RenderPipeline {
         paced: bool,
     ) -> Result<Option<LatchedFrame<'_>>, HostError> {
         let viewport = tick.viewport;
-        let applied = if let Some(log) = &mut self.startup_resources {
-            let batch: Vec<ResourceMessage> = self.receiver.try_iter().collect();
-            log.extend(batch.iter().cloned());
-            renderer
-                .apply_resources(batch)
-                .map_err(|error| failure("GpuError", error))?
-        } else {
-            renderer
-                .drain_resources(&self.receiver)
-                .map_err(|error| failure("GpuError", error))?
-        };
         let deadline = (paced
             && self
                 .current()
                 .is_some_and(|frame| frame.viewport == viewport))
         .then_some(tick.commit_deadline);
+        let prefix = self.compositor.latch_prefix(viewport, deadline);
+        let count = prefix.0.saturating_sub(renderer.applied_resources().0);
+        let batch = self.receiver.try_iter().take(count as usize);
+        let applied = if let Some(log) = &mut self.startup_resources {
+            let batch: Vec<_> = batch.collect();
+            log.extend(batch.iter().cloned());
+            renderer.apply_resources(batch)
+        } else {
+            renderer.apply_resources(batch)
+        }
+        .map_err(|error| failure("GpuError", error))?;
         let mut repaints = None;
         if let Some(adoption) = self.compositor.adopt_before(viewport, applied, deadline) {
             renderer

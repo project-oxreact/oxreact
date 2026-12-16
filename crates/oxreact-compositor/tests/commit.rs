@@ -908,3 +908,74 @@ fn a_private_menu_shares_the_frame_and_offsets_app_hits_and_ime() {
     assert_eq!(cleared.frame.window_ime_area(), Some(area));
     assert!(cleared.frame.hit_test.active_menu.is_none());
 }
+
+#[test]
+fn a_continuous_stream_of_late_commits_still_advances_every_latch() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(mailbox.clone(), sender);
+    let mut compositor = Compositor::new(mailbox.clone(), Arc::default());
+    let tick = tick(1, 1);
+    for index in 1..=10 {
+        let cutoff = tick.vsync + Duration::from_millis(index * 16);
+        painter.commit(&tick, &tree(index as f32), &Mirror).unwrap();
+        let mut frame = mailbox.take_latest().unwrap();
+        Arc::make_mut(&mut frame)
+            .publication
+            .as_mut()
+            .unwrap()
+            .committed = cutoff + Duration::from_millis(1);
+        mailbox.publish(frame);
+        let frame = compositor.adopt_before(tick.viewport, ResourceSeq(0), Some(cutoff));
+        assert_eq!(
+            frame.map(|a| a.frame.id),
+            (index > 1).then_some(FrameId(index - 1))
+        );
+        assert!(compositor.has_pending_frame());
+    }
+    assert_eq!(
+        compositor
+            .adopt_latest(tick.viewport, ResourceSeq(0))
+            .unwrap()
+            .frame
+            .id,
+        FrameId(10)
+    );
+    assert!(!compositor.has_pending_frame());
+}
+
+#[test]
+fn a_publish_during_drain_cannot_displace_the_frame_whose_prefix_was_drained() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(mailbox.clone(), sender.clone());
+    let mut compositor = Compositor::new(mailbox, Arc::default());
+    let tick = tick(1, 1);
+    painter.commit(&tick, &tree(10.0), &Mirror).unwrap();
+    let through = compositor.latch_prefix(tick.viewport, None);
+    sender
+        .send(ResourceUpdate::ResizeCanvas {
+            id: TARGET,
+            size: [300, 300],
+        })
+        .unwrap();
+    painter.commit(&tick, &tree(20.0), &Mirror).unwrap();
+    assert_eq!(
+        compositor
+            .adopt_latest(tick.viewport, through)
+            .unwrap()
+            .frame
+            .id,
+        FrameId(1)
+    );
+    let through = compositor.latch_prefix(tick.viewport, None);
+    assert_eq!(through, ResourceSeq(1));
+    assert_eq!(
+        compositor
+            .adopt_latest(tick.viewport, through)
+            .unwrap()
+            .frame
+            .id,
+        FrameId(2)
+    );
+}

@@ -422,6 +422,11 @@ impl HitSnapshots {
     }
 }
 
+fn eligible(frame: &CommittedFrame, viewport: Viewport, deadline: Option<Instant>) -> bool {
+    frame.viewport == viewport
+        && !matches!((frame.publication, deadline), (Some(commit), Some(end)) if commit.committed > end)
+}
+
 /// Render-thread state. The candidate remains pending until its viewport
 /// and resource prefix are available. An adopted commit remains current
 /// when the document thread misses a latch.
@@ -599,6 +604,32 @@ impl Compositor {
         true
     }
 
+    /// Pin the latest on-time candidate before doing expensive resource
+    /// work. A concurrent publish can replace the mailbox during the drain.
+    /// Never chase the producer past the prefix needed for this latch.
+    pub fn latch_prefix(&mut self, viewport: Viewport, deadline: Option<Instant>) -> ResourceSeq {
+        if let Some(frame) = self.mailbox.0.load_full()
+            && eligible(&frame, viewport, deadline)
+        {
+            self.pending = Some(frame);
+        }
+        let frame = self
+            .pending
+            .as_ref()
+            .filter(|frame| eligible(frame, viewport, deadline))
+            .map_or(ResourceSeq(0), |frame| frame.frame.resource_updates);
+        let (_, overlay) = self.drag_overlay.snapshot();
+        overlay.map_or(frame, |overlay| {
+            frame.max(overlay.image.frame.resource_updates)
+        })
+    }
+
+    /// A late publication needs a second render tick even when the
+    /// document has gone idle and no new input will wake the window.
+    pub fn has_pending_frame(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Call at the render latch after applying the available resource prefix.
     pub fn adopt_latest(
         &mut self,
@@ -614,23 +645,33 @@ impl Compositor {
         applied: ResourceSeq,
         deadline: Option<Instant>,
     ) -> Option<Adoption<'_>> {
-        if let Some(latest) = self.mailbox.take_latest() {
-            self.pending = Some(latest);
-        }
-        let pending = self.pending.as_ref()?;
-        if pending.viewport.epoch < viewport.epoch {
-            self.pending = None;
-            return None;
-        }
-        if pending.viewport != viewport || pending.frame.resource_updates > applied {
-            return None;
-        }
-        if let (Some(commit), Some(deadline)) = (pending.publication, deadline)
-            && commit.committed > deadline
-        {
-            return None;
-        }
-        let mut frame = (*self.pending.take().expect("candidate is pending")).clone();
+        let ready = |frame: &CommittedFrame| {
+            eligible(frame, viewport, deadline) && frame.frame.resource_updates <= applied
+        };
+        let previous = self
+            .pending
+            .take()
+            .filter(|f| f.viewport.epoch >= viewport.epoch);
+        let latest = self
+            .mailbox
+            .take_latest()
+            .filter(|f| f.viewport.epoch >= viewport.epoch);
+        let candidate = match latest {
+            Some(frame) if ready(&frame) => frame,
+            other => {
+                // Keep a late or not-yet-uploaded frame for the next tick,
+                // but let its ready predecessor reach the screen now.
+                self.pending = other;
+                match previous {
+                    Some(frame) if ready(&frame) => frame,
+                    waiting => {
+                        self.pending = self.pending.take().or(waiting);
+                        return None;
+                    }
+                }
+            }
+        };
+        let mut frame = (*candidate).clone();
         self.scroll.latch(&mut frame.frame.property_trees.scrolls);
         // Preserve the previously latched overlay across document commits;
         // `latch_overlay` applies any newer overlay generation right after.

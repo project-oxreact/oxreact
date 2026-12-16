@@ -102,7 +102,10 @@ impl FrameClock {
             }
         }
         self.last_target = Some(present_at);
-        let lead = self.encode.clamp(interval / 8, interval / 2);
+        // Large canvas frames can need most of an interval. Leave at
+        // least an eighth for the document and a small submission margin.
+        let lead =
+            (self.encode + Duration::from_micros(500)).clamp(interval / 8, interval - interval / 8);
         FrameTick {
             sequence: self.sequence,
             vsync,
@@ -309,6 +312,21 @@ mod tests {
             Duration::from_millis(10)
         );
         assert_eq!(FrameClock::new(false).next_redraw(first, now), now);
+    }
+
+    #[test]
+    fn sustained_canvas_encoding_can_use_more_than_half_a_refresh() {
+        let mut clock = FrameClock::new(false);
+        let mut now = Instant::now();
+        let encode = Duration::from_millis(13);
+        for _ in 0..20 {
+            let tick = clock.tick(now, viewport(1));
+            clock.presented(tick.commit_deadline + encode, encode);
+            now = tick.present_at;
+        }
+        let tick = clock.tick(now, viewport(1));
+        assert!(tick.commit_deadline > tick.vsync);
+        assert!(tick.commit_deadline + encode < tick.present_at);
     }
 
     #[test]
