@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createDocument, flushDocument, hasPendingRecords, installCanvas, installDOM } from "../dist/index.js";
+import { bootstrapDocument, createDocument, dispatchCanvasLost, flushDocument, hasPendingRecords, installCanvas, installDOM } from "../dist/index.js";
 import { Journal, Opcode } from "../dist/journal.js";
 
 function commands(view, offset = 12) {
@@ -46,7 +46,7 @@ function text(view, count, start = 0) {
   return result;
 }
 
-function setup() {
+function setup(runtime = false) {
   const submissions = [];
   const journalRecords = [];
   const calls = [];
@@ -74,7 +74,7 @@ function setup() {
     return recordBytes / 16;
   });
   const global = { Blob };
-  const document = createDocument(journal);
+  const document = runtime ? bootstrapDocument(journal, 1, 0, []) : createDocument(journal);
   installDOM(global, document);
   installCanvas(global, document, {
     stageBytes(bytes) { buffers.set(++stageId, bytes.slice()); return stageId; },
@@ -455,4 +455,19 @@ test("an automatic journal flush can retry a sealed canvas submission", () => {
   assert.equal(hasPendingRecords(document), false);
   assert.equal(submissions.length, 1);
   assert.deepEqual(stream(submissions[0].bytes).map(({ op }) => op), [14]);
+});
+
+test("a lost bitmap notifies only its owning canvas", () => {
+  const { document, canvas, journalRecords } = setup(true);
+  const other = document.createElement("canvas");
+  other.getContext("2d");
+  flushDocument(document);
+  const [, target] = journalRecords.find(([op]) => op === Opcode.CanvasSize);
+  const events = [];
+  for (const element of [canvas, other]) {
+    element.addEventListener("contextlost", event => events.push([event.target, event.isTrusted, event.cancelable]));
+  }
+  dispatchCanvasLost(document, target);
+  dispatchCanvasLost(document, 0);
+  assert.deepEqual(events, [[canvas, true, true]]);
 });

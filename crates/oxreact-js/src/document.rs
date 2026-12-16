@@ -166,6 +166,7 @@ pub enum DocumentTask {
         worker: bool,
         accepted: std::sync::mpsc::Sender<bool>,
     },
+    CanvasLost(oxreact_types::DocumentNode),
     ImageResult {
         target: NodeId,
         generation: u32,
@@ -306,6 +307,7 @@ struct Realm {
     network: Global<Function>,
     load_script: Global<Function>,
     font_resource: Global<Function>,
+    canvas_lost: Global<Function>,
     image_resource: Global<Function>,
     host_reply: Global<Function>,
     fullscreen_change: Global<Function>,
@@ -729,6 +731,7 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::WorkerReady => {
                         self.realm.worker_queued.store(false, Ordering::Release)
                     }
+                    DocumentTask::CanvasLost(target) => self.canvas_lost(target)?,
                     DocumentTask::ImageResult {
                         target,
                         generation,
@@ -890,6 +893,26 @@ impl<'engine> DocumentRunner<'engine> {
         }
         self.sync_frame_tree();
         self.shutdown.check()
+    }
+
+    fn canvas_lost(&mut self, target: oxreact_types::DocumentNode) -> Result<(), DocumentError> {
+        let Some(realm) = std::iter::once(&mut self.realm)
+            .chain(&mut self.children)
+            .find(|realm| realm.document_id == target.document)
+        else {
+            return Ok(());
+        };
+        self.isolate.enter(realm, |scope, realm| {
+            if realm.is_active(scope) {
+                let dispatch = Local::new(scope, &realm.canvas_lost);
+                let document = Local::new(scope, &realm.document);
+                let id = v8::Integer::new_from_unsigned(scope, target.node.raw());
+                call(scope, dispatch, &[document.into(), id.into()]).map_err(js_error)?;
+                realm.tasks.checkpoint_after_startup(scope);
+                realm.request_frame_if_needed(scope);
+            }
+            Ok(())
+        })
     }
 
     pub fn image_result(

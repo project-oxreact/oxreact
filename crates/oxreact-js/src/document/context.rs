@@ -534,6 +534,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         let native = Local::<Function>::try_from(native)
             .ok()
             .map(|native| Global::new(scope, native));
+        let canvas_lost = function(scope, api, "dispatchCanvasLost")?;
         let image_resource = function(scope, api, "dispatchImageResult")?;
         let fullscreen_change = function(scope, api, "dispatchFullscreenChange")?;
         let focused_document = function(scope, api, "focusedFrameDocument")?;
@@ -589,6 +590,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             network: Global::new(scope, network),
             load_script: Global::new(scope, load_script),
             font_resource: Global::new(scope, font_resource),
+            canvas_lost: Global::new(scope, canvas_lost),
             image_resource: Global::new(scope, image_resource),
             host_reply: Global::new(scope, host_reply),
             fullscreen_change: Global::new(scope, fullscreen_change),

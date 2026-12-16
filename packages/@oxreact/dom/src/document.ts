@@ -4082,6 +4082,15 @@ export class HTMLImageElement extends HTMLElement {
   }
 }
 
+export function dispatchCanvasLost(document: Document, id: number): void {
+  const journal = journalFor(document);
+  if (journal === null) return;
+  const node = runtimeNodes.get(journal)?.index.get(id)?.ref.deref();
+  if (implementsNode(node, HTMLCanvasElement) && node.ownerDocument === document) {
+    dispatchTrustedEvent(node, new Event("contextlost", { cancelable: true }));
+  }
+}
+
 export function dispatchImageResult(document: Document, id: number, generation: number,
                                     size: readonly [number, number] | null): boolean {
   const journal = journalFor(document);
