@@ -254,6 +254,7 @@ impl<'pack> StaticDocument<'pack> {
     fn collect_fonts(&mut self) {
         if self.font_loads.collect(self.cascade.resources()) {
             self.layout.document_fonts = self.font_loads.active_fonts();
+            self.cascade_dirty = true;
             self.changed = true;
         }
     }
@@ -329,6 +330,7 @@ impl<'pack> StaticDocument<'pack> {
                 ResourceMutation::Font(mutation) => {
                     self.font_loads.apply(mutation);
                     self.layout.document_fonts = self.font_loads.active_fonts();
+                    self.cascade_dirty = true;
                 }
             }
         }
@@ -559,6 +561,33 @@ impl<'pack> StaticDocument<'pack> {
         };
         self.cascade
             .set_viewport_scrollbars(&mut self.document, gutter);
+    }
+
+    fn advance_animation_time(&mut self, input: &FrameInput<'_>) -> (Instant, bool) {
+        let origin = *self.time_origin.get_or_insert(input.tick.vsync);
+        let animated = self.document.set_animation_time(
+            input
+                .tick
+                .vsync
+                .saturating_duration_since(origin)
+                .as_secs_f64(),
+        );
+        (origin, animated)
+    }
+
+    fn update_computed_style(&mut self, input: &FrameInput<'_>) -> Result<(), EngineError> {
+        self.set_media_state(&input.tick.viewport, &input.media);
+        self.collect_fonts();
+        let (_, animated) = self.advance_animation_time(input);
+        // Sampling consumes this tick. Keep layout pending for the next
+        // geometry query or frame even if no more mutations arrive.
+        self.changed |= animated;
+        self.cascade_dirty |= animated;
+        if self.cascade_dirty {
+            self.restyle_before_read()?;
+            self.restyle_for_font_metrics()?;
+        }
+        Ok(())
     }
 
     fn restyle_before_read(&mut self) -> Result<(), EngineError> {
@@ -854,8 +883,7 @@ impl DocumentEngine for StaticDocument<'_> {
                 self.changed |= record.op != Opcode::ScrollTo;
                 self.cascade_dirty |= !matches!(
                     record.op,
-                    Opcode::Focus
-                        | Opcode::ScrollTo
+                    Opcode::ScrollTo
                         | Opcode::SetSelection
                         | Opcode::SetPreedit
                         | Opcode::DocumentSelection
@@ -887,14 +915,7 @@ impl DocumentEngine for StaticDocument<'_> {
         self.start_image_sources();
         self.collect_fonts();
         self.changed |= self.image_loads.complete(self.layout.images_mut());
-        let origin = *self.time_origin.get_or_insert(input.tick.vsync);
-        let animated = self.document.set_animation_time(
-            input
-                .tick
-                .vsync
-                .saturating_duration_since(origin)
-                .as_secs_f64(),
-        );
+        let (origin, animated) = self.advance_animation_time(input);
         let viewport = input.tick.viewport;
         let layout_input = (viewport, input.media);
         if !animated && !self.changed && self.layout_input == Some(layout_input) {
@@ -1205,7 +1226,13 @@ impl DocumentEngine for StaticDocument<'_> {
                 &self.cascade.resources().document_url.clone().into(),
             );
         }
-        self.update_layout(input)?;
+        let style_only = matches!(query, Query::ComputedStyle { property, .. }
+            if !query::needs_used_value(property));
+        if style_only {
+            self.update_computed_style(input)?;
+        } else {
+            self.update_layout(input)?;
+        }
         Ok(match query {
             Query::BoundingRect(_) | Query::ClientRects(_) => {
                 let svg = (self.geometry().boxes(node).next().is_none()
@@ -1254,7 +1281,7 @@ impl DocumentEngine for StaticDocument<'_> {
             } => QueryValue::String(query::computed_style(
                 &self.document,
                 &self.cascade,
-                &self.geometry(),
+                (!style_only).then(|| self.geometry()).as_ref(),
                 node,
                 pseudo,
                 property,

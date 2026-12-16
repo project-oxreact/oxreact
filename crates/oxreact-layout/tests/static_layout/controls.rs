@@ -765,6 +765,7 @@ fn native_select_uses_normal_line_height_with_layered_author_styles() {
             QueryValue::String(expected.to_owned())
         );
     }
+    engine.update_layout(&frame).unwrap();
     let (tree, _) = engine.snapshot();
     assert_eq!(box_fragment(tree, menu).border_box.size.height, 32.0);
     assert_eq!(box_fragment(tree, plain).border_box.size.height, 54.0);

@@ -457,10 +457,46 @@ pub(crate) fn bounding(mut rects: impl Iterator<Item = Rect>) -> Rect {
         .unwrap_or(first)
 }
 
+/// Only properties that `used_value` resolves against fragments need layout.
+/// A logical side maps to the same family of physical sides in every mode.
+pub(crate) fn needs_used_value(property: &str) -> bool {
+    use style::properties::{LonghandId, PropertyDeclarationId, PropertyId};
+    let needs_box = |id: LonghandId| {
+        use LonghandId::*;
+        matches!(
+            id.to_physical(style::logical_geometry::WritingMode::empty()),
+            Width
+                | Height
+                | Transform
+                | TransformOrigin
+                | PaddingTop
+                | PaddingRight
+                | PaddingBottom
+                | PaddingLeft
+                | MarginTop
+                | MarginRight
+                | MarginBottom
+                | MarginLeft
+                | Top
+                | Right
+                | Bottom
+                | Left
+        )
+    };
+    let Ok(id) = PropertyId::parse_enabled_for_all_content(property) else {
+        return false;
+    };
+    match id.as_shorthand() {
+        Err(PropertyDeclarationId::Longhand(id)) => needs_box(id),
+        Err(_) => false,
+        Ok(shorthand) => shorthand.longhands().any(needs_box),
+    }
+}
+
 pub(crate) fn computed_style(
     document: &Document,
     cascade: &oxreact_style::Cascade<'_>,
-    geometry: &Geometry<'_>,
+    geometry: Option<&Geometry<'_>>,
     owner: NodeId,
     pseudo: Option<oxreact_types::engine::Pseudo>,
     property: &str,
@@ -498,27 +534,30 @@ pub(crate) fn computed_style(
     let Ok(id) = PropertyId::parse_enabled_for_all_content(property) else {
         return String::new();
     };
-    let first = if let Some(pseudo) = pseudo {
-        let kind = match pseudo {
-            Pseudo::Before => Some(FragmentKind::Before),
-            Pseudo::After => Some(FragmentKind::After),
-            Pseudo::Marker => Some(FragmentKind::Marker),
-            _ => None,
-        };
-        kind.and_then(|kind| {
-            geometry
-                .tree
-                .nodes
-                .values()
-                .find(|fragment| fragment.owner == owner && fragment.kind == kind)
-        })
-    } else {
-        geometry.boxes(owner).next()
-    };
+    let first = geometry.and_then(|geometry| {
+        if let Some(pseudo) = pseudo {
+            let kind = match pseudo {
+                Pseudo::Before => Some(FragmentKind::Before),
+                Pseudo::After => Some(FragmentKind::After),
+                Pseudo::Marker => Some(FragmentKind::Marker),
+                _ => None,
+            };
+            kind.and_then(|kind| {
+                geometry
+                    .tree
+                    .nodes
+                    .values()
+                    .find(|fragment| fragment.owner == owner && fragment.kind == kind)
+            })
+        } else {
+            geometry.boxes(owner).next()
+        }
+    });
     let resolve = |longhand: LonghandId| {
         let physical = longhand.to_physical(css.writing_mode);
         first
-            .and_then(|fragment| used_value(geometry, &css, physical, fragment))
+            .zip(geometry)
+            .and_then(|(fragment, geometry)| used_value(geometry, &css, physical, fragment))
             .unwrap_or_else(|| {
                 if longhand == LonghandId::FontFamily {
                     return chromium_font_family(&css.get_font().font_family);

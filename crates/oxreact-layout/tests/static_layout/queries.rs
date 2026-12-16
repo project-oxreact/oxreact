@@ -1740,6 +1740,7 @@ fn resolves_pointer_events_keywords_through_variables_and_visibility() {
             .unwrap();
         assert_eq!(result, QueryValue::String(expected.into()));
     }
+    engine.update_layout(&input()).unwrap();
     let tree = engine.snapshot().0;
     let values = |node| {
         &tree
@@ -3754,4 +3755,52 @@ fn caret_move_ends_a_paragraph_at_line_breaks() {
             );
         }
     }
+}
+
+#[test]
+fn inherited_style_reads_leave_dirty_geometry_for_the_first_used_value() {
+    let mut f = Fixture::new("div { width: 300px } section { width:50%; color:var(--ink, red) }");
+    let parent = f.element(BODY, "div", &[]);
+    let child = f.element(parent, "section", &[]);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut doc =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    let frame = input();
+    doc.update_layout(&frame).unwrap();
+    let generation = doc.snapshot().0.generation;
+    let values = ["--ink", "blue", "width", "400px"].map(|s| s.encode_utf16().collect::<Vec<_>>());
+    doc.flush(DecodedBatch {
+        records: &[
+            record(Opcode::DefineAtom, 1000, 0, 3),
+            record(Opcode::DefineAtom, 1001, 2, 3),
+            record(Opcode::SetStyle, parent, 1000, 1),
+            record(Opcode::SetStyle, parent, 1001, 3),
+        ],
+        strings: &values.each_ref().map(Vec::as_slice),
+        staged_bytes: &[],
+    })
+    .unwrap();
+    let read = |doc: &mut StaticDocument<'_>, property| {
+        doc.query(
+            &frame,
+            Query::ComputedStyle {
+                node: id(child),
+                pseudo: None,
+                property,
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(read(&mut doc, "--ink"), QueryValue::String("blue".into()));
+    assert_eq!(
+        read(&mut doc, "color"),
+        QueryValue::String("rgb(0, 0, 255)".into())
+    );
+    assert_eq!(generation, doc.snapshot().0.generation);
+    assert_eq!(
+        read(&mut doc, "inline-size"),
+        QueryValue::String("200px".into())
+    );
+    assert_ne!(generation, doc.snapshot().0.generation);
 }
