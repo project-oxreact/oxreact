@@ -281,12 +281,21 @@ pub(crate) fn with_bridge<R>(
     f(&mut bridge.borrow_mut())
 }
 
+fn adjust_canvas_memory(scope: &mut PinScope<'_, '_>, mut delta: i64) {
+    // V8 checks the size of each individual adjustment. A single flush
+    // or navigation may account for many very large canvases at once.
+    const CHUNK: i64 = 1 << 30;
+    while delta != 0 {
+        let amount = delta.clamp(-CHUNK, CHUNK);
+        scope.adjust_amount_of_external_allocated_memory(amount);
+        delta -= amount;
+    }
+}
+
 pub(crate) fn release_canvas_memory(scope: &mut PinScope<'_, '_>) {
     if scope.context_slot::<BridgePointer>().is_some() {
         let bytes = with_bridge(scope, |bridge| bridge.staging.release_bitmaps());
-        if bytes != 0 {
-            scope.adjust_amount_of_external_allocated_memory(-bytes);
-        }
+        adjust_canvas_memory(scope, -bytes);
     }
 }
 
@@ -424,9 +433,7 @@ fn flush(
         Some(Ok((count, delta))) => {
             // Adjusting can trigger GC. Release the bridge borrow and the
             // journal backing store before entering V8 again.
-            if delta != 0 {
-                scope.adjust_amount_of_external_allocated_memory(delta);
-            }
+            adjust_canvas_memory(scope, delta);
             result.set_uint32(count);
         }
         Some(Err(error)) => throw(scope, &error, false),

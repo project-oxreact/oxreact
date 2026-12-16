@@ -95,7 +95,7 @@ pub(super) struct Resources {
     entries: HashMap<(DocumentId, ResourceKey), Resource>,
     fonts: HashMap<(DocumentId, FontInstanceId), oxreact_canvas::Font>,
     canvases: HashMap<(DocumentId, NodeId), Vec<CanvasVersion>>,
-    canvas_bytes: u64,
+    pub canvas_bytes: u64,
     canvas_budget: u64,
     pub lost_canvases: RefCell<std::collections::BTreeSet<oxreact_types::DocumentNode>>,
     canvas_states: HashMap<(DocumentId, NodeId), oxreact_canvas::Context>,

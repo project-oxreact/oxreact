@@ -70,6 +70,9 @@ impl<'engine> DocumentIsolate<'engine> {
     }
 
     pub(super) fn heap_sample(&mut self) -> serde_json::Value {
+        // HeapStatistics::external_memory only counts backing stores in
+        // this V8. A zero adjustment reads the GC pressure total, including canvases.
+        let registered = self.v8.adjust_amount_of_external_allocated_memory(0);
         let heap = self.v8.get_heap_statistics();
         let spaces: Vec<_> = (0..self.v8.number_of_heap_spaces())
             .filter_map(|index| self.v8.get_heap_space_statistics(index))
@@ -87,6 +90,7 @@ impl<'engine> DocumentIsolate<'engine> {
             "totalBytes": heap.total_heap_size(),
             "physicalBytes": heap.total_physical_size(),
             "externalBytes": heap.external_memory(),
+            "registeredExternalBytes": registered,
             "spaces": spaces,
         })
     }

@@ -505,6 +505,7 @@ pub(crate) fn memory_sample(
         "adapter": info.name,
         "backend": format!("{:?}", info.backend),
         "deviceType": format!("{:?}", info.device_type),
+        "canvasTextureBytes": renderer.canvas_texture_bytes(),
         "allocatedBytes": report.as_ref().map(|r| r.total_allocated_bytes),
         "reservedBytes": report.as_ref().map(|r| r.total_reserved_bytes),
         "allocationsByLabel": report.as_ref().map(|r| {
@@ -662,6 +663,7 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
             | "frame.waitIdle"
             | "frame.nextPresented"
             | "frame.screenshot"
+            | "memory.sample"
             | "a11y.dump"
             | "overlays.set"
             | "overlays.get"

@@ -262,6 +262,11 @@ impl StaticRenderer {
         crate::submission_timeout(self.adapter_info.device_type)
     }
 
+    /// Live RGBA canvas backing textures, excluding host copies and temporary render targets.
+    pub fn canvas_texture_bytes(&self) -> u64 {
+        self.resources.canvas_bytes
+    }
+
     pub fn applied_resources(&self) -> ResourceSeq {
         self.resources.watermark()
     }

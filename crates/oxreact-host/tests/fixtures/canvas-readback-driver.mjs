@@ -34,6 +34,9 @@ try {
     values.push(pixel(frames[1].ctx));
     return values;
   })()`), [[255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255]]);
+  const memory = await driver.request("memory.sample");
+  assert.ok(memory.gpu.canvasTextureBytes > 0);
+  assert.ok(memory.v8.registeredExternalBytes >= memory.gpu.canvasTextureBytes);
   // Exercise the allocation failure path without exhausting the GPU.
   await driver.eval(`(() => {
     const canvas = window.tooLarge = document.createElement("canvas");
