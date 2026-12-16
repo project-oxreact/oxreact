@@ -62,14 +62,18 @@ struct App {
 impl App {
     fn show(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Error> {
         let [width, height] = scene::SIZE;
+        // As in the runtime, map X11 and Metal windows before presentation.
+        #[cfg(target_os = "linux")]
+        let visible = winit::platform::x11::ActiveEventLoopExtX11::is_x11(event_loop);
+        #[cfg(not(target_os = "linux"))]
+        let visible = cfg!(target_os = "macos");
         let window = Arc::new(
             event_loop.create_window(
                 Window::default_attributes()
                     .with_title("oxreact-hello")
                     .with_inner_size(LogicalSize::new(width, height))
                     .with_resizable(false)
-                    // Metal cannot acquire a drawable until the window is visible.
-                    .with_visible(cfg!(target_os = "macos")),
+                    .with_visible(visible),
             )?,
         );
         let (redraw, requests) = mpsc::channel();

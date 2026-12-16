@@ -982,8 +982,10 @@ impl App {
                         ));
                     }
                 });
-                // AppKit needs a mapped window to obtain its first Metal drawable.
-                // Other backends reveal the window after the first presentation.
+                // Map X11 before creating the swapchain. XWayland can discard
+                // a present to an unmapped window, and the render loop skips
+                // presenting the same scene again on the subsequent Expose.
+                // AppKit likewise needs a visible window for its first drawable.
                 if !system.presents_while_hidden {
                     window.set_visible(true);
                 }
@@ -1713,10 +1715,7 @@ pub(crate) struct WindowSystem {
     /// The window system places the IME candidate window at the cursor
     /// area the host reports (everywhere but X11).
     ime_cursor_area: bool,
-    /// A hidden window can present, so the host maps the window only once
-    /// its first frame is on screen and never shows an empty one. Not on
-    /// macOS: wgpu's Metal backend acquires no drawable for a window that
-    /// isn't visible, so the window maps before its first frame.
+    /// Whether the first frame can be presented before mapping the window.
     presents_while_hidden: bool,
 }
 
@@ -1724,11 +1723,15 @@ impl WindowSystem {
     #[cfg(target_os = "linux")]
     fn of(events: &ActiveEventLoop) -> Self {
         use winit::platform::x11::ActiveEventLoopExtX11;
-        let x11 = events.is_x11();
+        Self::linux(events.is_x11())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux(x11: bool) -> Self {
         Self {
             self_paced: x11,
             ime_cursor_area: !x11,
-            presents_while_hidden: true,
+            presents_while_hidden: !x11,
         }
     }
 
@@ -2732,6 +2735,13 @@ fn wake_window(proxy: &WindowProxy, clock: &FrameClock, tick: FrameTick) -> bool
 mod tests {
     use super::*;
     use oxreact_types::render::FrameId;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_wayland_can_present_before_mapping_on_linux() {
+        assert!(!WindowSystem::linux(true).presents_while_hidden);
+        assert!(WindowSystem::linux(false).presents_while_hidden);
+    }
 
     /// A second launch of a single-instance app hands its arguments to the
     /// primary and exits. It must not start a recording first: with the
