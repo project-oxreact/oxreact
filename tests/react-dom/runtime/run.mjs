@@ -5,7 +5,7 @@
 // against each lane's results file. See README.md, "Runtime lane".
 //
 //   node tests/react-dom/runtime/run.mjs [--react VERSION[,VERSION...]|all]
-//                                        [--source PATH] [--update | --all]
+//                                        [--source PATH] [--update | --all] [--compact]
 //
 // --react picks the React lanes as tests/react-dom/run.mjs does (default
 // 19.0.0). --update rewrites the results files. --all runs every case of
@@ -56,14 +56,14 @@ function summarizeResults(results) {
 }
 
 /** Records, bundles and runs one lane; returns whether it matched its results file. */
-function runLane(version, { source, update, all }) {
+function runLane(version, { source, update, all, compact }) {
   const checkout = resolve(source ?? reactCheckout(root, version));
   checkSource(checkout, version);
   // Jest reports real paths; the bundle places them relative to the checkout.
   const real = realpathSync(checkout);
   const inventory = readInventory(version);
   const cases = all ? allCases(inventory) : excludedCases(inventory);
-  const out = resolve(root, "target/react-dom-runtime", version);
+  const out = resolve(root, compact ? "target/aot/react-dom-runtime" : "target/react-dom-runtime", version);
   const record = join(out, "record");
   rmSync(out, { recursive: true, force: true });
   mkdirSync(record, { recursive: true });
@@ -106,9 +106,12 @@ function runLane(version, { source, update, all }) {
   writeFileSync(join(out, "lane.js"), laneScript(data));
   writeFileSync(join(out, "manifest.json"), JSON.stringify({ suites: suiteManifest(real, cases) }, null, 2));
 
-  // 3. Run each suite in a fresh oxreact-js document runner with the real engine.
-  step("running in oxreact-js (cargo test -p oxreact-js --test document react_dom_lane)");
-  const cargo = spawnSync("cargo", [
+  // 3. Run the identical recording against the selected document host.
+  step(compact ? "running in oxreact-compact (QuickJS-ng)" : "running in oxreact-js (V8)");
+  const cargo = spawnSync("cargo", compact ? [
+    "test", "-p", "oxreact-compact", "--test", "react_dom", "--",
+    "--ignored", "--exact", "upstream_react_dom", "--nocapture",
+  ] : [
     "test", "-p", "oxreact-js", "--test", "document", "--",
     "--ignored", "--exact", "react_dom_lane_tests::react_dom_runtime_lane", "--nocapture",
   ], { cwd: root, stdio: "inherit", timeout: 1_200_000, env: { ...process.env, OXREACT_REACT_LANE_DIR: out } });
@@ -117,13 +120,15 @@ function runLane(version, { source, update, all }) {
 
   // 4. Compare with the committed results.
   const lane = JSON.parse(readFileSync(join(out, "results.json"), "utf8"));
+  if (compact && lane.engine?.engine !== "quickjs-ng") throw Error("missing compact engine identity");
   const results = caseResults(cases, lane.suites);
   const summary = summarizeResults(results);
   const report = {
     reactVersion: inventory.reactVersion,
     reactCommit: inventory.reactCommit,
     releaseChannel: inventory.releaseChannel,
-    lane: LANE,
+    lane: compact ? "oxreact-compact document runner, QuickJS-ng source" : LANE,
+    ...(compact ? { engine: lane.engine } : {}),
     summary,
     cases: results,
   };
@@ -150,7 +155,8 @@ function runLane(version, { source, update, all }) {
     console.error(`  ${item.name}: ${file} says ${status.get(`${item.suite}\0${item.name}`) ?? "nothing"}, the lane says ${item.status}`);
   }
   if (changed.length > 0 || expected.cases.length !== results.length) {
-    console.error(`React ${version}: the runtime lane no longer matches ${file}; rerun with --update after checking the change.`);
+    console.error(compact ? `React ${version}: compact runtime differs from the reference. See ${reportFile}`
+      : `React ${version}: the runtime lane no longer matches ${file}; rerun with --update after checking the change.`);
     return false;
   }
   return true;
@@ -159,8 +165,9 @@ function runLane(version, { source, update, all }) {
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const { values } = parseArgs({ options: {
-    react: { type: "string" }, source: { type: "string" }, update: { type: "boolean" }, all: { type: "boolean" },
+    compact: { type: "boolean" }, react: { type: "string" }, source: { type: "string" }, update: { type: "boolean" }, all: { type: "boolean" },
   } });
+  if (values.compact && values.update) throw Error("--compact cannot update the reference results");
   if (values.all && values.update) throw new Error("--all only reports; it cannot --update the results files");
   if (!statSync(resolve(root, "packages/@oxreact/dom/dist/index.js"), { throwIfNoEntry: false })) {
     throw new Error("Build oxreact-dom first: npm run build --workspace @oxreact/dom");
