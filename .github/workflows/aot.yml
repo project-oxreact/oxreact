@@ -1,0 +1,254 @@
+# SPDX-License-Identifier: MIT
+name: AOT release rehearsal (experimental, manual)
+
+# Opt-in only: never runs on pushes or pull requests, never publishes, and
+# never references repository secrets. It builds the paired V8 reference and
+# experimental QuickJS-ng compact runtimes for the three desktop targets,
+# collects machine-readable evidence, runs smoke/negative checks, rehearses
+# update/rollback with disposable fixtures, and evaluates the M8 release gate
+# from the collected evidence. The production CI and release workflows are
+# untouched. See docs/aot-release.md.
+on:
+  workflow_dispatch:
+    inputs:
+      gate_mode:
+        description: "release-gate mode: report records blocked/missing evidence without failing; enforce exits nonzero unless every M8 criterion passes"
+        type: choice
+        default: report
+        options:
+          - report
+          - enforce
+      claimed_features:
+        description: "Comma-separated optional feature claims to require evidence for (precalculation,uiir,compiled-roots); leave empty for the base compact runtime"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aot-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "2"
+
+jobs:
+  paired-builds:
+    name: Paired build & rehearsal (${{ matrix.id }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: linux-x64, runner: blacksmith-4vcpu-ubuntu-2404 }
+          - { id: darwin-arm64, runner: blacksmith-6vcpu-macos-15 }
+          - { id: win32-x64, runner: blacksmith-4vcpu-windows-2025 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies and software GPU adapter
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libclang-dev \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            fonts-dejavu-core \
+            fonts-liberation
+          icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
+          if [ -n "$icd" ]; then
+            echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+            echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+          fi
+          echo "OXREACT_GPU_ADAPTER=software" >> "$GITHUB_ENV"
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
+        with:
+          toolchain: "1.98.1"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: aot-release-${{ matrix.id }}
+
+      - name: Refetch the V8 static library after a cache restore
+        shell: bash
+        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
+
+      - name: Install workspace dependencies and build apps/counter
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then NPM=npm.cmd; else NPM=npm; fi
+          node scripts/with-timeout.mjs 300 "$NPM" ci
+          node scripts/with-timeout.mjs 300 "$NPM" run build --workspace apps/counter
+
+      - name: Build V8 reference runtime (dist, paired)
+        shell: bash
+        run: node scripts/with-timeout.mjs 2700 cargo build --locked --profile dist -p oxreact-host --bin oxreact-runtime
+
+      - name: Build experimental compact runtime (dist, paired)
+        shell: bash
+        run: node scripts/with-timeout.mjs 2700 cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact
+
+      - name: Build CLI for fixture packing and signing rehearsal
+        shell: bash
+        run: node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-cli --bin oxreact
+
+      - name: Create disposable release fixtures
+        shell: bash
+        run: |
+          node scripts/aot/release-fixtures.mjs \
+            --cli target/dist/oxreact \
+            --compact target/dist/oxreact-compact \
+            --counter-dir apps/counter \
+            --counter-dist apps/counter/dist \
+            --out target/aot-release/${{ matrix.id }}/fixtures \
+            --report target/aot-release/${{ matrix.id }}/fixtures/fixtures.json \
+            --timeout 180
+
+      - name: Collect paired build evidence
+        shell: bash
+        run: |
+          node scripts/aot/release-evidence.mjs \
+            --compact target/dist/oxreact-compact \
+            --reference target/dist/oxreact-runtime \
+            --pack target/aot-release/${{ matrix.id }}/fixtures/v1.oxpak \
+            --platform ${{ matrix.id }} \
+            --out target/aot-release/${{ matrix.id }}/evidence.json \
+            --timeout 60
+
+      - name: Run smoke and negative artifact tests
+        shell: bash
+        run: |
+          node scripts/aot/release-smoke.mjs \
+            --compact target/dist/oxreact-compact \
+            --reference target/dist/oxreact-runtime \
+            --fixtures target/aot-release/${{ matrix.id }}/fixtures/fixtures.json \
+            --out target/aot-release/${{ matrix.id }}/smoke.json \
+            --timeout 90 \
+            --work-dir target/aot-release/${{ matrix.id }}/smoke-work
+
+      - name: Rehearse update failure, rollback and ephemeral signing
+        shell: bash
+        run: |
+          node scripts/aot/release-rollback.mjs \
+            --out target/aot-release/${{ matrix.id }}/rollback.json \
+            --compact target/dist/oxreact-compact \
+            --reference target/dist/oxreact-runtime \
+            --fixtures target/aot-release/${{ matrix.id }}/fixtures/fixtures.json \
+            --cli target/dist/oxreact \
+            --timeout 90 \
+            --work-dir target/aot-release/${{ matrix.id }}/rollback-work
+
+      - name: Upload platform release evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aot-release-${{ matrix.id }}
+          path: target/aot-release/${{ matrix.id }}/
+          if-no-files-found: warn
+
+  release-gate:
+    name: Evaluate M8 release gate
+    needs: paired-builds
+    if: always() && !cancelled()
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      - name: Download platform evidence artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: aot-release-*
+          path: target/aot-release/downloads
+
+      - name: Arrange platform evidence directories
+        shell: bash
+        run: |
+          mkdir -p target/aot-release
+          shopt -s nullglob
+          for dir in target/aot-release/downloads/aot-release-*; do
+            [ -d "$dir" ] || continue
+            platform="${dir##*aot-release-}"
+            mkdir -p "target/aot-release/$platform"
+            cp -R "$dir"/. "target/aot-release/$platform"/
+          done
+          ls -R target/aot-release | head -80
+
+      - name: Evaluate M8 release gate from collected evidence
+        shell: bash
+        env:
+          GATE_MODE: ${{ inputs.gate_mode }}
+          CLAIMED_FEATURES: ${{ inputs.claimed_features }}
+        run: |
+          args=(
+            --evidence-dir target/aot-release
+            --platforms linux-x64,darwin-arm64,win32-x64
+            --mode "$GATE_MODE"
+            --out target/aot-release/gate.json
+          )
+          if [ -n "$CLAIMED_FEATURES" ]; then
+            args+=(--claim "$CLAIMED_FEATURES")
+          fi
+          node scripts/aot/release-gate.mjs "${args[@]}"
+
+      - name: Write gate summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f target/aot-release/gate.json ]; then
+            node - >> "$GITHUB_STEP_SUMMARY" <<'NODE'
+          const fs = require("node:fs");
+          const report = JSON.parse(fs.readFileSync("target/aot-release/gate.json", "utf8"));
+          const lines = [
+            `## AOT release gate: ${report.verdict.toUpperCase()}`,
+            "",
+            `- promotionAllowed: \`${report.promotionAllowed}\``,
+            `- required platforms: \`${report.requiredPlatforms.join(", ")}\``,
+            `- 50% runtime objective: \`${report.sizeObjective50Met === null ? "not reported" : report.sizeObjective50Met}\``,
+            "",
+            "| Criterion | Status | Blockers / missing evidence |",
+            "| --- | --- | --- |",
+          ];
+          for (const criterion of report.criteria) {
+            const issues = [...criterion.failures, ...criterion.missingEvidence].slice(0, 4).join("; ").replace(/\|/g, "\\|");
+            lines.push(`| \`${criterion.id}\` | \`${criterion.status}\` | ${issues || "—"} |`);
+          }
+          lines.push("", "### Limitations", "");
+          for (const item of report.limitations) lines.push(`- ${item}`);
+          console.log(lines.join("\n"));
+          NODE
+          fi
+
+      - name: Upload release gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aot-release-gate
+          path: target/aot-release/gate.json
+          if-no-files-found: warn

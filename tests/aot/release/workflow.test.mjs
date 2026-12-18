@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+
+import { repoRoot } from "./helpers.mjs";
+
+const workflowPath = path.join(repoRoot, ".github/workflows/aot.yml");
+const workflow = fs.readFileSync(workflowPath, "utf8");
+
+test("AOT workflow is manual-only and keeps production CI untouched", () => {
+  assert.match(workflow, /^# SPDX-License-Identifier: MIT/m);
+  assert.match(workflow, /^name: AOT release rehearsal/m);
+  assert.match(workflow, /^on:\n  workflow_dispatch:/m);
+  assert.doesNotMatch(workflow, /^\s{2}(push|pull_request):/m);
+  assert.doesNotMatch(workflow, /^\s{2}schedule:/m);
+  assert.match(workflow, /workflow_dispatch:/);
+});
+
+test("AOT workflow never publishes or references secrets", () => {
+  assert.doesNotMatch(workflow, /secrets\.[A-Za-z0-9_]/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN|CARGO_REGISTRY_TOKEN|GH_TOKEN|id-token:\s*write/);
+  assert.doesNotMatch(workflow, /npm\s+publish|cargo\s+publish|gh\s+release|git\s+push|actions\/create-release|softprops\/action-gh-release/);
+  assert.match(workflow, /^permissions:\n  contents: read/m);
+  assert.match(workflow, /persist-credentials: false/);
+  assert.doesNotMatch(workflow, /contents:\s*write/);
+});
+
+test("AOT workflow builds paired V8 and compact dist binaries on the desktop matrix", () => {
+  assert.match(workflow, /id: linux-x64/);
+  assert.match(workflow, /id: darwin-arm64/);
+  assert.match(workflow, /id: win32-x64/);
+  assert.match(workflow, /cargo build --locked --profile dist -p oxreact-host --bin oxreact-runtime/);
+  assert.match(workflow, /cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact/);
+  assert.match(workflow, /release-fixtures\.mjs/);
+  assert.match(workflow, /release-evidence\.mjs/);
+  assert.match(workflow, /release-smoke\.mjs/);
+  assert.match(workflow, /release-rollback\.mjs/);
+  assert.match(workflow, /release-gate\.mjs/);
+  assert.match(workflow, /--platforms linux-x64,darwin-arm64,win32-x64/);
+  assert.match(workflow, /--mode "\$GATE_MODE"/);
+  assert.match(workflow, /actions\/upload-artifact@/);
+  assert.match(workflow, /actions\/download-artifact@/);
+});
