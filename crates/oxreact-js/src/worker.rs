@@ -384,7 +384,10 @@ impl Spawn {
         } = self;
         let mut isolate = crate::crash::new_isolate(crate::isolate_params());
         crate::errors::install_isolate(&mut isolate);
-        if control.attach(isolate.thread_safe_handle()).is_ok() {
+        if control
+            .attach(Box::new(isolate.thread_safe_handle()))
+            .is_ok()
+        {
             let inspector = if let Some(registry) = &sources.inspector_registry {
                 let wake = commands.clone();
                 let target = registry.register(

@@ -44,7 +44,6 @@ pollster = "0.4.0"
 puffin = { version = "=0.20.0", features = ["serialization"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-v8.workspace = true
 winit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

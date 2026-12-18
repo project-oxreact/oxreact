@@ -7,7 +7,7 @@ use std::{
 
 use oxreact_types::{engine::EngineError, render::ResourceSendError};
 
-use crate::document::DocumentError;
+use crate::{document::DocumentError, realm::Interrupt};
 
 // A loaded disk can take over four seconds for each of the file and directory
 // syncs. Give the whole document drain ten seconds, shared by all its origins.
@@ -23,22 +23,22 @@ pub struct DocumentShutdown(Arc<State>);
 struct State {
     deadline: OnceLock<Instant>,
     inspector: OnceLock<Weak<crate::inspector::PauseSignal>>,
-    isolate: Mutex<Option<v8::IsolateHandle>>,
+    interrupt: Mutex<Option<Box<dyn Interrupt>>>,
 }
 
 impl DocumentShutdown {
     pub fn close(&self) {
-        // Also serialize with the runner's own close before it clears V8
-        // termination for the private storage drain.
-        let isolate = self.0.isolate.lock().unwrap();
+        // Also serialize with the runner's own close before it resumes
+        // execution for the private storage drain.
+        let interrupt = self.0.interrupt.lock().unwrap();
         if self
             .0
             .deadline
             .set(Instant::now() + STORAGE_CLOSE_BUDGET)
             .is_ok()
-            && let Some(isolate) = isolate.as_ref()
+            && let Some(interrupt) = interrupt.as_ref()
         {
-            isolate.terminate_execution();
+            interrupt.terminate();
         }
         if let Some(signal) = self.0.inspector.get().and_then(Weak::upgrade) {
             signal.close();
@@ -60,15 +60,16 @@ impl DocumentShutdown {
         self.0.deadline.get().is_some()
     }
 
-    pub(crate) fn attach(&self, isolate: v8::IsolateHandle) -> Result<(), DocumentError> {
-        let mut registered = self.0.isolate.lock().unwrap();
+    /// Terminates `interrupt`'s realms when the signal closes.
+    pub(crate) fn attach(&self, interrupt: Box<dyn Interrupt>) -> Result<(), DocumentError> {
+        let mut registered = self.0.interrupt.lock().unwrap();
         self.check()?;
         if registered.is_some() {
             return Err(DocumentError::Setup(
                 "shutdown signal already belongs to a document".into(),
             ));
         }
-        *registered = Some(isolate);
+        *registered = Some(interrupt);
         Ok(())
     }
 

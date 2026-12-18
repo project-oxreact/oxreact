@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: MIT
 
 //! Document-thread task turns for V8. The clock and frame deadlines are host inputs.
+//!
+//! The queue and the turn itself are engine-neutral ([`crate::realm`]); this
+//! module binds them to oxreact-dom's timing module in a V8 context.
 
-use std::collections::VecDeque;
 use std::fmt;
 
 use v8::{Function, Global, Local, Object, PinScope, Value};
 
-use crate::context_slots::ContextSlots;
+use crate::{
+    context_slots::ContextSlots,
+    realm::{Invocation, Jobs, TaskQueue, TurnRealm},
+    v8_realm::V8Realm,
+};
 
 #[derive(Debug)]
 pub enum TaskError {
@@ -26,48 +32,9 @@ impl fmt::Display for TaskError {
 
 impl std::error::Error for TaskError {}
 
-#[derive(Debug)]
-struct Posted {
-    ready_at: f64,
-    order: u64,
-    callback: Global<Function>,
-    after_microtasks: Option<Global<Function>>,
-}
-
 struct Queue {
     clock: Box<dyn Fn() -> f64>,
-    next_order: u64,
-    timer: Option<(f64, u64)>,
-    posted: VecDeque<Posted>,
-}
-
-impl Queue {
-    fn order(&mut self) -> u64 {
-        let order = self.next_order;
-        self.next_order += 1;
-        order
-    }
-}
-
-enum Task {
-    Timer,
-    Posted(Posted),
-}
-
-impl Queue {
-    fn next(&mut self, now: f64) -> Option<Task> {
-        if let Some(timer) = self.timer
-            && timer.0 <= now
-            && self
-                .posted
-                .front()
-                .is_none_or(|posted| timer <= (posted.ready_at, posted.order))
-        {
-            self.timer = None;
-            return Some(Task::Timer);
-        }
-        self.posted.pop_front().map(Task::Posted)
-    }
+    tasks: TaskQueue<Global<Function>>,
 }
 
 /// Returns the private host object used by oxreact-dom's timing module. Its
@@ -100,9 +67,7 @@ pub fn install_task_host<'s>(
     }
     scope.set_context_slot(Queue {
         clock: Box::new(clock),
-        next_order: 0,
-        timer: None,
-        posted: VecDeque::new(),
+        tasks: TaskQueue::default(),
     });
     Ok(host)
 }
@@ -137,9 +102,7 @@ fn arm_timer(
         return;
     };
     let queue = scope.context_slot_mut::<Queue>().unwrap();
-    if queue.timer.map(|timer| timer.0) != deadline {
-        queue.timer = deadline.map(|deadline| (deadline, queue.order()));
-    }
+    queue.tasks.arm_timer(deadline);
 }
 
 fn queue_microtask(
@@ -177,13 +140,7 @@ pub(crate) fn enqueue_posted(
 ) {
     let queue = scope.context_slot_mut::<Queue>().unwrap();
     let ready_at = (queue.clock)();
-    let order = queue.order();
-    queue.posted.push_back(Posted {
-        ready_at,
-        order,
-        callback,
-        after_microtasks,
-    });
+    queue.tasks.post(ready_at, callback, after_microtasks);
 }
 
 fn throw_type_error(scope: &mut PinScope<'_, '_>, message: &str) {
@@ -227,7 +184,7 @@ impl TaskLoop {
     }
 
     pub fn checkpoint_after_startup(&self, scope: &mut PinScope<'_, '_>) {
-        crate::rejections::checkpoint(scope);
+        V8Realm::new(scope).checkpoint();
     }
 
     /// The next wakeup for hosts with no immediate posted work.
@@ -235,12 +192,12 @@ impl TaskLoop {
         scope
             .context_slot::<Queue>()
             .unwrap()
-            .timer
-            .map(|timer| timer.0)
+            .tasks
+            .timer_deadline()
     }
 
     pub fn has_posted_tasks(&self, scope: &mut PinScope<'_, '_>) -> bool {
-        !scope.context_slot::<Queue>().unwrap().posted.is_empty()
+        scope.context_slot::<Queue>().unwrap().tasks.has_posted()
     }
 
     /// When the next idle period may start, while idle callbacks wait for one.
@@ -263,8 +220,8 @@ impl TaskLoop {
         };
         let queue = scope.context_slot::<Queue>().unwrap();
         let now = (queue.clock)();
-        let timer = queue.timer.map(|timer| timer.0);
-        if start > now || !queue.posted.is_empty() || timer.is_some_and(|deadline| deadline <= now)
+        let timer = queue.tasks.timer_deadline();
+        if start > now || queue.tasks.has_posted() || timer.is_some_and(|deadline| deadline <= now)
         {
             return Ok(());
         }
@@ -274,11 +231,11 @@ impl TaskLoop {
         let deadline = v8::Number::new(scope, deadline);
         call(scope, begin, &[deadline.into()])?;
         let next = Local::new(scope, &self.next_idle);
-        while scope.get_current_context().get_microtask_queue().is_some()
+        while crate::v8_realm::is_attached(scope)
             && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)
         {
             crate::errors::call_reporting(scope, callback, &[]);
-            crate::rejections::checkpoint(scope);
+            V8Realm::new(scope).checkpoint();
         }
         Ok(())
     }
@@ -309,33 +266,15 @@ impl TaskLoop {
         max_tasks: usize,
         invoke: &mut Invoke<'_>,
     ) -> usize {
-        let mut count = 0;
-        while count < max_tasks && scope.get_current_context().get_microtask_queue().is_some() {
-            let queue = scope.context_slot_mut::<Queue>().unwrap();
-            let now = (queue.clock)();
-            if now >= deadline_ms {
-                break;
-            }
-            let task = queue.next(now);
-            let (callback, after_microtasks) = match task {
-                Some(Task::Timer) => (Local::new(scope, &self.fire_timer), None),
-                Some(Task::Posted(posted)) => {
-                    (Local::new(scope, posted.callback), posted.after_microtasks)
-                }
-                None => break,
-            };
-            let completed = invoke(scope, callback, &[]);
-            crate::rejections::checkpoint(scope);
-            if completed
-                && scope.get_current_context().get_microtask_queue().is_some()
-                && let Some(after) = after_microtasks
-            {
-                let after = Local::new(scope, after);
-                invoke(scope, after, &[]);
-            }
-            count += 1;
-        }
-        count
+        crate::realm::run_ready(
+            &mut V8Turn {
+                scope,
+                fire_timer: &self.fire_timer,
+                invoke,
+            },
+            deadline_ms,
+            max_tasks,
+        )
     }
 
     /// Runs the frame's task turn and then the rAF snapshot at the tick timestamp.
@@ -370,13 +309,47 @@ impl TaskLoop {
         call(scope, begin, &[])?;
         let timestamp = v8::Number::new(scope, vsync_ms);
         let next = Local::new(scope, &self.next_animation);
-        while scope.get_current_context().get_microtask_queue().is_some()
+        while crate::v8_realm::is_attached(scope)
             && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)
         {
             invoke(scope, callback, &[timestamp.into()]);
-            crate::rejections::checkpoint(scope);
+            V8Realm::new(scope).checkpoint();
         }
         Ok(())
+    }
+}
+
+/// A task turn in the context `scope` has entered, as [`crate::realm::run_ready`] drives it.
+struct V8Turn<'a, 's, 'i, 'f> {
+    scope: &'a mut PinScope<'s, 'i>,
+    fire_timer: &'a Global<Function>,
+    invoke: &'a mut Invoke<'f>,
+}
+
+impl Jobs for V8Turn<'_, '_, '_, '_> {
+    fn checkpoint(&mut self) {
+        V8Realm::new(self.scope).checkpoint();
+    }
+
+    fn is_attached(&mut self) -> bool {
+        crate::v8_realm::is_attached(self.scope)
+    }
+}
+
+impl TurnRealm for V8Turn<'_, '_, '_, '_> {
+    type Callback = Global<Function>;
+
+    fn now_and_tasks(&mut self) -> (f64, &mut TaskQueue<Global<Function>>) {
+        let queue = self.scope.context_slot_mut::<Queue>().unwrap();
+        ((queue.clock)(), &mut queue.tasks)
+    }
+
+    fn invoke(&mut self, invocation: Invocation<Global<Function>>) -> bool {
+        let callback = match invocation {
+            Invocation::FireTimer => Local::new(self.scope, self.fire_timer),
+            Invocation::Callback(callback) => Local::new(self.scope, callback),
+        };
+        (self.invoke)(self.scope, callback, &[])
     }
 }
 

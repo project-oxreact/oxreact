@@ -37,10 +37,12 @@ mod navigation;
 mod network;
 mod observer;
 mod platform;
+pub mod realm;
 mod rejections;
 mod scroll;
 mod shutdown;
 mod storage;
+mod v8_realm;
 mod wasm;
 mod windows;
 mod worker;
@@ -72,6 +74,7 @@ pub use errors::{
 pub use loader::ScriptSources;
 pub use shutdown::DocumentShutdown;
 pub use storage::app_data_directory;
+pub use v8_realm::{engine_info, initialize_engine};
 
 #[cfg(test)]
 mod tests {

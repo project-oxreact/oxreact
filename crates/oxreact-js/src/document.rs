@@ -50,8 +50,11 @@ use crate::{
     css, fonts,
     input::{self, QueuedInput},
     loader::{self, ScriptSources},
-    native, network, observer, platform, scroll,
+    native, network, observer, platform,
+    realm::{Interrupt, Jobs, Script, ScriptRealm},
+    scroll,
     task_loop::{MAX_IDLE_PERIOD_MS, TaskLoop, call},
+    v8_realm::V8Realm,
     wasm, worker,
 };
 
@@ -472,7 +475,7 @@ impl<'engine> DocumentRunner<'engine> {
             clock,
             initial_media,
         })?;
-        shutdown.attach(isolate.handle())?;
+        shutdown.attach(Box::new(isolate.handle()))?;
         isolate.enter(&mut realm, |scope, realm| {
             if break_on_start
                 && let Some(inspector) = crate::inspector::InspectorSession::current(scope)
@@ -564,8 +567,8 @@ impl<'engine> DocumentRunner<'engine> {
         }
         // Run only trusted storage drains. Explicit microtask policy keeps
         // the page's tasks, event handlers and promises suspended.
-        let isolate = self.isolate.handle();
-        isolate.cancel_terminate_execution();
+        let interrupt = self.isolate.handle();
+        interrupt.resume();
         let (done, finished) = std::sync::mpsc::channel::<()>();
         let Ok(watchdog) = std::thread::Builder::new()
             .name("oxreact-idb-shutdown".into())
@@ -574,7 +577,7 @@ impl<'engine> DocumentRunner<'engine> {
                     finished.recv_timeout(deadline.saturating_duration_since(Instant::now())),
                     Err(RecvTimeoutError::Timeout)
                 ) {
-                    isolate.terminate_execution();
+                    interrupt.terminate();
                 }
             })
         else {
@@ -1452,21 +1455,16 @@ impl<'engine> DocumentRunner<'engine> {
         self.enter(|scope, realm| {
             realm.check_test_control()?;
             let outcome = {
-                v8::tc_scope!(let scope, scope);
-                (|| {
-                    let source = v8::String::new(scope, script)?;
-                    let value = loader::classic(scope, source, "<dom.eval>")?;
-                    if value.is_undefined() {
-                        return Some("null".into());
-                    }
-                    Some(v8::json::stringify(scope, value)?.to_rust_string_lossy(scope))
-                })()
-                .ok_or_else(|| exception(scope.exception(), scope))
+                let mut engine = V8Realm::new(scope);
+                let outcome = engine.evaluate_json("<dom.eval>", script);
+                engine.checkpoint();
+                outcome
             };
-            realm.tasks.checkpoint_after_startup(scope);
             realm.advance_startup(scope)?;
             realm.request_frame_if_needed(scope);
             outcome
+                .map(|value| value.unwrap_or_else(|| "null".into()))
+                .map_err(js_error)
         })
     }
 
@@ -2000,33 +1998,12 @@ fn execute_script(
     scope: &mut PinScope<'_, '_>,
     script: StartupScript,
 ) -> Option<Global<v8::Promise>> {
-    let (pending, error) = {
-        v8::tc_scope!(let scope, scope);
-        let evaluation = loader::execute(
-            scope,
-            script.kind,
-            script.node.raw(),
-            &script.source,
-            &script.base,
-        );
-        match evaluation {
-            Some(value) => (
-                value.map(|promise| {
-                    promise.mark_as_handled();
-                    Global::new(scope, promise)
-                }),
-                None,
-            ),
-            None => (
-                None,
-                scope.exception().map(|error| (error, scope.message())),
-            ),
-        }
-    };
-    if let Some((error, message)) = error {
-        report(scope, error, message);
-    }
-    pending
+    V8Realm::new(scope).execute(&Script {
+        kind: script.kind,
+        node: script.node.raw(),
+        source: &script.source,
+        base: &script.base,
+    })
 }
 
 fn report_message(scope: &mut PinScope<'_, '_>, message: &str) {

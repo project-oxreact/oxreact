@@ -188,10 +188,7 @@ pub(crate) fn initialize_v8() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         let cpus = thread::available_parallelism().map_or(1, |n| n.get());
-        let platform = v8::new_default_platform(v8_worker_count(cpus), false);
-        v8::V8::initialize_platform(platform.make_shared());
-        oxreact_js::install_fatal_handler();
-        v8::V8::initialize();
+        oxreact_js::initialize_engine(v8_worker_count(cpus));
         oxreact_layout::configure_worker_pool(cpus);
     });
 }

@@ -41,9 +41,20 @@ fn react_dom_runtime_lane() {
         eprintln!("[react-dom runtime lane] {}", suite["suite"]);
         suites.push(run_suite(&pack, &script, suite));
     }
+    // The engine that ran the suites, so a comparison can check which
+    // runtime it measured; the compact lane writes the same field.
+    let engine = oxreact_js::engine_info();
     std::fs::write(
         dir.join("results.json"),
-        serde_json::to_string_pretty(&json!({ "suites": suites })).unwrap(),
+        serde_json::to_string_pretty(&json!({
+            "engine": {
+                "engine": engine.name,
+                "version": engine.version,
+                "contract": engine.contract,
+            },
+            "suites": suites,
+        }))
+        .unwrap(),
     )
     .unwrap();
 }

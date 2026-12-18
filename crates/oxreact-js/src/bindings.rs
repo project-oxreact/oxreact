@@ -17,8 +17,13 @@ use oxreact_types::{
 use v8::{Local, PinScope, Value};
 
 use crate::{
-    DocumentShutdown, canvas::Staging, context_slots::ContextSlots, document::DocumentError,
+    DocumentShutdown,
+    canvas::Staging,
+    context_slots::ContextSlots,
+    document::DocumentError,
+    realm::{DocumentHost, Flushed, HostError, ThrowAs},
     scroll::ScrollState,
+    v8_realm::{throw_host, with_array_buffer},
 };
 
 pub(crate) struct Bridge<'engine> {
@@ -212,7 +217,7 @@ impl Bridge<'_> {
         self.overlay_dirty = true;
     }
 
-    fn flush(&mut self, bytes: &[u8]) -> Result<(u32, i64), String> {
+    fn apply_journal(&mut self, bytes: &[u8]) -> Result<(u32, i64), String> {
         self.shutdown.check().map_err(|error| error.to_string())?;
         let batch = self
             .decoder
@@ -242,6 +247,36 @@ impl Bridge<'_> {
         self.scroll_dirty |= scroll;
         let delta = self.staging.bitmap_delta(&records, &report.released);
         Ok((report.applied, delta))
+    }
+}
+
+impl DocumentHost for Bridge<'_> {
+    fn flush(&mut self, journal: &[u8]) -> Result<Flushed, HostError> {
+        self.apply_journal(journal)
+            .map(|(applied, external_bytes)| Flushed {
+                applied,
+                external_bytes,
+            })
+            .map_err(HostError::type_error)
+    }
+
+    fn query(&mut self, query: Query<'_>) -> Result<QueryValue, HostError> {
+        Bridge::query(self, query).map_err(host_error)
+    }
+}
+
+/// How a document failure surfaces in the script that asked.
+fn host_error(error: DocumentError) -> HostError {
+    match error {
+        DocumentError::Engine(error) => HostError {
+            throw_as: if error == EngineError::InvalidSelector {
+                ThrowAs::SyntaxError
+            } else {
+                ThrowAs::TypeError
+            },
+            message: error.to_string(),
+        },
+        error => HostError::type_error(error),
     }
 }
 
@@ -415,28 +450,17 @@ fn flush(
     args: v8::FunctionCallbackArguments,
     mut result: v8::ReturnValue,
 ) {
-    let value = (|| {
-        let buffer = Local::<v8::ArrayBuffer>::try_from(args.get(0)).ok()?;
-        let length = unsigned(args.get(1))? as usize;
-        let store = buffer.get_backing_store();
-        if buffer.was_detached() || store.is_shared() || length > store.byte_length() {
-            return None;
-        }
-        let data = store.data()?;
-        // SAFETY: The ordinary ArrayBuffer cannot be shared with another isolate.
-        // Its backing store is held for this borrow, length is bounded by it, and
-        // validation and engine.flush do not execute JS or retain the slice.
-        let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), length) };
-        Some(with_bridge(scope, |bridge| bridge.flush(bytes)))
-    })();
+    let value = with_array_buffer(args.get(0), unsigned(args.get(1)), |bytes| {
+        with_bridge(scope, |bridge| DocumentHost::flush(bridge, bytes))
+    });
     match value {
-        Some(Ok((count, delta))) => {
+        Some(Ok(flushed)) => {
             // Adjusting can trigger GC. Release the bridge borrow and the
             // journal backing store before entering V8 again.
-            adjust_canvas_memory(scope, delta);
-            result.set_uint32(count);
+            adjust_canvas_memory(scope, flushed.external_bytes);
+            result.set_uint32(flushed.applied);
         }
-        Some(Err(error)) => throw(scope, &error, false),
+        Some(Err(error)) => throw_host(scope, &error),
         None => throw(scope, "invalid journal buffer or length", false),
     }
 }
@@ -450,13 +474,15 @@ fn query(
         throw(scope, "invalid query arguments", false);
         return;
     };
-    let response = with_bridge(scope, |bridge| bridge.query(request.borrow()));
+    let response = with_bridge(scope, |bridge| {
+        DocumentHost::query(bridge, request.borrow())
+    });
     match response {
         Ok(response) => match query_value(scope, response) {
             Some(value) => result.set(value),
             None => throw(scope, "could not build query result", false),
         },
-        Err(error) => throw_document(scope, error),
+        Err(error) => throw_host(scope, &error),
     }
 }
 
@@ -1275,18 +1301,11 @@ pub(crate) fn set(
 }
 
 fn throw_engine(scope: &mut PinScope<'_, '_>, error: EngineError) {
-    throw(
-        scope,
-        &error.to_string(),
-        error == EngineError::InvalidSelector,
-    );
+    throw_document(scope, DocumentError::Engine(error));
 }
 
 fn throw_document(scope: &mut PinScope<'_, '_>, error: DocumentError) {
-    match error {
-        DocumentError::Engine(error) => throw_engine(scope, error),
-        error => throw(scope, &error.to_string(), false),
-    }
+    throw_host(scope, &host_error(error));
 }
 
 pub(crate) fn throw(scope: &mut PinScope<'_, '_>, error: &str, syntax: bool) {
