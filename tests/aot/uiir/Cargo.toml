@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# UIIR (roadmap M6) evidence: replays recorded journal taps of real apps into
+# two engines, one fed the original flushes and one fed the flushes rebuilt
+# from the UIIR shadow, and compares mirror outcomes. Its own workspace, so
+# oxreact-journal's dev-dependencies stay small. Run with
+# `node tests/aot/uiir/run.mjs`, which sets CARGO_TARGET_DIR under target/.
+[package]
+name = "oxreact-uiir-evidence"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+oxreact-journal = { path = "../../../crates/oxreact-journal", features = ["uiir"] }
+oxreact-types = { path = "../../../crates/oxreact-types" }
+oxreact-assets = { path = "../../../crates/oxreact-assets" }
+oxreact-layout = { path = "../../../crates/oxreact-layout" }
+oxreact-paint = { path = "../../../crates/oxreact-paint" }
+tempfile = "3"
+url = "2.5"
+
+# The same patches as the root workspace.
+[patch.crates-io]
+crash-context = { path = "../../../vendor/crash-context" }
+minidump-writer = { path = "../../../vendor/minidump-writer" }
+crash-handler = { path = "../../../vendor/crash-handler" }
+minidumper = { path = "../../../vendor/minidumper" }
+mac-usernotifications = { path = "../../../vendor/mac-usernotifications" }
+avif-parse = { path = "../../../vendor/avif-parse" }
+parley_engine = { path = "../../../vendor/parley_engine" }
+rav1d = { path = "../../../vendor/rav1d" }
+stylo = { path = "../../../vendor/stylo" }
