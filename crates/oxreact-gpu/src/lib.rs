@@ -2,6 +2,7 @@
 //! GPU rendering, presentation and readback through one native wgpu backend
 //! per platform: Vulkan on Linux, Metal on macOS, Direct3D 12 on Windows.
 
+mod canvas_encode;
 mod primitives;
 mod selection;
 mod startup;

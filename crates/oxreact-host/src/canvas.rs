@@ -6,10 +6,6 @@ use std::{
     sync::{Mutex, mpsc},
 };
 
-use image::{
-    ExtendedColorType, ImageEncoder,
-    codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
-};
 use oxreact_gpu::CanvasPixels;
 use oxreact_types::{
     DocumentId, NodeId,
@@ -133,55 +129,8 @@ impl oxreact_js::CanvasBackend for Backend {
         quality: Option<f64>,
     ) -> Result<Vec<u8>, String> {
         let pixels = self.capture(canvas, None)?;
-        encode(pixels, mime, quality)
+        pixels.encode(mime, quality)
     }
-}
-
-fn encode(
-    CanvasPixels {
-        size: [width, height],
-        rgba,
-    }: CanvasPixels,
-    mime: &str,
-    quality: Option<f64>,
-) -> Result<Vec<u8>, String> {
-    if width == 0 || height == 0 {
-        return Err("cannot encode an empty canvas".into());
-    }
-    let mut bytes = Vec::new();
-    match mime {
-        "image/jpeg" => {
-            let quality = quality
-                .filter(|value| (0.0..=1.0).contains(value))
-                .unwrap_or(0.92);
-            let rgb: Vec<_> = rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|&[red, green, blue, alpha]| {
-                    [red, green, blue]
-                        .map(|channel| ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8)
-                })
-                .collect();
-            JpegEncoder::new_with_quality(&mut bytes, (quality * 100.0).round() as u8).encode(
-                &rgb,
-                width,
-                height,
-                ExtendedColorType::Rgb8,
-            )
-        }
-        "image/webp" => WebPEncoder::new_lossless(&mut bytes).write_image(
-            &rgba,
-            width,
-            height,
-            ExtendedColorType::Rgba8,
-        ),
-        _ => {
-            PngEncoder::new(&mut bytes).write_image(&rgba, width, height, ExtendedColorType::Rgba8)
-        }
-    }
-    .map_err(|error| format!("canvas encode: {error}"))?;
-    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -217,7 +166,7 @@ mod tests {
             ("image/unsupported", ImageFormat::Png, [202, 102, 48, 128]),
             ("image/jpeg", ImageFormat::Jpeg, [101, 51, 24, 255]),
         ] {
-            let bytes = encode(pixels(), mime, Some(1.0)).unwrap();
+            let bytes = pixels().encode(mime, Some(1.0)).unwrap();
             assert_eq!(image::guess_format(&bytes).unwrap(), format);
             let decoded = image::load_from_memory(&bytes).unwrap().into_rgba8();
             assert_eq!(decoded.dimensions(), (16, 16));

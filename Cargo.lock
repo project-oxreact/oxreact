@@ -3842,6 +3842,7 @@ dependencies = [
  "bytemuck",
  "color",
  "guillotiere",
+ "image",
  "oxreact-canvas",
  "oxreact-paint",
  "oxreact-types",
