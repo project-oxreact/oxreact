@@ -39,6 +39,10 @@ test("compare the same web input and reuse cached modules without changing the p
   assert.equal(a.input, c.input);
   assert.equal(c.packSha256, build("C").packSha256);
   for (const fixture of [b, c]) {
+    const report = JSON.parse(fs.readFileSync(path.join(dir, fixture.variant, "build-report.json")));
+    assert.equal(report.runtime.selected, "oxreact-compact");
+    assert.equal(report.runtime.verified, false);
+    assert.equal(report.runtime.reason, report.runtimeSelection.reason);
     const result = JSON.parse(execFileSync(fixture.binary, ["--headless", "--eval", "document.body.textContent"], {
       timeout: 15_000, encoding: "utf8",
     }));

@@ -278,6 +278,14 @@ impl BuildPlan {
                 "catalogVerified":self.selection.is_some(),
                 "applicationProfile":"full-compact",
             });
+            // Analysis runs before the template is read. Replace the planner's
+            // provisional choice with the identity of the image we actually seal.
+            let choice = &self.report["runtimeSelection"];
+            self.report["runtime"] = json!({
+                "requested":"full-compact", "parserRequired":true,
+                "selected":choice["variant"], "verified":choice["catalogVerified"],
+                "reason":choice["reason"], "cacheKey":choice["cacheKey"],
+            });
         }
         let mut sections = serde_json::Map::new();
         for (path, data) in self.artifacts.drain(..) {
