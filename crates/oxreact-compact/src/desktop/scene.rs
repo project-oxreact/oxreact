@@ -79,6 +79,15 @@ impl Document {
         size: Size,
         read: impl Fn(Readback) -> Result<CanvasPixels> + 'static,
     ) -> Result<(Self, Scene)> {
+        Self::open_with(pack, size, read, |_| {})
+    }
+
+    pub fn open_with(
+        pack: Arc<Pack>,
+        size: Size,
+        read: impl Fn(Readback) -> Result<CanvasPixels> + 'static,
+        configure: impl FnOnce(&oxreact_compact::bridge::Bridge),
+    ) -> Result<(Self, Scene)> {
         let mut resources = None;
         let doc = CompactDocument::open_configured(
             pack,
@@ -87,6 +96,7 @@ impl Document {
             size.scale,
             None,
             |bridge| {
+                configure(bridge);
                 let receiver = bridge
                     .take_receiver()
                     .ok_or("resource stream already in use")?;

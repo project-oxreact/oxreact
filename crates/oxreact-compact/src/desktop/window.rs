@@ -317,6 +317,7 @@ struct App {
     attributes: WindowAttributes,
     proxy: EventLoopProxy<Event>,
     native: Option<Native>,
+    first: bool,
     frames: Option<u32>,
     error: Option<String>,
     preference: AdapterPreference,
@@ -404,6 +405,12 @@ impl ApplicationHandler<Event> for App {
             Event::Frame(frame) => match native.present(*frame) {
                 Err(e) => self.fail(events, e),
                 Ok(true) => {
+                    if self.first {
+                        self.first = false;
+                        if self.frames.is_some() {
+                            eprintln!("oxreact-compact presented its first frame");
+                        }
+                    }
                     if let Some(remaining) = &mut self.frames {
                         *remaining -= 1;
                         if *remaining == 0 {
@@ -466,6 +473,7 @@ pub(super) fn run(
         attributes,
         proxy: events.create_proxy(),
         native: None,
+        first: true,
         frames,
         error: None,
         preference,

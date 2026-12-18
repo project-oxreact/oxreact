@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 default = ["developer-tools"]
-developer-tools = []
+developer-tools = ["dep:rustix"]
 
 [dependencies]
 oxreact-assets = { path = "../oxreact-assets" }
@@ -52,3 +52,6 @@ oxreact-bytecode = { path = "../oxreact-bytecode" }
 oxreact-cli = { path = "../oxreact-cli" }
 oxreact-bytecode = { path = "../oxreact-bytecode" }
 tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net", "process"], optional = true }

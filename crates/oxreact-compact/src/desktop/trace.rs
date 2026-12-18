@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Opt-in local validation. A trace has the same privileges as --eval.
 
+#[cfg(target_os = "linux")]
+mod control;
+
 use std::{
     cell::RefCell,
     fs::File,
@@ -64,6 +67,10 @@ pub(super) fn run(pack: Arc<Pack>, size: Size, options: Options) -> Result<()> {
         .name("compact-document".into())
         .stack_size(16 << 20)
         .spawn(move || {
+            #[cfg(target_os = "linux")]
+            if let Some(path) = options.control {
+                return control::run(&path, pack, size, options.adapter);
+            }
             let mut trace = Trace::open(pack, size, options.adapter, pixels)?;
             let result = trace.play(steps, options.screenshot.as_deref());
             trace.document.finish(result)
@@ -90,18 +97,33 @@ struct Trace {
 
 impl Trace {
     fn open(pack: Arc<Pack>, size: Size, adapter: AdapterPreference, pixels: bool) -> Result<Self> {
+        Self::open_with(pack, size, adapter, pixels, |_| {})
+    }
+
+    fn open_with(
+        pack: Arc<Pack>,
+        size: Size,
+        adapter: AdapterPreference,
+        pixels: bool,
+        configure: impl FnOnce(&oxreact_compact::bridge::Bridge),
+    ) -> Result<Self> {
         let init =
             move || pollster::block_on(StaticRenderer::headless_on(adapter)).map_err(message);
         let gpu = Rc::new(RefCell::new(pixels.then(init).transpose()?));
         let renderer = gpu.clone();
-        let (document, scene) = Document::open(pack, size, move |read| {
-            let mut gpu = renderer.try_borrow_mut().map_err(message)?;
-            let active = match gpu.as_mut() {
-                Some(renderer) => renderer,
-                None => gpu.insert(init()?),
-            };
-            read.execute(active)
-        })?;
+        let (document, scene) = Document::open_with(
+            pack,
+            size,
+            move |read| {
+                let mut gpu = renderer.try_borrow_mut().map_err(message)?;
+                let active = match gpu.as_mut() {
+                    Some(renderer) => renderer,
+                    None => gpu.insert(init()?),
+                };
+                read.execute(active)
+            },
+            configure,
+        )?;
         Ok(Self {
             document,
             scene,
@@ -221,12 +243,16 @@ impl Trace {
     }
 
     fn screenshot(&mut self, path: &Path) -> Result<()> {
+        let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.png(file)
+    }
+
+    fn png(&mut self, file: impl std::io::Write) -> Result<()> {
         let frame = self.scene.current()?;
         let mut renderer = self.gpu.borrow_mut();
         let gpu = renderer.as_mut().ok_or("missing readback renderer")?;
         let pixels = gpu.render_rgba(frame).map_err(message)?;
         let [width, height] = frame.viewport.device;
-        let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut encoder = png::Encoder::new(file, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);

@@ -36,6 +36,8 @@ struct Options {
     headless: bool,
     #[cfg(feature = "developer-tools")]
     trace: Option<PathBuf>,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    control: Option<PathBuf>,
     #[cfg(feature = "developer-tools")]
     screenshot: Option<PathBuf>,
     #[cfg(feature = "developer-tools")]
@@ -101,6 +103,10 @@ fn parse_developer(args: Vec<OsString>) -> Result<Command> {
             Some("--exit-after-first-frame") => options.frames = Some(1),
             Some("--exit-after-frames") => options.frames = Some(number(value()?)?),
             Some("--headless") => options.headless = true,
+            #[cfg(target_os = "linux")]
+            Some("--test-control") if options.control.is_none() => {
+                options.control = Some(value()?.into())
+            }
             Some("--trace") => options.trace = Some(value()?.into()),
             Some("--eval") => {
                 options.eval = Some(
@@ -118,6 +124,17 @@ fn parse_developer(args: Vec<OsString>) -> Result<Command> {
             }
             _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}")),
         }
+    }
+    #[cfg(target_os = "linux")]
+    if options.control.is_some()
+        && (!options.headless
+            || options.trace.is_some()
+            || options.eval.is_some()
+            || options.screenshot.is_some())
+    {
+        return Err(
+            "--test-control requires --headless and cannot be combined with batch commands".into(),
+        );
     }
     options.headless |=
         options.trace.is_some() || options.eval.is_some() || options.screenshot.is_some();
@@ -204,6 +221,8 @@ pub(super) fn run(policy: RuntimeHooks, args: impl Iterator<Item = OsString>) ->
         #[cfg(feature = "developer-tools")]
         Command::Help => {
             println!("{USAGE}");
+            #[cfg(target_os = "linux")]
+            println!("    --headless --test-control SOCKET");
             return Ok(());
         }
         Command::Run(options) => options,
@@ -258,6 +277,22 @@ mod tests {
 
     fn command(policy: RuntimeHooks, args: &[&str]) -> Result<Command> {
         parse(policy, args.iter().map(OsString::from))
+    }
+
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[test]
+    fn control_is_headless_exclusive_and_requires_developer_hooks() {
+        let args = ["--headless", "--test-control", "path"];
+        assert!(command(RuntimeHooks::Enabled, &args).is_ok());
+        assert!(command(RuntimeHooks::Disabled, &args).is_err());
+        assert!(command(RuntimeHooks::Template, &args[1..]).is_err());
+        assert!(
+            command(
+                RuntimeHooks::Enabled,
+                &["--headless", "--test-control", "path", "--eval", "1"]
+            )
+            .is_err()
+        );
     }
 
     #[test]

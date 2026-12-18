@@ -64,18 +64,97 @@ impl Input {
             .map_err(|_| format!("invalid {kind} dispatch result {result:?}"))
     }
 
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    pub fn inject(&mut self, doc: &CompactDocument, method: &str, p: &Value) -> Result<()> {
+        let bits = p["modifiers"].as_u64().unwrap_or(0);
+        self.modifiers = ModifiersState::empty();
+        self.modifiers.set(ModifiersState::SHIFT, bits & 1 != 0);
+        self.modifiers.set(ModifiersState::CONTROL, bits & 2 != 0);
+        self.modifiers.set(ModifiersState::ALT, bits & 4 != 0);
+        self.modifiers.set(ModifiersState::SUPER, bits & 8 != 0);
+        let kind = p["kind"].as_str().unwrap_or("");
+        let number = |key: &str| {
+            p[key]
+                .as_f64()
+                .ok_or_else(|| format!("missing number {key}"))
+        };
+        match method {
+            "input.pointer" => {
+                self.position = Point {
+                    x: number("x")? as f32,
+                    y: number("y")? as f32,
+                };
+                self.buttons =
+                    serde_json::from_value(p["buttons"].clone()).map_err(super::message)?;
+                let event = match kind {
+                    "move" => "pointermove",
+                    "down" => "pointerdown",
+                    "up" => "pointerup",
+                    "cancel" => "pointercancel",
+                    _ => return Err("invalid pointer event".into()),
+                };
+                let button = serde_json::from_value(p["button"].clone()).map_err(super::message)?;
+                self.pointer_with_count(doc, event, button, p["clickCount"].as_u64())?;
+            }
+            "input.wheel" => self.wheel(
+                doc,
+                Point {
+                    x: number("x")? as f32,
+                    y: number("y")? as f32,
+                },
+                [number("dx")?, number("dy")?],
+                DeltaMode::Pixel,
+            )?,
+            "input.key" => {
+                let event = match kind {
+                    "down" => "keydown",
+                    "up" => "keyup",
+                    _ => return Err("invalid key event".into()),
+                };
+                self.send(doc,event,NodeId::NONE,json!({"key":p["key"],"code":p["code"],"location":0,"repeat":false,"isComposing":self.composing}))?;
+            }
+            "input.ime" => {
+                let text = p["text"].as_str().unwrap_or_default().to_owned();
+                let ime = match kind {
+                    "preedit" => Ime::Preedit(
+                        text,
+                        serde_json::from_value(p["cursor"].clone()).map_err(super::message)?,
+                    ),
+                    "commit" => Ime::Commit(text),
+                    "end" => Ime::Disabled,
+                    _ => return Err("invalid ime event".into()),
+                };
+                self.window(doc, WindowEvent::Ime(ime), 1.0)?;
+            }
+            _ => return Err("unsupported input".into()),
+        }
+        Ok(())
+    }
+
     fn pointer(&mut self, doc: &CompactDocument, kind: &str, button: i16) -> Result<NodeId> {
+        self.pointer_with_count(doc, kind, button, None)
+    }
+    fn pointer_with_count(
+        &mut self,
+        doc: &CompactDocument,
+        kind: &str,
+        button: i16,
+        count: Option<u64>,
+    ) -> Result<NodeId> {
         let point = self.position;
         let target = self
             .hits
             .latest()
             .and_then(|snapshot| oxreact_paint::hit_test(&snapshot, point))
             .map_or(NodeId::NONE, |hit| hit.target);
-        let fields = json!({
+        let mut fields = json!({
             "x":point.x, "y":point.y, "button":button, "buttons":self.buttons,
             "pointerId":1, "pointerType":"mouse", "isPrimary":true, "samples":[],
             "pressure":if self.buttons == 0 {0.0} else {0.5}, "boundaryUpdate":false,
         });
+        if let Some(n) = count {
+            fields["clickCount"] = n.into()
+        }
         self.send(doc, kind, target, fields)?;
         Ok(target)
     }
