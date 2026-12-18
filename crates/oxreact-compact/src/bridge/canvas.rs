@@ -26,6 +26,19 @@ impl Bridge {
 }
 
 pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> JsResult<()> {
+    host.set(
+        "prepareImageBitmap",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, pixels: TypedArray<'js, u8>, request: String| {
+                let bytes = super::copy_bytes(&pixels)?;
+                value(
+                    &ctx,
+                    json!(oxreact_assets::prepare_image_bitmap(bytes, &request)),
+                )
+            },
+        )?,
+    )?;
     let b = bridge.clone();
     host.set(
         "cssParseColor",

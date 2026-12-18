@@ -2,9 +2,11 @@
 //! Read-only views of asset packs and their initial documents.
 
 mod avif;
+mod bitmap;
 mod document;
 mod pack;
 
+pub use bitmap::prepare_image_bitmap;
 pub use bytes::Bytes as AssetBytes;
 pub use document::{InitialDocument, Script};
 pub use oxreact_types::pack::{QuirksMode, ScriptKind};

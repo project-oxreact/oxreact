@@ -474,3 +474,28 @@ fn legacy_regexp_properties_follow_successful_matches_in_one_realm() {
     other.eval("/(other)/.exec('other')").unwrap();
     assert_eq!(read(&d, "RegExp.$1"), json!("M"));
 }
+
+#[test]
+fn bitmap_snapshot_is_readable_after_the_source_changes() {
+    let d = CompactDocument::open(fixture(None), 320, 240, 1.0).unwrap();
+    d.eval(
+        r#"
+        globalThis.outcome = null;
+        const source = new ImageData(2, 1);
+        source.data.set([255,0,0,255,0,255,0,255]);
+        createImageBitmap(source, { resizeWidth: 4 }).then(
+            bitmap => { outcome = [bitmap.width,bitmap.height]; bitmap.close(); },
+            e => {outcome = String(e)}
+        );
+        source.data.fill(0);
+    "#,
+    )
+    .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while read(&d, "outcome").is_null() && std::time::Instant::now() < until {
+        d.frame().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(read(&d, "outcome"), json!([4, 2]));
+    d.shutdown().unwrap();
+}

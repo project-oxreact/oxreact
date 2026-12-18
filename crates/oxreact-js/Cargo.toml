@@ -16,7 +16,6 @@ oxreact-native = { version = "=0.6.1", path = "../oxreact-native", default-featu
 base64 = "0.22"
 encoding_rs = "0.8"
 futures-util = { version = "0.3", features = ["sink"] }
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
 ring = "0.17"
 oxreact-assets = { version = "=0.6.1", path = "../oxreact-assets" }
 oxreact-journal.workspace = true
