@@ -284,7 +284,10 @@ function toStringSequence(value: unknown): string[] {
 const constructProbe = { construct: () => ({}) };
 function isConstructor(value: Function): boolean {
   try {
-    new (new Proxy(value, constructProbe) as new () => object)();
+    // Keep the two constructions separate. TypeScript strips the grouping
+    // from a nested new expression, which QuickJS-ng 0.18 then misparses.
+    const Probe = new Proxy(value, constructProbe) as new () => object;
+    new Probe();
     return true;
   } catch {
     return false;
