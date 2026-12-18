@@ -6,6 +6,10 @@
 mod batch;
 mod decoder;
 mod tap;
+/// UIIR shadow matching (roadmap M6). Off unless the `uiir` feature is
+/// enabled and a caller opts in with [`uiir::ShadowMode::Compare`].
+#[cfg(feature = "uiir")]
+pub mod uiir;
 mod writer;
 
 pub use batch::{BatchError, StringTable, StringTableError, Utf16};

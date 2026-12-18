@@ -12,5 +12,18 @@ publish.workspace = true
 oxreact-types.workspace = true
 crc32fast = "1.5"
 
+[features]
+# UIIR shadow matching (roadmap M6). Experimental; needs `pub mod uiir` in
+# oxreact-types. Never enabled by default.
+uiir = []
+
+[[example]]
+name = "uiir_shadow"
+required-features = ["uiir"]
+
+[[test]]
+name = "uiir"
+required-features = ["uiir"]
+
 [lints]
 workspace = true

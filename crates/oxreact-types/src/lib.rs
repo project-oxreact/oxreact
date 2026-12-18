@@ -17,6 +17,7 @@ pub mod native;
 pub mod pack;
 pub mod render;
 pub mod scroll;
+pub mod uiir;
 
 pub use geometry::{Point, Rect, Size};
 pub use id::{DocumentId, DocumentNode, NodeId};
