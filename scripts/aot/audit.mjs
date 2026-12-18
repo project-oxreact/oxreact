@@ -1,0 +1,878 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// V8 exclusion auditor for M2-M8 candidate runtimes (oxreact-compact and
+// feature variants). It inspects evidence only: Cargo metadata for the actual
+// Rust dependency graph, static binary imports/markers, a matching linker map,
+// and a complete runtime load trace that includes helper processes and every
+// loaded module. Missing, malformed or inconsistent evidence fails closed.
+//
+// Usage:
+//   node scripts/aot/audit.mjs --package oxreact-compact \
+//     --binary target/dist/oxreact-compact \
+//     --metadata target/aot/metadata.json \
+//     --map target/aot/compact.map \
+//     --trace target/aot/trace.json \
+//     --milestone M2 [--target <triple>] [--json] [--out report.json]
+
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+import {
+  AuditInputError,
+  canonicalPath,
+  inspectBinaryFile,
+  parseCargoMetadata,
+  parseLinkMap,
+  parseRuntimeTrace,
+  sameFilePath,
+  TRACE_SCHEMA,
+} from "./audit-parse.mjs";
+
+export const AUDIT_SCHEMA = "oxreact-v8-exclusion-audit/1";
+export const MILESTONES = Object.freeze(["M2", "M3", "M4", "M5", "M6", "M7", "M8"]);
+export const DEFAULT_PACKAGE = "oxreact-compact";
+export const DEFAULT_MILESTONE = "M2";
+
+// Every M2-M8 gate carries the V8 exclusion requirement forward: the actual
+// Rust graph, static binary imports/markers, a matching link map, and a
+// complete runtime load trace (including helper processes) must all be present
+// and clean. Later milestones add their own evidence outside this auditor.
+export const REQUIRED_EVIDENCE = Object.freeze({
+  rustGraph: true,
+  imports: true,
+  linkMap: true,
+  runtimeTrace: true,
+  helpers: true,
+});
+
+class UsageError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "UsageError";
+  }
+}
+
+export function normalizeMilestone(value = DEFAULT_MILESTONE) {
+  const normalized = String(value).trim().toUpperCase();
+  if (!MILESTONES.includes(normalized)) {
+    throw new UsageError(`unsupported milestone ${value}; expected one of ${MILESTONES.join(", ")}`);
+  }
+  return normalized;
+}
+
+function recordMissing(report, layer, message) {
+  report.missingEvidence.push({ layer, message });
+}
+
+function recordError(report, layer, error) {
+  const code = error instanceof AuditInputError ? error.code : "invalid-evidence";
+  if (code === "missing-file") {
+    recordMissing(report, layer, error.message);
+    return;
+  }
+  report.errors.push({ layer, code, message: error.message ?? String(error) });
+}
+
+function recordViolation(report, layer, kind, message, details = {}) {
+  report.violations.push({ layer, kind, message, ...(Object.keys(details).length ? { details } : {}) });
+}
+
+function normalizePathForReport(value) {
+  return value ? path.resolve(value) : null;
+}
+
+function makeCachedInspector() {
+  const cache = new Map();
+  return {
+    inspect(filePath) {
+      const key = canonicalPath(filePath);
+      if (cache.has(key)) return cache.get(key);
+      const result = inspectBinaryFile(filePath);
+      cache.set(key, result);
+      return result;
+    },
+    get(filePath) {
+      return cache.get(canonicalPath(filePath)) ?? null;
+    },
+    clear() {
+      cache.clear();
+    },
+  };
+}
+
+function forbiddenDataExecutable(filePath) {
+  return /\.(?:so|dll|dylib|exe|sys|lib|a|tbd)(?:\.[0-9]+)*$/i.test(path.basename(filePath));
+}
+
+function fileHasExecutableMagic(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const magic = Buffer.alloc(4);
+    const read = fs.readSync(fd, magic, 0, 4, 0);
+    if (read >= 4 && magic[0] === 0x7f && magic[1] === 0x45 && magic[2] === 0x4c && magic[3] === 0x46) return true;
+    if (read >= 2 && magic[0] === 0x4d && magic[1] === 0x5a) return true;
+    if (read >= 4) {
+      const key = magic.toString("hex");
+      if (new Set(["cefaedfe", "feedface", "cffaedfe", "feedfacf", "cafebabe", "bebafeca", "cafebabf", "bfbafeca"]).has(key)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function auditTrace(trace, options, mainBinary, inspector) {
+  const result = {
+    violations: [],
+    errors: [],
+    missing: [],
+    evidence: null,
+  };
+  const addViolation = (kind, message, details = {}) => {
+    result.violations.push({ layer: "runtimeTrace", kind, message, ...(Object.keys(details).length ? { details } : {}) });
+  };
+  const addError = (error) => {
+    const code = error instanceof AuditInputError ? error.code : "invalid-evidence";
+    if (code === "missing-file") {
+      result.missing.push({ layer: "runtimeTrace", message: error.message });
+    } else {
+      result.errors.push({ layer: "runtimeTrace", code, message: error.message ?? String(error) });
+    }
+  };
+
+  const uniqueModules = new Map();
+  const violationKeys = new Set();
+  const auditModule = (filePath, kind, context) => {
+    const key = canonicalPath(filePath);
+    const cacheKey = `${kind === "data" ? "data" : "module"}:${key}`;
+    if (uniqueModules.has(cacheKey)) {
+      return uniqueModules.get(cacheKey);
+    }
+    if (kind === "data") {
+      let stat;
+      try {
+        stat = fs.statSync(filePath);
+      } catch (error) {
+        addError(
+          new AuditInputError(
+            `missing runtime trace data file ${filePath}: ${error.message}`,
+            error?.code === "ENOENT" ? "missing-file" : "unreadable-evidence",
+          ),
+        );
+        const record = {
+          path: filePath,
+          resolvedPath: key,
+          kind: "data",
+          status: "invalid",
+          skipped: true,
+          v8Detected: false,
+          error: `cannot stat data file: ${error.message}`,
+        };
+        uniqueModules.set(cacheKey, record);
+        return record;
+      }
+      if (!stat.isFile()) {
+        addError(new AuditInputError(`runtime trace data path is not a regular file: ${filePath}`));
+        const record = {
+          path: filePath,
+          resolvedPath: key,
+          kind: "data",
+          status: "invalid",
+          skipped: true,
+          v8Detected: false,
+          error: "not a regular file",
+        };
+        uniqueModules.set(cacheKey, record);
+        return record;
+      }
+      if (forbiddenDataExecutable(filePath) || fileHasExecutableMagic(filePath)) {
+        const violationKey = `data-executable:${key}`;
+        if (!violationKeys.has(violationKey)) {
+          violationKeys.add(violationKey);
+          addViolation(
+            "loaded-data-is-executable",
+            `trace declares executable/library ${filePath} as data in ${context} (fail closed)`,
+            { path: filePath, pid: context.pid, role: context.role },
+          );
+        }
+        const record = {
+          path: filePath,
+          resolvedPath: key,
+          kind: "data",
+          status: "invalid",
+          skipped: true,
+          v8Detected: false,
+        };
+        uniqueModules.set(cacheKey, record);
+        return record;
+      }
+      const record = {
+        path: filePath,
+        resolvedPath: key,
+        kind: "data",
+        status: "pass",
+        skipped: true,
+        v8Detected: false,
+      };
+      uniqueModules.set(cacheKey, record);
+      return record;
+    }
+    try {
+      const audit = inspector.inspect(filePath);
+      const record = {
+        path: filePath,
+        resolvedPath: key,
+        kind,
+        status: audit.v8Detected ? "fail" : "pass",
+        skipped: false,
+        format: audit.format,
+        architecture: audit.architecture,
+        stripped: audit.stripped,
+        sizeBytes: audit.sizeBytes,
+        sha256: audit.sha256,
+        v8Detected: audit.v8Detected,
+        findings: audit.v8Findings.slice(0, 16).map((finding) => {
+          const copy = { ...finding };
+          if (typeof copy.context === "string") copy.context = copy.context.slice(0, 120);
+          return copy;
+        }),
+        imports: {
+          v8Libraries: audit.imports.v8Libraries.slice(0, 8),
+          v8Symbols: audit.imports.v8Symbols.slice(0, 8),
+        },
+        markerScan: {
+          complete: audit.markerScan.complete,
+          bytesScanned: audit.markerScan.bytesScanned,
+          findings: audit.markerScan.findings.slice(0, 8),
+        },
+      };
+      uniqueModules.set(cacheKey, record);
+      if (record.v8Detected) {
+        for (const finding of audit.v8Findings.slice(0, 8)) {
+          const findingKey = `${key}:${finding.source}:${finding.marker ?? finding.name ?? finding.reason ?? ""}`;
+          if (violationKeys.has(findingKey)) continue;
+          violationKeys.add(findingKey);
+          const detail =
+            finding.source === "binary-marker"
+              ? `${finding.marker} at offset ${finding.offset}`
+              : finding.source === "import-library"
+                ? `${finding.name} (${finding.reason})`
+                : `${finding.name} (${finding.reason})`;
+          addViolation(
+            `v8-${finding.source}`,
+            `V8 ${finding.source} detected in ${context.role} module ${filePath}: ${detail}`,
+            {
+              processPid: context.pid,
+              processRole: context.role,
+              path: filePath,
+              ...finding,
+            },
+          );
+        }
+      }
+      return record;
+    } catch (error) {
+      addError(error);
+      const record = {
+        path: filePath,
+        resolvedPath: key,
+        kind,
+        status: "invalid",
+        skipped: false,
+        v8Detected: false,
+        error: error.message ?? String(error),
+      };
+      uniqueModules.set(cacheKey, record);
+      return record;
+    }
+  };
+
+  const rootProcess = trace.rootProcess;
+  let mainExeMatched = null;
+  if (mainBinary) {
+    const pathMatches = sameFilePath(rootProcess.resolvedExe, options.binary);
+    const traceDigest = rootProcess.sha256 ? rootProcess.sha256.toLowerCase() : null;
+    const binaryDigest = mainBinary.sha256 ? mainBinary.sha256.toLowerCase() : null;
+    const digestMatches = traceDigest && binaryDigest ? traceDigest === binaryDigest : false;
+    if (traceDigest && binaryDigest && !digestMatches) {
+      addViolation(
+        "trace-digest-mismatch",
+        `main process digest ${traceDigest} in trace does not match audited binary digest ${binaryDigest}`,
+        { tracePath: rootProcess.resolvedExe, binaryPath: normalizePathForReport(options.binary) },
+      );
+      mainExeMatched = false;
+    } else if (!pathMatches && !digestMatches) {
+      addViolation(
+        "trace-main-mismatch",
+        `trace root executable ${rootProcess.resolvedExe} does not match audited binary ${path.resolve(options.binary)}`,
+        { tracePath: rootProcess.resolvedExe, binaryPath: normalizePathForReport(options.binary) },
+      );
+      mainExeMatched = false;
+    } else {
+      mainExeMatched = true;
+    }
+  }
+
+  const processes = [];
+  const modules = [];
+  let modulesSkippedData = 0;
+  let dataExecutableInvalid = false;
+
+  const processRecords = new Map();
+  for (const proc of trace.processes) {
+    const role = proc.pid === trace.rootPid ? "main" : proc.role;
+    const exeAudit = auditModule(proc.resolvedExe, "executable", {
+      pid: proc.pid,
+      role,
+      source: "process-exe",
+    });
+    let loadedStatus = "pass";
+    const loaded = [];
+    for (const entry of proc.loaded) {
+      if (entry.kind === "data") {
+        const dataRecord = auditModule(entry.resolvedPath, "data", {
+          pid: proc.pid,
+          role,
+          source: "loaded",
+        });
+        modulesSkippedData++;
+        if (dataRecord.status !== "pass") {
+          loadedStatus = "fail";
+          dataExecutableInvalid = true;
+        }
+        loaded.push({ path: entry.path, resolvedPath: entry.resolvedPath, kind: "data", status: dataRecord.status });
+        continue;
+      }
+      const record = auditModule(entry.resolvedPath, entry.kind, {
+        pid: proc.pid,
+        role,
+        source: "loaded",
+      });
+      if (record.status !== "pass") loadedStatus = "fail";
+      if (entry.sha256 && record.sha256 && entry.sha256.toLowerCase() !== record.sha256.toLowerCase()) {
+        addViolation(
+          "trace-module-digest-mismatch",
+          `loaded module digest in trace for ${entry.path} does not match inspected file`,
+          { path: entry.path, traceDigest: entry.sha256, actualDigest: record.sha256 },
+        );
+        loadedStatus = "fail";
+      }
+      loaded.push({
+        path: entry.path,
+        resolvedPath: entry.resolvedPath,
+        kind: entry.kind,
+        status: record.status,
+        format: record.format ?? null,
+        v8Detected: record.v8Detected === true,
+      });
+    }
+    const processRecord = {
+      pid: proc.pid,
+      ppid: proc.ppid,
+      role,
+      state: proc.state,
+      exe: proc.exe,
+      resolvedExe: proc.resolvedExe,
+      loadedComplete: true,
+      loadedCount: proc.loaded.length,
+      loadedSkippedData: proc.loaded.filter((entry) => entry.kind === "data").length,
+      exeStatus: exeAudit.status,
+      exeV8Detected: exeAudit.v8Detected === true,
+      loadedStatus,
+      argv: proc.argv,
+      sha256: proc.sha256,
+    };
+    processRecords.set(proc.pid, processRecord);
+    processes.push(processRecord);
+  }
+  for (const moduleRecord of uniqueModules.values()) {
+    modules.push(moduleRecord);
+  }
+  modules.sort((a, b) => a.resolvedPath.localeCompare(b.resolvedPath));
+
+  const helpers = processes.filter((proc) => proc.role === "helper");
+  const anyV8 =
+    processes.some((proc) => proc.exeV8Detected) ||
+    modules.some((moduleRecord) => moduleRecord.v8Detected);
+  const anyFailure =
+    anyV8 ||
+    mainExeMatched === false ||
+    dataExecutableInvalid ||
+    processes.some((proc) => proc.exeStatus !== "pass" || proc.loadedStatus !== "pass") ||
+    modules.some((moduleRecord) => moduleRecord.status !== "pass") ||
+    result.violations.length > 0 ||
+    result.errors.length > 0 ||
+    result.missing.length > 0;
+
+  result.evidence = {
+    provided: true,
+    status: anyFailure ? "fail" : "pass",
+    path: normalizePathForReport(options.trace),
+    schema: trace.schema,
+    platform: trace.platform,
+    complete: trace.complete,
+    rootPid: trace.rootPid,
+    mainExeMatched,
+    processes,
+    helpers,
+    helperCount: helpers.length,
+    modules,
+    modulesSkippedData,
+    v8Detected: anyV8,
+  };
+  return result;
+}
+
+export function runAudit(options = {}) {
+  const milestone = normalizeMilestone(options.milestone ?? DEFAULT_MILESTONE);
+  const packageName = options.packageName ?? options.package ?? DEFAULT_PACKAGE;
+  const binaryPath = options.binary ?? null;
+  const metadataPath = options.metadata ?? options.cargoMetadata ?? null;
+  const linkMapPath = options.linkMap ?? options.map ?? null;
+  const tracePath = options.trace ?? options.runtimeTrace ?? null;
+  const target = options.target ?? null;
+
+  if (typeof packageName !== "string" || !packageName.trim()) {
+    throw new UsageError("package name must be a non-empty string");
+  }
+
+  const report = {
+    schema: AUDIT_SCHEMA,
+    milestone,
+    package: packageName,
+    target,
+    verdict: "fail",
+    passed: false,
+    requiredEvidence: { ...REQUIRED_EVIDENCE },
+    evidence: {},
+    violations: [],
+    missingEvidence: [],
+    errors: [],
+    summary: {},
+  };
+  const inspector = makeCachedInspector();
+
+  // 1. Actual Rust dependency graph.
+  let graph = null;
+  if (!metadataPath) {
+    report.evidence.rustGraph = { provided: false, status: "missing" };
+    recordMissing(report, "rustGraph", "cargo metadata not provided (--metadata)");
+  } else {
+    try {
+      graph = parseCargoMetadata(metadataPath, packageName);
+      report.evidence.rustGraph = {
+        provided: true,
+        status: graph.v8Detected ? "fail" : "pass",
+        path: normalizePathForReport(metadataPath),
+        ...graph,
+      };
+      for (const crate of graph.v8Crates) {
+        recordViolation(
+          report,
+          "rustGraph",
+          "v8-crate",
+          `resolved Rust graph reaches V8 crate ${crate.name}@${crate.version ?? "?"} via ${crate.chain.join(" -> ")}`,
+          crate,
+        );
+      }
+      for (const source of graph.v8Sources) {
+        recordViolation(
+          report,
+          "rustGraph",
+          "v8-source",
+          `resolved Rust package ${source.name} comes from a rusty_v8 source tree: ${source.path}`,
+          source,
+        );
+      }
+    } catch (error) {
+      report.evidence.rustGraph = {
+        provided: true,
+        status: error instanceof AuditInputError && error.code === "missing-file" ? "missing" : "invalid",
+        path: normalizePathForReport(metadataPath),
+        error: error.message ?? String(error),
+      };
+      recordError(report, "rustGraph", error);
+    }
+  }
+
+  // 2. Binary marker scan and import table. The binary is never executed.
+  let mainBinary = null;
+  if (!binaryPath) {
+    report.evidence.binary = { provided: false, status: "missing" };
+    report.evidence.imports = { provided: false, status: "missing" };
+    recordMissing(report, "imports", "binary artifact not provided (--binary)");
+  } else {
+    try {
+      mainBinary = inspector.inspect(binaryPath);
+      const markerFail = mainBinary.markerScan.findings.length > 0;
+      const importFail =
+        mainBinary.imports.v8Libraries.length > 0 || mainBinary.imports.v8Symbols.length > 0;
+      report.evidence.binary = {
+        provided: true,
+        status: markerFail ? "fail" : "pass",
+        path: normalizePathForReport(binaryPath),
+        format: mainBinary.format,
+        architecture: mainBinary.architecture,
+        bits: mainBinary.bits,
+        endian: mainBinary.endian,
+        stripped: mainBinary.stripped,
+        sizeBytes: mainBinary.sizeBytes,
+        sha256: mainBinary.sha256,
+        markerScan: mainBinary.markerScan,
+        v8Detected: markerFail,
+        error: null,
+      };
+      report.evidence.imports = {
+        provided: true,
+        status: importFail ? "fail" : "pass",
+        path: normalizePathForReport(binaryPath),
+        format: mainBinary.format,
+        libraries: mainBinary.imports.libraries,
+        symbolsScanned: mainBinary.imports.symbolsScanned,
+        v8Libraries: mainBinary.imports.v8Libraries,
+        v8Symbols: mainBinary.imports.v8Symbols,
+        v8Detected: importFail,
+        error: null,
+      };
+      for (const finding of mainBinary.markerScan.findings) {
+        recordViolation(
+          report,
+          "binary",
+          "v8-binary-marker",
+          `V8 marker ${finding.marker} found in binary at offset ${finding.offset}`,
+          finding,
+        );
+      }
+      for (const entry of mainBinary.imports.v8Libraries) {
+        recordViolation(
+          report,
+          "imports",
+          "v8-import-library",
+          `binary imports V8-bearing library ${entry.name} (${entry.reason})`,
+          entry,
+        );
+      }
+      for (const entry of mainBinary.imports.v8Symbols) {
+        recordViolation(
+          report,
+          "imports",
+          "v8-import-symbol",
+          `binary imports V8 symbol ${entry.name} (${entry.reason})`,
+          entry,
+        );
+      }
+    } catch (error) {
+      const status = error instanceof AuditInputError && error.code === "missing-file" ? "missing" : "invalid";
+      report.evidence.binary = {
+        provided: true,
+        status,
+        path: normalizePathForReport(binaryPath),
+        error: error.message ?? String(error),
+      };
+      report.evidence.imports = {
+        provided: true,
+        status,
+        path: normalizePathForReport(binaryPath),
+        error: error.message ?? String(error),
+      };
+      recordError(report, "imports", error);
+    }
+  }
+
+  // 3. Linker map.
+  if (!linkMapPath) {
+    report.evidence.linkMap = { provided: false, status: "missing" };
+    recordMissing(report, "linkMap", "linker map not provided (--map/--link-map)");
+  } else {
+    try {
+      const mapResult = parseLinkMap(linkMapPath);
+      report.evidence.linkMap = {
+        provided: true,
+        status: mapResult.v8Detected ? "fail" : "pass",
+        path: normalizePathForReport(linkMapPath),
+        ...mapResult,
+        error: null,
+      };
+      for (const finding of mapResult.findings) {
+        recordViolation(
+          report,
+          "linkMap",
+          `v8-${finding.kind}`,
+          `link map line ${finding.line} contains V8 ${finding.kind === "map-input" ? "input" : "symbol"}: ${finding.match}`,
+          { line: finding.line, kind: finding.kind, match: finding.match, lineText: finding.lineText },
+        );
+      }
+    } catch (error) {
+      report.evidence.linkMap = {
+        provided: true,
+        status: error instanceof AuditInputError && error.code === "missing-file" ? "missing" : "invalid",
+        path: normalizePathForReport(linkMapPath),
+        error: error.message ?? String(error),
+      };
+      recordError(report, "linkMap", error);
+    }
+  }
+
+  // 4. Complete runtime load trace, including helper processes and modules.
+  if (!tracePath) {
+    report.evidence.runtimeTrace = { provided: false, status: "missing" };
+    recordMissing(report, "runtimeTrace", "runtime load trace not provided (--trace)");
+  } else {
+    try {
+      const trace = parseRuntimeTrace(tracePath);
+      const traceResult = auditTrace(trace, { binary: binaryPath, trace: tracePath }, mainBinary, inspector);
+      report.evidence.runtimeTrace = traceResult.evidence;
+      report.violations.push(...traceResult.violations);
+      report.errors.push(...traceResult.errors);
+      report.missingEvidence.push(...traceResult.missing);
+    } catch (error) {
+      report.evidence.runtimeTrace = {
+        provided: true,
+        status: error instanceof AuditInputError && error.code === "missing-file" ? "missing" : "invalid",
+        path: normalizePathForReport(tracePath),
+        error: error.message ?? String(error),
+        schema: TRACE_SCHEMA,
+      };
+      recordError(report, "runtimeTrace", error);
+    }
+  }
+
+  const layerStatus = {
+    rustGraph: report.evidence.rustGraph?.status ?? "missing",
+    binary: report.evidence.binary?.status ?? "missing",
+    imports: report.evidence.imports?.status ?? "missing",
+    linkMap: report.evidence.linkMap?.status ?? "missing",
+    runtimeTrace: report.evidence.runtimeTrace?.status ?? "missing",
+  };
+  const requiredLayers = ["rustGraph", "imports", "linkMap", "runtimeTrace"];
+  const allRequiredPass =
+    requiredLayers.every((layer) => layerStatus[layer] === "pass") &&
+    layerStatus.binary !== "fail" &&
+    layerStatus.binary !== "invalid" &&
+    layerStatus.binary !== "missing";
+  const passed =
+    allRequiredPass &&
+    report.missingEvidence.length === 0 &&
+    report.violations.length === 0 &&
+    report.errors.length === 0;
+  report.passed = passed;
+  report.verdict = passed ? "pass" : "fail";
+
+  const traceEvidence = report.evidence.runtimeTrace;
+  const v8Findings =
+    report.violations.filter((violation) => violation.kind.startsWith("v8-")).length;
+  report.summary = {
+    layerStatus,
+    checkedPackages: graph ? graph.reachableCount : 0,
+    checkedProcesses: Array.isArray(traceEvidence?.processes) ? traceEvidence.processes.length : 0,
+    helperProcesses: Array.isArray(traceEvidence?.helpers) ? traceEvidence.helpers.length : 0,
+    checkedModules: Array.isArray(traceEvidence?.modules) ? traceEvidence.modules.length : 0,
+    v8Findings,
+    missingEvidence: report.missingEvidence.length,
+    errors: report.errors.length,
+    violations: report.violations.length,
+  };
+  return report;
+}
+
+export function formatHumanReport(report) {
+  const lines = [];
+  lines.push(`V8 exclusion audit (${report.milestone}) for ${report.package}: ${report.verdict.toUpperCase()}`);
+  if (report.target) lines.push(`target: ${report.target}`);
+  for (const layer of ["rustGraph", "binary", "imports", "linkMap", "runtimeTrace"]) {
+    const section = report.evidence[layer];
+    let detail = "";
+    if (layer === "rustGraph" && section?.provided && section.status !== "missing" && section.status !== "invalid") {
+      detail = ` (${section.reachableCount} packages)`;
+    } else if (layer === "binary" && section?.provided && section.format) {
+      detail = ` (${section.format}${section.stripped ? ", stripped" : ""}${section.sizeBytes !== undefined ? `, ${section.sizeBytes} bytes` : ""})`;
+    } else if (layer === "imports" && section?.provided && Array.isArray(section.libraries)) {
+      detail = ` (${section.libraries.length} libraries)`;
+    } else if (layer === "runtimeTrace" && section?.provided && Array.isArray(section.processes)) {
+      detail = ` (${section.processes.length} processes, ${section.helperCount ?? 0} helpers, ${section.modules?.length ?? 0} modules)`;
+    }
+    const status = String(section?.status ?? "missing").toUpperCase();
+    lines.push(`  ${layer}: ${status}${detail}${section?.error ? ` — ${section.error}` : ""}`);
+  }
+  if (report.missingEvidence.length > 0) {
+    lines.push("Missing evidence:");
+    for (const item of report.missingEvidence) lines.push(`  - [${item.layer}] ${item.message}`);
+  }
+  if (report.errors.length > 0) {
+    lines.push("Errors:");
+    for (const item of report.errors) lines.push(`  - [${item.layer}] ${item.code}: ${item.message}`);
+  }
+  if (report.violations.length > 0) {
+    lines.push("V8 exclusion violations:");
+    for (const item of report.violations) lines.push(`  - [${item.layer}] ${item.kind}: ${item.message}`);
+  }
+  return lines.join("\n");
+}
+
+function parseArgs(argv) {
+  const options = {
+    packageName: DEFAULT_PACKAGE,
+    milestone: DEFAULT_MILESTONE,
+    target: null,
+    binary: null,
+    metadata: null,
+    linkMap: null,
+    trace: null,
+    out: null,
+    json: false,
+    help: false,
+  };
+  const takeValue = (index, arg, inlineValue) => {
+    if (inlineValue !== undefined) return [inlineValue, index];
+    if (index + 1 >= argv.length) throw new UsageError(`missing value for ${arg}`);
+    return [argv[index + 1], index + 1];
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg.startsWith("-") || arg === "-") throw new UsageError(`unexpected argument: ${arg}`);
+    const eq = arg.indexOf("=");
+    const flag = eq === -1 ? arg : arg.slice(0, eq);
+    const inlineValue = eq === -1 ? undefined : arg.slice(eq + 1);
+    switch (flag) {
+      case "--help":
+      case "-h":
+        options.help = true;
+        break;
+      case "--json":
+        options.json = true;
+        break;
+      case "--package": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.packageName = value;
+        i = next;
+        break;
+      }
+      case "--milestone": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.milestone = value;
+        i = next;
+        break;
+      }
+      case "--target": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.target = value;
+        i = next;
+        break;
+      }
+      case "--binary": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.binary = value;
+        i = next;
+        break;
+      }
+      case "--metadata":
+      case "--cargo-metadata": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.metadata = value;
+        i = next;
+        break;
+      }
+      case "--map":
+      case "--link-map":
+      case "--linkmap": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.linkMap = value;
+        i = next;
+        break;
+      }
+      case "--trace":
+      case "--runtime-trace": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.trace = value;
+        i = next;
+        break;
+      }
+      case "--out": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.out = value;
+        i = next;
+        break;
+      }
+      default:
+        throw new UsageError(`unknown option: ${flag}`);
+    }
+  }
+  return options;
+}
+
+function usageText() {
+  return `Usage: node scripts/aot/audit.mjs [options]
+
+V8 exclusion audit for Oxreact M2-M8 candidate runtimes (oxreact-compact).
+
+Options:
+  --package <name>     Cargo package to audit (default: ${DEFAULT_PACKAGE})
+  --binary <path>      Candidate executable or runtime to inspect statically
+  --metadata <path>    JSON from: cargo metadata --format-version 1 --locked
+  --map <path>         Linker map matching the audited binary (alias: --link-map)
+  --trace <path>       Complete normalized runtime load trace JSON (schema ${TRACE_SCHEMA})
+  --milestone <M2-M8>  Milestone gate being checked (default: ${DEFAULT_MILESTONE})
+  --target <triple>    Optional target triple recorded in the report
+  --json               Print the JSON report to stdout
+  --out <path>         Write the JSON report to <path>
+  -h, --help           Show this help
+
+Exit codes: 0 pass, 1 V8 exclusion failure (including missing/invalid evidence), 2 usage error.`;
+}
+
+function writeReportOut(outPath, report) {
+  const resolved = path.resolve(outPath);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  fs.writeFileSync(resolved, `${JSON.stringify(report, null, 2)}\n`);
+}
+
+function main(argv = process.argv.slice(2)) {
+  let options;
+  try {
+    options = parseArgs(argv);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      console.error(`audit: ${error.message}`);
+      console.error("Run node scripts/aot/audit.mjs --help for usage.");
+      return 2;
+    }
+    throw error;
+  }
+  if (options.help) {
+    console.log(usageText());
+    return 0;
+  }
+  let report;
+  try {
+    report = runAudit(options);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      console.error(`audit: ${error.message}`);
+      return 2;
+    }
+    throw error;
+  }
+  if (options.out) writeReportOut(options.out, report);
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    console.log(formatHumanReport(report));
+  }
+  return report.passed ? 0 : 1;
+}
+
+const isDirectRun =
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectRun) {
+  process.exitCode = main();
+}
+
+export { UsageError };
