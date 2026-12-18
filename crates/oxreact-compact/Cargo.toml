@@ -49,6 +49,7 @@ fixed_decimal = "=0.7.3"
 oxreact-bytecode = { path = "../oxreact-bytecode" }
 
 [dev-dependencies]
+oxreact-compiler = { path = "../oxreact-compiler" }
 oxreact-cli = { path = "../oxreact-cli" }
 oxreact-bytecode = { path = "../oxreact-bytecode" }
 tempfile = "3"

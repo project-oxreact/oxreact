@@ -4163,6 +4163,7 @@ dependencies = [
  "oxreact-assets",
  "oxreact-bytecode",
  "oxreact-cli",
+ "oxreact-compiler",
  "oxreact-compositor",
  "oxreact-gpu",
  "oxreact-journal",

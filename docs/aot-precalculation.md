@@ -224,3 +224,14 @@ Clippy passes with `-D warnings`.
   Node. The values folded are defined by the specification and do not
   depend on the engine. The expression corpus has not yet been checked
   against QuickJS-ng itself.
+
+## Verified module comparison
+
+Run `timeout 420s cargo test --locked -p oxreact-compact --test precalculation -- --nocapture`
+to compare original source, verified original bytecode and verified rewritten
+bytecode in fresh compact documents. The integration test uses seven programs
+with two initial login states each. It checks observable logs, exceptions
+caught by the app, and deterministic rewriting. It prints total pack bytes
+for both bytecode builds, including the source and manifest. These small
+module checks do not establish a benefit on bundled apps or enable the pass
+in the CLI.
