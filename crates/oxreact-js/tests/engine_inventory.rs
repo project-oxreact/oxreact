@@ -22,7 +22,6 @@ use serde_json::json;
 /// Every source file, by path prefix, mapped to the subsystem it belongs to.
 /// A new file must be classified here; the first matching prefix wins.
 const SUBSYSTEMS: &[(&str, &str)] = &[
-    ("src/realm.rs", "contract"),
     ("src/v8_realm.rs", "v8 adapter"),
     ("src/lib.rs", "process and isolate"),
     ("src/crash.rs", "process and isolate"),
@@ -63,7 +62,7 @@ const SUBSYSTEMS: &[(&str, &str)] = &[
 ];
 
 /// Files that implement or use the contract and must not name V8.
-const ENGINE_NEUTRAL: &[&str] = &["src/realm.rs", "src/shutdown.rs"];
+const ENGINE_NEUTRAL: &[&str] = &["src/shutdown.rs"];
 
 fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -234,13 +233,13 @@ fn v8_inventory() {
 
 #[test]
 fn the_contract_depends_on_std_and_oxreact_types_only() {
-    let text = fs::read_to_string(crate_dir().join("src/realm.rs")).unwrap();
+    let text = fs::read_to_string(crate_dir().join("../oxreact-types/src/realm.rs")).unwrap();
     let code = code(&text);
     for line in code.lines() {
         let line = line.trim();
         if let Some(path) = line.strip_prefix("use ") {
             assert!(
-                ["std::", "oxreact_types::", "super::"]
+                ["std::", "super::"]
                     .iter()
                     .any(|allowed| path.starts_with(allowed)),
                 "the contract must not import {path}"

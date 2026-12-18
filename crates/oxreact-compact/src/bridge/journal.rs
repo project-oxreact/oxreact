@@ -4,12 +4,41 @@
 
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use oxreact_types::engine::Query;
+use oxreact_types::realm::{DocumentHost, Flushed, HostError, ThrowAs};
 use oxreact_types::{
     engine::{DecodedBatch, QueryValue, SelectMode},
     journal::{Opcode, Record},
     pack::QuirksMode,
 };
 use rquickjs::ArrayBuffer;
+
+impl DocumentHost for Bridge {
+    fn flush(&mut self, journal: &[u8]) -> Result<Flushed, HostError> {
+        let applied = self
+            .0
+            .borrow_mut()
+            .flush(journal)
+            .map_err(HostError::type_error)?;
+        // Compact has no external canvas memory accounting hook.
+        Ok(Flushed {
+            applied,
+            external_bytes: 0,
+        })
+    }
+
+    fn query(&mut self, query: Query<'_>) -> Result<QueryValue, HostError> {
+        self.engine(|e, input| e.query(input, query))
+            .map_err(|error| HostError {
+                throw_as: if matches!(error, EngineError::InvalidSelector) {
+                    ThrowAs::SyntaxError
+                } else {
+                    ThrowAs::TypeError
+                },
+                message: message(error),
+            })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Staging {
@@ -119,8 +148,10 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
     let b = bridge.clone();
     let flush = Function::new(ctx.clone(), move |ctx: Ctx<'js>, encoded: String| {
         let bytes = STANDARD.decode(encoded).map_err(|e| js_error(&ctx, e))?;
-        let result = b.0.borrow_mut().flush(&bytes);
-        result.map_err(|e| js_error(&ctx, e))
+        b.clone()
+            .flush(&bytes)
+            .map(|report| report.applied)
+            .map_err(|e| js_error(&ctx, e.message))
     })?;
     let b = bridge.clone();
     let stage = Function::new(ctx.clone(), move |ctx: Ctx<'js>, encoded: String| {

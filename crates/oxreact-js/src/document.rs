@@ -475,7 +475,7 @@ impl<'engine> DocumentRunner<'engine> {
             clock,
             initial_media,
         })?;
-        shutdown.attach(Box::new(isolate.handle()))?;
+        shutdown.attach(Box::new(crate::v8_realm::V8Interrupt(isolate.handle())))?;
         isolate.enter(&mut realm, |scope, realm| {
             if break_on_start
                 && let Some(inspector) = crate::inspector::InspectorSession::current(scope)
@@ -567,7 +567,7 @@ impl<'engine> DocumentRunner<'engine> {
         }
         // Run only trusted storage drains. Explicit microtask policy keeps
         // the page's tasks, event handlers and promises suspended.
-        let interrupt = self.isolate.handle();
+        let interrupt = crate::v8_realm::V8Interrupt(self.isolate.handle());
         interrupt.resume();
         let (done, finished) = std::sync::mpsc::channel::<()>();
         let Ok(watchdog) = std::thread::Builder::new()

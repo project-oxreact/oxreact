@@ -37,13 +37,16 @@ pub fn initialize_engine(worker_threads: u32) {
     });
 }
 
-impl Interrupt for v8::IsolateHandle {
+#[derive(Debug)]
+pub(crate) struct V8Interrupt(pub v8::IsolateHandle);
+
+impl Interrupt for V8Interrupt {
     fn terminate(&self) {
-        self.terminate_execution();
+        self.0.terminate_execution();
     }
 
     fn resume(&self) {
-        self.cancel_terminate_execution();
+        self.0.cancel_terminate_execution();
     }
 }
 
@@ -255,7 +258,7 @@ mod tests {
     #[test]
     fn a_terminated_realm_yields_terminated_until_resumed() {
         with_realm(|scope| {
-            let handle = scope.thread_safe_handle();
+            let handle = V8Interrupt(scope.thread_safe_handle());
             let interrupt: &dyn Interrupt = &handle;
             let mut realm = V8Realm::new(scope);
             // The script terminates itself from inside, as a watchdog would.

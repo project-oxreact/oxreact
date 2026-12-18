@@ -37,7 +37,7 @@ mod navigation;
 mod network;
 mod observer;
 mod platform;
-pub mod realm;
+pub use oxreact_types::realm;
 mod rejections;
 mod scroll;
 mod shutdown;

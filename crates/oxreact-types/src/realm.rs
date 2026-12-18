@@ -5,7 +5,7 @@
 //! This module states what the document thread needs from a JavaScript
 //! engine without naming one. It depends on `std` and `oxreact-types` only,
 //! so a crate that embeds another engine can implement the same contract
-//! without linking V8. [`crate::v8_realm`] implements it for V8, and the
+//! without linking V8. `oxreact-js::v8_realm` implements it for V8, and the
 //! document runner, task loop, journal bindings and shutdown signal call
 //! through it. `docs/aot-engine.md` describes how a compact engine plugs in.
 //!
@@ -42,7 +42,7 @@
 
 use std::{collections::VecDeque, fmt};
 
-use oxreact_types::{
+use super::{
     engine::{Query, QueryValue},
     pack::ScriptKind,
 };

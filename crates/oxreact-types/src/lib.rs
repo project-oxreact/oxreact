@@ -15,6 +15,7 @@ pub mod id;
 pub mod journal;
 pub mod native;
 pub mod pack;
+pub mod realm;
 pub mod render;
 pub mod scroll;
 pub mod uiir;

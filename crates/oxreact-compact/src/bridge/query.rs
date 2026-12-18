@@ -3,6 +3,14 @@
 //! before entering the engine, including properties that can invoke getters.
 
 use super::*;
+use oxreact_types::realm::{DocumentHost, HostError, ThrowAs};
+
+fn exception(ctx: &Ctx<'_>, error: HostError) -> rquickjs::Error {
+    match error.throw_as {
+        ThrowAs::SyntaxError => Exception::throw_syntax(ctx, &error.message),
+        ThrowAs::TypeError => js_error(ctx, error.message),
+    }
+}
 use oxreact_types::{Rect, engine::*};
 use rquickjs::{FromJs, IntoJs, function::Opt};
 
@@ -196,9 +204,7 @@ fn query<'js>(
         }
         _ => return Err(invalid()),
     };
-    bridge
-        .engine(|e, i| e.query(i, request))
-        .map_err(|e| engine_error(ctx, e))
+    bridge.clone().query(request).map_err(|e| exception(ctx, e))
 }
 
 pub(super) fn rect(r: Rect) -> Json {
@@ -320,8 +326,9 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
             move |ctx: Ctx<'js>, kind: u32, id: u32, field: u32| {
                 if kind == 3
                     && let QueryValue::BoxMetrics(m) = b
-                        .engine(|e, i| e.query(i, Query::BoxMetrics(NodeId::from_raw(id))))
-                        .map_err(|e| engine_error(&ctx, e))?
+                        .clone()
+                        .query(Query::BoxMetrics(NodeId::from_raw(id)))
+                        .map_err(|e| exception(&ctx, e))?
                     && let Some(n) = m.number(field)
                 {
                     return Ok(n);

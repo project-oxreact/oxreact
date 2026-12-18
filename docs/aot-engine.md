@@ -2,22 +2,22 @@
 
 **Status:** experimental, roadmap milestone M1 ([implementation notes](compact-aot.md)). V8 stays the reference engine and the only engine linked into `oxreact-js`. Nothing on this page changes what `oxreact build` produces.
 
-This page describes the engine-neutral, per-realm boundary in `crates/oxreact-js`. It covers the operations and rules of that boundary, the parts of the existing V8 path that now call through it, the V8 dependencies that remain, the measured cost of the wrapper and how the standalone QuickJS-ng runtime in `crates/oxreact-compact` relates to it.
+This page describes the engine-neutral, per-realm boundary in `crates/oxreact-types`. It covers the operations and rules of that boundary, the parts of the existing V8 path that now call through it, the V8 dependencies that remain, the measured cost of the wrapper and how the standalone QuickJS-ng runtime in `crates/oxreact-compact` relates to it.
 
 ## What M1 asks for and what exists
 
 | M1 item | State |
 | --- | --- |
 | Inventory the V8 types used by bindings, module loading, task queues, workers, storage, native calls, WebAssembly, error handling and inspection | Done, and reproducible: [V8 dependency inventory](#v8-dependency-inventory). |
-| Move engine-specific values behind per-realm handles, with rooting, release, exception, thread-ownership and teardown rules | The rules are written in `src/realm.rs`. Callbacks the task queue roots are the engine's own handle type. The 27 `Global<Function>` entry points that each document realm holds are not yet behind the boundary. |
+| Move engine-specific values behind per-realm handles, with rooting, release, exception, thread-ownership and teardown rules | The rules are written in `crates/oxreact-types/src/realm.rs`. Callbacks the task queue roots are the engine's own handle type. The 27 `Global<Function>` entry points that each document realm holds are not yet behind the boundary. |
 | Specify realm creation, module evaluation, promises and job checkpoints, typed-array borrowing, callbacks, structured clone and finalization | Specified and used: script evaluation, document scripts, job checkpoints, task turns, typed-array lending for the journal, termination. Not yet specified: realm creation, module loading, structured clone and finalization. |
 | Keep batched journal delivery and synchronous reads, with no engine crossing per DOM write | Kept. `DocumentHost` takes one call per journal batch and one per read. |
 | Run the current V8 implementation behind the new interface and check behavior and overhead | Done for the operations above: [Compatibility](#compatibility) and [Overhead](#overhead). |
-| Evaluate QuickJS-ng against the same contract | Not done in this crate. `oxreact-compact` implements the same operations separately; [Compact runtime](#compact-runtime) maps them and lists the differences. |
+| Evaluate QuickJS-ng against the same contract | Shared host operations only. `oxreact-compact` implements the same operations separately; [Compact runtime](#compact-runtime) maps them and lists the differences. |
 
 ## The contract
 
-`crates/oxreact-js/src/realm.rs` depends on `std` and `oxreact-types` only. A test enforces that, so another engine crate can implement it without linking V8. `src/v8_realm.rs` implements it for V8.
+`crates/oxreact-types/src/realm.rs` depends on `std` and `oxreact-types` only. A test enforces that, so another engine crate can implement it without linking V8. `src/v8_realm.rs` implements it for V8.
 
 | Item | Meaning |
 | --- | --- |
@@ -151,20 +151,13 @@ OXREACT_REALM_BENCH_ROUNDS=5 cargo test -p oxreact-js --test document \
 | `ScriptRealm::evaluate_json` | `CompactDocument::eval` returns `String(value)` | The V8 runner returns `JSON.stringify(value)`, with `null` for `undefined`. A trace that compares `eval` output across engines must stringify in script until the two agree. |
 | `ScriptRealm::execute` | `startup.rs` keeps `Persistent<Promise>` for pending module evaluations | Same rule; `Persistent<T>` is the rooted handle. |
 | `TaskQueue` and `run_ready` | The queue lives in JavaScript. The host calls a `task` hook up to 128 times or for 8 ms, and computes the next wakeup through a `wake` hook. | V8 keeps the queue in Rust, takes up to 64 tasks per 4 ms and reads the next deadline without entering script. Use `TaskQueue<Persistent<Function>>` to get the same ordering and to plan wakeups without running script. |
-| `DocumentHost` | `bridge` binds `__oxreact.flush` and `query` itself | Implementing `DocumentHost` for the compact `Bridge` makes the error mapping (`SyntaxError` for invalid selectors) the same by construction. |
+| `DocumentHost` | The compact bridge uses the same journal acknowledgement, query and error contract as V8. | External canvas memory accounting remains specific to V8. |
 | `EngineInfo` | The react-dom lane checks `engine.engine == "quickjs-ng"` | Same shape as the V8 lane's new field. |
 
-**Sharing the contract.** Three options, none adopted:
+Both engines implement the shared `oxreact_types::realm::DocumentHost` interface. The V8 crate re-exports the realm module for its existing users. Compact still owns its callback scheduler, script execution and interruption policy.
 
-1. Move `src/realm.rs` unchanged into `oxreact-types` as a `script` module, a seam with the dom area on both sides. Both runtimes already depend on `oxreact-types`. This is recommended because it adds no new crate, and the file already passes the dependency test.
-2. Create a small `oxreact-script` crate.
-3. Include the file by `#[path]` from `oxreact-compact`. This is quick, but it splits the file's ownership.
+## Open questions
 
-Until maintainers choose, `oxreact-compact` should follow the rules above. A difference from the V8 reference should be a test failure and should not be absorbed silently.
-
-## Decisions needed
-
-- Where the contract lives: see the three options above.
 - An overhead budget, and a release-build A/B to check it.
 - Whether host evaluation is defined as JSON (the V8 runner today) or as `String(value)` (compact today).
 - The next operations to put behind the boundary: realm creation and the realm's entry points, module loading with bytecode loading, and structured clone. These are the largest remaining V8 users after the bindings.
