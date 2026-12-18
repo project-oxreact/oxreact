@@ -2,6 +2,8 @@
 //! Library interface for `oxreact-cli`: HTML -> `document.bin` compilation, `.oxpak`
 //! packing, appended-binary assembly, and pack inspection.
 
+pub mod aot;
+mod aot_catalog;
 #[cfg(target_os = "linux")]
 mod appimage;
 pub mod build;

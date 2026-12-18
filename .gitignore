@@ -8,3 +8,6 @@ tests/results/**/diff/
 .DS_Store
 tests/vite-*/.tmp-*/
 /site/.gen/
+
+# Local compact build reports and compiled module caches
+**/target/oxreact/

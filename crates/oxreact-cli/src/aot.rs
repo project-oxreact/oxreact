@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: MIT
+//! Host-only analysis and compact runtime negotiation. Neither analysis nor
+//! image inspection starts the program being packaged.
+
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use object::{Architecture, BinaryFormat, Object, ObjectSection, SectionKind};
+use oxreact_compiler::runtime::Variant;
+use ring::digest::{SHA256, digest};
+use serde_json::{Value, json};
+
+use crate::{
+    config::RawOxreactConfig,
+    error::CliError,
+    pack::{MimeSpec, PackBuilder, PackOptions, resolved_output},
+};
+
+const PREFIX: &str = "/__oxreact_aot/";
+
+pub(crate) fn reserved(path: &str) -> bool {
+    path == "/__oxreact_aot" || path.starts_with(PREFIX)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BuildMode {
+    compact: bool,
+    source: bool,
+    strict: bool,
+    explain: bool,
+    no_precalculation: bool,
+}
+
+impl BuildMode {
+    pub fn new(
+        runtime: Option<&Path>,
+        source: bool,
+        strict: bool,
+        explain: bool,
+        no_precalculation: bool,
+    ) -> Result<Self, CliError> {
+        let compact = runtime.is_some_and(|p| p.as_os_str() == "compact");
+        if !compact && (strict || source || no_precalculation) {
+            return Err(CliError::Usage(
+                "--strict-aot, --compact-source and --no-precalculation require --runtime compact"
+                    .into(),
+            ));
+        }
+        if source && strict {
+            return Err(CliError::Usage("--strict-aot cannot run source".into()));
+        }
+        Ok(Self {
+            compact,
+            source,
+            strict,
+            explain,
+            no_precalculation,
+        })
+    }
+
+    pub fn compact(self) -> bool {
+        self.compact
+    }
+
+    pub(crate) fn validate_project(self, cfg: &RawOxreactConfig) -> Result<(), CliError> {
+        if self.compact {
+            let unsupported = if cfg.native.crate_dir.is_some() || !cfg.native.modules.is_empty() {
+                Some("native modules")
+            } else if !cfg.preludes.is_empty() {
+                Some("preloads")
+            } else if cfg.updater.is_some() {
+                Some("the updater")
+            } else if cfg.shell.is_some() {
+                Some("shell integration")
+            } else if cfg.crash_reports == Some(true) {
+                Some("crash reporting")
+            } else {
+                None
+            };
+            if let Some(feature) = unsupported {
+                return Err(CliError::Usage(format!(
+                    "the experimental compact runtime does not support {feature}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prepare(
+        self,
+        options: &PackOptions,
+        html: &str,
+        project: &Path,
+        developer_hooks: bool,
+        selection: Option<Variant>,
+    ) -> Result<Option<BuildPlan>, CliError> {
+        if !self.compact && !self.explain {
+            return Ok(None);
+        }
+        let web = &options.web_dir;
+        let start = Instant::now();
+        let mut report = analyze(web, html, self.strict)?;
+        if self.strict {
+            return Err(CliError::Usage("strict AOT requires a verified parser-free runtime. The QuickJS-ng build retains its parser".into()));
+        }
+        let dir = env::var_os("OXREACT_AOT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| project.join("target/oxreact"));
+        let root = fs::canonicalize(web).map_err(|source| CliError::Io {
+            path: web.into(),
+            source,
+        })?;
+        let need_cache = self.compact && !self.source;
+        if self.explain || need_cache {
+            let actual = resolved_output(&dir)?;
+            let cache = resolved_output(&dir.join("bytecode"))?;
+            if actual.starts_with(&root) || (need_cache && cache.starts_with(&root)) {
+                return Err(CliError::Usage(
+                    "OXREACT_AOT_DIR must be outside the web build".into(),
+                ));
+            }
+            let report = actual.join("build-report.json");
+            for path in [
+                &options.out_oxpak,
+                &options.out_binary,
+                &options.runtime_binary,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let target = resolved_output(path)?;
+                if (self.explain && target == report) || (need_cache && target.starts_with(&cache))
+                {
+                    return Err(CliError::Usage("keep the build report and bytecode cache separate from runtime and package outputs".into()));
+                }
+            }
+            fs::create_dir_all(&dir).map_err(|source| CliError::Io {
+                path: dir.clone(),
+                source,
+            })?;
+        }
+        let destination = self.explain.then(|| dir.join("build-report.json"));
+        let artifacts = if need_cache {
+            oxreact_bytecode::precompile_cached(web, html, &dir.join("bytecode"))
+                .map_err(CliError::Usage)?
+        } else {
+            Vec::new()
+        };
+        report["passes"] = json!({"precalculation":false, "uiir":false,
+            "reason": if self.no_precalculation {"disabled-by-request"} else {"report-only"}});
+        report["compilerUs"] = json!(start.elapsed().as_micros());
+        Ok(Some(BuildPlan {
+            compact: self.compact,
+            developer_hooks,
+            selection,
+            report,
+            artifacts,
+            destination,
+        }))
+    }
+}
+
+pub fn analyze(web_dir: &Path, html: &str, strict: bool) -> Result<Value, CliError> {
+    oxreact_compiler::analyze(web_dir, html, strict).map_err(CliError::Usage)
+}
+
+/// Never consult the V8 override or the normal native build path here.
+pub fn compact_runtime(developer_hooks: bool) -> Result<PathBuf, CliError> {
+    resolve_runtime(developer_hooks).map(|(path, _)| path)
+}
+
+pub(crate) fn resolve_runtime(
+    developer_hooks: bool,
+) -> Result<(PathBuf, Option<Variant>), CliError> {
+    if let Some(path) = env::var_os("OXREACT_COMPACT_CATALOG") {
+        if env::var_os("OXREACT_COMPACT_BIN").is_some() {
+            return Err(CliError::Usage(
+                "set only one of OXREACT_COMPACT_CATALOG or OXREACT_COMPACT_BIN".into(),
+            ));
+        }
+        let (path, selected) = crate::aot_catalog::select(Path::new(&path), developer_hooks)?;
+        return Ok((path, Some(selected)));
+    }
+    let path = match env::var_os("OXREACT_COMPACT_BIN") {
+        Some(path) => PathBuf::from(path),
+        None => env::current_exe()
+            .map_err(|source| CliError::Io {
+                path: "oxreact".into(),
+                source,
+            })?
+            .with_file_name(format!("oxreact-compact{}", env::consts::EXE_SUFFIX)),
+    };
+    if !path.is_file() {
+        return Err(CliError::Usage(format!(
+            "compact runtime unavailable at {}. Build oxreact-compact and set OXREACT_COMPACT_BIN",
+            path.display()
+        )));
+    }
+    Ok((path, None))
+}
+
+fn verify_image(bytes: &[u8]) -> Result<bool, CliError> {
+    let invalid =
+        |detail: &str| CliError::Usage(format!("incompatible compact runtime ({detail})"));
+    let file = object::File::parse(bytes).map_err(|_| invalid("invalid executable"))?;
+    let target_ok = matches!(
+        (env::consts::OS, file.format()),
+        ("linux", BinaryFormat::Elf)
+            | ("windows", BinaryFormat::Pe)
+            | ("macos", BinaryFormat::MachO)
+    ) && matches!(
+        (env::consts::ARCH, file.architecture()),
+        ("x86_64", Architecture::X86_64) | ("aarch64", Architecture::Aarch64)
+    );
+    if !target_ok || !file.is_little_endian() || !file.is_64() {
+        return Err(invalid("build on the target platform"));
+    }
+    if !crate::runtime_hooks::supports_lazy_pack(bytes) {
+        return Err(invalid("missing runtime hook template or v2 pack reader"));
+    }
+    let marker = oxreact_bytecode::abi_marker();
+    let mut engine = false;
+    let mut desktop = false;
+    let mut window = false;
+    for section in file.sections().filter(|s| {
+        matches!(
+            s.kind(),
+            SectionKind::ReadOnlyData | SectionKind::ReadOnlyString
+        )
+    }) {
+        let data = section.data().map_err(|_| invalid("bad section"))?;
+        engine |= memchr::memmem::find(data, marker).is_some();
+        desktop |= memchr::memmem::find(data, b"OXREACT-COMPACT-QUICKJS-NG-0001!").is_some();
+        window |= memchr::memmem::find(data, b"OXREACT-COMPACT-QUICKJS-NG-0001-").is_some();
+    }
+    if engine && (desktop ^ window) {
+        return Ok(desktop);
+    }
+    Err(invalid("missing or mismatched QuickJS-ng ABI"))
+}
+
+pub(crate) struct BuildPlan {
+    compact: bool,
+    developer_hooks: bool,
+    selection: Option<Variant>,
+    report: Value,
+    artifacts: Vec<(String, Vec<u8>)>,
+    destination: Option<PathBuf>,
+}
+
+impl BuildPlan {
+    // Validate exactly the image the packer will personalize. Never re-open
+    // the runtime by path between ABI negotiation and sealing.
+    pub(crate) fn attach(
+        &mut self,
+        image: &[u8],
+        builder: &mut PackBuilder,
+    ) -> Result<(), CliError> {
+        if self.compact {
+            let tools = verify_image(image)?;
+            if !tools && self.developer_hooks {
+                return Err(CliError::Usage(
+                    "compact runtime is missing required developer-tools".into(),
+                ));
+            }
+            if let Some(selected) = &self.selection {
+                crate::aot_catalog::verify(selected, image, tools)?;
+            }
+            self.report["runtimeSelection"] = json!({
+                "variant": if tools {"oxreact-compact"} else {"oxreact-compact-window"},
+                "developerTools": tools,
+                "reason": if self.developer_hooks {"developer hooks requested"} else if self.selection.is_some() {"smallest audited superset"} else {"explicit template"},
+                "cacheKey":self.selection.as_ref().map(Variant::cache_key),
+                "catalogVerified":self.selection.is_some(),
+                "applicationProfile":"full-compact",
+            });
+        }
+        let mut sections = serde_json::Map::new();
+        for (path, data) in self.artifacts.drain(..) {
+            if !path.starts_with(PREFIX) {
+                return Err(CliError::PackValidation(
+                    "compiler returned an unreserved path".into(),
+                ));
+            }
+            sections.insert(path.clone(), json!(data.len()));
+            let mime = if path.ends_with(".json") {
+                "application/json"
+            } else {
+                "application/octet-stream"
+            };
+            builder.add_entry(path, MimeSpec::from_mime(mime), data)?;
+        }
+        let sha = sha256(image);
+        let descriptor = if self.compact {
+            oxreact_bytecode::descriptor()
+        } else {
+            json!({"runtime":"reference-or-custom"})
+        };
+        self.report["selectedRuntime"] = json!({"descriptor":descriptor,"templateSha256":sha,"bytes":image.len(),
+            "execution":if sections.is_empty() {"source"} else {"bytecode-with-source-validation"}});
+        self.report["artifactBytes"] = Value::Object(sections);
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self, pack: usize, output: u64) -> Result<(), CliError> {
+        let Some(path) = self.destination else {
+            return Ok(());
+        };
+        self.report["packBytes"] = json!(pack);
+        self.report["outputBytes"] = json!(output);
+        let contents = serde_json::to_vec_pretty(&self.report)?;
+        let save = || -> std::io::Result<()> {
+            let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+            file.write_all(&contents)?;
+            file.write_all(b"\n")?;
+            file.persist(&path)?;
+            Ok(())
+        };
+        save().map_err(|source| CliError::Io { path, source })
+    }
+}
+
+pub(crate) fn sha256(data: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut result = String::with_capacity(64);
+    for b in digest(&SHA256, data).as_ref() {
+        write!(&mut result, "{b:02x}").unwrap();
+    }
+    result
+}

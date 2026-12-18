@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::aot::{self, BuildMode};
 use crate::config::{
     ProjectConfig, RawBuildConfig, RuntimePreference, resolve_path, resolve_runtime_binary,
 };
@@ -50,6 +51,11 @@ pub struct BuildSummary {
 
 /// Runs the full `oxreact build` pipeline.
 pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
+    build_with_mode(options, BuildMode::default())
+}
+
+/// Select the engine explicitly. The existing library entry point stays on the reference path.
+pub fn build_with_mode(options: &BuildOptions, mode: BuildMode) -> Result<BuildSummary, CliError> {
     let cwd = std::env::current_dir().map_err(|source| CliError::Io {
         path: PathBuf::from("."),
         source,
@@ -60,6 +66,7 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
     let raw_cfg = &project.raw;
     let app_name = project.app_name.clone();
 
+    mode.validate_project(raw_cfg)?;
     if !options.skip_app_build {
         run_app_build(&project_dir, &raw_cfg.build)?;
     }
@@ -72,7 +79,13 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
     )?;
 
     // An app with native modules gets its own runtime, unless one is given.
-    let native_runtime = if options.runtime_binary.is_none() && raw_cfg.build.runtime.is_none() {
+    let developer_hooks = options.developer_hooks || raw_cfg.build.developer_hooks;
+    let mut selection = None;
+    let native_runtime = if mode.compact() {
+        let (path, variant) = aot::resolve_runtime(developer_hooks)?;
+        selection = variant;
+        Some(path)
+    } else if options.runtime_binary.is_none() && raw_cfg.build.runtime.is_none() {
         build_native_runtime(&project_dir, &raw_cfg.native, RuntimeProfile::Dist)?
     } else {
         None
@@ -95,7 +108,6 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
 
     let entry_html = raw_cfg.build.entry_html.as_deref().unwrap_or("index.html");
     let html_path = web_dir.join(entry_html);
-    let developer_hooks = options.developer_hooks || raw_cfg.build.developer_hooks;
     let include_sourcemaps = developer_hooks
         && (options.include_sourcemaps || raw_cfg.build.include_sourcemaps.unwrap_or(false));
 
@@ -146,6 +158,13 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
             source,
         })?
     };
+    let mut plan = mode.prepare(
+        &pack_options,
+        entry_html,
+        &project_dir,
+        developer_hooks,
+        selection,
+    )?;
     let (pack, artifacts) = pack_directory_with(
         &pack_options,
         raw_cfg.shell.as_ref(),
@@ -154,12 +173,16 @@ pub fn build_app(options: &BuildOptions) -> Result<BuildSummary, CliError> {
         !options.no_installer,
         raw_cfg.updater.as_ref(),
         raw_cfg.crash_reports,
+        plan.as_mut(),
     )?;
     let output = pack
         .output
         .clone()
         .expect("pack_directory writes a runtime output when given out_binary and a runtime");
 
+    if let Some(plan) = plan {
+        plan.finish(pack.oxpak_bytes, output.bytes)?;
+    }
     let installer_output = pack
         .installer_output
         .clone()

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use oxreact_cli::build::{BuildOptions, build_app};
+use oxreact_cli::aot::BuildMode;
+use oxreact_cli::build::{BuildOptions, build_with_mode};
 use oxreact_cli::dev::{DevInspector, DevOptions, run_dev};
 use oxreact_cli::error::CliError;
 use oxreact_cli::inspect::{format_inspection, inspect_path};
@@ -40,6 +41,15 @@ enum Command {
     Dev(DevArgs),
     /// Build an app and pack it into a standalone native binary
     Build(BuildArgs),
+    /// Analyze an existing web build without executing it or writing a pack
+    Analyze {
+        web_dir: PathBuf,
+        #[arg(long, default_value = "index.html")]
+        html: String,
+        /// Reject unresolved executable inputs (does not certify a parser-free runtime)
+        #[arg(long)]
+        strict_aot: bool,
+    },
     /// Generate TypeScript declarations for the app's enabled native modules
     Types(TypesArgs),
     /// Render an HTML file, directory, .oxpak, or packed binary headlessly to PNG
@@ -164,9 +174,21 @@ struct BuildArgs {
     /// Also write the standalone .oxpak archive to this path
     #[arg(long = "oxpak-out")]
     oxpak_out: Option<PathBuf>,
-    /// Prebuilt oxreact-runtime binary path (or set OXREACT_RUNTIME_BIN)
+    /// Prebuilt runtime path or "compact" for the experimental QuickJS-ng runtime
     #[arg(long)]
     runtime: Option<PathBuf>,
+    /// Use source execution in the compact runtime for comparison with bytecode
+    #[arg(long, conflicts_with = "strict_aot")]
+    compact_source: bool,
+    /// Require closed executable inputs and a verified parser-free compact runtime
+    #[arg(long)]
+    strict_aot: bool,
+    /// Write the build report to target/oxreact/build-report.json under the project
+    #[arg(long)]
+    explain: bool,
+    /// Disable partial evaluation and dependent UIIR passes (currently off by default)
+    #[arg(long)]
+    no_precalculation: bool,
     /// Override the built web output directory (auto-detects dist/ then build/)
     #[arg(long)]
     dist: Option<PathBuf>,
@@ -447,8 +469,24 @@ fn run(cli: Cli) -> Result<(), CliError> {
             }
             Ok(())
         }
+        Command::Analyze {
+            web_dir,
+            html,
+            strict_aot,
+        } => {
+            let report = oxreact_cli::aot::analyze(&web_dir, &html, strict_aot)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
         Command::Build(args) => {
-            let options = BuildOptions {
+            let mode = BuildMode::new(
+                args.runtime.as_deref(),
+                args.compact_source,
+                args.strict_aot,
+                args.explain,
+                args.no_precalculation,
+            )?;
+            let mut options = BuildOptions {
                 no_installer: args.no_installer,
                 project_dir: args.dir,
                 config_path: args.config,
@@ -461,11 +499,15 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 include_sourcemaps: args.include_sourcemaps,
             };
             if args.dry_run {
+                if mode.compact() {
+                    options.runtime_binary =
+                        Some(oxreact_cli::aot::compact_runtime(options.developer_hooks)?);
+                }
                 let planned = oxreact_cli::build::plan_output(&options)?;
                 println!("{}", serde_json::to_string_pretty(&planned)?);
                 return Ok(());
             }
-            let summary = build_app(&options)?;
+            let summary = build_with_mode(&options, mode)?;
             if let Some(out) = &args.artifacts_json {
                 write_artifact_records(out, &summary.artifacts)?;
             }

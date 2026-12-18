@@ -55,6 +55,8 @@ pub struct PackTableSummary {
     pub total_bytes: usize,
     pub crc32: u32,
     pub entries: Vec<PackEntrySummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact: Option<CompactSummary>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -194,6 +196,126 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<PackInspection, CliError> {
     Err(CliError::PackValidation(
         "unrecognized file: expected OXPK header, OXDOC header, or OXPACK EOF trailer".to_owned(),
     ))
+}
+
+/// Claims read from the manifest. Inspection checks the referenced data but
+/// never starts an engine or deserializes executable bytecode.
+#[derive(Clone, Debug, Serialize)]
+pub struct CompactSummary {
+    pub schema: u32,
+    pub engine: String,
+    pub engine_build: String,
+    pub arch: String,
+    pub os: String,
+    pub modules: usize,
+    pub bytecode_bytes: usize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArtifactIndex {
+    schema: u32,
+    descriptor: EngineId,
+    modules: Vec<ModuleRecord>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineId {
+    engine: String,
+    engine_build: String,
+    arch: String,
+    os: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModuleRecord {
+    url: String,
+    source_path: Option<String>,
+    source_bytes: usize,
+    source_sha256: String,
+    artifact: String,
+    bytecode_bytes: usize,
+    bytecode_sha256: String,
+}
+
+fn compact_summary(
+    entries: &[PackEntrySummary],
+    data: &[u8],
+) -> Result<Option<CompactSummary>, CliError> {
+    const MANIFEST: &str = "/__oxreact_aot/manifest.json";
+    let reserved = entries
+        .iter()
+        .filter(|e| crate::aot::reserved(&e.path))
+        .map(|e| e.path.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    if reserved.is_empty() {
+        return Ok(None);
+    }
+    let invalid = || CliError::PackValidation("invalid compact artifact index".into());
+    // The pack reader has checked every extent and sorted the index by path.
+    let read = |path: &str| {
+        let index = entries
+            .binary_search_by(|entry| entry.path.as_str().cmp(path))
+            .map_err(|_| invalid())?;
+        let e = &entries[index];
+        data.get(e.data_off as usize..)
+            .and_then(|tail| tail.get(..e.data_len as usize))
+            .ok_or_else(invalid)
+    };
+    verify_compact(MANIFEST, reserved, read)
+}
+
+pub(crate) fn verify_compact<'a>(
+    manifest_path: &str,
+    mut reserved: std::collections::BTreeSet<&str>,
+    read: impl Fn(&str) -> Result<&'a [u8], CliError>,
+) -> Result<Option<CompactSummary>, CliError> {
+    let invalid = || CliError::PackValidation("invalid compact artifact index".into());
+    let manifest = read(manifest_path)?;
+    if !reserved.remove(manifest_path) || manifest.len() > 8 << 20 || reserved.len() > 8192 {
+        return Err(invalid());
+    }
+    let index: ArtifactIndex = serde_json::from_slice(manifest).map_err(|_| invalid())?;
+    if index.schema != 1 || index.modules.len() != reserved.len() {
+        return Err(invalid());
+    }
+    let mut total = 0usize;
+    let mut sources = std::collections::BTreeSet::new();
+    for m in &index.modules {
+        let source = m.source_path.as_deref().unwrap_or(&m.url);
+        if !is_valid_pack_path(source)
+            || crate::aot::reserved(source)
+            || !reserved.remove(m.artifact.as_str())
+            || !sources.insert(&m.url)
+            || crate::aot::reserved(&m.url)
+        {
+            return Err(invalid());
+        }
+        total = total.checked_add(m.bytecode_bytes).ok_or_else(invalid)?;
+        for (path, size, hash) in [
+            (source, m.source_bytes, &m.source_sha256),
+            (m.artifact.as_str(), m.bytecode_bytes, &m.bytecode_sha256),
+        ] {
+            let payload = read(path)?;
+            if payload.len() != size || crate::aot::sha256(payload) != *hash {
+                return Err(CliError::PackValidation(format!(
+                    "compact artifact mismatch for {path:?}"
+                )));
+            }
+        }
+    }
+    let d = index.descriptor;
+    Ok(Some(CompactSummary {
+        schema: index.schema,
+        engine: d.engine,
+        engine_build: d.engine_build,
+        arch: d.arch,
+        os: d.os,
+        modules: index.modules.len(),
+        bytecode_bytes: total,
+    }))
 }
 
 /// Validates an `.oxpak` slice completely and returns its summary plus `/__oxreact/document.bin` if present.
@@ -354,6 +476,7 @@ pub fn validate_oxpak(bytes: &[u8]) -> Result<(PackTableSummary, Option<&[u8]>),
             data_offset: header.data_offset,
             total_bytes: bytes.len(),
             crc32: crc32fast::hash(bytes),
+            compact: compact_summary(&entries, data_section)?,
             entries,
         },
         doc_slice,
@@ -553,6 +676,13 @@ pub fn format_inspection(info: &PackInspection) -> String {
             p.total_bytes,
             p.crc32
         );
+        if let Some(c) = &p.compact {
+            let _ = writeln!(
+                out,
+                "Compact:   schema={} engine={:?} build={:?} target={:?}-{:?} modules={} bytecode={} bytes",
+                c.schema, c.engine, c.engine_build, c.arch, c.os, c.modules, c.bytecode_bytes
+            );
+        }
         let _ = writeln!(out, "Entries:");
         for e in &p.entries {
             let _ = writeln!(

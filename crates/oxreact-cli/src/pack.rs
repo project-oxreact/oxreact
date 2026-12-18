@@ -429,12 +429,13 @@ struct PackManifest<'a> {
 
 /// Packs a web directory into an `.oxpak` archive and optionally appends it to a runtime binary.
 pub fn pack_directory(options: &PackOptions) -> Result<PackSummary, CliError> {
-    pack_directory_with(options, None, None, None, false, None, None).map(|(pack, _)| pack)
+    pack_directory_with(options, None, None, None, false, None, None, None).map(|(pack, _)| pack)
 }
 
 /// Packs with the project's shell settings and, for `oxreact build`, the
 /// developer-hook policy sealed into the runtime, distribution identity, and
 /// updater configuration.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pack_directory_with(
     options: &PackOptions,
     shell: Option<&crate::config::shell::ShellConfig>,
@@ -443,6 +444,7 @@ pub(crate) fn pack_directory_with(
     installer: bool,
     updater: Option<&crate::config::RawUpdaterConfig>,
     crash_reports: Option<bool>,
+    plan: Option<&mut crate::aot::BuildPlan>,
 ) -> Result<(PackSummary, Vec<crate::installer::FinalArtifact>), CliError> {
     if options.out_binary.is_some() && options.runtime_binary.is_none() {
         return Err(CliError::Usage(
@@ -637,7 +639,15 @@ pub(crate) fn pack_directory_with(
         builder.add_entry(pack_path, MimeSpec::from_path(&file_path), bytes)?;
     }
 
-    let entry_count = builder.entries.len();
+    if let Some(path) = builder
+        .entries
+        .keys()
+        .find(|path| crate::aot::reserved(path))
+    {
+        return Err(CliError::Usage(format!(
+            "reserved compiler artifact path {path}"
+        )));
+    }
     let (runtime, lazy) = match &options.runtime_binary {
         Some(path) => {
             let mut file = fs::File::open(path).map_err(|source| CliError::Io {
@@ -663,6 +673,34 @@ pub(crate) fn pack_directory_with(
         }
         None => (None, true),
     };
+    if let Some(plan) = plan {
+        let image = runtime
+            .as_deref()
+            .ok_or_else(|| CliError::Usage("missing runtime image".into()))?;
+        plan.attach(image, &mut builder)?;
+        // Validate the actual source bytes in the pack. An app build can
+        // race the earlier compiler read or omit a file via pack filtering.
+        let reserved = builder
+            .entries
+            .keys()
+            .filter(|p| crate::aot::reserved(p))
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        if !reserved.is_empty() {
+            crate::inspect::verify_compact("/__oxreact_aot/manifest.json", reserved, |path| {
+                builder
+                    .entries
+                    .get(path)
+                    .map(|(_, bytes)| bytes.as_slice())
+                    .ok_or_else(|| {
+                        CliError::PackValidation(format!(
+                            "missing compact source or artifact {path}"
+                        ))
+                    })
+            })?;
+        }
+    }
+    let entry_count = builder.entries.len();
     let mut oxpak = builder.build_version(lazy)?;
 
     let mut installer_output = None;
@@ -943,7 +981,7 @@ fn has_pack_trailer(path: &Path) -> Result<bool, CliError> {
 }
 
 // Resolve symlinked parents even when the rest of the output path is new.
-fn resolved_output(path: &Path) -> Result<PathBuf, CliError> {
+pub(crate) fn resolved_output(path: &Path) -> Result<PathBuf, CliError> {
     let absolute = std::path::absolute(path).map_err(|source| CliError::Io {
         path: path.to_owned(),
         source,
@@ -1050,6 +1088,7 @@ mod updater_tests {
             None,
             false,
             Some(updater),
+            None,
             None,
         )?;
         Ok(fs::read(out).unwrap())
