@@ -1,0 +1,1786 @@
+// SPDX-License-Identifier: MIT
+// Real process invocation runners for M0 and A-F paired benchmarks:
+// build/compiler timing, cold/warm startup, first working interaction,
+// warm/cold process-tree memory, 1,000-element pan frame pacing + CPU stages +
+// GPU uploads, and 60 Hz Excalidraw/textarea typing input-to-present latency.
+
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { findLavapipeIcd } from "../lavapipe.mjs";
+import { parseStartupProfile, summarizePhaseMedians } from "../../tests/excalidraw/src/measure.mjs";
+import { COLD_CACHE_ENV } from "../../tests/excalidraw/src/memory.mjs";
+import { TYPING_TARGETS, latencyStats } from "../../tests/excalidraw/src/typing.mjs";
+
+import { REPO_ROOT, readCpuWeight } from "./benchmark-env.mjs";
+import {
+  buildInterleavedSchedule,
+  comparePaired,
+  evaluateNoise,
+  median,
+  percentileNearestRank,
+  round,
+  summarizeDistribution,
+} from "./benchmark-stats.mjs";
+import { assertRuntimeLaunch } from "./benchmark-variants.mjs";
+
+export const NESTED_HYPRLAND_SCRIPT = path.join(REPO_ROOT, "scripts/nested-hyprland.sh");
+export const PAN_DRIVER_PATH = path.join(REPO_ROOT, "crates/oxreact-host/tests/fixtures/excalidraw-pan-driver.mjs");
+export const MEMORY_DRIVER_PATH = path.join(REPO_ROOT, "scripts/aot/benchmark-memory-driver.mjs");
+export const INTERACTION_DRIVER_PATH = path.join(REPO_ROOT, "scripts/aot/benchmark-interaction-driver.mjs");
+export const TYPING_DRIVER_PATH = path.join(REPO_ROOT, "tests/excalidraw/src/typing-driver.mjs");
+export const TYPING_FIXTURE_DIR = path.join(REPO_ROOT, "tests/excalidraw/fixtures/typing-textarea");
+
+const PROC_MEMORY_FIELDS = Object.freeze({
+  VmHWM: "vmHwmBytes",
+  VmRSS: "vmRssBytes",
+  RssAnon: "rssAnonBytes",
+  RssFile: "rssFileBytes",
+  RssShmem: "rssShmemBytes",
+});
+
+export function loadAverage() {
+  return os.loadavg().slice(0, 3).map((v) => Number(v.toFixed(2)));
+}
+
+/** Parses Linux /proc/<pid>/status memory lines into byte counts. */
+export function parseProcStatusBytes(text) {
+  const out = {};
+  for (const line of String(text ?? "").split("\n")) {
+    const match = line.match(/^(\w+):\s+(\d+)\s+kB$/);
+    if (match && Object.hasOwn(PROC_MEMORY_FIELDS, match[1])) {
+      out[PROC_MEMORY_FIELDS[match[1]]] = Number(match[2]) * 1024;
+    }
+  }
+  return out;
+}
+
+/**
+ * Walks /proc/<pid>/task/*\/children recursively on Linux to snapshot the
+ * entire process tree's live RSS and root VmHWM.
+ */
+export function readProcessTreeRss(
+  rootPid,
+  {
+    platform = process.platform,
+    readFile = fs.readFileSync,
+    readdir = fs.readdirSync,
+  } = {},
+) {
+  if (!rootPid || platform !== "linux") return null;
+
+  const visited = new Set();
+  const queue = [rootPid];
+  const processes = [];
+
+  while (queue.length > 0) {
+    const pid = queue.shift();
+    if (visited.has(pid)) continue;
+    visited.add(pid);
+
+    let statusText;
+    try {
+      statusText = readFile(`/proc/${pid}/status`, "utf8");
+    } catch {
+      continue;
+    }
+    const mem = parseProcStatusBytes(statusText);
+    if (typeof mem.vmRssBytes !== "number" && typeof mem.vmHwmBytes !== "number") continue;
+    processes.push({ pid, ...mem });
+
+    try {
+      const tids = readdir(`/proc/${pid}/task`);
+      for (const tid of tids) {
+        try {
+          const raw = readFile(`/proc/${pid}/task/${tid}/children`, "utf8").trim();
+          if (!raw) continue;
+          for (const token of raw.split(/\s+/)) {
+            const childPid = Number(token);
+            if (Number.isInteger(childPid) && childPid > 0 && !visited.has(childPid)) {
+              queue.push(childPid);
+            }
+          }
+        } catch {
+          // Task exited between readdir and read.
+        }
+      }
+    } catch {
+      // Process exited before task scan.
+    }
+  }
+
+  if (processes.length === 0) return null;
+
+  const root = processes.find((p) => p.pid === rootPid) ?? null;
+  const children = processes.filter((p) => p.pid !== rootPid);
+  const totalRssBytes = processes.reduce((sum, p) => sum + (p.vmRssBytes ?? 0), 0);
+  const childRssBytes = children.reduce((sum, p) => sum + (p.vmRssBytes ?? 0), 0);
+
+  return {
+    rootPid,
+    processCount: processes.length,
+    childPids: children.map((p) => p.pid),
+    rootVmHwmBytes: root?.vmHwmBytes ?? null,
+    rootVmRssBytes: root?.vmRssBytes ?? null,
+    childRssBytes,
+    totalRssBytes,
+    processes,
+  };
+}
+
+/** Polls process-tree RSS at `intervalMs`, preserving peak tree RSS & root VmHWM. */
+export function startProcessTreeSampler(
+  rootPid,
+  { intervalMs = 50, readTree = readProcessTreeRss } = {},
+) {
+  const state = {
+    samples: 0,
+    peakTreeRssBytes: null,
+    maxRootVmHwmBytes: null,
+    maxRootRssBytes: null,
+    maxChildRssBytes: 0,
+    observedChildPids: new Set(),
+    last: null,
+  };
+
+  const tick = () => {
+    const snap = readTree(rootPid);
+    if (!snap) return;
+    state.samples += 1;
+    state.last = snap;
+    if (typeof snap.totalRssBytes === "number") {
+      state.peakTreeRssBytes = Math.max(state.peakTreeRssBytes ?? 0, snap.totalRssBytes);
+    }
+    if (typeof snap.rootVmHwmBytes === "number") {
+      state.maxRootVmHwmBytes = Math.max(state.maxRootVmHwmBytes ?? 0, snap.rootVmHwmBytes);
+    }
+    if (typeof snap.rootVmRssBytes === "number") {
+      state.maxRootRssBytes = Math.max(state.maxRootRssBytes ?? 0, snap.rootVmRssBytes);
+    }
+    if (typeof snap.childRssBytes === "number") {
+      state.maxChildRssBytes = Math.max(state.maxChildRssBytes, snap.childRssBytes);
+    }
+    for (const pid of snap.childPids ?? []) {
+      state.observedChildPids.add(pid);
+    }
+  };
+
+  tick();
+  const timer = setInterval(tick, intervalMs);
+  if (typeof timer.unref === "function") timer.unref();
+
+  return {
+    stop() {
+      clearInterval(timer);
+      tick();
+      const combinedPeak =
+        state.peakTreeRssBytes !== null || state.maxRootVmHwmBytes !== null
+          ? Math.max(
+              state.peakTreeRssBytes ?? 0,
+              (state.maxRootVmHwmBytes ?? 0) + state.maxChildRssBytes,
+            )
+          : null;
+      return {
+        samples: state.samples,
+        peakProcessTreeRssBytes: combinedPeak,
+        sampledPeakTreeRssBytes: state.peakTreeRssBytes,
+        rootVmHwmBytes: state.maxRootVmHwmBytes,
+        maxRootRssBytes: state.maxRootRssBytes,
+        maxChildRssBytes: state.maxChildRssBytes,
+        observedChildPids: [...state.observedChildPids].sort((a, b) => a - b),
+      };
+    },
+  };
+}
+
+/** Kills a spawned child and its process group cleanly so no orphans linger. */
+export function killProcessTree(child, signal = "SIGKILL") {
+  if (!child?.pid) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", timeout: 5000 });
+    } catch {
+      // Ignore if already exited.
+    }
+    return;
+  }
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // Already dead.
+    }
+  }
+}
+
+/** Recursively sums file sizes in a directory (0 if missing). */
+export function directorySizeBytes(dirPath) {
+  if (!dirPath || !fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) total += fs.statSync(full).size;
+    }
+  };
+  walk(dirPath);
+  return total;
+}
+
+/** Counts cache files inside an isolated XDG_CACHE_HOME. */
+export function countCacheFiles(cacheHome) {
+  if (!cacheHome || !fs.existsSync(cacheHome)) return { files: 0, bytes: 0 };
+  let files = 0;
+  let bytes = 0;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith(".pending-")) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) {
+        files += 1;
+        bytes += fs.statSync(full).size;
+      }
+    }
+  };
+  walk(cacheHome);
+  return { files, bytes };
+}
+
+/**
+ * Spawns a real command with hard timeout, process-group cleanup, stdout/stderr
+ * capture, wall timing, and live process-tree peak RSS monitoring.
+ */
+export function runTimedCommand(
+  command,
+  args,
+  {
+    cwd = REPO_ROOT,
+    env = process.env,
+    timeoutMs = 120_000,
+    rssIntervalMs = 50,
+    onStderrChunk = null,
+    onStdoutChunk = null,
+  } = {},
+) {
+  return new Promise((resolve, reject) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const started = performance.now();
+
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    const sampler = child.pid ? startProcessTreeSampler(child.pid, { intervalMs: rssIntervalMs }) : null;
+    let killEscalation;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child, "SIGTERM");
+      killEscalation = setTimeout(() => killProcessTree(child, "SIGKILL"), 3000);
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      stdout = (stdout + text).slice(-256 * 1024);
+      if (onStdoutChunk) onStdoutChunk(text, stdout, performance.now() - started);
+    });
+
+    child.stderr.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      stderr = (stderr + text).slice(-256 * 1024);
+      if (onStderrChunk) onStderrChunk(text, stderr, performance.now() - started);
+    });
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      clearTimeout(killEscalation);
+      sampler?.stop();
+      reject(err);
+    });
+
+    child.on("close", (exitCode, signal) => {
+      clearTimeout(timer);
+      clearTimeout(killEscalation);
+      const wallMs = Number((performance.now() - started).toFixed(2));
+      const memory = sampler ? sampler.stop() : null;
+      resolve({
+        exitCode,
+        signal: signal ?? null,
+        timedOut,
+        wallMs,
+        stdout,
+        stderr,
+        memory,
+      });
+    });
+  });
+}
+
+/**
+ * Measures an explicit build/pack command (wall time, compiler peak process-tree
+ * RSS, and cache size) or extracts recorded build metrics from build-report.json.
+ */
+export async function measureBuildMetrics({
+  artifact,
+  buildCommand = null,
+  cacheDir = null,
+  timeoutMs = 300_000,
+} = {}) {
+  const cacheBytesBefore = cacheDir ? directorySizeBytes(cacheDir) : null;
+  if (Array.isArray(buildCommand) && buildCommand.length > 0) {
+    const [cmd, ...args] = buildCommand;
+    const res = await runTimedCommand(cmd, args, {
+      timeoutMs,
+      env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2" },
+    });
+    const cacheBytesAfter = cacheDir ? directorySizeBytes(cacheDir) : null;
+    return {
+      source: "measured-command",
+      command: buildCommand,
+      passed: !res.timedOut && res.exitCode === 0,
+      exitCode: res.exitCode,
+      timedOut: res.timedOut,
+      buildTimeMs: res.wallMs,
+      compilerPeakMemoryBytes: res.memory?.peakProcessTreeRssBytes ?? null,
+      cacheDir: cacheDir ?? null,
+      cacheSizeBeforeBytes: cacheBytesBefore,
+      cacheSizeBytes: cacheBytesAfter,
+    };
+  }
+
+  const report = artifact?.buildReport;
+  return {
+    source: report ? "build-report" : "missing-evidence",
+    command: null,
+    passed: report ? true : null,
+    buildTimeMs: report?.buildTimeMs ?? null,
+    compilerPeakMemoryBytes: report?.compilerPeakMemoryBytes ?? null,
+    cacheDir: cacheDir ?? null,
+    cacheSizeBytes: cacheDir ? directorySizeBytes(cacheDir) : report?.cacheSizeBytes ?? null,
+    missingEvidence: report
+      ? []
+      : ["no --*-build-cmd or --*-report supplied for build time, cache size, and compiler peak memory"],
+  };
+}
+
+/** Builds the isolated environment for one cold or warm launch. */
+function buildLaunchEnv({
+  cacheState,
+  xdgDataHome,
+  xdgCacheHome,
+  shaderCacheDir,
+  lavapipe = false,
+  extraEnv = {},
+}) {
+  const childEnv = { ...process.env };
+  delete childEnv.VK_ICD_FILENAMES;
+  delete childEnv.VK_DRIVER_FILES;
+  childEnv.XDG_DATA_HOME = xdgDataHome;
+  childEnv.XDG_CACHE_HOME = xdgCacheHome;
+  childEnv.OXREACT_STARTUP_PROFILE = "1";
+
+  if (cacheState === "cold") {
+    Object.assign(childEnv, COLD_CACHE_ENV);
+    childEnv.MESA_SHADER_CACHE_DIR = shaderCacheDir;
+    childEnv.__GL_SHADER_DISK_CACHE_PATH = shaderCacheDir;
+  } else {
+    delete childEnv.__GL_SHADER_DISK_CACHE;
+    delete childEnv.MESA_SHADER_CACHE_DISABLE;
+    childEnv.MESA_SHADER_CACHE_DIR = shaderCacheDir;
+    childEnv.__GL_SHADER_DISK_CACHE_PATH = shaderCacheDir;
+  }
+
+  if (lavapipe) {
+    const icd = findLavapipeIcd();
+    if (!icd) throw new Error("lavapipe requested but Mesa Lavapipe Vulkan ICD was not found");
+    childEnv.VK_ICD_FILENAMES = icd;
+    childEnv.VK_DRIVER_FILES = icd;
+  }
+
+  Object.assign(childEnv, extraEnv);
+  return childEnv;
+}
+
+/**
+ * Runs a single real startup invocation (first presented frame + CPU/GPU
+ * startup profile phases + peak process-tree RSS).
+ */
+export async function runStartupSample({
+  artifact,
+  cacheState = "cold",
+  xdgCacheHome,
+  shaderCacheDir,
+  adapter = "hardware",
+  headless = false,
+  lavapipe = false,
+  viewport = { width: 1280, height: 800 },
+  timeoutMs = 60_000,
+  extraEnv = {},
+}) {
+  const xdgDataHome = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-xdg-"));
+  const effectiveCacheHome =
+    cacheState === "cold"
+      ? fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-cache-"))
+      : xdgCacheHome;
+  const effectiveShaderDir =
+    cacheState === "cold"
+      ? fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-shader-"))
+      : shaderCacheDir;
+
+  const cacheBefore = countCacheFiles(effectiveCacheHome);
+  const loadStart = loadAverage();
+  const startedAt = new Date().toISOString();
+
+  try {
+    const childEnv = buildLaunchEnv({
+      cacheState,
+      xdgDataHome,
+      xdgCacheHome: effectiveCacheHome,
+      shaderCacheDir: effectiveShaderDir,
+      lavapipe,
+      extraEnv,
+    });
+
+    const isCompact = artifact.runtimeKind === "compact";
+    const args = [];
+    if (artifact.packPath && !artifact.bundlePath && artifact.pack?.container !== "appended") {
+      if (isCompact) args.push("--pack", artifact.packPath);
+      else args.push(artifact.packPath);
+    }
+
+    if (isCompact && (headless || lavapipe)) {
+      args.push("--headless", "--width", String(viewport.width), "--height", String(viewport.height));
+    } else {
+      args.push("--width", String(viewport.width), "--height", String(viewport.height), "--exit-after-first-frame");
+      const effAdapter = lavapipe ? "software" : adapter;
+      if (!isCompact && effAdapter && effAdapter !== "auto") {
+        args.push("--gpu-adapter", effAdapter);
+      }
+    }
+
+    let firstFrameMs = null;
+    const res = await runTimedCommand(artifact.resolvedPath, args, {
+      env: childEnv,
+      timeoutMs,
+      onStderrChunk: (_chunk, fullStderr, elapsedMs) => {
+        if (firstFrameMs === null && /presented its first frame/i.test(fullStderr)) {
+          firstFrameMs = Number(elapsedMs.toFixed(2));
+        }
+      },
+    });
+
+    const loadEnd = loadAverage();
+    const cacheAfter = countCacheFiles(effectiveCacheHome);
+    const phases = parseStartupProfile(res.stderr);
+
+    let observedEngine = null;
+    let compactJson = null;
+    if (isCompact && res.stdout.trim().startsWith("{")) {
+      try {
+        compactJson = JSON.parse(res.stdout.trim());
+        if (compactJson?.engine) observedEngine = String(compactJson.engine);
+      } catch {
+        // Non-JSON stdout is fine for windowed mode.
+      }
+    } else if (Object.keys(phases).some((k) => /\bv8\b/i.test(k))) {
+      observedEngine = "v8";
+    }
+
+    const presented =
+      firstFrameMs !== null ||
+      (isCompact && (headless || lavapipe) && res.exitCode === 0 && compactJson?.shutdown === true);
+
+    const launchCheck = assertRuntimeLaunch(artifact, {
+      binaryPath: artifact.resolvedPath,
+      observedEngine,
+      phases,
+    });
+
+    const invalidReasons = [];
+    if (res.timedOut) invalidReasons.push(`startup timed out after ${timeoutMs} ms`);
+    if (res.exitCode !== 0) invalidReasons.push(`process exited with code ${res.exitCode} (signal ${res.signal})`);
+    if (!presented) invalidReasons.push("runtime did not report first presented frame");
+    for (const reason of launchCheck.reasons) invalidReasons.push(reason);
+
+    return {
+      startedAt,
+      cacheState,
+      binaryPath: artifact.resolvedPath,
+      args,
+      firstPresentedFrameMs: presented ? Number((firstFrameMs ?? res.wallMs).toFixed(2)) : null,
+      processMs: res.wallMs,
+      presented,
+      exitCode: res.exitCode,
+      signal: res.signal,
+      timedOut: res.timedOut,
+      loadStart,
+      loadEnd,
+      cacheBefore,
+      cacheAfter,
+      phases,
+      peakProcessTreeRssBytes: res.memory?.peakProcessTreeRssBytes ?? null,
+      rootVmHwmBytes: res.memory?.rootVmHwmBytes ?? null,
+      observedChildPids: res.memory?.observedChildPids ?? [],
+      observedEngine,
+      launchAssertionPassed: launchCheck.passed,
+      launchAssertionErrors: launchCheck.reasons,
+      valid: invalidReasons.length === 0,
+      invalidReasons,
+      stderrTail: res.stderr.slice(-1200),
+    };
+  } finally {
+    fs.rmSync(xdgDataHome, { recursive: true, force: true });
+    if (cacheState === "cold") {
+      fs.rmSync(effectiveCacheHome, { recursive: true, force: true });
+      fs.rmSync(effectiveShaderDir, { recursive: true, force: true });
+    }
+  }
+}
+
+/**
+ * Runs interleaved baseline/candidate (or single-variant M0) startup pairs
+ * for either `cold` or `warm` cache state.
+ */
+export async function runInterleavedStartup({
+  artifacts,
+  cacheState = "cold",
+  pairs = 10,
+  order = "ab-ba",
+  workDir,
+  adapter = "hardware",
+  headless = false,
+  lavapipe = false,
+  viewport = { width: 1280, height: 800 },
+  timeoutMs = 60_000,
+  seed = 20260401,
+  runner = runStartupSample,
+}) {
+  const isPaired = Boolean(artifacts.candidate);
+  const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
+  const warmDirs = {};
+
+  if (cacheState === "warm") {
+    for (const role of roles) {
+      const cacheDir = path.join(workDir, `startup-warm-${role}-cache`);
+      const shaderDir = path.join(workDir, `startup-warm-${role}-shader`);
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+      fs.rmSync(shaderDir, { recursive: true, force: true });
+      fs.mkdirSync(cacheDir, { recursive: true });
+      fs.mkdirSync(shaderDir, { recursive: true });
+      warmDirs[role] = { cacheDir, shaderDir };
+      // Unmeasured warmup launch populates code & shader caches before warm pairs.
+      await runner({
+        artifact: artifacts[role],
+        cacheState: "warm",
+        xdgCacheHome: cacheDir,
+        shaderCacheDir: shaderDir,
+        adapter,
+        headless,
+        lavapipe,
+        viewport,
+        timeoutMs,
+      });
+    }
+  }
+
+  const schedule = isPaired
+    ? buildInterleavedSchedule(pairs, order)
+    : Array.from({ length: pairs }, (_, i) => ({
+        pair: i + 1,
+        slot: 1,
+        orderInPair: ["baseline"],
+        role: "baseline",
+      }));
+
+  const executionLog = [];
+  const byRole = { baseline: [], candidate: [] };
+
+  for (let stepIdx = 0; stepIdx < schedule.length; stepIdx += 1) {
+    const step = schedule[stepIdx];
+    const sample = await runner({
+      artifact: artifacts[step.role],
+      cacheState,
+      xdgCacheHome: warmDirs[step.role]?.cacheDir,
+      shaderCacheDir: warmDirs[step.role]?.shaderDir,
+      adapter,
+      headless,
+      lavapipe,
+      viewport,
+      timeoutMs,
+    });
+    const record = {
+      executionIndex: stepIdx + 1,
+      pair: step.pair,
+      slot: step.slot,
+      orderInPair: step.orderInPair,
+      role: step.role,
+      ...sample,
+    };
+    executionLog.push(record);
+    byRole[step.role].push(record);
+  }
+
+  const summarizeSide = (samples) => {
+    const validSamples = samples.filter((s) => s.valid);
+    const firstFrame = summarizeDistribution(
+      validSamples.map((s) => s.firstPresentedFrameMs),
+      { digits: 2 },
+    );
+    const processStats = summarizeDistribution(
+      validSamples.map((s) => s.processMs),
+      { digits: 2 },
+    );
+    const rssStats = summarizeDistribution(
+      validSamples.map((s) => s.peakProcessTreeRssBytes),
+      { digits: 0 },
+    );
+    const phaseMediansMs = summarizePhaseMedians(validSamples);
+    const invalidReasons = samples.flatMap((s) =>
+      s.valid ? [] : s.invalidReasons.map((r) => `pair ${s.pair}: ${r}`),
+    );
+    const launchAssertionErrors = samples.flatMap((s) =>
+      s.launchAssertionPassed ? [] : s.launchAssertionErrors.map((r) => `pair ${s.pair}: ${r}`),
+    );
+    return {
+      runs: samples.length,
+      validRuns: validSamples.length,
+      valid: samples.length > 0 && validSamples.length === samples.length,
+      invalidReasons,
+      launchAssertionErrors,
+      firstPresentedFrameMs: firstFrame,
+      processMs: processStats,
+      peakProcessTreeRssBytes: rssStats,
+      peakProcessTreeRssMiB:
+        typeof rssStats.median === "number" ? round(rssStats.median / (1024 * 1024), 1) : null,
+      phaseMediansMs,
+      gpuUploadsProxy: {
+        firstResourceDrainAndLatchMedianMs: phaseMediansMs["first-resource-drain-and-latch"] ?? null,
+        firstRenderEncodeMedianMs: phaseMediansMs["first-render-encode"] ?? null,
+      },
+    };
+  };
+
+  const baselineSummary = summarizeSide(byRole.baseline);
+  const candidateSummary = isPaired ? summarizeSide(byRole.candidate) : null;
+  const noise = {
+    baseline: evaluateNoise(baselineSummary.firstPresentedFrameMs, "startup"),
+    ...(isPaired ? { candidate: evaluateNoise(candidateSummary.firstPresentedFrameMs, "startup") } : {}),
+  };
+
+  const paired = isPaired
+    ? {
+        firstPresentedFrameMs: comparePaired(
+          byRole.baseline.map((s) => (s.valid ? s.firstPresentedFrameMs : null)),
+          byRole.candidate.map((s) => (s.valid ? s.firstPresentedFrameMs : null)),
+          { seed, digits: 2, higherIsBetter: false },
+        ),
+        processMs: comparePaired(
+          byRole.baseline.map((s) => (s.valid ? s.processMs : null)),
+          byRole.candidate.map((s) => (s.valid ? s.processMs : null)),
+          { seed: seed + 1, digits: 2, higherIsBetter: false },
+        ),
+        peakProcessTreeRssBytes: comparePaired(
+          byRole.baseline.map((s) => (s.valid ? s.peakProcessTreeRssBytes : null)),
+          byRole.candidate.map((s) => (s.valid ? s.peakProcessTreeRssBytes : null)),
+          { seed: seed + 2, digits: 0, higherIsBetter: false },
+        ),
+      }
+    : null;
+
+  return {
+    status: "measured",
+    cacheState,
+    pairs,
+    order: isPaired ? order : "single",
+    baseline: baselineSummary,
+    candidate: candidateSummary,
+    paired,
+    noise,
+    missingEvidence: [],
+    raw: { executionLog, byRole },
+  };
+}
+
+/**
+ * Measures time from process start to first working interaction completing
+ * and presenting a frame (e.g. selecting Excalidraw's rectangle tool and
+ * verifying checked state + next presented frame).
+ */
+export async function runFirstInteractionSample({
+  artifact,
+  cacheState = "cold",
+  xdgCacheHome,
+  shaderCacheDir,
+  adapter = "hardware",
+  headless = false,
+  lavapipe = false,
+  viewport = { width: 1280, height: 800 },
+  selector = '[data-testid="main-menu-trigger"]',
+  verifyJs = `Boolean(document.querySelector('[data-testid="image-export-button"]') || document.querySelector('[role="menu"]'))`,
+  timeoutMs = 45_000,
+}) {
+  const xdgDataHome = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-int-xdg-"));
+  const effectiveCacheHome =
+    cacheState === "cold"
+      ? fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-int-cache-"))
+      : xdgCacheHome;
+  const effectiveShaderDir =
+    cacheState === "cold"
+      ? fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-int-shader-"))
+      : shaderCacheDir;
+
+  const loadStart = loadAverage();
+  const startedAt = new Date().toISOString();
+
+  try {
+    const childEnv = buildLaunchEnv({
+      cacheState,
+      xdgDataHome,
+      xdgCacheHome: effectiveCacheHome,
+      shaderCacheDir: effectiveShaderDir,
+      lavapipe,
+    });
+
+    if (artifact.runtimeKind === "compact") {
+      if (!headless && !lavapipe) {
+        return {
+          startedAt,
+          cacheState,
+          unsupported: true,
+          valid: false,
+          invalidReasons: ["compact runtime does not implement windowed --test-control for first-working-interaction"],
+          firstWorkingInteractionMs: null,
+          mountReadyMs: null,
+          peakProcessTreeRssBytes: null,
+          launchAssertionPassed: true,
+          launchAssertionErrors: [],
+        };
+      }
+      const tracePath = path.join(xdgDataHome, "first-interaction-trace.json");
+      fs.writeFileSync(
+        tracePath,
+        JSON.stringify([{ click: selector }, { eval: verifyJs }]),
+      );
+      const args = [
+        ...(artifact.packPath && artifact.pack?.container !== "appended" ? ["--pack", artifact.packPath] : []),
+        "--headless",
+        "--width",
+        String(viewport.width),
+        "--height",
+        String(viewport.height),
+        "--trace",
+        tracePath,
+      ];
+      const res = await runTimedCommand(artifact.resolvedPath, args, { env: childEnv, timeoutMs });
+      const loadEnd = loadAverage();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(res.stdout.trim());
+      } catch {
+        parsed = null;
+      }
+      const launchCheck = assertRuntimeLaunch(artifact, {
+        binaryPath: artifact.resolvedPath,
+        observedEngine: parsed?.engine ?? null,
+      });
+      const verified = Boolean(parsed?.results?.[1]);
+      const reasons = [];
+      if (res.timedOut) reasons.push(`timed out after ${timeoutMs} ms`);
+      if (res.exitCode !== 0) reasons.push(`exited with code ${res.exitCode}`);
+      if (!verified) reasons.push("interaction verification expression returned falsy");
+      reasons.push(...launchCheck.reasons);
+      return {
+        startedAt,
+        cacheState,
+        binaryPath: artifact.resolvedPath,
+        mountReadyMs: null,
+        firstWorkingInteractionMs: reasons.length === 0 ? res.wallMs : null,
+        peakProcessTreeRssBytes: res.memory?.peakProcessTreeRssBytes ?? null,
+        loadStart,
+        loadEnd,
+        observedEngine: parsed?.engine ?? null,
+        launchAssertionPassed: launchCheck.passed,
+        launchAssertionErrors: launchCheck.reasons,
+        valid: reasons.length === 0,
+        invalidReasons: reasons,
+      };
+    }
+
+    // V8 / --test-control path (isolated inside nested Hyprland for windowed hardware runs)
+    const runDir = path.join(xdgDataHome, "interaction-run");
+    const cmd = [
+      process.execPath,
+      INTERACTION_DRIVER_PATH,
+      artifact.resolvedPath,
+      runDir,
+      "--adapter",
+      lavapipe ? "software" : adapter,
+      "--width",
+      String(viewport.width),
+      "--height",
+      String(viewport.height),
+      "--selector",
+      selector,
+      "--verify-js",
+      verifyJs,
+      "--timeout-ms",
+      String(timeoutMs),
+    ];
+    if (headless || lavapipe) cmd.push("--headless");
+    if (artifact.packPath && !artifact.bundlePath && artifact.pack?.container !== "appended") {
+      cmd.push("--pack", artifact.packPath);
+    }
+    try {
+      const { summary } = await runIsolatedDriver(cmd, {
+        runDir,
+        hz: 60,
+        timeoutMs: timeoutMs + 30_000,
+        headless: Boolean(headless || lavapipe),
+        env: childEnv,
+        requireCpuWeight10000: !headless && !lavapipe,
+      });
+      const launchCheck = assertRuntimeLaunch(artifact, {
+        binaryPath: artifact.resolvedPath,
+        observedEngine: summary.observedEngine ?? null,
+        phases: summary.phases ?? {},
+      });
+      const reasons = [...(summary.invalidReasons ?? []), ...launchCheck.reasons];
+      return {
+        startedAt,
+        cacheState,
+        binaryPath: artifact.resolvedPath,
+        mountReadyMs: summary.mountReadyMs ?? null,
+        firstWorkingInteractionMs: reasons.length === 0 ? summary.firstWorkingInteractionMs : null,
+        peakProcessTreeRssBytes: summary.peakProcessTreeRssBytes ?? null,
+        rootVmHwmBytes: summary.rootVmHwmBytes ?? null,
+        observedChildPids: summary.observedChildPids ?? [],
+        loadStart: summary.loadStart ?? loadStart,
+        loadEnd: summary.loadEnd ?? loadAverage(),
+        phases: summary.phases ?? {},
+        observedEngine: summary.observedEngine ?? null,
+        launchAssertionPassed: launchCheck.passed,
+        launchAssertionErrors: launchCheck.reasons,
+        valid: reasons.length === 0 && summary.valid === true,
+        invalidReasons: reasons,
+      };
+    } catch (err) {
+      return {
+        startedAt,
+        cacheState,
+        binaryPath: artifact.resolvedPath,
+        mountReadyMs: null,
+        firstWorkingInteractionMs: null,
+        peakProcessTreeRssBytes: null,
+        loadStart,
+        loadEnd: loadAverage(),
+        launchAssertionPassed: true,
+        launchAssertionErrors: [],
+        valid: false,
+        invalidReasons: [String(err?.message ?? err).split("\n")[0]],
+      };
+    }
+  } finally {
+    fs.rmSync(xdgDataHome, { recursive: true, force: true });
+    if (cacheState === "cold") {
+      fs.rmSync(effectiveCacheHome, { recursive: true, force: true });
+      fs.rmSync(effectiveShaderDir, { recursive: true, force: true });
+    }
+  }
+}
+
+/** Runs interleaved first-working-interaction pairs (cold or warm). */
+export async function runInterleavedFirstInteraction({
+  artifacts,
+  cacheState = "cold",
+  pairs = 5,
+  order = "ab-ba",
+  workDir,
+  adapter = "hardware",
+  headless = false,
+  lavapipe = false,
+  viewport = { width: 1280, height: 800 },
+  timeoutMs = 45_000,
+  seed = 20260401,
+  runner = runFirstInteractionSample,
+}) {
+  const isPaired = Boolean(artifacts.candidate);
+  const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
+  const warmDirs = {};
+
+  if (cacheState === "warm") {
+    for (const role of roles) {
+      const cacheDir = path.join(workDir, `interaction-warm-${role}-cache`);
+      const shaderDir = path.join(workDir, `interaction-warm-${role}-shader`);
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+      fs.rmSync(shaderDir, { recursive: true, force: true });
+      fs.mkdirSync(cacheDir, { recursive: true });
+      fs.mkdirSync(shaderDir, { recursive: true });
+      warmDirs[role] = { cacheDir, shaderDir };
+      await runner({
+        artifact: artifacts[role],
+        cacheState: "warm",
+        xdgCacheHome: cacheDir,
+        shaderCacheDir: shaderDir,
+        adapter,
+        headless,
+        lavapipe,
+        viewport,
+        timeoutMs,
+      });
+    }
+  }
+
+  const schedule = isPaired
+    ? buildInterleavedSchedule(pairs, order)
+    : Array.from({ length: pairs }, (_, i) => ({
+        pair: i + 1,
+        slot: 1,
+        orderInPair: ["baseline"],
+        role: "baseline",
+      }));
+
+  const executionLog = [];
+  const byRole = { baseline: [], candidate: [] };
+  for (let i = 0; i < schedule.length; i += 1) {
+    const step = schedule[i];
+    const sample = await runner({
+      artifact: artifacts[step.role],
+      cacheState,
+      xdgCacheHome: warmDirs[step.role]?.cacheDir,
+      shaderCacheDir: warmDirs[step.role]?.shaderDir,
+      adapter,
+      headless,
+      lavapipe,
+      viewport,
+      timeoutMs,
+    });
+    const rec = { executionIndex: i + 1, pair: step.pair, slot: step.slot, role: step.role, ...sample };
+    executionLog.push(rec);
+    byRole[step.role].push(rec);
+  }
+
+  const summarizeSide = (samples) => {
+    const valid = samples.filter((s) => s.valid);
+    return {
+      runs: samples.length,
+      validRuns: valid.length,
+      valid: samples.length > 0 && valid.length === samples.length,
+      invalidReasons: samples.flatMap((s) => (s.valid ? [] : s.invalidReasons.map((r) => `pair ${s.pair}: ${r}`))),
+      launchAssertionErrors: samples.flatMap((s) => s.launchAssertionErrors ?? []),
+      firstWorkingInteractionMs: summarizeDistribution(valid.map((s) => s.firstWorkingInteractionMs), { digits: 2 }),
+      mountReadyMs: summarizeDistribution(valid.map((s) => s.mountReadyMs), { digits: 2 }),
+    };
+  };
+
+  const baseline = summarizeSide(byRole.baseline);
+  const candidate = isPaired ? summarizeSide(byRole.candidate) : null;
+  const paired = isPaired
+    ? {
+        firstWorkingInteractionMs: comparePaired(
+          byRole.baseline.map((s) => (s.valid ? s.firstWorkingInteractionMs : null)),
+          byRole.candidate.map((s) => (s.valid ? s.firstWorkingInteractionMs : null)),
+          { seed: seed + 10, digits: 2, higherIsBetter: false },
+        ),
+      }
+    : null;
+
+  return {
+    status: "measured",
+    cacheState,
+    pairs,
+    order: isPaired ? order : "single",
+    baseline,
+    candidate,
+    paired,
+    noise: {
+      baseline: evaluateNoise(baseline.firstWorkingInteractionMs, "interaction"),
+      ...(isPaired ? { candidate: evaluateNoise(candidate.firstWorkingInteractionMs, "interaction") } : {}),
+    },
+    missingEvidence: [],
+    raw: { executionLog, byRole },
+  };
+}
+
+/**
+ * Extracts detailed frame pacing, frame budget misses, per-stage CPU/GPU
+ * timings, and GPU upload telemetry (distinguishing explicit counters vs
+ * proxies + missing evidence) from an OXREACT_FRAME_TIMELINE recording.
+ */
+export function extractFrameMetricsFromTimeline(timeline, driverSummary = null, { slots = 300, targetHz = 60 } = {}) {
+  const missingEvidence = [];
+  if (!timeline || !Array.isArray(timeline.frames)) {
+    return {
+      valid: false,
+      invalidReasons: ["missing or malformed frame timeline JSON"],
+      missingEvidence: ["frame timeline recording unavailable"],
+    };
+  }
+
+  const periodMs = 1000 / targetHz;
+  const periodNs = periodMs * 1e6;
+  const wheelNs = Array.isArray(timeline.wheelNs) ? timeline.wheelNs : [];
+  const firstWheel = wheelNs[0];
+  const active =
+    typeof firstWheel === "number"
+      ? timeline.frames.filter(
+          (frame) => frame.vsyncNs >= firstWheel && frame.vsyncNs < firstWheel + slots * periodNs,
+        )
+      : timeline.frames;
+
+  const submitted = active.filter((f) => f.submitNs != null);
+  const fresh = submitted.filter((f) => f.commitSequence === f.sequence);
+  const onTime = fresh.filter((f) => f.commitNs != null && f.commitNs <= f.deadlineNs);
+  const onTimeSlotsSet = new Set(
+    active.length > 0
+      ? onTime
+          .map((f) => Math.round((f.vsyncNs - active[0].vsyncNs) / periodNs))
+          .filter((slot) => slot >= 0 && slot < slots)
+      : [],
+  );
+
+  const onTimeSlots = driverSummary?.onTimeSlots ?? onTimeSlotsSet.size;
+  const effectiveSlots = driverSummary?.slots ?? slots;
+  const frameBudgetMisses = Math.max(0, effectiveSlots - onTimeSlots);
+  const deadlineRatio = driverSummary?.deadlineRatio ?? (effectiveSlots > 0 ? onTimeSlots / effectiveSlots : 0);
+
+  const stageArrayMs = (frames, endField, startField) =>
+    frames
+      .filter((f) => typeof f[endField] === "number" && typeof f[startField] === "number")
+      .map((f) => (f[endField] - f[startField]) / 1e6);
+
+  const submitIntervalsMs = submitted
+    .slice(1)
+    .map((f, idx) => (f.submitNs - submitted[idx].submitNs) / 1e6);
+
+  const stagesMs = {
+    tickToCommit: summarizeDistribution(stageArrayMs(fresh, "commitNs", "vsyncNs"), { digits: 3 }),
+    commitLateness: summarizeDistribution(stageArrayMs(fresh, "commitNs", "deadlineNs"), { digits: 3 }),
+    paint: summarizeDistribution(stageArrayMs(fresh, "commitNs", "paintStartNs"), { digits: 3 }),
+    latch: summarizeDistribution(stageArrayMs(submitted, "latchEndNs", "latchNs"), { digits: 3 }),
+    encode: summarizeDistribution(stageArrayMs(submitted, "encodeEndNs", "latchEndNs"), { digits: 3 }),
+    latchAndEncode: summarizeDistribution(stageArrayMs(submitted, "encodeEndNs", "latchNs"), { digits: 3 }),
+    submit: summarizeDistribution(stageArrayMs(submitted, "submitNs", "encodeEndNs"), { digits: 3 }),
+    submitInterval: summarizeDistribution(submitIntervalsMs, { digits: 3 }),
+  };
+
+  // GPU upload telemetry: ingest explicit counters if runtime emits them; otherwise
+  // report observable proxies separately and document the telemetry gap truthfully.
+  const explicitCounts = active
+    .map((f) => f.gpuUploadCount ?? f.gpuUploads?.count ?? null)
+    .filter((v) => typeof v === "number" && Number.isFinite(v));
+  const explicitBytes = active
+    .map((f) => f.gpuUploadBytes ?? f.gpuUploads?.bytes ?? null)
+    .filter((v) => typeof v === "number" && Number.isFinite(v));
+  const hasExplicitUploads = explicitCounts.length > 0 || explicitBytes.length > 0;
+  if (!hasExplicitUploads) {
+    missingEvidence.push(
+      "runtime OXREACT_FRAME_TIMELINE does not emit explicit per-frame GPU upload count/bytes counters (only rendered-frame proxy is recorded)",
+    );
+  }
+
+  const gpuUploads = {
+    explicitCountersAvailable: hasExplicitUploads,
+    uploadCountTotal: explicitCounts.length > 0 ? explicitCounts.reduce((a, b) => a + b, 0) : null,
+    uploadBytesTotal: explicitBytes.length > 0 ? explicitBytes.reduce((a, b) => a + b, 0) : null,
+    perFrameUploadCount: explicitCounts.length > 0 ? summarizeDistribution(explicitCounts, { digits: 2 }) : null,
+    perFrameUploadBytes: explicitBytes.length > 0 ? summarizeDistribution(explicitBytes, { digits: 0 }) : null,
+    proxies: {
+      renderedFrames: active.filter((f) => f.rendered === true).length,
+      submittedFrames: submitted.length,
+      freshFrames: fresh.length,
+      staleReusedFrames: Math.max(0, submitted.length - fresh.length),
+    },
+  };
+
+  const valid = driverSummary ? driverSummary.valid === true : active.length > 0;
+  const invalidReasons = driverSummary
+    ? valid
+      ? []
+      : [...(driverSummary.invalidReasons ?? ["driver did not report run valid"])]
+    : active.length > 0
+      ? []
+      : ["no active frames found in timeline"];
+
+  return {
+    valid,
+    invalidReasons,
+    adapter: timeline.adapter ?? driverSummary?.adapter ?? null,
+    slots: effectiveSlots,
+    onTimeSlots,
+    frameBudgetMisses,
+    frameBudgetMissRate: round(effectiveSlots > 0 ? frameBudgetMisses / effectiveSlots : 1, 4),
+    deadlineRatio: round(deadlineRatio, 4),
+    submitted: submitted.length,
+    fresh: fresh.length,
+    droppedTimelineSamples: timeline.dropped ?? 0,
+    stagesMs,
+    gpuUploads,
+    missingEvidence,
+  };
+}
+
+/** Runs one isolated driver inside nested-hyprland.sh (windowed) or direct (headless). */
+async function runIsolatedDriver(
+  command,
+  { runDir, hz = 60, timeoutMs = 240_000, headless = false, env = {}, requireCpuWeight10000 = false },
+) {
+  fs.mkdirSync(runDir, { recursive: true });
+  const summaryPath = path.join(runDir, "summary.json");
+  fs.rmSync(summaryPath, { force: true });
+
+  const childEnv = { ...process.env };
+  delete childEnv.VK_ICD_FILENAMES;
+  delete childEnv.VK_DRIVER_FILES;
+  Object.assign(childEnv, env);
+
+  const innerTimeoutSec = Math.max(30, Math.floor(timeoutMs / 1000) - 20);
+  let cmd;
+  let args;
+
+  if (headless) {
+    cmd = command[0];
+    args = command.slice(1);
+  } else {
+    if (!fs.existsSync(NESTED_HYPRLAND_SCRIPT)) {
+      throw new Error(`missing nested Hyprland wrapper at ${NESTED_HYPRLAND_SCRIPT}`);
+    }
+    const baseCmd = [
+      NESTED_HYPRLAND_SCRIPT,
+      "--hz",
+      String(hz),
+      "--size",
+      "1280x800",
+      "--timeout",
+      String(innerTimeoutSec),
+      "--log",
+      path.join(runDir, "compositor.log"),
+      "--",
+      ...command,
+    ];
+    if (requireCpuWeight10000 && process.platform === "linux" && readCpuWeight() !== 10000) {
+      cmd = "systemd-run";
+      args = ["--user", "--scope", "--quiet", "-p", "CPUWeight=10000", ...baseCmd];
+    } else {
+      cmd = baseCmd[0];
+      args = baseCmd.slice(1);
+    }
+  }
+
+  const res = await runTimedCommand(cmd, args, { env: childEnv, timeoutMs });
+  fs.writeFileSync(path.join(runDir, "driver.log"), `${res.stdout}\n--- STDERR ---\n${res.stderr}\n`);
+
+  if (!fs.existsSync(summaryPath)) {
+    throw new Error(
+      `driver exited ${res.exitCode} (timedOut=${res.timedOut}) without writing ${summaryPath}:\n${res.stderr.slice(-1500) || res.stdout.slice(-1500)}`,
+    );
+  }
+  return {
+    summary: JSON.parse(fs.readFileSync(summaryPath, "utf8")),
+    timelinePath: path.join(runDir, "timeline.json"),
+    driverRes: res,
+  };
+}
+
+/**
+ * Runs a single command directly and records its true process-tree peak RSS
+ * (root process + all recursive child processes via /proc on Linux).
+ */
+export async function runProcessTreeMemorySample({
+  artifact,
+  args = [],
+  cacheState = "warm",
+  env = {},
+  timeoutMs = 60_000,
+  rssIntervalMs = 25,
+}) {
+  const xdgDataHome = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-mem-xdg-"));
+  const xdgCacheHome = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-mem-cache-"));
+  const shaderDir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-mem-shader-"));
+  const loadStart = loadAverage();
+  try {
+    const childEnv = buildLaunchEnv({
+      cacheState,
+      xdgDataHome,
+      xdgCacheHome,
+      shaderCacheDir: shaderDir,
+      extraEnv: env,
+    });
+    const res = await runTimedCommand(artifact.resolvedPath, args, {
+      env: childEnv,
+      timeoutMs,
+      rssIntervalMs,
+    });
+    const reasons = [];
+    if (res.timedOut) reasons.push(`timed out after ${timeoutMs} ms`);
+    if (res.exitCode !== 0) reasons.push(`exited with code ${res.exitCode}`);
+    if (process.platform === "linux" && typeof res.memory?.peakProcessTreeRssBytes !== "number") {
+      reasons.push("process exited before /proc process-tree RSS sample was captured");
+    }
+    return {
+      valid: reasons.length === 0,
+      invalidReasons: reasons,
+      exitCode: res.exitCode,
+      timedOut: res.timedOut,
+      wallMs: res.wallMs,
+      peakProcessTreeRssBytes: res.memory?.peakProcessTreeRssBytes ?? null,
+      sampledPeakTreeRssBytes: res.memory?.sampledPeakTreeRssBytes ?? null,
+      rootVmHwmBytes: res.memory?.rootVmHwmBytes ?? null,
+      maxChildRssBytes: res.memory?.maxChildRssBytes ?? 0,
+      observedChildPids: res.memory?.observedChildPids ?? [],
+      samples: res.memory?.samples ?? 0,
+      loadStart,
+      loadEnd: loadAverage(),
+    };
+  } finally {
+    fs.rmSync(xdgDataHome, { recursive: true, force: true });
+    fs.rmSync(xdgCacheHome, { recursive: true, force: true });
+    fs.rmSync(shaderDir, { recursive: true, force: true });
+  }
+}
+
+/** Runs interleaved warm or cold Excalidraw peak process-tree RSS memory pairs. */
+export async function runInterleavedMemory({
+  artifacts,
+  cacheState = "warm",
+  pairs = 10,
+  order = "ab-ba",
+  workDir,
+  lavapipe = false,
+  headless = false,
+  sampleMemory = true,
+  timeoutMs = 240_000,
+  seed = 20260401,
+}) {
+  const isPaired = Boolean(artifacts.candidate);
+  const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
+  const missingEvidence = [];
+
+  if (process.platform !== "linux") {
+    return {
+      status: "missing-evidence",
+      cacheState,
+      pairs: 0,
+      missingEvidence: ["process-tree peak RSS via /proc is implemented on Linux only"],
+    };
+  }
+  if (!lavapipe && headless) {
+    return {
+      status: "missing-evidence",
+      cacheState,
+      pairs: 0,
+      missingEvidence: ["Excalidraw memory workload requires either windowed hardware (nested Hyprland) or --lavapipe"],
+    };
+  }
+
+  for (const role of roles) {
+    if (artifacts[role].runtimeKind === "compact") {
+      missingEvidence.push(
+        `${role} compact runtime (${artifacts[role].engineId}) does not yet implement --test-control required by Excalidraw memory-driver.mjs`,
+      );
+    }
+  }
+  if (missingEvidence.length > 0) {
+    return {
+      status: "missing-evidence",
+      cacheState,
+      pairs: 0,
+      baseline: null,
+      candidate: null,
+      paired: null,
+      noise: {},
+      missingEvidence,
+      raw: { executionLog: [], byRole: { baseline: [], candidate: [] } },
+    };
+  }
+
+  const lavapipeIcd = lavapipe ? findLavapipeIcd() : null;
+  if (lavapipe && !lavapipeIcd) {
+    return {
+      status: "missing-evidence",
+      cacheState,
+      pairs: 0,
+      missingEvidence: ["lavapipe ICD unavailable on this machine"],
+    };
+  }
+
+  const schedule = isPaired
+    ? buildInterleavedSchedule(pairs, order)
+    : Array.from({ length: pairs }, (_, i) => ({
+        pair: i + 1,
+        slot: 1,
+        orderInPair: ["baseline"],
+        role: "baseline",
+      }));
+
+  const executionLog = [];
+  const byRole = { baseline: [], candidate: [] };
+
+  for (let i = 0; i < schedule.length; i += 1) {
+    const step = schedule[i];
+    const artifact = artifacts[step.role];
+    const runDir = path.join(workDir, `memory-${cacheState}`, `pair-${step.pair}-${step.role}`);
+    const env = cacheState === "cold" ? { ...COLD_CACHE_ENV } : {};
+    const cmd = [process.execPath, MEMORY_DRIVER_PATH, artifact.resolvedPath, runDir];
+    if (lavapipe) {
+      env.VK_ICD_FILENAMES = lavapipeIcd;
+      env.VK_DRIVER_FILES = lavapipeIcd;
+      cmd.push("--lavapipe");
+    }
+    if (sampleMemory) cmd.push("--samples");
+
+    let runResult;
+    try {
+      const { summary } = await runIsolatedDriver(cmd, {
+        runDir,
+        hz: 60,
+        timeoutMs,
+        headless: lavapipe,
+        env,
+        requireCpuWeight10000: !lavapipe,
+      });
+      const peakProcessTreeRssBytes =
+        summary.peakProcessTreeRssBytes ?? summary.peakBytes ?? null;
+      runResult = {
+        ...summary,
+        peakBytes: peakProcessTreeRssBytes,
+        peakProcessTreeRssBytes,
+        valid: summary.valid === true && typeof peakProcessTreeRssBytes === "number",
+        invalidReasons: Array.isArray(summary.invalidReasons) ? summary.invalidReasons : [],
+        launchAssertionPassed: true,
+        launchAssertionErrors: [],
+      };
+    } catch (err) {
+      runResult = {
+        valid: false,
+        invalidReasons: [String(err?.message ?? err).split("\n")[0]],
+        peakBytes: null,
+        peakProcessTreeRssBytes: null,
+        phases: [],
+        launchAssertionPassed: true,
+        launchAssertionErrors: [],
+      };
+    }
+
+    const rec = { executionIndex: i + 1, pair: step.pair, slot: step.slot, role: step.role, ...runResult };
+    executionLog.push(rec);
+    byRole[step.role].push(rec);
+  }
+
+  const summarizeSide = (samples) => {
+    const valid = samples.filter((s) => s.valid);
+    const rss = summarizeDistribution(valid.map((s) => s.peakProcessTreeRssBytes), { digits: 0 });
+    return {
+      runs: samples.length,
+      validRuns: valid.length,
+      valid: samples.length > 0 && valid.length === samples.length,
+      invalidReasons: samples.flatMap((s) => (s.valid ? [] : s.invalidReasons.map((r) => `pair ${s.pair}: ${r}`))),
+      launchAssertionErrors: samples.flatMap((s) => s.launchAssertionErrors ?? []),
+      adapter: samples.find((s) => s.adapter)?.adapter ?? null,
+      peakProcessTreeRssBytes: rss,
+      peakProcessTreeRssMiB:
+        typeof rss.median === "number" ? round(rss.median / (1024 * 1024), 1) : null,
+      gpuMemoryStats: valid.map((s) => s.sampledMaxBytes?.gpu ?? null).filter(Boolean),
+    };
+  };
+
+  const baseline = summarizeSide(byRole.baseline);
+  const candidate = isPaired ? summarizeSide(byRole.candidate) : null;
+  const paired = isPaired
+    ? {
+        peakProcessTreeRssBytes: comparePaired(
+          byRole.baseline.map((s) => (s.valid ? s.peakProcessTreeRssBytes : null)),
+          byRole.candidate.map((s) => (s.valid ? s.peakProcessTreeRssBytes : null)),
+          { seed: seed + 20, digits: 0, higherIsBetter: false },
+        ),
+      }
+    : null;
+
+  return {
+    status: "measured",
+    cacheState,
+    reportOnly: cacheState === "cold" || lavapipe,
+    lavapipe,
+    pairs,
+    order: isPaired ? order : "single",
+    baseline,
+    candidate,
+    paired,
+    noise: {
+      baseline: evaluateNoise(baseline.peakProcessTreeRssBytes, "memory"),
+      ...(isPaired ? { candidate: evaluateNoise(candidate.peakProcessTreeRssBytes, "memory") } : {}),
+    },
+    missingEvidence: [],
+    raw: { executionLog, byRole },
+  };
+}
+
+/** Runs interleaved 1,000-element Excalidraw pan runs in nested Hyprland. */
+export async function runInterleavedPan({
+  artifacts,
+  runs = 3,
+  order = "ab-ba",
+  workDir,
+  panHz = 180,
+  headless = false,
+  lavapipe = false,
+  timeoutMs = 240_000,
+  seed = 20260401,
+}) {
+  const isPaired = Boolean(artifacts.candidate);
+  const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
+  const missingEvidence = [];
+
+  if (headless || lavapipe) {
+    missingEvidence.push("1,000-element Excalidraw pan requires windowed hardware presentation in nested Hyprland");
+  }
+  for (const role of roles) {
+    if (artifacts[role].runtimeKind === "compact") {
+      missingEvidence.push(`${role} compact runtime does not yet implement --test-control / OXREACT_FRAME_TIMELINE for Excalidraw pan`);
+    }
+  }
+  if (missingEvidence.length > 0) {
+    return {
+      status: "missing-evidence",
+      runs: 0,
+      baseline: null,
+      candidate: null,
+      paired: null,
+      noise: {},
+      missingEvidence,
+      raw: { executionLog: [], byRole: { baseline: [], candidate: [] } },
+    };
+  }
+
+  const schedule = isPaired
+    ? buildInterleavedSchedule(runs, order)
+    : Array.from({ length: runs }, (_, i) => ({
+        pair: i + 1,
+        slot: 1,
+        orderInPair: ["baseline"],
+        role: "baseline",
+      }));
+
+  const executionLog = [];
+  const byRole = { baseline: [], candidate: [] };
+  const timelineMissingEvidence = new Set();
+
+  for (let i = 0; i < schedule.length; i += 1) {
+    const step = schedule[i];
+    const artifact = artifacts[step.role];
+    const runDir = path.join(workDir, "pan", `pair-${step.pair}-${step.role}`);
+    let rec;
+    try {
+      const { summary, timelinePath } = await runIsolatedDriver(
+        [process.execPath, PAN_DRIVER_PATH, artifact.resolvedPath, runDir],
+        { runDir, hz: panHz, timeoutMs, headless: false, requireCpuWeight10000: true },
+      );
+      const timeline = fs.existsSync(timelinePath) ? JSON.parse(fs.readFileSync(timelinePath, "utf8")) : null;
+      const extracted = extractFrameMetricsFromTimeline(timeline, summary);
+      for (const gap of extracted.missingEvidence ?? []) timelineMissingEvidence.add(gap);
+      rec = {
+        executionIndex: i + 1,
+        pair: step.pair,
+        slot: step.slot,
+        role: step.role,
+        ...summary,
+        ...extracted,
+        timelinePath,
+        launchAssertionPassed: true,
+        launchAssertionErrors: [],
+      };
+    } catch (err) {
+      rec = {
+        executionIndex: i + 1,
+        pair: step.pair,
+        slot: step.slot,
+        role: step.role,
+        valid: false,
+        invalidReasons: [String(err?.message ?? err).split("\n")[0]],
+        deadlineRatio: null,
+        frameBudgetMisses: null,
+        launchAssertionPassed: true,
+        launchAssertionErrors: [],
+      };
+    }
+    executionLog.push(rec);
+    byRole[step.role].push(rec);
+  }
+
+  const summarizeSide = (samples) => {
+    const valid = samples.filter((s) => s.valid);
+    const ratios = valid.map((s) => s.deadlineRatio).filter((v) => typeof v === "number");
+    const dist = summarizeDistribution(ratios, { digits: 4 });
+    return {
+      runCount: samples.length,
+      validRuns: valid.length,
+      valid: samples.length > 0 && valid.length === samples.length,
+      invalidReasons: samples.flatMap((s) => (s.valid ? [] : s.invalidReasons.map((r) => `run ${s.pair}: ${r}`))),
+      launchAssertionErrors: samples.flatMap((s) => s.launchAssertionErrors ?? []),
+      adapter: samples.find((s) => s.adapter)?.adapter ?? null,
+      deadlineRatio: dist,
+      minDeadlineRatio: dist.min,
+      medianDeadlineRatio: dist.median,
+      frameBudgetMissesTotal: valid.reduce((sum, s) => sum + (s.frameBudgetMisses ?? 0), 0),
+      cpuStageP95MediansMs: {
+        tickToCommit: round(median(valid.map((s) => s.stagesMs?.tickToCommit?.p95)), 3),
+        commitLateness: round(median(valid.map((s) => s.stagesMs?.commitLateness?.p95)), 3),
+        paint: round(median(valid.map((s) => s.stagesMs?.paint?.p95)), 3),
+        latch: round(median(valid.map((s) => s.stagesMs?.latch?.p95)), 3),
+        encode: round(median(valid.map((s) => s.stagesMs?.encode?.p95)), 3),
+        latchAndEncode: round(median(valid.map((s) => s.stagesMs?.latchAndEncode?.p95)), 3),
+        submit: round(median(valid.map((s) => s.stagesMs?.submit?.p95)), 3),
+        submitInterval: round(median(valid.map((s) => s.stagesMs?.submitInterval?.p95)), 3),
+      },
+      gpuUploads: valid[0]?.gpuUploads ?? null,
+    };
+  };
+
+  const baseline = summarizeSide(byRole.baseline);
+  const candidate = isPaired ? summarizeSide(byRole.candidate) : null;
+  const paired = isPaired
+    ? {
+        deadlineRatio: comparePaired(
+          byRole.baseline.map((s) => (s.valid ? s.deadlineRatio : null)),
+          byRole.candidate.map((s) => (s.valid ? s.deadlineRatio : null)),
+          { seed: seed + 30, digits: 4, higherIsBetter: true },
+        ),
+      }
+    : null;
+
+  return {
+    status: "measured",
+    runs,
+    panHz,
+    order: isPaired ? order : "single",
+    baseline,
+    candidate,
+    paired,
+    noise: {
+      baseline: evaluateNoise(baseline.deadlineRatio, "pan"),
+      ...(isPaired ? { candidate: evaluateNoise(candidate.deadlineRatio, "pan") } : {}),
+    },
+    missingEvidence: [...timelineMissingEvidence],
+    raw: { executionLog, byRole },
+  };
+}
+
+/** Packs the plain <textarea> fixture into an isolated benchmark directory if oxreact CLI exists. */
+function packTextareaFixtureIsolated(outPath) {
+  const exeSuffix = process.platform === "win32" ? ".exe" : "";
+  const candidates = [
+    process.env.OXREACT_BIN,
+    path.join(REPO_ROOT, `target/dist/oxreact${exeSuffix}`),
+    path.join(REPO_ROOT, `target/debug/oxreact${exeSuffix}`),
+  ].filter(Boolean);
+  const cli = candidates.find((c) => fs.existsSync(c));
+  if (!cli) return { packPath: null, error: "oxreact CLI binary not found to pack typing-textarea fixture" };
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.rmSync(outPath, { force: true });
+  execFileSync(cli, ["pack", TYPING_FIXTURE_DIR, "--out", outPath], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return { packPath: outPath, error: null };
+}
+
+/** Runs interleaved 60 Hz typing input-to-present latency runs for Excalidraw and textarea. */
+export async function runInterleavedTyping({
+  artifacts,
+  runs = 3,
+  order = "ab-ba",
+  workDir,
+  typingHz = 60,
+  headless = false,
+  lavapipe = false,
+  timeoutMs = 180_000,
+  seed = 20260401,
+}) {
+  const isPaired = Boolean(artifacts.candidate);
+  const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
+  const missingEvidence = [];
+
+  if (headless || lavapipe) {
+    missingEvidence.push("typing input-to-present latency requires windowed hardware presentation in nested Hyprland at 60 Hz");
+  }
+  for (const role of roles) {
+    if (artifacts[role].runtimeKind === "compact") {
+      missingEvidence.push(`${role} compact runtime does not yet implement --test-control / OXREACT_FRAME_TIMELINE for typing latency`);
+    }
+  }
+  if (missingEvidence.length > 0) {
+    return {
+      status: "missing-evidence",
+      runs: 0,
+      baseline: null,
+      candidate: null,
+      paired: null,
+      noise: {},
+      missingEvidence,
+      raw: { executionLog: [], byRole: { baseline: {}, candidate: {} } },
+    };
+  }
+
+  const textareaPack = packTextareaFixtureIsolated(path.join(workDir, "typing", "textarea.oxpak"));
+  if (textareaPack.error) missingEvidence.push(textareaPack.error);
+
+  const schedule = isPaired
+    ? buildInterleavedSchedule(runs, order)
+    : Array.from({ length: runs }, (_, i) => ({
+        pair: i + 1,
+        slot: 1,
+        orderInPair: ["baseline"],
+        role: "baseline",
+      }));
+
+  const executionLog = [];
+  const byRole = {
+    baseline: { excalidraw: [], textarea: [] },
+    candidate: { excalidraw: [], textarea: [] },
+  };
+
+  for (const target of TYPING_TARGETS) {
+    if (target === "textarea" && !textareaPack.packPath) continue;
+    for (let i = 0; i < schedule.length; i += 1) {
+      const step = schedule[i];
+      const artifact = artifacts[step.role];
+      const runDir = path.join(workDir, "typing", target, `pair-${step.pair}-${step.role}`);
+      const binaryForTarget =
+        target === "textarea" ? (artifact.runtimePath ?? artifact.resolvedPath) : artifact.resolvedPath;
+      const cmd =
+        target === "textarea"
+          ? [process.execPath, TYPING_DRIVER_PATH, "textarea", binaryForTarget, runDir, textareaPack.packPath]
+          : [process.execPath, TYPING_DRIVER_PATH, "excalidraw", binaryForTarget, runDir];
+
+      let rec;
+      try {
+        const { summary } = await runIsolatedDriver(cmd, {
+          runDir,
+          hz: typingHz,
+          timeoutMs,
+          headless: false,
+          requireCpuWeight10000: true,
+        });
+        const p99Ms = round(percentileNearestRank(summary.latenciesMs ?? [], 0.99), 1);
+        rec = {
+          executionIndex: executionLog.length + 1,
+          target,
+          pair: step.pair,
+          slot: step.slot,
+          role: step.role,
+          ...summary,
+          p99Ms,
+          launchAssertionPassed: true,
+          launchAssertionErrors: [],
+        };
+      } catch (err) {
+        rec = {
+          executionIndex: executionLog.length + 1,
+          target,
+          pair: step.pair,
+          slot: step.slot,
+          role: step.role,
+          valid: false,
+          invalidReasons: [String(err?.message ?? err).split("\n")[0]],
+          latenciesMs: [],
+          p50Ms: null,
+          p95Ms: null,
+          p99Ms: null,
+          launchAssertionPassed: true,
+          launchAssertionErrors: [],
+        };
+      }
+      executionLog.push(rec);
+      byRole[step.role][target].push(rec);
+    }
+  }
+
+  const summarizeSide = (roleMap) => {
+    const targets = {};
+    const allReasons = [];
+    for (const target of TYPING_TARGETS) {
+      const targetRuns = roleMap[target] ?? [];
+      if (targetRuns.length === 0) continue;
+      const pooled = targetRuns.flatMap((r) => r.latenciesMs ?? []);
+      const valid = targetRuns.every((r) => r.valid);
+      const stats = latencyStats(pooled);
+      const p99Ms = round(percentileNearestRank(pooled, 0.99), 1);
+      const dist = summarizeDistribution(pooled, { digits: 3 });
+      const reasons = targetRuns.flatMap((r) =>
+        r.valid ? [] : r.invalidReasons.map((reason) => `${target} run ${r.pair}: ${reason}`),
+      );
+      allReasons.push(...reasons);
+      targets[target] = {
+        runs: targetRuns.length,
+        valid,
+        invalidReasons: reasons,
+        ...stats,
+        p99Ms,
+        distribution: dist,
+        perRunP95Ms: targetRuns.map((r) => r.p95Ms),
+      };
+    }
+    const targetList = Object.values(targets);
+    return {
+      valid: targetList.length > 0 && targetList.every((t) => t.valid),
+      invalidReasons: allReasons,
+      launchAssertionErrors: [],
+      adapter: executionLog.find((r) => r.adapter)?.adapter ?? null,
+      targets,
+    };
+  };
+
+  const baseline = summarizeSide(byRole.baseline);
+  const candidate = isPaired ? summarizeSide(byRole.candidate) : null;
+
+  const noise = {};
+  const pairedTargets = {};
+  for (const target of TYPING_TARGETS) {
+    if (baseline.targets[target]) {
+      noise[target] = {
+        baseline: evaluateNoise(baseline.targets[target].distribution, "typing"),
+        ...(isPaired && candidate.targets[target]
+          ? { candidate: evaluateNoise(candidate.targets[target].distribution, "typing") }
+          : {}),
+      };
+    }
+    if (isPaired && baseline.targets[target] && candidate.targets[target]) {
+      pairedTargets[target] = {
+        p95Ms: comparePaired(
+          byRole.baseline[target].map((r) => (r.valid ? r.p95Ms : null)),
+          byRole.candidate[target].map((r) => (r.valid ? r.p95Ms : null)),
+          { seed: seed + 40, digits: 2, higherIsBetter: false },
+        ),
+        p50Ms: comparePaired(
+          byRole.baseline[target].map((r) => (r.valid ? r.p50Ms : null)),
+          byRole.candidate[target].map((r) => (r.valid ? r.p50Ms : null)),
+          { seed: seed + 41, digits: 2, higherIsBetter: false },
+        ),
+      };
+    }
+  }
+
+  return {
+    status: "measured",
+    runs,
+    typingHz,
+    order: isPaired ? order : "single",
+    baseline,
+    candidate,
+    paired: isPaired ? { targets: pairedTargets } : null,
+    noise,
+    missingEvidence,
+    raw: { executionLog, byRole },
+  };
+}
