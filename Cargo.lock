@@ -4321,6 +4321,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxreact-roots"
+version = "0.6.1"
+dependencies = [
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_span",
+ "oxc_syntax",
+ "oxreact-journal",
+ "oxreact-types",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "oxreact-style"
 version = "0.6.1"
 dependencies = [

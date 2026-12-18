@@ -1,0 +1,38 @@
+{
+  "comment": "Each case must stay on React with at least the listed reason codes. Paths are relative to this file.",
+  "components": [
+    { "module": "fixtures/negative/effect.tsx", "export": "App", "expect": ["unsupported-effect"] },
+    { "module": "fixtures/negative/ref.tsx", "export": "App", "expect": ["ref-escape"] },
+    { "module": "fixtures/negative/document.tsx", "export": "App", "expect": ["unknown-global"] },
+    { "module": "fixtures/negative/setter-escape.tsx", "export": "App", "expect": ["setter-escape"] },
+    { "module": "fixtures/negative/event.tsx", "export": "App", "expect": ["event-object-escape"] },
+    { "module": "fixtures/negative/child-component.tsx", "export": "App", "expect": ["unanalyzed-component"] },
+    { "module": "fixtures/negative/state-keys.tsx", "export": "App", "expect": ["key-uniqueness-unproven"] },
+    { "module": "fixtures/negative/local-keys.tsx", "export": "App", "expect": ["key-uniqueness-unproven"] },
+    { "module": "fixtures/negative/duplicate-keys.tsx", "export": "App", "expect": ["key-uniqueness-unproven"] },
+    { "module": "fixtures/negative/props.tsx", "export": "App", "expect": ["component-props"] },
+    { "module": "fixtures/negative/style.tsx", "export": "App", "expect": ["style-prop"] },
+    { "module": "fixtures/negative/input.tsx", "export": "App", "expect": ["unsupported-element", "form-state", "unsupported-event"] },
+    { "module": "fixtures/negative/timer.tsx", "export": "App", "expect": ["unknown-global"] },
+    { "module": "fixtures/negative/module-let.tsx", "export": "App", "expect": ["mutable-module-binding"] },
+    { "module": "fixtures/negative/loose-equality.tsx", "export": "App", "expect": ["unsupported-operator"] },
+    { "module": "fixtures/negative/branch-shape.tsx", "export": "App", "expect": ["branch-reuse-shape"] },
+    { "module": "fixtures/negative/branch-shape-text.tsx", "export": "App", "expect": ["branch-reuse-shape"] },
+    { "module": "fixtures/negative/portal.tsx", "export": "App", "expect": ["unknown-import"] },
+    { "module": "fixtures/negative/library.tsx", "export": "App", "expect": ["unknown-import"] },
+    { "module": "fixtures/negative/render-update.tsx", "export": "App", "expect": ["render-control-flow"] },
+    { "module": "fixtures/negative/context.tsx", "export": "App", "expect": ["unsupported-context"] },
+    { "module": "fixtures/negative/async.tsx", "export": "App", "expect": ["async"] },
+    { "module": "fixtures/negative/mutation.tsx", "export": "App", "expect": ["unsupported-call"] },
+    { "module": "fixtures/negative/key-outside-list.tsx", "export": "App", "expect": ["key-outside-list"] },
+    { "module": "fixtures/negative/fragment.tsx", "export": "App", "expect": ["fragment"] },
+    { "module": "fixtures/negative/ok.tsx", "export": "Missing", "expect": ["component-not-found"] },
+    { "module": "../../../apps/counter/src/App.tsx", "export": "App", "expect": ["setter-in-updater"] }
+  ],
+  "entries": [
+    { "entry": "fixtures/negative/main-extra.tsx", "expect": ["entry-escape"] },
+    { "entry": "fixtures/negative/main-other-container.tsx", "expect": ["entry-escape"] },
+    { "entry": "fixtures/negative/main-props.tsx", "expect": ["entry-escape"] },
+    { "entry": "fixtures/negative/main-ok.tsx", "expect": [] }
+  ]
+}

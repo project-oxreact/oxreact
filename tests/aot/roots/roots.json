@@ -1,0 +1,6 @@
+{
+  "roots": [
+    { "entry": "fixtures/counter/main.tsx", "module": "fixtures/counter/App.tsx", "export": "Counter", "container": "root" },
+    { "entry": "fixtures/list/main.tsx", "module": "fixtures/list/App.tsx", "export": "default", "container": "root" }
+  ]
+}

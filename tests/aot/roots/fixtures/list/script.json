@@ -1,0 +1,23 @@
+{
+  "steps": [
+    { "op": "click", "target": "raise" },
+    { "op": "checkpoint", "name": "min-2" },
+    { "op": "click", "target": "order" },
+    { "op": "checkpoint", "name": "reversed" },
+    { "op": "click", "target": "item-c" },
+    { "op": "checkpoint", "name": "selected-c" },
+    { "op": "click", "target": "log", "repeat": 2 },
+    { "op": "checkpoint", "name": "logged-twice" },
+    { "op": "click", "target": "raise" },
+    { "op": "checkpoint", "name": "min-3" },
+    { "op": "click", "target": "raise" },
+    { "op": "checkpoint", "name": "min-1-reversed" },
+    { "op": "click", "target": "order" },
+    { "op": "click", "target": "log" },
+    { "op": "checkpoint", "name": "ascending-logged" },
+    { "op": "click", "target": "item-e" },
+    { "op": "click", "target": "clear" },
+    { "op": "checkpoint", "name": "cleared" },
+    { "op": "unmount" }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "steps": [
+    { "op": "click", "target": "inc", "repeat": 2 },
+    { "op": "checkpoint", "name": "two-rapid-clicks" },
+    { "op": "click", "target": "dec" },
+    { "op": "checkpoint", "name": "decrement" },
+    { "op": "click", "target": "step-5" },
+    { "op": "click", "target": "inc" },
+    { "op": "checkpoint", "name": "step-5" },
+    { "op": "click", "target": "twice-snapshot" },
+    { "op": "checkpoint", "name": "snapshot-batch" },
+    { "op": "click", "target": "twice-queue" },
+    { "op": "checkpoint", "name": "queued-updaters" },
+    { "op": "click", "target": "toggle" },
+    { "op": "checkpoint", "name": "details-open" },
+    { "op": "click", "target": "mixed" },
+    { "op": "click", "target": "same" },
+    { "op": "checkpoint", "name": "mixed-and-bailout" },
+    { "op": "click", "target": "step-10" },
+    { "op": "click", "target": "dec", "repeat": 3 },
+    { "op": "checkpoint", "name": "step-10-down" },
+    { "op": "click", "target": "reset" },
+    { "op": "click", "target": "dec" },
+    { "op": "checkpoint", "name": "reset-disabled-click" },
+    { "op": "unmount" }
+  ]
+}
