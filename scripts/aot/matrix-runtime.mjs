@@ -672,8 +672,9 @@ export async function collectEnvironmentMetadata({ repoRoot = REPO_ROOT, gpuAdap
  * OXREACT_AOT_DIR (outside app/vendor trees), GPU adapter, and Lavapipe ICD
  * without leaking V8 binary into compact runs.
  */
-export function buildHarnessEnv({ oxreactBin, runtimeBin, runtimeKind, gpuAdapter, lavapipe, aotDir = null, extra = {} }) {
+export function buildHarnessEnv({ oxreactBin, runtimeBin, runtimeKind, gpuAdapter, lavapipe, aotDir = null, directRuntime = false, extra = {} }) {
   const env = { ...process.env, ...extra };
+  delete env.OXREACT_COMPACT_CATALOG;
   if (oxreactBin) env.OXREACT_BIN = path.resolve(oxreactBin);
   if (aotDir) {
     const resolvedAotDir = path.resolve(aotDir);
@@ -683,6 +684,12 @@ export function buildHarnessEnv({ oxreactBin, runtimeBin, runtimeKind, gpuAdapte
   if (runtimeKind === "compact") {
     delete env.OXREACT_RUNTIME_BIN;
     if (runtimeBin) env.OXREACT_COMPACT_BIN = path.resolve(runtimeBin);
+    // Native WPT and frame tests launch source packs directly. Omitting
+    // OXREACT_RUNTIME_BIN here would select their debug V8 default.
+    if (directRuntime) {
+      if (!runtimeBin) throw new Error("direct compact launch requires an explicit runtime");
+      env.OXREACT_RUNTIME_BIN = path.resolve(runtimeBin);
+    }
   } else {
     delete env.OXREACT_COMPACT_BIN;
     if (runtimeBin) env.OXREACT_RUNTIME_BIN = path.resolve(runtimeBin);

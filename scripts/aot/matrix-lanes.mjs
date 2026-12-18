@@ -392,6 +392,7 @@ export async function runWptUiLane({
   if (filter) args.push("--filter", filter);
 
   const env = buildHarnessEnv({
+    directRuntime: true,
     oxreactBin,
     runtimeBin,
     runtimeKind: runtimeVerification.runtimeKind,
@@ -489,6 +490,7 @@ export async function runWptCanvasLane({
   const args = [path.join(REPO_ROOT, "tests/wpt/canvas/run.mjs"), "--engine", engine, "--out", reportFile];
   if (filter) args.push("--filter", filter);
   const env = buildHarnessEnv({
+    directRuntime: true,
     oxreactBin,
     runtimeBin,
     runtimeKind: runtimeVerification.runtimeKind,
@@ -564,6 +566,7 @@ export async function runWptScrollbarsLane({
   const args = [path.join(REPO_ROOT, "tests/wpt/scrollbars/run.mjs"), "--engine", engine, "--out", laneOut];
   if (filter) args.push("--filter", filter);
   const env = buildHarnessEnv({
+    directRuntime: true,
     oxreactBin,
     runtimeBin,
     runtimeKind: runtimeVerification.runtimeKind,
@@ -952,7 +955,8 @@ async function runSingleAppIsolated({
       "--oxreact-bin",
       oxreactBin,
       "--runtime",
-      runtimeBin,
+      runtimeVerification.runtimeKind === "compact" ? "compact" : runtimeBin,
+      ...(runtimeVerification.runtimeKind === "compact" && variant === "B" ? ["--compact-source"] : []),
       "--gpu-adapter",
       lavapipe ? "software" : gpuAdapter,
       "--artifacts",
@@ -1081,6 +1085,7 @@ export async function runFramesLane({
     gpuAdapter,
     lavapipe,
     aotDir: path.join(laneOut, "aot-cache"),
+    directRuntime: true,
     extra: { OXREACT_GPU_TESTS: "1" },
   });
 
@@ -1569,6 +1574,8 @@ async function runWorkerMain(argv) {
       appName: opts.app,
       oxreactBin: opts["oxreact-bin"],
       runtimeBin: opts.runtime,
+      compactSource: Boolean(opts["compact-source"]),
+      buildOutDir: path.join(opts.artifacts, "build"),
       gpuAdapter: opts["gpu-adapter"] || "auto",
       headless: true,
       outDir: opts.artifacts,

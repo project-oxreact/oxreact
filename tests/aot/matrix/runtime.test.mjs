@@ -136,6 +136,13 @@ test("buildHarnessEnv pins output-specific OXREACT_AOT_DIR and prevents V8/compa
     assert.equal(fs.existsSync(aotDir), true);
     assert.equal(compactEnv.OXREACT_COMPACT_BIN, path.resolve("/bin/oxreact-compact"));
     assert.equal(compactEnv.OXREACT_RUNTIME_BIN, undefined);
+    const direct = buildHarnessEnv({
+      runtimeBin: "/bin/oxreact-compact", runtimeKind: "compact", directRuntime: true,
+      extra: { OXREACT_RUNTIME_BIN: "/bin/v8", OXREACT_COMPACT_CATALOG: "/some/catalog" },
+    });
+    assert.equal(direct.OXREACT_RUNTIME_BIN, compactEnv.OXREACT_COMPACT_BIN);
+    assert.equal(direct.OXREACT_COMPACT_CATALOG, undefined);
+    assert.throws(() => buildHarnessEnv({ runtimeKind: "compact", directRuntime: true }), /explicit runtime/);
 
     const v8Env = buildHarnessEnv({
       oxreactBin: "/bin/oxreact",

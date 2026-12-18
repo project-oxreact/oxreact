@@ -90,6 +90,8 @@ async function compareApp({
   scriptFn = null,
   oxreactBin = defaultOxreactBin(),
   runtimeBin = defaultRuntimeBin(),
+  compactSource = false,
+  buildOutDir = path.join(repoRoot, "target/react-apps", appName),
   gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
   headless = true,
   width = APPS[appName]?.width ?? 800,
@@ -104,7 +106,6 @@ async function compareApp({
     throw new Error(`Unknown app ${appName}; provide scriptFn or use one of: ${Object.keys(APPS).join(", ")}`);
   }
   const appDir = path.join(repoRoot, entry ? entry.dir : path.join("apps", appName));
-  const buildOutDir = path.join(repoRoot, "target/react-apps", appName);
   fs.mkdirSync(buildOutDir, { recursive: true });
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -114,7 +115,7 @@ async function compareApp({
   // 1. Build the unmodified React app + pack + append to real oxreact-runtime via `oxreact build`.
   execFileSync(
     oxreactBin,
-    ["build", "--no-installer", appDir, "--developer-hooks", "--runtime", runtimeBin, "--out", nativeBinary],
+    ["build", "--no-installer", appDir, "--developer-hooks", "--runtime", runtimeBin, ...(compactSource ? ["--compact-source"] : []), "--out", nativeBinary],
     { encoding: "utf8", timeout: 120_000, maxBuffer: 32 * 1024 * 1024 },
   );
   const distDir = path.join(appDir, "dist");
