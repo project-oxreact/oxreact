@@ -73,7 +73,7 @@ export function renderRustLicenses(licenses, workspaceMembers) {
     const names = users.map(crate => `  ${crate.name} ${crate.version}${crate.repository ? ` <${crate.repository}>` : ""}`);
     groups.push([RULE, license.name, "Used by:", ...names, THIN_RULE, "", license.text].join("\n"));
   }
-  return groups.join("\n").replace(/\r\n/g, "\n").trim();
+  return groups.join("\n").replace(/\r\n/g, "\n").replace(/^[ \t]+$/gm, "").trim();
 }
 
 function rustSection() {
@@ -113,8 +113,8 @@ export function renderNotices() {
   return [
     "Third-party software in Oxreact",
     "",
-    "The oxreact CLI, the oxreact-runtime binary and every app that `oxreact build`",
-    "makes from the runtime include the software listed below. Each entry names",
+    "The oxreact CLI and the V8 and compact runtimes use the software listed",
+    "below in different combinations. Each entry names",
     "the licence it is used under, followed by the licence text. Print this file",
     "from a runtime or a built app with `--third-party-notices`.",
     "",

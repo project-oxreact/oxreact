@@ -17,3 +17,8 @@ test("notices omit workspace package IDs and retain third-party users of a share
   assert.match(text, /vendor 1\.0\.0 <https:\/\/example.com\/vendor>\n  public 0\.1\n/);
   assert.match(text, /shared licence text$/);
 });
+
+test("a blank line containing spaces in a bundled licence stays blank", () => {
+  const group = { name: "MIT", text: "MIT\r\n \r\n  Copyright", used_by: [{ crate: { name: "engine", version: "1" } }] };
+  assert.match(renderRustLicenses([group], []), /MIT\n\n  Copyright$/);
+});

@@ -1,7 +1,7 @@
 Third-party software in Oxreact
 
-The oxreact CLI, the oxreact-runtime binary and every app that `oxreact build`
-makes from the runtime include the software listed below. Each entry names
+The oxreact CLI and the V8 and compact runtimes use the software listed
+below in different combinations. Each entry names
 the licence it is used under, followed by the licence text. Print this file
 from a runtime or a built app with `--third-party-notices`.
 
@@ -3568,6 +3568,7 @@ Used by:
 Apache License 2.0
 Used by:
   codespan-reporting 0.13.1 <https://github.com/brendanzab/codespan>
+  self_cell 1.3.0 <https://github.com/Voultapher/self_cell>
 --------------------------------------------------------------------------------
 
                                  Apache License
@@ -6237,10 +6238,12 @@ Used by:
   bitflags 1.3.2 <https://github.com/bitflags/bitflags>
   bitflags 2.13.2 <https://github.com/bitflags/bitflags>
   log 0.4.35 <https://github.com/rust-lang/log>
+  num-bigint 0.5.1 <https://github.com/rust-num/num-bigint>
   num-derive 0.4.2 <https://github.com/rust-num/num-derive>
   num-integer 0.1.47 <https://github.com/rust-num/num-integer>
   num-traits 0.2.19 <https://github.com/rust-num/num-traits>
   range-map 0.2.0 <http://github.com/jneem/range-map>
+  relative-path 2.1.0 <https://github.com/udoprog/relative-path>
 --------------------------------------------------------------------------------
 
 Copyright (c) 2014 The Rust Project Developers
@@ -7670,6 +7673,32 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License
 Used by:
+  bytecount 0.6.9 <https://github.com/llogiq/bytecount>
+--------------------------------------------------------------------------------
+
+Copyright (c) 2017 The bytecount Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
   foreign-types-macros 0.2.4 <https://github.com/sfackler/foreign-types>
   foreign-types-shared 0.3.1 <https://github.com/sfackler/foreign-types>
   foreign-types 0.5.0 <https://github.com/sfackler/foreign-types>
@@ -8949,6 +8978,31 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
+================================================================================
+MIT License
+Used by:
+  nonmax 0.5.5 <https://github.com/LPGhatguy/nonmax>
+--------------------------------------------------------------------------------
+
+Copyright (c) 2020 Lucien Greathouse
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ================================================================================
 MIT License
 Used by:
@@ -10474,6 +10528,34 @@ SOFTWARE.
 ================================================================================
 MIT License
 Used by:
+  textwrap 0.16.4 <https://github.com/mgeisler/textwrap>
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2016 Martin Geisler
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
   scroll_derive 0.12.1 <https://github.com/m4b/scroll>
 --------------------------------------------------------------------------------
 
@@ -10592,6 +10674,34 @@ Used by:
 MIT License
 
 Copyright (c) 2017 Idan Arye
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
+  smawk 0.3.3 <https://github.com/mgeisler/smawk>
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2017 Martin Geisler
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -10979,6 +11089,35 @@ SOFTWARE.
 ================================================================================
 MIT License
 Used by:
+  rquickjs 0.15.0 <https://github.com/DelSkayn/rquickjs.git>
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2020 Mees Delzenne
+Copyright (c) 2025 Rquickjs Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
   xcursor 0.3.11 <https://github.com/esposm03/xcursor-rs>
 --------------------------------------------------------------------------------
 
@@ -11013,6 +11152,62 @@ Used by:
 MIT License
 
 Copyright (c) 2020 myrrlyn (Alexander Payne)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
+  compact_str 0.10.0 <https://github.com/ParkMyCar/compact_str>
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2021 Parker Timmerman
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
+  castaway 0.2.4 <https://github.com/sagebind/castaway>
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2021 Stephen M. Coakley
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -11368,8 +11563,22 @@ Used by:
   objc2-user-notifications 0.3.2 <https://github.com/madsmtm/objc2>
   objc2 0.5.3 <https://github.com/madsmtm/objc2>
   objc2 0.6.5 <https://github.com/madsmtm/objc2>
+  oxc_allocator 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_ast 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_ast_macros 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_ast_visit 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_data_structures 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_diagnostics 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_ecmascript 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_estree 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_parser 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_regular_expression 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_span 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_str 0.158.0 <https://github.com/oxc-project/oxc>
+  oxc_syntax 0.158.0 <https://github.com/oxc-project/oxc>
   profiling 1.0.18 <https://github.com/aclysma/profiling>
   puffin 0.20.0 <https://github.com/EmbarkStudios/puffin>
+  rquickjs-core 0.15.0 <https://github.com/DelSkayn/rquickjs.git>
   svg_fmt 0.4.5 <https://github.com/nical/rust_debug>
   taffy 0.16.0 <https://github.com/DioxusLabs/taffy>
   v8 158.0.0 <https://github.com/denoland/rusty_v8>
@@ -11686,6 +11895,34 @@ SOFTWARE.
 ================================================================================
 MIT License
 Used by:
+  cow-utils 0.1.3 <https://github.com/RReverser/cow-utils-rs>
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2020 Ingvar Stepanyan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
   wayland-protocols-plasma 0.3.12 <https://github.com/smithay/wayland-rs>
 --------------------------------------------------------------------------------
 
@@ -11773,6 +12010,7 @@ Used by:
   malloc_size_of_derive 0.1.3 <https://github.com/bholley/malloc_size_of_derive>
   once_cell 1.21.4 <https://github.com/matklad/once_cell>
   ordered-stream 0.2.0 <https://github.com/danieldg/ordered-stream>
+  oxc_index 5.0.1 <https://github.com/oxc-project/oxc-index-vec>
   parking 2.2.1 <https://github.com/smol-rs/parking>
   paste 1.0.15 <https://github.com/dtolnay/paste>
   pin-project-lite 0.2.19 <https://github.com/taiki-e/pin-project-lite>
@@ -11786,6 +12024,7 @@ Used by:
   rustix 1.1.6 <https://github.com/bytecodealliance/rustix>
   rustversion 1.0.23 <https://github.com/dtolnay/rustversion>
   semver 1.0.28 <https://github.com/dtolnay/semver>
+  seq-macro 0.3.6 <https://github.com/dtolnay/seq-macro>
   serde 1.0.229 <https://github.com/serde-rs/serde>
   serde_core 1.0.229 <https://github.com/serde-rs/serde>
   serde_derive 1.0.229 <https://github.com/serde-rs/serde>
@@ -11801,12 +12040,14 @@ Used by:
   thiserror-impl 2.0.21 <https://github.com/dtolnay/thiserror>
   thiserror 1.0.69 <https://github.com/dtolnay/thiserror>
   thiserror 2.0.21 <https://github.com/dtolnay/thiserror>
+  unicode-id-start 1.5.0 <https://github.com/Boshen/unicode-id-start>
   unicode-ident 1.0.27 <https://github.com/dtolnay/unicode-ident>
   x11-dl 2.21.0 <https://github.com/AltF02/x11-rs.git>
   zbus-lockstep-macros 0.5.2 <https://github.com/luukvanderduim/zbus-lockstep>
   zbus-lockstep 0.5.2 <https://github.com/luukvanderduim/zbus-lockstep>
   zerocopy 0.7.35 <https://github.com/google/zerocopy>
   zmij 1.0.23 <https://github.com/dtolnay/zmij>
+  zmij_ecma 1.0.23 <https://github.com/magic-akari/zmij_ecma>
   zvariant_utils 4.2.0 <https://github.com/z-galaxy/zbus/>
 --------------------------------------------------------------------------------
 
@@ -12823,6 +13064,37 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+================================================================================
+MIT License
+Used by:
+  rquickjs-sys 0.15.0 <https://github.com/DelSkayn/rquickjs.git>
+--------------------------------------------------------------------------------
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2026 Fabrice Bellard
+Copyright (c) 2017-2024 Charlie Gordon
+Copyright (c) 2023-2026 Ben Noordhuis
+Copyright (c) 2023-2026 Saúl Ibarra Corretgé
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
@@ -14505,6 +14777,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 ================================================================================
 Unicode License v3
 Used by:
+  unicode-id-start 1.5.0 <https://github.com/Boshen/unicode-id-start>
   unicode-ident 1.0.27 <https://github.com/dtolnay/unicode-ident>
 --------------------------------------------------------------------------------
 
@@ -14551,9 +14824,12 @@ authorization of the copyright holder.
 ================================================================================
 Unicode License v3
 Used by:
+  fixed_decimal 0.7.3 <https://github.com/unicode-org/icu4x>
   icu_calendar 2.3.0 <https://github.com/unicode-org/icu4x>
   icu_calendar_data 2.3.0 <https://github.com/unicode-org/icu4x>
   icu_collections 2.3.0 <https://github.com/unicode-org/icu4x>
+  icu_decimal 2.3.0 <https://github.com/unicode-org/icu4x>
+  icu_decimal_data 2.3.0 <https://github.com/unicode-org/icu4x>
   icu_locale_core 2.4.0 <https://github.com/unicode-org/icu4x>
   icu_locale_fallback 2.3.0 <https://github.com/unicode-org/icu4x>
   icu_locale_fallback_data 2.3.0 <https://github.com/unicode-org/icu4x>
