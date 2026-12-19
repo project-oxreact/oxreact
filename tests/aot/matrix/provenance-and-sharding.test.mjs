@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { mergeWptUiShards, planWptUiShards } from "../../../scripts/aot/matrix-lanes.mjs";
+import { mergeWptUiShards, planWptUiShards, uiExpectations } from "../../../scripts/aot/matrix-lanes.mjs";
 import { sha256File } from "../../../scripts/aot/matrix-pack.mjs";
 import {
   collectLockfileProvenance,
@@ -549,4 +549,17 @@ test("evaluateMatrixGates blocks zero-case false success, partial filters, prove
   });
   assert.equal(domains.accessibilityAndInput.status, "pass");
   assert.equal(domains.reactAndDom.status, "pass");
+});
+
+test("compact requires eight additional UI passes and inherits no extra exceptions", () => {
+  const before = uiExpectations("v8");
+  const compact = uiExpectations("compact");
+  assert.deepEqual(uiExpectations("v8"), before);
+  assert.deepEqual(compact.chromium, before.chromium);
+  assert.deepEqual(compact.node, before.node);
+  const removed = Object.keys(before.native).filter(key => !(key in compact.native));
+  assert.equal(removed.length, 8);
+  assert.equal(removed.filter(key => key.includes("promise-job-incumbent.html::")).length, 7);
+  assert.equal(removed.filter(key => key.includes("registries/per-document.html::Discarding")).length, 1);
+  for (const [key, reason] of Object.entries(compact.native)) assert.equal(before.native[key], reason);
 });

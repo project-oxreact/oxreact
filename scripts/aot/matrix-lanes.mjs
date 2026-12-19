@@ -1086,6 +1086,8 @@ export async function runWptUiLane({
       "wpt-ui-shard",
       "--engine",
       effectiveEngine,
+      "--runtime-kind",
+      runtimeVerification.runtimeKind,
       "--subset",
       shard.subset,
       "--cases-file",
@@ -2676,6 +2678,22 @@ function parseWorkerFlags(argv) {
   return map;
 }
 
+// These eight subtests pass on the compact host. Remove only the exact V8
+// exceptions so a regression on any of them fails the compact lane.
+export function uiExpectations(runtimeKind) {
+  const expected = loadWptUiExpected();
+  if (runtimeKind === "compact") {
+    const promise = "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html";
+    delete expected.native["custom-elements/registries/per-document.html::Discarding the browsing context must not change window.customElements"];
+    delete expected.native[`${promise}::Sanity check: this all works as expected with no promises involved`];
+    for (const handler of ["Fulfillment handler on fulfilled promise", "Rejection handler on rejected promise", "Thenable resolution"]) {
+      delete expected.native[`${promise}::${handler}`];
+      delete expected.native[`${promise}::${handler}, using backup incumbent settings object stack`];
+    }
+  }
+  return expected;
+}
+
 async function runWorkerMain(argv) {
   const opts = parseWorkerFlags(argv);
   const mode = opts.worker;
@@ -2811,7 +2829,7 @@ async function runWorkerMain(argv) {
       engine,
       subset,
       cases: syntheticInventory,
-      expected: loadWptUiExpected(),
+      expected: uiExpectations(opts["runtime-kind"]),
       outPath: opts.out,
       oxreactBin: opts["oxreact-bin"],
       runtimeBin: opts.runtime,

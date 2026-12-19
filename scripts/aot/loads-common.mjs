@@ -231,8 +231,10 @@ export function finalizeTrace({
 }) {
   const info = TRACE_COLLECTORS[platform];
   if (!info) throw new Error(`unsupported collector platform: ${platform}`);
-  if (!Array.isArray(command) || command.length === 0 || command.some((item) => typeof item !== "string" || !item)) {
-    throw new Error("collector command must be a non-empty string array");
+  // argv[0] identifies the file. A subsequent empty string is a real
+  // argument and dropping it would change the invocation under audit.
+  if (!Array.isArray(command) || !command[0] || command.some((item) => typeof item !== "string" || item.includes("\0"))) {
+    throw new Error("collector command must start with an executable and contain only NUL-free strings");
   }
   if (!Number.isSafeInteger(exitCode)) throw new Error("collector exitCode must be an integer");
   if (target !== null && (typeof target !== "string" || !target.trim())) throw new Error("trace target must be null or a string");

@@ -1267,13 +1267,20 @@ fn scheduler_stationary_mouse_tracks_presented_targets_only() {
     );
     // The same presentation becomes eligible after explicit release.
     mouse_over(&doc, point, true);
-    doc.eval("events.length=0; under.setPointerCapture(7); cover.hidden=false").unwrap();
+    doc.eval("events.length=0; under.setPointerCapture(7); cover.hidden=false")
+        .unwrap();
     let covered = painted_hits(&doc);
     assert_eq!(doc.reconcile_mouse(&covered).unwrap(), None);
     assert_eq!(read(&doc, "events"), json!([]));
     doc.eval("under.releasePointerCapture(7)").unwrap();
-    assert_eq!(doc.reconcile_mouse(&covered).unwrap(), Some(DocumentId::ROOT));
-    assert_eq!(read(&doc, "events.map(e=>e[0])"), json!(["pointerout","j","pointerover"]));
+    assert_eq!(
+        doc.reconcile_mouse(&covered).unwrap(),
+        Some(DocumentId::ROOT)
+    );
+    assert_eq!(
+        read(&doc, "events.map(e=>Array.isArray(e) ? e[0] : e)"),
+        json!(["pointerout", "job", "pointerover"])
+    );
     doc.clear_mouse();
     assert_eq!(doc.reconcile_mouse(&current).unwrap(), None);
     assert!(doc.mouse_target().is_none());

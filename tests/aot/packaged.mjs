@@ -30,9 +30,14 @@ function script(name, image) {
   } else if (name === "workbench") {
     steps.push({ eval: "document.querySelectorAll('.monaco-editor').length > 0" },
       { eval: "Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Compare with saved')).click()" },
-      { wait: 1200 }, { eval: "document.querySelectorAll('.monaco-diff-editor').length" });
+      { wait: 1200 }, { wait: 600 },
+      { eval: "window.__workbench.diff()?.computed && window.__workbench.terminal()?.pendingWrites === 0 && document.fonts.status === 'loaded'" },
+      { eval: "document.querySelectorAll('.monaco-diff-editor').length" });
   } else if (name === "excalidraw") {
-    steps.push({ eval: "!!document.querySelector('[data-testid=toolbar-rectangle]')" });
+    // Let the app finish its initial resource loads before comparing the
+    // welcome screen. Both engines must present the toolbar and loaded fonts.
+    steps.push({ wait: 600 }, { wait: 600 },
+      { eval: "!!document.querySelector('[data-testid=toolbar-rectangle]') && document.fonts.status === 'loaded'" });
   } else {
     steps.push({ eval: "document.body.innerText.slice(0,100)" });
   }
@@ -48,7 +53,10 @@ async function reference(binaryPath, env, steps) {
       if (s.wait) await delay(s.wait);
       if (s.click) await d.click(s.click);
       if (s.eval) data.push((await d.eval(s.eval)) ?? null);
-      if (s.screenshot) await d.screenshot(s.screenshot);
+      if (s.screenshot) {
+        await d.nextPresented();
+        await d.screenshot(s.screenshot);
+      }
     }
     return data;
   } finally { await d.close(); }
@@ -110,7 +118,7 @@ export async function run(dir) {
           expected = await reference(row.binary, env, steps);
           referenceImage = image;
           if (name === "counter") assert.deepEqual(expected, ["2"]);
-          if (name === "workbench") assert.equal(expected.at(-1), 1);
+          if (name === "workbench") assert.deepEqual(expected, [true, null, true, 1]);
           if (name === "excalidraw") assert.deepEqual(expected, [true]);
         } else {
           const observed = compact(row, env, steps, prefix + ".json");

@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: aot-release-${{ github.ref }}
+  group: aot-unix-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -47,7 +47,6 @@ jobs:
         include:
           - { id: linux-x64, runner: blacksmith-4vcpu-ubuntu-2404 }
           - { id: darwin-arm64, runner: blacksmith-6vcpu-macos-15 }
-          - { id: win32-x64, runner: blacksmith-4vcpu-windows-2025 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,6 +89,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: aot-release-${{ matrix.id }}
+
+      # A Rust cache can contain partial .app directories after stripping
+      # executables. Never reuse a previous run's fixtures or evidence.
+      - name: Start with an empty rehearsal output directory
+        shell: bash
+        run: node -e "require('node:fs').rmSync('target/aot-release',{recursive:true,force:true})"
 
       - name: Refetch the V8 static library after a cache restore
         shell: bash
@@ -190,13 +195,20 @@ jobs:
         shell: bash
         run: node scripts/with-timeout.mjs 100 node --test --test-name-pattern "Windows supervisor" tests/aot/audit/collectors.test.mjs
 
-      - name: Verify offline AppImage replacement with a disposable key
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build_cli.outcome == 'success' }}
+      - name: Install pinned NSIS for the Windows rehearsal
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/install-nsis.ps1
+
+      - name: Verify offline desktop installation and replacement with a disposable key
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
         shell: bash
         run: |
-          node scripts/with-timeout.mjs 600 node tests/aot/linux-install.mjs \
-            target/dist/oxreact target/dist/oxreact-compact apps/counter/dist \
-            target/aot-release/${{ matrix.id }}/appimage.json
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=.exe; fi
+          node scripts/with-timeout.mjs 600 node tests/aot/desktop-install.mjs \
+            "target/dist/oxreact$exe" "target/dist/oxreact-compact$exe" apps/counter/dist \
+            target/aot-release/${{ matrix.id }}/installation.json
 
       - name: Compare six packaged apps across V8, compact source and bytecode
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
@@ -212,7 +224,7 @@ jobs:
         shell: bash
         run: |
           node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-roots --no-default-features --features native --bin oxreact-roots-app
-          node scripts/with-timeout.mjs 200 node --test tests/aot/compiled-app.test.mjs
+          node scripts/with-timeout.mjs 200 node --test tests/aot/compiled-app.test.mjs tests/aot/symbolicate.test.mjs
 
       - name: Verify native module linking, permissions and error delivery
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}

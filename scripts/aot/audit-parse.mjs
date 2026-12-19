@@ -1662,8 +1662,9 @@ export function parseRuntimeTrace(tracePath) {
   requireCollectorField(TRACE_HOST_ARCHES.includes(collector.hostArch), `hostArch must be one of ${TRACE_HOST_ARCHES.join(", ")}`);
   requireCollectorField(typeof collector.capturedAt === "string" && !Number.isNaN(Date.parse(collector.capturedAt)), "capturedAt must be an ISO timestamp");
   requireCollectorField(
-    Array.isArray(collector.command) && collector.command.length > 0 && collector.command.every((item) => typeof item === "string" && item.length > 0),
-    "command must be a non-empty array of strings",
+    Array.isArray(collector.command) && Boolean(collector.command[0]) &&
+      collector.command.every((item) => typeof item === "string" && !item.includes("\0")),
+    "command must start with an executable and contain only NUL-free strings",
   );
   requireCollectorField(Number.isSafeInteger(collector.exitCode), "exitCode must be an integer");
   requireCollectorField(collector.timedOut === false, "timedOut must be false (a timed-out capture is not a complete trace)");

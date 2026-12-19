@@ -14,7 +14,10 @@ import {
   repoRoot,
 } from "./helpers.mjs";
 
-const runtimePath = path.join(repoRoot, "target/dist/oxreact-runtime");
+// The pinned image and map are a pair. A subsequent instrumented host
+// build can replace target/dist without regenerating the reference map.
+const pinned = path.join(repoRoot, "target/aot/v8-reference");
+const runtimePath = fs.existsSync(pinned) ? pinned : path.join(repoRoot, "target/dist/oxreact-runtime");
 const mapPath = path.join(repoRoot, "target/aot/v8.map");
 const available = fs.existsSync(runtimePath) && fs.existsSync(mapPath);
 

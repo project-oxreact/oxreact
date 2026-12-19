@@ -59,24 +59,37 @@ the same immutable SHAs and runners used by the existing workflows; the jobs
 set `CARGO_BUILD_JOBS=2`, per-step timeouts, and use `scripts/with-timeout.mjs`
 for cross-platform timeouts.
 
-## AppImage rehearsal
+## Offline desktop installation rehearsal
 
 ```sh
 timeout 1800s bash scripts/build-linux-tools.sh
 timeout 1800s cargo build --locked --profile dist -p oxreact-compact
 timeout 180s npm run build --workspace @oxreact/app-counter
-timeout 600s node tests/aot/linux-install.mjs target/dist/oxreact \
+timeout 600s node tests/aot/desktop-install.mjs target/dist/oxreact \
   target/dist/oxreact-compact apps/counter/dist target/preview/appimage.json
 ```
 
-The test signs both AppImages with a temporary update key. It verifies the
-manifest and staged file before an atomic rename, launches the installed
-Counter through the AppImage launcher, then checks its version, a click
-and persisted storage. The sequence covers initial installation, a
-truncated download, a valid upgrade, rollback and reinstall. The test
-removes its keys, installation and user data before exit. It uses developer
-hooks and extract-and-run mode. Production keys, the network updater,
-desktop integration and FUSE mounts remain outside this check.
+The commands above run the Linux path. The manual workflow also runs
+the test on macOS and Windows. It signs two versions with a temporary
+update key, verifies the manifest and staged installer before installation,
+then checks the installed executable digest, version, a Counter click and
+persisted storage. Five launches cover initial installation, rejection of
+a truncated download, valid upgrade, rollback and reinstall.
+
+- Linux replaces an AppImage by atomic rename and launches it in
+  extract-and-run mode.
+- macOS verifies and mounts a read-only DMG, copies the app with `ditto`,
+  verifies its code signature and checks both the binary and the pack.
+  The disposable signature covers the disk image. The production updater
+  would use a separate app archive.
+- Windows uses pinned NSIS, silent per-user setup and the real uninstaller
+  with a unique test identifier. This test requires a disposable Actions
+  runner because it creates registry entries and shortcuts.
+
+The test removes its temporary keys and installation. It uses developer
+hooks. Production keys, notarization, Authenticode, the network updater
+and FUSE mounts remain outside this check. CI stores the installation
+results separately from the portable rollback fixture.
 
 ## Scripts
 

@@ -57,3 +57,12 @@ test("AOT workflow collects full cross-platform V8 exclusion audit evidence", ()
   assert.match(workflow, /binutils/);
   assert.match(workflow, /--audit-timeout 300/);
 });
+
+test("release evidence is isolated from restored build artifacts", () => {
+  const restore = workflow.indexOf("Swatinem/rust-cache@");
+  const clean = workflow.indexOf("rmSync('target/aot-release',{recursive:true,force:true})");
+  const produce = workflow.indexOf("release-audit.mjs build-map");
+  assert.ok(restore >= 0 && restore < clean && clean < produce);
+  assert.match(workflow, /desktop-install\.mjs/);
+  assert.match(workflow, /install-nsis\.ps1/);
+});
