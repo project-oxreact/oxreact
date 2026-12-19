@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: MIT
 //! A single same-user controller. The UI and document threads never do socket I/O.
+#[cfg(target_os = "linux")]
 use std::{
     fs::{self, DirBuilder, Permissions},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::BufReader,
     net::Shutdown,
     os::unix::{
         fs::{DirBuilderExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
+    time::Instant,
+};
+use std::{
+    io::{self, BufRead, Read, Write},
+    path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -20,12 +26,14 @@ use super::{Result, message};
 
 const MAX_REQUEST: u64 = 16 << 20;
 
+#[cfg(target_os = "linux")]
 struct Bound {
     listener: UnixListener,
     path: PathBuf,
     identity: (u64, u64),
 }
 
+#[cfg(target_os = "linux")]
 impl Bound {
     fn bind(path: &Path) -> io::Result<Self> {
         // Publish an already-private socket atomically. Never unlink an
@@ -63,6 +71,7 @@ impl Bound {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Bound {
     fn drop(&mut self) {
         if fs::symlink_metadata(&self.path).is_ok_and(|s| (s.dev(), s.ino()) == self.identity) {
@@ -74,6 +83,7 @@ impl Drop for Bound {
 pub(in crate::desktop) struct Call {
     pub method: String,
     pub params: Value,
+    #[cfg(target_os = "linux")]
     pub received: Instant,
     reply: Option<mpsc::Sender<Result<Value>>>,
 }
@@ -85,6 +95,7 @@ impl Call {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub fn acknowledge(&mut self) {
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(Ok(Value::Null));
@@ -95,14 +106,16 @@ impl Call {
 #[derive(Default)]
 struct Connection {
     closed: bool,
+    #[cfg(target_os = "linux")]
     reader: Option<UnixStream>,
     pending: Option<mpsc::Sender<Result<Value>>>,
 }
 
 pub(in crate::desktop) struct Server {
-    bound: Arc<Bound>,
+    #[cfg(target_os = "linux")]
+    bound: Option<Arc<Bound>>,
     state: Arc<Mutex<Connection>>,
-    thread: Option<thread::JoinHandle<()>>,
+    thread: Option<thread::JoinHandle<io::Result<()>>>,
 }
 
 impl Server {
@@ -117,54 +130,91 @@ impl Server {
         request: impl Fn(Call) -> bool + Send + 'static,
         closed: impl FnOnce() + Send + 'static,
     ) -> Result<Self> {
-        let bound = Arc::new(
-            Bound::bind(path).map_err(|e| format!("test-control {}: {e}", path.display()))?,
-        );
+        #[cfg(target_os = "linux")]
+        let bound = (path != Path::new("-"))
+            .then(|| Bound::bind(path).map(Arc::new))
+            .transpose()
+            .map_err(|e| format!("test-control {}: {e}", path.display()))?;
+        #[cfg(not(target_os = "linux"))]
+        if path != Path::new("-") {
+            return Err("only inherited pipes are supported".into());
+        }
         let state = Arc::new(Mutex::new(Connection::default()));
+        #[cfg(target_os = "linux")]
         let listener = bound.clone();
         let connection = state.clone();
         let thread = thread::Builder::new()
             .name("compact-control".into())
             .spawn(move || {
-                if let Err(error) = listener
-                    .accept()
-                    .and_then(|stream| serve(stream, &connection, request))
-                    && !connection.lock().unwrap().closed
-                {
-                    eprintln!("oxreact-compact test control: {error}");
+                #[cfg(target_os = "linux")]
+                if let Some(listener) = listener {
+                    let result = listener
+                        .accept()
+                        .and_then(|stream| serve(stream, &connection, request));
+                    if let Err(error) = &result
+                        && !connection.lock().unwrap().closed
+                    {
+                        eprintln!("oxreact-compact test control: {error}");
+                    }
+                    closed();
+                    return result;
                 }
+                let result = serve_io(io::stdin().lock(), io::stdout(), &connection, request);
                 closed();
+                result
             })
             .map_err(message)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
             bound,
             state,
             thread: Some(thread),
         })
     }
+
+    /// After EOF or app.quit, wait for the final reply before exiting.
+    pub fn finish(mut self) -> Result<()> {
+        if let Some(worker) = self.thread.take() {
+            worker
+                .join()
+                .map_err(|_| "control thread panicked")?
+                .map_err(message)?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = rustix::net::shutdown(&self.bound.listener, rustix::net::Shutdown::Both);
+        #[cfg(target_os = "linux")]
+        if let Some(bound) = &self.bound {
+            let _ = rustix::net::shutdown(&bound.listener, rustix::net::Shutdown::Both);
+        }
         {
             let mut state = self.state.lock().unwrap();
             state.closed = true;
             if let Some(reply) = state.pending.take() {
                 let _ = reply.send(Err("window closed".into()));
             }
+            #[cfg(target_os = "linux")]
             if let Some(stream) = state.reader.take() {
                 let _ = stream.shutdown(Shutdown::Read);
             }
         }
-        if let Some(thread) = self.thread.take() {
+        // A fatal startup error can leave the inherited input pipe blocked
+        // on its parent. There is no socket to interrupt on that path.
+        #[cfg(target_os = "linux")]
+        if self.bound.is_some()
+            && let Some(thread) = self.thread.take()
+        {
             let _ = thread.join();
         }
     }
 }
 
+#[cfg(target_os = "linux")]
 fn serve(
-    mut stream: UnixStream,
+    stream: UnixStream,
     state: &Mutex<Connection>,
     request: impl Fn(Call) -> bool,
 ) -> io::Result<()> {
@@ -176,7 +226,15 @@ fn serve(
         }
         conn.reader = Some(stream.try_clone()?);
     }
-    let mut reader = BufReader::new(stream.try_clone()?);
+    serve_io(BufReader::new(stream.try_clone()?), stream, state, request)
+}
+
+fn serve_io(
+    mut reader: impl BufRead,
+    mut stream: impl Write,
+    state: &Mutex<Connection>,
+    request: impl Fn(Call) -> bool,
+) -> io::Result<()> {
     loop {
         let mut line = Vec::new();
         if reader
@@ -187,6 +245,7 @@ fn serve(
         {
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
         let received = Instant::now();
         if line.last() != Some(&b'\n') {
             return Err(io::Error::other("truncated or oversized request"));
@@ -197,6 +256,7 @@ fn serve(
                 "{}",
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"invalid JSON"}})
             )?;
+            stream.flush()?;
             continue;
         };
         let id = &rpc["id"];
@@ -211,6 +271,7 @@ fn serve(
                 "{}",
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"invalid request or unsupported window"}})
             )?;
+            stream.flush()?;
             continue;
         }
         let (tx, rx) = mpsc::channel();
@@ -223,6 +284,7 @@ fn serve(
         }
         let quit = rpc["method"] == "app.quit";
         let call = Call {
+            #[cfg(target_os = "linux")]
             received,
             method: rpc["method"].as_str().unwrap().into(),
             params: rpc["params"].take(),
@@ -241,13 +303,14 @@ fn serve(
             Err(error) => response["error"] = json!({"code":-32000,"message":error}),
         }
         writeln!(stream, "{response}")?;
+        stream.flush()?;
         if quit {
             return Ok(());
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

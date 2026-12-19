@@ -208,7 +208,30 @@ OXREACT_REALM_BENCH_ROUNDS=5 cargo test -p oxreact-js --test document \
 
 The first contract 1 adapter was 15.9 % slower on task turns because it looked up the realm's context slot twice per task. The contract now reads the clock and the queue in one call (`now_and_tasks`).
 
-**Open.** No overhead budget has been agreed. This page proposes at most 1 % on task turns and flushes in the `dist` profile. Release builds of both revisions were not measured.
+### Optimized host comparison
+
+Two interleaved runs compared the V8 host at `d7b2ae4` with the V8 host
+on the experimental branch at `21d37cd`. Both used `cargo test --profile dist`,
+the same current DOM bundle, the same basic pack and identical benchmark
+source. To build the original test executable, copy
+`tests/document/realm_overhead.rs` and its module declaration in
+`tests/document.rs` into the original `oxreact-js` checkout. Set
+`OXREACT_REALM_BENCH_ROUNDS=7`, run each executable with
+`realm_overhead --ignored --nocapture` and alternate which runs first.
+Each run below contains 20 process pairs pinned to CPU 6 on Linux.
+The comparison includes other host changes on this branch.
+
+| Per-operation time | First baseline | First candidate | First paired median delta | Repeat paired median delta |
+| --- | ---: | ---: | ---: | ---: |
+| Task and checkpoint | 735 ns | 749 ns | +1.27% | +1.16% |
+| Flush and geometry read | 46.81 µs | 47.56 µs | +1.85% | +1.003% |
+| Host eval round trip | 439 ns | 435 ns | −0.93% | −0.18% |
+
+The proposed 1% budget for task turns and flushes was exceeded in both
+runs. Task timing varied widely, with interquartile ranges of −2.41% to
++4.15% and −2.39% to +4.94%. The flush slowed down in 19 of 20 pairs
+in the first run and 18 of 20 in the repeat. This deserves investigation
+before adopting the new interface as the production baseline.
 
 ## Compatibility
 
@@ -224,7 +247,7 @@ The first contract 1 adapter was 15.9 % slower on task turns because it looked u
 
 ## Open questions
 
-- An overhead budget, and a release-build A/B to check it.
+- An agreed overhead budget and the cause of the small layout-read regression.
 - Whether `CompactDocument::eval` adopts `Evaluate` and returns JSON. Until it does, a trace that compares `eval` output across engines must stringify in script.
 - How often a compact realm should pay for an idle cycle collection. Without one, finalizers of collected cycles, including released DOM nodes, wait for the allocator's threshold.
 - Whether realm creation becomes an operation. The V8 bootstrap installs oxreact-dom through about 30 named entry points, while compact boots through `compact.js`. A shared table of entry points would let both engines check the same bootstrap.

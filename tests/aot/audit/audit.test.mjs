@@ -114,6 +114,20 @@ test("ELF inspection separates stripped clean binaries from hidden V8 markers an
   assert.equal(importInfo.v8Detected, true);
 });
 
+test("PE32+ imports preserve names after ordinal entries and ignore bound addresses", (t) => {
+  const dir = temp(t);
+  for (const delayed of [false, true]) {
+    const pe = writePe(path.join(dir, `imports-${delayed}.exe`), {
+      delayed,
+      dlls: [{ name: "host.dll", symbols: ["#1", "?Foo@v8@@YAXXZ"] }],
+    });
+    const { imports } = inspectBinaryFile(pe);
+    assert.deepEqual(imports.libraries, ["host.dll"]);
+    assert.equal(imports.symbolsScanned, 1);
+    assert.ok(imports.v8Symbols.some(entry => entry.name === "?Foo@v8@@YAXXZ"));
+  }
+});
+
 test("PE and Mach-O binaries are inspected cross-platform without executing them", (t) => {
   const dir = temp(t);
   const peClean = writePe(path.join(dir, "clean.exe"), {

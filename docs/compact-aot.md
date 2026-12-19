@@ -11,12 +11,12 @@ back to V8. Linux is the primary validation platform. The release criteria are u
 | M0 | Six-fixture ledgers and paired startup, interaction, memory, pan and typing runs | Linux measurements miss performance budgets. The other platforms need paired workloads. |
 | M1 | Shared document host contract and engine probes | Several realm, loader, clone and worker operations are still engine-specific. |
 | M2 | Linux counter in a separate V8-free executable, with source and bytecode paths | The parser and original sources remain. Clean-machine verification is outstanding. |
-| M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | The remaining UI cases, multi-window services and OS integration need more work. |
+| M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | Linux passed all 12 comparison lanes under the existing exceptions. Multi-window services and OS integration remain incomplete. |
 | M4 | Capability analysis and audited selection of two templates | Only developer tooling is pruned. |
-| M5 | Constant analysis, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
+| M5 | Control-flow analysis, partial tables, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
 | M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Planned validation sped up virtual list and slowed down Excalidraw. Matching stays off by default. |
 | M7 | Standalone VM-free counter and keyed list with CLI selection | Only two declared fixtures qualify. Other apps stay on React. |
-| M8 | Manual CI workflow, Linux smoke tests, rollback rehearsal and a release gate | The gate blocks promotion. Production signing, installation and updates remain unverified. |
+| M8 | Manual CI workflow, Linux smoke tests, rollback rehearsal and a release gate | Offline Linux AppImage replacement passed. Production signing and the network updater remain unverified. |
 
 ## Try a local preview
 
@@ -37,11 +37,16 @@ timeout 30s target/preview/counter
 
 Omit `--developer-hooks` to seal a normal app. With hooks enabled, the
 application accepts local evaluation, trace files and alternate packs.
-Use hooks only with trusted local inputs. The Linux headless test socket
-requires an explicit path and checks the connecting user's credentials.
-It implements a subset of the reference driver's requests. Windowed
-automation, V8 inspection, Fast Refresh and the complete source-map
-debugging workflow remain on the reference host.
+Use hooks only with trusted local inputs. Headless automation with
+`--headless --test-control -` reads newline-delimited JSON-RPC requests
+from the parent process over standard input and writes replies to standard
+output. Pass `stdioControl: true` to `OxreactDriver.launch`. The compact
+matrix requests this transport on macOS and Windows. On Linux, set
+`OXREACT_CONTROL_STDIO=1` when running the compact matrix to exercise it.
+The Linux socket transport requires an explicit path and verifies the
+connecting user's credentials. Both support a subset of the reference
+driver's requests. Windowed automation uses the Linux socket. V8
+inspection and Fast Refresh remain on the reference host.
 
 | Command or flag | Behavior |
 | --- | --- |
@@ -187,9 +192,9 @@ timeout 600s node scripts/aot/traces.mjs run --fixtures all \
   --compact-bin "$OXREACT_COMPACT_BIN" --out target/preview/traces-C
 timeout 1800s node scripts/aot/matrix.mjs run --runtime-kind compact \
   --runtime "$OXREACT_COMPACT_BIN" --oxreact-bin "$OXREACT_BIN" --variant C \
-  --preset m8 \
-  --lanes excalidraw,negatives,react-apps,interactive-apps,library-apps,workbench,frames,wpt-dom \
-  --react-apps counter,todomvc --run-excalidraw-e2e --run-excalidraw-scenes \
+  --preset m8 --wpt-ui-jobs 4 --wpt-ui-shard-size 14 --wpt-ui-with-node \
+  --timeout-ms 370000 --compare-committed-v8 \
+  --accessibility target/preview/traces-C/accessibility.json \
   --out target/preview/matrix
 ```
 
@@ -206,22 +211,21 @@ visible in the results. A smoke pass cannot authorize promotion.
 
 Measured on Linux x86-64 with the stripped `dist` profile, Rust 1.98.1,
 Node 26.13.1 and Chromium 159.0.8154.6. The V8 reference is from
-`d7b2ae4`. The compact runtime for the size table is at `72efe75`. The SHA-256 of
+`d7b2ae4`. The compact runtime for the size table includes the clock fix in `1d03612`. The SHA-256 of
 the reference template is
 `16072f84ceb2c7f54d10a80d6e8d12feb2fbfa45a70a5685be921d96b30f688f`
 and the full compact template is
-`f4c9d5d0578e7958f945664910607d019c082eeb96a182f0eee64ae43a2e80f7`.
+`ee7582609383b047003a6f40ee4c5e537072b2dff789ceb5c84f3d6fa3b25abd`.
 These are local comparisons on a development machine. A clean-machine
 reproduction and paired measurements on other targets are still required.
 
 ### Runtime and whole executable bytes
 
-The full runtime fell from 90,403,288 to **40,941,376 bytes** (54.71%).
-The window-only template was 40,541,632 bytes. With identical counter
-packs, removing developer tools reduced the executable from 41,713,424
-to 41,312,016 bytes. The sealed Excalidraw executable measured 79,868,256
-bytes with the same pack as the developer build. This demonstrates a
-tooling reduction only.
+The full runtime fell from 90,403,288 to **43,023,408 bytes** (52.41%).
+Rebuilding the compact template produced an identical SHA-256. The
+window-only template was 42,435,632 bytes. With identical counter packs,
+removing developer tools reduced the executable from 43,794,192 to
+43,208,464 bytes. This demonstrates a tooling reduction only.
 
 The table uses the full template with hooks enabled for automation.
 A is V8, B is compact source, C is compact with verified bytecode.
@@ -230,29 +234,33 @@ a download estimate. There is no signed installer in these measurements.
 
 | Fixture | A | B | C | A to C reduction | A gzip | C gzip |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Empty shell | 90,408,032 | 40,944,736 | 40,944,736 | 54.71% | 36,080,144 | 16,702,123 |
-| Counter | 90,599,448 | 41,136,152 | 41,713,424 | 53.96% | 36,141,099 | 16,997,711 |
-| Virtual list | 90,614,136 | 41,150,840 | 41,772,856 | 53.90% | 36,145,915 | 17,018,384 |
-| shadcn | 90,741,424 | 41,278,128 | 42,215,776 | 53.48% | 36,184,763 | 17,186,666 |
-| Workbench | 95,757,192 | 46,293,896 | 60,174,152 | 37.16% | 37,499,462 | 22,444,865 |
-| Excalidraw | 112,274,992 | 62,811,696 | 80,269,664 | 28.51% | 52,262,591 | 39,058,106 |
+| Empty shell | 90,408,032 | 43,025,504 | 43,025,504 | 52.41% | 36,080,144 | 17,526,971 |
+| Counter | 90,599,448 | 43,216,920 | 43,794,192 | 51.66% | 36,141,099 | 17,822,260 |
+| Virtual list | 90,614,136 | 43,231,608 | 43,853,624 | 51.60% | 36,145,915 | 17,843,113 |
+| shadcn | 90,741,424 | 43,358,896 | 44,296,544 | 51.18% | 36,184,763 | 18,011,306 |
+| Workbench | 95,757,192 | 48,374,664 | 62,254,920 | 34.99% | 37,499,462 | 23,269,664 |
+| Excalidraw | 112,274,992 | 64,892,464 | 82,350,432 | 26.65% | 52,262,591 | 39,881,771 |
 
 The shell link maps attribute 28,895,155 reference bytes to V8 and
 13,278,996 to ICU. The compact map attributes zero bytes to V8 and
-128,627 to ICU. Compact still spends 9,422,719 bytes on platform code,
-6,389,687 on GPU code and 5,258,813 on style. The ledger classifies
-675,956 bytes as shared and 6,682,076 as unknown. Attribution is
+128,627 to ICU. Compact still spends 10,443,310 bytes on platform code,
+6,400,657 on GPU code and 5,258,813 on style. The ledger classifies
+689,119 bytes as shared and 7,325,255 as unknown. Attribution is
 approximate, especially with LTO. Only the measured image sizes establish
 the total reduction. Retaining source and bytecode adds 17,457,968 bytes
 to the Excalidraw pack compared with the compact source build.
 
 Both compact templates passed the graph, image, import, link-map and
-runtime load audits. Separate sealed counter and Excalidraw launches
-under headless Sway with software Vulkan each showed 42 loaded modules,
+runtime load audits. A sealed counter launch under
+headless Sway with software Vulkan showed 42 loaded modules,
 one process and no helpers. These traces cover the tested paths. They do not prove the
 absence of a dependency on every platform or in every configuration.
 
 ### Compatibility
+
+The 12 Linux lanes of the M8 preset passed on this binary. Comparison
+against the committed V8 baselines reported no new regressions. This
+result includes existing exceptions and does not authorize a release.
 
 - All 18 packaged smoke runs completed across six fixtures and three
   modes. Counter, conditional counter, virtual list and the interaction
@@ -277,14 +285,27 @@ absence of a dependency on every platform or in every configuration.
   Frame preview passed all nine checkpoints with system fonts, along
   with iframe reftests, menu and focus checks. Using isolated fonts
   changed the packaged screenshot.
-  A later Linux run passed 358/362 native UI files under existing
-  expectations. The four remaining files exercised pointer transitions,
-  layout inside an error handler, a large SVG and popover toggle events.
+  All 362 native UI files met their expectations, with 1,089 of 1,428
+  individual subtests passing outright. Eight subtests in custom element
+  registry and promise job tests that fail on V8 now have to pass on
+  compact. The original V8 expectations are unchanged.
   The scrollbar lane matched the reference with 132/152 subtests and
   49/57 image pairs under the repository's known exceptions.
 - The artifact matrix passed 17 negative cases. The release rehearsal
   passed 15 smoke checks and 26 rollback checks with disposable fixtures.
-  It cannot establish production signing, installation or native updates.
+  A separate offline installation test launched Counter five times
+  through the AppImage launcher. A damaged update was rejected, a valid
+  upgrade, rollback and reinstall succeeded, and storage survived.
+  Neither test establishes production signing or network update behavior.
+
+### Opt-in precalculation
+
+Two builds from independent caches produced byte-identical packs for
+each of the five nonempty fixtures. With the experimental flag, shadcn
+applied 11 folds and saved 88 pack bytes. Excalidraw applied 1,668 folds
+and saved 10,352 pack bytes. The other three apps kept generic code.
+All packaged smoke comparisons passed with the same screenshot threshold.
+This is limited evidence for a size reduction. No speedup is established.
 
 ### Canvas history and process memory
 
@@ -325,6 +346,27 @@ a memory advantage over V8.
 
 ### Startup and promotion
 
+To reproduce the full interleaved workload on a Linux hardware adapter,
+use the fixtures above in a desktop session with a systemd user scope.
+The benchmark writes the raw samples and report even for a failed gate.
+Use a fresh output directory on each run.
+
+```bash
+pairs=()
+for app in counter virtual-list excalidraw; do
+  pairs+=(--fixture-baseline "$app=$fixtures/$app/A/$app")
+  pairs+=(--fixture-candidate "$app=$fixtures/$app/C/$app")
+done
+timeout 3900s node scripts/aot/benchmark.mjs run \
+  --baseline "$fixtures/excalidraw/A/excalidraw" \
+  --baseline-runtime "$OXREACT_RUNTIME_BIN" --baseline-variant A \
+  --candidate "$fixtures/excalidraw/C/excalidraw" \
+  --candidate-runtime "$OXREACT_COMPACT_BIN" --candidate-variant C \
+  "${pairs[@]}" --systemd-scope --adapter hardware --workloads all \
+  --pairs 10 --interaction-pairs 5 --memory-pairs 10 \
+  --pan-runs 3 --typing-runs 3 --out target/preview/workloads
+```
+
 The first three rows use `a94f410`, before the canvas lifetime fix.
 The final row uses `72efe75` after the compatibility runs finished.
 Each row is a separate interleaved Excalidraw run with 10 cold and 10
@@ -364,13 +406,41 @@ describe those binaries only. Concurrent development may add noise.
 | Excalidraw input to presentation, p95 | 300 keys | 33.1 ms | 35.2 ms |
 
 First presentation and typing met the absolute time limits. Cold memory
-and the worst pan failed the absolute limits. The relative startup and
+exceeded the 416 MiB reference and is reported separately. The worst
+pan failed the absolute limit. The relative startup and
 warm memory comparisons also failed. The typing and pan confidence
 intervals crossed the relative limits. The compact runtime was 54.27%
 smaller in this run and the complete Excalidraw image fell from
 112,274,992 to 80,671,072 bytes. The runtime still verifies its bytecode
 against local compilation at startup. These results keep V8 as the
 release path.
+
+### Repeat on a larger host build
+
+A later hardware run used a 43,019,184-byte compact template, before the
+observer clock correction in the size table. The [per-pair samples](../tests/aot/benchmark/results/linux-x64.json)
+identify the executable and runtime digests, machine, fonts, trial order
+and individual key latencies. Development continued during this run. The
+two executables were fixed for the duration of the measurements.
+
+| Workload | Samples per engine | V8 | Compact bytecode |
+| --- | ---: | ---: | ---: |
+| Cold first presentation, median | 10 | 346.64 ms | 1,071.82 ms |
+| Warm first presentation, median | 10 | 141.01 ms | 577.21 ms |
+| Cold first working interaction, median | 5 | 862.02 ms | 1,256.72 ms |
+| Warm first working interaction, median | 5 | 314.54 ms | 745.57 ms |
+| Cold peak process-tree RSS, median | 10 | 417.2 MiB | 564.7 MiB |
+| Warm peak process-tree RSS, median | 10 | 355.4 MiB | 386.0 MiB |
+| Pan on-time frames, worst run | 3 | 99.67% | 98.67% |
+| Excalidraw input to presentation, p95 | 300 keys | 32.1 ms | 32.2 ms |
+
+The repeat cleared the absolute pan threshold but its relative confidence
+interval crossed the one-percentage-point limit. The typing interval also
+crossed its relative limit. Cold startup was 209% slower, warm startup
+309% slower and warm memory 8.61% higher. Both cold memory measurements
+exceeded the 416 MiB reference. Cold memory is report-only. The pinned V8
+host predates the per-frame GPU upload counters, so those comparisons
+require a separate instrumented reference. Keep promotion blocked.
 
 ## Support and rollout
 

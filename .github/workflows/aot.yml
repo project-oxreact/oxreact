@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: aot-unix-${{ github.ref }}
+  group: aot-release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -47,6 +47,7 @@ jobs:
         include:
           - { id: linux-x64, runner: blacksmith-4vcpu-ubuntu-2404 }
           - { id: darwin-arm64, runner: blacksmith-6vcpu-macos-15 }
+          - { id: win32-x64, runner: blacksmith-4vcpu-windows-2025 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -210,13 +211,18 @@ jobs:
             "target/dist/oxreact$exe" "target/dist/oxreact-compact$exe" apps/counter/dist \
             target/aot-release/${{ matrix.id }}/installation.json
 
+      - name: Exercise headless control, clean shutdown and sealed app rejection
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: node scripts/with-timeout.mjs 200 node --test tests/aot/portable-control.test.mjs
+
       - name: Compare six packaged apps across V8, compact source and bytecode
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then NPX=npx.cmd; else NPX=npx; fi
           node scripts/with-timeout.mjs 480 "$NPX" --yes yarn@1.22.22 --cwd vendor/excalidraw install --ignore-engines --frozen-lockfile
-          node scripts/with-timeout.mjs 1100 node tests/aot/desktop-matrix.mjs "target/aot-release/${{ matrix.id }}/apps"
+          node scripts/with-timeout.mjs 2400 node tests/aot/desktop-matrix.mjs "target/aot-release/${{ matrix.id }}/apps"
           git -C vendor/excalidraw diff --exit-code
 
       - name: Compare an eligible compiled root and a compatible React fallback

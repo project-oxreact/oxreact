@@ -2,7 +2,7 @@
 
 #[cfg(feature = "developer-tools")]
 mod accessibility;
-#[cfg(all(feature = "developer-tools", target_os = "linux"))]
+#[cfg(feature = "developer-tools")]
 mod control;
 mod input;
 mod scene;
@@ -30,6 +30,7 @@ fn message(error: impl std::fmt::Display) -> String {
 const USAGE: &str = "oxreact-compact [--pack APP.oxpak] [--width CSS] [--height CSS]
     [--headless] [--scale DPR] [--trace steps.json] [--eval EXPR] [--screenshot FILE.png]
     [--exit-after-frames COUNT]
+    [--headless --test-control -]
     [--gpu-adapter auto|hardware|software]
 oxreact-compact --aot-descriptor
 oxreact-compact --third-party-notices";
@@ -43,7 +44,7 @@ struct Options {
     headless: bool,
     #[cfg(feature = "developer-tools")]
     trace: Option<PathBuf>,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     control: Option<PathBuf>,
     #[cfg(feature = "developer-tools")]
     screenshot: Option<PathBuf>,
@@ -110,7 +111,6 @@ fn parse_developer(args: Vec<OsString>) -> Result<Command> {
             Some("--exit-after-first-frame") => options.frames = Some(1),
             Some("--exit-after-frames") => options.frames = Some(number(value()?)?),
             Some("--headless") => options.headless = true,
-            #[cfg(target_os = "linux")]
             Some("--test-control") if options.control.is_none() => {
                 options.control = Some(value()?.into())
             }
@@ -132,7 +132,15 @@ fn parse_developer(args: Vec<OsString>) -> Result<Command> {
             _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}")),
         }
     }
-    #[cfg(target_os = "linux")]
+    if let Some(path) = &options.control {
+        if path == std::path::Path::new("-") {
+            if !options.headless {
+                return Err("--test-control - requires --headless".into());
+            }
+        } else if !cfg!(target_os = "linux") {
+            return Err("use --headless --test-control - on this platform".into());
+        }
+    }
     if options.control.is_some()
         && (options.trace.is_some() || options.eval.is_some() || options.screenshot.is_some())
     {
@@ -285,6 +293,22 @@ pub(super) fn run(policy: RuntimeHooks, args: impl Iterator<Item = OsString>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "developer-tools")]
+    fn requires_an_explicit_headless_developer_session_for_stdio() {
+        let args = ["--headless", "--test-control", "-"];
+        assert!(command(RuntimeHooks::Enabled, &args).is_ok());
+        assert!(command(RuntimeHooks::Disabled, &args).is_err());
+        assert!(command(RuntimeHooks::Enabled, &args[1..]).is_err());
+        assert!(
+            command(
+                RuntimeHooks::Enabled,
+                &["--headless", "--test-control", "-", "--eval", "1"]
+            )
+            .is_err()
+        );
+    }
 
     fn command(policy: RuntimeHooks, args: &[&str]) -> Result<Command> {
         parse(policy, args.iter().map(OsString::from))

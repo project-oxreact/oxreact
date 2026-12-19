@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Opt-in local validation. A trace has the same privileges as --eval.
 
-#[cfg(target_os = "linux")]
 mod control;
 
 use std::{
@@ -63,11 +62,11 @@ pub(super) fn run(pack: Arc<Pack>, size: Size, options: Options) -> Result<()> {
     let compiled = pack
         .paths()
         .any(|path| path == "/__oxreact_aot/manifest.json");
+    let stdio = options.control.as_deref() == Some(Path::new("-"));
     let results = thread::Builder::new()
         .name("compact-document".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            #[cfg(target_os = "linux")]
             if let Some(path) = options.control {
                 return control::run(&path, pack, size, options.adapter);
             }
@@ -78,6 +77,10 @@ pub(super) fn run(pack: Arc<Pack>, size: Size, options: Options) -> Result<()> {
         .map_err(message)?
         .join()
         .map_err(|_| "document thread panicked")??;
+    if stdio {
+        // The pipe carries only framed protocol replies.
+        return Ok(());
+    }
     let descriptor = oxreact_compact::bytecode::descriptor();
     println!(
         "{}",

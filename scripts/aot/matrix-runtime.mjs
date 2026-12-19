@@ -675,6 +675,11 @@ export async function collectEnvironmentMetadata({ repoRoot = REPO_ROOT, gpuAdap
 export function buildHarnessEnv({ oxreactBin, runtimeBin, runtimeKind, gpuAdapter, lavapipe, aotDir = null, directRuntime = false, extra = {} }) {
   const env = { ...process.env, ...extra };
   delete env.OXREACT_COMPACT_CATALOG;
+  if (runtimeKind === "compact" && process.platform !== "linux") {
+    env.OXREACT_CONTROL_STDIO = "1";
+  } else if (runtimeKind !== "compact") {
+    delete env.OXREACT_CONTROL_STDIO;
+  }
   if (oxreactBin) env.OXREACT_BIN = path.resolve(oxreactBin);
   if (aotDir) {
     const resolvedAotDir = path.resolve(aotDir);
