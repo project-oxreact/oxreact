@@ -118,7 +118,12 @@ jobs:
       - name: Build CLI for fixture packing and signing rehearsal
         id: build_cli
         shell: bash
-        run: node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-cli --bin oxreact
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            node scripts/with-timeout.mjs 2100 bash scripts/build-linux-tools.sh
+          else
+            node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-cli --bin oxreact
+          fi
 
       - name: Create disposable release fixtures
         shell: bash
@@ -177,6 +182,19 @@ jobs:
             --platform ${{ matrix.id }} \
             --timeout 120 \
             --audit-timeout 300
+
+      - name: Exercise the Windows process collector with separate and quoted arguments
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: bash
+        run: node scripts/with-timeout.mjs 100 node --test --test-name-pattern "Windows supervisor" tests/aot/audit/collectors.test.mjs
+
+      - name: Verify offline AppImage replacement with a disposable key
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 600 node tests/aot/linux-install.mjs \
+            target/dist/oxreact target/dist/oxreact-compact apps/counter/dist \
+            target/aot-release/${{ matrix.id }}/appimage.json
 
       - name: Compare six packaged apps across V8, compact source and bytecode
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
