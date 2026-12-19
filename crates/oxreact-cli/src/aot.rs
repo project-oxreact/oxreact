@@ -83,10 +83,8 @@ impl BuildMode {
 
     pub(crate) fn validate_project(self, cfg: &RawOxreactConfig) -> Result<(), CliError> {
         if self.compact {
-            let unsupported = if cfg.native.crate_dir.is_some() || !cfg.native.modules.is_empty() {
-                Some("native modules")
-            } else if !cfg.preludes.is_empty() {
-                Some("preloads")
+            let unsupported = if cfg.native.crate_dir.is_none() && !cfg.native.modules.is_empty() {
+                Some("native modules without a configured native crate")
             } else if cfg.updater.is_some() {
                 Some("the updater")
             } else if cfg.shell.is_some() {
@@ -118,7 +116,18 @@ impl BuildMode {
         }
         let web = &options.web_dir;
         let start = Instant::now();
-        let mut report = analyze(web, html, self.strict)?;
+        let inputs = oxreact_compiler::PlanInputs {
+            prelude: options
+                .prelude
+                .as_ref()
+                .map(|p| (p.path.as_str(), p.source.as_slice())),
+            native_modules: &options.native_modules,
+            developer_hooks,
+            ..Default::default()
+        };
+        let mut report =
+            oxreact_compiler::analyze_with_inputs(web, html, self.strict, &inputs, None)
+                .map_err(CliError::Usage)?;
         if self.strict {
             return Err(CliError::Usage("strict AOT requires a verified parser-free runtime. The QuickJS-ng build retains its parser".into()));
         }

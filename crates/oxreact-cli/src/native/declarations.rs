@@ -52,7 +52,13 @@ pub fn generate_types(
     let crate_dir = native.crate_dir.as_deref().ok_or_else(|| {
         CliError::Usage("oxreact types requires native.crate in the app configuration".into())
     })?;
-    let workspace = prepare_workspace(&project.dir, native, crate_dir, true)?;
+    let workspace = prepare_workspace(
+        &project.dir,
+        native,
+        crate_dir,
+        true,
+        super::Engine::Reference,
+    )?;
     let temp = tempfile::tempdir_in(&workspace.dir).map_err(|e| io_error(&workspace.dir, e))?;
     let declaration = temp.path().join("bindings.d.ts");
     let modules = temp.path().join("modules.json");
