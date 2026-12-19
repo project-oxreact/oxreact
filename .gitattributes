@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# The desktop rehearsal compares the exact bytes of these build inputs.
+/Cargo.lock text eol=lf
+/package-lock.json text eol=lf
+/rust-toolchain.toml text eol=lf

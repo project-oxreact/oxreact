@@ -80,3 +80,10 @@ test("full compatibility collects the paired traces and matrix in the gated plat
   assert.match(workflow, /--accessibility "\$evidence\/accessibility.json"/);
   assert.match(workflow, /exit "\$failed"/);
 });
+
+test("Windows and Unix checkouts retain byte-identical build provenance inputs", () => {
+  const attributes = fs.readFileSync(path.join(repoRoot,".gitattributes"),"utf8").split(/\r?\n/);
+  for (const name of ["Cargo.lock","package-lock.json","rust-toolchain.toml"]) {
+    assert.ok(attributes.includes("/" + name + " text eol=lf"));
+  }
+});
