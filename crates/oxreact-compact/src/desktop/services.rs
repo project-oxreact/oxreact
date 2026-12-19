@@ -36,16 +36,22 @@ impl SystemServices {
         })
     }
 
-    pub(super) fn install(&self, bridge: &Bridge) {
+    pub(super) fn install(&self, bridge: &Bridge, window: impl Fn(HostRequest, Reply) + 'static) {
         let sender = self.sender.clone();
         bridge.set_platform(
             Platform {
                 clipboard: true,
                 files: true,
                 open_external: true,
-                window: false,
+                window: true,
+                fullscreen: true,
             },
-            move |request, reply| dispatch(&sender, request, reply),
+            move |request, reply| match request {
+                HostRequest::Fullscreen { .. } | HostRequest::Window { .. } => {
+                    window(request, reply)
+                }
+                _ => dispatch(&sender, request, reply),
+            },
         );
     }
 }

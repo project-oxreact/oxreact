@@ -47,6 +47,11 @@ struct Message {
 }
 
 impl Message {
+    fn take(&mut self) -> String {
+        self.budget.fetch_sub(self.text.len(), Ordering::Relaxed);
+        std::mem::take(&mut self.text)
+    }
+
     fn new(ctx: &Ctx<'_>, text: String, budget: &Arc<AtomicUsize>) -> Result<Self> {
         budget
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
@@ -74,6 +79,8 @@ enum Command {
     Stop,
 }
 
+// Reserve queue bytes until delivery even for errors. Conversion into a
+// WorkerReport releases those reservations only on the receiving thread.
 enum Report {
     Message(Message),
     Error(Message, Message, u32, u32),
@@ -81,8 +88,11 @@ enum Report {
     Closed,
 }
 
+pub(crate) type ErrorObserver = Arc<dyn Fn(&oxreact_types::realm::ScriptErrorReport) + Send + Sync>;
+
 #[derive(Clone)]
 struct Outbox {
+    observer: ErrorObserver,
     id: u32,
     sender: Sender<(u32, Report)>,
     budget: Arc<AtomicUsize>,
@@ -109,6 +119,7 @@ impl Handle {
 }
 
 struct Manager {
+    observer: ErrorObserver,
     pack: Arc<Pack>,
     code: Bytecode,
     active: HashMap<u32, Handle>,
@@ -121,9 +132,10 @@ struct Manager {
 }
 
 impl Manager {
-    fn new(pack: Arc<Pack>, code: Bytecode) -> Self {
+    fn new(pack: Arc<Pack>, code: Bytecode, observer: ErrorObserver) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            observer,
             pack,
             code,
             tx,
@@ -148,6 +160,7 @@ impl Manager {
             ));
         }
         let out = Outbox {
+            observer: self.observer.clone(),
             id,
             sender: self.tx.clone(),
             budget: self.budget.clone(),
@@ -244,27 +257,35 @@ fn next<'js>(ctx: Ctx<'js>, state: &RefCell<Manager>) -> Result<Option<Array<'js
     };
     let packet = Array::new(ctx.clone())?;
     packet.set(0, id)?;
-    let kind = match report {
-        Report::Message(message) => {
-            packet.set(2, message.text.as_str())?;
-            "message"
+    use oxreact_types::realm::{Located, WorkerReport};
+    let report = match report {
+        Report::Message(message) => WorkerReport::Message(message),
+        Report::Error(mut text, mut file, line, column) => {
+            let location = Located {
+                message: text.take(),
+                filename: file.take(),
+                line,
+                column,
+            };
+            WorkerReport::Error(location)
         }
-        Report::Error(text, file, line, col) => {
-            let details = Array::new(ctx)?;
-            details.set(0, text.text.as_str())?;
-            details.set(1, file.text.as_str())?;
-            details.set(2, line)?;
-            details.set(3, col)?;
-            packet.set(2, details)?;
-            "error"
-        }
-        Report::Failed => "failed",
-        Report::Closed => {
-            state.borrow_mut().terminate(id);
-            "closed"
-        }
+        Report::Failed => WorkerReport::Failed,
+        Report::Closed => WorkerReport::Closed,
     };
-    packet.set(1, kind)?;
+    packet.set(1, report.kind())?;
+    match report {
+        WorkerReport::Message(message) => packet.set(2, message.text.as_str())?,
+        WorkerReport::Error(error) => {
+            let details = Array::new(ctx)?;
+            details.set(0, error.message)?;
+            details.set(1, error.filename)?;
+            details.set(2, error.line)?;
+            details.set(3, error.column)?;
+            packet.set(2, details)?;
+        }
+        WorkerReport::Failed => {}
+        WorkerReport::Closed => state.borrow_mut().terminate(id),
+    }
     Ok(Some(packet))
 }
 
@@ -273,11 +294,12 @@ pub(crate) fn install<'js>(
     host: &Object<'js>,
     pack: Arc<Pack>,
     bytecode: Bytecode,
+    observer: ErrorObserver,
 ) -> Result<()> {
     if std::env::var_os("OXREACT_COMPACT_WORKERS").is_none_or(|v| v != "1") {
         return Ok(());
     }
-    let manager = Rc::new(RefCell::new(Manager::new(pack, bytecode)));
+    let manager = Rc::new(RefCell::new(Manager::new(pack, bytecode, observer)));
     let state = manager.clone();
     let start = Function::new(
         ctx.clone(),

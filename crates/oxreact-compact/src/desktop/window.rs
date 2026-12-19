@@ -31,7 +31,13 @@ use super::{
     scene::{Document, PERIOD, Readback, Scene},
 };
 
+use oxreact_types::{
+    host::{HostError, HostRequest, HostValue},
+    native::WindowOp,
+};
+
 enum Event {
+    Platform(HostRequest, oxreact_compact::bridge::Reply),
     #[cfg(feature = "app-runtime")]
     AppCommand(oxreact_types::native::WindowOp),
     Access(accesskit_winit::Event),
@@ -53,6 +59,7 @@ impl From<accesskit_winit::Event> for Event {
 }
 
 enum Task {
+    LeaveFullscreen,
     Input(WindowEvent, Instant),
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     Control(Call),
@@ -141,6 +148,7 @@ fn render_document(
                     .input
                     .window(&document.doc, event, tick.size.scale)?;
             }
+            Task::LeaveFullscreen => document.doc.fullscreen_changed(false)?,
             Task::Action(action) => document.input.action(&document.doc, action)?,
         }
     }
@@ -254,7 +262,19 @@ impl Worker {
                     },
                     |_bridge| {
                         if let Some(system) = &system {
-                            system.install(_bridge);
+                            let platform = proxy.clone();
+                            system.install(_bridge, move |request, reply| {
+                                if let Err(winit::event_loop::EventLoopClosed(Event::Platform(
+                                    _,
+                                    reply,
+                                ))) = platform.send_event(Event::Platform(request, reply))
+                                {
+                                    reply(Err(HostError {
+                                        name: "AbortError".into(),
+                                        message: "window closed".into(),
+                                    }));
+                                }
+                            });
                         }
                         #[cfg(all(feature = "developer-tools", target_os = "linux"))]
                         if controlled {
@@ -308,6 +328,8 @@ impl Worker {
 }
 
 struct Native {
+    zoom: f64,
+    fullscreen: bool,
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     automation: Automation,
     first: bool,
@@ -326,11 +348,13 @@ struct Native {
 
 fn viewport(
     window: &Window,
+    zoom: f64,
     #[cfg(all(feature = "developer-tools", target_os = "linux"))] automation: &Automation,
 ) -> Result<Size> {
     let scale = window.scale_factor();
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     let scale = automation.scale.unwrap_or(scale);
+    let scale = scale * zoom;
     let size = window.inner_size().to_logical::<u32>(scale);
     Size::new(size.width.max(1), size.height.max(1), scale)
 }
@@ -367,6 +391,7 @@ impl Native {
             pack,
             viewport(
                 &window,
+                1.,
                 #[cfg(all(feature = "developer-tools", target_os = "linux"))]
                 &automation,
             )?,
@@ -379,6 +404,8 @@ impl Native {
             #[cfg(all(feature = "developer-tools", target_os = "linux"))]
             automation,
             first: true,
+            zoom: 1.,
+            fullscreen: false,
             adapter,
             gpu,
             window,
@@ -391,6 +418,31 @@ impl Native {
             accessibility: false,
             wake: None,
         })
+    }
+
+    fn command(&mut self, events: &ActiveEventLoop, op: WindowOp) -> Result<()> {
+        match op {
+            WindowOp::Focus => self.window.focus_window(),
+            WindowOp::SetTitle(title) => self.window.set_title(&title),
+            WindowOp::SetZoom(factor) if factor.is_finite() && factor > 0. => {
+                self.zoom = factor.clamp(0.25, 5.);
+                self.window.request_redraw();
+            }
+            WindowOp::Close => events.exit(),
+            WindowOp::Exit(code) => {
+                super::EXIT_CODE.store(code, std::sync::atomic::Ordering::Relaxed);
+                events.exit();
+            }
+            WindowOp::RequestClose => {
+                #[cfg(feature = "app-runtime")]
+                if !oxreact_compact::native_runtime::allow_close() {
+                    return Ok(());
+                }
+                events.exit();
+            }
+            _ => return Err(format!("unsupported window operation {op:?}")),
+        }
+        Ok(())
     }
 
     fn redraw(&mut self) -> Result<()> {
@@ -447,6 +499,7 @@ impl Native {
                 recording: self.automation.recording(),
                 size: viewport(
                     &self.window,
+                    self.zoom,
                     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
                     &self.automation,
                 )?,
@@ -476,8 +529,14 @@ impl Native {
         self.window.set_ime_allowed(area.is_some());
         if let Some(area) = area {
             self.window.set_ime_cursor_area(
-                LogicalPosition::new(area.origin.x, area.origin.y),
-                LogicalSize::new(area.size.width, area.size.height),
+                LogicalPosition::new(
+                    f64::from(area.origin.x) * self.zoom,
+                    f64::from(area.origin.y) * self.zoom,
+                ),
+                LogicalSize::new(
+                    f64::from(area.size.width) * self.zoom,
+                    f64::from(area.size.height) * self.zoom,
+                ),
             );
         }
         let span = self
@@ -601,6 +660,10 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                if native.fullscreen && native.window.fullscreen().is_none() {
+                    native.fullscreen = false;
+                    native.tasks.push(Task::LeaveFullscreen);
+                }
                 native.window.request_redraw()
             }
             WindowEvent::CursorMoved { .. }
@@ -656,18 +719,30 @@ impl ApplicationHandler<Event> for App {
             }
             #[cfg(feature = "app-runtime")]
             Event::AppCommand(command) => {
-                use oxreact_types::native::WindowOp;
-                match command {
-                    WindowOp::Focus => native.window.focus_window(),
-                    WindowOp::SetTitle(title) => native.window.set_title(&title),
-                    WindowOp::Close | WindowOp::Exit(_) => events.exit(),
-                    WindowOp::RequestClose => {
-                        if oxreact_compact::native_runtime::allow_close() {
-                            events.exit();
-                        }
-                    }
-                    _ => eprintln!("compact window does not support {command:?}"),
+                if let Err(error) = native.command(events, command) {
+                    eprintln!("compact: {error}");
                 }
+            }
+            Event::Platform(request, reply) => {
+                let result = match request {
+                    HostRequest::Fullscreen { enter, .. } => {
+                        native.window.set_fullscreen(
+                            enter.then_some(winit::window::Fullscreen::Borderless(None)),
+                        );
+                        native.fullscreen = enter;
+                        Ok(())
+                    }
+                    HostRequest::Window { op, .. } => native.command(events, op),
+                    _ => Err("unexpected platform request".into()),
+                };
+                reply(
+                    result
+                        .map(|()| HostValue::Done)
+                        .map_err(|message| HostError {
+                            name: "WindowError".into(),
+                            message,
+                        }),
+                );
             }
             Event::Wake => native.window.request_redraw(),
             Event::Frame(frame) => match native.present(*frame) {

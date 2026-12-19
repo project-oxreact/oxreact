@@ -273,11 +273,41 @@ impl Bridge {
     pub fn hit_test(&self, point: Point) -> Result<Option<NodeId>, String> {
         Ok(self.hits(point)?.into_iter().next())
     }
+    pub(crate) fn worker_observer(&self) -> crate::workers::ErrorObserver {
+        let native = self.0.borrow().native.clone();
+        Arc::new(move |report| {
+            if let Some(dispatcher) = &native {
+                dispatcher.script_error(report);
+            }
+        })
+    }
+
+    pub(crate) fn error_sink(&self) -> crate::contract::ErrorSink {
+        let native = self.0.borrow().native.clone();
+        Rc::new(move |report| {
+            if let Some(dispatcher) = &native {
+                dispatcher.script_error(report);
+            }
+            if !report.default_prevented {
+                eprintln!(
+                    "{}:{}:{}: {}",
+                    report.filename, report.line, report.column, report.message
+                );
+            }
+        })
+    }
+
     pub fn install<'js>(&self, ctx: &Ctx<'js>) -> JsResult<()> {
         if !self.is_live() {
             return Err(js_error(ctx, "document has been removed"));
         }
         let host = Object::new(ctx.clone())?;
+        crate::contract::install_error_reporting(
+            ctx,
+            &host,
+            oxreact_types::realm::ScriptErrorRealm::Window,
+            self.error_sink(),
+        )?;
         host.set("os", std::env::consts::OS)?;
         host.set("arch", std::env::consts::ARCH)?;
         host.set(

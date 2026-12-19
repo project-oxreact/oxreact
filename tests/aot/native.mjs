@@ -43,6 +43,8 @@ write("dist/entry.js", `
 const native = globalThis[Symbol.for("oxreact.native")];
 const folded = 2 * 3 * 7;
 globalThis.results = [];
+addEventListener("unhandledrejection", event => event.preventDefault());
+Promise.reject(new Error("compact fixture error"));
 native.invoke("math", "multiply", {left:steps[0], right:steps[1]}).then(value => results.push([value,folded,...steps]));
 native.invoke("hidden", "multiply", {left:1,right:2}).then(() => results.push("unexpected"), () => results.push("denied"));
 `);
@@ -59,7 +61,14 @@ write("commands/src/lib.rs",`use oxreact_native::{export,handlers,Module};
 #[export]
 fn multiply(left:i32, right:i32)->i32 {left*right}
 pub fn modules()->Vec<Module> {
-    vec![Module::new("math").commands(handlers![multiply]),Module::new("hidden").commands(handlers![multiply])]
+    let math = Module::new("math").commands(handlers![multiply]).setup(|app| {
+        app.on_script_error(|_, report| {
+            if report.default_prevented && report.message.contains("compact fixture error") {
+                std::fs::write("script-report.txt", &report.message).unwrap();
+            }
+        });
+    });
+    vec![math, Module::new("hidden").commands(handlers![multiply])]
 }
 `);
 write("steps.json",JSON.stringify([{wait:12},{eval:"results"}]));
@@ -69,9 +78,12 @@ for (const flag of ["--experimental-precalculation","--no-precalculation","--com
   const report=JSON.parse(fs.readFileSync(path.join(root,"cache","build-report.json")));
   assert.equal(report.passes.precalculation,flag==="--experimental-precalculation");
   const exe = process.platform==="darwin" ? path.join(binary+".app","Contents","MacOS",path.basename(binary)) : binary;
+  const reportFile = path.join(root, "script-report.txt");
+  fs.rmSync(reportFile, { force: true });
   const trace=JSON.parse(run(exe,["--headless","--trace",path.join(root,"steps.json")],45));
   assert.equal(trace.engine,"quickjs-ng");
   assert.equal(trace.shutdown,true);
+  assert.match(fs.readFileSync(reportFile, "utf8"), /compact fixture error/);
   const results=trace.results.at(-1);
   assert.equal(results.length,2);
   assert.ok(results.includes("denied"));

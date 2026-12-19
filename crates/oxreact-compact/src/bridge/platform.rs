@@ -16,6 +16,7 @@ pub struct Platform {
     pub files: bool,
     pub open_external: bool,
     pub window: bool,
+    pub fullscreen: bool,
 }
 
 type Outcome = Result<HostValue, HostError>;
@@ -191,6 +192,15 @@ pub(super) fn install<'js>(b: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> Js
                     },
                 );
                 Ok(())
+            })?,
+        )?;
+    }
+    if features.fullscreen {
+        let c = channel.clone();
+        host.set(
+            "fullscreen",
+            Function::new(ctx.clone(), move |id: u32, enter: bool| {
+                c.send(id, HostRequest::Fullscreen { id, enter })
             })?,
         )?;
     }

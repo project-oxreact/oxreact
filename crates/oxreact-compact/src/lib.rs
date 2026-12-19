@@ -15,6 +15,7 @@ pub mod native_runtime;
 
 pub mod bridge;
 pub mod bytecode;
+pub mod contract;
 mod decimal;
 mod frames;
 mod modules;
@@ -37,11 +38,10 @@ use rquickjs::{
 
 use bridge::Bridge;
 use bytecode::Bytecode;
+use contract::{Rejections, Stop};
 use modules::{PackLoader, PackResolver};
+use oxreact_types::realm::{Jobs, ScriptErrorRealm};
 use startup::Startup;
-
-type Root = Persistent<Value<'static>>;
-type Rejections = Rc<RefCell<Vec<(Root, Root, bool)>>>;
 
 /// Thread-confined packed application. Roots must be dropped before the
 /// context. The VM's rejection tracker holds only a weak reference back.
@@ -49,6 +49,7 @@ pub struct CompactDocument {
     hooks: Persistent<Object<'static>>,
     startup: RefCell<Startup>,
     rejections: Rejections,
+    stop: Stop,
     deadline: Rc<Cell<Instant>>,
     frames: Rc<frames::Frames>,
     cursor: Cell<usize>,
@@ -126,30 +127,17 @@ impl CompactDocument {
         };
         let runtime = Runtime::new().map_err(display)?;
         runtime.set_loader(
-            PackResolver,
+            PackResolver(pack.clone()),
             PackLoader {
                 pack: pack.clone(),
                 bytecode: loader.bytecode.clone(),
             },
         );
         let deadline = Rc::new(Cell::new(Instant::now() + Duration::from_secs(30)));
-        let stop = deadline.clone();
-        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= stop.get())));
-        let rejections = Rejections::default();
-        let weak = Rc::downgrade(&rejections);
-        runtime.set_host_promise_rejection_tracker(Some(Box::new(
-            move |ctx, promise, reason, handled| {
-                if let Some(queue) = weak.upgrade() {
-                    let promise = Persistent::save(&ctx, promise);
-                    let mut events = queue.borrow_mut();
-                    if handled && let Some(i) = events.iter().position(|(p, _, _)| *p == promise) {
-                        events.remove(i);
-                    } else {
-                        events.push((promise, Persistent::save(&ctx, reason), handled));
-                    }
-                }
-            },
-        )));
+        let watchdog = deadline.clone();
+        let stop = Stop::default();
+        stop.install(&runtime, move || Instant::now() >= watchdog.get());
+        let rejections = Rejections::install(&runtime);
         let context = Context::full(&runtime).map_err(display)?;
         let frames = frames::Frames::new(&context, pack, loader.bytecode.clone(), origin)
             .map_err(display)?;
@@ -166,6 +154,7 @@ impl CompactDocument {
             hooks,
             startup: RefCell::new(startup),
             rejections,
+            stop,
             deadline,
             frames,
             cursor: Cell::new(0),
@@ -174,6 +163,11 @@ impl CompactDocument {
         };
         document.pump()?;
         Ok(document)
+    }
+
+    /// A thread-safe interrupt for the window and all its related frames.
+    pub fn interrupt(&self) -> Stop {
+        self.stop.clone()
     }
 
     pub fn bridge(&self) -> &Bridge {
@@ -205,26 +199,35 @@ impl CompactDocument {
             hook(hooks, "enter")?.call::<_, ()>(())?;
             self.startup.borrow_mut().advance(ctx, hooks)?;
         }
-        let events = self.rejections.take();
-        if !events.is_empty() {
-            for (promise, reason, handled) in events {
-                let promise = promise.restore(ctx)?;
-                let Some(owner) = self
-                    .realms(ctx, hooks)?
-                    .into_iter()
-                    .find(|(_, h)| h.ctx().as_raw() == promise.ctx().as_raw())
-                    .map(|(_, h)| h)
-                else {
-                    continue;
-                };
-                hook(&owner, "enter")?.call::<_, ()>(())?;
-                hook(&owner, "rejection")?.call::<_, ()>((
-                    promise,
-                    reason.restore(ctx)?,
-                    handled,
-                ))?;
+        if self.rejections.ready() {
+            let frames = self.frames.clone();
+            let root = hooks.clone();
+            let mut realm = contract::Realm::new(
+                ctx.clone(),
+                self.stop.clone(),
+                self.rejections.clone(),
+                ScriptErrorRealm::Window,
+            )
+            .with_sink(self.bridge.error_sink())
+            .with_frames(Box::new(move |origin| {
+                if origin.as_raw() == root.ctx().as_raw() {
+                    return hook(&root, "rejection").ok();
+                }
+                frames.ids().into_iter().find_map(|id| {
+                    let child = frames.hooks(root.ctx(), id).ok()??;
+                    if child.ctx().as_raw() == origin.as_raw() {
+                        hook(&child, "rejection").ok()
+                    } else {
+                        None
+                    }
+                })
+            }));
+            for _ in 0..oxreact_types::realm::CHECKPOINT_ROUNDS {
+                if !realm.notify_rejections() {
+                    break;
+                }
+                drain(ctx)?;
             }
-            drain(ctx)?;
         }
         Ok(())
     }
@@ -250,6 +253,16 @@ impl CompactDocument {
             self.checkpoint(ctx, hooks)?;
             self.flush_all(ctx, hooks)?;
             Ok(result.0)
+        })
+    }
+
+    /// The compositor may leave fullscreen independently of the page.
+    pub fn fullscreen_changed(&self, active: bool) -> Result<(), String> {
+        self.enter("fullscreen", |ctx, hooks| {
+            hook(hooks, "enter")?.call::<_, ()>(())?;
+            hook(hooks, "fullscreen")?.call::<_, ()>((active,))?;
+            self.checkpoint(ctx, hooks)?;
+            self.flush_all(ctx, hooks)
         })
     }
 
@@ -389,7 +402,7 @@ impl CompactDocument {
     }
 
     pub fn next_wake(&self) -> Option<Duration> {
-        if self.bridge.pending_work() || !self.rejections.borrow().is_empty() {
+        if self.bridge.pending_work() || self.rejections.ready() {
             return Some(Duration::ZERO);
         }
         match self.enter("next wake", |ctx, hooks| {

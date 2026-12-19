@@ -9,8 +9,9 @@ use crate::{
     drain, hook,
     modules::{self, PackLoader, PackResolver},
 };
+use oxreact_types::realm::{CHECKPOINT_ROUNDS, Jobs, ScriptErrorRealm};
 use rquickjs::{
-    CatchResultExt, Context, Ctx, Error, Function, Module, Object, Persistent, Result, Runtime,
+    CatchResultExt, Context, Ctx, Error, Function, Module, Object, Result, Runtime,
     context::EvalOptions, loader::Loader,
 };
 use std::{
@@ -33,7 +34,7 @@ pub(super) struct Options {
     pub blob: Option<String>,
 }
 
-fn read(pack: &Pack, href: &str) -> Result<Option<String>> {
+fn read(pack: &Arc<Pack>, href: &str) -> Result<Option<String>> {
     if href.starts_with("data:") {
         let Ok(data) = data_url::DataUrl::process(href) else {
             return Ok(None);
@@ -56,8 +57,11 @@ fn read(pack: &Pack, href: &str) -> Result<Option<String>> {
             .map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned()));
     }
     let url = modules::app_url(href)?;
-    let bytes = modules::source(pack, &url)?;
-    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    use oxreact_types::realm::ModuleHost;
+    PackResolver(pack.clone())
+        .fetch(&url)
+        .map(Some)
+        .map_err(|error| Error::new_loading_message(href, error.to_string()))
 }
 
 fn classic(ctx: Ctx<'_>, source: String, url: String) -> Result<()> {
@@ -117,30 +121,35 @@ fn checkpoint<'js>(
     ctx: &Ctx<'js>,
     hooks: &Object<'js>,
     queue: &Rejections,
-    stop: &AtomicBool,
+    sink: &crate::contract::ErrorSink,
+    stop: &Arc<AtomicBool>,
 ) -> Result<()> {
-    while !stop.load(Ordering::Acquire) {
+    for _ in 0..CHECKPOINT_ROUNDS {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         if let Err(err) = drain(ctx) {
             report(ctx, hooks, Err(err))?;
             continue;
         }
-        let events = queue.take();
-        if events.is_empty() {
+        if !queue.ready() {
             break;
         }
-        let dispatch = hook(hooks, "rejection")?;
-        for (promise, reason, handled) in events {
-            report(
-                ctx,
-                hooks,
-                dispatch.call((promise.restore(ctx)?, reason.restore(ctx)?, handled)),
-            )?;
-        }
+        let mut realm = crate::contract::Realm::new(
+            ctx.clone(),
+            crate::contract::Stop::from(stop.clone()),
+            queue.clone(),
+            ScriptErrorRealm::Worker,
+        )
+        .with_dispatcher(hook(hooks, "rejection")?)
+        .with_sink(sink.clone());
+        realm.notify_rejections();
     }
     Ok(())
 }
 
 struct Control {
+    sink: crate::contract::ErrorSink,
     inbox: Receiver<Command>,
     stop: Arc<AtomicBool>,
     closed: Rc<Cell<bool>>,
@@ -159,7 +168,7 @@ impl Control {
         let message = hook(hooks, "message")?;
         let ready = hook(hooks, "ready")?;
         let wake = hook(hooks, "wake")?;
-        let checkpoint = || checkpoint(ctx, hooks, &self.rejections, &self.stop);
+        let checkpoint = || checkpoint(ctx, hooks, &self.rejections, &self.sink, &self.stop);
         checkpoint()?;
         while self.running() {
             if !pending.is_empty() && ready.call::<_, bool>(())? {
@@ -220,6 +229,13 @@ fn services<'js>(
     bridge.install(ctx)?;
     let host: Object = ctx.globals().get("__oxreact")?;
     ctx.globals().remove("__oxreact")?;
+    let observer = out.observer.clone();
+    crate::contract::install_error_reporting(
+        ctx,
+        &host,
+        ScriptErrorRealm::Worker,
+        Rc::new(move |report| observer(report)),
+    )?;
     let origin = Instant::now();
     host.set(
         "now",
@@ -296,30 +312,17 @@ pub(super) fn run(
     let runtime = Runtime::new().map_err(|e| e.to_string())?;
     runtime.set_memory_limit(256 << 20);
     runtime.set_loader(
-        PackResolver,
+        PackResolver(pack.clone()),
         PackLoader {
             pack: pack.clone(),
             bytecode: code.clone(),
         },
     );
-    let interrupted = stop.clone();
-    runtime.set_interrupt_handler(Some(Box::new(move || interrupted.load(Ordering::Acquire))));
-    let rejections = Rejections::default();
-    let weak = Rc::downgrade(&rejections);
-    runtime.set_host_promise_rejection_tracker(Some(Box::new(
-        move |ctx, promise, reason, handled| {
-            if let Some(queue) = weak.upgrade() {
-                let promise = Persistent::save(&ctx, promise);
-                let mut events = queue.borrow_mut();
-                if handled && let Some(index) = events.iter().position(|(p, _, _)| *p == promise) {
-                    events.remove(index);
-                } else {
-                    events.push((promise, Persistent::save(&ctx, reason), handled));
-                }
-            }
-        },
-    )));
+    crate::contract::Stop::from(stop.clone()).install(&runtime, || false);
+    let rejections = Rejections::install(&runtime);
+    let observer = out.observer.clone();
     let control = Control {
+        sink: Rc::new(move |report| observer(report)),
         inbox,
         stop,
         rejections,

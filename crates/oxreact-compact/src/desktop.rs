@@ -11,6 +11,8 @@ mod services;
 mod trace;
 mod window;
 
+pub(super) static EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 use std::{env, ffi::OsString, fs::File, path::PathBuf, sync::Arc};
 
 use oxreact_assets::Pack;

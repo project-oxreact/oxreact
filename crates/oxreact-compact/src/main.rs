@@ -21,7 +21,9 @@ fn main() -> ExitCode {
     std::hint::black_box(&COMPACT_ABI);
     let policy = RuntimeHooks::current();
     match desktop::run(policy, env::args_os().skip(1)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            ExitCode::from(desktop::EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed) as u8)
+        }
         Err(error) => {
             eprintln!("oxreact-compact: {error}");
             ExitCode::FAILURE
