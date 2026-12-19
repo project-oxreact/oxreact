@@ -415,3 +415,148 @@ fn url_identity_is_separate_from_pack_path() {
     });
     assert!(open(&files).is_err());
 }
+
+// Enough input to cross the parallel threshold. The worker is deliberately
+// absent from the document's static dependency graph.
+fn worker_pack() -> Files {
+    let dir = tempdir().unwrap();
+    let mut files = Files::new();
+    let mut add = |name: &str, text: &str| {
+        fs::write(dir.path().join(&name[1..]), text).unwrap();
+        files.insert(name.to_owned(), text.as_bytes().to_vec());
+    };
+    add("/index.html", "<script type=module src=/entry.js></script>");
+    add(
+        "/entry.js",
+        "throw new Error('validation must never execute app code')",
+    );
+    add(
+        "/worker.js",
+        r#"import { seed } from '/seed.js';
+const lazy = await import('/lazy.js');
+globalThis.result = [seed + lazy.answer, lazy.where(), lazy.where.toString(), seed === 20n];
+"#,
+    );
+    add(
+        "/seed.js",
+        "export const seed = /x+/u.test('xx') ? 20n : 0n;",
+    );
+    add(
+        "/lazy.js",
+        "export const answer = (await import('/deep.js')).n;\nexport function where() {\n  return new Error('location').stack;\n}",
+    );
+    add("/deep.js", "export const n = 22n;");
+    for i in 0..6 {
+        add(
+            &format!("/unused-{i}.js"),
+            &format!("export default '{}{i}'", "x".repeat(110_000)),
+        );
+    }
+    let extras = precompile(dir.path(), "index.html").unwrap();
+    assert!(extras.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > 600_000);
+    files.extend(extras);
+    files
+}
+
+#[test]
+fn verified_worker_graph_preserves_nested_imports_and_debug_info_on_each_thread() {
+    let files = worker_pack();
+    let code = open(&files).unwrap();
+    let handles = (0..2)
+        .map(|_| {
+            let files = files.clone();
+            let code = code.clone();
+            std::thread::spawn(move || {
+                let rt = Runtime::new().unwrap();
+                let resolver = files
+                    .keys()
+                    .fold(BuiltinResolver::default(), |r, name| r.with_module(name));
+                rt.set_loader(resolver, Modules(code.clone(), files.clone()));
+                Context::full(&rt).unwrap().with(|ctx| {
+                    let module = code
+                        .declare(&ctx, "/worker.js", &files["/worker.js"])
+                        .catch(&ctx)
+                        .unwrap();
+                    module
+                        .eval()
+                        .catch(&ctx)
+                        .unwrap()
+                        .1
+                        .finish::<()>()
+                        .catch(&ctx)
+                        .unwrap();
+                    let result: String = ctx
+                        .eval("JSON.stringify([String(result[0]), ...result.slice(1)])")
+                        .unwrap();
+                    let fields: Value = serde_json::from_str(&result).unwrap();
+                    assert_eq!(fields[0], "42");
+                    assert!(
+                        fields[1].as_str().unwrap().contains("/lazy.js:3:"),
+                        "{fields}"
+                    );
+                    assert_eq!(
+                        fields[2],
+                        "function where() {\n  return new Error('location').stack;\n}"
+                    );
+                    assert_eq!(fields[3], true);
+                });
+            })
+        })
+        .collect::<Vec<_>>();
+    for thread in handles {
+        thread.join().unwrap();
+    }
+}
+
+#[test]
+fn untrusted_parallel_batch_rejects_valid_bytecode_for_other_source_or_name() {
+    let files = worker_pack();
+    let doc = manifest(&files);
+    let records = doc["modules"].as_array().unwrap();
+    for name in ["/unused-0.js", "/deep.js", "/worker.js"] {
+        let index = records.iter().position(|r| r["url"] == name).unwrap();
+        let path = records[index]["artifact"].as_str().unwrap();
+        for bytes in [
+            compile_module(name, b"globalThis.swapped = true").unwrap(),
+            compile_module("/other.js", &files[name]).unwrap(),
+        ] {
+            let mut broken = files.clone();
+            edit(&mut broken, |manifest| {
+                let m = &mut manifest["modules"][index];
+                m["bytecodeBytes"] = json!(bytes.len());
+                m["bytecodeSha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+            });
+            broken.insert(path.to_owned(), bytes);
+            let error = open(&broken).unwrap_err();
+            assert!(
+                error.contains(&format!("differs from local compilation of {name}")),
+                "{error}"
+            );
+        }
+    }
+    let index = records
+        .iter()
+        .position(|r| r["url"] == "/worker.js")
+        .unwrap();
+    let mut broken = files.clone();
+    edit(&mut broken, |m| {
+        m["modules"][index]["imports"] = json!(["/other.js"])
+    });
+    assert!(
+        open(&broken)
+            .unwrap_err()
+            .contains("incorrect import table for /worker.js")
+    );
+}
+
+#[test]
+fn reject_aggregate_overflow_before_any_source_read() {
+    let mut files = worker_pack();
+    files.remove("/entry.js");
+    edit(&mut files, |doc| {
+        for r in doc["modules"].as_array_mut().unwrap() {
+            r["sourceBytes"] = json!(64 << 20);
+        }
+    });
+    assert!(open(&files).unwrap_err().contains("pack size limit"));
+}
