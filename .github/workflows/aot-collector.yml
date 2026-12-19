@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+name: Rehearse the Windows runtime collector
+on:
+  push:
+    branches: [ci/compact-aot-collector]
+permissions:
+  contents: read
+jobs:
+  collector:
+    runs-on: blacksmith-4vcpu-windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "26"
+      - name: Verify command arguments and loaded modules
+        run: node scripts/with-timeout.mjs 100 node --test --test-name-pattern "Windows supervisor" tests/aot/audit/collectors.test.mjs
