@@ -180,6 +180,11 @@ export function formatProcessForTrace(proc) {
     if (!entry || typeof entry.path !== "string" || !entry.path.trim()) {
       throw new Error(`process ${proc.pid} contains a loaded entry without a path`);
     }
+    if (entry.kind === "dyld-cache") {
+      if (!entry.uuid || !/^[0-9a-f]{64}$/.test(entry.sha256)) throw new Error("incomplete shared-cache evidence");
+      seen.set(entry.path, entry);
+      continue;
+    }
     if (entry.kind !== undefined && !["library", "executable", "module", "data"].includes(entry.kind)) {
       throw new Error(`process ${proc.pid} loaded entry ${entry.path} has unsupported kind ${String(entry.kind)}`);
     }

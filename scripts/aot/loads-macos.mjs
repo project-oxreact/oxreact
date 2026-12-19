@@ -8,6 +8,7 @@
 // that dyld reports before a process sample sees them (those fail closed as
 // unverifiable rather than being dropped). If a helper cannot be resolved or
 // outlives the bounded run, the collector fails and writes no trace.
+import { inspectSystemImage } from "./dyld-cache.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -82,6 +83,16 @@ export function buildMacTraceFromCapture(capture) {
       throw new Error(`dyld reported process ${pid} that process polling never observed (unverifiable helper capture)`);
     }
   }
+  const cache = new Map();
+  const describe = (filePath) => {
+    const uuid = capture.uuids?.get(filePath);
+    if (!uuid || fs.existsSync(filePath)) return { path: filePath, kind: "library" };
+    if (!cache.has(filePath)) {
+      const { sha256 } = inspectSystemImage(filePath, uuid);
+      cache.set(filePath, { path: filePath, kind: "dyld-cache", uuid, sha256 });
+    }
+    return cache.get(filePath);
+  };
   const processes = capture.processes.map((proc) => ({
     pid: proc.pid,
     ppid: proc.ppid,
@@ -89,7 +100,7 @@ export function buildMacTraceFromCapture(capture) {
     state: "exited",
     exitCode: proc.pid === capture.rootPid ? capture.exitCode : (proc.exitCode ?? null),
     loadedComplete: true,
-    loaded: (libraryMap.get(proc.pid) ?? []).map((filePath) => ({ path: filePath, kind: "library" })),
+    loaded: (libraryMap.get(proc.pid) ?? []).map(describe),
   }));
   return finalizeTrace({
     platform: "macos",
@@ -163,6 +174,7 @@ export async function collect(output, executable, args, options = {}) {
   const limit = timeoutSeconds(options.timeoutSeconds ?? 90);
   const command = [exe, ...args];
   const librariesByPid = new Map();
+  const uuids = new Map();
   const unknownDyldPids = new Set();
   const processInfo = new Map();
   let stderrBuffer = "";
@@ -170,6 +182,12 @@ export async function collect(output, executable, args, options = {}) {
   const recordDyld = (line) => {
     const parsed = parseDyldLine(line);
     if (!parsed) return;
+    const uuid = line.match(/<([a-fA-F0-9-]+)>/)?.[1];
+    if (uuid) {
+      const previous = uuids.get(parsed.path);
+      if (previous && uuid !== previous) throw new Error("conflicting dyld UUIDs for " + parsed.path);
+      uuids.set(parsed.path, uuid);
+    }
     const pid = parsed.pid ?? null;
     if (pid === null) throw new Error("dyld library output has no process id");
     if (!librariesByPid.has(pid)) librariesByPid.set(pid, new Set());
@@ -195,11 +213,14 @@ export async function collect(output, executable, args, options = {}) {
   });
   child.stdout.on("data", (chunk) => { process.stdout.write(chunk); });
   child.stderr.on("data", (chunk) => {
-    process.stderr.write(chunk);
+
     stderrBuffer += chunk.toString("utf8");
     const lines = stderrBuffer.split(/\r?\n/);
     stderrBuffer = lines.pop() ?? "";
-    for (const line of lines) recordDyld(line);
+    for (const line of lines) {
+      if (parseDyldLine(line)) recordDyld(line);
+      else process.stderr.write(line + "\n");
+    }
   });
 
   processInfo.set(child.pid, {
@@ -302,6 +323,7 @@ export async function collect(output, executable, args, options = {}) {
   const trace = buildMacTraceFromCapture({
     rootPid: child.pid,
     processes,
+    uuids,
     librariesByPid: Object.fromEntries([...librariesByPid.entries()].map(([pid, paths]) => [String(pid), [...paths].sort()])),
     command,
     exitCode: exitInfo.code,
