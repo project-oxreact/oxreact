@@ -560,3 +560,106 @@ fn uiir_without_developer_tools_keeps_all_decoders_plain() {
     drop(state);
     doc.shutdown().unwrap();
 }
+
+#[test]
+fn bitmap_pressure_retires_only_unreachable_canvases_after_submission() {
+    use oxreact_types::render::{ResourceKey, ResourceUpdate};
+    use std::collections::BTreeSet;
+
+    let d = document(None);
+    let b = d.bridge();
+    let rx = b.take_receiver().unwrap();
+    d.eval(
+        r#"
+        function makeBitmap(side) {
+            const c = document.createElement("canvas");
+            c.width = c.height = side;
+            const g = c.getContext("2d");
+            g.fillRect(0, 0, 1, 1);
+            return g;
+        }
+        globalThis.kept = makeBitmap(64);
+        (() => {
+            const source = makeBitmap(2048);
+            kept.drawImage(source.canvas, 0, 0);
+            for (let i = 0; i < 36; i++) makeBitmap(16);
+        })();
+    "#,
+    )
+    .unwrap();
+    d.frame().unwrap();
+    d.pump().unwrap();
+    let mut live = BTreeSet::new();
+    let mut submitted = BTreeSet::new();
+    let mut destination = None;
+    let mut freed = 0;
+    for message in rx.try_iter() {
+        match message.update {
+            ResourceUpdate::ResizeCanvas { id, size } => {
+                live.insert(id);
+                if size == [64, 64] {
+                    destination = Some(id);
+                }
+            }
+            ResourceUpdate::SubmitCanvas { id, .. } => {
+                assert!(live.contains(&id));
+                submitted.insert(id);
+            }
+            ResourceUpdate::Free {
+                key: ResourceKey::Canvas(id),
+            } => {
+                assert!(live.remove(&id));
+                assert!(submitted.contains(&id));
+                assert!(submitted.contains(&destination.unwrap()));
+                freed += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(submitted.len(), 38);
+    assert_eq!(freed, 37);
+    assert_eq!(live, BTreeSet::from([destination.unwrap()]));
+    assert!(b.0.borrow().staging.buffers.is_empty());
+    d.eval("kept.fillRect(1, 1, 2, 2)").unwrap();
+    assert!(rx.try_iter().any(
+        |m| matches!(m.update, ResourceUpdate::SubmitCanvas {id, ..} if Some(id) == destination)
+    ));
+    d.shutdown().unwrap();
+}
+
+#[test]
+fn storage_snapshot_compaction_keeps_each_peer_event_and_utf16() {
+    let d = document(None);
+    d.eval(
+        r#"
+        const frame = document.createElement('iframe');
+        document.body.append(frame);
+        const peer = frame.contentWindow.localStorage;
+        const scene = "🌲\0".repeat(120000);
+        const key = "\ud800key";
+        globalThis.notifications = [];
+        onstorage = ({ key, oldValue, newValue }) => notifications.push([
+            key.charCodeAt(0), oldValue?.length, newValue?.length,
+            newValue?.charCodeAt(0)
+        ]);
+        peer.setItem(key, scene);
+        if (localStorage.getItem(key) !== scene) throw Error('stale large snapshot');
+        peer.setItem(key, "\udfff");
+        if (localStorage.getItem(key) !== "\udfff") throw Error('lost surrogate');
+        peer.removeItem(key);
+        if (localStorage.getItem(key) !== null) throw Error('stale removal');
+    "#,
+    )
+    .unwrap();
+    d.frame().unwrap();
+    d.frame().unwrap();
+    assert_eq!(
+        read(&d, "notifications"),
+        json!([
+            [0xd800, null, 360000, 0xd83c],
+            [0xd800, 360000, 1, 0xdfff],
+            [0xd800, 1, null, null],
+        ])
+    );
+    d.shutdown().unwrap();
+}
