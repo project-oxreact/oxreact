@@ -52,6 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          submodules: true
 
       - name: Install Linux build dependencies and software GPU adapter
         if: runner.os == 'Linux'
@@ -117,8 +118,14 @@ jobs:
             --timeout 2400
 
       - name: Build CLI for fixture packing and signing rehearsal
+        id: build_cli
         shell: bash
-        run: node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-cli --bin oxreact
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            node scripts/with-timeout.mjs 2100 bash scripts/build-linux-tools.sh
+          else
+            node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-cli --bin oxreact
+          fi
 
       - name: Create disposable release fixtures
         shell: bash
@@ -177,6 +184,40 @@ jobs:
             --platform ${{ matrix.id }} \
             --timeout 120 \
             --audit-timeout 300
+
+      - name: Exercise the Windows process collector with separate and quoted arguments
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: bash
+        run: node scripts/with-timeout.mjs 100 node --test --test-name-pattern "Windows supervisor" tests/aot/audit/collectors.test.mjs
+
+      - name: Verify offline AppImage replacement with a disposable key
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 600 node tests/aot/linux-install.mjs \
+            target/dist/oxreact target/dist/oxreact-compact apps/counter/dist \
+            target/aot-release/${{ matrix.id }}/appimage.json
+
+      - name: Compare six packaged apps across V8, compact source and bytecode
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then NPX=npx.cmd; else NPX=npx; fi
+          node scripts/with-timeout.mjs 480 "$NPX" --yes yarn@1.22.22 --cwd vendor/excalidraw install --ignore-engines --frozen-lockfile
+          node scripts/with-timeout.mjs 1100 node tests/aot/desktop-matrix.mjs "target/aot-release/${{ matrix.id }}/apps"
+          git -C vendor/excalidraw diff --exit-code
+
+      - name: Compare an eligible compiled root and a compatible React fallback
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-roots --no-default-features --features native --bin oxreact-roots-app
+          node scripts/with-timeout.mjs 200 node --test tests/aot/compiled-app.test.mjs
+
+      - name: Verify native module linking, permissions and error delivery
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: node scripts/with-timeout.mjs 2900 node tests/aot/native.mjs
 
       - name: Upload platform release evidence
         if: always()

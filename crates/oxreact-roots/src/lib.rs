@@ -22,6 +22,8 @@ pub mod value;
 
 #[cfg(feature = "compiler")]
 pub mod compiler;
+#[cfg(feature = "native")]
+pub mod native;
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +52,17 @@ pub enum Step {
     },
     /// `root.unmount()`; always followed by a checkpoint.
     Unmount,
+    /// A key press and release through the native input controller
+    /// (`oxreact-roots-app` only): `Tab`, `Enter`, `" "` and so on.
+    Key {
+        key: String,
+        #[serde(default)]
+        shift: bool,
+    },
+    /// Moves the pointer to the element's center (native host only).
+    Hover {
+        target: String,
+    },
 }
 
 fn one() -> u32 {
@@ -146,6 +159,9 @@ pub fn run_script(
                     batches: std::mem::take(&mut pending),
                     html: mirror.inner_html(container),
                 });
+            }
+            Step::Key { .. } | Step::Hover { .. } => {
+                return Err("key and hover steps need the native host's input controller".into());
             }
             Step::Unmount => {
                 let batches = root.release().map_err(|e| e.to_string())?;

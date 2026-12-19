@@ -1038,3 +1038,397 @@ fn module_resolution_matches_shared_contract() {
             .is_err()
     );
 }
+
+#[test]
+fn scheduler_orders_ready_sources_and_checkpoints_in_each_window() {
+    let dir = fixture("<!doctype html><iframe></iframe>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    for id in [oxreact_types::DocumentId::ROOT, doc.frames.ids()[0]] {
+        doc.eval_in(
+            id,
+            r#"
+            globalThis.events = [];
+            // The host clock can return the same value several times. Adding
+            // and cancelling a later timer must not move an existing one.
+            const clock = __oxreact.now;
+            __oxreact.now = () => 100;
+            __oxreact.postTask(() => {
+                events.push('post');
+                queueMicrotask(() => events.push('job'));
+            }, () => events.push('after'));
+            __oxreact.postTask(() => events.push('post2'));
+            setTimeout(() => events.push('timer'), 0);
+            __oxreact.postTask(() => events.push('post3'));
+            clearTimeout(setTimeout(() => events.push('cancelled'), 12));
+            requestAnimationFrame(() => {
+                events.push('frame');
+                __oxreact.postTask(() => events.push('frame task'));
+            });
+            requestIdleCallback(() => events.push('idle'));
+        "#,
+        )
+        .unwrap();
+        doc.frame().unwrap();
+        assert_eq!(
+            doc.eval_in(id, "events.join(',')").unwrap(),
+            "post,job,after,post2,timer,post3,frame"
+        );
+        doc.frame().unwrap();
+        assert_eq!(
+            doc.eval_in(id, "__oxreact.now=clock; events.slice(-2).join(',')")
+                .unwrap(),
+            "frame task,idle"
+        );
+    }
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn scheduler_reports_errors_and_drops_retired_continuations() {
+    let dir = fixture("<!doctype html><iframe></iframe>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(
+        r#"
+        globalThis.events = [];
+        addEventListener('error', e => { events.push(e.error.message); e.preventDefault(); });
+        __oxreact.postTask(() => { throw Error('posted'); }, () => events.push('unexpected'));
+        setTimeout(() => { throw Error('timer'); }, 0);
+        requestAnimationFrame(() => { throw Error('animation'); });
+        requestAnimationFrame(() => events.push('next'));
+        const f = document.querySelector('iframe');
+        f.contentWindow.__oxreact.postTask(() => {
+            queueMicrotask(() => f.remove());
+        }, () => events.push('retired'));
+    "#,
+    )
+    .unwrap();
+    doc.frame().unwrap();
+    assert_eq!(
+        read(&doc, "events"),
+        json!(["posted", "timer", "animation", "next"])
+    );
+    assert!(doc.frames.ids().is_empty());
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn scheduler_toggle_source_precedes_later_zero_timer() {
+    let dir = fixture(
+        "<!doctype html><button>open</button><div popover></div>",
+        &[],
+    );
+    for bytecode in [false, true] {
+        let doc = open(dir.path(), bytecode).unwrap();
+        doc.eval(
+            r#"
+            globalThis.events = [];
+            const panel = document.querySelector('div'), button = document.querySelector('button');
+            for (const name of ['beforetoggle','toggle']) panel.addEventListener(name, e => {
+                events.push([name, e.newState, e.source === button]);
+                queueMicrotask(() => events.push('job'));
+            });
+            panel.showPopover({source: button});
+            Promise.resolve().then(() => setTimeout(() => events.push('timeout'), 0));
+        "#,
+        )
+        .unwrap();
+        doc.pump().unwrap();
+        assert_eq!(
+            read(&doc, "events"),
+            json!([
+                ["beforetoggle", "open", true],
+                "job",
+                ["toggle", "open", true],
+                "job",
+                "timeout"
+            ])
+        );
+        doc.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn scheduler_resize_loop_defers_followup_until_after_animation() {
+    let dir = fixture("<!doctype html><iframe></iframe>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval("globalThis.trace = []").unwrap();
+    for id in [oxreact_types::DocumentId::ROOT, doc.frames.ids()[0]] {
+        doc.eval_in(id, r#"
+            const log = parent.trace;
+            log.length = 0;
+            globalThis.answer = null;
+            const box = document.body.appendChild(document.createElement('div'));
+            box.style.cssText = 'width:40px;height:20px';
+            const ro = new ResizeObserver(([entry]) => {
+                log.push(entry.contentRect.height);
+                queueMicrotask(() => { box.style.height = '21px'; });
+            });
+            addEventListener('error', e => {
+                log.push([e.message, e.isTrusted, e.cancelable, e.error instanceof Error, e.target === window]);
+                e.preventDefault();
+                box.style.height = '22px';
+                fetch('data:text/plain,ready').then(r => r.text()).then(value => { answer = value; });
+                queueMicrotask(() => log.push('error job'));
+                requestAnimationFrame(() => { log.push('frame'); ro.disconnect(); });
+            });
+            ro.observe(box);
+        "#).unwrap();
+        doc.frame().unwrap();
+        doc.pump().unwrap();
+        doc.pump().unwrap();
+        assert_eq!(doc.eval_in(id, "answer").unwrap(), "ready");
+        let error = json!([
+            "ResizeObserver loop completed with undelivered notifications.",
+            true,
+            true,
+            true,
+            true
+        ]);
+        assert_eq!(read(&doc, "trace"), json!([20, error, "error job"]));
+        assert_eq!(doc.next_wake(), Some(std::time::Duration::ZERO));
+        doc.frame().unwrap();
+        assert_eq!(
+            read(&doc, "trace"),
+            json!([20, error, "error job", "frame"])
+        );
+    }
+    doc.shutdown().unwrap();
+}
+
+fn mouse_over(doc: &CompactDocument, point: Point, down: bool) {
+    let hit = oxreact_paint::hit_test(&painted_hits(doc), point).unwrap();
+    let fields = json!({
+        "x":hit.local.x,"y":hit.local.y,"button":if down {0} else {-1},
+        "buttons":if down {1} else {0},"pointerId":7,"pointerType":"mouse",
+        "isPrimary":true,"samples":[],"pressure":if down {0.5} else {0.0},
+        "shiftKey":true,"boundaryUpdate":false
+    });
+    doc.record_mouse(point, hit.document.node(hit.target), &fields);
+    let message = json!({"id":41,"type":if down {"pointerdown"} else {"pointermove"},
+        "target":hit.target.raw(),"related":0,"cancelable":true,"fields":fields});
+    doc.eval_in(
+        hit.document,
+        &format!("__oxreact.dispatchInput({{...{message},time:performance.now()}})"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn scheduler_stationary_mouse_tracks_presented_targets_only() {
+    use oxreact_types::DocumentId;
+    let dir = fixture(
+        r#"<!doctype html><style>
+        div {position: fixed; left: 0; top: 0; width: 80px; height: 60px}
+        </style><div id="under"></div><div id="cover" hidden></div>"#,
+        &[],
+    );
+    let doc = open(dir.path(), false).unwrap();
+    let point = Point { x: 23., y: 19. };
+    assert_eq!(doc.reconcile_mouse(&painted_hits(&doc)).unwrap(), None);
+    mouse_over(&doc, point, false);
+    let previous = painted_hits(&doc);
+    doc.eval(r#"
+        globalThis.events = [];
+        for (const kind of ['pointerout','pointerover','pointermove','mousemove']) {
+            document.addEventListener(kind, e => {
+                events.push([kind,e.target.id,e.relatedTarget?.id,e.clientX,e.pointerId,e.shiftKey,e.isTrusted]);
+                if (kind === 'pointerout') queueMicrotask(() => events.push('job'));
+            });
+        }
+        cover.hidden = false;
+    "#).unwrap();
+    assert_eq!(doc.reconcile_mouse(&previous).unwrap(), None);
+    let current = painted_hits(&doc);
+    assert_eq!(
+        doc.reconcile_mouse(&current).unwrap(),
+        Some(DocumentId::ROOT)
+    );
+    assert_eq!(doc.reconcile_mouse(&current).unwrap(), None);
+    assert_eq!(
+        read(&doc, "events"),
+        json!([
+            ["pointerout", "under", "cover", 23, 7, true, true],
+            "job",
+            ["pointerover", "cover", "under", 23, 7, true, true]
+        ])
+    );
+    doc.eval("events.length=0; cover.hidden=true").unwrap();
+    assert_eq!(
+        doc.reconcile_mouse(&painted_hits(&doc)).unwrap(),
+        Some(DocumentId::ROOT)
+    );
+    assert_eq!(
+        read(&doc, "events"),
+        json!([
+            ["pointerout", "cover", "under", 23, 7, true, true],
+            "job",
+            ["pointerover", "under", "cover", 23, 7, true, true]
+        ])
+    );
+    // The same presentation becomes eligible after explicit release.
+    mouse_over(&doc, point, true);
+    doc.eval("events.length=0; under.setPointerCapture(7); cover.hidden=false").unwrap();
+    let covered = painted_hits(&doc);
+    assert_eq!(doc.reconcile_mouse(&covered).unwrap(), None);
+    assert_eq!(read(&doc, "events"), json!([]));
+    doc.eval("under.releasePointerCapture(7)").unwrap();
+    assert_eq!(doc.reconcile_mouse(&covered).unwrap(), Some(DocumentId::ROOT));
+    assert_eq!(read(&doc, "events.map(e=>e[0])"), json!(["pointerout","j","pointerover"]));
+    doc.clear_mouse();
+    assert_eq!(doc.reconcile_mouse(&current).unwrap(), None);
+    assert!(doc.mouse_target().is_none());
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn scheduler_stationary_mouse_respects_capture_and_frame_generation() {
+    use oxreact_types::DocumentId;
+    let dir = fixture(
+        r#"<!doctype html>
+        <div id="under" style="position:fixed;inset:0"></div>
+        <iframe style="position:fixed;left:22px;top:12px;width:120px;height:100px;border:0;transform:scale(2);transform-origin:0 0"></iframe>"#,
+        &[],
+    );
+    let doc = open(dir.path(), false).unwrap();
+    let id = doc.frames.ids()[0];
+    doc.eval(r#"
+        globalThis.trace = [];
+        const f = document.querySelector("iframe");
+        const child = f.contentDocument;
+        const box = child.body.appendChild(child.createElement("div"));
+        box.style.cssText = "position:fixed;inset:0";
+        box.onpointerdown = e => box.setPointerCapture(e.pointerId);
+        for (const el of [under,box]) {
+            for (const kind of ["pointerover","pointerout","pointermove"]) {
+                el.addEventListener(kind,e => trace.push([
+                    el === under ? "parent" : "child",kind,e.clientX,e.clientY,e.relatedTarget===null,e.buttons
+                ]));
+            }
+        }
+    "#).unwrap();
+    let point = Point { x: 42., y: 28. };
+    mouse_over(&doc, point, true);
+    assert_eq!(doc.mouse_target().unwrap().1.document, id);
+    assert_eq!(doc.eval("box.hasPointerCapture(7)").unwrap(), "true");
+    doc.eval("trace.length=0; f.style.left='200px'").unwrap();
+    let shifted = painted_hits(&doc);
+    assert_eq!(doc.reconcile_mouse(&shifted).unwrap(), None);
+    assert_eq!(read(&doc, "trace"), json!([]));
+    doc.eval("box.releasePointerCapture(7)").unwrap();
+    assert_eq!(
+        doc.reconcile_mouse(&shifted).unwrap(),
+        Some(DocumentId::ROOT)
+    );
+    assert_eq!(
+        read(&doc, "trace"),
+        json!([
+            ["child", "pointerout", -79, 8, true, 1],
+            ["parent", "pointerover", 42, 28, true, 1]
+        ])
+    );
+    doc.eval("trace.length=0; f.style.left='22px'").unwrap();
+    let restored = painted_hits(&doc);
+    assert_eq!(doc.reconcile_mouse(&restored).unwrap(), Some(id));
+    assert_eq!(
+        read(&doc, "trace"),
+        json!([
+            ["parent", "pointerout", 42, 28, true, 1],
+            ["child", "pointerover", 10, 8, true, 1]
+        ])
+    );
+    doc.eval("trace.length=0; f.remove()").unwrap();
+    assert_eq!(
+        doc.reconcile_mouse(&painted_hits(&doc)).unwrap(),
+        Some(DocumentId::ROOT)
+    );
+    assert_eq!(doc.reconcile_mouse(&restored).unwrap(), None);
+    assert_eq!(
+        read(&doc, "trace"),
+        json!([["parent", "pointerover", 42, 28, true, 1]])
+    );
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn scheduler_frame_uses_one_vsync_and_snapshots_before_callbacks() {
+    let dir = fixture("<!doctype html><iframe></iframe>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(
+        r#"
+        globalThis.events = [];
+        const child = frames[0];
+        requestAnimationFrame(time => {
+            events.push(["parent",time]);
+            queueMicrotask(() => events.push(["job",time]));
+            child.requestAnimationFrame(t => events.push(["next",t]));
+        });
+        child.requestAnimationFrame(t => events.push(["child",t]));
+    "#,
+    )
+    .unwrap();
+    let mut tick = doc.bridge().tick();
+    tick.sequence += 1;
+    doc.bridge().set_tick(tick);
+    doc.frame().unwrap();
+    let first = doc.frames.timestamp(tick.vsync);
+    assert_eq!(
+        read(&doc, "events.map(([name])=>name)"),
+        json!(["parent", "job", "child"])
+    );
+    // Compare the original doubles in QuickJS, before JSON conversion.
+    assert_eq!(
+        doc.eval(&format!("events.every(([,t])=>t==={first:?})"))
+            .unwrap(),
+        "true"
+    );
+    tick.vsync += std::time::Duration::from_millis(16);
+    tick.sequence += 1;
+    doc.bridge().set_tick(tick);
+    doc.frame().unwrap();
+    let next = doc.frames.timestamp(tick.vsync);
+    assert_eq!(
+        read(&doc, "events.slice(3).map(([name])=>name)"),
+        json!(["next"])
+    );
+    assert_eq!(
+        doc.eval(&format!("events[3][1]==={next:?}")).unwrap(),
+        "true"
+    );
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn scheduler_pointerout_job_can_retire_the_destination() {
+    let dir = fixture(
+        r#"<!doctype html>
+        <div id="back" style="position:fixed;inset:0"></div>
+        <iframe style="position:fixed;left:100px;top:0;width:60px;height:60px;border:0"></iframe>"#,
+        &[],
+    );
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(
+        r#"
+        const child = document.querySelector('iframe');
+        child.contentDocument.body.innerHTML = '<div style="position:fixed;inset:0"></div>';
+        globalThis.events = [];
+        child.contentWindow.addEventListener('pointerover', () => events.push("stale"));
+        back.onpointerout = () => {
+            events.push('out');
+            queueMicrotask(() => child.remove());
+        };
+        back.onpointerover = () => events.push('over');
+    "#,
+    )
+    .unwrap();
+    mouse_over(&doc, Point { x: 20., y: 22. }, false);
+    doc.eval("child.style.left='0px'").unwrap();
+    let snapshot = painted_hits(&doc);
+    assert_eq!(doc.reconcile_mouse(&snapshot).unwrap(), None);
+    assert!(doc.frames.ids().is_empty());
+    assert_eq!(
+        doc.reconcile_mouse(&painted_hits(&doc)).unwrap(),
+        Some(oxreact_types::DocumentId::ROOT)
+    );
+    assert_eq!(read(&doc, "events"), json!(["over", "out", "over"]));
+    doc.shutdown().unwrap();
+}

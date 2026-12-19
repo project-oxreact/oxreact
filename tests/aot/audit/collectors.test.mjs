@@ -210,3 +210,16 @@ test("collectors refuse wrong hosts and common tree validation rejects incomplet
   const scriptError = writeText(path.join(dir, "capture.json"), "{not json");
   assert.ok(fs.existsSync(scriptError));
 });
+
+test("Windows supervisor preserves separate arguments and observes a live process", {
+  skip: process.platform !== "win32", timeout: 45_000,
+}, t => {
+  const dir = temp(t);
+  const observed = path.join(dir, "received arguments.json");
+  const args = ["--pack", "fixture path with spaces", "", 'a"b', "ends in slash \\"];
+  const code = 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.argv.slice(2))); setTimeout(() => {}, 1500)';
+  const trace = collectWindows(path.join(dir, "trace.json"), process.execPath,
+    ["-e", code, "--", observed, ...args], { timeoutSeconds: 10 });
+  assert.deepEqual(JSON.parse(fs.readFileSync(observed)), args);
+  assert.ok(trace.processes.some(proc => proc.loaded.length > 0));
+});

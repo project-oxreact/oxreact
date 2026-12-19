@@ -55,6 +55,15 @@ impl Input {
         }
     }
 
+    pub(super) fn reconcile(&mut self, doc: &CompactDocument) -> Result<()> {
+        if let Some(snapshot) = self.hits.latest()
+            && let Some(id) = doc.reconcile_mouse(&snapshot)?
+        {
+            self.pointer_document = Some(id);
+        }
+        Ok(())
+    }
+
     fn send(
         &mut self,
         doc: &CompactDocument,
@@ -68,6 +77,13 @@ impl Input {
         fields["ctrlKey"] = self.modifiers.control_key().into();
         fields["metaKey"] = self.modifiers.super_key().into();
         fields["shiftKey"] = self.modifiers.shift_key().into();
+        match kind {
+            "pointermove" | "pointerdown" | "pointerup" => {
+                doc.record_mouse(self.position, document.node(target), &fields);
+            }
+            "pointercancel" => doc.clear_mouse(),
+            _ => {}
+        }
         let message = json!({
             "id": self.request, "target": target.raw(), "related": 0, "type": kind,
             "cancelable": true, "fields": fields,
@@ -325,6 +341,7 @@ impl Input {
             }
             WindowEvent::CursorLeft { .. } if self.buttons == 0 => {
                 self.move_to(doc, Point { x: -1., y: -1. })?;
+                doc.clear_mouse();
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.button(doc, button, state.is_pressed())?

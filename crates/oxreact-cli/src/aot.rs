@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod optimize;
+pub(crate) mod roots;
 
 const PREFIX: &str = "/__oxreact_aot/";
 
@@ -36,6 +37,7 @@ pub struct BuildMode {
     explain: bool,
     no_precalculation: bool,
     optimize: bool,
+    pub(crate) compiled_roots: bool,
 }
 
 impl BuildMode {
@@ -63,6 +65,7 @@ impl BuildMode {
             explain,
             no_precalculation,
             optimize: false,
+            compiled_roots: false,
         })
     }
 
@@ -75,6 +78,28 @@ impl BuildMode {
         }
         self.optimize = enabled;
         Ok(self)
+    }
+
+    pub fn with_compiled_roots(mut self, enabled: bool) -> Result<Self, CliError> {
+        if enabled
+            && (!self.compact
+                || self.strict
+                || self.source
+                || self.optimize
+                || self.no_precalculation)
+        {
+            return Err(CliError::Usage("--experimental-compiled-roots requires --runtime compact without other compiler flags".into()));
+        }
+        self.compiled_roots = enabled;
+        Ok(self)
+    }
+
+    pub(crate) fn lowered(self) -> Self {
+        Self {
+            compiled_roots: true,
+            explain: self.explain,
+            ..Self::default()
+        }
     }
 
     pub fn compact(self) -> bool {
@@ -111,7 +136,7 @@ impl BuildMode {
         developer_hooks: bool,
         selection: Option<Variant>,
     ) -> Result<Option<BuildPlan>, CliError> {
-        if !self.compact && !self.explain {
+        if !self.compact && !self.explain && !self.compiled_roots {
             return Ok(None);
         }
         let web = &options.web_dir;
@@ -178,6 +203,7 @@ impl BuildMode {
             "reason": if self.no_precalculation {"disabled-by-request"} else {"report-only"}});
         report["compilerUs"] = json!(start.elapsed().as_micros());
         Ok(Some(BuildPlan {
+            roots: false,
             compact: self.compact,
             developer_hooks,
             selection,
@@ -228,7 +254,7 @@ pub(crate) fn resolve_runtime(
     Ok((path, None))
 }
 
-fn verify_image(bytes: &[u8]) -> Result<bool, CliError> {
+fn target_image(bytes: &[u8]) -> Result<object::File<'_>, CliError> {
     let invalid =
         |detail: &str| CliError::Usage(format!("incompatible compact runtime ({detail})"));
     let file = object::File::parse(bytes).map_err(|_| invalid("invalid executable"))?;
@@ -244,6 +270,13 @@ fn verify_image(bytes: &[u8]) -> Result<bool, CliError> {
     if !target_ok || !file.is_little_endian() || !file.is_64() {
         return Err(invalid("build on the target platform"));
     }
+    Ok(file)
+}
+
+fn verify_image(bytes: &[u8]) -> Result<bool, CliError> {
+    let file = target_image(bytes)?;
+    let invalid =
+        |detail: &str| CliError::Usage(format!("incompatible compact runtime ({detail})"));
     if !crate::runtime_hooks::supports_lazy_pack(bytes) {
         return Err(invalid("missing runtime hook template or v2 pack reader"));
     }
@@ -269,6 +302,7 @@ fn verify_image(bytes: &[u8]) -> Result<bool, CliError> {
 }
 
 pub(crate) struct BuildPlan {
+    roots: bool,
     compact: bool,
     developer_hooks: bool,
     selection: Option<Variant>,
@@ -286,7 +320,13 @@ impl BuildPlan {
         image: &[u8],
         builder: &mut PackBuilder,
     ) -> Result<(), CliError> {
-        if self.compact {
+        if self.roots {
+            roots::verify(image)?;
+            self.report["runtime"] = json!({"requested":"compiled-roots","selected":"oxreact-roots-app",
+                "parserRequired":false,"verified":false,"reason":"whole document eligible, local preview only"});
+            self.report["runtimeSelection"] =
+                json!({"variant":"oxreact-roots-app","catalogVerified":false});
+        } else if self.compact {
             let tools = verify_image(image)?;
             if !tools && self.developer_hooks {
                 return Err(CliError::Usage(
@@ -337,13 +377,15 @@ impl BuildPlan {
             builder.add_entry(path, MimeSpec::from_mime(mime), data)?;
         }
         let sha = sha256(image);
-        let descriptor = if self.compact {
+        let descriptor = if self.roots {
+            json!({"runtime":"oxreact-roots-app","schema":oxreact_roots::ir::SCHEMA})
+        } else if self.compact {
             oxreact_bytecode::descriptor()
         } else {
             json!({"runtime":"reference-or-custom"})
         };
         self.report["selectedRuntime"] = json!({"descriptor":descriptor,"templateSha256":sha,"bytes":image.len(),
-            "execution":if sections.is_empty() {"source"} else {"bytecode-with-source-validation"}});
+            "execution":if self.roots {"compiled-root"} else if sections.is_empty() {"source"} else {"bytecode-with-source-validation"}});
         self.report["artifactBytes"] = Value::Object(sections);
         Ok(())
     }

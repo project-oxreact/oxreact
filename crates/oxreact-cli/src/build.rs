@@ -67,21 +67,42 @@ pub fn build_with_mode(options: &BuildOptions, mode: BuildMode) -> Result<BuildS
     let app_name = project.app_name.clone();
 
     mode.validate_project(raw_cfg)?;
-    if !options.skip_app_build {
+    let decision = mode
+        .compiled_roots
+        .then(|| aot::roots::decide(&project, options))
+        .transpose()?;
+    let prepared = decision.as_ref().and_then(aot::roots::Decision::web_dir);
+    let lowered = prepared.is_some();
+    let mode = if lowered {
+        eprintln!("experimental compiled root: local VM-free preview with test controls");
+        mode.lowered()
+    } else {
+        if decision.is_some() {
+            eprintln!("root stays on React in compact mode, use --explain for eligibility reasons");
+        }
+        mode
+    };
+    if !lowered && !options.skip_app_build {
         run_app_build(&project_dir, &raw_cfg.build)?;
     }
 
-    let web_dir = resolve_web_dir(
-        &cwd,
-        &project_dir,
-        options.dist_dir.as_deref(),
-        raw_cfg.build.dist_dir.as_deref(),
-    )?;
+    let web_dir = if let Some(prepared) = prepared {
+        prepared
+    } else {
+        resolve_web_dir(
+            &cwd,
+            &project_dir,
+            options.dist_dir.as_deref(),
+            raw_cfg.build.dist_dir.as_deref(),
+        )?
+    };
 
     // An app with native modules gets its own runtime, unless one is given.
     let developer_hooks = options.developer_hooks || raw_cfg.build.developer_hooks;
     let mut selection = None;
-    let native_runtime = if mode.compact() {
+    let native_runtime = if lowered {
+        Some(aot::roots::runtime()?)
+    } else if mode.compact() {
         if raw_cfg.native.crate_dir.is_some() {
             if std::env::var_os("OXREACT_COMPACT_BIN").is_some()
                 || std::env::var_os("OXREACT_COMPACT_CATALOG").is_some()
@@ -177,10 +198,13 @@ pub fn build_with_mode(options: &BuildOptions, mode: BuildMode) -> Result<BuildS
         developer_hooks,
         selection,
     )?;
+    if let (Some(decision), Some(plan)) = (decision.as_ref(), plan.as_mut()) {
+        decision.record(plan);
+    }
     let (pack, artifacts) = pack_directory_with(
         &pack_options,
         raw_cfg.shell.as_ref(),
-        Some(developer_hooks),
+        (!lowered).then_some(developer_hooks),
         Some(&distribution),
         !options.no_installer,
         raw_cfg.updater.as_ref(),
@@ -205,7 +229,7 @@ pub fn build_with_mode(options: &BuildOptions, mode: BuildMode) -> Result<BuildS
         distribution,
         app_name,
         config_path: project.config_path,
-        web_dir,
+        web_dir: if lowered { project_dir } else { web_dir },
         out_binary: output.path,
         executable: output.executable,
         out_bytes: output.bytes,

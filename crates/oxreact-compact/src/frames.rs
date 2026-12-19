@@ -15,6 +15,9 @@ use rquickjs::{
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc, time::Instant};
 
+mod pointer;
+pub(super) use pointer::Mouse;
+
 type Handle = Persistent<Object<'static>>;
 
 // Context::full locks the runtime, so never call it recursively from a JS
@@ -43,6 +46,10 @@ pub(super) struct Frames {
 }
 
 impl Frames {
+    pub fn timestamp(&self, time: Instant) -> f64 {
+        time.saturating_duration_since(self.origin).as_secs_f64() * 1000.
+    }
+
     pub fn new(
         context: &Context,
         pack: Arc<Pack>,

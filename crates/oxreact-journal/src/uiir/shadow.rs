@@ -16,7 +16,9 @@ use oxreact_types::pack::{
 use oxreact_types::{DocumentId, NodeId};
 
 use super::compact;
-use super::matcher::{AtomBinding, CompiledModule, Matcher, string_operands};
+use super::matcher::{CompiledModule, string_operands};
+use super::plan::{DocumentPlan, Plan, PlanConfig, PlanStats};
+use super::pools::{PoolCategories, PoolIndex, PoolScratch, PoolStats};
 use crate::{BatchDecoder, JournalError, JournalTap, StringTable, TapError, TapEvent, TapReader};
 
 /// Whether the shadow runs. Off is the default; there is no mode that
@@ -34,6 +36,8 @@ pub struct ShadowConfig {
     pub mode: ShadowMode,
     /// Divergences kept in the report; matching stops at the first one.
     pub max_divergences: usize,
+    /// Pool categories the sender may name instead of sending their text.
+    pub pools: PoolCategories,
 }
 
 impl Default for ShadowConfig {
@@ -41,6 +45,7 @@ impl Default for ShadowConfig {
         Self {
             mode: ShadowMode::Off,
             max_divergences: 8,
+            pools: PoolCategories::NONE,
         }
     }
 }
@@ -77,9 +82,11 @@ pub struct ShadowReport {
     pub compact_bytes: u64,
     pub compact_body_bytes: u64,
     pub expanded_bytes: u64,
-    /// Decoding and validating the original batch: the ordinary path.
+    /// Pool candidates and strings sent by reference, per category.
+    pub pools: PoolStats,
+    /// The sender's planned validation, which also finds the instances.
     pub validate_ns: u64,
-    /// Collecting records and matching.
+    /// Collecting the records for the encoder and finding pooled strings.
     pub match_ns: u64,
     pub encode_ns: u64,
     pub expand_ns: u64,
@@ -99,15 +106,19 @@ pub struct BatchOutcome {
     pub matched_records: usize,
 }
 
-/// The shadow for one document.
+/// The shadow for one document: a sender whose decoder validates with a
+/// capturing plan and encodes the compact transport, and a receiver whose
+/// decoder instantiates and validates it.
 #[derive(Debug)]
 pub struct ShadowSession {
     module: Arc<CompiledModule>,
     config: ShadowConfig,
     decoder: BatchDecoder,
-    matcher: Matcher,
     receiver: BatchDecoder,
-    receiver_binding: AtomBinding,
+    buffer: Vec<u8>,
+    pools: PoolIndex,
+    pool_scratch: PoolScratch,
+    pooled: Vec<(u32, u32)>,
     report: ShadowReport,
 }
 
@@ -120,31 +131,37 @@ impl ShadowSession {
         document: NodeId,
         initial: &[&[u8]],
     ) -> Result<Self, JournalError> {
-        let mut session = Self {
-            decoder: BatchDecoder::new(document)?,
-            receiver: BatchDecoder::new(document)?,
-            matcher: Matcher::new(Arc::clone(&module)),
-            receiver_binding: AtomBinding::new(Arc::clone(&module)),
+        let mut decoder = BatchDecoder::new(document)?;
+        let mut receiver = BatchDecoder::new(document)?;
+        for bytes in initial {
+            decoder.validate(bytes)?.commit();
+            receiver.validate(bytes)?.commit();
+        }
+        let plan = Plan::new(Arc::clone(&module));
+        decoder.install_plan(DocumentPlan::new(
+            Arc::clone(&plan),
+            PlanConfig {
+                capture: true,
+                // The shadow measures; it never switches itself off.
+                min_matched_percent: 0,
+                ..PlanConfig::default()
+            },
+        ));
+        receiver.install_plan(DocumentPlan::new(plan, PlanConfig::default()));
+        Ok(Self {
+            decoder,
+            receiver,
+            buffer: Vec::new(),
+            pools: PoolIndex::new(module.module()),
+            pool_scratch: PoolScratch::default(),
+            pooled: Vec::new(),
             report: ShadowReport {
                 per_template: vec![0; module.template_count()],
                 ..ShadowReport::default()
             },
             module,
             config,
-        };
-        for bytes in initial {
-            let decoded = session.decoder.validate(bytes)?;
-            let records: Vec<Record> = decoded.records().collect();
-            session.matcher.observe_batch(&records, decoded.strings());
-            for record in &records {
-                session.receiver_binding.observe(record, decoded.strings());
-            }
-            decoded.commit();
-            session.receiver.validate(bytes)?.commit();
-            session.matcher.commit();
-            session.receiver_binding.commit();
-        }
-        Ok(session)
+        })
     }
 
     pub fn report(&self) -> &ShadowReport {
@@ -173,6 +190,9 @@ impl ShadowSession {
         }
         let batch = self.report.batches;
         let started = Instant::now();
+        if let Some(plan) = self.decoder.plan_mut() {
+            plan.set_barriers(barriers);
+        }
         let decoded = match self.decoder.validate(bytes) {
             Ok(decoded) => decoded,
             Err(error) => {
@@ -183,63 +203,70 @@ impl ShadowSession {
         let validated = Instant::now();
         let records: Vec<Record> = decoded.records().collect();
         let strings = decoded.strings();
-        let matches = self.matcher.match_batch(&records, strings, barriers);
-        let matched = Instant::now();
-        let compact = compact::encode(&self.module, &records, strings, &matches);
+        let matches = decoded.plan().expect("installed").matches();
+        let atom = |id: u32| decoded.atom(id).map(|atom| (atom.kind, &*atom.text));
+        let mut pool_stats = PoolStats::default();
+        self.pools.assign(
+            &records,
+            strings,
+            &atom,
+            self.config.pools,
+            &mut self.pool_scratch,
+            &mut pool_stats,
+            &mut self.pooled,
+        );
+        let collected = Instant::now();
+        let compact = compact::encode(&self.module, &records, strings, matches, &self.pooled);
         let encoded = Instant::now();
-        let expanded = compact::expand_to_batch(&self.module, &mut self.receiver_binding, &compact);
+        let received = self.receiver.validate_compact(&compact, &mut self.buffer);
         let expanded_at = Instant::now();
-        let result = expanded
-            .map_err(|error| (None, format!("expansion failed: {error:?}")))
-            .and_then(|expanded| {
-                let check = self.receiver.validate(&expanded).map_err(|error| {
-                    (None, format!("expanded batch does not validate: {error}"))
-                })?;
+        let result = received
+            .map_err(|error| (None, format!("compact batch was refused: {error}")))
+            .and_then(|check| {
                 let other: Vec<Record> = check.records().collect();
                 same_records(&other, check.strings(), &records, strings)
                     .map_err(|record| (Some(record), "expanded record differs".to_owned()))?;
                 check.commit();
-                Ok(expanded)
+                Ok(())
             });
         let compared = Instant::now();
         let nanos = |from: Instant, to: Instant| to.duration_since(from).as_nanos() as u64;
+        let (instances, matched_records) = (matches.instances, matches.matched_records);
         let report = &mut self.report;
         report.validate_ns += nanos(started, validated);
-        report.match_ns += nanos(validated, matched);
-        report.encode_ns += nanos(matched, encoded);
+        report.match_ns += nanos(validated, collected);
+        report.encode_ns += nanos(collected, encoded);
         report.expand_ns += nanos(encoded, expanded_at);
         report.compare_ns += nanos(expanded_at, compared);
-        // The original stream is acknowledged whatever the shadow found.
-        decoded.commit();
         match result {
-            Ok(expanded) => {
-                self.matcher.commit();
-                self.receiver_binding.commit();
-                report.batches += 1;
-                report.records += records.len() as u64;
-                report.matched_records += matches.matched_records as u64;
-                report.instances += matches.instances as u64;
+            Ok(()) => {
                 for segment in &matches.segments {
                     if let super::Segment::Instance { template, .. } = segment {
                         report.per_template[*template as usize] += 1;
                     }
                 }
+                // The original stream is acknowledged whatever the shadow found.
+                decoded.commit();
+                report.batches += 1;
+                report.records += records.len() as u64;
+                report.matched_records += matched_records as u64;
+                report.instances += instances as u64;
                 report.original_bytes += bytes.len() as u64;
                 report.original_record_bytes += (records.len() * 16) as u64;
                 report.compact_bytes += compact.len() as u64;
                 report.compact_body_bytes +=
                     u32::from_le_bytes(compact[8..12].try_into().expect("compact header")) as u64;
-                report.expanded_bytes += expanded.len() as u64;
+                report.expanded_bytes += self.buffer.len() as u64;
+                report.pools.add(&pool_stats);
                 Some(BatchOutcome {
                     compact,
-                    expanded,
-                    instances: matches.instances,
-                    matched_records: matches.matched_records,
+                    expanded: self.buffer.clone(),
+                    instances,
+                    matched_records,
                 })
             }
             Err((record, reason)) => {
-                self.matcher.rollback();
-                self.receiver_binding.rollback();
+                decoded.commit();
                 let divergence = Divergence {
                     batch,
                     record,
@@ -252,6 +279,16 @@ impl ShadowSession {
                 None
             }
         }
+    }
+
+    /// The sending side's planned validation counters.
+    pub fn sender_stats(&self) -> Option<PlanStats> {
+        self.decoder.plan().map(DocumentPlan::stats)
+    }
+
+    /// The receiving side's planned validation counters.
+    pub fn receiver_stats(&self) -> Option<PlanStats> {
+        self.receiver.plan().map(DocumentPlan::stats)
     }
 }
 

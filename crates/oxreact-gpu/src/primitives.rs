@@ -4,7 +4,6 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use oxreact_paint::display_items::{Color, DisplayItem, Frame, Rect, RoundedRect};
-use wgpu::util::DeviceExt;
 
 use crate::{SCENE_FORMAT, extent};
 
@@ -258,17 +257,23 @@ impl Primitives {
             return;
         }
 
-        let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("oxreact instances"),
-            contents: bytemuck::cast_slice(&batches.instances),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+        let instances = crate::uploads::buffer(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("oxreact instances"),
+                contents: bytemuck::cast_slice(&batches.instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
         let viewport = [width as f32, height as f32, 0.0, 0.0];
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("oxreact viewport"),
-            contents: bytemuck::bytes_of(&viewport),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform = crate::uploads::buffer(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("oxreact viewport"),
+                contents: bytemuck::bytes_of(&viewport),
+                usage: wgpu::BufferUsages::UNIFORM,
+            },
+        );
 
         let [atlas_width, atlas_height] = frame.glyph_atlas.size;
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
@@ -291,6 +296,7 @@ impl Primitives {
             },
             atlas.size(),
         );
+        crate::uploads::record(u64::from(atlas_width) * u64::from(atlas_height));
         let atlas_view = atlas.create_view(&Default::default());
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("oxreact scene bindings"),

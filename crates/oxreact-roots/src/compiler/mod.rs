@@ -8,6 +8,7 @@
 //! construct costs an optimization, never correctness.
 
 mod lower;
+mod shell;
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,8 @@ use sha2::{Digest, Sha256};
 
 use crate::ir::Program;
 
-pub use lower::{check_entry, lower_component};
+pub mod app;
+pub use lower::{check_entry, entry_stylesheets, lower_component};
 
 /// The opt-in: a root is never compiled unless a declaration names it.
 #[derive(Clone, Debug, Deserialize, Serialize)]

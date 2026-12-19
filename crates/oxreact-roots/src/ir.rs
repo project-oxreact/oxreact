@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::value::Lit;
 
 pub const SCHEMA: u32 = 1;
+/// Marker for host-side template selection. Increment with the program ABI.
+pub const APP_ABI: &[u8] = b"OXREACT-ROOTS-NATIVE-0001!";
 /// Distinguishes this format from every other artifact in a pack.
 pub const KIND: &str = "oxreact-compiled-root";
 
@@ -269,11 +271,13 @@ fn bad<T>(msg: impl Into<String>) -> Result<T, InvalidProgram> {
 const ALLOWED_TAGS: &[&str] = &[
     "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "button", "ul", "ol", "li", "section",
     "main", "header", "footer", "nav", "article", "aside", "strong", "em", "small", "code", "b",
-    "i", "label", "output",
+    "i", "output",
 ];
 
 /// Tags the runtime may create: none has a React or DOM special case (form
-/// state, resources, scripts, custom elements).
+/// state, resources, scripts, custom elements). `label` is excluded: a click
+/// on it activates its labeled control, a DOM default the runtime does not
+/// model.
 pub fn allowed_tag(tag: &str) -> bool {
     ALLOWED_TAGS.contains(&tag)
 }

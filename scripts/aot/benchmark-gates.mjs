@@ -3,6 +3,7 @@
 // accounting, noise/inconclusiveness checks, and missing-evidence detection
 // matching oxreact-aot.md (M0, Validation, Release checks).
 
+import { validUploadReport } from "./benchmark-uploads.mjs";
 import { relativeReductionPct, round } from "./benchmark-stats.mjs";
 
 const MIB = 1024 * 1024;
@@ -1145,6 +1146,28 @@ export function evaluateGates(
     MIN_EVIDENCE.typingRuns * MIN_EVIDENCE.typingKeysPerRun,
     "Excalidraw typing key samples",
   );
+
+  // Re-evaluate both roles from the actual counter pairs saved in the
+  // report. A cached verdict or clearing missingEvidence is insufficient.
+  const checkUploads = (label, side, expected, required) => {
+    const metrics = side?.gpuUploads;
+    const passed = Number.isSafeInteger(expected) && expected >= required
+      && validUploadReport(metrics, expected);
+    completenessChecks[label] = {
+      actual: Array.isArray(metrics?.runs) ? metrics.runs.length : 0,
+      required: Math.max(required, expected ?? 0),
+      passed,
+    };
+    if (!passed) missingEvidence.push(`${label}: missing or inconsistent per-frame GPU upload count and bytes`);
+  };
+  for (const role of mode === "paired" ? ["baseline", "candidate"] : ["baseline"]) {
+    const pan = workloads.pan?.[role];
+    checkUploads(`pan.${role}.gpuUploads`, pan, pan?.runCount, MIN_EVIDENCE.panRuns);
+    for (const target of ["excalidraw", "textarea"]) {
+      const typing = workloads.typing?.[role]?.targets?.[target];
+      checkUploads(`typing.${role}.${target}.gpuUploads`, typing, typing?.runs, MIN_EVIDENCE.typingRuns);
+    }
+  }
 
   // Collect noise summaries and explicit GPU upload counter gaps
   for (const [wlKey, wl] of Object.entries(workloads)) {

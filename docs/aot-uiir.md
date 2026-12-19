@@ -1,46 +1,95 @@
-# UIIR shadow matching (roadmap M6)
+# UIIR: planned validation, compact transport and typed pools (roadmap M6)
 
-*Experimental · AOT track · Linux evidence only*
+*Experimental · AOT track · Linux evidence only · off by default*
 
-This is the first M6 step from the V8-free roadmap (`oxreact-aot.md`, "Lower
-UIIR without disrupting React"). React keeps ownership of every root. At a
-journal flush, a shadow looks for runs of records that exactly match a
-template, encodes each run as a template index plus the instance's live node
-ids and operands, expands that encoding back into ordinary records, and checks
-that the result validates and equals the original. **The mirror always
-receives the original batch.** No mode applies an expansion, and matching is
-off unless a caller opts in.
+This is the M6 step from the V8-free roadmap (`oxreact-aot.md`, "Lower UIIR
+without disrupting React"). React keeps ownership of every root. A UIIR
+module holds templates and typed constant pools. It is data only and is
+validated before use. With a module, Oxreact can do three things, each
+opt-in:
 
-The result on `apps/virtual-list`: the expansion produces the same mirror
-state on every frame. The encoding cuts journal transport bytes by 59%. In
-this placement, matching costs more CPU than the smaller transfer saves.
-Matching therefore stays disabled, and only the data side (schema, validator,
-templates) is kept. See [Decision](#decision).
+- **Planned validation.** The journal decoder validates a flush with
+  precompiled templates. A run of records that matches a template is accepted
+  through one per-instance proof instead of record by record. Anything else,
+  including a failed proof, goes through the ordinary per-record code. The
+  result always equals plain validation.
+- **Compact transport.** A sender replaces matched runs with a template index
+  and the instance's live ids and operands. A receiver instantiates the
+  compact batch back into an ordinary batch and validates it in one step
+  (`BatchDecoder::validate_compact`).
+- **Typed pools.** SVG path data, CSS declarations and static resources
+  (stylesheets, font faces, URLs) that equal a pool entry are sent by
+  reference. Each category can be switched on alone.
+
+Results on held-out recordings, where the module is built from one run and
+measured on another:
+
+| App | Bytes | Validation CPU | Mirror |
+| --- | --- | --- | --- |
+| virtual-list | −59% | −33% | identical |
+| Excalidraw | −68% | +5% (the cost guard switches matching off) | identical |
+| Workbench | −44% | −2% | identical |
+
+On all six recordings, 1,959 frames had identical DOM, layout, paint, hit
+tests on a grid, accessibility tree and decoder state. **Nothing changes by
+default**: the `uiir` feature of `oxreact-journal` is off. With the feature on,
+`validate` runs the code it always ran until a plan is installed.
+
+## Try planned validation in the compact runtime
+
+The live receiver keeps React and the normal journal transport. Use an
+explicit trusted host file to install a plan before the first script.
+Only developer builds with test controls enabled consult this setting.
+A sealed executable ignores it. Invalid input fails startup.
+Each document gets independent bindings and its own cost guard.
+
+```sh
+mkdir -p target/preview
+timeout 1800s cargo build --locked --profile dist -p oxreact-compact
+cp target/dist/oxreact-compact target/preview/plain
+timeout 1800s cargo build --locked --profile dist -p oxreact-compact --features uiir
+timeout 190s node tests/aot/uiir/host.mjs --binary target/dist/oxreact-compact \
+  --default-binary target/preview/plain --pixels \
+  --pack "$fixtures/virtual-list/C/virtual-list.oxpak" --out target/preview/live
+```
+
+Set `fixtures` using the [paired build instructions](compact-aot.md#reproduce-comparisons).
+The harness sets `OXREACT_UIIR_PLAN` to the validated row module and
+`OXREACT_UIIR_STATS=1` for per-document counters on stderr. It compares
+a plain executable with both unplanned and planned execution of the
+feature build. Repeat with the B pack for source mode.
+
+In the Linux software-rendered run, each mode passed 96 steps including
+six screenshot comparisons. The main document matched 9,677 of 10,441
+committed records in 337 template instances. Two generations of a child
+frame each matched 513 of 673 records. A different page between them
+triggered its own cost guard without disabling the plan on the parent.
+These results establish live reuse and equivalence for this workload.
+The timings below come from the separate held-out replay.
 
 ## What exists
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| UIIR v1 schema and codec | `crates/oxreact-types/src/uiir.rs` | Typed module (string pool, templates, ops, operands, slots). It has a versioned little-endian binary encoding with sections, and a validator that a consumer cannot bypass (`ValidModule`). |
-| Matcher and expander | `crates/oxreact-journal/src/uiir/matcher.rs` | Exact template matching on a validated batch, per-document atom binding, and expansion back into records. |
-| Compact transport | `crates/oxreact-journal/src/uiir/compact.rs` | The measured encoding: raw runs plus instances, with strings that only template constants used left out. `expand_to_batch` rebuilds an ordinary version 1 batch. |
-| Shadow | `crates/oxreact-journal/src/uiir/shadow.rs` | `ShadowSession` (one document), `ShadowTap` (a `JournalTap` over real flushes) and `shadow_tap_file` (a recorded session). |
-| Template proposals | `crates/oxreact-journal/src/uiir/infer.rs` | Proposes templates from recorded batches, in place of the compiler producer (see [Gaps](#gaps)). |
-| Benchmark | `crates/oxreact-journal/examples/uiir_shadow.rs` | Infers templates from one tap, shadows another, and prints bytes and median CPU time per stage. |
-| Mirror differential | `tests/aot/uiir/` | Records real taps (`record.mjs`), then replays them into two engines and compares their mirror outcomes after every frame (`tests/mirror.rs`). `run.mjs` runs everything. |
-
-All journal-side code is behind the `uiir` cargo feature of `oxreact-journal`,
-which is off by default. `ShadowMode::Off` is the default, and with it
-`ShadowTap` only forwards to its inner tap.
+| UIIR schema, codec and pool syntax | `crates/oxreact-types/src/uiir.rs` | Typed module: string pool, templates, ops, operands, slots, and the optional pools section. It has a versioned little-endian encoding and a validator a consumer cannot bypass (`ValidModule`). `uiir::syntax` holds the checks for SVG path data, CSS values, declaration lists, property names, stylesheets, font face descriptors and resource URLs. |
+| Planned validation | `crates/oxreact-journal/src/uiir/plan.rs`, `decoder.rs` | `Plan` (templates compiled to record heads, constant atoms and operand rules, dispatched by opcode and first atom). `DocumentPlan` (per-document binding, guardrails, stats). `BatchDecoder::install_plan`. |
+| Compact transport | `crates/oxreact-journal/src/uiir/compact.rs`, `decoder.rs` | `OXUC` version 2 encoding with pooled strings. `expand_to_batch`, and `BatchDecoder::validate_compact`. |
+| Typed pools | `crates/oxreact-journal/src/uiir/pools.rs` | `PoolIndex` (the sender's lookup), `PoolTrainer` and `add_pools` (module building), `scan_svg_paths` (SVG path literals in built JavaScript), per-category stats and toggles. |
+| Matcher, inference, shadow | `crates/oxreact-journal/src/uiir/{matcher,infer,shadow}.rs` | The first shadow's exact matcher, kept as the reference. Template proposals from traces. `ShadowSession` and `ShadowTap` now run the planned sender and the `validate_compact` receiver. |
+| Benchmark | `crates/oxreact-journal/examples/uiir_shadow.rs` | Builds a module from one tap, measures another: bytes per pool category, and interleaved CPU timings of every variant. |
+| Mirror differential | `tests/aot/uiir/` | Records real taps (`record.mjs`, `record-apps.mjs`), then replays each into three engines and compares them after every frame (`tests/mirror.rs`). `run.mjs` runs everything. |
 
 ## The schema
 
 A module is a header (`OXUIIR\0\x01`, version, required and optional flags)
 followed by sections. Each section has a kind, a required bit and a byte
-length. Version 1 defines a strings section and a templates section. A reader
-rejects an unknown section whose required bit is set and skips an optional
-one. The style, layout and paint layers of the roadmap's data model would be
-future sections.
+length. A reader rejects an unknown section whose required bit is set and
+skips an optional one. Version 1 defines three sections:
+
+- strings (required);
+- templates (required);
+- pools (optional, kind 3). A module without pools encodes byte for byte as
+  it did before pools existed.
 
 A template is an ordered list of ops over a subset of journal opcodes:
 CREATE_ELEMENT, CREATE_TEXT, INSERT, SET_ATTR, SET_TEXT and SET_STYLE. Each op
@@ -49,12 +98,24 @@ has three operands:
 - `Zero`: the literal word zero.
 - `Local(n)`: a node the template creates, defined by exactly one create op
   before any use.
-- `Slot(n)`: an outside value. A slot is either a `Node` (a live node the
-  template did not create, such as an outside parent) or `Text` (a string of
-  the batch).
+- `Slot(n)`: an outside value, either a live `Node` the template did not
+  create or `Text` from the batch.
 - `String(i)`: constant text from the pool.
 - `Atom(i)`: a tag, attribute, CSS property or namespace name, by its text. A
   template never carries a document's atom id.
+
+A pool entry is a kind, a string, and a CSS property name for a declaration.
+Each kind decides which journal operand may name the entry and which syntax
+its text must follow:
+
+| Kind | Category | Operand | Syntax |
+| --- | --- | --- | --- |
+| SVG path | SVG paths | SET_ATTR `d` | SVG 2 path data: a moveto first, the right number of arguments per command, arc flags 0 or 1 |
+| Declaration | Styles | SET_STYLE value of the entry's property | one CSS value: balanced, no top-level `;`, `!`, `{` or `}` |
+| Declaration list | Styles | SET_ATTR `style` | `name: value [!important]` separated by `;` |
+| Stylesheet | Resources | SHEET_INSERT rule text | balanced brackets, closed strings and comments |
+| Font face | Resources | FONT_FACE descriptor | a JSON object, as `fonts.ts` writes it |
+| URL | Resources | SET_ATTR `src`, `href`, `srcset`, `poster`, `xlink:href` | no control characters, not `javascript:` |
 
 The validator rejects all of the following:
 
@@ -64,158 +125,296 @@ The validator rejects all of the following:
 - a count above the limits, or above what the remaining bytes could hold
   (checked before allocating);
 - a zero or duplicate template id, or an out-of-range string index;
-- an opcode outside the subset, or an operand tag that does not fit its
+- an opcode outside the subset, or an operand that does not fit its
   position;
 - a local used before its definition, redefined, or never defined;
 - an element op on a text local, or a text local used as a parent;
 - a slot that is out of range, of the wrong kind, or unused;
-- a parent cycle, including inserting a node under itself, or a local
-  inserted twice;
+- a parent cycle, or a local inserted twice;
 - a reference sibling that is not a child of the parent;
 - flags other than IMPORTANT on SET_STYLE;
-- an empty template or an empty atom text.
+- an empty template or atom text;
+- for pools: an unknown kind, an empty, duplicate or out-of-range entry, a
+  property on anything but a declaration, a property that is not a CSS
+  property name, and text that fails its kind's syntax.
 
-The unit tests feed every prefix and every single-bit flip of an encoded
-module to the decoder. Each one either fails or decodes to a module that
-validates again.
+The unit tests feed every prefix and every single-bit flip of encoded modules
+(with and without pools) to the decoder. Each one either fails or decodes to a
+module that validates again.
 
-## Matching rules
+## Planned validation
 
-- **One flush, one document.** Matching runs on one validated batch at a time,
-  with one session per document, so an instance never spans a flush, a forced
-  read (which flushes first) or a document. The runtime calls the tap once per
-  applied flush (`oxreact-js` `apply_journal`). A caller that knows of a
-  reentrant callback inside one flush passes its record index as a barrier.
-  An instance never straddles a barrier.
-- **Exact records.** Opcode, flags, every node word, every atom id and every
-  constant must agree. A record that is not a template opcode, DEFINE_ATOM
-  included, ends a candidate run. In a real trace, the first row after new
-  atoms are defined therefore stays raw.
-- **Atoms by text.** Each document learns its atom ids from DEFINE_ATOM in
-  journal order. If the same text is defined under two ids, the binding
-  becomes ambiguous and no template that uses that text matches. Atoms
-  learned in a batch the session rolls back are forgotten.
-- **Outside means outside.** A node slot never binds a node that the same
-  instance created. A text slot used twice must carry the same text both
-  times.
-- **Fail closed.** An original batch that does not validate, an expansion
-  that fails, or an expansion that differs stops the session for good. The
-  divergence is recorded with its batch and record index. The mirror is never
-  affected.
+`Plan::new` compiles each template once:
+
+- **Record heads.** The opcode and flags of each op, as the first word of a
+  record.
+- **Constant atom checks.** (record, operand, atom key) for each constant
+  atom.
+- **Operand rules.** Define a local, use a local, bind an outside node, bind
+  or compare a text slot, compare a constant string.
+- **The create order.** Which locals each template creates, and with which
+  template flag (an HTML `template` element).
+- **A dispatch operand.** For an opcode where every template starting with it
+  has a constant atom at the same operand (CREATE_ELEMENT's tag, SET_ATTR's
+  name), that operand.
+
+Each document's `DocumentPlan` binds atom texts to ids from the decoder's own
+accepted atoms. The binding is seeded lazily from the decoder when the plan
+is installed, then updated as DEFINE_ATOM records are accepted, and rolled
+back if a batch is not committed. From the binding it builds dispatch tables
+from (opcode, atom id) to templates. A record therefore tries only the
+templates that start with its own tag or attribute name. On Excalidraw this
+cuts candidate attempts from 16,844 to 3,040, where the matched instances
+need 159.
+
+For each record the decoder checks, in order:
+
+1. Can this opcode start a template (a 256-entry table)?
+2. The dispatch table.
+3. The first record's atoms, the heads, and the other atoms.
+4. The operands, structurally.
+5. The proof.
+
+The proof checks that every outside node is live at the start of the run and
+that every local is a fresh slot with the generation plain validation would
+require, in the template's create order. Template ops never release a node,
+so outside nodes stay live through the run. Atom operands are bound only to
+ids the decoder accepted, with the right kind, and string operands are in
+range. A run that passes the proof would pass plain validation record by
+record, and it leaves the same slots behind. A run that fails the proof is
+validated record by record by the plain code. The accepted bytes, the records,
+the state after `commit()`, and the error and the record it names are
+therefore identical to plain validation. That holds for any module that
+decodes, not only a correct one.
+
+Guardrails (`PlanConfig`):
+
+- **Cost guard.** After `probation_records` (8,192), matching switches off for
+  the document if fewer than `min_matched_percent` (30%) of its records were
+  proven through instances. The 30% comes from the measurements below:
+  break-even is around 30% coverage.
+- **Barriers.** Record indices no instance may straddle, for a caller that
+  knows of a reentrant callback inside one flush. They apply to the next
+  batch only.
+- **Ambiguity.** A text defined under two atom ids disables every template
+  that uses it.
+- **Capture.** Off by default. A sender turns it on to keep segments and
+  values for the encoder.
+
+## Compact transport and instantiation
+
+```text
+header   magic "OXUC", version 2, segment bytes, string count,
+         inline code units, pooled count (six u32)
+segment  kind 1, raw: n ordinary 16-byte records
+         kind 2, instance: template index, then its node and text values
+strings  count + 1 offsets and the inline UTF-16LE units
+pooled   (string index, module string index) pairs, strictly ascending;
+         a pooled string carries no inline units
+```
+
+The sender validates with a capturing plan and finds the pooled strings with
+`PoolIndex::assign`. That is one cached kind lookup per record, a length
+filter, a hash of at most 64 units, and an exact comparison. It then encodes.
+Strings shorter than five UTF-16 units are never pooled, because a reference
+costs eight bytes.
+
+The receiver calls `validate_compact`. It instantiates each instance and
+restores pooled text into an ordinary version 1 batch in a caller buffer,
+then validates. Instances are checked with the same per-instance proof, and
+raw runs and failed proofs record by record. The result equals
+`expand_to_batch` followed by `validate`. This is tested on every single-bit
+flip and every truncation of plain and pooled compact batches.
+
+## Building modules
+
+- **Templates.** `Inference` proposes templates from a trace. It stands in for
+  the compiler; see [Gaps](#gaps).
+- **Pools from traces.** `PoolTrainer` counts strings at pool operands across
+  training traces. Inline styles and paths must repeat (two sightings by
+  default). Stylesheets and font faces, which an app loads once per launch,
+  need one sighting. A held-out trace then shows whether they recur in the
+  next launch.
+- **Pools from the build.** `scan_svg_paths` finds SVG path literals in the
+  app's built JavaScript. It reads strings in quotes and template literals
+  without substitutions, and keeps those that parse as path data with at
+  least two commands. For Excalidraw it found 470 literals. They cover 294 of
+  the 295 path strings in the held-out trace, so icons a trace never showed
+  are covered too.
+- `add_pools` adds the entries and returns those that fail their syntax,
+  with the reason.
 
 ## Evidence
 
-The evidence comes from the unmodified `apps/virtual-list` (React 19.0.0 and
-TanStack Virtual), built by Vite and packed onto the V8 runtime with developer
-hooks. It ran headless under test control with `--record-journal`.
+Three unmodified apps were run on the V8 runtime packed with
+`--developer-hooks`, headless, with the journal recorded:
 
-The trace was:
+- **virtual-list.** `apps/virtual-list` (React 19, TanStack Virtual),
+  recorded at 800×600 and 1280×900 (`record.mjs`). The script scrolls down
+  16 × 400 px, jumps to the end, scrolls back, and returns to the top.
+- **Excalidraw.** Upstream v0.18.1 from `vendor/excalidraw`, unchanged,
+  recorded twice (`record-apps.mjs`). The script opens the main menu twice,
+  draws a rectangle, an ellipse and a diamond, opens the help dialog, toggles
+  dark and light, and switches tools.
+- **Workbench.** `apps/workbench`, recorded twice. The script opens six files,
+  types, toggles the diff view, and revisits files.
 
-1. Open at the top.
-2. Scroll the wheel down 16 × 400 px, which replaces every initially mounted
-   row (rows 0–17 become 154–177).
-3. Jump to `scrollTop = 1e9`. The last row is mounted.
-4. Scroll the wheel back 4 × 400 px.
-5. Return to the top, with the same rows as the start.
+Every module is built from one recording and measured on the other. The raw
+output is in
+[`tests/aot/uiir/results/linux-x64.json`](../tests/aot/uiir/results/linux-x64.json),
+both directions per app; the two directions agree within 3%.
 
-Each checkpoint's row indices are in `target/aot-uiir/*.checkpoints.json`.
-The taps were recorded at 800×600 and 1280×900. Templates were inferred from
-one tap and measured on the other. The scroller's height is set by CSS, so
-both traces carry the same workload of 28 flushes and 7,946 records.
+Measurement setup:
 
-The raw output is in
-[`tests/aot/uiir/results/linux-x64.json`](../tests/aot/uiir/results/linux-x64.json).
-It was measured on an Intel Core Ultra 7 265KF, release build, with the median
-of 21 repeats. The machine was shared with concurrent builds: the two
-directions differ by up to 1.6× in time. Byte counts are exact.
+- Intel Core Ultra 7 265KF, release build.
+- Every variant starts from fresh decoders seeded with the pack's
+  `document.bin`.
+- The variants run interleaved, with the order rotated each round: one
+  warm-up and 21 rounds.
+- The machine was shared with other builds, so comparisons use p10.
+- Before timing, the program checks that planned validation and
+  `validate_compact` leave the same decoder snapshot as plain validation.
 
-### Templates
+### Bytes (whole batches: records, strings and headers)
 
-The proposal step found the row that `App.tsx` writes: a `div` with four
-`span`s. It has 29 ops, 11 locals and 9 text slots: time, level class, level,
-service, message, row number, `data-index`, row class and `transform`. The
-constants `row-time`, `row-service`, `row-label`, ` #` and `virtual-row` are
-shared by every row. Two smaller span templates catch the rows that new atoms
-split. The module is 1,366 bytes
-([`virtual-list-rows.uiir`](../tests/aot/uiir/virtual-list-rows.uiir)). No
-10,000-row snapshot is stored.
-
-### Bytes
-
-| Measure | Original journal | Compact | Change |
+| | virtual-list | Excalidraw | Workbench |
 | --- | ---: | ---: | ---: |
-| Records matched | 7,357 of 7,946 (92.6%) | 257 instances | |
-| Record bytes | 127,136 | 30,880 | −75.7% |
-| Whole batches (records + strings + headers) | 206,894 | 84,914 | −59.0% |
-| One row | 464 record bytes | 84 instance bytes | −81.9% |
+| Original journal | 206,894 | 1,026,520 | 2,473,192 |
+| Templates only | 85,026 (−58.9%) | 956,196 (−6.9%) | 2,325,574 (−6.0%) |
+| SVG paths alone | 0 | −102,800 | 0 |
+| Styles alone | −920 | −742 | −92,380 |
+| Resources alone | 0 | −520,242 | −856,532 |
+| All pools | 84,106 (−59.3%) | 332,412 (−67.6%) | 1,376,662 (−44.3%) |
+| Records matched | 92.6% | 20.1% | 40.6% |
+| Module | 2,270 | 733,584 | 760,826 |
 
-A row also drops its five constant strings from the string table: 41 UTF-16
-units and five offsets, or 102 bytes. The compact header adds 8 bytes to an
-empty flush.
+The "alone" rows are savings over templates only, measured with that pool
+category switched on by itself.
 
-### CPU (28 flushes, 7,946 records)
+Pool coverage in the held-out traces (strings at pool operands of 5 or more
+units, then pooled):
 
-| Stage | 800×600 trace | 1280×900 trace |
-| --- | ---: | ---: |
-| Ordinary decode and validate, alone | 401 µs | 249 µs |
-| Matching (records collected + match) | 68 µs | 64 µs |
-| Compact encoding | 58 µs | 55 µs |
-| Expansion | 131 µs | 113 µs |
-| Validating the expansion and comparing | 445 µs | 283 µs |
+- **Excalidraw.**
+  - SVG paths: 294 of 295 (57,675 of 57,682 units).
+  - Styles: 84 of 95.
+  - Resources: 242 of 253, mostly the 231 font face descriptors Excalidraw
+    defines at start-up, about 1,100 units each.
+- **Workbench.**
+  - Styles: 2,674 of 2,745, through 41 declaration entries and 34
+    `style` attribute list entries.
+  - Resources: all 13 stylesheet insertions (428,318 units).
+- **virtual-list.** Styles: 36 of 256. The `transform` values that both
+  viewports share repeat; the rest are unique row offsets.
 
-Matching costs about 8–9 ns per record, or 17–26% of the ordinary validation
-it sits beside. Matching plus encoding adds 31–48%.
+The modules are large where resources dominate. They hold text that every
+launch otherwise sends again, so the bytes move from every launch's transport
+into one per-build file.
+
+### CPU (whole trace, p10, µs)
+
+| Variant | virtual-list | Excalidraw | Workbench |
+| --- | ---: | ---: | ---: |
+| Plain `validate` (today) | 256 | 372 | 1,002 |
+| Planned `validate` | **172 (−33%)** | 392 (+5.4%) | 984 (−1.9%) |
+| Planned, matching switched off | 262 (+2.3%) | 377 (+1.2%) | 1,011 (+0.9%) |
+| Sender, first shadow (validate, matcher, encode) | 367 | 911 | 2,225 |
+| Sender, planned with capture, pools and encode | 234 (−36%) | 705 (−23%) | 1,715 (−23%) |
+| Sender, planned, no pools | 218 | 642 | 1,537 |
+| Receiver, first shadow (expand, then validate) | 398 | 665 | 1,662 |
+| Receiver, `validate_compact` | 273 (−31%) | 600 (−10%) | 1,395 (−16%) |
+
+- Planned validation pays where templates cover most records. Below about 30%
+  it costs a few percent.
+- Excalidraw's +5.4% includes its 8,192-record probation. After that, the
+  cost guard switches matching off and the document pays the 1% of the
+  matching-off row.
+- The planned sender and receiver are 10–36% cheaper than the first shadow's
+  separate matcher and expander.
+- `validate_compact` costs more than validating the original bytes, because
+  it writes the ordinary batch and copies pooled text back. The compact
+  transport only pays where the bytes cross a real boundary.
 
 ### Mirror outcomes
 
-`tests/aot/uiir/tests/mirror.rs` replays each tap into two `StaticDocument`
+`tests/aot/uiir/tests/mirror.rs` replays each tap into three `StaticDocument`
 engines:
 
-- engine A gets the recorded flushes;
-- engine B gets the flushes rebuilt from the compact encoding.
+- **Engine A** validates the recorded flushes plainly.
+- **Engine B** receives the sender's compact transport, with every pool
+  category on, through `validate_compact`.
+- **Engine C** validates the recorded flushes with planned validation.
 
-After every recorded frame, both engines are laid out and their outcomes are
-compared:
+After every recorded frame all three are laid out and compared:
 
 - the DOM in tree order, with kinds, names, attributes, text, element state,
   dirty bits and listeners;
-- the fragment tree, without its process-wide `generation`;
+- the fragment tree;
 - the display list and property trees from `oxreact-paint::build_frame`;
 - the hit target at every point of a 24 px grid;
 - the AccessKit tree.
 
-Across both taps, 230 frames, 56 flushes, 514 instances and 320,390 hit
-probes were all identical.
+At the end, the decoders' atoms and slots must be equal too.
 
-A negative control swaps two text operands of one instance after matching.
-`same_records` catches the change, and engine B's DOM differs on the next
-frame, so the comparison is able to fail.
+| Tap | Frames | Hit probes | Peak elements | Instances | Pooled strings |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| virtual-list 800×600 | 115 | 94,875 | 456 | 257 | 36 |
+| virtual-list 1280×900 | 115 | 225,515 | 456 | 257 | 36 |
+| Excalidraw 1 | 742 | 1,297,758 | 2,165 | 159 | 620 |
+| Excalidraw 2 | 736 | 1,287,264 | 2,165 | 159 | 620 |
+| Workbench 1 | 127 | 222,123 | 1,405 | 986 | 2,683 |
+| Workbench 2 | 124 | 216,876 | 1,405 | 986 | 2,687 |
+
+All 1,959 frames and 3,344,411 hit probes were identical across the three
+engines.
+
+Two negative controls show that the comparison is able to fail:
+
+- swapping two text operands of an instance changes engine B's DOM;
+- redirecting one pooled reference to another valid entry of the same kind
+  and property still validates, and engine B's mirror differs on the next
+  frame.
+
+## Matching rules
+
+- **One flush, one document.** An instance never spans a flush, a forced read
+  (which flushes first) or a document. The runtime validates once per applied
+  flush (`oxreact-js` `apply_journal`). A caller that knows of a reentrant
+  callback inside one flush passes its record index as a barrier.
+- **Exact records.** Opcode, flags, every node relation, every atom and every
+  constant must agree. A record that is not a template opcode, DEFINE_ATOM
+  included, ends a candidate run.
+- **Atoms by text.** Atom ids are learned from accepted DEFINE_ATOM records,
+  per kind. Ambiguous texts disable their templates, and atoms from a batch
+  that is not committed are forgotten.
+- **Outside means outside.** A node slot never binds a node the same instance
+  created. A text slot used twice must carry the same text both times.
+- **Fail closed.** The shadow stops for good on an invalid original, a
+  failed expansion, or an expansion that differs. Planned validation never
+  stops: it falls back to the plain code.
 
 ## Decision
 
 The roadmap's exit test asks for reduced CPU time or total bytes, and says to
-disable matching if it costs more than it saves.
+disable matching where it costs more than it saves.
 
-- **Bytes:** reduced. Transport is 59% smaller on the targeted workload, and
-  rows are 82% smaller.
-- **CPU:** not reduced here. The shadow matches after the batch has already
-  crossed from JavaScript to Rust, so the bytes it saves are an in-process
-  buffer handoff of about 122 KB per trace. That costs microseconds, and the
-  matching and encoding cost about 120 µs. The roadmap says the first
-  prototype can save transport and mirror work, but mirror work is unchanged:
-  the expansion replays the same records.
-
-**Matching stays disabled.** The validated schema and template modules are
-kept as data. Turning matching on would pay only if both of these hold:
-
-1. **The source emits instances.** oxreact-dom would write a template instance
-   instead of 29 records, which skips most of the JavaScript encoding work.
-   That needs a JavaScript change, which was out of scope here.
-2. **The engine instantiates templates.** Today it applies the expanded
-   records one by one. Instantiating templates directly needs an engine-area
-   change.
-
-Both have to be measured before any template is applied.
+- **Bytes: reduced** on all three apps, on held-out runs: −59%, −68% and −44%.
+  Each pool category was measured alone:
+  - SVG paths save 10% on Excalidraw, through the build-time scan.
+  - Styles save 4% on Workbench.
+  - Static resources save 51% on Excalidraw (font faces) and 35% on
+    Workbench (stylesheets).
+- **CPU: reduced where templates cover the work.** Planned validation cuts
+  virtual-list validation by 33% and Workbench by 2%. The cost guard stops
+  Excalidraw paying more than about 1% once probation ends. The new sender
+  and receiver are 10–36% cheaper than the first shadow.
+- **Default: unchanged.** Everything stays behind the `uiir` feature and an
+  explicit `install_plan`. The recommended opt-ins for the lead, in
+  `target/aot/next/uiir.md`:
+  - Planned validation is safe with any module, so it can be enabled per app
+    once `uiir_shadow` shows at least 30% of records matched.
+  - Use the compact transport and pools only across a real boundary (the
+    compact bridge, replay files, a remote): inside one process the batch is
+    already shared, and `validate_compact` costs more than plain `validate`.
 
 ## Running it
 
@@ -224,11 +423,16 @@ Both have to be measured before any template is applied.
 cargo test -p oxreact-types --lib uiir
 cargo test -p oxreact-journal --features uiir --test uiir
 
-# End to end: build and pack the app, record two taps, benchmark, and run
-# the mirror differential. Needs the oxreact CLI and a V8 runtime.
-node tests/aot/uiir/run.mjs --oxreact <oxreact> --runtime <oxreact-runtime>
-# or, with an app already built with --developer-hooks:
-node tests/aot/uiir/run.mjs --binary <virtual-list-native>
+# Measure a module on a tap pair (prints JSON)
+cargo run --release -p oxreact-journal --features uiir --example uiir_shadow -- \
+  --train a.oxjtap --test b.oxjtap [--scan-js <app build dir>] [--pools all] \
+  [--module-out app.uiir]
+
+# End to end: virtual-list (built here or given), optionally Excalidraw and
+# Workbench binaries built with --developer-hooks
+node tests/aot/uiir/run.mjs --binary <virtual-list> \
+  [--excalidraw <excalidraw> --excalidraw-build vendor/excalidraw/excalidraw-app/build/assets] \
+  [--workbench <workbench>]
 ```
 
 `run.mjs` writes everything under `target/aot-uiir/` and puts a timeout on
@@ -237,26 +441,24 @@ to run it and passes, so `cargo test` needs no runtime.
 
 ## Gaps
 
-- **Template producer.** `infer.rs` proposes templates from a recorded trace
-  and stands in for the compiler (M5 precalculation, owned elsewhere). One
-  execution is only evidence. Here that is safe because every instance is
-  matched exactly at runtime, so a wrong proposal can only cost time.
-  Compiler-produced templates from JSX are not done.
-- **Host wiring.** `ShadowTap` implements `JournalTap`, so a host can install
-  it through `oxreact_js` `Loader::with_journal_tap`. Nothing installs it yet,
-  and no CLI or runtime flag exists. A host-side opt-in, for example
-  `--uiir-shadow <module.uiir>`, is the lead's call. The evidence uses
-  recorded taps of the real runtime, which carry the same bytes the tap would
-  see.
-- **Trace coverage.** Headless test control has no window resize, so a second
-  viewport stands in for it. This app's scroller is CSS-sized, so the two
-  traces carry the same workload. The app has no unmount control, and the
-  roadmap's unmount step is not recorded. Focus is not exercised.
-- **Other workloads.** SVG paths, CSS declarations and static paint resources
-  are not tested. Neither are the style, layout and paint template layers,
-  React 18.3, other apps, macOS or Windows.
-- **Reentrancy.** The journal wire format has no marker for a reentrant
-  callback inside a flush. The shadow relies on one tap call per applied
-  flush, plus caller-supplied barriers.
-- **Noise.** Timings come from a shared machine. They are medians of 21
-  repeats per direction, not the interleaved paired protocol of M0.
+- **Template producer.** Templates come from trace inference, standing in
+  for the compiler (M5 precalculation, owned elsewhere). Pools come from
+  traces and the build-time SVG scan. A wrong module can only cost time,
+  because every instance is proven at runtime.
+- **Host wiring.** Nothing installs a plan yet. There is no CLI flag and no
+  pack entry. The suggested wiring is in `target/aot/next/uiir.md`.
+- **Engine instantiation.** The engine still applies records one by one.
+  Instantiating templates in the mirror is an engine-area change, not
+  measured here.
+- **Module size.** Pool entries are text. Resource pools duplicate content
+  that the pack partly holds in other forms, and font face descriptors name
+  hashed URLs, so a module is per build. Referring to pack assets instead of
+  copying them is not done.
+- **Coverage.** Excalidraw's templates cover 20% of records: most of its UI
+  trees appear once. Both recordings of each app follow the same script, so
+  held-out means a second launch, not a different user flow. React 18.3,
+  macOS and Windows were not measured.
+- **Reentrancy.** The journal format has no marker for a reentrant callback
+  inside a flush. Barriers rely on the caller.
+- **Noise.** Timings come from a shared machine. p10 values are used for
+  comparisons, and the medians and p90s are in the JSON.

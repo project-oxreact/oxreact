@@ -287,9 +287,16 @@ export async function collectAudit({
         "320",
         "--height",
         "240",
-        "--eval",
-        evalExpression ?? "({ready: true})",
       ];
+      const expr = evalExpression ?? "({ready: true})";
+      if (process.platform === "win32") {
+        // Hold the real rendered document open through several CIM polls.
+        const steps = path.join(outDir, "audit-launch.json");
+        writeJsonAtomic(steps, [{wait: 1500}, {eval: expr}]);
+        launchArgs.push("--trace", steps);
+      } else {
+        launchArgs.push("--eval", expr);
+      }
     } else {
       launchArgs = ["--aot-descriptor"];
     }

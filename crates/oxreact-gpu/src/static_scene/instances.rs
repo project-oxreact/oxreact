@@ -853,6 +853,7 @@ impl Ramps {
             },
             extent(width, height),
         );
+        crate::uploads::record(data.len() as u64);
         Ok(Self {
             rows,
             view: texture.create_view(&Default::default()),

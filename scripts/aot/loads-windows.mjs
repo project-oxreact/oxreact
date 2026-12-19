@@ -27,10 +27,11 @@ $ErrorActionPreference = 'Stop'
 $exe = $env:OXREACT_AUDIT_WIN_EXE
 $outPath = $env:OXREACT_AUDIT_WIN_OUT
 $timeoutMs = [int]$env:OXREACT_AUDIT_WIN_TIMEOUT_MS
-$argList = @()
-if ($env:OXREACT_AUDIT_WIN_ARGS) {
-  try { $argList = @(ConvertFrom-Json $env:OXREACT_AUDIT_WIN_ARGS) } catch { $argList = @() }
-}
+# Windows PowerShell 5.1 returns a top-level JSON array as a single
+# pipeline item. Read an object property so quoting sees individual args.
+$invocation = ConvertFrom-Json -InputObject $env:OXREACT_AUDIT_WIN_ARGS
+$argList = $invocation.argv
+if ($argList -isnot [array]) { throw 'invalid audit argument list' }
 
 function Quote-Arg([string]$arg) {
   if ($arg.Length -eq 0) { return '""' }
@@ -66,10 +67,10 @@ $rootExitCode = $null
 $timedOut = $false
 $rootProc = $null
 
-function Add-Known([int]$pid, [int]$ppid, [string]$procExe) {
-  $key = [string]$pid
+function Add-Known([int]$processId, [int]$ppid, [string]$procExe) {
+  $key = [string]$processId
   if (-not $known.ContainsKey($key)) {
-    $known[$key] = @{ pid = $pid; ppid = $ppid; exe = $procExe; exitCode = $null }
+    $known[$key] = @{ pid = $processId; ppid = $ppid; exe = $procExe; exitCode = $null }
     $modules[$key] = @{}
   }
 }
@@ -159,6 +160,8 @@ try {
   $rootPid = $rootProc.Id
   Add-Known $rootPid 0 $exe
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  # Avoid missing the initial modules while the CIM provider warms up.
+  Update-Modules ([string]$rootPid)
   do {
     if ($sw.ElapsedMilliseconds -gt $timeoutMs) { $timedOut = $true; break }
     $snapshot = Snapshot
@@ -205,6 +208,9 @@ try {
   exit 0
 } catch {
   $message = $_.Exception.Message
+  if ($rootProc -and -not $rootProc.HasExited) {
+    try { $rootProc.Kill() } catch {}
+  }
   $capture = @{
     rootPid = $rootPid
     rootExe = $exe
@@ -283,7 +289,7 @@ export function collect(output, executable, args, options = {}) {
     env: {
       ...process.env,
       OXREACT_AUDIT_WIN_EXE: exe,
-      OXREACT_AUDIT_WIN_ARGS: JSON.stringify(args),
+      OXREACT_AUDIT_WIN_ARGS: JSON.stringify({argv: args}),
       OXREACT_AUDIT_WIN_OUT: rawPath,
       OXREACT_AUDIT_WIN_TIMEOUT_MS: String(timeoutMs),
     },

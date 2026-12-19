@@ -15,6 +15,7 @@ workspace = true
 default = ["developer-tools"]
 app-runtime = []
 developer-tools = ["dep:rustix"]
+uiir = ["oxreact-journal/uiir"]
 
 [dependencies]
 oxreact-desktop = { path = "../oxreact-desktop" }

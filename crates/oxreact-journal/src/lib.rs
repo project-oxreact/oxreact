@@ -13,6 +13,8 @@ pub mod uiir;
 mod writer;
 
 pub use batch::{BatchError, StringTable, StringTableError, Utf16};
+#[cfg(feature = "uiir")]
+pub use decoder::DecoderSnapshot;
 pub use decoder::{Atom, BatchDecoder, DecodedBatch, JournalError, RecordError};
 pub use tap::{
     Asset, Batch as TapBatch, Event as TapEvent, Frame as TapFrame, Header as TapHeader,

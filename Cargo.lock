@@ -4131,6 +4131,7 @@ dependencies = [
  "oxreact-bytecode",
  "oxreact-compiler",
  "oxreact-journal",
+ "oxreact-roots",
  "oxreact-types",
  "oxreact-updater",
  "reqwest",
@@ -4449,16 +4450,28 @@ dependencies = [
 name = "oxreact-roots"
 version = "0.6.1"
 dependencies = [
+ "accesskit",
+ "accesskit_winit",
+ "html5ever",
  "oxc_allocator",
  "oxc_ast",
  "oxc_parser",
  "oxc_span",
  "oxc_syntax",
+ "oxreact-assets",
+ "oxreact-compositor",
+ "oxreact-gpu",
  "oxreact-journal",
+ "oxreact-layout",
+ "oxreact-paint",
  "oxreact-types",
+ "png 0.18.1",
+ "pollster 0.4.0",
  "serde",
  "serde_json",
  "sha2",
+ "url",
+ "winit",
 ]
 
 [[package]]

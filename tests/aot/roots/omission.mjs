@@ -4,6 +4,14 @@
 //   node tests/aot/roots/omission.mjs [--roots-bin target/dist/oxreact-roots-run]
 //        [--reference target/dist/oxreact-runtime] [--analyzer target/debug/oxreact-roots]
 //        [--out target/aot/roots/omission.json]
+//   node tests/aot/roots/omission.mjs --app-bin <oxreact-roots-app built with
+//        --no-default-features --features native> [--analyzer ...] [--oxreact target/dist/oxreact]
+//        [--out target/aot/roots/omission-app.json]
+//
+// The app mode checks the VM-free native app: no engine, React, JavaScript
+// DOM or parser, by graph and markers, while the retained renderer (Stylo,
+// wgpu) must be found as the positive control; then it runs every fixture
+// app headless from its pack and times its hot loop.
 //
 // It reads binaries as data and never executes the reference. It executes
 // only the compiled-root runner this checkout built. Missing evidence is a
@@ -12,7 +20,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -163,8 +171,97 @@ export function main(argv) {
   return evidence.ok ? 0 : 1;
 }
 
+/** Subsystems the native app must omit, and the ones it keeps on purpose. */
+export const APP_OMITTED = ["V8 engine", "QuickJS engine", "React and react-dom", "@oxreact/dom JavaScript DOM", "JavaScript parser (oxc)"];
+export const APP_RETAINED = ["Style engine (Stylo)", "GPU stack (wgpu)"];
+
+const FIXTURE_APPS = [
+  { name: "counter", bench: "inc" },
+  { name: "list", bench: "order" },
+];
+
+export function mainApp(argv) {
+  const args = {
+    analyzer: "target/debug/oxreact-roots",
+    oxreact: existsSync(resolve(repo, "target/dist/oxreact")) ? "target/dist/oxreact" : "target/debug/oxreact",
+    out: "target/aot/roots/omission-app.json",
+    clicks: "2000",
+  };
+  for (let i = 0; i < argv.length; i += 2) args[argv[i].replace(/^--/, "")] = argv[i + 1];
+  const failures = [];
+  const evidence = { schema: 1, mode: "app", failures };
+  const need = (key) => {
+    const path = args[key] && resolve(repo, args[key]);
+    if (!path || !existsSync(path)) failures.push(`missing ${key}: ${path}`);
+    return path && existsSync(path) ? path : null;
+  };
+  const appBin = need("app-bin");
+  const analyzer = need("analyzer");
+  const oxreact = need("oxreact");
+
+  const treeArgs = ["tree", "-p", "oxreact-roots", "--no-default-features", "--features", "native", "-e", "normal,build", "--prefix", "none", "--format", "{p}"];
+  const tree = run("cargo", treeArgs);
+  if (tree.status !== 0) failures.push(`cargo tree failed: ${tree.stderr}`);
+  const crates = [...new Set(tree.stdout.split("\n").map((l) => l.split(" ")[0]).filter(Boolean))].sort();
+  const forbidden = crates.filter((c) => FORBIDDEN_CRATES.test(c));
+  if (crates.length === 0) failures.push("empty dependency graph");
+  if (forbidden.length) failures.push(`forbidden crates in the app graph: ${forbidden.join(", ")}`);
+  evidence.appGraph = { command: `cargo ${treeArgs.slice(0, 7).join(" ")}`, crateCount: crates.length, forbidden, oxreactCrates: crates.filter((c) => c.startsWith("oxreact")) };
+
+  if (appBin) {
+    const bytes = readFileSync(appBin);
+    const markers = scan(bytes);
+    evidence.appBinary = { ...fileFacts(appBin), markers, controlMarker: { "oxreact-roots-app": count(bytes, Buffer.from("oxreact-roots-app")) } };
+    if (evidence.appBinary.controlMarker["oxreact-roots-app"] === 0) failures.push("positive control: the app's own name was not found in its binary");
+    for (const subsystem of APP_OMITTED) if (present(markers, subsystem)) failures.push(`${subsystem} marker found in ${appBin}`);
+    for (const subsystem of APP_RETAINED) if (!present(markers, subsystem)) failures.push(`positive control: no ${subsystem} marker in the app, which renders with it`);
+    if (process.platform === "linux") {
+      const ldd = run("ldd", [appBin]);
+      evidence.appBinary.dynamicLibraries = ldd.stdout.split("\n").map((l) => l.trim().split(" ")[0]).filter(Boolean);
+      if (/v8|quickjs|node/i.test(ldd.stdout)) failures.push("an engine library is linked dynamically");
+    }
+  }
+
+  evidence.fixtures = [];
+  const outDir = resolve(repo, dirname(args.out), "omission-app");
+  mkdirSync(outDir, { recursive: true });
+  if (appBin && analyzer && oxreact) {
+    for (const { name, bench } of FIXTURE_APPS) {
+      const fixtureDir = resolve(repo, "tests/aot/roots/fixtures", name);
+      const entry = { name };
+      evidence.fixtures.push(entry);
+      const web = mkdtempSync(resolve(outDir, `${name}-`));
+      const app = run(analyzer, ["app", fixtureDir, "--out", resolve(web, "web")]);
+      if (app.status !== 0) {
+        failures.push(`${name}: not eligible as an app: ${app.stdout.slice(0, 400)}`);
+        continue;
+      }
+      const pack = resolve(web, `${name}.oxpak`);
+      const packed = run(oxreact, ["pack", resolve(web, "web"), "--out", pack]);
+      if (packed.status !== 0) {
+        failures.push(`${name}: pack failed: ${packed.stderr}`);
+        continue;
+      }
+      entry.pack = fileFacts(pack);
+      const played = run(appBin, [pack, "--headless", "--script", resolve(fixtureDir, "script.json"), "--out", resolve(web, "native.json")]);
+      entry.scriptExit = played.status;
+      if (played.status !== 0) failures.push(`${name}: the app failed its script: ${played.stderr}`);
+      const timed = run(appBin, [pack, "--bench", args.clicks, "--target", bench]);
+      if (timed.status === 0) entry.hotLoop = JSON.parse(timed.stdout);
+      else failures.push(`${name}: the hot loop failed: ${timed.stderr}`);
+    }
+  }
+  evidence.omitted = appBin ? APP_OMITTED.filter((s) => !present(evidence.appBinary.markers, s)) : [];
+  evidence.ok = failures.length === 0;
+  writeFileSync(resolve(repo, args.out), JSON.stringify(evidence, null, 2) + "\n");
+  for (const f of failures) console.error(`omission: ${f}`);
+  console.log(`app omission evidence: ${resolve(repo, args.out)} (${evidence.ok ? "ok" : "FAILED"})`);
+  return evidence.ok ? 0 : 1;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  process.exitCode = main(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  process.exitCode = argv.includes("--app-bin") ? mainApp(argv) : main(argv);
 }
 
 export { statSync };

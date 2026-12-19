@@ -2,20 +2,20 @@
 
 The opt-in desktop build packages React and the Oxreact DOM with QuickJS-ng.
 V8 remains the default and the development engine. Compact builds never fall
-back to V8. This is a Linux validation track. The release criteria are unmet.
+back to V8. Linux is the primary validation platform. The release criteria are unmet.
 
 ## What runs today
 
 | Milestone | Implemented | Remaining limit |
 | --- | --- | --- |
-| M0 | Fixture builds, binary ledgers, startup pairs and workload drivers | The complete paired desktop performance matrix is missing. |
+| M0 | Six-fixture ledgers and paired startup, interaction, memory, pan and typing runs | Linux measurements miss performance budgets. The other platforms need paired workloads. |
 | M1 | Shared document host contract and engine probes | Several realm, loader, clone and worker operations are still engine-specific. |
 | M2 | Linux counter in a separate V8-free executable, with source and bytecode paths | The parser and original sources remain. Clean-machine verification is outstanding. |
 | M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | The remaining UI cases, multi-window services and OS integration need more work. |
 | M4 | Capability analysis and audited selection of two templates | Only developer tooling is pruned. |
 | M5 | Constant analysis, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
-| M6 | Validated journal templates in a shadow comparison | Virtual list transport shrank by 59%. Extra matching and encoding cost 31–48% more CPU time in the experiment. Matching stays off. |
-| M7 | Isolated counter and keyed list programs with a VM-free journal runner | No complete packaged app qualifies for VM removal. |
+| M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Planned validation sped up virtual list and slowed down Excalidraw. Matching stays off by default. |
+| M7 | Standalone VM-free counter and keyed list with CLI selection | Only two declared fixtures qualify. Other apps stay on React. |
 | M8 | Manual CI workflow, Linux smoke tests, rollback rehearsal and a release gate | The gate blocks promotion. Production signing, installation and updates remain unverified. |
 
 ## Try a local preview
@@ -50,6 +50,7 @@ debugging workflow remain on the reference host.
 | `--compact-source` | Keep the compact host and omit app bytecode for comparison. |
 | `--strict-aot` | Report unresolved inputs. Even for a closed graph, building fails because the current runtime retains a parser. |
 | `--experimental-precalculation` | Fold eligible closed expressions in packed modules and rebuild every URL alias. Reject a larger artifact or changed import table. |
+| `--experimental-compiled-roots` | Try a declared VM-free local preview with `--developer-hooks --no-installer`. See [compiled roots](aot-roots.md). |
 | `--no-precalculation` | Explicitly disable precalculation and UIIR. The default build leaves both off. |
 | `--explain` | Write `target/oxreact/build-report.json` under the app project. |
 
@@ -325,16 +326,35 @@ checks the direction of the result after the noisier first run.
 The 5% relative startup budget failed in every comparison. Median peak
 process-tree RSS during the final cold run was 404.9 MiB for compact
 and 265.6 MiB for V8. Startup RSS is distinct from the full workload
-memory gate. Windowed typing latency, pan frame pacing, assistive technology
-and the full memory workload still need paired evidence. V8 remains
-the release path. Neither compact engine execution nor the downstream
-compiler experiments qualify for default promotion.
+memory gate.
 
-The M8 report rejects the matrix as a whole when frame tests fail.
-Use the individual lane results above to distinguish passing checkpoints
-from release eligibility. The manual CI workflow requires separate
-macOS and Windows results, including exclusion audits on the actual
-platform binaries.
+### Paired desktop workloads
+
+A separate hardware run with a 41,344,336-byte compact template used
+the same pinned V8 runtime. The packaged Excalidraw images had SHA-256
+prefixes `c402625faebf` (A) and `1ca3f06c900a` (C). This intermediate
+build predates further desktop and compiler changes. These measurements
+describe those binaries only. Concurrent development may add noise.
+
+| Workload | Samples per engine | V8 | Compact bytecode |
+| --- | ---: | ---: | ---: |
+| Cold first presentation, median | 10 | 336.20 ms | 1,039.84 ms |
+| Warm first presentation, median | 10 | 136.21 ms | 558.57 ms |
+| Cold first working interaction, median | 5 | 774.19 ms | 1,176.15 ms |
+| Warm first working interaction, median | 5 | 309.01 ms | 731.12 ms |
+| Cold peak process-tree RSS, median | 10 | 414.5 MiB | 557.5 MiB |
+| Warm peak process-tree RSS, median | 10 | 360.2 MiB | 388.6 MiB |
+| Pan on-time frames, worst run | 3 | 99.67% | 88.00% |
+| Excalidraw input to presentation, p95 | 300 keys | 33.1 ms | 35.2 ms |
+
+First presentation and typing met the absolute time limits. Cold memory
+and the worst pan failed the absolute limits. The relative startup and
+warm memory comparisons also failed. The typing and pan confidence
+intervals crossed the relative limits. The compact runtime was 54.27%
+smaller in this run and the complete Excalidraw image fell from
+112,274,992 to 80,671,072 bytes. The runtime still verifies its bytecode
+against local compilation at startup. These results keep V8 as the
+release path.
 
 ## Support and rollout
 
@@ -355,5 +375,5 @@ last known-good signed release and rebuilding incompatible packages.
 - [Engine boundary and V8 inventory](aot-engine.md)
 - [Precalculation and rejection reasons](aot-precalculation.md)
 - [UIIR shadow comparison](aot-uiir.md)
-- [Isolated compiler-owned roots](aot-roots.md)
+- [Compiler-owned roots](aot-roots.md)
 - [Release rehearsal and evidence requirements](aot-release.md)

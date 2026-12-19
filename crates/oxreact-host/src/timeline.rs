@@ -11,6 +11,7 @@ use std::{
 use oxreact_paint::CommittedFrame;
 use oxreact_types::{
     host::{Input, InputTask, KeyKind, PointerKind},
+    pack::runtime_hooks::RuntimeHooks,
     render::FrameTick,
 };
 use serde::Serialize;
@@ -40,6 +41,8 @@ pub(crate) struct FrameSample {
     submit_ns: Option<u64>,
     /// This latch encoded a new scene, so its present shows new pixels.
     rendered: bool,
+    gpu_upload_count: u64,
+    gpu_upload_bytes: u64,
 }
 
 /// One input as the render thread hands it to the document. A frame whose
@@ -73,31 +76,38 @@ pub(crate) struct Timeline {
     start: Instant,
     path: Option<PathBuf>,
     samples: Recording,
+    uploads: Option<oxreact_gpu::UploadScope>,
     #[cfg(debug_assertions)]
     puffin: Option<(PathBuf, puffin::GlobalFrameView)>,
 }
 
 impl Timeline {
     pub fn new() -> Self {
-        Self::recording(env::var_os("OXREACT_FRAME_TIMELINE").map(PathBuf::from))
+        Self::recording(
+            RuntimeHooks::current(),
+            env::var_os("OXREACT_FRAME_TIMELINE").map(PathBuf::from),
+        )
     }
 
-    fn recording(path: Option<PathBuf>) -> Self {
+    fn recording(policy: RuntimeHooks, path: Option<PathBuf>) -> Self {
         Self {
             start: Instant::now(),
-            path,
+            path: path.filter(|_| policy != RuntimeHooks::Disabled),
             samples: Recording::default(),
+            uploads: None,
             #[cfg(debug_assertions)]
-            puffin: env::var_os("OXREACT_PUFFIN_TRACE").map(|path| {
-                let view = puffin::GlobalFrameView::default();
-                {
-                    let mut view = view.lock();
-                    view.set_max_recent(MAX_SAMPLES);
-                    view.set_pack_frames(false);
-                }
-                puffin::set_scopes_on(true);
-                (PathBuf::from(path), view)
-            }),
+            puffin: env::var_os("OXREACT_PUFFIN_TRACE")
+                .filter(|_| policy != RuntimeHooks::Disabled)
+                .map(|path| {
+                    let view = puffin::GlobalFrameView::default();
+                    {
+                        let mut view = view.lock();
+                        view.set_max_recent(MAX_SAMPLES);
+                        view.set_pack_frames(false);
+                    }
+                    puffin::set_scopes_on(true);
+                    (PathBuf::from(path), view)
+                }),
         }
     }
 
@@ -157,12 +167,14 @@ impl Timeline {
         });
     }
 
-    pub fn latch(&self, tick: FrameTick) -> Option<FrameSample> {
+    pub fn latch(&mut self, tick: FrameTick) -> Option<FrameSample> {
         #[cfg(debug_assertions)]
         if self.puffin.is_some() {
             puffin::GlobalProfiler::lock().new_frame();
         }
-        self.path.as_ref().map(|_| FrameSample {
+        self.path.as_ref()?;
+        self.uploads = Some(oxreact_gpu::UploadScope::begin());
+        Some(FrameSample {
             sequence: tick.sequence,
             epoch: tick.viewport.epoch,
             vsync_ns: self.ns(tick.vsync),
@@ -179,6 +191,8 @@ impl Timeline {
             encode_end_ns: None,
             submit_ns: None,
             rendered: false,
+            gpu_upload_count: 0,
+            gpu_upload_bytes: 0,
         })
     }
 
@@ -203,11 +217,14 @@ impl Timeline {
 
     pub fn finish_frame(&mut self, sample: Option<FrameSample>, submitted: bool) {
         if let Some(mut sample) = sample {
+            sample.submit_ns = submitted.then(|| self.ns(Instant::now()));
+            let uploads = self.uploads.take().expect("latched frame").finish();
+            sample.gpu_upload_count = uploads.count;
+            sample.gpu_upload_bytes = uploads.bytes;
             if self.samples.frames.len() == MAX_SAMPLES {
                 self.samples.dropped += 1;
                 return;
             }
-            sample.submit_ns = submitted.then(|| self.ns(Instant::now()));
             self.samples.frames.push(sample);
         }
     }
@@ -309,7 +326,8 @@ mod tests {
 
     #[test]
     fn inputs_record_their_receipt_and_the_last_tick_sent_before_them() {
-        let mut timeline = Timeline::recording(Some(PathBuf::from("unused.json")));
+        let mut timeline =
+            Timeline::recording(RuntimeHooks::Template, Some(PathBuf::from("unused.json")));
         // The main thread received the input 5 ms into the recording, which
         // the render thread dispatches some time after.
         timeline.start = Instant::now()
@@ -346,14 +364,26 @@ mod tests {
         assert_eq!(frames[0]["rendered"], true);
         assert_eq!(frames[1]["rendered"], false);
         assert!(frames[1]["submitNs"].is_u64());
+        for frame in frames {
+            assert_eq!(frame["gpuUploadCount"], 0);
+            assert_eq!(frame["gpuUploadBytes"], 0);
+        }
     }
 
     #[test]
     fn a_timeline_without_a_path_records_no_inputs() {
-        let mut timeline = Timeline::recording(None);
+        let mut timeline = Timeline::recording(RuntimeHooks::Enabled, None);
         timeline.input(&task(1, Instant::now(), key(KeyKind::Down)), 0);
         assert!(timeline.samples.inputs.is_empty());
         assert!(timeline.latch(tick(1, Instant::now())).is_none());
+    }
+
+    #[test]
+    fn disabled_hooks_never_start_upload_recording() {
+        let mut timeline = Timeline::recording(RuntimeHooks::Disabled, Some("unused.json".into()));
+        assert!(timeline.latch(tick(1, Instant::now())).is_none());
+        assert!(timeline.uploads.is_none());
+        assert!(timeline.cadence_limit().unwrap().is_none());
     }
 
     #[test]

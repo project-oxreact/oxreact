@@ -1,19 +1,28 @@
 // SPDX-License-Identifier: MIT
-// End-to-end UIIR (roadmap M6) evidence run for apps/virtual-list:
+// End-to-end UIIR (roadmap M6) evidence run:
 //
-//  1. build the unmodified app's web output into target/aot-uiir/web and
-//     pack it onto a V8 runtime with developer hooks;
-//  2. record two journal taps headlessly (record.mjs), at two viewports;
-//  3. infer row templates from one tap and benchmark the shadow on the
-//     other (oxreact-journal's uiir_shadow example, release build);
-//  4. replay both taps into two engines, original against UIIR-expanded,
-//     and compare DOM, fragments, display lists, hit tests and
-//     accessibility after every frame (tests/aot/uiir/tests/mirror.rs).
+//  1. build the unmodified apps/virtual-list web output into
+//     target/aot-uiir/web and pack it onto a V8 runtime with developer
+//     hooks (or take --binary);
+//  2. record two journal taps headlessly (record.mjs), at two viewports, and
+//     with --excalidraw and --workbench two taps each of those apps
+//     (record-apps.mjs);
+//  3. per app, build a UIIR module (templates plus typed SVG path, style and
+//     resource pools) from one tap and benchmark planned validation, the
+//     compact sender and receiver and the pools on the other, both ways
+//     (oxreact-journal's uiir_shadow example, release build);
+//  4. replay every tap into three engines (plain, compact receiver, planned
+//     validation) and compare DOM, fragments, display lists, hit tests,
+//     accessibility and decoder state after every frame
+//     (tests/aot/uiir/tests/mirror.rs).
 //
 // usage: node tests/aot/uiir/run.mjs --oxreact <oxreact CLI> --runtime
 //          <oxreact-runtime> [--out target/aot-uiir] [--repeat 21]
-//        node tests/aot/uiir/run.mjs --binary <app built with
-//          --developer-hooks> [...]
+//        node tests/aot/uiir/run.mjs --binary <virtual-list built with
+//          --developer-hooks> [--excalidraw <Excalidraw built with
+//          --developer-hooks>] [--excalidraw-build <its web build dir, for
+//          SVG path literals>] [--workbench <apps/workbench built with
+//          --developer-hooks>] [...]
 //
 // Every child process has a timeout. Results go to <out>/results.json.
 
@@ -49,6 +58,12 @@ const { values } = parseArgs({
     oxreact: { type: "string" },
     runtime: { type: "string" },
     binary: { type: "string" },
+    excalidraw: { type: "string" },
+    "excalidraw-build": {
+      type: "string",
+      default: path.join(root, "vendor/excalidraw/excalidraw-app/build/assets"),
+    },
+    workbench: { type: "string" },
     out: { type: "string", default: path.join(root, "target/aot-uiir") },
     repeat: { type: "string", default: "21" },
   },
@@ -90,29 +105,57 @@ for (const [width, height] of [[800, 600], [1280, 900]]) {
   );
   taps.push(tap);
 }
+const apps = [{ name: "virtual-list", taps, args: ["--min-instances", "4"] }];
+for (const [name, appBinary, args] of [
+  ["excalidraw", values.excalidraw, ["--min-instances", "2", "--scan-js", values["excalidraw-build"]]],
+  ["workbench", values.workbench, ["--min-instances", "2"]],
+]) {
+  if (!appBinary) continue;
+  const appTaps = [1, 2].map((n) => path.join(out, `${name}-${n}.oxjtap`));
+  for (const tap of appTaps) {
+    run(
+      process.execPath,
+      [
+        path.join(here, "record-apps.mjs"), "--app", name, "--binary", appBinary, "--out", tap,
+        "--checkpoints", tap.replace(/\.oxjtap$/, ".checkpoints.json"),
+      ],
+      { timeoutMs: 300_000 },
+    );
+  }
+  apps.push({ name, taps: appTaps, args });
+}
 
-// Train on the second tap, measure on the first, and the reverse.
-const module = path.join(out, "virtual-list-rows.uiir");
+// Per app: train on one tap and measure on the other, both ways. The module
+// trained on the second tap is the one the mirror test uses for the first,
+// and the reverse, so nothing is judged on the trace that produced it.
 const bench = [];
-for (const [train, test] of [[taps[1], taps[0]], [taps[0], taps[1]]]) {
-  const stdout = run(
-    "cargo",
-    [
-      "run", "--offline", "--release", "-q", "-p", "oxreact-journal", "--features", "uiir",
-      "--example", "uiir_shadow", "--", "--train", train, "--test", test,
-      "--repeat", values.repeat, ...(bench.length === 0 ? ["--module-out", module] : []),
-    ],
-    { timeoutMs: 1_800_000, env: cargoEnv, capture: true },
-  );
-  bench.push({ train: path.basename(train), test: path.basename(test), ...JSON.parse(stdout) });
+const cases = [];
+for (const app of apps) {
+  for (const [train, test] of [[app.taps[1], app.taps[0]], [app.taps[0], app.taps[1]]]) {
+    const module = path.join(out, `${path.basename(train, ".oxjtap")}.uiir`);
+    const stdout = run(
+      "cargo",
+      [
+        "run", "--offline", "--release", "-q", "-p", "oxreact-journal", "--features", "uiir",
+        "--example", "uiir_shadow", "--", "--train", train, "--test", test,
+        "--repeat", values.repeat, "--module-out", module, ...app.args,
+      ],
+      { timeoutMs: 1_800_000, env: cargoEnv, capture: true },
+    );
+    bench.push({ app: app.name, train: path.basename(train), test: path.basename(test), ...JSON.parse(stdout) });
+    cases.push(`${test}=${module}`);
+  }
 }
 
 run(
   "cargo",
-  ["test", "--offline", "--manifest-path", path.join(here, "Cargo.toml"), "--", "--nocapture"],
+  [
+    "test", "--offline", "--release", "--manifest-path", path.join(here, "Cargo.toml"),
+    "--", "--nocapture", "--test-threads", "1",
+  ],
   {
-    timeoutMs: 2_400_000,
-    env: { ...cargoEnv, OXREACT_UIIR_TAPS: taps.join(","), OXREACT_UIIR_MODULE: module },
+    timeoutMs: 3_600_000,
+    env: { ...cargoEnv, OXREACT_UIIR_TAPS: cases.join(",") },
   },
 );
 
@@ -121,7 +164,7 @@ const results = {
   platform: `${os.platform()}-${os.arch()}`,
   cpu: os.cpus()[0]?.model ?? null,
   binary,
-  taps: taps.map((tap) => ({ tap, bytes: fs.statSync(tap).size })),
+  taps: apps.flatMap((app) => app.taps).map((tap) => ({ tap, bytes: fs.statSync(tap).size })),
   bench,
   mirror: "passed",
 };

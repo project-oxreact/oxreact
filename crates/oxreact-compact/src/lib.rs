@@ -52,6 +52,7 @@ pub struct CompactDocument {
     stop: Stop,
     deadline: Rc<Cell<Instant>>,
     frames: Rc<frames::Frames>,
+    mouse: Cell<Option<frames::Mouse>>,
     cursor: Cell<usize>,
     context: Context,
     bridge: Bridge,
@@ -157,6 +158,7 @@ impl CompactDocument {
             stop,
             deadline,
             frames,
+            mouse: Cell::default(),
             cursor: Cell::new(0),
             context,
             bridge,
@@ -329,7 +331,7 @@ impl CompactDocument {
                 let realms = self.realms(ctx, hooks)?;
                 for offset in 0..realms.len() {
                     let index = (self.cursor.get() + offset) % realms.len();
-                    let (_, owner) = &realms[index];
+                    let (id, owner) = &realms[index];
                     hook(owner, "enter")?.call::<_, ()>(())?;
                     let result = hook(owner, "task")?.call::<_, Value>(())?;
                     if result.as_bool() == Some(false) {
@@ -339,7 +341,10 @@ impl CompactDocument {
                     worked = true;
                     self.checkpoint(ctx, hooks)?;
                     // A transaction can be extended by a request's promise jobs.
-                    if let Some(after) = result.into_function() {
+                    if let Some(after) = result.into_function()
+                        && self.realm(ctx, hooks, *id)?.is_some()
+                    {
+                        hook(owner, "enter")?.call::<_, ()>(())?;
                         after.call::<_, ()>(())?;
                         self.checkpoint(ctx, hooks)?;
                     }
@@ -350,13 +355,19 @@ impl CompactDocument {
                 }
             }
             if frame {
-                // Snapshot every realm before calling any animation callback.
-                let mut animations = Vec::new();
-                for (id, owner) in self.realms(ctx, hooks)? {
-                    let time = hook(&owner, "beginFrame")?.call::<_, f64>(())?;
-                    animations.push((id, time));
+                // One vsync timestamp for the whole window. In-process
+                // hosts without a compositor use the turn's start time.
+                let tick = self.bridge.tick();
+                let time = self.frames.timestamp(if tick.sequence == 0 {
+                    start
+                } else {
+                    tick.vsync
+                });
+                let animations = self.realms(ctx, hooks)?;
+                for (_, owner) in &animations {
+                    hook(owner, "beginFrame")?.call::<_, ()>(())?;
                 }
-                for (id, time) in animations {
+                for (id, _) in animations {
                     while let Some(owner) = self.realm(ctx, hooks, id)? {
                         hook(&owner, "enter")?.call::<_, ()>(())?;
                         if !hook(&owner, "animation")?.call::<_, bool>((time,))? {

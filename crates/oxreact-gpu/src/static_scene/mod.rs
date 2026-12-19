@@ -22,7 +22,6 @@ use oxreact_types::{
     fragment::{BlendMode, FragmentId},
     render::{DebugOverlays, FrameId, ResourceMessage, ResourceSeq, Viewport},
 };
-use wgpu::util::DeviceExt;
 
 use self::{
     effects::{Effects, Params},
@@ -1093,11 +1092,14 @@ impl Raster {
             bytes[..VIEWPORT_BYTES as usize].copy_from_slice(bytemuck::bytes_of(&uniform));
         }
         let upload = |label, contents: &[u8], usage| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
+            crate::uploads::buffer(
+                device,
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage,
+                },
+            )
         };
         let storage = |label, contents: &[u8]| {
             if contents.len() > device.limits().max_storage_buffer_binding_size as usize {

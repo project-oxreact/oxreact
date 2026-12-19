@@ -256,6 +256,54 @@ fn the_differential_detects_wrong_output_and_wrong_identity() {
         .and_then(|x| x.divergence.as_ref())
         .expect("divergence");
     assert!(d.detail.starts_with("identity"), "{}", d.detail);
+
+    // 4. Element state: the same markup without the DOM's `:disabled`
+    //    bookkeeping (SET_STATE records) must diverge at mount, where the
+    //    decrement button starts disabled.
+    let (mut compiled, _, _) = run_script(
+        counter.program.clone(),
+        &counter.prelude,
+        counter.react.document,
+        counter.react.container,
+        &counter.script,
+    )
+    .expect("run");
+    let mut stripped = 0;
+    for checkpoint in &mut compiled.checkpoints {
+        for batch in &mut checkpoint.batches {
+            let (bytes, n) = without_op(&from_hex(batch).expect("hex"), 0x09);
+            stripped += n;
+            *batch = oxreact_roots::to_hex(&bytes);
+        }
+    }
+    assert!(
+        stripped >= 3,
+        "the counter writes SET_STATE when dec toggles"
+    );
+    let c = compare(&counter.react, &compiled).expect("compare");
+    let first = c.checkpoints.iter().find(|x| !x.equal).expect("divergence");
+    assert_eq!(first.name, "mount");
+    let d = first.divergence.as_ref().expect("detail");
+    assert!(d.detail.starts_with("element state"), "{}", d.detail);
+}
+
+/// A batch without the records of one opcode (none of which name strings).
+fn without_op(batch: &[u8], op: u8) -> (Vec<u8>, usize) {
+    let len = u32::from_le_bytes(batch[0..4].try_into().unwrap()) as usize;
+    let mut records = Vec::new();
+    let mut removed = 0;
+    for r in batch[16..16 + len].chunks(16) {
+        if r[0] == op {
+            removed += 1;
+        } else {
+            records.extend_from_slice(r);
+        }
+    }
+    let mut out = batch[..16].to_vec();
+    out[0..4].copy_from_slice(&(records.len() as u32).to_le_bytes());
+    out.extend_from_slice(&records);
+    out.extend_from_slice(&batch[16 + len..]);
+    (out, removed)
 }
 
 fn substitute(e: oxreact_roots::ir::Expr, param: u32, state: u32) -> oxreact_roots::ir::Expr {

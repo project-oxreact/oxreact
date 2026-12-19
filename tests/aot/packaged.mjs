@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Smoke-test actual appended executables built by scripts/aot/fixtures.mjs
+// Smoke-test actual packaged executables built by scripts/aot/fixtures.mjs
 // with --developer-hooks. Only pass a trusted local build directory.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -79,7 +79,9 @@ function drawing(row, env, prefix) {
 }
 
 export async function run(dir) {
-  if (process.platform !== "linux") throw Error("isolated packaged smoke currently requires Linux");
+  // Both storage backends honor an absolute XDG_DATA_HOME override on
+  // all three platforms. Never fall through to the user's data directory.
+  dir = path.resolve(dir);
   const rows = JSON.parse(fs.readFileSync(path.join(dir, "fixtures.json")));
   const out = fs.mkdtempSync(path.join(dir, "smoke-"));
   const results = [];
@@ -95,6 +97,11 @@ export async function run(dir) {
         assert(row?.hooks && row.input && !row.error, "missing packaged fixture with developer hooks");
         const hash = createHash("sha256").update(fs.readFileSync(row.binary)).digest("hex");
         assert.equal(hash, row.executableSha256);
+        if (process.platform === "darwin") {
+          const resource = path.resolve(path.dirname(row.binary), "../Resources/app.oxpak");
+          assert.equal(row.bundlePack, resource);
+          assert.equal(createHash("sha256").update(fs.readFileSync(resource)).digest("hex"), row.packSha256);
+        }
         input ??= row.input;
         assert.equal(row.input, input);
         result.sha256 = hash;
@@ -127,5 +134,6 @@ export async function run(dir) {
   }
   console.log(out);
   if (results.some(r => !r.passed)) process.exitCode = 1;
+  return out;
 }
 if (import.meta.main) await run(path.resolve(process.argv[2]));

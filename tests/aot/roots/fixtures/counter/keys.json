@@ -1,0 +1,99 @@
+{
+  "steps": [
+    {
+      "op": "key",
+      "key": "Tab"
+    },
+    {
+      "op": "key",
+      "key": "Enter"
+    },
+    {
+      "op": "checkpoint",
+      "name": "tab-enter"
+    },
+    {
+      "op": "key",
+      "key": "Tab",
+      "shift": true
+    },
+    {
+      "op": "key",
+      "key": " "
+    },
+    {
+      "op": "checkpoint",
+      "name": "space-disables-focused"
+    },
+    {
+      "op": "key",
+      "key": "Tab"
+    },
+    {
+      "op": "key",
+      "key": "Tab"
+    },
+    {
+      "op": "key",
+      "key": "Enter"
+    },
+    {
+      "op": "checkpoint",
+      "name": "tab-order"
+    },
+    {
+      "op": "key",
+      "key": "Tab",
+      "shift": true
+    },
+    {
+      "op": "key",
+      "key": "Tab",
+      "shift": true
+    },
+    {
+      "op": "key",
+      "key": " "
+    },
+    {
+      "op": "checkpoint",
+      "name": "space-removes-nonzero"
+    },
+    {
+      "op": "click",
+      "target": "toggle"
+    },
+    {
+      "op": "checkpoint",
+      "name": "mouse-focus"
+    },
+    {
+      "op": "key",
+      "key": "Tab",
+      "shift": true
+    },
+    {
+      "op": "key",
+      "key": "Enter"
+    },
+    {
+      "op": "checkpoint",
+      "name": "mouse-then-tab"
+    },
+    {
+      "op": "key",
+      "key": "Tab"
+    },
+    {
+      "op": "key",
+      "key": "Tab"
+    },
+    {
+      "op": "checkpoint",
+      "name": "tab-past-the-end"
+    },
+    {
+      "op": "unmount"
+    }
+  ]
+}

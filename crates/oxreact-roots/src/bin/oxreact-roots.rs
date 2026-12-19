@@ -10,6 +10,16 @@
 //!       --react <react-trace.json> --script <script.json> [--out <report.json>] [--trace <compiled.json>]
 //!       Run the compiled root on the React trace's own document prelude
 //!       and compare documents and node identity at every checkpoint.
+//!   oxreact-roots compare <left.json> <right.json> [--out <report.json>]
+//!       Compare two traces (or `oxreact-roots-app` recordings) checkpoint
+//!       by checkpoint: documents, node identity, element state and focus.
+//!       Exit 0 when equal, 1 when they diverge.
+//!   oxreact-roots app <project-dir> [--out <web-dir>]
+//!       Whole-app check (reachability after lowering). An opted-in project
+//!       (`oxreact-roots.json`) whose document loads only its entry, and
+//!       whose root is eligible, gets a script-free web directory for
+//!       `oxreact pack --runtime oxreact-roots-app`. Exit 0 when eligible,
+//!       3 when the app stays on React (nothing is written).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -46,6 +56,57 @@ fn run() -> Result<ExitCode, String> {
     };
     let need = |name: &str| flag(name).ok_or_else(|| format!("{name} is required"));
     match args.first().map(String::as_str) {
+        Some("compare") => {
+            let load = |p: &String| -> Result<Trace, String> {
+                let value: serde_json::Value =
+                    serde_json::from_str(&read(p)?).map_err(|e| format!("{p}: {e}"))?;
+                let value = match value.get("trace") {
+                    Some(trace) => trace.clone(),
+                    None => value,
+                };
+                serde_json::from_value(value).map_err(|e| format!("{p}: {e}"))
+            };
+            let left = load(args.get(1).ok_or("compare <left> <right>")?)?;
+            let right = load(args.get(2).ok_or("compare <left> <right>")?)?;
+            let report = compare(&left, &right)?;
+            let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            match flag("--out") {
+                Some(out) => write(&out, json.as_bytes())?,
+                None => println!("{json}"),
+            }
+            for c in &report.checkpoints {
+                eprintln!(
+                    "{:<24} {} {}",
+                    c.name,
+                    if c.equal { "equal" } else { "DIVERGED" },
+                    c.divergence
+                        .as_ref()
+                        .map(|d| format!("{d:?}"))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(if report.equal {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
+        }
+        Some("app") => {
+            let project = Path::new(args.get(1).ok_or("app <project-dir>")?);
+            let report = match flag("--out") {
+                Some(out) => oxreact_roots::compiler::app::build(project, Path::new(&out))?,
+                None => oxreact_roots::compiler::app::plan(project)?.0,
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            Ok(if report.eligible {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            })
+        }
         Some("check") => {
             let path = args.get(1).ok_or("check <roots.json>")?;
             let decls: Declarations =

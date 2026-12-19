@@ -39,7 +39,16 @@ The `paired-builds` matrix runs on `linux-x64` (Ubuntu 24.04), `darwin-arm64`
 5. Runs `scripts/aot/release-audit.mjs collect` to generate Cargo metadata, a
    real runtime load trace of the installed fixture launch, and the passing M8
    V8-exclusion report at `target/aot-release/<platform>/audit.json`.
-6. Uploads the platform directory as the `aot-release-<platform>` artifact even
+6. Builds the six application fixtures against V8, compact source and
+   compact bytecode and compares the resulting executables. On macOS it
+   checks the embedded resource pack against the standalone archive. The
+   manifests and observed results go into `apps/` in the evidence directory.
+7. Checks local compiled-root selection and React fallback, then links a
+   native Rust module and exercises permissions, preloads and error delivery.
+   Windows also checks PowerShell argument boundaries on a live subprocess.
+8. On Linux, builds two real AppImages and tests offline replacement in a
+   temporary directory. See [AppImage rehearsal](#appimage-rehearsal).
+9. Uploads the platform directory as the `aot-release-<platform>` artifact even
    if an earlier step failed (`if: always()`).
 
 The `release-gate` job downloads the platform artifacts, arranges them as
@@ -49,6 +58,25 @@ summary. It does not execute any publish or signing step. Actions are pinned to
 the same immutable SHAs and runners used by the existing workflows; the jobs
 set `CARGO_BUILD_JOBS=2`, per-step timeouts, and use `scripts/with-timeout.mjs`
 for cross-platform timeouts.
+
+## AppImage rehearsal
+
+```sh
+timeout 1800s bash scripts/build-linux-tools.sh
+timeout 1800s cargo build --locked --profile dist -p oxreact-compact
+timeout 180s npm run build --workspace @oxreact/app-counter
+timeout 600s node tests/aot/linux-install.mjs target/dist/oxreact \
+  target/dist/oxreact-compact apps/counter/dist target/preview/appimage.json
+```
+
+The test signs both AppImages with a temporary update key. It verifies the
+manifest and staged file before an atomic rename, launches the installed
+Counter through the AppImage launcher, then checks its version, a click
+and persisted storage. The sequence covers initial installation, a
+truncated download, a valid upgrade, rollback and reinstall. The test
+removes its keys, installation and user data before exit. It uses developer
+hooks and extract-and-run mode. Production keys, the network updater,
+desktop integration and FUSE mounts remain outside this check.
 
 ## Scripts
 

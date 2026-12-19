@@ -3,8 +3,10 @@
 //! `oxreact replay` does, and captures what a frame's mirror produced: the
 //! DOM, fragments, display list, hit targets and accessibility tree.
 //!
-//! The UIIR differential test runs two of these side by side, one fed the
-//! recorded flushes and one fed the flushes rebuilt by the UIIR shadow.
+//! The UIIR differential test runs two of these side by side: one validates
+//! the recorded flushes plainly, the other receives the compact transport
+//! the UIIR sender produced and instantiates and validates it with
+//! `BatchDecoder::validate_compact`.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -160,31 +162,46 @@ impl<'pack> Engine<'pack> {
         })
     }
 
+    /// Installs a UIIR plan in this engine's decoder: its flushes then go
+    /// through planned validation, and it can receive compact batches.
+    pub fn install_plan(&mut self, plan: oxreact_journal::uiir::DocumentPlan) {
+        self.decoder.install_plan(plan);
+    }
+
+    pub fn plan_stats(&self) -> Option<oxreact_journal::uiir::PlanStats> {
+        self.decoder.plan().map(|plan| plan.stats())
+    }
+
+    /// The decoder's atoms and slots, to compare two engines' journal state.
+    pub fn journal_state(&self) -> oxreact_journal::DecoderSnapshot {
+        self.decoder.snapshot()
+    }
+
+    /// Receives one compact flush: instantiates, validates and applies it.
+    pub fn flush_compact(
+        &mut self,
+        compact: &[u8],
+        staged: &[(u32, Vec<u8>)],
+    ) -> Result<(), String> {
+        let mut buffer = Vec::new();
+        let decoded = self
+            .decoder
+            .validate_compact(compact, &mut buffer)
+            .map_err(|e| e.to_string())?;
+        let records: Vec<_> = decoded.records().collect();
+        let strings = decoded.strings();
+        apply(&mut self.document, &records, strings, staged)?;
+        decoded.commit();
+        self.records += records.len() as u64;
+        Ok(())
+    }
+
     /// Validates and applies one flush.
     pub fn flush(&mut self, bytes: &[u8], staged: &[(u32, Vec<u8>)]) -> Result<(), String> {
         let decoded = self.decoder.validate(bytes).map_err(|e| e.to_string())?;
         let records: Vec<_> = decoded.records().collect();
-        let table = decoded.strings();
-        let strings: Vec<Vec<u16>> = (0..table.len())
-            .map(|i| table.get(i as u32).expect("in range").units().collect())
-            .collect();
-        let strings: Vec<&[u16]> = strings.iter().map(Vec::as_slice).collect();
-        let staged: Vec<(u32, &[u8])> = staged.iter().map(|(i, b)| (*i, b.as_slice())).collect();
-        let report = self
-            .document
-            .flush(DecodedBatch {
-                records: &records,
-                strings: &strings,
-                staged_bytes: &staged,
-            })
-            .map_err(|e| e.to_string())?;
-        if report.applied as usize != records.len() {
-            return Err(format!(
-                "applied {} of {} records",
-                report.applied,
-                records.len()
-            ));
-        }
+        let strings = decoded.strings();
+        apply(&mut self.document, &records, strings, staged)?;
         decoded.commit();
         self.records += records.len() as u64;
         Ok(())
@@ -254,6 +271,35 @@ impl<'pack> Engine<'pack> {
             accessibility,
         })
     }
+}
+
+/// Applies validated records to the engine, as the runtime's flush does.
+fn apply(
+    document: &mut StaticDocument<'_>,
+    records: &[oxreact_types::journal::Record],
+    table: oxreact_journal::StringTable<'_>,
+    staged: &[(u32, Vec<u8>)],
+) -> Result<(), String> {
+    let strings: Vec<Vec<u16>> = (0..table.len())
+        .map(|i| table.get(i as u32).expect("in range").units().collect())
+        .collect();
+    let strings: Vec<&[u16]> = strings.iter().map(Vec::as_slice).collect();
+    let staged: Vec<(u32, &[u8])> = staged.iter().map(|(i, b)| (*i, b.as_slice())).collect();
+    let report = document
+        .flush(DecodedBatch {
+            records,
+            strings: &strings,
+            staged_bytes: &staged,
+        })
+        .map_err(|e| e.to_string())?;
+    if report.applied as usize != records.len() {
+        return Err(format!(
+            "applied {} of {} records",
+            report.applied,
+            records.len()
+        ));
+    }
+    Ok(())
 }
 
 /// A frame's observable mirror state.

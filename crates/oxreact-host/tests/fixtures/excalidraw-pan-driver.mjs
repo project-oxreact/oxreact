@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { frameUploads } from "../../../../scripts/aot/benchmark-uploads.mjs";
 import { repoRoot } from "../../../../tests/excalidraw/src/build.mjs";
 import { NativeExcalidraw } from "../../../../tests/excalidraw/src/flow/drivers.mjs";
 import { elementTypes, waitForScene } from "../../../../tests/excalidraw/src/flow/state.mjs";
@@ -49,7 +50,8 @@ const loadAverage = () => os.loadavg().slice(0, 3);
 let driver;
 let loadStart, loadEnd, scrollStart, scrollEnd, zoom, before, after;
 const slots = 300;
-const period = 1000 / 60;
+const targetHz = 60;
+const period = 1000 / targetHz;
 const wheelPoint = { x: 640, y: 400 };
 const wheelDelta = 38;
 // The scripted pan: 41 periods down, 41 up, and so on.
@@ -174,6 +176,7 @@ const result = {
   elements: elements.length, scrollStart, scrollEnd, expectedScroll, slots,
   wheelEvents: recorded.wheelNs.length, pageWheelEvents: after.wheels, canvasWheelEvents: after.canvasWheels,
   viewport: after.viewport, wheelTarget: before.wheelTarget, valid, invalidReasons: reasons,
+  targetHz, gpuUploads: frameUploads(active, recorded.dropped),
   submitted: submitted.length,
   fresh: fresh.length, onTimeSlots: onTimeSlots.size, deadlineRatio: onTimeSlots.size / slots,
   commitLatenessP95Ms: stageP95(fresh, "commitNs", "deadlineNs"),

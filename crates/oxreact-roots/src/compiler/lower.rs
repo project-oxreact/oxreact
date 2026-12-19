@@ -1444,7 +1444,14 @@ impl<'a, 's> Lower<'a, 's> {
             }
         };
         let mut ok = true;
-        if !ir::allowed_tag(&tag) {
+        if tag == "label" {
+            self.reason(
+                opening.span,
+                "label-activation",
+                "a click on <label> activates its labeled control, which the runtime does not model",
+            );
+            ok = false;
+        } else if !ir::allowed_tag(&tag) {
             self.reason(
                 opening.span,
                 "unsupported-element",
@@ -2012,6 +2019,27 @@ pub fn lower_component(
 
 /// Checks that the entry module does nothing but mount the declared root
 /// into the declared container.
+/// The stylesheets an entry imports for their side effect, in order: what
+/// a bundler injects as `<link>` elements where the module script was.
+pub fn entry_stylesheets(file: &str, source: &str) -> Vec<String> {
+    let alloc = Allocator::default();
+    let mut cx = Cx::new(file, source);
+    let Some(program) = parse(&alloc, &mut cx, file, source) else {
+        return Vec::new();
+    };
+    program
+        .body
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Statement::ImportDeclaration(import) if import.specifiers.is_none() => {
+                let source = import.source.value.as_str().unwrap_or_default();
+                source.ends_with(".css").then(|| source.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn check_entry(
     file: &str,
     source: &str,

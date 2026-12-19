@@ -1,33 +1,48 @@
 // SPDX-License-Identifier: MIT
-//! Runs the UIIR shadow over a recorded journal tap and prints a JSON report
-//! of matches, bytes and CPU time (roadmap M6).
+//! Measures UIIR planned validation, the compact transport and typed pools
+//! on a recorded journal tap, and prints a JSON report (roadmap M6).
 //!
 //! ```text
 //! cargo run -p oxreact-journal --features uiir --release --example uiir_shadow -- \
-//!     --train train.oxjtap --test test.oxjtap [--module-out rows.uiir] \
-//!     [--module rows.uiir] [--repeat 15] [--per-batch] [--dump BATCH]
+//!     --test test.oxjtap [--train train.oxjtap | --module rows.uiir]
+//!     [--module-out rows.uiir] [--pools all|none|paths,styles,resources]
+//!     [--scan-js BUILD_DIR] [--min-instances 4] [--min-count 2]
+//!     [--min-count-once 1] [--repeat 21]
+//!     [--per-batch] [--dump BATCH] [--variants a,b] [--assets]
 //! ```
 //!
-//! Templates are inferred from `--train` (or read from `--module`) and the
-//! shadow runs on `--test`, so a template is never judged on the trace that
-//! produced it unless both are the same file.
+//! Templates and pools come from `--train` (or `--module`) and are measured
+//! on `--test`, so nothing is judged on the trace that produced it unless
+//! both are the same file. `--scan-js` adds the SVG path literals of the
+//! app's built JavaScript to the path pool: a build-time source that needs
+//! no trace.
+//!
+//! Every timed variant starts from fresh decoders seeded with the pack's
+//! initial batches, and the variants run interleaved, rotating the order in
+//! each round. Before timing, the program checks that planned validation
+//! leaves the same decoder state as plain validation and that every received
+//! compact batch has the original records.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use oxreact_journal::uiir::{
-    CompiledModule, InferConfig, Inference, ShadowConfig, ShadowMode, ShadowReport, ShadowSession,
-    initial_batches,
+    AtomBinding, AtomText, CompiledModule, DocumentPlan, InferConfig, Inference, Matcher, Plan,
+    PlanConfig, PlanStats, PoolCategories, PoolIndex, PoolScratch, PoolStats, PoolTrainer,
+    ShadowConfig, ShadowMode, ShadowReport, ShadowSession, add_pools, encode_compact,
+    expand_to_batch, initial_batches, same_records, scan_svg_paths,
 };
-use oxreact_journal::{BatchDecoder, TapEvent, TapReader};
+use oxreact_journal::{BatchDecoder, StringTable, TapEvent, TapReader};
 use oxreact_types::journal::{Opcode, Record};
 use oxreact_types::pack::DOCUMENT_PATH;
-use oxreact_types::uiir::{Operand, ValidModule};
+use oxreact_types::uiir::{Operand, PoolCategory, PoolKind, ValidModule};
 use oxreact_types::{DocumentId, NodeId};
 
 struct Trace {
     document: Vec<u8>,
     batches: Vec<Vec<u8>>,
+    scripts: Vec<String>,
+    assets: Vec<(String, usize)>,
 }
 
 fn read_trace(path: &str) -> Trace {
@@ -35,9 +50,19 @@ fn read_trace(path: &str) -> Trace {
     let mut reader = TapReader::new(std::io::BufReader::new(file)).expect("tap header");
     let mut document = None;
     let mut batches = Vec::new();
+    let mut scripts = Vec::new();
+    let mut assets = Vec::new();
     while let Some(event) = reader.next_event().expect("tap event") {
+        if let TapEvent::Asset(asset) = &event {
+            assets.push((asset.path.clone(), asset.bytes.len()));
+        }
         match event {
             TapEvent::Asset(asset) if asset.path == DOCUMENT_PATH => document = Some(asset.bytes),
+            TapEvent::Asset(asset)
+                if asset.path.ends_with(".js") || asset.path.ends_with(".mjs") =>
+            {
+                scripts.push(String::from_utf8_lossy(&asset.bytes).into_owned());
+            }
             TapEvent::Batch(batch) if batch.document == DocumentId::ROOT.0 => {
                 batches.push(batch.bytes)
             }
@@ -47,49 +72,114 @@ fn read_trace(path: &str) -> Trace {
     Trace {
         document: document.expect("the tap holds document.bin"),
         batches,
+        scripts,
+        assets,
     }
 }
 
-/// Validates every batch of a trace in order and hands each to `each`.
-fn walk(trace: &Trace, mut each: impl FnMut(bool, &[Record], oxreact_journal::StringTable<'_>)) {
+/// Validates every batch of a trace in order and hands each to `each`, with
+/// a function that resolves the document's atoms.
+fn walk(trace: &Trace, mut each: impl FnMut(bool, &[Record], StringTable<'_>, AtomText<'_>)) {
     let (node, initial) = initial_batches(&trace.document).expect("document.bin");
     let mut decoder = BatchDecoder::new(node).expect("document node");
-    for bytes in &initial {
-        let decoded = decoder.validate(bytes).expect("initial batch");
-        let records: Vec<Record> = decoded.records().collect();
-        each(true, &records, decoded.strings());
-        decoded.commit();
-    }
-    for bytes in &trace.batches {
+    let batches = initial
+        .iter()
+        .map(|b| (true, *b))
+        .chain(trace.batches.iter().map(|b| (false, b.as_slice())));
+    for (initial, bytes) in batches {
         let decoded = decoder.validate(bytes).expect("recorded batch");
         let records: Vec<Record> = decoded.records().collect();
-        each(false, &records, decoded.strings());
+        let atom = |id: u32| decoded.atom(id).map(|atom| (atom.kind, &*atom.text));
+        each(initial, &records, decoded.strings(), &atom);
         decoded.commit();
     }
 }
 
-fn infer(trace: &Trace) -> (ValidModule, usize) {
-    let config = InferConfig::default();
+/// The JavaScript files under `dir`: the app's build output.
+fn read_scripts(dir: &std::path::Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        panic!("{}: not a directory", dir.display());
+    };
+    let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            read_scripts(&path, out);
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext == "js" || ext == "mjs")
+        {
+            out.push(std::fs::read_to_string(&path).unwrap_or_default());
+        }
+    }
+}
+
+struct Built {
+    module: ValidModule,
+    blocks: usize,
+    rejected_templates: usize,
+    rejected_pools: usize,
+    scanned_paths: usize,
+}
+
+fn build(train: &Trace, args: &Args) -> Built {
+    let config = InferConfig {
+        min_instances: args.min_instances,
+        ..InferConfig::default()
+    };
     let mut inference = Inference::new();
-    walk(trace, |initial, records, strings| {
+    let mut trainer = PoolTrainer::new();
+    walk(train, |initial, records, strings, atom| {
         if initial {
             inference.observe_atoms(records, strings);
-        } else {
+        } else if args.templates {
             inference.add_batch(records, strings, &config);
         }
+        trainer.add_batch(records, strings, atom);
     });
+    let mut scanned_paths = 0;
+    let mut scripts = train.scripts.clone();
+    if let Some(dir) = &args.scan_js {
+        read_scripts(std::path::Path::new(dir), &mut scripts);
+    }
+    for script in &scripts {
+        for path in scan_svg_paths(script) {
+            trainer.add_static(PoolKind::SvgPath, &path, args.min_count);
+            scanned_paths += 1;
+        }
+    }
     let blocks = inference.blocks();
     let (module, rejected) = inference.finish(&config);
-    for error in rejected {
-        eprintln!("rejected candidate: {error}");
+    let rejected_templates = rejected.len();
+    let entries = trainer.candidates(
+        |kind| match kind {
+            PoolKind::FontFace | PoolKind::StyleSheet => args.min_count_once,
+            _ => args.min_count,
+        },
+        1 << 20,
+        args.pools,
+    );
+    let (module, rejected) = add_pools(module, &entries).expect("pools validate");
+    for entry in &rejected {
+        let short: String = entry.text.chars().take(60).collect();
+        eprintln!(
+            "rejected {:?} pool entry ({}): {short:?}",
+            entry.kind, entry.reason
+        );
     }
-    (module, blocks)
+    Built {
+        module,
+        blocks,
+        rejected_templates,
+        rejected_pools: rejected.len(),
+        scanned_paths,
+    }
 }
 
 fn dump(trace: &Trace, wanted: usize) {
     let mut atoms = std::collections::HashMap::new();
     let mut index = 0usize;
-    walk(trace, |initial, records, strings| {
+    walk(trace, |initial, records, strings, _| {
         let text = |i: u32| {
             strings
                 .get(i)
@@ -135,94 +225,329 @@ fn dump(trace: &Trace, wanted: usize) {
     });
 }
 
-fn median(values: &mut [u64]) -> u64 {
-    values.sort_unstable();
-    values[values.len() / 2]
+struct Args {
+    test: String,
+    train: Option<String>,
+    module: Option<String>,
+    module_out: Option<String>,
+    pools: PoolCategories,
+    scan_js: Option<String>,
+    templates: bool,
+    min_instances: usize,
+    min_count: u32,
+    min_count_once: u32,
+    repeat: usize,
+    per_batch: bool,
+    dump: Option<usize>,
+    variants: Option<String>,
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let arg = |name: &str| {
-        args.iter()
+fn parse_pools(list: &str) -> PoolCategories {
+    let mut set = PoolCategories::NONE;
+    for name in list.split(',') {
+        match name {
+            "all" => set = PoolCategories::ALL,
+            "none" | "" => {}
+            "paths" => set.svg_paths = true,
+            "styles" => set.styles = true,
+            "resources" => set.resources = true,
+            other => panic!("unknown pool category {other}"),
+        }
+    }
+    set
+}
+
+fn args() -> Args {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let value = |name: &str| {
+        raw.iter()
             .position(|a| a == name)
-            .and_then(|i| args.get(i + 1))
+            .and_then(|i| raw.get(i + 1))
             .cloned()
     };
-    let test = read_trace(&arg("--test").expect("--test TAP"));
-    if let Some(batch) = arg("--dump") {
-        dump(&test, batch.parse().expect("batch index"));
-        return;
+    let flag = |name: &str| raw.iter().any(|a| a == name);
+    Args {
+        test: value("--test").expect("--test TAP"),
+        train: value("--train"),
+        module: value("--module"),
+        module_out: value("--module-out"),
+        pools: parse_pools(&value("--pools").unwrap_or_else(|| "all".into())),
+        scan_js: value("--scan-js"),
+        templates: !flag("--no-templates"),
+        min_instances: value("--min-instances").map_or(4, |v| v.parse().expect("count")),
+        min_count: value("--min-count").map_or(2, |v| v.parse().expect("count")),
+        min_count_once: value("--min-count-once").map_or(1, |v| v.parse().expect("count")),
+        repeat: value("--repeat").map_or(21, |v| v.parse().expect("count")),
+        per_batch: flag("--per-batch"),
+        dump: value("--dump").map(|v| v.parse().expect("batch index")),
+        variants: value("--variants"),
     }
-    let (module, blocks, train_batches) = match (arg("--module"), arg("--train")) {
-        (Some(path), _) => {
-            let bytes = std::fs::read(&path).expect("module file");
-            (ValidModule::decode(&bytes).expect("valid module"), 0, 0)
-        }
-        (None, Some(path)) => {
-            let train = read_trace(&path);
-            let (module, blocks) = infer(&train);
-            (module, blocks, train.batches.len())
-        }
-        (None, None) => {
-            let (module, blocks) = infer(&test);
-            (module, blocks, test.batches.len())
-        }
-    };
-    let module_bytes = module.encode();
-    if let Some(out) = arg("--module-out") {
-        std::fs::write(&out, &module_bytes).expect("write module");
-    }
-    let per_batch = args.iter().any(|a| a == "--per-batch");
-    let repeat: usize = arg("--repeat").and_then(|r| r.parse().ok()).unwrap_or(9);
+}
 
-    // The ordinary path alone: validate every batch, repeat times.
-    let (node, initial) = initial_batches(&test.document).expect("document.bin");
-    let mut baseline = Vec::with_capacity(repeat);
-    for _ in 0..repeat {
-        let mut decoder = BatchDecoder::new(node).expect("node");
-        for bytes in &initial {
-            decoder.validate(bytes).expect("initial").commit();
+/// What every timed variant starts from.
+struct Bench {
+    node: NodeId,
+    initial: Vec<Vec<u8>>,
+    batches: Vec<Vec<u8>>,
+    compiled: Arc<CompiledModule>,
+    plan: Arc<Plan>,
+    pools: PoolIndex,
+    compact: Vec<Vec<u8>>,
+}
+
+impl Bench {
+    fn seeded(&self) -> BatchDecoder {
+        let mut decoder = BatchDecoder::new(self.node).expect("document node");
+        for bytes in &self.initial {
+            decoder.validate(bytes).expect("initial batch").commit();
         }
+        decoder
+    }
+
+    fn planned(&self, capture: bool) -> BatchDecoder {
+        self.planned_with(PlanConfig {
+            capture,
+            ..PlanConfig::default()
+        })
+    }
+
+    fn planned_with(&self, config: PlanConfig) -> BatchDecoder {
+        let mut decoder = self.seeded();
+        decoder.install_plan(DocumentPlan::new(Arc::clone(&self.plan), config));
+        decoder
+    }
+
+    /// The planned path with the cost guard tripped before the first batch:
+    /// what a document pays once matching is off.
+    fn planned_off(&self) -> u64 {
+        let mut decoder = self.planned_with(PlanConfig {
+            probation_records: 0,
+            min_matched_percent: 100,
+            capture: false,
+        });
         let started = Instant::now();
-        for bytes in &test.batches {
+        for bytes in &self.batches {
             let decoded = decoder.validate(bytes).expect("batch");
-            let records = decoded.records().count();
-            std::hint::black_box(records);
+            std::hint::black_box(decoded.records().count());
             decoded.commit();
         }
-        baseline.push(started.elapsed().as_nanos() as u64);
+        started.elapsed().as_nanos() as u64
     }
 
-    let compiled = CompiledModule::new(module.clone());
-    let config = ShadowConfig {
-        mode: ShadowMode::Compare,
-        ..ShadowConfig::default()
-    };
-    let mut reports: Vec<ShadowReport> = Vec::with_capacity(repeat);
-    for _ in 0..repeat {
-        let mut session =
-            ShadowSession::new(Arc::clone(&compiled), config, node, &initial).expect("session");
-        for (index, bytes) in test.batches.iter().enumerate() {
-            let outcome = session.batch(bytes);
-            if per_batch && reports.is_empty() {
-                eprintln!(
-                    "batch {index}: {} bytes, {} matched records, {} instances, {} compact bytes",
-                    bytes.len(),
-                    outcome.as_ref().map_or(0, |o| o.matched_records),
-                    outcome.as_ref().map_or(0, |o| o.instances),
-                    outcome.as_ref().map_or(0, |o| o.compact.len()),
-                );
+    fn plain(&self) -> u64 {
+        let mut decoder = self.seeded();
+        let started = Instant::now();
+        for bytes in &self.batches {
+            let decoded = decoder.validate(bytes).expect("batch");
+            std::hint::black_box(decoded.records().count());
+            decoded.commit();
+        }
+        started.elapsed().as_nanos() as u64
+    }
+
+    fn planned_validate(&self) -> u64 {
+        let mut decoder = self.planned(false);
+        let started = Instant::now();
+        for bytes in &self.batches {
+            let decoded = decoder.validate(bytes).expect("batch");
+            std::hint::black_box(decoded.records().count());
+            decoded.commit();
+        }
+        started.elapsed().as_nanos() as u64
+    }
+
+    /// The sending side: planned validation with capture, pooled strings,
+    /// and the compact encoding.
+    fn sender(&self, pools: PoolCategories) -> (u64, u64) {
+        let mut decoder = self.planned(true);
+        let mut pooled = Vec::new();
+        let mut scratch = PoolScratch::default();
+        let mut stats = PoolStats::default();
+        let mut bytes_out = 0u64;
+        let started = Instant::now();
+        for bytes in &self.batches {
+            let decoded = decoder.validate(bytes).expect("batch");
+            let records: Vec<Record> = decoded.records().collect();
+            let atom = |id: u32| decoded.atom(id).map(|atom| (atom.kind, &*atom.text));
+            self.pools.assign(
+                &records,
+                decoded.strings(),
+                &atom,
+                pools,
+                &mut scratch,
+                &mut stats,
+                &mut pooled,
+            );
+            let matches = decoded.plan().expect("plan").matches();
+            let compact = encode_compact(
+                &self.compiled,
+                &records,
+                decoded.strings(),
+                matches,
+                &pooled,
+            );
+            bytes_out += compact.len() as u64;
+            std::hint::black_box(&compact);
+            decoded.commit();
+        }
+        (started.elapsed().as_nanos() as u64, bytes_out)
+    }
+
+    /// The receiving side: instantiate and validate each compact batch.
+    fn receiver(&self) -> u64 {
+        let mut decoder = self.planned(false);
+        let mut buffer = Vec::new();
+        let started = Instant::now();
+        for compact in &self.compact {
+            let decoded = decoder
+                .validate_compact(compact, &mut buffer)
+                .expect("compact batch");
+            std::hint::black_box(decoded.records().count());
+            decoded.commit();
+        }
+        started.elapsed().as_nanos() as u64
+    }
+
+    /// The first shadow's sender: plain validation, then a separate matcher.
+    fn old_sender(&self) -> u64 {
+        let mut decoder = self.seeded();
+        let mut matcher = Matcher::new(Arc::clone(&self.compiled));
+        // Teach the matcher the initial atoms.
+        {
+            let mut seed = BatchDecoder::new(self.node).expect("node");
+            for bytes in &self.initial {
+                let decoded = seed.validate(bytes).expect("initial");
+                let records: Vec<Record> = decoded.records().collect();
+                matcher.observe_batch(&records, decoded.strings());
+                decoded.commit();
+                matcher.commit();
             }
         }
-        reports.push(session.report().clone());
+        let started = Instant::now();
+        for bytes in &self.batches {
+            let decoded = decoder.validate(bytes).expect("batch");
+            let records: Vec<Record> = decoded.records().collect();
+            let matches = matcher.match_batch(&records, decoded.strings(), &[]);
+            let compact =
+                encode_compact(&self.compiled, &records, decoded.strings(), &matches, &[]);
+            std::hint::black_box(&compact);
+            decoded.commit();
+            matcher.commit();
+        }
+        started.elapsed().as_nanos() as u64
     }
-    let report = reports.last().expect("one run").clone();
-    let pick = |f: fn(&ShadowReport) -> u64| {
-        let mut values: Vec<u64> = reports.iter().map(f).collect();
-        median(&mut values)
-    };
 
-    let templates: Vec<String> = module
+    /// The first shadow's receiver: expand, then validate plainly.
+    fn old_receiver(&self) -> u64 {
+        let mut decoder = self.seeded();
+        let mut binding = AtomBinding::new(Arc::clone(&self.compiled));
+        {
+            let mut seed = BatchDecoder::new(self.node).expect("node");
+            for bytes in &self.initial {
+                let decoded = seed.validate(bytes).expect("initial");
+                for record in decoded.records() {
+                    binding.observe(&record, decoded.strings());
+                }
+                decoded.commit();
+                binding.commit();
+            }
+        }
+        let started = Instant::now();
+        for compact in &self.compact {
+            let expanded = expand_to_batch(&self.compiled, &mut binding, compact).expect("expand");
+            let decoded = decoder.validate(&expanded).expect("expanded batch");
+            std::hint::black_box(decoded.records().count());
+            decoded.commit();
+            binding.commit();
+        }
+        started.elapsed().as_nanos() as u64
+    }
+
+    /// The equivalence checks that precede any timing.
+    fn check(&self) {
+        let mut plain = self.seeded();
+        let mut planned = self.planned(false);
+        let mut receiver = self.planned(false);
+        let mut buffer = Vec::new();
+        for (index, (bytes, compact)) in self.batches.iter().zip(&self.compact).enumerate() {
+            let a = plain.validate(bytes).expect("batch");
+            let b = planned.validate(bytes).expect("planned batch");
+            assert_eq!(a.record_bytes(), b.record_bytes(), "batch {index}");
+            let c = receiver
+                .validate_compact(compact, &mut buffer)
+                .expect("compact batch");
+            let (ra, rc): (Vec<Record>, Vec<Record>) =
+                (a.records().collect(), c.records().collect());
+            assert_eq!(
+                same_records(&rc, c.strings(), &ra, a.strings()),
+                Ok(()),
+                "batch {index}"
+            );
+            a.commit();
+            b.commit();
+            c.commit();
+            assert_eq!(plain.snapshot(), planned.snapshot(), "batch {index}");
+            assert_eq!(plain.snapshot(), receiver.snapshot(), "batch {index}");
+        }
+    }
+}
+
+fn percentile(values: &[u64], p: usize) -> u64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    sorted[(sorted.len() - 1) * p / 100]
+}
+
+fn timing(values: &[u64]) -> String {
+    format!(
+        "{{\"p10\": {}, \"median\": {}, \"p90\": {}}}",
+        percentile(values, 10),
+        percentile(values, 50),
+        percentile(values, 90)
+    )
+}
+
+fn shadow(
+    bench: &Bench,
+    pools: PoolCategories,
+    per_batch: bool,
+) -> (ShadowReport, Vec<Vec<u8>>, PlanStats) {
+    let config = ShadowConfig {
+        mode: ShadowMode::Compare,
+        pools,
+        ..ShadowConfig::default()
+    };
+    let initial: Vec<&[u8]> = bench.initial.iter().map(Vec::as_slice).collect();
+    let mut session = ShadowSession::new(Arc::clone(&bench.compiled), config, bench.node, &initial)
+        .expect("session");
+    let mut compact = Vec::new();
+    for (index, bytes) in bench.batches.iter().enumerate() {
+        let outcome = session.batch(bytes).unwrap_or_else(|| {
+            panic!(
+                "the shadow stopped at batch {index}: {:?}",
+                session.report().stopped
+            )
+        });
+        if per_batch {
+            eprintln!(
+                "batch {index}: {} bytes, {} matched records, {} instances, {} compact bytes",
+                bytes.len(),
+                outcome.matched_records,
+                outcome.instances,
+                outcome.compact.len(),
+            );
+        }
+        compact.push(outcome.compact);
+    }
+    (
+        session.report().clone(),
+        compact,
+        session.sender_stats().unwrap_or_default(),
+    )
+}
+
+fn templates_json(module: &ValidModule, report: &ShadowReport) -> String {
+    module
         .templates()
         .iter()
         .enumerate()
@@ -235,58 +560,219 @@ fn main() {
                         Operand::Zero => "0".to_owned(),
                         Operand::Local(l) => format!("L{l}"),
                         Operand::Slot(s) => format!("${s}"),
-                        Operand::String(i) | Operand::Atom(i) => format!(
-                            "{:?}",
-                            String::from_utf16_lossy(module.string(i))
-                        ),
+                        Operand::String(i) | Operand::Atom(i) => {
+                            let text: String =
+                                String::from_utf16_lossy(module.string(i)).chars().take(40).collect();
+                            format!("{text:?}")
+                        }
                     };
-                    format!(
-                        "{:?} {} {} {}",
-                        op.kind,
-                        operand(op.a),
-                        operand(op.b),
-                        operand(op.c)
-                    )
-                    .replace('"', "'")
+                    format!("{:?} {} {} {}", op.kind, operand(op.a), operand(op.b), operand(op.c))
+                        .replace('\\', "\\\\")
+                        .replace('"', "'")
                 })
                 .collect();
             format!(
-                "{{\"id\":{},\"nodes\":{},\"slots\":{},\"ops\":{},\"instances\":{},\"template_record_bytes\":{},\"ops_text\":[{}]}}",
+                "{{\"id\": {}, \"nodes\": {}, \"slots\": {}, \"ops\": {}, \"instances\": {}, \"ops_text\": [{}]}}",
                 template.id,
                 template.nodes,
                 template.slots.len(),
                 template.ops.len(),
                 report.per_template[index],
-                template.record_bytes(),
-                ops.iter()
-                    .map(|o| format!("\"{o}\""))
-                    .collect::<Vec<_>>()
-                    .join(",")
+                ops.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join(", ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n    ")
+}
+
+fn pools_json(module: &ValidModule) -> String {
+    let kinds = [
+        PoolKind::SvgPath,
+        PoolKind::Declaration,
+        PoolKind::DeclarationList,
+        PoolKind::StyleSheet,
+        PoolKind::FontFace,
+        PoolKind::Url,
+    ];
+    kinds
+        .iter()
+        .map(|kind| {
+            let entries: Vec<_> = module.pools().iter().filter(|p| p.kind == *kind).collect();
+            let units: usize = entries.iter().map(|p| module.string(p.string).len()).sum();
+            format!(
+                "\"{kind:?}\": {{\"entries\": {}, \"units\": {units}}}",
+                entries.len()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn counts_json(stats: &PoolStats) -> String {
+    [PoolCategory::SvgPaths, PoolCategory::Styles, PoolCategory::Resources]
+        .iter()
+        .map(|category| {
+            let c = stats.get(*category);
+            format!(
+                "\"{category:?}\": {{\"candidates\": {}, \"candidate_units\": {}, \"pooled\": {}, \"pooled_units\": {}}}",
+                c.candidates, c.candidate_units, c.pooled, c.pooled_units
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn main() {
+    let args = args();
+    let test = read_trace(&args.test);
+    if std::env::args().any(|a| a == "--assets") {
+        for (path, len) in &test.assets {
+            println!("{len:10} {path}");
+        }
+        return;
+    }
+    if let Some(batch) = args.dump {
+        dump(&test, batch);
+        return;
+    }
+    let built = match (&args.module, &args.train) {
+        (Some(path), _) => {
+            let bytes = std::fs::read(path).expect("module file");
+            Built {
+                module: ValidModule::decode(&bytes).expect("valid module"),
+                blocks: 0,
+                rejected_templates: 0,
+                rejected_pools: 0,
+                scanned_paths: 0,
+            }
+        }
+        (None, Some(path)) => build(&read_trace(path), &args),
+        (None, None) => build(&test, &args),
+    };
+    let module = built.module.clone();
+    let module_bytes = module.encode();
+    if let Some(out) = &args.module_out {
+        std::fs::write(out, &module_bytes).expect("write module");
+    }
+
+    let (node, initial) = initial_batches(&test.document).expect("document.bin");
+    let compiled = CompiledModule::new(module.clone());
+    let mut bench = Bench {
+        node,
+        initial: initial.iter().map(|b| b.to_vec()).collect(),
+        batches: test.batches.clone(),
+        plan: Plan::new(Arc::clone(&compiled)),
+        pools: PoolIndex::new(&module),
+        compiled,
+        compact: Vec::new(),
+    };
+    let (report, compact, plan_stats) = shadow(&bench, args.pools, args.per_batch);
+    bench.compact = compact;
+    bench.check();
+    // Each pool category on its own, for bytes.
+    let categories: Vec<(PoolCategory, ShadowReport)> = [
+        PoolCategory::SvgPaths,
+        PoolCategory::Styles,
+        PoolCategory::Resources,
+    ]
+    .into_iter()
+    .filter(|c| args.pools.contains(*c))
+    .map(|c| (c, shadow(&bench, PoolCategories::only(c), false).0))
+    .collect();
+    let none = shadow(&bench, PoolCategories::NONE, false).0;
+
+    // Timed variants, interleaved and rotated each round.
+    type Variant<'a> = (&'static str, Box<dyn Fn() -> u64 + 'a>);
+    let bench = &bench;
+    let mut variants: Vec<Variant> = vec![
+        ("plain_validate", Box::new(|| bench.plain())),
+        ("planned_validate", Box::new(|| bench.planned_validate())),
+        ("planned_matching_off", Box::new(|| bench.planned_off())),
+        ("sender", Box::new(|| bench.sender(args.pools).0)),
+        (
+            "sender_no_pools",
+            Box::new(|| bench.sender(PoolCategories::NONE).0),
+        ),
+        ("receiver", Box::new(|| bench.receiver())),
+        ("old_sender", Box::new(|| bench.old_sender())),
+        ("old_receiver", Box::new(|| bench.old_receiver())),
+    ];
+    for (category, _) in &categories {
+        let name: &'static str = match category {
+            PoolCategory::SvgPaths => "sender_paths_only",
+            PoolCategory::Styles => "sender_styles_only",
+            PoolCategory::Resources => "sender_resources_only",
+        };
+        let only = PoolCategories::only(*category);
+        variants.push((name, Box::new(move || bench.sender(only).0)));
+    }
+    if let Some(only) = &args.variants {
+        variants.retain(|(name, _)| only.split(',').any(|o| o == *name));
+    }
+    let mut samples: Vec<Vec<u64>> = vec![Vec::with_capacity(args.repeat); variants.len()];
+    // One warm-up round.
+    for (_, run) in &variants {
+        run();
+    }
+    for round in 0..args.repeat {
+        for k in 0..variants.len() {
+            let index = (k + round) % variants.len();
+            samples[index].push((variants[index].1)());
+        }
+    }
+    let timings: Vec<String> = variants
+        .iter()
+        .zip(&samples)
+        .map(|((name, _), values)| format!("\"{name}\": {}", timing(values)))
+        .collect();
+    let per_category: Vec<String> = categories
+        .iter()
+        .map(|(category, r)| {
+            format!(
+                "\"{category:?}\": {{\"compact_bytes\": {}, \"saved_vs_no_pools\": {}, \"pools\": {{{}}}}}",
+                r.compact_bytes,
+                none.compact_bytes as i64 - r.compact_bytes as i64,
+                counts_json(&r.pools)
             )
         })
         .collect();
-    let stopped = match &report.stopped {
-        None => "null".to_owned(),
-        Some(stop) => format!("\"{}\"", format!("{stop:?}").replace('"', "'")),
-    };
+    let sender = report;
+    let plan_json = format!(
+        "{{\"attempts\": {}, \"screened\": {}, \"refuted\": {}, \"planned_batches\": {}, \"disabled\": {}}}",
+        plan_stats.attempts,
+        plan_stats.screened,
+        plan_stats.refuted,
+        plan_stats.planned_batches,
+        plan_stats.disabled
+    );
     println!(
-        "{{\n  \"train_batches\": {train_batches},\n  \"train_blocks\": {blocks},\n  \"module_bytes\": {},\n  \"templates\": [{}],\n  \"test_batches\": {},\n  \"records\": {},\n  \"matched_records\": {},\n  \"instances\": {},\n  \"original_bytes\": {},\n  \"original_record_bytes\": {},\n  \"compact_bytes\": {},\n  \"compact_body_bytes\": {},\n  \"expanded_bytes\": {},\n  \"repeat\": {repeat},\n  \"median_ns\": {{\"baseline_validate\": {}, \"validate\": {}, \"match\": {}, \"encode\": {}, \"expand\": {}, \"compare\": {}}},\n  \"stopped\": {stopped}\n}}",
+        "{{\n  \"test\": {:?},\n  \"train\": {:?},\n  \"module\": {{\"bytes\": {}, \"templates\": {}, \"pools\": {{{}}}, \"train_blocks\": {}, \"rejected_templates\": {}, \"rejected_pool_entries\": {}, \"scanned_path_literals\": {}}},\n  \"templates\": [\n    {}\n  ],\n  \"trace\": {{\"batches\": {}, \"records\": {}, \"bytes\": {}, \"record_bytes\": {}}},\n  \"plan\": {},\n  \"matched_records\": {},\n  \"instances\": {},\n  \"compact_bytes\": {},\n  \"compact_bytes_templates_only\": {},\n  \"compact_body_bytes\": {},\n  \"pools\": {{{}}},\n  \"pool_categories_alone\": {{{}}},\n  \"repeat\": {},\n  \"ns\": {{\n    {}\n  }}\n}}",
+        args.test,
+        args.train
+            .as_deref()
+            .or(args.module.as_deref())
+            .unwrap_or(&args.test),
         module_bytes.len(),
-        templates.join(","),
-        report.batches,
-        report.records,
-        report.matched_records,
-        report.instances,
-        report.original_bytes,
-        report.original_record_bytes,
-        report.compact_bytes,
-        report.compact_body_bytes,
-        report.expanded_bytes,
-        median(&mut baseline),
-        pick(|r| r.validate_ns),
-        pick(|r| r.match_ns),
-        pick(|r| r.encode_ns),
-        pick(|r| r.expand_ns),
-        pick(|r| r.compare_ns),
+        module.templates().len(),
+        pools_json(&module),
+        built.blocks,
+        built.rejected_templates,
+        built.rejected_pools,
+        built.scanned_paths,
+        templates_json(&module, &sender),
+        sender.batches,
+        sender.records,
+        sender.original_bytes,
+        sender.original_record_bytes,
+        plan_json,
+        sender.matched_records,
+        sender.instances,
+        sender.compact_bytes,
+        none.compact_bytes,
+        sender.compact_body_bytes,
+        counts_json(&sender.pools),
+        per_category.join(", "),
+        args.repeat,
+        timings.join(",\n    "),
     );
 }

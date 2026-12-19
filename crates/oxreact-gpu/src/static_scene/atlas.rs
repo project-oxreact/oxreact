@@ -2,8 +2,6 @@
 //! The atlas overlay: each glyph and image atlas page scaled into a thumbnail
 //! in the bottom-right corner, with an occupancy bar under it.
 
-use wgpu::util::DeviceExt;
-
 use super::{PixelRect, Target, resources::AtlasPage};
 use crate::SCENE_FORMAT;
 
@@ -164,11 +162,14 @@ impl AtlasView {
                     0.0,
                     0.0,
                 ];
-                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("oxreact atlas view panel"),
-                    contents: bytemuck::bytes_of(&uniform),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
+                let buffer = crate::uploads::buffer(
+                    device,
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some("oxreact atlas view panel"),
+                        contents: bytemuck::bytes_of(&uniform),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    },
+                );
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("oxreact atlas view page"),
                     layout: &self.layout,

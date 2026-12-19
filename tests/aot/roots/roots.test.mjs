@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { FORBIDDEN_CRATES, MARKERS, main, present, scan } from "./omission.mjs";
+import { FORBIDDEN_CRATES, MARKERS, main, mainApp, present, scan } from "./omission.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../..");
@@ -58,6 +58,27 @@ test("a binary carrying an engine marker is reported", () => {
   assert.equal(code, 1);
   const evidence = JSON.parse(readFileSync(out, "utf8"));
   assert.ok(evidence.failures.some((f) => f.startsWith("V8 engine marker found")), evidence.failures.join("\n"));
+});
+
+test("the app scan requires the renderer it keeps and rejects engine markers", () => {
+  const dir = mkdtempSync(join(tmpdir(), "oxreact-roots-"));
+  const out = join(dir, "app.json");
+  const none = join(dir, "none");
+  const evidenceFor = (contents) => {
+    const app = join(dir, "app");
+    writeFileSync(app, contents);
+    assert.equal(mainApp(["--app-bin", app, "--analyzer", none, "--oxreact", none, "--out", out]), 1);
+    return JSON.parse(readFileSync(out, "utf8"));
+  };
+  // Missing inputs fail closed even when the binary looks clean.
+  let evidence = evidenceFor("oxreact-roots-app stylo wgpu");
+  assert.ok(evidence.failures.some((f) => f.startsWith("missing analyzer")));
+  assert.equal(evidence.failures.some((f) => f.includes("marker")), false, evidence.failures.join("\n"));
+  // An engine marker fails; so does a missing renderer (the positive control).
+  evidence = evidenceFor("oxreact-roots-app stylo wgpu JS_NewRuntime");
+  assert.ok(evidence.failures.includes(`QuickJS engine marker found in ${join(dir, "app")}`), evidence.failures.join("\n"));
+  evidence = evidenceFor("oxreact-roots-app wgpu");
+  assert.ok(evidence.failures.some((f) => f.startsWith("positive control: no Style engine (Stylo)")));
 });
 
 function harness(args) {
