@@ -12,6 +12,7 @@ publish.workspace = true
 oxreact-cli = { version = "=0.6.1", path = "../oxreact-cli" }
 
 [dependencies]
+oxreact-desktop = { path = "../oxreact-desktop" }
 crash-handler = "=0.8.1"
 minidumper = "=0.11.0"
 rayon = "1.12"

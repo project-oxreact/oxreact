@@ -631,6 +631,19 @@ impl WindowState {
                 let result = control::leave_fullscreen(&self.stores.fullscreen, tasks);
                 control::send(reply, result);
             }
+            Request::Resize { width, height } => {
+                let scale = self.window.scale_factor();
+                let result = control::resize_viewport(width, height, scale).map(|view| {
+                    if let Some(actual) = self
+                        .window
+                        .request_inner_size(PhysicalSize::<u32>::from(view.device))
+                    {
+                        self.resize(actual, scale);
+                    }
+                    json!({"ok":true})
+                });
+                control::send(reply, result);
+            }
             Request::SetMinimized { minimized } => {
                 self.set_minimized(minimized);
                 control::send(reply, Ok(json!({ "ok": true })));

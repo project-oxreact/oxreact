@@ -90,6 +90,8 @@ pub(crate) enum Request {
     #[serde(rename = "window.leaveFullscreen")]
     LeaveFullscreen {},
     /// Minimize or restore the real window.
+    #[serde(rename = "window.resize")]
+    Resize { width: u32, height: u32 },
     #[serde(rename = "window.setMinimized")]
     SetMinimized { minimized: bool },
     /// The app template by default, or the drawn menu document's display model.
@@ -674,6 +676,7 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
             | "fileDialog.queue"
             | "window.fullscreen"
             | "window.leaveFullscreen"
+            | "window.resize"
             | "window.setMinimized"
             | "menu.get"
             | "menu.activate"
@@ -745,6 +748,30 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err(error) => rpc_error(id.clone(), -32000, error.to_string()),
     }
+}
+
+/// Bound the GPU allocation requested through the local control socket.
+pub(crate) fn resize_viewport(
+    width: u32,
+    height: u32,
+    scale: f64,
+) -> Result<oxreact_types::render::Viewport, HostError> {
+    let viewport = crate::viewport_for_size(width, height, scale)?;
+    let [w, h] = viewport.device;
+    if w > 16384 || h > 16384 || u64::from(w) * u64::from(h) > 32 * 1024 * 1024 {
+        return Err(failure("ViewportError", "requested viewport too large"));
+    }
+    Ok(viewport)
+}
+
+#[test]
+fn resize_preserves_scale_and_bounds_physical_pixels() {
+    let view = resize_viewport(640, 580, 1.5).unwrap();
+    assert_eq!(view.device, [960, 870]);
+    assert_eq!(view.css.width, 640.);
+    assert!(resize_viewport(0, 100, 1.).is_err());
+    assert!(resize_viewport(4096, 4096, 2.).is_err());
+    assert!(resize_viewport(u32::MAX, 1, 1.).is_err());
 }
 
 #[cfg(test)]

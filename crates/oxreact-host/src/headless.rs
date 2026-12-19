@@ -416,6 +416,16 @@ impl Session {
                     let result = control::leave_fullscreen(&self.fullscreen, &self.tasks);
                     control::send(reply, result);
                 }
+                Request::Resize { width, height } => {
+                    let result = control::resize_viewport(width, height, self.viewport.scale)
+                        .and_then(|mut next| {
+                            next.epoch = self.viewport.epoch.saturating_add(1);
+                            self.viewport = next;
+                            self.advance()
+                                .map(|_| json!({"width":width,"height":height}))
+                        });
+                    control::send(reply, result);
+                }
                 Request::SetMinimized { .. } => {
                     control::send(reply, Err(failure("ControlError", "no window to minimize")));
                 }

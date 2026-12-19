@@ -253,14 +253,17 @@ fn static_tick(viewport: Viewport) -> FrameTick {
 }
 
 fn screenshot_viewport(request: &ScreenshotRequest) -> Result<Viewport, HostError> {
+    viewport_for_size(request.width, request.height, request.dpr)
+}
+
+fn viewport_for_size(width: u32, height: u32, dpr: f64) -> Result<Viewport, HostError> {
     let css = Size {
-        width: request.width as f32,
-        height: request.height as f32,
+        width: width as f32,
+        height: height as f32,
     };
-    let device =
-        [request.width, request.height].map(|side| (f64::from(side) * request.dpr).round());
-    if !request.dpr.is_finite()
-        || request.dpr <= 0.0
+    let device = [width, height].map(|side| (f64::from(side) * dpr).round());
+    if !dpr.is_finite()
+        || dpr <= 0.0
         || device
             .iter()
             .any(|&side| side < 1.0 || side > f64::from(u32::MAX))
@@ -273,27 +276,12 @@ fn screenshot_viewport(request: &ScreenshotRequest) -> Result<Viewport, HostErro
     Ok(Viewport {
         css,
         device: device.map(|side| side as u32),
-        scale: request.dpr,
+        scale: dpr,
         epoch: 1,
     })
 }
 
-fn encode_png([width, height]: [u32; 2], rgba: &[u8]) -> Result<Png, HostError> {
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-    let mut writer = encoder
-        .write_header()
-        .map_err(|error| failure("PngError", error))?;
-    writer
-        .write_image_data(rgba)
-        .map_err(|error| failure("PngError", error))?;
-    writer
-        .finish()
-        .map_err(|error| failure("PngError", error))?;
-    Ok(bytes)
-}
+use oxreact_desktop::encode_png;
 
 fn failure(name: &str, detail: impl std::fmt::Display) -> HostError {
     HostError {
