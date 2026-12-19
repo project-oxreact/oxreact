@@ -195,3 +195,98 @@ The bytecode comparison correctly failed its dimension check. On macOS
 the trace runner requests the actual browser content size in DIP before
 starting the screencast. It uses the current viewport, so no toolbar
 height is assumed. It still compares the first post-input image unmodified.
+
+## Windows x64 measurements
+
+At revision `87fe3c6`, all 25 Canvas advances matched the pinned Chromium
+159.0.8154.6. The maximum inline width difference was 0.01514 CSS pixels.
+The V8 and compact probes produced identical RGBA bytes. Chromium used
+Segoe UI for the system stack, Arial for sans-serif and Liberation Sans
+for the bundled samples. Even for that same bundled 13px face, Chromium's
+light text on black covered 627 equivalent opaque pixels and Oxreact's
+covered 461.
+
+Pairing the dark and light versions of the same glyphs isolates the
+transfer curve. In the bundled rows, 2,321 of 2,331 partially covered
+Chromium pixel pairs could be reproduced exactly from an eight-bit mask
+with the sRGB transfer curve and a contrast coefficient of 1.0. The
+previous native path reproduced 2,325 of its 2,325 partial pairs with
+gamma 76/64 and contrast 0.2.
+
+### Isolated Windows comparisons
+
+[Rasterizer controls](https://github.com/project-oxreact/oxreact/actions/runs/50518393612)
+and the [preblend check](https://github.com/project-oxreact/oxreact/actions/runs/50520707547)
+kept the original applications, font data and comparator. Each cell counts
+pixels exceeding the channel threshold of 8. The 256 × 800 sheet allows
+1,024 such pixels. The 640 × 580 resized list allows 1,856.
+
+| Glyph mask and preblend | Probe pixels | Resized list pixels |
+| --- | ---: | ---: |
+| Light hinting, original preblend | 11,318 | 14,093 |
+| TrueType interpreter, original preblend | 10,337 | 12,359 |
+| Unhinted outlines, original preblend | 12,029 | Unmeasured |
+| DirectWrite NATURAL, original preblend | 3,178 | 1,901 |
+| DirectWrite NATURAL, sRGB and 0.5 contrast | 7,062 | 9,231 |
+| DirectWrite NATURAL, sRGB and 1.0 contrast | 490 | 1,771 |
+
+The 490 remaining probe pixels were all in the 11px and 12px Segoe UI
+Semibold samples. The [Skia DirectWrite scaler](https://github.com/google/skia/blob/main/src/ports/SkScalerContext_win_dw.cpp)
+uses the version 1 OpenType `gasp` table to select symmetric smoothing for
+each size. Without a matching range it uses symmetric smoothing for
+unhinted outlines or sizes above 20px.
+
+[Windows x64 verification](https://github.com/project-oxreact/oxreact/actions/runs/50522010101)
+compared both choices in one pair of dist binaries, using the same sRGB
+preblend and 1.0 contrast. Always requesting NATURAL reproduced the 490
+probe differences and 1,771 list differences. Following the font's
+smoothing instructions reduced these to **0 and 381**. Zero here means
+that every channel was within 8 levels of the reference.
+
+For both source and bytecode, Chromium, V8 and compact passed 225 of 225
+assertions per engine across four fixtures. All 18 image checkpoints per
+pair passed, including the first post-input frame. The accessibility
+report passed in each mode with no unsupported checks. This comparison
+covers the interaction suite on Windows x64. It does not measure the
+full application matrix or establish Windows ARM64 pixel parity.
+
+### Windows font lifetime and fallback
+
+The Windows rasterizer uses WebRender's DirectWrite font context. Each
+rasterization task owns one private face at a time, loaded from the bytes
+and collection index used for shaping. DirectWrite's shared file loader
+uses a separate stream for each buffer. Replacing the face or dropping
+the context releases the stream. The renderer checks that the private
+buffer remains owned after loading so a failed load cannot silently draw
+the same glyph index from WebRender's default Arial face. Native tests
+check both stream release and rejection of invalid data.
+
+The renderer requests three samples per pixel with identity transfer and
+averages them into a single grayscale coverage value. Both the static
+and Canvas shaders apply the transfer curve once for the actual paint
+color. The GPU test covers arbitrary intermediate grayscale values from
+the portable fallback as well as half coverage.
+
+Color glyphs keep their existing path. Synthetic styles, non-default
+variation coordinates, fractional offsets on both axes, and failed loads
+use the portable renderer. The same fallback applies outside 1–320
+raster pixels per em, for buffers over 16 MiB, or for mask dimensions
+over 1,024 pixels. These limits apply to each rasterizer's temporary
+allocations. This path adds no process-wide cache of downloaded fonts.
+
+### Windows inline boxes
+
+The [inline geometry probe](https://github.com/project-oxreact/oxreact/actions/runs/50520707547)
+isolated two layout differences in Markdown. Segoe UI laid out one link
+at 47.49609375 CSS pixels. Chromium returned 47.5 pixels. Rounding the
+final inline width up to the next 1/64 pixel matched all 35 nonempty
+spans without rounding individual glyph advances.
+
+Consolas at 12 pixels had a 9-pixel ascent from the horizontal header
+and an 11-pixel ascent from the Windows metrics. Both sources gave the
+same total height after accounting for the line gap. When the positive
+gap and the Windows ascent and descent account for the same height,
+the Windows layout and Canvas paths use the latter pair. Variable fonts
+and fonts selecting typographic metrics retain their own metrics. Numeric
+replay matched 17 row heights. The native layout test covers the combined
+line and link geometry.
