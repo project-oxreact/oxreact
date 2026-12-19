@@ -506,6 +506,17 @@ impl Fonts {
         text: &str,
         style: TextStyle<'static, 'static, TextBrush>,
     ) -> TextStyle<'static, 'static, TextBrush> {
+        let style = self.resolve_web_faces(text, style);
+        #[cfg(target_os = "windows")]
+        let style = crate::windows::installed_style(&mut self.context, text, style);
+        style
+    }
+
+    fn resolve_web_faces(
+        &mut self,
+        text: &str,
+        style: TextStyle<'static, 'static, TextBrush>,
+    ) -> TextStyle<'static, 'static, TextBrush> {
         if self.set.is_empty() {
             return style;
         }

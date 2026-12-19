@@ -348,6 +348,11 @@ impl State {
         query: &Query,
     ) -> Option<Primary> {
         let context = self.context();
+        #[cfg(target_os = "windows")]
+        let attributes = fontique::Attributes {
+            weight: crate::windows::installed_weight(context, [family], attributes, " "),
+            ..attributes
+        };
         let mut fonts = context.collection.query(&mut context.source_cache);
         fonts.set_families([family]);
         fonts.set_attributes(attributes);
