@@ -37,6 +37,8 @@ mod journal;
 // validation and tests without linking the V8 runtime into a compact app.
 #[path = "../../oxreact-js/src/menu.rs"]
 mod menu;
+#[cfg(all(feature = "uiir", feature = "developer-tools"))]
+mod planned;
 mod platform;
 mod query;
 pub use platform::{Platform, Reply};
@@ -54,6 +56,8 @@ struct State {
     engine: Option<Engine>,
     frame: embedding::Frame,
     decoder: BatchDecoder,
+    #[cfg(all(feature = "uiir", feature = "developer-tools"))]
+    uiir_report: Option<planned::Report>,
     staging: journal::Staging,
     canvas: Option<canvas::Capture>,
     input: FrameInput<'static>,
@@ -115,6 +119,10 @@ impl Bridge {
         for bytes in initial.batches() {
             decoder.validate(bytes).map_err(message)?.commit();
         }
+        // Only live DOM flushes count toward probation. The plan binds the
+        // decoder's existing startup atoms lazily on the first such flush.
+        #[cfg(all(feature = "uiir", feature = "developer-tools"))]
+        let uiir_report = planned::install(&mut decoder)?;
         let manifest = pack
             .read_entry(MANIFEST_PATH)
             .map_err(message)?
@@ -164,6 +172,8 @@ impl Bridge {
             engine: Some(engine),
             frame: embedding::Frame::root(now),
             decoder,
+            #[cfg(all(feature = "uiir", feature = "developer-tools"))]
+            uiir_report,
             canvas: None,
             staging: Default::default(),
             input: FrameInput {

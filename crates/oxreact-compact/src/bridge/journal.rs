@@ -131,6 +131,10 @@ impl State {
             ));
         }
         transaction.commit();
+        #[cfg(all(feature = "uiir", feature = "developer-tools"))]
+        if let Some(counters) = &mut self.uiir_report {
+            counters.committed(report.applied);
+        }
         let used: Vec<_> = staged.into_iter().map(|(id, _)| id).collect();
         for id in used {
             self.staging.buffers.remove(&id);

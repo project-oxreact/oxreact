@@ -61,6 +61,8 @@ impl Drop for State {
         for child in std::mem::take(&mut self.frame.children).into_values() {
             child.retire();
         }
+        #[cfg(all(feature = "uiir", feature = "developer-tools"))]
+        self.finish_plan();
     }
 }
 
@@ -120,6 +122,9 @@ impl Bridge {
                 .map_err(message)?;
             Ok::<_, String>(configure(engine, &signal, &blobs, &tick.viewport, &media))
         })?;
+        let decoder = BatchDecoder::new(ROOT).map_err(message)?;
+        #[cfg(all(feature = "uiir", feature = "developer-tools"))]
+        let decoder = planned::child_decoder(decoder, &s.decoder);
         let child = Self(Rc::new(RefCell::new(State {
             frame: Frame {
                 id: resources.document(),
@@ -130,7 +135,9 @@ impl Bridge {
                 resized: false,
             },
             engine: Some(engine),
-            decoder: BatchDecoder::new(ROOT).map_err(message)?,
+            decoder,
+            #[cfg(all(feature = "uiir", feature = "developer-tools"))]
+            uiir_report: s.uiir_report.as_ref().map(|_| Default::default()),
             staging: Default::default(),
             canvas: if opaque { None } else { s.canvas.clone() },
             input: FrameInput {
@@ -187,6 +194,8 @@ impl Bridge {
         }
         s.ids.borrow_mut().retire_document(s.frame.id);
         s.storage.detach(s.frame.id);
+        #[cfg(all(feature = "uiir", feature = "developer-tools"))]
+        s.finish_plan();
         // Drop the transport now, even if a script retained a fetch function
         // or window. Existing response bodies own their own bytes.
         s.network = None;

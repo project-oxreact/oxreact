@@ -35,6 +35,38 @@ tests on a grid, accessibility tree and decoder state. **Nothing changes by
 default**: the `uiir` feature of `oxreact-journal` is off. With the feature on,
 `validate` runs the code it always ran until a plan is installed.
 
+## Try planned validation in the compact runtime
+
+The live receiver keeps React and the normal journal transport. Use an
+explicit trusted host file to install a plan before the first script.
+Only developer builds with test controls enabled consult this setting.
+A sealed executable ignores it. Invalid input fails startup.
+Each document gets independent bindings and its own cost guard.
+
+```sh
+mkdir -p target/preview
+timeout 1800s cargo build --locked --profile dist -p oxreact-compact
+cp target/dist/oxreact-compact target/preview/plain
+timeout 1800s cargo build --locked --profile dist -p oxreact-compact --features uiir
+timeout 190s node tests/aot/uiir/host.mjs --binary target/dist/oxreact-compact \
+  --default-binary target/preview/plain --pixels \
+  --pack "$fixtures/virtual-list/C/virtual-list.oxpak" --out target/preview/live
+```
+
+Set `fixtures` using the [paired build instructions](compact-aot.md#reproduce-comparisons).
+The harness sets `OXREACT_UIIR_PLAN` to the validated row module and
+`OXREACT_UIIR_STATS=1` for per-document counters on stderr. It compares
+a plain executable with both unplanned and planned execution of the
+feature build. Repeat with the B pack for source mode.
+
+In the Linux software-rendered run, each mode passed 96 steps including
+six screenshot comparisons. The main document matched 9,677 of 10,441
+committed records in 337 template instances. Two generations of a child
+frame each matched 513 of 673 records. A different page between them
+triggered its own cost guard without disabling the plan on the parent.
+These results establish live reuse and equivalence for this workload.
+The timings below come from the separate held-out replay.
+
 ## What exists
 
 | Part | Where | What it does |

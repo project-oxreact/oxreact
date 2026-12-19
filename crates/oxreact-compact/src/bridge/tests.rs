@@ -52,7 +52,7 @@ fn fixture(name: Option<&str>) -> Arc<Pack> {
     Arc::new(pack)
 }
 
-fn document(dispatcher: Option<Arc<dyn NativeDispatcher>>) -> CompactDocument {
+pub(super) fn document(dispatcher: Option<Arc<dyn NativeDispatcher>>) -> CompactDocument {
     CompactDocument::open_with_native(fixture(None), 400, 320, 1., dispatcher).unwrap()
 }
 
@@ -545,3 +545,18 @@ fn bitmap_snapshot_is_readable_after_the_source_changes() {
 
 #[path = "frame_tests.rs"]
 mod frame_tests;
+
+#[cfg(all(feature = "uiir", not(feature = "developer-tools")))]
+#[test]
+fn uiir_without_developer_tools_keeps_all_decoders_plain() {
+    let doc = document(None);
+    doc.eval("document.body.appendChild(document.createElement('iframe'))")
+        .unwrap();
+    doc.frame().unwrap();
+    let state = doc.bridge().0.borrow();
+    assert!(state.decoder.plan().is_none());
+    let child = state.frame.children.values().next().unwrap();
+    assert!(child.0.borrow().decoder.plan().is_none());
+    drop(state);
+    doc.shutdown().unwrap();
+}
