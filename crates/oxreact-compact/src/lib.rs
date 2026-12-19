@@ -19,6 +19,7 @@ pub mod contract;
 mod decimal;
 mod frames;
 mod modules;
+mod prepared;
 mod startup;
 mod workers;
 
@@ -41,6 +42,7 @@ use bytecode::Bytecode;
 use contract::{Rejections, Stop};
 use modules::{PackLoader, PackResolver};
 use oxreact_types::realm::{Jobs, ScriptErrorRealm};
+pub use prepared::PreparedPack;
 use startup::Startup;
 
 /// Thread-confined packed application. Roots must be dropped before the
@@ -115,13 +117,36 @@ impl CompactDocument {
         dispatcher: Option<Arc<dyn NativeDispatcher>>,
         configure: impl FnOnce(&Bridge) -> Result<(), String>,
     ) -> Result<Self, String> {
-        let bytecode = Bytecode::from_pack(&pack)?;
+        Self::open_prepared(
+            PreparedPack::try_from(pack)?,
+            width,
+            height,
+            scale,
+            dispatcher,
+            |bridge, _| configure(bridge),
+        )
+    }
+
+    /// Consume a verified pack. Host setup receives that same pack before
+    /// any application code runs on the document thread.
+    pub fn open_prepared(
+        prepared: PreparedPack,
+        width: u32,
+        height: u32,
+        scale: f64,
+        dispatcher: Option<Arc<dyn NativeDispatcher>>,
+        configure: impl FnOnce(&Bridge, &Pack) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let (pack, bytecode) = prepared.into_parts();
+        let host = startup::phase("compact-host");
         let bridge = Bridge::new(pack.clone(), width, height, scale)?;
         let origin = bridge.time_origin();
         if let Some(dispatcher) = dispatcher {
             bridge.set_native(dispatcher);
         }
-        configure(&bridge)?;
+        configure(&bridge, &pack)?;
+        drop(host);
+        let realm = startup::phase("compact-realm");
         let mut loader = PackLoader {
             pack: pack.clone(),
             bytecode,
@@ -143,8 +168,9 @@ impl CompactDocument {
         let frames = frames::Frames::new(&context, pack, loader.bytecode.clone(), origin)
             .map_err(display)?;
         let (hooks, startup) = context.with(|ctx| {
-            let mut boot = || -> JsResult<_> {
+            let boot = || -> JsResult<_> {
                 frames.install(&ctx, &bridge, true, false)?;
+                drop(realm);
                 startup::bootstrap(&ctx, &mut loader)
             };
             boot()
@@ -163,6 +189,9 @@ impl CompactDocument {
             context,
             bridge,
         };
+        // Includes the first script checkpoint, tasks, reactions and any
+        // synchronous host calls they make. A pending TLA may outlive it.
+        let _turn = startup::phase("compact-initial-turn");
         document.pump()?;
         Ok(document)
     }

@@ -2,6 +2,7 @@
 
 #[cfg(all(feature = "developer-tools", target_os = "linux"))]
 mod automation;
+mod pipeline;
 #[cfg(all(feature = "developer-tools", target_os = "linux"))]
 use super::control::{self, Call, Services};
 #[cfg(all(feature = "developer-tools", target_os = "linux"))]
@@ -20,7 +21,7 @@ use oxreact_gpu::{AdapterPreference, CanvasPixels, StaticWindowRenderer, WindowS
 use oxreact_types::{ScrollOffset, render::FrameTick};
 use winit::{
     application::ApplicationHandler,
-    dpi::{LogicalPosition, LogicalSize},
+    dpi::{LogicalPosition, LogicalSize, PhysicalSize},
     event::{StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{Window, WindowAttributes, WindowId},
@@ -66,19 +67,78 @@ enum Task {
     Action(ActionRequest),
 }
 
+impl Task {
+    // Leave pointer motion in the UI queue so a burst can still coalesce.
+    // A queued lifecycle or controller request is an ordering barrier.
+    fn can_start_early(&self) -> bool {
+        match self {
+            Self::Input(event, _) => matches!(
+                event,
+                WindowEvent::MouseWheel { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::Ime(_)
+            ),
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            Self::Control(call) => match call.method.as_str() {
+                "input.wheel" | "input.key" | "input.ime" => true,
+                "input.pointer" => call.params["kind"] != "move",
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 struct Tick {
     vsync: Instant,
     interval: Duration,
     lead: Duration,
+    accessibility: bool,
+}
+
+struct Batch {
+    tick: Option<Tick>,
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     recording: bool,
     size: Size,
     tasks: Vec<Task>,
-    scroll: Vec<ScrollOffset>,
-    accessibility: bool,
+    scroll: Option<Vec<ScrollOffset>>,
+}
+
+// Bound the document queue to one early input between presentations.
+// The next tick follows on the same channel with the remaining tasks.
+// Only the first batch reconciles the pointer and consumes scroll echoes.
+enum InputPhase {
+    Waiting,
+    Presented(Size, Vec<ScrollOffset>),
+    Started,
+}
+
+impl InputPhase {
+    fn ready(&self, tasks: &[Task]) -> Option<Size> {
+        match (self, tasks) {
+            (Self::Presented(size, _), [task]) if task.can_start_early() => Some(*size),
+            _ => None,
+        }
+    }
+
+    fn take_scroll(&mut self, rendering: bool) -> Option<Vec<ScrollOffset>> {
+        let next = if rendering {
+            Self::Waiting
+        } else {
+            Self::Started
+        };
+        match std::mem::replace(self, next) {
+            Self::Waiting => Some(vec![]),
+            Self::Presented(_, offsets) => Some(offsets),
+            Self::Started => None,
+        }
+    }
 }
 
 struct Frame {
+    size: Size,
     mouse: Option<oxreact_types::Point>,
     tick: FrameTick,
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
@@ -91,22 +151,27 @@ struct Frame {
     tree: Option<TreeUpdate>,
 }
 
-fn render_document(
+fn process_batch(
     document: &mut Document,
-    tick: Tick,
+    batch: Batch,
     #[cfg(all(feature = "developer-tools", target_os = "linux"))] services: &std::cell::RefCell<
         Services,
     >,
-) -> Result<Frame> {
-    document.sync_scroll(&tick.scroll)?;
-    document.resize(tick.size)?;
+) -> Result<Option<Frame>> {
+    debug_assert!(
+        batch.tick.is_some() || matches!(&batch.tasks[..], [task] if task.can_start_early())
+    );
+    if let Some(scroll) = &batch.scroll {
+        document.sync_scroll(scroll)?;
+    }
+    document.resize(batch.size)?;
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     let mut waits = vec![];
-    for task in tick.tasks {
+    for task in batch.tasks {
         match task {
             #[cfg(all(feature = "developer-tools", target_os = "linux"))]
             Task::Control(call) => {
-                document.input.received = tick.recording.then_some(call.received);
+                document.input.received = batch.recording.then_some(call.received);
                 match call.method.as_str() {
                     "frame.nextPresented"
                     | "frame.waitIdle"
@@ -134,7 +199,7 @@ fn render_document(
             Task::Input(event, _received) => {
                 #[cfg(all(feature = "developer-tools", target_os = "linux"))]
                 {
-                    document.input.received = tick.recording.then_some(_received);
+                    document.input.received = batch.recording.then_some(_received);
                 }
                 match &event {
                     WindowEvent::Focused(active) => {
@@ -147,12 +212,17 @@ fn render_document(
                 }
                 document
                     .input
-                    .window(&document.doc, event, tick.size.scale)?;
+                    .window(&document.doc, event, batch.size.scale)?;
             }
             Task::LeaveFullscreen => document.doc.fullscreen_changed(false)?,
             Task::Action(action) => document.input.action(&document.doc, action)?,
         }
     }
+    let Some(tick) = batch.tick else {
+        // Input ran against the presented hit tree. Leave rAF, paint,
+        // samples and the actual publication to the next real redraw.
+        return Ok(None);
+    };
     let frame_tick = document.commit_at(tick.vsync, tick.interval, tick.lead)?;
     let viewport = frame_tick.viewport;
     let tree = if tick.accessibility {
@@ -169,7 +239,8 @@ fn render_document(
     } else {
         None
     };
-    Ok(Frame {
+    Ok(Some(Frame {
+        size: batch.size,
         mouse: document.doc.mouse_target().map(|(point, _)| point),
         tick: frame_tick,
         #[cfg(all(feature = "developer-tools", target_os = "linux"))]
@@ -181,11 +252,11 @@ fn render_document(
             && !document.doc.next_wake().is_some_and(|d| d.is_zero()),
         next: document.next_frame(),
         tree,
-    })
+    }))
 }
 
 struct Worker {
-    sender: mpsc::Sender<Tick>,
+    sender: mpsc::Sender<Batch>,
     handle: thread::JoinHandle<Result<()>>,
     canvas: Arc<Mutex<CanvasState>>,
 }
@@ -210,27 +281,20 @@ impl CanvasState {
 impl Worker {
     fn start(
         pack: Arc<Pack>,
-        size: Size,
         proxy: EventLoopProxy<Event>,
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))] controlled: bool,
-    ) -> Result<Self> {
+        initialize: impl FnOnce() -> Result<(StaticWindowRenderer, (Size, bool))>,
+    ) -> Result<(Self, StaticWindowRenderer)> {
         let (sender, receiver) = mpsc::channel();
         let canvas = Arc::new(Mutex::new(CanvasState::Idle));
         let pending = canvas.clone();
-        let handle = thread::Builder::new()
-            .name("compact-document".into())
-            .stack_size(16 << 20)
-            .spawn(move || {
-                // A startup error or panic must also wake an idle winit loop.
-                struct Notify(EventLoopProxy<Event>);
-                impl Drop for Notify {
-                    fn drop(&mut self) {
-                        let _ = self.0.send_event(Event::Stopped);
-                    }
-                }
-                let _notify = Notify(proxy.clone());
-                #[cfg(not(all(feature = "developer-tools", target_os = "linux")))]
-                let controlled = false;
+        let stopped = proxy.clone();
+        let (handle, gpu) = pipeline::start(
+            move || oxreact_compact::PreparedPack::try_from(pack),
+            initialize,
+            move || {
+                let _ = stopped.send_event(Event::Stopped);
+            },
+            move |pack, (size, controlled)| {
                 let system = (!controlled)
                     .then(super::services::SystemServices::start)
                     .transpose()?;
@@ -294,13 +358,16 @@ impl Worker {
                 });
                 let outcome = (|| {
                     if proxy.send_event(Event::Ready(Box::new(scene))).is_ok() {
-                        for tick in receiver {
-                            let frame = render_document(
+                        for batch in receiver {
+                            let Some(frame) = process_batch(
                                 &mut document,
-                                tick,
+                                batch,
                                 #[cfg(all(feature = "developer-tools", target_os = "linux"))]
                                 &services,
-                            )?;
+                            )?
+                            else {
+                                continue;
+                            };
                             drop(bootstrap.take());
                             if proxy.send_event(Event::Frame(Box::new(frame))).is_err() {
                                 break;
@@ -310,13 +377,16 @@ impl Worker {
                     Ok(())
                 })();
                 document.finish(outcome)
-            })
-            .map_err(message)?;
-        Ok(Self {
-            sender,
-            handle,
-            canvas,
-        })
+            },
+        )?;
+        Ok((
+            Self {
+                sender,
+                handle,
+                canvas,
+            },
+            gpu,
+        ))
     }
 
     fn stop(self) -> Result<()> {
@@ -343,13 +413,14 @@ struct Native {
     pending: bool,
     dirty: bool,
     tasks: Vec<Task>,
-    scroll: Vec<ScrollOffset>,
+    input_phase: InputPhase,
     accessibility: bool,
     wake: Option<Instant>,
 }
 
 fn viewport(
     window: &Window,
+    physical: PhysicalSize<u32>,
     zoom: f64,
     #[cfg(all(feature = "developer-tools", target_os = "linux"))] automation: &Automation,
 ) -> Result<Size> {
@@ -357,7 +428,7 @@ fn viewport(
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     let scale = automation.scale.unwrap_or(scale);
     let scale = scale * zoom;
-    let size = window.inner_size().to_logical::<u32>(scale);
+    let size = physical.to_logical::<u32>(scale);
     Size::new(size.width.max(1), size.height.max(1), scale)
 }
 
@@ -375,32 +446,32 @@ impl Native {
             Arc::new(events.create_window(attributes).map_err(message)?)
         };
         let adapter = Adapter::with_event_loop_proxy(events, &window, proxy.clone());
-        let surface = WindowSurface::new(window.clone()).map_err(message)?;
-        let size = window.inner_size();
-        let gpu = pollster::block_on(StaticWindowRenderer::new(
-            surface,
-            [size.width, size.height],
-            preference,
-        ))
-        .map_err(message)?;
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
-        let (gpu, controlled) = {
-            let mut gpu = gpu;
-            let controlled = automation.listen(proxy.clone(), gpu.renderer_mut())?;
-            (gpu, controlled)
-        };
-        let worker = Worker::start(
-            pack,
-            viewport(
+        let (worker, gpu) = Worker::start(pack, proxy.clone(), || {
+            let surface = WindowSurface::new(window.clone()).map_err(message)?;
+            let size = window.inner_size();
+            let gpu = pollster::block_on(StaticWindowRenderer::new(
+                surface,
+                [size.width, size.height],
+                preference,
+            ))
+            .map_err(message)?;
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            let (gpu, controlled) = {
+                let mut gpu = gpu;
+                let controlled = automation.listen(proxy.clone(), gpu.renderer_mut())?;
+                (gpu, controlled)
+            };
+            #[cfg(not(all(feature = "developer-tools", target_os = "linux")))]
+            let controlled = false;
+            let size = viewport(
                 &window,
+                window.inner_size(),
                 1.,
                 #[cfg(all(feature = "developer-tools", target_os = "linux"))]
                 &automation,
-            )?,
-            proxy,
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
-            controlled,
-        )?;
+            )?;
+            Ok((gpu, (size, controlled)))
+        })?;
         window.set_visible(true);
         Ok(Self {
             #[cfg(all(feature = "developer-tools", target_os = "linux"))]
@@ -416,7 +487,7 @@ impl Native {
             pending: false,
             dirty: false,
             tasks: vec![],
-            scroll: vec![],
+            input_phase: InputPhase::Waiting,
             accessibility: false,
             wake: None,
         })
@@ -491,25 +562,52 @@ impl Native {
         self.pending = true;
         self.dirty = false;
         self.wake = None;
-        self.worker
-            .sender
-            .send(Tick {
+        self.send_batch(
+            self.size(physical)?,
+            Some(Tick {
                 vsync,
                 interval,
                 lead,
+                accessibility: self.accessibility,
+            }),
+        )
+    }
+
+    fn size(&self, physical: PhysicalSize<u32>) -> Result<Size> {
+        viewport(
+            &self.window,
+            physical,
+            self.zoom,
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            &self.automation,
+        )
+    }
+
+    fn send_batch(&mut self, size: Size, tick: Option<Tick>) -> Result<()> {
+        self.worker
+            .sender
+            .send(Batch {
+                scroll: self.input_phase.take_scroll(tick.is_some()),
+                tick,
                 #[cfg(all(feature = "developer-tools", target_os = "linux"))]
                 recording: self.automation.recording(),
-                size: viewport(
-                    &self.window,
-                    self.zoom,
-                    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
-                    &self.automation,
-                )?,
+                size,
                 tasks: std::mem::take(&mut self.tasks),
-                scroll: std::mem::take(&mut self.scroll),
-                accessibility: self.accessibility,
             })
             .map_err(|_| "document thread closed".into())
+    }
+
+    fn request_input_redraw(&mut self) -> Result<()> {
+        // The compositor may throttle redraw requests until the next vsync.
+        // Let the document handle input while it would otherwise be idle.
+        if let Some(size) = self.input_phase.ready(&self.tasks) {
+            let physical = self.window.inner_size();
+            if physical.width != 0 && physical.height != 0 && self.size(physical)? == size {
+                self.send_batch(size, None)?;
+            }
+        }
+        self.window.request_redraw();
+        Ok(())
     }
 
     fn present(&mut self, frame: Frame) -> Result<bool> {
@@ -594,7 +692,7 @@ impl Native {
         }
         if shown {
             let before = scene.hit_under(frame.mouse);
-            self.scroll = scene.presented();
+            self.input_phase = InputPhase::Presented(frame.size, scene.presented());
             self.dirty |= before != scene.hit_under(frame.mouse);
         }
         if self.accessibility
@@ -607,8 +705,11 @@ impl Native {
             let deadline = Instant::now() + PERIOD;
             self.wake = Some(self.wake.map_or(deadline, |wake| wake.min(deadline)));
         }
-        if self.dirty || !self.scroll.is_empty() || !self.tasks.is_empty() {
-            self.window.request_redraw();
+        if self.dirty
+            || matches!(&self.input_phase, InputPhase::Presented(_, v) if !v.is_empty())
+            || !self.tasks.is_empty()
+        {
+            self.request_input_redraw()?;
         }
         Ok(shown)
     }
@@ -694,7 +795,9 @@ impl ApplicationHandler<Event> for App {
                     native.tasks.pop();
                 }
                 native.tasks.push(Task::Input(event, Instant::now()));
-                native.window.request_redraw();
+                if let Err(error) = native.request_input_redraw() {
+                    self.fail(events, error);
+                }
             }
             _ => {}
         }
@@ -722,7 +825,9 @@ impl ApplicationHandler<Event> for App {
                     return;
                 }
                 Automation::enqueue(call, &mut native.tasks);
-                native.window.request_redraw();
+                if let Err(error) = native.request_input_redraw() {
+                    self.fail(events, error);
+                }
             }
             Event::Canvas(read, reply) => {
                 let _ = reply.send(read.execute(native.gpu.renderer_mut()));
@@ -868,6 +973,136 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wheel(dy: f64) -> Task {
+        Task::Input(
+            WindowEvent::MouseWheel {
+                device_id: winit::event::DeviceId::dummy(),
+                delta: winit::event::MouseScrollDelta::PixelDelta(
+                    winit::dpi::PhysicalPosition::new(0., -dy),
+                ),
+                phase: winit::event::TouchPhase::Moved,
+            },
+            Instant::now(),
+        )
+    }
+
+    #[test]
+    fn input_waits_for_presentation_and_respects_ordering_barriers() {
+        let size = Size::new(128, 96, 1.).unwrap();
+        let offsets = vec![ScrollOffset {
+            owner: oxreact_types::DocumentId::ROOT.node(oxreact_types::NodeId::new(1, 0).unwrap()),
+            offset: oxreact_types::Point { x: 0., y: 40. },
+            generation: 3,
+        }];
+        let mut phase = InputPhase::Waiting;
+        assert!(phase.ready(&[wheel(10.)]).is_none());
+        phase = InputPhase::Presented(size, offsets.clone());
+        let motion = WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(8., 12.),
+        };
+        assert!(
+            phase
+                .ready(&[Task::Input(motion, Instant::now())])
+                .is_none()
+        );
+        assert!(phase.ready(&[Task::LeaveFullscreen, wheel(10.)]).is_none());
+        assert_eq!(phase.ready(&[wheel(10.)]), Some(size));
+        assert_eq!(phase.take_scroll(false), Some(offsets));
+        assert!(phase.ready(&[wheel(20.)]).is_none());
+        assert_eq!(phase.take_scroll(true), None);
+        assert!(matches!(phase, InputPhase::Waiting));
+    }
+
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[test]
+    fn early_wheel_dispatch_preserves_frame_order_and_cancellation() {
+        thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| -> Result<()> {
+                use oxreact_cli::{
+                    html::compile_html_to_document_bin,
+                    pack::{MimeSpec, PackBuilder},
+                };
+                use std::io::Write;
+                let html = r#"<!doctype html><style>body{margin:0;height:1000px}</style>
+            <script>window.order = [];
+            addEventListener('wheel', e => {
+              e.preventDefault();
+              order.push([e.deltaY, e.isTrusted, e.defaultPrevented]);
+              requestAnimationFrame(() => order.push(e.deltaY));
+            }, {passive:false})</script>"#;
+                let mut builder = PackBuilder::new();
+                builder
+                    .add_entry(
+                        oxreact_types::pack::DOCUMENT_PATH,
+                        MimeSpec::from_mime("application/octet-stream"),
+                        compile_html_to_document_bin(html, "/index.html")
+                            .unwrap()
+                            .bytes,
+                    )
+                    .unwrap();
+                let mut file = tempfile::tempfile().unwrap();
+                file.write_all(&builder.build().unwrap()).unwrap();
+                let size = Size::new(128, 96, 1.)?;
+                let (mut document, mut scene) = Document::open_with(
+                    Arc::new(Pack::open_file(file).map_err(message)?),
+                    size,
+                    |_| panic!("unexpected readback"),
+                    |_| {},
+                )?;
+                let viewport = document.commit()?;
+                scene.adopt(viewport, None)?;
+                let mut phase = InputPhase::Presented(size, scene.presented());
+                let services = std::cell::RefCell::new(Services::default());
+                let sequence = document.doc.bridge().tick().sequence;
+                let batch = Batch {
+                    size,
+                    tasks: vec![wheel(10.)],
+                    recording: true,
+                    tick: None,
+                    scroll: phase.take_scroll(false),
+                };
+                assert!(process_batch(&mut document, batch, &services)?.is_none());
+                assert_eq!(
+                    document.doc.eval("JSON.stringify(order)")?,
+                    "[[10,true,true]]"
+                );
+                assert_eq!(document.doc.bridge().tick().sequence, sequence);
+                let vsync = Instant::now();
+                let batch = Batch {
+                    size,
+                    tasks: vec![wheel(20.)],
+                    recording: true,
+                    tick: Some(Tick {
+                        vsync,
+                        interval: PERIOD,
+                        lead: Duration::from_millis(2),
+                        accessibility: false,
+                    }),
+                    scroll: phase.take_scroll(true),
+                };
+                let frame = process_batch(&mut document, batch, &services)?.unwrap();
+                assert_eq!(frame.tick.sequence, sequence + 1);
+                assert_eq!(frame.tick.vsync, vsync);
+                assert_eq!(frame.samples.len(), 2);
+                assert!(frame.samples[0].dispatched <= vsync);
+                assert!(frame.samples[1].dispatched >= vsync);
+                assert!(frame.samples.iter().all(|s| s.after_tick == sequence));
+                scene.adopt(frame.tick.viewport, None)?;
+                assert!(scene.presented().is_empty());
+                assert_eq!(
+                    document.doc.eval("JSON.stringify(order)")?,
+                    "[[10,true,true],[20,true,true],10,20]"
+                );
+                document.finish(Ok(()))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+    }
 
     #[test]
     fn window_shutdown_cancels_a_synchronous_read_before_joining() {
