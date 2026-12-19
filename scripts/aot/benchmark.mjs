@@ -73,8 +73,8 @@ Key options:
   --lavapipe                   Headless Mesa Lavapipe software Vulkan mode
   --headless                   Headless mode (where supported)
   --headless-rss               Diagnostic headless RSS memory mode (excluded from 416 MiB gate)
-  --pan-hz <N>                 Nested Hyprland refresh rate for pan (default: 180)
-  --typing-hz <N>              Nested Hyprland refresh rate for typing (default: 60)
+  --pan-hz <N>                 Required pan refresh rate in Hz (default: 180)
+  --typing-hz <N>              Required typing refresh rate in Hz (default: 60)
   --interaction-selector <css> Override DOM selector for first-working-interaction
   --interaction-verify-js <js> Override verification JS for first-working-interaction
   --app-dist <path>            App dist dir hashed in environment pin

@@ -219,10 +219,17 @@ jobs:
             "target/dist/oxreact$exe" "target/dist/oxreact-compact$exe" apps/counter/dist \
             target/aot-release/${{ matrix.id }}/installation.json
 
-      - name: Exercise headless control, clean shutdown and sealed app rejection
+      - name: Verify process-tree counters and native display evidence
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
         shell: bash
-        run: node scripts/with-timeout.mjs 200 node --test tests/aot/portable-control.test.mjs
+        run: node scripts/with-timeout.mjs 90 node --test tests/aot/benchmark/portable-rss.test.mjs tests/aot/benchmark/display.test.mjs
+
+      - name: Exercise inherited control, clean shutdown and sealed app rejection
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" != Linux ]; then export OXREACT_TEST_WINDOWED_PIPE=1; fi
+          node scripts/with-timeout.mjs 200 node --test tests/aot/portable-control.test.mjs
 
       - name: Match Linux font metrics for browser comparisons
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.build_cli.outcome == 'success' }}

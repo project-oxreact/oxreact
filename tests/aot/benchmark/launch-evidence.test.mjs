@@ -36,6 +36,7 @@ test("windowed startup forwards adapter constraints and records the actual selec
     const at = args.indexOf("--gpu-adapter");
     if ((at < 0 ? "auto" : args[at + 1]) !== process.env.EXPECTED) process.exit(3);
     if (process.env.SELECTION) console.error(process.env.SELECTION);
+    if (process.env.OXREACT_REPORT_REFRESH) console.error("oxreact-display 60000 mHz");
     console.error("oxreact-runtime presented its first frame");
   `;
   for (const compact of [false, true]) {
@@ -63,6 +64,7 @@ test("windowed startup forwards adapter constraints and records the actual selec
       console.error("unexpected argument --gpu-adapter");
       process.exit(2);
     }
+    if (process.env.OXREACT_REPORT_REFRESH) console.error("oxreact-display 60000 mHz");
     console.error("oxreact-compact presented its first frame");
   `, true);
   const rejected = await runStartupSample({ artifact: oldRuntime, adapter: "hardware", timeoutMs: 3000 });

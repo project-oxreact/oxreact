@@ -58,6 +58,7 @@ if (cacheMarker && process.env.MESA_SHADER_CACHE_DISABLE !== "true") {
   fs.mkdirSync(cacheDir, { recursive: true });
   fs.writeFileSync(cacheMarker, "warm");
 }
+if (process.env.OXREACT_REPORT_REFRESH) console.error("oxreact-display 60000 mHz");
 const sleepMs = isWarm ? ${delayWarmMs} : ${delayColdMs};
 setTimeout(() => {
   if (${JSON.stringify(isV8)}) {

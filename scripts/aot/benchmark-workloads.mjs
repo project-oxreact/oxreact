@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { displayLaunch, nativeRefresh } from "./benchmark-display.mjs";
 import { findLavapipeIcd } from "../lavapipe.mjs";
 import { parseStartupProfile } from "../../tests/excalidraw/src/measure.mjs";
 import { COLD_CACHE_ENV } from "../../tests/excalidraw/src/memory.mjs";
@@ -510,6 +511,8 @@ export async function runStartupSample({
     });
 
     const isCompact = artifact.runtimeKind === "compact";
+    const display = displayLaunch(artifact.runtimeKind, headless || lavapipe);
+    if (display.checkRefresh) childEnv.OXREACT_REPORT_REFRESH = "1";
     const v8OffscreenPath = !isCompact && (headless || lavapipe)
       ? path.join(xdgDataHome, "startup-frame.png")
       : null;
@@ -587,6 +590,14 @@ export async function runStartupSample({
     const selection = /^oxreact-gpu: (?:selected|using fallback) .+? adapter ".*" \((DiscreteGpu|IntegratedGpu|VirtualGpu|Other|Cpu)\)/gm;
     const observedAdapterType = [...res.stderr.matchAll(selection)].at(-1)?.[1] ?? null;
     const invalidReasons = [];
+    let monitorMillihertz = null;
+    if (display.checkRefresh) {
+      try {
+        monitorMillihertz = nativeRefresh(res.stderr);
+      } catch (error) {
+        invalidReasons.push(error.message);
+      }
+    }
     if (observedAdapterType && requestedAdapter && requestedAdapter !== "auto"
         && (observedAdapterType === "Cpu") !== (requestedAdapter === "software")) {
       invalidReasons.push(`requested ${requestedAdapter} adapter but runtime selected ${observedAdapterType}`);
@@ -603,6 +614,7 @@ export async function runStartupSample({
       args,
       requestedAdapter,
       observedAdapterType,
+      monitorMillihertz,
       firstPresentedFrameMs: presented ? Number((firstFrameMs ?? res.wallMs).toFixed(2)) : null,
       processMs: res.wallMs,
       presented,
@@ -795,6 +807,8 @@ export async function runInterleavedStartup({
     : null;
 
   const startupMissing = [...warmupFailures];
+  const modes = new Set(executionLog.map(s => s.monitorMillihertz).filter(hz => hz != null));
+  if (modes.size > 1) startupMissing.push("native monitor refresh changed between startup samples");
   if (baselineSummary.validRuns > 0 && Object.keys(baselineSummary.phaseMediansMs).length === 0) {
     startupMissing.push("baseline runtime did not emit OXREACT_STARTUP_PROFILE CPU/GPU startup stage timings");
   }
@@ -940,6 +954,7 @@ export async function runFirstInteractionSample({
     }
     try {
       const { summary } = await runIsolatedDriver(cmd, {
+        runtimeKind: artifact.runtimeKind,
         runDir,
         hz: 60,
         timeoutMs: timeoutMs + 30_000,
@@ -963,6 +978,7 @@ export async function runFirstInteractionSample({
         binaryPath: artifact.resolvedPath,
         mountReadyMs: summary.mountReadyMs ?? null,
         attempts: summary.attempts ?? [],
+        monitorMillihertz: summary.monitorMillihertz ?? null,
         firstWorkingInteractionMs: summary.valid && reasons.length === 0 ? summary.firstWorkingInteractionMs : null,
         presentation: summary.presentation ?? null,
         peakProcessTreeRssBytes: summary.peakProcessTreeRssBytes ?? null,
@@ -1278,10 +1294,10 @@ export function extractFrameMetricsFromTimeline(timeline, driverSummary = null, 
   };
 }
 
-/** Runs one isolated driver inside nested-hyprland.sh (windowed) or direct (headless). */
+/** Run one driver against a nested Linux display or the native desktop. */
 async function runIsolatedDriver(
   command,
-  { runDir, hz = 60, timeoutMs = 240_000, headless = false, env = {}, requireCpuWeight10000 = false },
+  { runDir, runtimeKind, hz = 60, timeoutMs = 240_000, headless = false, env = {}, requireCpuWeight10000 = false },
 ) {
   fs.mkdirSync(runDir, { recursive: true });
   const summaryPath = path.join(runDir, "summary.json");
@@ -1296,7 +1312,10 @@ async function runIsolatedDriver(
   let cmd;
   let args;
 
-  if (headless) {
+  const display = displayLaunch(runtimeKind, headless);
+  childEnv.OXREACT_CONTROL_STDIO = display.stdio ? "1" : "0";
+  if (display.checkRefresh) childEnv.OXREACT_REPORT_REFRESH = "1";
+  if (display.direct) {
     cmd = command[0];
     args = command.slice(1);
   } else {
@@ -1333,8 +1352,13 @@ async function runIsolatedDriver(
       `driver exited ${res.exitCode} (timedOut=${res.timedOut}) without writing ${summaryPath}:\n${res.stderr.slice(-1500) || res.stdout.slice(-1500)}`,
     );
   }
+  const summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+  if (display.checkRefresh && summary.valid) {
+    const log = fs.readFileSync(path.join(runDir, "runtime.log"), "utf8");
+    summary.monitorMillihertz = nativeRefresh(log, hz);
+  }
   return {
-    summary: JSON.parse(fs.readFileSync(summaryPath, "utf8")),
+    summary,
     timelinePath: path.join(runDir, "timeline.json"),
     driverRes: res,
   };
@@ -1502,6 +1526,7 @@ export async function runInterleavedMemory({
         runDir,
         hz: 60,
         timeoutMs,
+        runtimeKind: artifact.runtimeKind,
         headless: effectiveHeadless,
         env,
         requireCpuWeight10000: !effectiveHeadless,
@@ -1648,7 +1673,7 @@ export async function runInterleavedPan({
   const missingEvidence = [];
 
   if (headless || lavapipe) {
-    missingEvidence.push("1,000-element Excalidraw pan requires windowed hardware presentation in nested Hyprland");
+    missingEvidence.push("1,000-element Excalidraw pan requires windowed hardware presentation");
   }
   missingEvidence.push(...checkSealedHooks(artifacts, roles, "Excalidraw pan"));
   if (missingEvidence.length > 0) {
@@ -1687,7 +1712,7 @@ export async function runInterleavedPan({
     try {
       const { summary, timelinePath } = await driverRunner(
         [process.execPath, PAN_DRIVER_PATH, artifact.resolvedPath, runDir],
-        { runDir, hz: panHz, timeoutMs, headless: false, requireCpuWeight10000: true },
+        { runDir, runtimeKind: artifact.runtimeKind, hz: panHz, timeoutMs, headless: false, requireCpuWeight10000: true },
       );
       const timeline = fs.existsSync(timelinePath) ? JSON.parse(fs.readFileSync(timelinePath, "utf8")) : null;
       const extracted = extractFrameMetricsFromTimeline(timeline, summary, {
@@ -1874,7 +1899,7 @@ export async function runInterleavedTyping({
   const missingEvidence = [];
 
   if (headless || lavapipe) {
-    missingEvidence.push("typing input-to-present latency requires windowed hardware presentation in nested Hyprland at 60 Hz");
+    missingEvidence.push("typing input-to-present latency requires windowed hardware presentation at 60 Hz");
   }
   missingEvidence.push(...checkSealedHooks(artifacts, roles, "typing latency"));
   if (missingEvidence.length > 0) {
@@ -1929,6 +1954,7 @@ export async function runInterleavedTyping({
       try {
         const { summary, timelinePath } = await driverRunner(cmd, {
           runDir,
+          runtimeKind: artifact.runtimeKind,
           hz: typingHz,
           timeoutMs,
           headless: false,
