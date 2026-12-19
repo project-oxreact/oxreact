@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import { parseRuntimeTrace } from "../../../scripts/aot/audit-parse.mjs";
 import { assertProcessTree, finalizeTrace } from "../../../scripts/aot/loads-common.mjs";
 import { parseLoads } from "../../../scripts/aot/loads-linux.mjs";
 import {
@@ -159,7 +160,15 @@ test("Windows capture builder requires module lists for every process and reject
       21: [lib],
     },
   };
-  const trace = buildWindowsTraceFromCapture(capture);
+  for (const command of [[], [""], [root, 42], [root, "a\0b"]]) {
+    assert.throws(() => buildWindowsTraceFromCapture({ ...capture, command }), /command must/);
+  }
+  const command = [root, "", "a b"];
+  const trace = buildWindowsTraceFromCapture({ ...capture, command });
+  assert.deepEqual(trace.collector.command, command);
+  const file = path.join(dir, "trace.json");
+  fs.writeFileSync(file, JSON.stringify(trace));
+  assert.deepEqual(parseRuntimeTrace(file).collector.command, command);
   assert.equal(trace.platform, "windows");
   assert.equal(trace.collector.name, "loads-windows");
   assert.equal(trace.collector.mechanism, "powershell-cim-module-poll");
