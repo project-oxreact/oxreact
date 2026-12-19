@@ -1054,7 +1054,14 @@ impl Raster {
             source: wgpu::ShaderSource::Wgsl(
                 format!(
                     "{}\n{}",
-                    crate::TEXT_COVERAGE_WGSL,
+                    match std::env::var("OXREACT_MAC_UNSMOOTHED").as_deref() {
+                        Ok("identity") => String::from(
+                            "fn text_coverage(coverage: f32, srgb: vec3f) -> f32 { return coverage; }",
+                        ),
+                        Ok("gamma") => crate::TEXT_COVERAGE_WGSL
+                            .replace("text_luma_scale = 0.5", "text_luma_scale = 1.0"),
+                        _ => crate::TEXT_COVERAGE_WGSL.to_owned(),
+                    },
                     include_str!("../../shaders/static.wgsl")
                 )
                 .into(),

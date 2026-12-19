@@ -193,7 +193,8 @@ impl Masks {
         ctx.set_should_subpixel_position_fonts(true);
         ctx.set_should_antialias(true);
         ctx.set_allows_font_smoothing(true);
-        ctx.set_should_smooth_fonts(true);
+        let antialiased = std::env::var_os("OXREACT_MAC_UNSMOOTHED").is_some();
+        ctx.set_should_smooth_fonts(!antialiased);
         ctx.set_font(cg);
         ctx.set_font_size(f64::from(size));
         let pos = CGPoint::new(
@@ -208,6 +209,9 @@ impl Masks {
             .data()
             .chunks_exact(4)
             .map(|p| {
+                if antialiased {
+                    return 255 - p[1];
+                }
                 let light = u32::from(p[1]);
                 255 - ((light * light + 127) / 255) as u8
             })
