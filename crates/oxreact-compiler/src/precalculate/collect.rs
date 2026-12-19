@@ -9,14 +9,14 @@
 //! out writes, escapes, captures and dynamic scope.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
     ArrowFunctionBody, AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern,
     BreakStatement, CallExpression, ContinueStatement, Expression, FormalParameter, Function,
-    FunctionType, IdentifierReference, ModuleDeclaration, Program, SimpleAssignmentTarget,
-    VariableDeclarationKind, VariableDeclarator, WithStatement,
+    FunctionBody, FunctionType, IdentifierReference, ModuleDeclaration, Program,
+    SimpleAssignmentTarget, VariableDeclarationKind, VariableDeclarator, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -91,12 +91,18 @@ pub(super) struct Binding {
     pub poisoned: bool,
     /// The foldable `const` declaration, when the binding is one.
     pub decl: Option<Decl>,
+    /// A `let` or `var` declared once, with an initializer, directly in a
+    /// statement list, and never assigned anywhere else: it behaves as a
+    /// `const` declaration once initialized.
+    pub write_once: Option<Decl>,
     /// Why a `const` declaration cannot be a candidate.
     pub rejected: Option<&'static str>,
     pub written: bool,
     /// Some reference uses the value other than to read a property, or the
     /// binding is exported: an object bound to it may be aliased or mutated.
     pub escaped: bool,
+    /// Declared by an `export` declaration: other modules can read it.
+    pub exported: bool,
     pub refs: u32,
     /// Start offsets of every read, sorted.
     pub ref_starts: Vec<u32>,
@@ -112,6 +118,11 @@ pub(super) struct Binding {
 }
 
 impl Binding {
+    /// The declaration whose initializer is the binding's only value.
+    pub fn constant(&self, write_once: bool) -> Option<Decl> {
+        self.decl.or(self.write_once.filter(|_| write_once))
+    }
+
     /// True when some read of this binding starts inside `span`.
     pub fn read_in(&self, span: Span) -> bool {
         let i = self.ref_starts.partition_point(|&r| r < span.start);
@@ -122,6 +133,14 @@ impl Binding {
     pub fn unique(&self) -> bool {
         !self.poisoned && (self.declarations == 1 || self.kind == Kind::Var)
     }
+}
+
+fn use_strict(body: &FunctionBody<'_>) -> bool {
+    body.directives.iter().any(|d| d.directive == "use strict")
+}
+
+fn arrow_strict(body: &ArrowFunctionBody<'_>) -> bool {
+    matches!(body, ArrowFunctionBody::FunctionBody(b) if use_strict(b))
 }
 
 /// Call sites that pass a literal to one binding, for specialization.
@@ -139,6 +158,15 @@ pub(super) struct Callee {
     pub name: String,
     /// Simple parameters, `None` for patterns, defaults and rest.
     pub params: Vec<Option<BindingId>>,
+    /// The own name of a named function expression, another way to reach
+    /// the function from inside it.
+    pub self_name: Option<BindingId>,
+    /// The function is strict code.
+    pub strict: bool,
+    /// `Ok` when every call of the function is one of the direct calls
+    /// counted in [`Facts::calls`]: nothing else can obtain the function
+    /// object. Otherwise why not.
+    pub closed: Result<(), &'static str>,
 }
 
 #[derive(Debug, Default)]
@@ -162,6 +190,8 @@ pub(super) struct Facts {
     pub calls: HashMap<BindingId, Calls>,
     /// Named functions by the span of their `Function` or arrow.
     pub callees: HashMap<(u32, u32), Callee>,
+    /// Bindings of callees whose every call is a counted direct call.
+    pub closed: HashSet<BindingId>,
     /// Tracked `var` bindings by the span of their owner.
     pub owner_vars: HashMap<(u32, u32), Vec<BindingId>>,
     /// Tracked bindings by the span (owner or block) where they go out of
@@ -263,6 +293,8 @@ struct Site {
 pub(super) struct Collect<'a> {
     stack: Vec<AstKind<'a>>,
     owners: Vec<Span>,
+    /// Strict mode of each enclosing owner.
+    strict: Vec<bool>,
     scopes: Vec<Scope>,
     scope_stack: Vec<usize>,
     atoms: HashMap<String, u32>,
@@ -334,9 +366,11 @@ impl<'a> Collect<'a> {
             region,
             declarations: 1,
             decl: None,
+            write_once: None,
             rejected: None,
             written: false,
             escaped: false,
+            exported: false,
             refs: 0,
             ref_starts: Vec::new(),
             local: None,
@@ -448,6 +482,21 @@ impl<'a> Collect<'a> {
         let dynamic = self.facts.dynamic_scope;
         let module = self.facts.module;
         let program = self.facts.program;
+        for binding in &mut self.facts.bindings {
+            // Script top-level `let` and `var` are shared with every other
+            // script, which may assign them.
+            if binding.written
+                || binding.declarations != 1
+                || binding.poisoned
+                || binding.decl.is_some()
+                || dynamic
+                || binding
+                    .write_once
+                    .is_some_and(|d| d.container == program && !module)
+            {
+                binding.write_once = None;
+            }
+        }
         for b in 0..self.facts.bindings.len() {
             let binding = &self.facts.bindings[b];
             let Some(local) = binding.local else { continue };
@@ -513,6 +562,42 @@ impl<'a> Collect<'a> {
         self.facts
             .callees
             .retain(|_, c| bindings[c.binding].unique() && !bindings[c.binding].written);
+        let module = self.facts.module;
+        let dynamic = self.facts.dynamic_scope;
+        let program = self.facts.program;
+        for callee in self.facts.callees.values_mut() {
+            let binding = &self.facts.bindings[callee.binding];
+            let calls = self.facts.calls.get(&callee.binding).map_or(0, |c| c.total);
+            callee.closed = if !callee.strict {
+                // `g.caller` in a function a sloppy function calls returns
+                // it. No engine exposes a strict function that way.
+                Err("sloppy")
+            } else if !module && binding.region == program {
+                // Other scripts see script top-level declarations.
+                Err("global-binding")
+            } else if dynamic {
+                Err("dynamic-scope")
+            } else if binding.exported {
+                Err("exported")
+            } else if binding.refs != calls {
+                // Some reference is not the callee of a direct call: the
+                // function value can be stored, passed, exported, called
+                // with `new`, `.call` or a tag, or read with `typeof`.
+                Err("escapes")
+            } else if callee
+                .self_name
+                .is_some_and(|n| self.facts.bindings[n].refs > 0)
+            {
+                Err("self-reference")
+            } else if calls == 0 {
+                Err("no-calls")
+            } else {
+                Ok(())
+            };
+            if callee.closed.is_ok() {
+                self.facts.closed.insert(callee.binding);
+            }
+        }
     }
 
     fn param_list(&self, items: &[FormalParameter<'_>], rest: bool) -> Vec<Option<BindingId>> {
@@ -675,6 +760,18 @@ impl<'a> Visit<'a> for Collect<'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         if is_owner(&kind) {
             self.owners.push(kind.span());
+            let outer = self.strict.last().copied().unwrap_or(false);
+            let strict = match kind {
+                AstKind::Program(p) => {
+                    p.source_type.is_module()
+                        || p.directives.iter().any(|d| d.directive == "use strict")
+                }
+                AstKind::Function(f) => outer || f.body.as_ref().is_some_and(|b| use_strict(b)),
+                AstKind::ArrowFunctionExpression(a) => outer || arrow_strict(&a.body),
+                // Class bodies are strict code.
+                _ => true,
+            };
+            self.strict.push(strict);
         }
         self.stack.push(kind);
     }
@@ -683,6 +780,7 @@ impl<'a> Visit<'a> for Collect<'a> {
         self.stack.pop();
         if is_owner(&kind) {
             self.owners.pop();
+            self.strict.pop();
         }
     }
 
@@ -754,6 +852,16 @@ impl<'a> Visit<'a> for Collect<'a> {
             && let Some(id) = &it.id
             && let Some(&binding) = self.declared.get(&id.span.start)
         {
+            if matches!(
+                self.stack.last(),
+                Some(
+                    AstKind::ExportNamedDeclaration(_)
+                        | AstKind::ExportDeclaration(_)
+                        | AstKind::ExportDefaultDeclaration(_)
+                )
+            ) {
+                self.facts.bindings[binding].exported = true;
+            }
             let params = self.param_list(&it.params.items, it.params.rest.is_some());
             self.facts.callees.insert(
                 key(it.span),
@@ -761,6 +869,10 @@ impl<'a> Visit<'a> for Collect<'a> {
                     binding,
                     name: id.name.as_str().to_owned(),
                     params,
+                    self_name: None,
+                    strict: self.strict.last().copied().unwrap_or(false)
+                        || it.body.as_ref().is_some_and(|b| use_strict(b)),
+                    closed: Err("unresolved"),
                 },
             );
         }
@@ -796,6 +908,7 @@ impl<'a> Visit<'a> for Collect<'a> {
         };
         if exported {
             self.facts.bindings[b].escaped = true;
+            self.facts.bindings[b].exported = true;
         }
         match declaration.kind {
             VariableDeclarationKind::Const if it.init.is_some() => {
@@ -814,14 +927,20 @@ impl<'a> Visit<'a> for Collect<'a> {
                     _ => Err("declaration-context"),
                 };
                 if let Some(init) = &it.init {
-                    let params = match init.without_parentheses() {
-                        Expression::FunctionExpression(f) => {
-                            Some(self.param_list(&f.params.items, f.params.rest.is_some()))
-                        }
-                        Expression::ArrowFunctionExpression(f) => {
-                            Some(self.param_list(&f.params.items, f.params.rest.is_some()))
-                        }
-                        _ => None,
+                    let outer = self.strict.last().copied().unwrap_or(false);
+                    let (params, self_name, strict) = match init.without_parentheses() {
+                        Expression::FunctionExpression(f) => (
+                            Some(self.param_list(&f.params.items, f.params.rest.is_some())),
+                            f.id.as_ref()
+                                .and_then(|id| self.declared.get(&id.span.start).copied()),
+                            outer || f.body.as_ref().is_some_and(|b| use_strict(b)),
+                        ),
+                        Expression::ArrowFunctionExpression(f) => (
+                            Some(self.param_list(&f.params.items, f.params.rest.is_some())),
+                            None,
+                            outer || arrow_strict(&f.body),
+                        ),
+                        _ => (None, None, false),
                     };
                     if let Some(params) = params {
                         self.facts.callees.insert(
@@ -830,6 +949,9 @@ impl<'a> Visit<'a> for Collect<'a> {
                                 binding: b,
                                 name: name.to_owned(),
                                 params,
+                                self_name,
+                                strict,
+                                closed: Err("unresolved"),
                             },
                         );
                     }
@@ -867,6 +989,16 @@ impl<'a> Visit<'a> for Collect<'a> {
                     });
                 }
                 let binding = &mut self.facts.bindings[b];
+                if it.init.is_some()
+                    && let Some(k) = parent
+                    && is_container(&k)
+                {
+                    binding.write_once = Some(Decl {
+                        owner,
+                        container: k.span(),
+                        span: it.span,
+                    });
+                }
                 match local {
                     Ok(()) if binding.local_rejected.is_none() => {
                         binding.local = Some(Local {

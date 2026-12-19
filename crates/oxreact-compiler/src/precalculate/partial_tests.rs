@@ -30,6 +30,8 @@ fn everything(source_type: SourceKind) -> Options {
     };
     options.passes.branches = true;
     options.passes.specialize = true;
+    options.passes.closed_calls = true;
+    options.passes.write_once = true;
     options.budget.max_specialization_bytes = 1 << 20;
     options.budget.specialization_min_calls = 1;
     options
@@ -322,12 +324,22 @@ fn dead_branches_are_removed_only_when_asked_and_safe() {
             "const D = 1; if (D) function q() {} else g();",
             "function-declaration",
         ),
-        ("const D = 1; if (D) g();", "no-dead-branch"),
         ("const D = 1; if ([f()]) g(); else h();", "test-effects"),
+        (
+            "const D = 1; if (D) l: g(); else h();",
+            "function-declaration",
+        ),
     ] {
         let report = analyze_with(case, &everything(SourceKind::Script));
         assert_eq!(report.branches[0].keep, Some(why), "{case}");
     }
+    // A known true test with nothing else is unwrapped.
+    let out = rewrite(
+        "const D = 1; if (D) g()\nh()",
+        &everything(SourceKind::Script),
+    )
+    .unwrap();
+    assert_eq!(out.source, "const D = 1; ;g()\nh()");
     // A known test with no dead side left becomes an empty statement.
     let out = rewrite(
         "const D = 0; while (x) if (D) g();",
@@ -357,7 +369,7 @@ fn guarded_specialization_is_bounded_and_measured() {
     let out = rewrite(source, &options).unwrap();
     assert_eq!(
         out.source,
-        "function render(mode, v) {\n  if(mode===\"short\"){if (true) { return v; }\n  return \"long:\" + v;\n\nreturn}if (mode === \"short\") { return v; }\n  return \"long:\" + v;\n}\nrender(\"short\", 1); render(\"short\", 2); render(\"long\", 3);\n"
+        "function render(mode, v) {\n  if(mode===\"short\"){;{ return v; }\n  return \"long:\" + v;\n\nreturn}if (mode === \"short\") { return v; }\n  return \"long:\" + v;\n}\nrender(\"short\", 1); render(\"short\", 2); render(\"long\", 3);\n"
     );
     let s = &out.report.specializations[0];
     assert_eq!(
@@ -492,10 +504,10 @@ fn stress() {
 }
 
 /// Rewrite every program with `options` into `dir` and return the pairs.
-fn rewrite_all(programs: &[PathBuf], options: &Options, dir: &Path) -> (Vec<PathBuf>, [u64; 4]) {
+fn rewrite_all(programs: &[PathBuf], options: &Options, dir: &Path) -> (Vec<PathBuf>, [u64; 5]) {
     std::fs::create_dir_all(dir).unwrap();
     let mut pairs = Vec::new();
-    let mut totals = [0u64; 4];
+    let mut totals = [0u64; 5];
     for path in programs {
         let source = std::fs::read_to_string(path).unwrap();
         let out = rewrite(&source, options).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -504,6 +516,7 @@ fn rewrite_all(programs: &[PathBuf], options: &Options, dir: &Path) -> (Vec<Path
         totals[1] += report.branches.iter().filter(|b| b.rewritable).count() as u64;
         totals[2] += report.specializations.iter().filter(|s| s.applied).count() as u64;
         totals[3] += report.flow.loops_unrolled;
+        totals[4] += report.parameters.len() as u64;
         if options.layout == Layout::Preserve {
             assert_eq!(out.source.len(), source.len(), "{}", path.display());
         }
@@ -597,7 +610,7 @@ fn random_programs_behave_identically_after_every_rewrite() {
         ("everything", everything(SourceKind::Script)),
         ("preserve", preserve),
     ] {
-        let (pairs, [folds, branches, variants, unrolled]) =
+        let (pairs, [folds, branches, variants, unrolled, params]) =
             rewrite_all(&programs, &options, &scratch.path().join(name));
         compare_in_node(node, &pairs);
         // A fold can remove a closure's last read of a binding, so a second
@@ -615,7 +628,7 @@ fn random_programs_behave_identically_after_every_rewrite() {
             .collect();
         compare_in_node(node, &pairs);
         eprintln!(
-            "{name}: {} programs, {folds} folds, {branches} branches, {variants} variants, {unrolled} loops unrolled",
+            "{name}: {} programs, {folds} folds, {branches} branches, {variants} variants, {unrolled} loops unrolled, {params} parameters",
             programs.len()
         );
         // The programs exercise every transformation.
