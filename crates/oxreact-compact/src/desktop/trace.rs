@@ -239,11 +239,7 @@ impl Trace {
                 return Ok(Value::Null);
             }
             Step::A11y(true) => {
-                let tree = self.document.doc.bridge().accessibility()?;
-                return Ok(Value::Array(tree.nodes.iter().map(|(id, node)| json!({
-                    "role":format!("{:?}",node.role()), "name":node.label().unwrap_or_default(),
-                    "focused":Some(*id) == tree.focus, "value":node.value(),
-                })).collect()));
+                return Ok(super::accessibility::dump(&self.document)?["nodes"].take());
             }
             Step::A11y(false) => return Err("expected { \"a11y\": true }".into()),
         }

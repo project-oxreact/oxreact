@@ -55,6 +55,19 @@ impl PackBuilder {
         Self::default()
     }
 
+    pub(crate) fn contents(&self, path: &str) -> Option<&[u8]> {
+        self.entries.get(path).map(|(_, bytes)| bytes.as_slice())
+    }
+
+    pub(crate) fn replace_contents(&mut self, path: &str, data: Vec<u8>) -> Result<(), CliError> {
+        let (_, bytes) = self
+            .entries
+            .get_mut(path)
+            .ok_or_else(|| CliError::PackValidation(format!("missing compiler input {path}")))?;
+        *bytes = data;
+        Ok(())
+    }
+
     /// Inserts an entry at a canonical pack path (e.g. `"/assets/app.js"`).
     ///
     /// Rejects invalid paths and duplicates.
@@ -992,6 +1005,11 @@ pub(crate) fn resolved_output(path: &Path) -> Result<PathBuf, CliError> {
             resolved.pop();
         } else {
             resolved.push(component);
+            // A Windows drive or UNC prefix by itself is not a directory.
+            // Resolve the root once the separator is present as well.
+            if matches!(component, std::path::Component::Prefix(_)) {
+                continue;
+            }
             match fs::canonicalize(&resolved) {
                 Ok(path) => resolved = path,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1158,4 +1176,13 @@ mod updater_tests {
             assert!(matches!(result, Err(CliError::Usage(_))));
         }
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn resolves_verbatim_drive_with_missing_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let output = root.join("new").join("counter.exe");
+    assert_eq!(resolved_output(&output).unwrap(), output);
 }

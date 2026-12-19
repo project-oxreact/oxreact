@@ -34,8 +34,25 @@ import { runFlow } from "../../tests/excalidraw/src/flow/steps.mjs";
 import { tinyPngBase64 } from "../../tests/excalidraw/src/fixtures.mjs";
 import { SCREENSHOT_TOLERANCE as EXCALIDRAW_SCREENSHOT_TOLERANCE, renderNativeScenes } from "../../tests/excalidraw/src/scenes.mjs";
 import { REACT_VERSIONS, reactCheckout, readInventory } from "../../tests/react-dom/versions.mjs";
+import { WPT_REVISION } from "../../tests/wpt/lanes.mjs";
+import {
+  SUBSETS as WPT_UI_SUBSETS,
+  casesFor as wptUiCasesFor,
+  loadCases as loadWptUiCases,
+  loadExpected as loadWptUiExpected,
+  runUiWpt,
+} from "../../tests/wpt/ui/run.mjs";
 import { inspectPackAotMetadata, sha256File } from "./matrix-pack.mjs";
-import { REPO_ROOT, buildHarnessEnv, runCommand } from "./matrix-runtime.mjs";
+import {
+  COMPACT_ABI_MARKER_PREFIX,
+  COMPACT_DEV_MARKER,
+  COMPACT_SEALED_MARKER,
+  REPO_ROOT,
+  V8_BINARY_MARKERS,
+  buildHarnessEnv,
+  runCommand,
+  scanBinaryMarkers,
+} from "./matrix-runtime.mjs";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const EXCALIDRAW_V0181_COMMIT = "a2ec2889babf7d2295469c6d90ebe77fae57df84";
@@ -134,16 +151,53 @@ export async function runReactInventoryLane({
   reactVersions = Object.keys(REACT_VERSIONS),
   executeReact = true,
   executeRuntimeLane = false,
+  runtimeAll = false,
   timeoutMs = 300_000,
 }) {
   const laneOut = path.join(outDir, "react-inventory");
   fs.mkdirSync(laneOut, { recursive: true });
+  const expectedAllVersions = Object.keys(REACT_VERSIONS);
+  const partialSelection =
+    reactVersions.length < expectedAllVersions.length ||
+    expectedAllVersions.some((v) => !reactVersions.includes(v));
+
+  if (reactVersions.length === 0) {
+    const zeroSummary = {
+      lane: "react-inventory",
+      status: "failing",
+      partialSelection: true,
+      zeroCaseFailure: true,
+      versionsRequested: [],
+      inventoryTotals: { versions: 0, passingCases: 0, excludedCases: 0, totalCases: 0 },
+      exceptions: [],
+      firstDivergence: {
+        lane: "react-inventory",
+        operation: "zero-case-guard",
+        engineVersion: runtimeVerification.engineVersion,
+        reason: "No React versions selected for react-inventory lane",
+      },
+      versions: [],
+    };
+    writeJson(path.join(laneOut, "summary.json"), zeroSummary);
+    return zeroSummary;
+  }
+
   const results = [];
   const exceptions = [];
   let firstDivergence = null;
+  const v8ArchivePath = path.join(REPO_ROOT, "target/debug/gn_out/obj/librusty_v8.a");
+  const hasLocalV8Archive = fs.existsSync(v8ArchivePath);
 
   for (const version of reactVersions) {
     const inv = summarizeReactInventoryFile(version);
+    const rawInventory = readInventory(version);
+    const runtimeResultsFile = path.join(
+      REPO_ROOT,
+      "tests/react-dom/runtime",
+      REACT_VERSIONS[version].inventory.replace(/^cases/, "results"),
+    );
+    const runtimeExpectedDoc = fs.existsSync(runtimeResultsFile) ? readJson(runtimeResultsFile) : null;
+
     exceptions.push({
       reactVersion: version,
       nodeLaneExcluded: inv.excluded,
@@ -173,29 +227,85 @@ export async function runReactInventoryLane({
         );
         let jestSummary = null;
         let firstFail = null;
+        const missingPassingCases = [];
+        const duplicatePassingCases = [];
+        const unexpectedPassingCases = [];
+        let reportParseError = null;
+
         if (fs.existsSync(reportFile)) {
-          const json = readJson(reportFile);
-          jestSummary = {
-            numTotalTests: json.numTotalTests,
-            numPassedTests: json.numPassedTests,
-            numFailedTests: json.numFailedTests,
-            numPendingTests: json.numPendingTests,
-          };
-          for (const suite of json.testResults ?? []) {
-            for (const assertion of suite.assertionResults ?? []) {
-              if (assertion.status === "failed") {
-                firstFail = {
-                  suite: path.basename(suite.name),
-                  test: assertion.fullName,
-                  message: (assertion.failureMessages?.[0] ?? "failed").split("\n").slice(0, 6).join("\n"),
-                };
-                break;
+          try {
+            const json = readJson(reportFile);
+            jestSummary = {
+              numTotalTests: json.numTotalTests ?? 0,
+              numPassedTests: json.numPassedTests ?? 0,
+              numFailedTests: json.numFailedTests ?? 0,
+              numPendingTests: json.numPendingTests ?? 0,
+              numTodoTests: json.numTodoTests ?? 0,
+            };
+            const suiteMap = new Map();
+            for (const suite of json.testResults ?? []) {
+              const base = path.basename(suite.name);
+              suiteMap.set(base, suite);
+              for (const assertion of suite.assertionResults ?? []) {
+                if (assertion.status === "failed" && !firstFail) {
+                  firstFail = {
+                    suite: base,
+                    test: assertion.fullName,
+                    message: (assertion.failureMessages?.[0] ?? "failed").split("\n").slice(0, 6).join("\n"),
+                  };
+                }
               }
             }
-            if (firstFail) break;
+            for (const [suiteFile, suiteInfo] of Object.entries(rawInventory.suites)) {
+              const suite = suiteMap.get(suiteFile);
+              const expectedCounts = new Map();
+              for (const name of suiteInfo.passing) {
+                expectedCounts.set(name, (expectedCounts.get(name) ?? 0) + 1);
+              }
+              const actualCounts = new Map();
+              for (const a of suite?.assertionResults ?? []) {
+                if (a.status === "passed") {
+                  actualCounts.set(a.fullName, (actualCounts.get(a.fullName) ?? 0) + 1);
+                }
+              }
+              for (const [name, expCount] of expectedCounts.entries()) {
+                const actCount = actualCounts.get(name) ?? 0;
+                if (actCount < expCount) {
+                  for (let k = 0; k < expCount - actCount; k++) {
+                    missingPassingCases.push(`${suiteFile}::${name}`);
+                  }
+                } else if (actCount > expCount) {
+                  for (let k = 0; k < actCount - expCount; k++) {
+                    duplicatePassingCases.push(`${suiteFile}::${name}`);
+                  }
+                }
+              }
+              for (const [name, actCount] of actualCounts.entries()) {
+                if (!expectedCounts.has(name)) {
+                  for (let k = 0; k < actCount; k++) {
+                    unexpectedPassingCases.push(`${suiteFile}::${name}`);
+                  }
+                }
+              }
+            }
+          } catch (err) {
+            reportParseError = `Invalid Jest JSON report: ${err.message}`;
           }
+        } else {
+          reportParseError = `Jest JSON report was not written at ${reportFile}`;
         }
-        const ok = runRes.code === 0 && !runRes.timedOut && (!jestSummary || jestSummary.numPassedTests === inv.passing);
+
+        const exactInventoryMatch =
+          !reportParseError &&
+          jestSummary !== null &&
+          inv.passing > 0 &&
+          jestSummary.numPassedTests === inv.passing &&
+          jestSummary.numFailedTests === 0 &&
+          missingPassingCases.length === 0 &&
+          duplicatePassingCases.length === 0 &&
+          unexpectedPassingCases.length === 0;
+
+        const ok = runRes.code === 0 && !runRes.timedOut && exactInventoryMatch;
         nodeLane = {
           status: ok ? "passing" : "failing",
           executed: true,
@@ -204,14 +314,33 @@ export async function runReactInventoryLane({
           durationMs: runRes.durationMs,
           reportFile,
           jestSummary,
+          exactInventoryMatch,
+          missingPassingCases: missingPassingCases.slice(0, 20),
+          missingPassingCount: missingPassingCases.length,
+          duplicatePassingCount: duplicatePassingCases.length,
+          unexpectedPassingCount: unexpectedPassingCases.length,
+          reportParseError,
           firstFailure: firstFail,
         };
         if (!ok && !firstDivergence) {
+          const mismatchReason = reportParseError
+            ? reportParseError
+            : missingPassingCases.length > 0
+              ? `Missing/skipped expected passing case: ${missingPassingCases[0]} (${missingPassingCases.length} missing)`
+              : duplicatePassingCases.length > 0
+                ? `Duplicate passing case: ${duplicatePassingCases[0]}`
+                : unexpectedPassingCases.length > 0
+                  ? `Unexpected passing case outside inventory: ${unexpectedPassingCases[0]}`
+                  : firstFail?.message ?? (runRes.stderr || runRes.stdout || `exit ${runRes.code}`).trim().slice(0, 400);
           firstDivergence = {
             lane: "react-inventory",
-            operation: firstFail ? `React ${version} / ${firstFail.suite} :: ${firstFail.test}` : `React ${version} node lane`,
+            operation: firstFail
+              ? `React ${version} / ${firstFail.suite} :: ${firstFail.test}`
+              : missingPassingCases[0]
+                ? `React ${version} / ${missingPassingCases[0]}`
+                : `React ${version} node lane`,
             engineVersion: runtimeVerification.engineVersion,
-            reason: firstFail?.message ?? (runRes.stderr || runRes.stdout || `exit ${runRes.code}`).trim().slice(0, 400),
+            reason: mismatchReason,
           };
         }
       }
@@ -227,27 +356,146 @@ export async function runReactInventoryLane({
           reason: `Pinned React v${version} checkout not prepared at ${path.relative(REPO_ROOT, checkout)}`,
         };
       } else {
-        const runRes = await runCommand(
-          process.execPath,
-          [path.join(REPO_ROOT, "tests/react-dom/runtime/run.mjs"), "--react", version, ...(compact ? ["--compact"] : [])],
-          { timeoutMs: Math.max(timeoutMs, 600_000), env: { ...process.env, CARGO_BUILD_JOBS: "2" } },
+        const runtimeArgs = [
+          path.join(REPO_ROOT, "tests/react-dom/runtime/run.mjs"),
+          "--react",
+          version,
+          ...(compact ? ["--compact"] : []),
+          ...(runtimeAll ? ["--all"] : []),
+        ];
+        const runtimeEnv = {
+          ...process.env,
+          CARGO_BUILD_JOBS: "2",
+          ...(hasLocalV8Archive && !process.env.RUSTY_V8_ARCHIVE ? { RUSTY_V8_ARCHIVE: v8ArchivePath } : {}),
+        };
+        const runRes = await runCommand(process.execPath, runtimeArgs, {
+          timeoutMs: Math.max(timeoutMs, 600_000),
+          env: runtimeEnv,
+        });
+
+        const upstreamReportPath = path.join(
+          REPO_ROOT,
+          compact ? "target/aot/react-dom-runtime" : "target/react-dom-runtime",
+          version,
+          "report.json",
         );
-        const ok = runRes.code === 0 && !runRes.timedOut;
+        const copiedReportPath = path.join(laneOut, `runtime-${version}.json`);
+        let rtReport = null;
+        let rtValidationError = null;
+        const regressionsVsReference = [];
+        const unexpectedPasses = [];
+        const missingCases = [];
+        const duplicateCases = [];
+        let firstRtFail = null;
+
+        if (fs.existsSync(upstreamReportPath)) {
+          try {
+            fs.copyFileSync(upstreamReportPath, copiedReportPath);
+            rtReport = readJson(copiedReportPath);
+          } catch (err) {
+            rtValidationError = `Failed reading runtime report (${upstreamReportPath}): ${err.message}`;
+          }
+        } else {
+          const tail = (runRes.stderr || runRes.stdout || "").trim().slice(-500);
+          rtValidationError = `Runtime lane report not found at ${path.relative(REPO_ROOT, upstreamReportPath)}${tail ? ` (exit ${runRes.code}: ${tail})` : ""}`;
+        }
+
+        if (rtReport) {
+          if (compact && rtReport.engine?.engine !== "quickjs-ng") {
+            rtValidationError = `Compact runtime lane missing quickjs-ng engine identity (got ${JSON.stringify(rtReport.engine?.engine ?? null)})`;
+          }
+          const cases = Array.isArray(rtReport.cases) ? rtReport.cases : [];
+          const expectedTotal = runtimeAll ? inv.total : (runtimeExpectedDoc?.cases?.length ?? inv.excluded);
+          if (cases.length === 0 || (rtReport.summary?.total ?? 0) === 0) {
+            rtValidationError ??= "Zero-case false-success guard: runtime lane executed 0 cases";
+          }
+          const seen = new Map();
+          for (const c of cases) {
+            const key = `${c.suite}\0${c.name}`;
+            if (seen.has(key)) duplicateCases.push(`${c.suite}::${c.name}`);
+            seen.set(key, c);
+            if (c.status !== "pass" && c.status !== "fail") {
+              rtValidationError ??= `Unexpected case status ${JSON.stringify(c.status)} for ${c.suite}::${c.name}`;
+            }
+            if (c.status === "fail" && !firstRtFail) {
+              firstRtFail = { suite: c.suite, name: c.name, reason: c.reason ?? "failed" };
+            }
+          }
+          if (!runtimeAll && runtimeExpectedDoc?.cases) {
+            for (const exp of runtimeExpectedDoc.cases) {
+              const key = `${exp.suite}\0${exp.name}`;
+              const act = seen.get(key);
+              if (!act) {
+                missingCases.push(`${exp.suite}::${exp.name}`);
+              } else if (exp.status === "pass" && act.status !== "pass") {
+                regressionsVsReference.push({
+                  suite: exp.suite,
+                  name: exp.name,
+                  expected: exp.status,
+                  actual: act.status,
+                  reason: act.reason ?? null,
+                });
+              } else if (exp.status !== "pass" && act.status === "pass") {
+                unexpectedPasses.push({
+                  suite: exp.suite,
+                  name: exp.name,
+                  expected: exp.status,
+                  actual: act.status,
+                });
+              }
+            }
+          }
+          if (cases.length !== expectedTotal) {
+            rtValidationError ??= `Case count mismatch: executed ${cases.length}, expected ${expectedTotal}`;
+          }
+          if (duplicateCases.length > 0) {
+            rtValidationError ??= `Duplicate runtime cases detected: ${duplicateCases[0]} (${duplicateCases.length})`;
+          }
+          if (missingCases.length > 0) {
+            rtValidationError ??= `Missing/skipped runtime cases detected: ${missingCases[0]} (${missingCases.length})`;
+          }
+        }
+
+        const ok =
+          runRes.code === 0 &&
+          !runRes.timedOut &&
+          rtReport !== null &&
+          !rtValidationError &&
+          regressionsVsReference.length === 0 &&
+          missingCases.length === 0 &&
+          duplicateCases.length === 0;
+
         runtimeLane = {
-          engine: compact ? "quickjs-ng" : "v8",
-          execution: "document-source",
+          engine: compact ? (rtReport?.engine?.engine ?? "quickjs-ng") : "v8",
+          engineDetail: rtReport?.engine ?? null,
+          execution: runtimeAll ? "document-source-all" : "document-source",
           status: ok ? "passing" : "failing",
           executed: true,
           exitCode: runRes.code,
           timedOut: runRes.timedOut,
           durationMs: runRes.durationMs,
+          reportFile: fs.existsSync(copiedReportPath) ? copiedReportPath : null,
+          summary: rtReport?.summary ?? null,
+          regressionsVsReference,
+          unexpectedPasses,
+          missingCases: missingCases.slice(0, 20),
+          missingCaseCount: missingCases.length,
+          duplicateCaseCount: duplicateCases.length,
+          validationError: rtValidationError,
+          firstFailure: regressionsVsReference[0] ?? firstRtFail,
         };
         if (!ok && !firstDivergence) {
+          const firstReg = regressionsVsReference[0];
           firstDivergence = {
             lane: "react-inventory",
-            operation: `React ${version} runtime lane`,
+            operation: firstReg
+              ? `React ${version} runtime / ${firstReg.suite} :: ${firstReg.name}`
+              : `React ${version} runtime lane`,
             engineVersion: runtimeVerification.engineVersion,
-            reason: (runRes.stderr || runRes.stdout || `exit ${runRes.code}`).trim().slice(0, 400),
+            reason:
+              rtValidationError ??
+              firstReg?.reason ??
+              (runRes.stderr || runRes.stdout || `exit ${runRes.code}`).trim().slice(0, 400),
           };
         }
       }
@@ -267,6 +515,7 @@ export async function runReactInventoryLane({
   const summary = {
     lane: "react-inventory",
     status,
+    partialSelection,
     versionsRequested: reactVersions,
     inventoryTotals: {
       versions: results.length,
@@ -285,11 +534,47 @@ export async function runReactInventoryLane({
 /**
  * Lane 2a: WPT DOM subset (tests/wpt/run.mjs, Node oxreact-dom realm).
  * Uses `--experimental-vm-modules` in a subprocess and isolates output to `outDir`.
+ * Guards against zero-case false success, missing files, and duplicate file entries.
  */
 export async function runWptDomLane({ outDir, runtimeVerification, filter = null, timeoutMs = 120_000 }) {
   const laneOut = path.join(outDir, "wpt-dom");
   fs.mkdirSync(laneOut, { recursive: true });
   const reportFile = path.join(laneOut, "report.json");
+  const allDomCases = readJson(path.join(REPO_ROOT, "tests/wpt/cases.json"));
+  const expectedFiles = filter ? allDomCases.filter((f) => f.includes(filter)) : allDomCases;
+  const partialFilter = Boolean(filter);
+
+  if (expectedFiles.length === 0) {
+    return {
+      lane: "wpt-dom",
+      status: "failing",
+      revision: WPT_REVISION,
+      filter,
+      partialFilter,
+      zeroCaseFailure: true,
+      expectedFiles: 0,
+      totalFiles: 0,
+      totalSubtests: 0,
+      passed: 0,
+      failed: 0,
+      passRate: 0,
+      requiredPassRate: 0.95,
+      missingFiles: [],
+      duplicateFiles: [],
+      expectedFailureCount: 0,
+      unexpectedFailureCount: 0,
+      exceptions: [],
+      durationMs: 0,
+      reportFile,
+      firstDivergence: {
+        lane: "wpt-dom",
+        operation: "zero-case-guard",
+        engineVersion: runtimeVerification.engineVersion,
+        reason: `WPT DOM filter ${JSON.stringify(filter)} matched 0 cases (refusing false pass)`,
+      },
+    };
+  }
+
   const args = [
     "--experimental-vm-modules",
     path.join(REPO_ROOT, "tests/wpt/run.mjs"),
@@ -302,6 +587,17 @@ export async function runWptDomLane({ outDir, runtimeVerification, filter = null
   let report = null;
   if (fs.existsSync(reportFile)) report = readJson(reportFile);
 
+  const seenFiles = new Set();
+  const duplicateFiles = [];
+  for (const entry of report?.files ?? []) {
+    if (seenFiles.has(entry.file)) duplicateFiles.push(entry.file);
+    seenFiles.add(entry.file);
+  }
+  const missingFiles = Array.isArray(report?.files)
+    ? expectedFiles.filter((f) => !seenFiles.has(f))
+    : [];
+  const zeroCaseFailure =
+    !report || (report.totalFiles ?? 0) === 0 || (report.totalSubtests ?? 0) === 0;
   const unexpectedFailures = (report?.failures ?? []).filter((f) => !f.missingFeature);
   const expectedFailures = (report?.failures ?? []).filter((f) => Boolean(f.missingFeature));
   const passRate = report?.passRate ?? 0;
@@ -309,32 +605,54 @@ export async function runWptDomLane({ outDir, runtimeVerification, filter = null
   const ok =
     res.code === 0 &&
     !res.timedOut &&
-    report !== null &&
+    !zeroCaseFailure &&
+    missingFiles.length === 0 &&
+    duplicateFiles.length === 0 &&
+    report.totalFiles === expectedFiles.length &&
     unexpectedFailures.length === 0 &&
     passRate >= requiredPassRate;
 
   let firstDivergence = null;
   if (!ok) {
     const first = unexpectedFailures[0] ?? report?.failures?.[0];
+    let operation = first ? `${first.file} :: ${first.subtest}` : "wpt-dom runner";
+    let reason = first?.message ?? (res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 400);
+    if (zeroCaseFailure) {
+      operation = "zero-case-guard";
+      reason = `WPT DOM executed ${report?.totalFiles ?? 0} files / ${report?.totalSubtests ?? 0} subtests (expected ${expectedFiles.length} files)`;
+    } else if (missingFiles.length > 0) {
+      operation = `missing-file:${missingFiles[0]}`;
+      reason = `WPT DOM skipped ${missingFiles.length} expected file(s), first: ${missingFiles[0]}`;
+    } else if (duplicateFiles.length > 0) {
+      operation = `duplicate-file:${duplicateFiles[0]}`;
+      reason = `WPT DOM reported duplicate file entry: ${duplicateFiles[0]}`;
+    }
     firstDivergence = {
       lane: "wpt-dom",
-      operation: first ? `${first.file} :: ${first.subtest}` : "wpt-dom runner",
+      operation,
       engineVersion: runtimeVerification.engineVersion,
-      reason: first?.message ?? (res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 400),
+      reason,
     };
   }
 
   return {
     lane: "wpt-dom",
     status: ok ? "passing" : "failing",
-    revision: report?.revision ?? null,
+    revision: report?.revision ?? WPT_REVISION,
     filter,
+    partialFilter,
+    zeroCaseFailure,
+    expectedFiles: expectedFiles.length,
     totalFiles: report?.totalFiles ?? 0,
     totalSubtests: report?.totalSubtests ?? 0,
     passed: report?.passed ?? 0,
     failed: report?.failed ?? 0,
     passRate,
     requiredPassRate,
+    missingFiles: missingFiles.slice(0, 20),
+    missingFileCount: missingFiles.length,
+    duplicateFiles: duplicateFiles.slice(0, 20),
+    duplicateFileCount: duplicateFiles.length,
     expectedFailureCount: expectedFailures.length,
     unexpectedFailureCount: unexpectedFailures.length,
     exceptions: expectedFailures.map((f) => ({
@@ -349,7 +667,308 @@ export async function runWptDomLane({ outDir, runtimeVerification, filter = null
 }
 
 /**
+ * Deterministically plans disjoint WPT UI execution shards per subset.
+ * Preserves exact case IDs including `?query` parameters so every case runs
+ * exactly once and large subsets never hit monolithic process timeouts.
+ */
+export function planWptUiShards(
+  inventory,
+  engine,
+  { subset = null, subsets = null, filter = null, shardSize = 35 } = {},
+) {
+  const effectiveShardSize = Math.max(1, Math.floor(Number(shardSize) || 35));
+  let selectedSubsets;
+  if (subset) {
+    if (!WPT_UI_SUBSETS.includes(subset)) {
+      throw new Error(`Unknown WPT UI subset ${JSON.stringify(subset)}; expected one of: ${WPT_UI_SUBSETS.join(", ")}`);
+    }
+    selectedSubsets = [subset];
+  } else if (Array.isArray(subsets) && subsets.length > 0) {
+    for (const s of subsets) {
+      if (!WPT_UI_SUBSETS.includes(s)) {
+        throw new Error(`Unknown WPT UI subset ${JSON.stringify(s)}; expected one of: ${WPT_UI_SUBSETS.join(", ")}`);
+      }
+    }
+    const wanted = new Set(subsets);
+    selectedSubsets = WPT_UI_SUBSETS.filter((s) => wanted.has(s));
+  } else {
+    selectedSubsets = [...WPT_UI_SUBSETS];
+  }
+
+  const shards = [];
+  const expectedIds = [];
+  const seenExpected = new Set();
+  const duplicatePlannedIds = [];
+
+  for (const name of selectedSubsets) {
+    const ids = wptUiCasesFor(inventory, engine, { subset: name, filter });
+    for (const id of ids) {
+      if (seenExpected.has(id)) duplicatePlannedIds.push(id);
+      seenExpected.add(id);
+      expectedIds.push(id);
+    }
+    if (ids.length === 0) continue;
+    const shardCount = Math.ceil(ids.length / effectiveShardSize);
+    for (let idx = 0; idx < shardCount; idx++) {
+      const chunk = ids.slice(idx * effectiveShardSize, (idx + 1) * effectiveShardSize);
+      shards.push({
+        id: `${name}-shard-${idx + 1}-of-${shardCount}`,
+        subset: name,
+        shardIndex: idx,
+        shardCount,
+        cases: chunk,
+      });
+    }
+  }
+
+  return {
+    engine,
+    subsetNames: selectedSubsets,
+    shardSize: effectiveShardSize,
+    expectedIds,
+    duplicatePlannedIds,
+    shards,
+  };
+}
+
+/**
+ * Strictly merges WPT UI shard reports by exact unique case ID (including `?query`).
+ * Fails closed on zero cases, missing/skipped cases, duplicate cases, unexpected cases,
+ * timed-out or errored shards, failing cases, or stale expected failures.
+ */
+export function mergeWptUiShards({
+  engine,
+  expectedIds,
+  shardReports,
+  inventory = null,
+  subsetNames = WPT_UI_SUBSETS,
+  engineVersion = null,
+}) {
+  const expectedSet = new Set(expectedIds);
+  const seenById = new Map();
+  const duplicateCaseIds = [];
+  const unexpectedCaseIds = [];
+  const timedOutShards = [];
+  const erroredShards = [];
+  const staleSet = new Set();
+  let blockedReason = null;
+  let revision = WPT_REVISION;
+
+  const shardSummaries = [];
+  for (const entry of shardReports) {
+    const shard = entry.shard;
+    const rep = entry.report ?? null;
+    if (rep?.revision) revision = rep.revision;
+    if (entry.timedOut) timedOutShards.push(shard.id);
+    if (rep?.status === "blocked" && !blockedReason) {
+      blockedReason = rep.reason ?? `Shard ${shard.id} blocked`;
+    }
+    if (!rep) {
+      erroredShards.push({
+        shard: shard.id,
+        subset: shard.subset,
+        timedOut: Boolean(entry.timedOut),
+        exitCode: entry.exitCode ?? null,
+        error: entry.error ?? "missing shard report",
+      });
+    } else {
+      for (const c of rep.cases ?? []) {
+        if (seenById.has(c.file)) {
+          duplicateCaseIds.push(c.file);
+        } else {
+          seenById.set(c.file, c);
+        }
+        if (!expectedSet.has(c.file)) {
+          unexpectedCaseIds.push(c.file);
+        }
+      }
+      for (const st of rep.stale ?? []) {
+        staleSet.add(st);
+      }
+    }
+    shardSummaries.push({
+      id: shard.id,
+      subset: shard.subset,
+      plannedCases: shard.cases.length,
+      executedCases: rep?.cases?.length ?? 0,
+      passedCases: rep?.passed ?? 0,
+      failedCases: rep?.failed ?? (rep ? 0 : shard.cases.length),
+      subtestsTotal: rep?.subtestsTotal ?? 0,
+      subtestsPassed: rep?.subtestsPassed ?? 0,
+      status: entry.timedOut
+        ? "timeout"
+        : !rep
+          ? "error"
+          : rep.status ?? (rep.failed > 0 || (rep.stale?.length ?? 0) > 0 ? "failing" : "passing"),
+      timedOut: Boolean(entry.timedOut),
+      exitCode: entry.exitCode ?? null,
+      durationMs: entry.durationMs ?? 0,
+      reportFile: entry.reportFile ?? null,
+    });
+  }
+
+  const orderedCases = [];
+  const missingCaseIds = [];
+  for (const id of expectedIds) {
+    if (seenById.has(id)) {
+      orderedCases.push(seenById.get(id));
+    } else {
+      missingCaseIds.push(id);
+    }
+  }
+  for (const [id, c] of seenById.entries()) {
+    if (!expectedSet.has(id)) orderedCases.push(c);
+  }
+
+  const stale = [...staleSet].sort();
+  const passed = orderedCases.filter((c) => c.pass).length;
+  const failed = orderedCases.filter((c) => !c.pass).length;
+  const subtestsTotal = orderedCases.reduce((s, c) => s + (c.subtestsTotal ?? 0), 0);
+  const subtestsPassed = orderedCases.reduce((s, c) => s + (c.subtestsPassed ?? 0), 0);
+  const zeroCaseFailure = expectedIds.length === 0 || orderedCases.length === 0 || subtestsTotal === 0;
+
+  const subsetCaseSets = new Map();
+  for (const name of WPT_UI_SUBSETS) {
+    if (inventory) {
+      subsetCaseSets.set(name, new Set(wptUiCasesFor(inventory, engine, { subset: name })));
+    } else {
+      const fromShards = shardReports
+        .filter((e) => e.shard.subset === name)
+        .flatMap((e) => e.shard.cases);
+      subsetCaseSets.set(name, new Set(fromShards));
+    }
+  }
+  const bySubset = Object.fromEntries(
+    WPT_UI_SUBSETS.map((name) => {
+      const subsetSet = subsetCaseSets.get(name) ?? new Set();
+      const expectedInSubset = expectedIds.filter((id) => subsetSet.has(id)).length;
+      const mine = orderedCases.filter((c) => subsetSet.has(c.file));
+      return [
+        name,
+        {
+          expectedFiles: expectedInSubset,
+          files: mine.length,
+          passed: mine.filter((c) => c.pass).length,
+          failed: mine.filter((c) => !c.pass).length,
+          missing: Math.max(0, expectedInSubset - mine.length),
+          subtestsTotal: mine.reduce((s, c) => s + (c.subtestsTotal ?? 0), 0),
+          subtestsPassed: mine.reduce((s, c) => s + (c.subtestsPassed ?? 0), 0),
+        },
+      ];
+    }),
+  );
+
+  const hasFailures =
+    zeroCaseFailure ||
+    failed > 0 ||
+    stale.length > 0 ||
+    missingCaseIds.length > 0 ||
+    duplicateCaseIds.length > 0 ||
+    unexpectedCaseIds.length > 0 ||
+    timedOutShards.length > 0 ||
+    erroredShards.length > 0;
+
+  const status = blockedReason && !hasFailures ? "blocked" : hasFailures ? "failing" : "passing";
+
+  let firstDivergence = null;
+  if (status !== "passing") {
+    if (blockedReason && !hasFailures) {
+      firstDivergence = {
+        lane: "wpt-ui",
+        operation: "wpt-ui-blocked",
+        engineVersion,
+        reason: blockedReason,
+      };
+    } else if (zeroCaseFailure) {
+      firstDivergence = {
+        lane: "wpt-ui",
+        operation: "zero-case-guard",
+        engineVersion,
+        reason: `WPT UI (${engine}) executed ${orderedCases.length}/${expectedIds.length} files and ${subtestsTotal} subtests (refusing false pass)`,
+      };
+    } else if (timedOutShards.length > 0) {
+      firstDivergence = {
+        lane: "wpt-ui",
+        operation: `shard-timeout:${timedOutShards[0]}`,
+        engineVersion,
+        reason: `WPT UI shard timed out: ${timedOutShards.join(", ")}`,
+      };
+    } else if (duplicateCaseIds.length > 0) {
+      firstDivergence = {
+        lane: "wpt-ui",
+        operation: `duplicate-case:${duplicateCaseIds[0]}`,
+        engineVersion,
+        reason: `Duplicate WPT UI case ID encountered across shards: ${duplicateCaseIds[0]}`,
+      };
+    } else if (missingCaseIds.length > 0) {
+      firstDivergence = {
+        lane: "wpt-ui",
+        operation: `missing-case:${missingCaseIds[0]}`,
+        engineVersion,
+        reason: `Missing/skipped ${missingCaseIds.length} WPT UI case(s), first: ${missingCaseIds[0]}`,
+      };
+    } else if (unexpectedCaseIds.length > 0) {
+      firstDivergence = {
+        lane: "wpt-ui",
+        operation: `unexpected-case:${unexpectedCaseIds[0]}`,
+        engineVersion,
+        reason: `Unexpected WPT UI case ID outside shard plan: ${unexpectedCaseIds[0]}`,
+      };
+    } else {
+      const failedCase = orderedCases.find((c) => !c.pass);
+      const failedSub = failedCase?.subtests?.find((s) => !s.pass);
+      const staleFile = stale[0];
+      const errShard = erroredShards[0];
+      firstDivergence = {
+        lane: "wpt-ui",
+        operation: failedCase
+          ? `${failedCase.file}${failedSub ? ` :: ${failedSub.name}` : ""}`
+          : staleFile
+            ? `stale expected failure: ${staleFile}`
+            : errShard
+              ? `shard-error:${errShard.shard}`
+              : "wpt-ui runner",
+        engineVersion,
+        reason:
+          failedSub?.message ??
+          failedCase?.error ??
+          (staleFile
+            ? "expected failure now passes (stale exception)"
+            : errShard?.error ?? "WPT UI failed"),
+      };
+    }
+  }
+
+  return {
+    engine,
+    revision,
+    status,
+    reason: blockedReason,
+    subsetNames,
+    expectedFiles: expectedIds.length,
+    total: orderedCases.length,
+    passed,
+    failed,
+    subtestsTotal,
+    subtestsPassed,
+    zeroCaseFailure,
+    missingCaseIds,
+    duplicateCaseIds,
+    unexpectedCaseIds,
+    timedOutShards,
+    erroredShards,
+    stale,
+    bySubset,
+    shards: shardSummaries,
+    cases: orderedCases,
+    firstDivergence,
+  };
+}
+
+/**
  * Lane 2b: WPT UI/Pointer/Observers/Iframes/Editing/Popover (tests/wpt/ui/run.mjs).
+ * Executes deterministic per-subset shards in isolated subprocesses with independent
+ * timeouts and strictly merges by unique case ID (including `?query`).
  */
 export async function runWptUiLane({
   outDir,
@@ -360,20 +979,31 @@ export async function runWptUiLane({
   lavapipe,
   engine = null,
   subset = null,
+  subsets = null,
   filter = null,
+  shardSize = 35,
+  includeNode = null,
   timeoutMs = 300_000,
 }) {
   const effectiveEngine = engine ?? "native";
   const laneOut = path.join(outDir, "wpt-ui");
   fs.mkdirSync(laneOut, { recursive: true });
   const reportFile = path.join(laneOut, `${effectiveEngine}${subset ? `-${subset}` : ""}.json`);
+  const inventory = loadWptUiCases();
+  const partialFilter = Boolean(
+    filter ||
+      subset ||
+      (Array.isArray(subsets) && subsets.length > 0 && subsets.length < WPT_UI_SUBSETS.length),
+  );
 
   if (effectiveEngine === "native" && !runtimeVerification.protocols?.testControl) {
     return {
       lane: "wpt-ui",
       engine: effectiveEngine,
       subset,
+      subsets,
       filter,
+      partialFilter,
       status: "blocked",
       reason: `${runtimeVerification.runtimeKind} runtime does not support --test-control NDJSON required by tests/wpt/ui/run.mjs --engine native`,
       firstDivergence: {
@@ -385,26 +1015,115 @@ export async function runWptUiLane({
     };
   }
 
-  const args = [];
-  if (effectiveEngine === "node") args.push("--experimental-vm-modules");
-  args.push(path.join(REPO_ROOT, "tests/wpt/ui/run.mjs"), "--engine", effectiveEngine, "--out", reportFile);
-  if (subset) args.push("--subset", subset);
-  if (filter) args.push("--filter", filter);
+  const plan = planWptUiShards(inventory, effectiveEngine, { subset, subsets, filter, shardSize });
+  if (plan.expectedIds.length === 0) {
+    return {
+      lane: "wpt-ui",
+      engine: effectiveEngine,
+      subset,
+      subsets: plan.subsetNames,
+      filter,
+      partialFilter,
+      zeroCaseFailure: true,
+      status: "failing",
+      revision: WPT_REVISION,
+      expectedFiles: 0,
+      totalFiles: 0,
+      passedFiles: 0,
+      failedFiles: 0,
+      subtestsTotal: 0,
+      subtestsPassed: 0,
+      staleExpectedFailures: [],
+      missingCaseIds: [],
+      duplicateCaseIds: [],
+      timedOutShards: [],
+      shards: [],
+      bySubset: null,
+      knownExceptionCount: 0,
+      durationMs: 0,
+      reportFile,
+      firstDivergence: {
+        lane: "wpt-ui",
+        operation: "zero-case-guard",
+        engineVersion: runtimeVerification.engineVersion,
+        reason: `WPT UI (${effectiveEngine}) matched 0 cases for subset=${subset ?? "all"} filter=${filter ?? "none"}`,
+      },
+    };
+  }
 
-  const env = buildHarnessEnv({
-    directRuntime: true,
-    oxreactBin,
-    runtimeBin,
-    runtimeKind: runtimeVerification.runtimeKind,
-    gpuAdapter,
-    lavapipe,
-    aotDir: path.join(laneOut, "aot-cache"),
+  const started = performance.now();
+  const shardsDir = path.join(laneOut, "shards", effectiveEngine);
+  fs.mkdirSync(shardsDir, { recursive: true });
+  const shardTimeoutMs = Math.max(timeoutMs, 300_000);
+  const shardReports = [];
+
+  for (const shard of plan.shards) {
+    const casesFile = path.join(shardsDir, `${shard.id}.cases.json`);
+    const shardOut = path.join(shardsDir, `${shard.id}.report.json`);
+    writeJson(casesFile, shard.cases);
+    const workerArgs = [];
+    if (effectiveEngine === "node") workerArgs.push("--experimental-vm-modules");
+    workerArgs.push(
+      THIS_FILE,
+      "--worker",
+      "wpt-ui-shard",
+      "--engine",
+      effectiveEngine,
+      "--subset",
+      shard.subset,
+      "--cases-file",
+      casesFile,
+      "--oxreact-bin",
+      oxreactBin,
+      "--runtime",
+      runtimeBin,
+      "--gpu-adapter",
+      lavapipe ? "software" : gpuAdapter,
+      "--out",
+      shardOut,
+    );
+    const env = buildHarnessEnv({
+      directRuntime: true,
+      oxreactBin,
+      runtimeBin,
+      runtimeKind: runtimeVerification.runtimeKind,
+      gpuAdapter,
+      lavapipe,
+      aotDir: path.join(laneOut, "aot-cache", shard.id),
+    });
+    const res = await runCommand(process.execPath, workerArgs, { env, timeoutMs: shardTimeoutMs });
+    let rep = null;
+    let parseErr = null;
+    if (fs.existsSync(shardOut)) {
+      try {
+        rep = readJson(shardOut);
+      } catch (err) {
+        parseErr = `Invalid shard report JSON: ${err.message}`;
+      }
+    }
+    shardReports.push({
+      shard,
+      report: rep,
+      reportFile: fs.existsSync(shardOut) ? shardOut : null,
+      timedOut: res.timedOut,
+      exitCode: res.code,
+      durationMs: res.durationMs,
+      error: parseErr ?? (res.timedOut ? `shard timed out after ${shardTimeoutMs}ms` : (res.stderr || res.stdout || null)?.trim().slice(0, 400)),
+    });
+  }
+
+  const merged = mergeWptUiShards({
+    engine: effectiveEngine,
+    expectedIds: plan.expectedIds,
+    shardReports,
+    inventory,
+    subsetNames: plan.subsetNames,
+    engineVersion: runtimeVerification.engineVersion,
   });
-  const res = await runCommand(process.execPath, args, { env, timeoutMs });
-  const report = fs.existsSync(reportFile) ? readJson(reportFile) : null;
+  writeJson(reportFile, merged);
 
   const knownExceptions = [];
-  for (const c of report?.cases ?? []) {
+  for (const c of merged.cases ?? []) {
     for (const sub of c.subtests ?? []) {
       if (sub.expected && sub.status !== "PASS") {
         knownExceptions.push({ file: c.file, subtest: sub.name, expected: sub.expected });
@@ -412,49 +1131,122 @@ export async function runWptUiLane({
     }
   }
 
-  let firstDivergence = null;
-  if (!report || report.status === "failing" || res.code !== 0 || res.timedOut) {
-    const failedCase = report?.cases?.find((c) => !c.pass);
-    const failedSub = failedCase?.subtests?.find((s) => !s.pass);
-    const staleFile = report?.stale?.[0];
-    firstDivergence = {
-      lane: "wpt-ui",
-      operation: failedCase
-        ? `${failedCase.file}${failedSub ? ` :: ${failedSub.name}` : ""}`
-        : staleFile
-          ? `stale expected failure: ${staleFile}`
-          : "wpt-ui runner",
-      engineVersion: runtimeVerification.engineVersion,
-      reason:
-        failedSub?.message ??
-        failedCase?.error ??
-        (staleFile ? "expected failure now passes (stale exception)" : (res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 400)),
-    };
+  // Also run the fast Node WPT UI lane alongside full native runs so all 18 Node UI cases are covered.
+  const shouldRunNodeLane =
+    effectiveEngine === "native" && (includeNode !== null ? Boolean(includeNode) : !partialFilter);
+  let nodeLane = null;
+  if (shouldRunNodeLane) {
+    const nodePlan = planWptUiShards(inventory, "node", { subset, subsets, filter, shardSize: 50 });
+    if (nodePlan.expectedIds.length > 0) {
+      const nodeReportFile = path.join(laneOut, "node.json");
+      const nodeCasesFile = path.join(laneOut, "node-cases.json");
+      const nodeShardReports = [];
+      for (const shard of nodePlan.shards) {
+        const cFile = path.join(laneOut, "shards", "node", `${shard.id}.cases.json`);
+        const rFile = path.join(laneOut, "shards", "node", `${shard.id}.report.json`);
+        writeJson(cFile, shard.cases);
+        const res = await runCommand(
+          process.execPath,
+          [
+            "--experimental-vm-modules",
+            THIS_FILE,
+            "--worker",
+            "wpt-ui-shard",
+            "--engine",
+            "node",
+            "--subset",
+            shard.subset,
+            "--cases-file",
+            cFile,
+            "--oxreact-bin",
+            oxreactBin,
+            "--runtime",
+            runtimeBin,
+            "--out",
+            rFile,
+          ],
+          { timeoutMs: Math.min(timeoutMs, 120_000) },
+        );
+        nodeShardReports.push({
+          shard,
+          report: fs.existsSync(rFile) ? readJson(rFile) : null,
+          reportFile: fs.existsSync(rFile) ? rFile : null,
+          timedOut: res.timedOut,
+          exitCode: res.code,
+          durationMs: res.durationMs,
+          error: res.timedOut ? "node wpt-ui shard timed out" : (res.stderr || res.stdout || null)?.trim().slice(0, 400),
+        });
+      }
+      writeJson(nodeCasesFile, nodePlan.expectedIds);
+      const nodeMerged = mergeWptUiShards({
+        engine: "node",
+        expectedIds: nodePlan.expectedIds,
+        shardReports: nodeShardReports,
+        inventory,
+        subsetNames: nodePlan.subsetNames,
+        engineVersion: runtimeVerification.engineVersion,
+      });
+      writeJson(nodeReportFile, nodeMerged);
+      nodeLane = {
+        status: nodeMerged.status,
+        expectedFiles: nodeMerged.expectedFiles,
+        totalFiles: nodeMerged.total,
+        passedFiles: nodeMerged.passed,
+        failedFiles: nodeMerged.failed,
+        subtestsTotal: nodeMerged.subtestsTotal,
+        subtestsPassed: nodeMerged.subtestsPassed,
+        missingCaseIds: nodeMerged.missingCaseIds,
+        duplicateCaseIds: nodeMerged.duplicateCaseIds,
+        reportFile: nodeReportFile,
+        firstDivergence: nodeMerged.firstDivergence,
+      };
+    }
+  }
+
+  let finalStatus = merged.status;
+  let finalFirstDivergence = merged.firstDivergence;
+  if (nodeLane && nodeLane.status !== "passing") {
+    if (finalStatus === "passing") finalStatus = nodeLane.status;
+    if (!finalFirstDivergence) finalFirstDivergence = nodeLane.firstDivergence;
   }
 
   return {
     lane: "wpt-ui",
     engine: effectiveEngine,
     subset,
+    subsets: plan.subsetNames,
     filter,
-    status: report?.status === "blocked" ? "blocked" : res.code === 0 && !res.timedOut && report?.status === "passing" ? "passing" : "failing",
-    revision: report?.revision ?? null,
-    totalFiles: report?.total ?? 0,
-    passedFiles: report?.passed ?? 0,
-    failedFiles: report?.failed ?? 0,
-    subtestsTotal: report?.subtestsTotal ?? 0,
-    subtestsPassed: report?.subtestsPassed ?? 0,
-    staleExpectedFailures: report?.stale ?? [],
-    bySubset: report?.bySubset ?? null,
+    partialFilter,
+    sharded: true,
+    shardSize: plan.shardSize,
+    status: finalStatus,
+    revision: merged.revision,
+    expectedFiles: merged.expectedFiles,
+    totalFiles: merged.total,
+    passedFiles: merged.passed,
+    failedFiles: merged.failed,
+    subtestsTotal: merged.subtestsTotal,
+    subtestsPassed: merged.subtestsPassed,
+    zeroCaseFailure: merged.zeroCaseFailure,
+    missingCaseIds: merged.missingCaseIds.slice(0, 30),
+    missingCaseCount: merged.missingCaseIds.length,
+    duplicateCaseIds: merged.duplicateCaseIds.slice(0, 30),
+    duplicateCaseCount: merged.duplicateCaseIds.length,
+    timedOutShards: merged.timedOutShards,
+    staleExpectedFailures: merged.stale,
+    bySubset: merged.bySubset,
+    shards: merged.shards,
+    nodeLane,
     knownExceptionCount: knownExceptions.length,
-    durationMs: res.durationMs,
+    durationMs: Number((performance.now() - started).toFixed(2)),
     reportFile,
-    firstDivergence,
+    firstDivergence: finalFirstDivergence,
   };
 }
 
 /**
  * Lane 2c: WPT Canvas 2D subset (tests/wpt/canvas/run.mjs).
+ * Guards against zero-case false success, missing files, and duplicate entries.
  */
 export async function runWptCanvasLane({
   outDir,
@@ -470,12 +1262,16 @@ export async function runWptCanvasLane({
   const laneOut = path.join(outDir, "wpt-canvas");
   fs.mkdirSync(laneOut, { recursive: true });
   const reportFile = path.join(laneOut, `${engine}.json`);
+  const allCanvasCases = readJson(path.join(REPO_ROOT, "tests/wpt/canvas/cases.json"));
+  const expectedFiles = filter ? allCanvasCases.filter((f) => f.includes(filter)) : allCanvasCases;
+  const partialFilter = Boolean(filter);
 
   if (engine === "native" && !runtimeVerification.protocols?.testControl) {
     return {
       lane: "wpt-canvas",
       engine,
       filter,
+      partialFilter,
       status: "blocked",
       reason: `${runtimeVerification.runtimeKind} runtime does not support --test-control NDJSON required by tests/wpt/canvas/run.mjs --engine native`,
       firstDivergence: {
@@ -483,6 +1279,34 @@ export async function runWptCanvasLane({
         operation: "runtime-protocol-check",
         engineVersion: runtimeVerification.engineVersion,
         reason: "selected runtime does not expose --test-control protocol",
+      },
+    };
+  }
+
+  if (expectedFiles.length === 0) {
+    return {
+      lane: "wpt-canvas",
+      engine,
+      filter,
+      partialFilter,
+      zeroCaseFailure: true,
+      status: "failing",
+      revision: WPT_REVISION,
+      expectedFiles: 0,
+      totalFiles: 0,
+      passedFiles: 0,
+      failedFiles: 0,
+      subtestsTotal: 0,
+      subtestsPassed: 0,
+      missingFiles: [],
+      duplicateFiles: [],
+      durationMs: 0,
+      reportFile,
+      firstDivergence: {
+        lane: "wpt-canvas",
+        operation: "zero-case-guard",
+        engineVersion: runtimeVerification.engineVersion,
+        reason: `WPT Canvas filter ${JSON.stringify(filter)} matched 0 cases (refusing false pass)`,
       },
     };
   }
@@ -501,15 +1325,50 @@ export async function runWptCanvasLane({
   const res = await runCommand(process.execPath, args, { env, timeoutMs });
   const report = fs.existsSync(reportFile) ? readJson(reportFile) : null;
 
+  const seenFiles = new Set();
+  const duplicateFiles = [];
+  for (const c of report?.cases ?? []) {
+    if (seenFiles.has(c.file)) duplicateFiles.push(c.file);
+    seenFiles.add(c.file);
+  }
+  const missingFiles = report?.cases ? expectedFiles.filter((f) => !seenFiles.has(f)) : [];
+  const zeroCaseFailure =
+    !report || (report.total ?? 0) === 0 || (report.subtestsTotal ?? 0) === 0;
+  const stale = report?.stale ?? [];
+  const ok =
+    res.code === 0 &&
+    !res.timedOut &&
+    !zeroCaseFailure &&
+    missingFiles.length === 0 &&
+    duplicateFiles.length === 0 &&
+    stale.length === 0 &&
+    (report?.failed ?? 1) === 0 &&
+    report.total === expectedFiles.length;
+
   let firstDivergence = null;
-  if (!report || report.status === "failing" || res.code !== 0 || res.timedOut) {
+  if (!ok && report?.status !== "blocked") {
     const failedCase = report?.cases?.find((c) => !c.pass);
     const failedSub = failedCase?.subtests?.find((s) => !s.pass);
+    let operation = failedCase ? `${failedCase.file}${failedSub ? ` :: ${failedSub.name}` : ""}` : "wpt-canvas runner";
+    let reason = failedSub?.message ?? failedCase?.error ?? (res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 400);
+    if (zeroCaseFailure) {
+      operation = "zero-case-guard";
+      reason = `WPT Canvas executed ${report?.total ?? 0} files / ${report?.subtestsTotal ?? 0} subtests (expected ${expectedFiles.length} files)`;
+    } else if (missingFiles.length > 0) {
+      operation = `missing-file:${missingFiles[0]}`;
+      reason = `WPT Canvas skipped ${missingFiles.length} expected file(s), first: ${missingFiles[0]}`;
+    } else if (duplicateFiles.length > 0) {
+      operation = `duplicate-file:${duplicateFiles[0]}`;
+      reason = `WPT Canvas reported duplicate file: ${duplicateFiles[0]}`;
+    } else if (stale.length > 0) {
+      operation = `stale:${stale[0]}`;
+      reason = `WPT Canvas stale expected failure now passes: ${stale[0]}`;
+    }
     firstDivergence = {
       lane: "wpt-canvas",
-      operation: failedCase ? `${failedCase.file}${failedSub ? ` :: ${failedSub.name}` : ""}` : "wpt-canvas runner",
+      operation,
       engineVersion: runtimeVerification.engineVersion,
-      reason: failedSub?.message ?? failedCase?.error ?? (res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 400),
+      reason,
     };
   }
 
@@ -517,13 +1376,21 @@ export async function runWptCanvasLane({
     lane: "wpt-canvas",
     engine,
     filter,
-    status: report?.status === "blocked" ? "blocked" : res.code === 0 && !res.timedOut && (report?.failed ?? 1) === 0 ? "passing" : "failing",
-    revision: report?.revision ?? null,
+    partialFilter,
+    zeroCaseFailure,
+    status: report?.status === "blocked" ? "blocked" : ok ? "passing" : "failing",
+    revision: report?.revision ?? WPT_REVISION,
+    expectedFiles: expectedFiles.length,
     totalFiles: report?.total ?? 0,
     passedFiles: report?.passed ?? 0,
     failedFiles: report?.failed ?? 0,
     subtestsTotal: report?.subtestsTotal ?? 0,
     subtestsPassed: report?.subtestsPassed ?? 0,
+    missingFiles: missingFiles.slice(0, 20),
+    missingFileCount: missingFiles.length,
+    duplicateFiles: duplicateFiles.slice(0, 20),
+    duplicateFileCount: duplicateFiles.length,
+    staleExpectedFailures: stale,
     durationMs: res.durationMs,
     reportFile,
     firstDivergence,
@@ -532,6 +1399,7 @@ export async function runWptCanvasLane({
 
 /**
  * Lane 2d: WPT Scrollbars subset (tests/wpt/scrollbars/run.mjs).
+ * Guards against zero-case false success, missing harness/pair cases, and duplicates.
  */
 export async function runWptScrollbarsLane({
   outDir,
@@ -546,12 +1414,21 @@ export async function runWptScrollbarsLane({
 }) {
   const laneOut = path.join(outDir, "wpt-scrollbars", engine);
   fs.mkdirSync(laneOut, { recursive: true });
+  const scrollbarCases = readJson(path.join(REPO_ROOT, "tests/wpt/scrollbars/cases.json"));
+  const expectedHarness = filter
+    ? scrollbarCases.harness.filter((f) => f.includes(filter))
+    : scrollbarCases.harness;
+  const expectedPairs = filter
+    ? Object.keys(scrollbarCases.pairs).filter((f) => f.includes(filter))
+    : Object.keys(scrollbarCases.pairs);
+  const partialFilter = Boolean(filter);
 
   if (engine === "native" && !runtimeVerification.protocols?.testControl) {
     return {
       lane: "wpt-scrollbars",
       engine,
       filter,
+      partialFilter,
       status: "blocked",
       reason: `${runtimeVerification.runtimeKind} runtime does not support --test-control NDJSON required by tests/wpt/scrollbars/run.mjs --engine native`,
       firstDivergence: {
@@ -559,6 +1436,33 @@ export async function runWptScrollbarsLane({
         operation: "runtime-protocol-check",
         engineVersion: runtimeVerification.engineVersion,
         reason: "selected runtime does not expose --test-control protocol",
+      },
+    };
+  }
+
+  if (expectedHarness.length === 0 && expectedPairs.length === 0) {
+    return {
+      lane: "wpt-scrollbars",
+      engine,
+      filter,
+      partialFilter,
+      zeroCaseFailure: true,
+      status: "failing",
+      revision: WPT_REVISION,
+      expectedHarnessFiles: 0,
+      expectedPairs: 0,
+      subtestsTotal: 0,
+      subtestsPassed: 0,
+      pairsTotal: 0,
+      pairsPassed: 0,
+      unexpected: [],
+      durationMs: 0,
+      reportFile: path.join(laneOut, "summary.json"),
+      firstDivergence: {
+        lane: "wpt-scrollbars",
+        operation: "zero-case-guard",
+        engineVersion: runtimeVerification.engineVersion,
+        reason: `WPT Scrollbars filter ${JSON.stringify(filter)} matched 0 harness files and 0 pairs`,
       },
     };
   }
@@ -578,31 +1482,87 @@ export async function runWptScrollbarsLane({
   const summaryFile = path.join(laneOut, "summary.json");
   const report = fs.existsSync(summaryFile) ? readJson(summaryFile) : null;
   const unexpected = report?.unexpected ?? [];
-  const ok = res.code === 0 && !res.timedOut && report !== null && unexpected.length === 0;
+
+  const seenHarness = new Set();
+  const duplicateHarness = [];
+  for (const c of report?.harness?.cases ?? []) {
+    if (seenHarness.has(c.file)) duplicateHarness.push(c.file);
+    seenHarness.add(c.file);
+  }
+  const missingHarness = report ? expectedHarness.filter((f) => !seenHarness.has(f)) : [];
+
+  const seenPairs = new Set();
+  const duplicatePairs = [];
+  for (const p of report?.pairs ?? []) {
+    if (seenPairs.has(p.file)) duplicatePairs.push(p.file);
+    seenPairs.add(p.file);
+  }
+  const missingPairs = report ? expectedPairs.filter((f) => !seenPairs.has(f)) : [];
+
+  const zeroCaseFailure =
+    !report ||
+    (expectedHarness.length > 0 && (report.harness?.subtestsTotal ?? 0) === 0) ||
+    (expectedPairs.length > 0 && (report.pairs?.length ?? 0) === 0);
+
+  const ok =
+    res.code === 0 &&
+    !res.timedOut &&
+    !zeroCaseFailure &&
+    missingHarness.length === 0 &&
+    missingPairs.length === 0 &&
+    duplicateHarness.length === 0 &&
+    duplicatePairs.length === 0 &&
+    unexpected.length === 0;
+
+  let firstDivergence = null;
+  if (!ok) {
+    let operation = unexpected[0] ?? "wpt-scrollbars runner";
+    let reason = unexpected[0]
+      ? `unexpected scrollbar WPT failure: ${unexpected[0]}`
+      : (res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 400);
+    if (zeroCaseFailure) {
+      operation = "zero-case-guard";
+      reason = "WPT Scrollbars executed 0 subtests or 0 expected reference pairs";
+    } else if (missingHarness.length > 0) {
+      operation = `missing-harness:${missingHarness[0]}`;
+      reason = `WPT Scrollbars skipped ${missingHarness.length} harness file(s), first: ${missingHarness[0]}`;
+    } else if (missingPairs.length > 0) {
+      operation = `missing-pair:${missingPairs[0]}`;
+      reason = `WPT Scrollbars skipped ${missingPairs.length} reference pair(s), first: ${missingPairs[0]}`;
+    } else if (duplicateHarness.length > 0 || duplicatePairs.length > 0) {
+      operation = `duplicate:${duplicateHarness[0] ?? duplicatePairs[0]}`;
+      reason = `WPT Scrollbars reported duplicate case entry`;
+    }
+    firstDivergence = {
+      lane: "wpt-scrollbars",
+      operation,
+      engineVersion: runtimeVerification.engineVersion,
+      reason,
+    };
+  }
 
   return {
     lane: "wpt-scrollbars",
     engine,
     filter,
+    partialFilter,
+    zeroCaseFailure,
     status: ok ? "passing" : "failing",
-    revision: report?.revision ?? null,
+    revision: report?.revision ?? WPT_REVISION,
+    expectedHarnessFiles: expectedHarness.length,
+    harnessFiles: report?.harness?.cases?.length ?? 0,
     subtestsTotal: report?.harness?.subtestsTotal ?? 0,
     subtestsPassed: report?.harness?.subtestsPassed ?? 0,
+    expectedPairs: expectedPairs.length,
     pairsTotal: report?.pairs?.length ?? 0,
     pairsPassed: report?.pairs?.filter((p) => p.pass).length ?? 0,
+    missingHarnessCount: missingHarness.length,
+    missingPairCount: missingPairs.length,
+    duplicateCount: duplicateHarness.length + duplicatePairs.length,
     unexpected,
     durationMs: res.durationMs,
     reportFile: summaryFile,
-    firstDivergence: ok
-      ? null
-      : {
-          lane: "wpt-scrollbars",
-          operation: unexpected[0] ?? "wpt-scrollbars runner",
-          engineVersion: runtimeVerification.engineVersion,
-          reason: unexpected[0]
-            ? `unexpected scrollbar WPT failure: ${unexpected[0]}`
-            : (res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 400),
-        },
+    firstDivergence,
   };
 }
 
@@ -994,6 +1954,7 @@ async function runSingleAppIsolated({
 export async function runAppsLane({
   laneName,
   apps,
+  expectedApps = null,
   outDir,
   oxreactBin,
   runtimeBin,
@@ -1003,6 +1964,34 @@ export async function runAppsLane({
   lavapipe,
   timeoutMs = 180_000,
 }) {
+  const partialSelection = Boolean(
+    Array.isArray(expectedApps) &&
+      (apps.length < expectedApps.length || expectedApps.some((a) => !apps.includes(a))),
+  );
+  if (apps.length === 0) {
+    const emptySummary = {
+      lane: laneName,
+      status: "failing",
+      partialSelection: true,
+      zeroCaseFailure: true,
+      tolerance: { ...APP_SCREENSHOT_TOLERANCE, domState: "exact" },
+      total: 0,
+      passed: 0,
+      failed: 0,
+      blocked: 0,
+      exceptions: [],
+      firstDivergence: {
+        lane: laneName,
+        operation: "zero-case-guard",
+        engineVersion: runtimeVerification.engineVersion,
+        reason: `App lane ${laneName} selected 0 apps (refusing false pass)`,
+      },
+      apps: [],
+    };
+    writeJson(path.join(outDir, laneName, "summary.json"), emptySummary);
+    return emptySummary;
+  }
+
   const results = [];
   const exceptions = [];
   let firstDivergence = null;
@@ -1019,6 +2008,10 @@ export async function runAppsLane({
       lavapipe,
       timeoutMs,
     });
+    if (res.pass && !res.blocked && (res.checkpointsTotal ?? 0) === 0) {
+      res.pass = false;
+      res.error = `false-pass guard: ${appName} reported pass=true with 0 checkpoints`;
+    }
     results.push(res);
     if (res.screenshotsReportOnly) {
       exceptions.push({
@@ -1045,6 +2038,8 @@ export async function runAppsLane({
   const summary = {
     lane: laneName,
     status,
+    partialSelection,
+    zeroCaseFailure: false,
     tolerance: { ...APP_SCREENSHOT_TOLERANCE, domState: "exact" },
     total: results.length,
     passed,
@@ -1279,6 +2274,7 @@ export async function runExcalidrawLane({
   runtimeVerification,
   gpuAdapter,
   lavapipe,
+  reuseBinary = null,
   runE2e = true,
   runScenes = true,
   timeoutMs = 600_000,
@@ -1303,7 +2299,7 @@ export async function runExcalidrawLane({
     submodule.error = err.message;
   }
 
-  if (!fs.existsSync(path.join(EXCALIDRAW_BUILD_DIR, "index.html"))) {
+  if (!reuseBinary && !fs.existsSync(path.join(EXCALIDRAW_BUILD_DIR, "index.html"))) {
     return {
       lane: "excalidraw",
       status: "blocked",
@@ -1318,7 +2314,7 @@ export async function runExcalidrawLane({
     };
   }
 
-  // 2. Pack Excalidraw with the selected runtime into isolated buildOut
+  // 2. Pack Excalidraw (or verify a prebuilt binary via --reuse-excalidraw-binary)
   const packedName = `excalidraw-${runtimeVerification.runtimeKind}`;
   const packedTarget = path.join(buildOut, packedName);
   const configPath = path.join(REPO_ROOT, "apps/excalidraw/oxreact.config.ts");
@@ -1332,64 +2328,148 @@ export async function runExcalidrawLane({
     aotDir,
   });
 
-  const buildArgs = [
-    "build",
-    "--no-installer",
-    path.join(EXCALIDRAW_DIR, "excalidraw-app"),
-    "--skip-app-build",
-    "--dist",
-    EXCALIDRAW_BUILD_DIR,
-    "--developer-hooks",
-    "--runtime",
-    runtimeVerification.runtimeKind === "compact" ? "compact" : runtimeBin,
-    ...(runtimeVerification.runtimeKind === "compact" && variant === "B" ? ["--compact-source"] : []),
-    "--out",
-    packedTarget,
-  ];
-  if (fs.existsSync(configPath)) buildArgs.push("--config", configPath);
-
-  const packRes = await runCommand(oxreactBin, buildArgs, { env, timeoutMs: Math.min(timeoutMs, 300_000) });
-  try {
-    submodule.statusAfterBuild = submoduleStatus();
-    submodule.cleanAfterBuild = submodule.statusAfterBuild === "";
-    submodule.clean = submodule.clean && submodule.cleanAfterBuild;
-  } catch (err) {
-    submodule.cleanAfterBuild = false;
-    submodule.clean = false;
-    submodule.afterBuildError = err.message;
-  }
   let packaging = {
     pass: false,
+    reused: Boolean(reuseBinary),
+    reusedFrom: reuseBinary ? path.resolve(reuseBinary) : null,
     aotDir,
     sizeLimitBytes: MAX_BINARY_BYTES,
     requiredEnv: EXCALIDRAW_D2_ENV,
-    exitCode: packRes.code,
-    durationMs: packRes.durationMs,
+    exitCode: 0,
+    durationMs: 0,
   };
   let executablePath = null;
-  if (packRes.code === 0 && !packRes.timedOut) {
-    const launched = launchable(packedTarget, packedName);
-    executablePath = launched.executable;
-    const inspectRes = await runCommand(oxreactBin, ["inspect", "--dump-pack", executablePath, "--json"], {
-      timeoutMs: 60_000,
-    });
-    const inspectJson = inspectRes.code === 0 ? JSON.parse(inspectRes.stdout) : null;
-    const withinLimit = launched.bytes <= MAX_BINARY_BYTES;
-    const crcValid = inspectJson?.trailer ? Boolean(inspectJson.trailer.crc_valid) : true;
-    packaging = {
-      ...packaging,
-      pass: withinLimit && crcValid && inspectRes.code === 0,
-      binaryPath: executablePath,
-      binarySha256: sha256File(executablePath),
-      bytes: launched.bytes,
-      sizeMiB: Number((launched.bytes / 1024 / 1024).toFixed(2)),
-      withinLimit,
-      crcValid,
-      packEntries: inspectJson?.pack?.entry_count ?? null,
-      packBytes: inspectJson?.pack?.total_bytes ?? null,
-    };
+
+  if (reuseBinary) {
+    const resolvedReuse = path.resolve(reuseBinary);
+    if (!fs.existsSync(resolvedReuse) || !fs.statSync(resolvedReuse).isFile()) {
+      packaging.error = `Reused Excalidraw binary does not exist: ${resolvedReuse}`;
+    } else {
+      executablePath = resolvedReuse;
+      const bytes = fs.statSync(executablePath).size;
+      const withinLimit = bytes <= MAX_BINARY_BYTES;
+      const inspectRes = await runCommand(oxreactBin, ["inspect", "--dump-pack", executablePath, "--json"], {
+        timeoutMs: 60_000,
+      });
+      const inspectJson = inspectRes.code === 0 ? JSON.parse(inspectRes.stdout) : null;
+      const crcValid = inspectJson?.trailer ? Boolean(inspectJson.trailer.crc_valid) : false;
+
+      // Verify embedded runtime identity & AOT metadata match selected runtimeKind/variant.
+      const markerScan = scanBinaryMarkers(executablePath, [
+        COMPACT_ABI_MARKER_PREFIX,
+        COMPACT_DEV_MARKER,
+        COMPACT_SEALED_MARKER,
+        ...V8_BINARY_MARKERS,
+      ]);
+      const foundV8 = V8_BINARY_MARKERS.filter((m) => markerScan.matched.includes(m));
+      const hasCompact =
+        Boolean(markerScan.compactAbiMarker) ||
+        markerScan.matched.includes(COMPACT_DEV_MARKER) ||
+        markerScan.matched.includes(COMPACT_SEALED_MARKER);
+      const packMeta = inspectPackAotMetadata(executablePath);
+      const verifyErrors = [];
+
+      if (runtimeVerification.runtimeKind === "compact") {
+        if (foundV8.length > 0) {
+          verifyErrors.push(`Reused compact Excalidraw binary contains V8 markers: ${foundV8.join(", ")}`);
+        }
+        if (!hasCompact) {
+          verifyErrors.push("Reused compact Excalidraw binary lacks QuickJS-ng compact runtime markers");
+        }
+        if (variant === "B" && packMeta.manifest) {
+          verifyErrors.push("Variant B requires source-only pack, but reused binary contains /__oxreact_aot/manifest.json");
+        }
+        if (variant !== "B") {
+          if (!packMeta.manifest) {
+            verifyErrors.push(`Variant ${variant} requires /__oxreact_aot/manifest.json in reused Excalidraw pack`);
+          } else if (
+            runtimeVerification.descriptor?.engineBuild &&
+            packMeta.manifest.target?.engineBuild &&
+            packMeta.manifest.target.engineBuild !== runtimeVerification.descriptor.engineBuild
+          ) {
+            verifyErrors.push(
+              `Reused Excalidraw AOT engineBuild (${packMeta.manifest.target.engineBuild}) does not match selected compact runtime (${runtimeVerification.descriptor.engineBuild})`,
+            );
+          }
+        }
+      } else if (hasCompact) {
+        verifyErrors.push("Reused V8 Excalidraw binary unexpectedly contains compact runtime markers");
+      }
+
+      if (!withinLimit) verifyErrors.push(`Binary size ${bytes} exceeds MAX_BINARY_BYTES (${MAX_BINARY_BYTES})`);
+      if (!crcValid || inspectRes.code !== 0) verifyErrors.push("oxreact inspect --dump-pack failed or CRC invalid");
+
+      packaging = {
+        ...packaging,
+        pass: verifyErrors.length === 0,
+        binaryPath: executablePath,
+        binarySha256: sha256File(executablePath),
+        bytes,
+        sizeMiB: Number((bytes / 1024 / 1024).toFixed(2)),
+        withinLimit,
+        crcValid,
+        packEntries: inspectJson?.pack?.entry_count ?? null,
+        packBytes: inspectJson?.pack?.total_bytes ?? null,
+        v8Markers: foundV8,
+        compactAbiMarker: markerScan.compactAbiMarker,
+        aotManifestPresent: Boolean(packMeta.manifest),
+        aotEntryCount: Array.isArray(packMeta.manifest?.entries) ? packMeta.manifest.entries.length : 0,
+        error: verifyErrors.length > 0 ? verifyErrors.join("; ") : null,
+      };
+    }
   } else {
-    packaging.error = (packRes.stderr || packRes.stdout || `exit ${packRes.code}`).trim().slice(0, 600);
+    const buildArgs = [
+      "build",
+      "--no-installer",
+      path.join(EXCALIDRAW_DIR, "excalidraw-app"),
+      "--skip-app-build",
+      "--dist",
+      EXCALIDRAW_BUILD_DIR,
+      "--developer-hooks",
+      "--runtime",
+      runtimeVerification.runtimeKind === "compact" ? "compact" : runtimeBin,
+      ...(runtimeVerification.runtimeKind === "compact" && variant === "B" ? ["--compact-source"] : []),
+      "--out",
+      packedTarget,
+    ];
+    if (fs.existsSync(configPath)) buildArgs.push("--config", configPath);
+
+    const packRes = await runCommand(oxreactBin, buildArgs, { env, timeoutMs: Math.min(timeoutMs, 300_000) });
+    packaging.exitCode = packRes.code;
+    packaging.durationMs = packRes.durationMs;
+    try {
+      submodule.statusAfterBuild = submoduleStatus();
+      submodule.cleanAfterBuild = submodule.statusAfterBuild === "";
+      submodule.clean = submodule.clean && submodule.cleanAfterBuild;
+    } catch (err) {
+      submodule.cleanAfterBuild = false;
+      submodule.clean = false;
+      submodule.afterBuildError = err.message;
+    }
+    if (packRes.code === 0 && !packRes.timedOut) {
+      const launched = launchable(packedTarget, packedName);
+      executablePath = launched.executable;
+      const inspectRes = await runCommand(oxreactBin, ["inspect", "--dump-pack", executablePath, "--json"], {
+        timeoutMs: 60_000,
+      });
+      const inspectJson = inspectRes.code === 0 ? JSON.parse(inspectRes.stdout) : null;
+      const withinLimit = launched.bytes <= MAX_BINARY_BYTES;
+      const crcValid = inspectJson?.trailer ? Boolean(inspectJson.trailer.crc_valid) : true;
+      packaging = {
+        ...packaging,
+        pass: withinLimit && crcValid && inspectRes.code === 0,
+        binaryPath: executablePath,
+        binarySha256: sha256File(executablePath),
+        bytes: launched.bytes,
+        sizeMiB: Number((launched.bytes / 1024 / 1024).toFixed(2)),
+        withinLimit,
+        crcValid,
+        packEntries: inspectJson?.pack?.entry_count ?? null,
+        packBytes: inspectJson?.pack?.total_bytes ?? null,
+      };
+    } else {
+      packaging.error = (packRes.stderr || packRes.stdout || `exit ${packRes.code}`).trim().slice(0, 600);
+    }
   }
 
   let e2e = { status: "not-requested" };
@@ -1438,6 +2518,15 @@ export async function runExcalidrawLane({
               error: (r.stderr || r.stdout || `exit ${r.code}`).trim().slice(0, 600),
               durationMs: r.durationMs,
             };
+        if (
+          e2e.status === "passing" &&
+          (e2e.domComparison?.total !== 20 ||
+            e2e.domComparison?.matched !== 20 ||
+            e2e.engines?.native?.passed !== 20)
+        ) {
+          e2e.status = "failing";
+          e2e.error = `Excalidraw E2E count guard failed: expected 20/20 checkpoints, got native=${e2e.engines?.native?.passed}/${e2e.engines?.native?.total}, matched=${e2e.domComparison?.matched}/${e2e.domComparison?.total}`;
+        }
       }
 
       if (runScenes) {
@@ -1468,6 +2557,10 @@ export async function runExcalidrawLane({
               error: (r.stderr || r.stdout || `exit ${r.code}`).trim().slice(0, 600),
               durationMs: r.durationMs,
             };
+        if (scenes.status === "passing" && (scenes.total !== 10 || scenes.passed !== 10)) {
+          scenes.status = "failing";
+          scenes.error = `Excalidraw scenes count guard failed: expected 10/10 scenes, got ${scenes.passed}/${scenes.total}`;
+        }
       }
     }
   }
@@ -1690,6 +2783,25 @@ async function runWorkerMain(argv) {
     });
     writeJson(opts.out, summary);
     if (summary.status !== "passing") process.exitCode = 1;
+    return;
+  }
+  if (mode === "wpt-ui-shard") {
+    const engine = opts.engine || "native";
+    const subset = opts.subset;
+    const shardCases = readJson(opts["cases-file"]);
+    const syntheticInventory = { [subset]: { [engine]: shardCases } };
+    const summary = await runUiWpt({
+      engine,
+      subset,
+      cases: syntheticInventory,
+      expected: loadWptUiExpected(),
+      outPath: opts.out,
+      oxreactBin: opts["oxreact-bin"],
+      runtimeBin: opts.runtime,
+      gpuAdapter: opts["gpu-adapter"] || "auto",
+      timeoutMs: Number(opts["case-timeout-ms"] || 30_000),
+    });
+    if (summary.status === "failing") process.exitCode = 1;
     return;
   }
   throw new Error(`Unknown matrix worker mode: ${mode}`);

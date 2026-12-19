@@ -271,6 +271,49 @@ fn native_replies_events_and_shutdown() {
 }
 
 #[test]
+fn native_burst_yields_to_child_layout_and_survives_navigation() {
+    let echo = Arc::new(Echo::default());
+    let d = document(Some(echo.clone()));
+    let sender = echo.attached.lock().unwrap().clone().unwrap();
+    d.eval(
+        r#"
+        globalThis.received=[];
+        globalThis.widths=[];
+        globalThis.order=[];
+        globalThis.owner=document.body.appendChild(document.createElement("iframe"));
+        const w=owner.contentWindow;
+        w.addEventListener("resize",()=>widths.push(w.innerWidth));
+        globalThis[Symbol.for("oxreact.native")].listen("tick",n=>{
+            received.push(n);
+            if(n < 2) {
+                order.push(n);
+                Promise.resolve().then(()=>order.push(n+0.5));
+            }
+            if(n===0) owner.style.width="212px";
+        });
+        "#,
+    )
+    .unwrap();
+    for n in 0..200 {
+        sender.emit("tick", n.to_string());
+    }
+    d.pump().unwrap();
+    assert_eq!(read(&d, "order"), json!([0, 0.5, 1, 1.5]));
+    assert_eq!(read(&d, "widths.at(-1)"), json!(212));
+    let count = read(&d, "received.length").as_u64().unwrap();
+    assert!((1..200).contains(&count));
+    assert!(d.bridge().pending_work());
+    d.eval("owner.srcdoc='<p>replacement</p>'; owner.remove()")
+        .unwrap();
+    assert!(!echo.detached.load(Ordering::Acquire));
+    d.pump().unwrap();
+    assert_eq!(read(&d, "received"), json!((0..200).collect::<Vec<_>>()));
+    d.shutdown().unwrap();
+    assert!(echo.detached.load(Ordering::Acquire));
+    sender.emit("tick", "200".into());
+}
+
+#[test]
 fn storage_survives_restart_without_sharing_session_or_apps() {
     let dir = tempfile::tempdir().unwrap();
     let open = |app: &str| {
@@ -499,3 +542,6 @@ fn bitmap_snapshot_is_readable_after_the_source_changes() {
     assert_eq!(read(&d, "outcome"), json!([4, 2]));
     d.shutdown().unwrap();
 }
+
+#[path = "frame_tests.rs"]
+mod frame_tests;

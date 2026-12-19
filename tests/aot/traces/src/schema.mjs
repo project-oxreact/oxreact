@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
-// Schema validators for interaction trace step arrays (matching
-// crates/oxreact-compact/src/desktop/trace.rs), compact runtime descriptors,
-// compact stdout payloads, and versioned trace acceptance reports.
+// Schema validators for batch interaction traces (matching
+// crates/oxreact-compact/src/desktop/trace.rs), interactive control traces
+// (keyboard, IME, first-present), compact runtime descriptors, compact stdout
+// payloads, versioned trace acceptance reports, and release-gate accessibility
+// evidence.
 
 export const TRACE_STEP_KEYS = Object.freeze([
   "eval",
   "click",
+  "drag",
   "wheel",
   "resize",
   "wait",
@@ -13,7 +16,16 @@ export const TRACE_STEP_KEYS = Object.freeze([
   "a11y",
 ]);
 
+export const INTERACTIVE_STEP_KEYS = Object.freeze([
+  ...TRACE_STEP_KEYS,
+  "key",
+  "type",
+  "ime",
+  "firstPresent",
+]);
+
 const TRACE_STEP_KEY_SET = new Set(TRACE_STEP_KEYS);
+const INTERACTIVE_STEP_KEY_SET = new Set(INTERACTIVE_STEP_KEYS);
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -32,10 +44,11 @@ function isPositiveInt(value) {
 }
 
 /**
- * Validates one single-key trace step object against desktop/trace.rs.
- * Returns { valid: true, kind, value } or { valid: false, error }.
+ * Validates one single-key trace step object.
+ * By default (`allowInteractive = false`) enforces strict batch desktop/trace.rs
+ * compatibility. Pass `{ allowInteractive: true }` for control-socket traces.
  */
-export function validateTraceStep(step, index = 0) {
+export function validateTraceStep(step, index = 0, { allowInteractive = false } = {}) {
   if (!isPlainObject(step)) {
     return { valid: false, error: `step[${index}] must be a plain JSON object` };
   }
@@ -47,10 +60,11 @@ export function validateTraceStep(step, index = 0) {
     };
   }
   const kind = keys[0];
-  if (!TRACE_STEP_KEY_SET.has(kind)) {
+  const allowed = allowInteractive ? INTERACTIVE_STEP_KEY_SET : TRACE_STEP_KEY_SET;
+  if (!allowed.has(kind)) {
     return {
       valid: false,
-      error: `step[${index}] has unknown step key "${kind}" (allowed: ${TRACE_STEP_KEYS.join(", ")})`,
+      error: `step[${index}] has unknown step key "${kind}" (allowed: ${Array.from(allowed).join(", ")})`,
     };
   }
   const value = step[kind];
@@ -79,12 +93,22 @@ export function validateTraceStep(step, index = 0) {
         };
       }
       break;
-    case "wheel":
+    case "drag":
       if (
         !Array.isArray(value) ||
-        value.length !== 4 ||
-        !value.every(isFiniteNumber)
+        value.length < 2 ||
+        !value.every(
+          (pt) => Array.isArray(pt) && pt.length === 2 && isFiniteNumber(pt[0]) && isFiniteNumber(pt[1]),
+        )
       ) {
+        return {
+          valid: false,
+          error: `step[${index}].drag must be an array of at least 2 [x, y] finite coordinate pairs`,
+        };
+      }
+      break;
+    case "wheel":
+      if (!Array.isArray(value) || value.length !== 4 || !value.every(isFiniteNumber)) {
         return {
           valid: false,
           error: `step[${index}].wheel must be [x, y, deltaX, deltaY] finite numbers`,
@@ -124,6 +148,57 @@ export function validateTraceStep(step, index = 0) {
         return { valid: false, error: `step[${index}].a11y must be strictly true` };
       }
       break;
+    case "key":
+      if (typeof value === "string") {
+        if (value.length === 0) {
+          return { valid: false, error: `step[${index}].key must be non-empty` };
+        }
+      } else if (isPlainObject(value)) {
+        if (typeof value.key !== "string" || value.key.length === 0) {
+          return { valid: false, error: `step[${index}].key.key must be a non-empty string` };
+        }
+        for (const mod of ["shift", "ctrl", "alt", "meta"]) {
+          if (value[mod] !== undefined && typeof value[mod] !== "boolean") {
+            return { valid: false, error: `step[${index}].key.${mod} must be boolean` };
+          }
+        }
+      } else {
+        return { valid: false, error: `step[${index}].key must be a key string or { key, shift?, ctrl?, alt?, meta? }` };
+      }
+      break;
+    case "type":
+      if (typeof value !== "string" || value.length === 0) {
+        return { valid: false, error: `step[${index}].type must be a non-empty string` };
+      }
+      break;
+    case "ime":
+      if (
+        !isPlainObject(value) ||
+        !["preedit", "commit", "end"].includes(value.kind) ||
+        typeof value.text !== "string"
+      ) {
+        return {
+          valid: false,
+          error: `step[${index}].ime must be { kind: "preedit"|"commit"|"end", text: string }`,
+        };
+      }
+      break;
+    case "firstPresent":
+      if (value !== true && !isPlainObject(value)) {
+        return {
+          valid: false,
+          error: `step[${index}].firstPresent must be true or { label?, eval?, screenshot? }`,
+        };
+      }
+      if (isPlainObject(value)) {
+        if (value.eval !== undefined && (typeof value.eval !== "string" || !value.eval.trim())) {
+          return { valid: false, error: `step[${index}].firstPresent.eval must be a non-empty string` };
+        }
+        if (value.screenshot !== undefined && (typeof value.screenshot !== "string" || !value.screenshot.trim())) {
+          return { valid: false, error: `step[${index}].firstPresent.screenshot must be a non-empty string` };
+        }
+      }
+      break;
   }
   return { valid: true, kind, value };
 }
@@ -131,7 +206,7 @@ export function validateTraceStep(step, index = 0) {
 /**
  * Validates an entire trace step array.
  */
-export function validateTraceSteps(steps) {
+export function validateTraceSteps(steps, options = {}) {
   const errors = [];
   if (!Array.isArray(steps)) {
     return { valid: false, errors: ["trace must be a JSON array of single-key step objects"] };
@@ -140,7 +215,7 @@ export function validateTraceSteps(steps) {
     return { valid: false, errors: ["trace must contain at least one step"] };
   }
   for (let i = 0; i < steps.length; i++) {
-    const check = validateTraceStep(steps[i], i);
+    const check = validateTraceStep(steps[i], i, options);
     if (!check.valid) errors.push(check.error);
   }
   return { valid: errors.length === 0, errors };
@@ -290,6 +365,55 @@ export function validateAcceptanceReport(report) {
   }
   if (!isPlainObject(report.summary) || typeof report.summary.pass !== "boolean") {
     errors.push("report.summary must contain boolean pass");
+  }
+  if (report.accessibilityAndInput !== undefined) {
+    const a11yRes = validateAccessibilityEvidence(report.accessibilityAndInput);
+    if (!a11yRes.valid) {
+      errors.push(...a11yRes.errors.map((e) => `accessibilityAndInput: ${e}`));
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Validates the standalone release-gate accessibility/input evidence file
+ * (`accessibility.json`, consumed by `scripts/aot/release-gate.mjs --accessibility`).
+ */
+export function validateAccessibilityEvidence(doc) {
+  const errors = [];
+  if (!isPlainObject(doc)) {
+    return { valid: false, errors: ["accessibility evidence must be a JSON object"] };
+  }
+  if (doc.schema !== "oxreact.aot.traces.accessibility.v1") {
+    errors.push(`unexpected accessibility evidence schema: ${JSON.stringify(doc.schema)}`);
+  }
+  if (typeof doc.ok !== "boolean") {
+    errors.push("accessibility evidence must include boolean ok");
+  }
+  if (!["passing", "failing", "blocked"].includes(doc.status)) {
+    errors.push(`invalid status: ${JSON.stringify(doc.status)}`);
+  }
+  if (!["pass", "fail", "blocked"].includes(doc.verdict)) {
+    errors.push(`invalid verdict: ${JSON.stringify(doc.verdict)}`);
+  }
+  if (!isPlainObject(doc.categories)) {
+    errors.push("accessibility evidence must include categories map");
+  } else {
+    const statuses = Object.values(doc.categories).map((c) => c?.status);
+    const hasFail = statuses.includes("fail");
+    const hasBlocked = statuses.includes("blocked");
+    if (doc.ok === true && (doc.verdict !== "pass" || doc.status !== "passing" || hasFail || hasBlocked)) {
+      errors.push("inconsistent pass claim: ok=true requires verdict=pass, status=passing, and zero failed/blocked categories");
+    }
+    if (hasFail && doc.verdict !== "fail") {
+      errors.push(`category failure present but verdict is "${doc.verdict}" (expected "fail")`);
+    }
+    if (!hasFail && hasBlocked && doc.verdict !== "blocked") {
+      errors.push(`category blocked present but verdict is "${doc.verdict}" (expected "blocked")`);
+    }
+  }
+  if (!Array.isArray(doc.unsupportedCapabilities)) {
+    errors.push("unsupportedCapabilities must be an array");
   }
   return { valid: errors.length === 0, errors };
 }

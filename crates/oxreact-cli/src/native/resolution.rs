@@ -10,7 +10,7 @@ use std::{
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 
-use super::{nested_cargo, toolchain_channel, write_if_changed};
+use super::{Engine, nested_cargo, toolchain_channel, write_if_changed};
 use crate::error::CliError;
 
 fn io_error(path: &Path, source: io::Error) -> CliError {
@@ -100,11 +100,11 @@ fn same_package(a: &Package, b: &Package) -> bool {
     a.name == b.name && a.version == b.version && a.source == b.source && a.checksum == b.checksum
 }
 
-fn verify_pins(baseline: &CargoLock, merged: &CargoLock) -> Result<(), CliError> {
+fn verify_pins(baseline: &CargoLock, merged: &CargoLock, engine: Engine) -> Result<(), CliError> {
     let baseline_names = by_name(baseline);
     let merged_names = by_name(merged);
     let mut pending = Vec::new();
-    for name in ["oxreact-host", "oxreact-native"] {
+    for name in [engine.package(), "oxreact-native"] {
         pending.push((baseline.local(name)?, merged.local(name)?));
     }
     let mut seen = HashSet::new();
@@ -201,7 +201,7 @@ struct Edge {
 }
 
 impl Metadata {
-    fn verify_api(&self, source: &Path, api_version: &str) -> Result<(), CliError> {
+    fn verify_api(&self, source: &Path, api_version: &str, engine: Engine) -> Result<(), CliError> {
         let packages: HashMap<_, _> = self.packages.iter().map(|p| (p.id.as_str(), p)).collect();
         let nodes: HashMap<_, _> = self
             .resolve
@@ -215,6 +215,17 @@ impl Metadata {
         let mut found = HashSet::new();
         while let Some(id) = pending.pop_front() {
             let package = packages[id];
+            if engine == Engine::Compact
+                && matches!(
+                    package.name.as_str(),
+                    "v8" | "rusty_v8" | "oxreact-js" | "oxreact-host"
+                )
+            {
+                return Err(CliError::Usage(format!(
+                    "compact native dependency graph includes forbidden reference package {}",
+                    package.name
+                )));
+            }
             if matches!(
                 package.name.as_str(),
                 "oxreact-native" | "oxreact-native-macros"
@@ -321,7 +332,13 @@ impl Settings {
         toolchain_channel(&self.toolchain)
     }
 
-    pub(super) fn resolve(&self, source: &Path, dir: &Path, app: &str) -> Result<(), CliError> {
+    pub(super) fn resolve(
+        &self,
+        source: &Path,
+        dir: &Path,
+        app: &str,
+        engine: Engine,
+    ) -> Result<(), CliError> {
         write_if_changed(&dir.join("rust-toolchain.toml"), self.toolchain.as_bytes())?;
         let config_path = dir.join(".cargo/config.toml");
         if let Some(config) = &self.config {
@@ -361,9 +378,9 @@ impl Settings {
             )));
         }
         let metadata: Metadata = serde_json::from_slice(&output.stdout)?;
-        metadata.verify_api(source, version)?;
+        metadata.verify_api(source, version, engine)?;
         let lock = read(&path)?;
-        verify_pins(&self.baseline, &CargoLock::parse(&lock, &path)?)?;
+        verify_pins(&self.baseline, &CargoLock::parse(&lock, &path)?, engine)?;
         let saved = SavedLock {
             source_digest: self.digest.clone(),
             lock,

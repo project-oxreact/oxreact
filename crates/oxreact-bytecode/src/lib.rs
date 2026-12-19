@@ -12,6 +12,7 @@ pub fn compile_module(name: &str, source: &[u8]) -> Result<Vec<u8>, String> {
 
 mod cache;
 mod entries;
+pub mod transform;
 
 use format::{MANIFEST, MAX_MANIFEST, MAX_MODULES, Manifest, PREFIX, Record, digest};
 use oxreact_types::pack::is_valid_pack_path;

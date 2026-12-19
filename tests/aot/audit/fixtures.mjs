@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Synthetic, data-only evidence fixtures for tests/aot/audit.
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+import { TRACE_COLLECTORS } from "../../../scripts/aot/audit-parse.mjs";
 
 function u16(value) {
   const b = Buffer.alloc(2);
@@ -409,12 +412,23 @@ export function writeMetadata(
   {
     root = "fixture-app",
     rootDeps = [],
+    rootFeatures = {},
+    rootActiveFeatures = [],
+    rootDependencies = [],
     packages = [],
-    // packages: [{ name, version?, deps?: [{ name, kind? }] }]
+    // packages: [{ name, version?, deps?: [{ name, kind? }], features?, activeFeatures?, dependencies? }]
     workspaceMembers,
   } = {},
 ) {
-  const all = [{ name: root, version: "1.0.0", deps: rootDeps }, ...packages];
+  const rootPackage = {
+    name: root,
+    version: "1.0.0",
+    deps: rootDeps,
+    features: rootFeatures,
+    activeFeatures: rootActiveFeatures,
+    dependencies: rootDependencies,
+  };
+  const all = [rootPackage, ...packages];
   const byName = new Map();
   for (const pkg of all) {
     if (!byName.has(pkg.name)) {
@@ -432,6 +446,8 @@ export function writeMetadata(
       version: pkg.version ?? "1.0.0",
       source: null,
       manifest_path: `/fixture/${pkg.name}/Cargo.toml`,
+      features: pkg.features ?? {},
+      dependencies: pkg.dependencies ?? [],
     })),
     workspace_members: workspaceMembers ?? [idByPkg.get(all[0])],
     resolve: {
@@ -446,12 +462,22 @@ export function writeMetadata(
             dep_kinds: [{ kind: dep.kind ?? null, target: null }],
           };
         }),
-        features: [],
+        features: pkg.activeFeatures ?? [],
       })),
     },
   };
   fs.writeFileSync(filePath, `${JSON.stringify(metadata, null, 2)}\n`);
   return filePath;
+}
+
+function fixtureDigest(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return undefined;
+    return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  } catch {
+    return undefined;
+  }
 }
 
 export function writeTrace(
@@ -460,15 +486,66 @@ export function writeTrace(
     platform = "linux",
     rootPid = 100,
     complete = true,
-    processes,
-  },
+    processes = [],
+    collector,
+    target = null,
+    autoFill = true,
+    capturedAt = "2026-01-01T00:00:00.000Z",
+    hostArch = "x86_64",
+  } = {},
 ) {
+  const traceDir = path.dirname(path.resolve(filePath));
+  const resolvePath = (value) => (path.isAbsolute(value) ? value : path.resolve(traceDir, value));
+  const normalizedProcesses = processes.map((proc) => ({ ...proc }));
+  if (autoFill) {
+    for (const proc of normalizedProcesses) {
+      if (proc.state === undefined) proc.state = "exited";
+      if (proc.loadedComplete === undefined) proc.loadedComplete = true;
+      if (!Object.hasOwn(proc, "exitCode")) proc.exitCode = proc.pid === rootPid ? 0 : null;
+      if (proc.sha256 === undefined && typeof proc.exe === "string" && proc.exe) {
+        const digest = fixtureDigest(resolvePath(proc.exe));
+        if (digest) proc.sha256 = digest;
+      }
+      if (Array.isArray(proc.loaded)) {
+        proc.loaded = proc.loaded.map((entry) => {
+          const copy = { ...entry };
+          if (copy.kind === undefined) copy.kind = "library";
+          if (copy.sha256 === undefined && copy.kind !== "data" && typeof copy.path === "string" && copy.path) {
+            const digest = fixtureDigest(resolvePath(copy.path));
+            if (digest) copy.sha256 = digest;
+          }
+          return copy;
+        });
+      }
+    }
+  }
+  let finalCollector = collector;
+  if (autoFill && finalCollector === undefined) {
+    const info = TRACE_COLLECTORS[platform];
+    if (info) {
+      const rootProcess = normalizedProcesses.find((proc) => proc.pid === rootPid);
+      finalCollector = {
+        name: info.name,
+        version: "1",
+        mechanism: info.mechanism,
+        helperAccounting: info.helperAccounting,
+        hostPlatform: platform,
+        hostArch,
+        capturedAt,
+        command: [rootProcess?.exe ?? "fixture"],
+        exitCode: rootProcess?.exitCode ?? 0,
+        timedOut: false,
+      };
+    }
+  }
   const trace = {
     schema: "oxreact-audit-trace/1",
     complete,
     platform,
+    target,
     rootPid,
-    processes,
+    ...(finalCollector !== undefined ? { collector: finalCollector } : {}),
+    processes: normalizedProcesses,
   };
   fs.writeFileSync(filePath, `${JSON.stringify(trace, null, 2)}\n`);
   return filePath;
@@ -485,12 +562,30 @@ export function writeText(filePath, content) {
 }
 
 // Convenience full clean candidate bundle used by positive and negative tests.
+export function writeAppleMap(
+  filePath,
+  { inputs = ["/tmp/oxreact-audit/main.o"], symbols = ["main"] } = {},
+) {
+  const lines = ["# Path: /tmp/oxreact-audit", "# Arch: x86_64"];
+  for (const input of inputs) {
+    lines.push(`0x0000000100000000\t0x0000000000000010\t__TEXT\t${input}`);
+  }
+  for (const symbol of symbols) {
+    lines.push(`0x0000000100000010\t0x0000000000000008\t__TEXT\t${symbol}`);
+  }
+  fs.writeFileSync(filePath, `${lines.join("\n")}\n`);
+  return filePath;
+}
+
 export function makeCleanCandidate(dir, options = {}) {
   fs.mkdirSync(dir, { recursive: true });
+  const format = options.format ?? "elf";
+  const platform = options.platform ?? (format === "pe" ? "windows" : format === "macho" ? "macos" : "linux");
+  const suffix = format === "pe" ? ".exe" : "";
   const metadata = path.join(dir, "metadata.json");
-  const binary = path.join(dir, options.binaryName ?? "oxreact-compact");
-  const helper = path.join(dir, options.helperName ?? "oxreact-helper");
-  const lib = path.join(dir, options.libName ?? "libc-like.so");
+  const binary = path.join(dir, options.binaryName ?? `oxreact-compact${suffix}`);
+  const helper = path.join(dir, options.helperName ?? `oxreact-helper${suffix}`);
+  const lib = path.join(dir, options.libName ?? (format === "pe" ? "libc-like.dll" : format === "macho" ? "libc-like.dylib" : "libc-like.so"));
   const map = path.join(dir, "link.map");
   const trace = path.join(dir, "trace.json");
   writeMetadata(metadata, {
@@ -498,12 +593,24 @@ export function makeCleanCandidate(dir, options = {}) {
     rootDeps: [{ name: "rquickjs" }],
     packages: [{ name: "rquickjs", version: "0.15.0", deps: [] }],
   });
-  writeElf(binary, { stripped: options.stripped ?? true });
-  writeElf(helper, { stripped: true });
-  writeElf(lib, { stripped: true });
-  writeLldMap(map);
+  if (format === "pe") {
+    writePe(binary, { stripped: options.stripped ?? true });
+    writePe(helper, { stripped: true });
+    writePe(lib, { stripped: true });
+    writeMsvcMap(map);
+  } else if (format === "macho") {
+    writeMachO(binary);
+    writeMachO(helper);
+    writeMachO(lib);
+    writeAppleMap(map);
+  } else {
+    writeElf(binary, { stripped: options.stripped ?? true });
+    writeElf(helper, { stripped: true });
+    writeElf(lib, { stripped: true });
+    writeLldMap(map);
+  }
   writeTrace(trace, {
-    platform: options.platform ?? "linux",
+    platform,
     processes: [
       {
         pid: 100,

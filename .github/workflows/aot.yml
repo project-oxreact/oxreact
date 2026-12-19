@@ -64,6 +64,8 @@ jobs:
             libclang-dev \
             mesa-vulkan-drivers \
             libvulkan1 \
+            strace \
+            binutils \
             fonts-dejavu-core \
             fonts-liberation
           icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
@@ -92,7 +94,7 @@ jobs:
         shell: bash
         run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
 
-      - name: Install workspace dependencies and build apps/counter
+      - name: Install and build npm workspaces
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then NPM=npm.cmd; else NPM=npm; fi
@@ -106,6 +108,13 @@ jobs:
       - name: Build experimental compact runtime (dist, paired)
         shell: bash
         run: node scripts/with-timeout.mjs 2700 cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact
+
+      - name: Build compact runtime with matching linker map for the V8 audit
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 2700 node scripts/aot/release-audit.mjs build-map \
+            --out "target/aot-release/${{ matrix.id }}/audit/compact.map" \
+            --timeout 2400
 
       - name: Build CLI for fixture packing and signing rehearsal
         shell: bash
@@ -156,6 +165,18 @@ jobs:
             --cli target/dist/oxreact \
             --timeout 90 \
             --work-dir target/aot-release/${{ matrix.id }}/rollback-work
+
+      - name: Collect full V8 exclusion audit evidence
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 900 node scripts/aot/release-audit.mjs collect \
+            --binary target/dist/oxreact-compact \
+            --map target/aot-release/${{ matrix.id }}/audit/compact.map \
+            --out target/aot-release/${{ matrix.id }}/audit.json \
+            --pack target/aot-release/${{ matrix.id }}/fixtures/v1.oxpak \
+            --platform ${{ matrix.id }} \
+            --timeout 120 \
+            --audit-timeout 300
 
       - name: Upload platform release evidence
         if: always()

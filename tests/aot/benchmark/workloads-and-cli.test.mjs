@@ -12,10 +12,15 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
+  classifyControlSupportError,
   extractFrameMetricsFromTimeline,
   measureBuildMetrics,
   readProcessTreeRss,
+  runInterleavedFirstInteraction,
+  runInterleavedMemory,
+  runInterleavedPan,
   runInterleavedStartup,
+  runInterleavedTyping,
   runProcessTreeMemorySample,
 } from "../../../scripts/aot/benchmark-workloads.mjs";
 import { inspectArtifact } from "../../../scripts/aot/benchmark-variants.mjs";
@@ -391,6 +396,278 @@ test("benchmark.mjs CLI executes verify, run, evaluate, and reproduce end to end
     }
     assert.equal(reproExit, 1);
     assert.equal(JSON.parse(reproOut).status, "drifted");
+
+    // 6. --ledger-dir + --release-evidence binding in verify & run
+    const ledgerDir = path.join(dir, "ledgers");
+    fs.mkdirSync(ledgerDir, { recursive: true });
+    const baseSha = verifyJson.artifacts.baseline.sha256;
+    const candSha = verifyJson.artifacts.candidate.sha256;
+    const writeLedger = (fixture, bWhole, cWhole) =>
+      fs.writeFileSync(
+        path.join(ledgerDir, `${fixture}-comparison.json`),
+        JSON.stringify({
+          schemaVersion: 1,
+          kind: "ledger-delta",
+          baseline: {
+            variant: "A",
+            fixture,
+            artifact: { runtime: { sha256: baseSha } },
+            runtimeBytes: bWhole - 1024,
+            packBytes: 1024,
+            wholeBytes: bWhole,
+            wholeExecutableBytes: bWhole,
+          },
+          candidate: {
+            variant: "B",
+            fixture,
+            artifact: { runtime: { sha256: candSha } },
+            runtimeBytes: cWhole - 1024,
+            packBytes: 1024,
+            wholeBytes: cWhole,
+            wholeExecutableBytes: cWhole,
+          },
+          delta: { wholeDeltaBytes: cWhole - bWhole },
+        }),
+      );
+    writeLedger("counter", 80000, 35000);
+    writeLedger("virtual-list", 82000, 36000);
+    writeLedger("excalidraw", 100000, 45000);
+
+    const evidencePath = path.join(dir, "release-evidence.json");
+    fs.writeFileSync(
+      evidencePath,
+      JSON.stringify({
+        schema: "oxreact-aot-release-evidence/1",
+        ok: true,
+        platform: verifyJson.environment.host.platformId,
+        artifacts: {
+          reference: { artifact: { sha256: baseSha } },
+          compact: {
+            artifact: { sha256: candSha },
+            descriptor: verifyJson.artifacts.candidate.descriptor,
+          },
+        },
+      }),
+    );
+
+    const boundVerify = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          BENCHMARK_CLI,
+          "verify",
+          "--baseline", binA,
+          "--baseline-variant", "A",
+          "--candidate", binB,
+          "--candidate-variant", "B",
+          "--ledger-dir", ledgerDir,
+          "--release-evidence", evidencePath,
+          "--skip-slow-env-probes",
+        ],
+        { encoding: "utf8", timeout: 15_000 },
+      ),
+    );
+    assert.equal(boundVerify.passed, true);
+    assert.equal(boundVerify.releaseBinding.bound, true);
+    assert.equal(boundVerify.sizeVerification.allThreeFixturesSmaller, true);
+
+    // Tampered release-evidence exits 1 on verify
+    const badEvPath = path.join(dir, "bad-evidence.json");
+    fs.writeFileSync(
+      badEvPath,
+      JSON.stringify({
+        schema: "oxreact-aot-release-evidence/1",
+        ok: true,
+        platform: verifyJson.environment.host.platformId,
+        artifacts: {
+          reference: { artifact: { sha256: baseSha } },
+          compact: { artifact: { sha256: "0".repeat(64) }, descriptor: verifyJson.artifacts.candidate.descriptor },
+        },
+      }),
+    );
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [
+            BENCHMARK_CLI,
+            "verify",
+            "--baseline", binA,
+            "--baseline-variant", "A",
+            "--candidate", binB,
+            "--candidate-variant", "B",
+            "--release-evidence", badEvPath,
+            "--skip-slow-env-probes",
+          ],
+          { encoding: "utf8", timeout: 15_000, stdio: "pipe" },
+        ),
+      (err) => err.status === 1,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("compact interactive workloads run without hardcoded skips, classify unsupported controls, and track partial runs", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-compact-wl-"));
+  try {
+    const baseArt = {
+      variant: "A",
+      runtimeKind: "v8",
+      engineId: "v8",
+      resolvedPath: "/fake/v8",
+      packPath: null,
+      runtimeHooksPolicy: "enabled",
+    };
+    const compactArt = {
+      variant: "C",
+      runtimeKind: "compact",
+      engineId: "quickjs-ng",
+      resolvedPath: "/fake/compact",
+      packPath: null,
+      runtimeHooksPolicy: "enabled",
+    };
+
+    assert.ok(classifyControlSupportError("error: --test-control requires --headless"));
+    assert.ok(classifyControlSupportError("runtime hooks are disabled in this sealed build"));
+    assert.equal(classifyControlSupportError("normal timeout"), null);
+
+    // 1. Positive compact paired memory run (compact returns GPU + process RSS without V8 heap)
+    const memCalls = [];
+    const memRes = await runInterleavedMemory({
+      artifacts: { baseline: baseArt, candidate: compactArt },
+      cacheState: "warm",
+      pairs: 2,
+      workDir: path.join(dir, "mem-ok"),
+      driverRunner: async (cmd) => {
+        const isV8 = cmd[2] === "/fake/v8";
+        memCalls.push(isV8 ? "v8" : "compact");
+        return {
+          summary: {
+            valid: true,
+            peakProcessTreeRssBytes: (isV8 ? 300 : 210) * 1024 * 1024,
+            steadyStateProcessTreeRssBytes: (isV8 ? 290 : 200) * 1024 * 1024,
+            memoryOwners: {
+              gpu: { totalBytes: 24 * 1024 * 1024, canvasTextureBytes: 12 * 1024 * 1024 },
+              v8: isV8 ? { usedHeapBytes: 40 * 1024 * 1024 } : null,
+              process: { rssBytes: (isV8 ? 290 : 200) * 1024 * 1024 },
+            },
+          },
+        };
+      },
+    });
+    assert.equal(memRes.status, "measured");
+    assert.deepEqual(memCalls, ["v8", "compact", "compact", "v8"]);
+    assert.equal(memRes.candidate.valid, true);
+    assert.ok(memRes.paired.peakProcessTreeRssBytes.medianDeltaPct < 0);
+
+    // 2. Older compact build rejecting windowed --test-control -> missing-evidence (not crash)
+    const oldMem = await runInterleavedMemory({
+      artifacts: { baseline: baseArt, candidate: compactArt },
+      cacheState: "warm",
+      pairs: 2,
+      workDir: path.join(dir, "mem-old"),
+      driverRunner: async (cmd) => {
+        if (cmd[2] === "/fake/compact") {
+          throw new Error("error: --test-control requires --headless");
+        }
+        return {
+          summary: { valid: true, peakProcessTreeRssBytes: 300 * 1024 * 1024 },
+        };
+      },
+    });
+    assert.equal(oldMem.status, "partial");
+    assert.equal(oldMem.baseline.valid, true);
+    assert.equal(oldMem.candidate.unsupportedControl, true);
+    assert.ok(oldMem.missingEvidence.some((m) => m.includes("candidate")));
+
+    // 3. Sealed build (runtimeHooksPolicy === "disabled") -> missing-evidence immediately
+    const sealedInteract = await runInterleavedFirstInteraction({
+      artifacts: { baseline: baseArt, candidate: { ...compactArt, runtimeHooksPolicy: "disabled" } },
+      cacheState: "cold",
+      pairs: 2,
+      workDir: path.join(dir, "sealed"),
+      runner: async () => {
+        throw new Error("should not spawn sealed binary");
+      },
+    });
+    assert.equal(sealedInteract.status, "missing-evidence");
+    assert.ok(sealedInteract.missingEvidence.some((m) => m.includes("sealed")));
+
+    // 4. Positive compact paired pan & typing with CPU/GPU stage timings + partial failure tracking
+    const periodNs = (1000 / 180) * 1e6;
+    const makeTimeline = (vsyncCount, paintMs) => ({
+      adapter: "MockGPU",
+      wheelNs: [1_000_000],
+      dropped: 0,
+      frames: Array.from({ length: vsyncCount }, (_, i) => {
+        const vsyncNs = 1_000_000 + i * periodNs;
+        return {
+          sequence: i + 1,
+          epoch: 1,
+          vsyncNs,
+          deadlineNs: vsyncNs + 5e6,
+          latchNs: vsyncNs + 4.1e6,
+          latchEndNs: vsyncNs + 4.3e6,
+          paintStartNs: vsyncNs + 0.5e6,
+          commitSequence: i + 1,
+          commitNs: vsyncNs + (0.5 + paintMs) * 1e6,
+          encodeEndNs: vsyncNs + 4.8e6,
+          submitNs: vsyncNs + 4.9e6,
+          rendered: true,
+        };
+      }),
+    });
+
+    const panRes = await runInterleavedPan({
+      artifacts: { baseline: baseArt, candidate: compactArt },
+      runs: 2,
+      panHz: 180,
+      workDir: path.join(dir, "pan-ok"),
+      driverRunner: async (cmd, { runDir }) => {
+        fs.mkdirSync(runDir, { recursive: true });
+        const timelinePath = path.join(runDir, "timeline.json");
+        const isV8 = cmd[2] === "/fake/v8";
+        fs.writeFileSync(timelinePath, JSON.stringify(makeTimeline(300, isV8 ? 2.0 : 1.5)));
+        return { summary: { valid: true }, timelinePath };
+      },
+    });
+    assert.equal(panRes.status, "measured");
+    assert.equal(panRes.candidate.valid, true);
+    assert.equal(panRes.candidate.cpuStageP50MediansMs.paint, 1.5);
+    assert.equal(panRes.baseline.cpuStageP50MediansMs.paint, 2);
+
+    let typingCandCall = 0;
+    const typingPartial = await runInterleavedTyping({
+      artifacts: { baseline: baseArt, candidate: compactArt },
+      runs: 2,
+      typingHz: 60,
+      targets: ["excalidraw"],
+      workDir: path.join(dir, "typing-partial"),
+      driverRunner: async (cmd) => {
+        const isCompact = cmd[3] === "/fake/compact";
+        if (isCompact) {
+          typingCandCall += 1;
+          if (typingCandCall === 2) {
+            throw new Error("transient focus failure");
+          }
+        }
+        return {
+          summary: {
+            valid: true,
+            count: 300,
+            latenciesMs: Array.from({ length: 300 }, () => 25),
+            p50Ms: 22,
+            p95Ms: 28,
+            maxMs: 33,
+            stages: { queue: { p95Ms: 1.2 }, commit: { p95Ms: 4.2 }, present: { p95Ms: 12.1 } },
+          },
+        };
+      },
+    });
+    assert.equal(typingPartial.status, "partial");
+    assert.equal(typingPartial.candidate.targets.excalidraw.validRuns, 1);
+    assert.equal(typingPartial.candidate.targets.excalidraw.stageP95MediansMs.commit, 4.2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

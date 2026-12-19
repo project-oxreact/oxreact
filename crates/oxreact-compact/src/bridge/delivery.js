@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-((host, collect) => {
+((host, collect, live) => {
   const pending = new Map();
   host.inputResult = (id, prevented) => {
     if (!pending.has(id)) throw new Error("Unexpected input acknowledgement");
@@ -23,15 +23,19 @@
     host.capturesPointer = input.capturesPointer;
   };
   host.bindDelivery = (dom, document, {scroll, media, observers, fonts, network, native, platform}) => {
+    if (native) host.dispatchMenu = id => native(["menu", id]);
     host.dispatchWindowState = (focused, visible) => dom.dispatchWindowState(document, focused, visible);
     let epoch;
     host.deliver = () => {
+      if (!live()) return;
       host.beginDelivery();
-      if (native && host.nativeDrain) for (const event of host.nativeDrain()) native(event);
+      host.deliverStorage();
+      if (native && host.deliverNative) host.deliverNative(native);
       if (platform && host.platformDrain) for (const reply of host.platformDrain()) platform(...reply);
       if (network) for (const packet of host.networkDrain()) network.dispatch(packet);
       let depth = 0;
       for (;;) {
+        if (!live()) return;
         dom.flushDocument(document);
         const data = collect(depth);
         if (epoch !== data.epoch) {
@@ -40,6 +44,7 @@
         }
         scroll.sync(data.scroll);
         scroll.dispatch();
+        if (!live()) return;
         for (const event of data.animations) dom.dispatchAnimationEvent(document, event);
         for (const face of data.started) fonts(face);
         for (const result of data.finished) fonts(...result);
@@ -53,7 +58,7 @@
         if (data.next <= depth) throw new Error("Non-increasing ResizeObserver depth");
         depth = data.next;
       }
-      dom.flushDocument(document);
+      if (live()) dom.flushDocument(document);
     };
   };
 })

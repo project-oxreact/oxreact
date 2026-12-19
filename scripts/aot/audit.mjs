@@ -40,11 +40,70 @@ export const DEFAULT_MILESTONE = "M2";
 // and clean. Later milestones add their own evidence outside this auditor.
 export const REQUIRED_EVIDENCE = Object.freeze({
   rustGraph: true,
+  featureClosure: true,
   imports: true,
   linkMap: true,
   runtimeTrace: true,
   helpers: true,
 });
+
+const BINARY_FORMAT_PLATFORM = Object.freeze({ elf: "linux", macho: "macos", pe: "windows" });
+const TARGET_ARCH_NAMES = new Map([
+  ["x86_64", "x86_64"],
+  ["amd64", "x86_64"],
+  ["x64", "x86_64"],
+  ["aarch64", "aarch64"],
+  ["arm64", "aarch64"],
+  ["i386", "x86"],
+  ["i486", "x86"],
+  ["i586", "x86"],
+  ["i686", "x86"],
+  ["x86", "x86"],
+  ["arm", "arm"],
+  ["armv7", "arm"],
+  ["armv7a", "arm"],
+  ["riscv64", "riscv64"],
+  ["riscv64gc", "riscv64"],
+  ["powerpc64", "powerpc64"],
+  ["powerpc64le", "powerpc64"],
+  ["s390x", "s390x"],
+  ["loongarch64", "loongarch64"],
+]);
+
+function parseTargetTriple(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const triple = value.trim();
+  const lower = triple.toLowerCase();
+  const archKey = lower.split("-")[0];
+  let arch = TARGET_ARCH_NAMES.get(archKey) ?? null;
+  if (!arch) {
+    for (const [prefix, mapped] of [
+      ["aarch64", "aarch64"],
+      ["arm64", "aarch64"],
+      ["armv7", "arm"],
+      ["x86_64", "x86_64"],
+      ["riscv64", "riscv64"],
+      ["powerpc64", "powerpc64"],
+      ["loongarch64", "loongarch64"],
+    ]) {
+      if (archKey.startsWith(prefix)) {
+        arch = mapped;
+        break;
+      }
+    }
+  }
+  let os = null;
+  if (/(?:^|-)(?:linux|android)(?:-|$)/.test(lower)) os = "linux";
+  else if (/(?:^|-)darwin(?:-|$)/.test(lower) || lower.includes("apple-darwin")) os = "macos";
+  else if (lower.includes("windows")) os = "windows";
+  if (!arch || !os) return null;
+  return { triple, os, arch };
+}
+
+function binaryArchitectures(architecture) {
+  if (typeof architecture !== "string") return [];
+  return architecture.split(",").map((item) => item.trim()).filter(Boolean).map((item) => TARGET_ARCH_NAMES.get(item) ?? item);
+}
 
 class UsageError extends Error {
   constructor(message) {
@@ -293,6 +352,53 @@ function auditTrace(trace, options, mainBinary, inspector) {
     }
   };
 
+  if (mainBinary) {
+    const expectedPlatform = BINARY_FORMAT_PLATFORM[mainBinary.format];
+    if (expectedPlatform && trace.platform !== expectedPlatform) {
+      addViolation(
+        "trace-platform-mismatch",
+        `runtime trace platform ${trace.platform} does not match audited binary format ${mainBinary.format} (expected ${expectedPlatform})`,
+        { tracePlatform: trace.platform, binaryFormat: mainBinary.format, expectedPlatform },
+      );
+    }
+    const hostArch = trace.collector.hostArch;
+    if (mainBinary.architecture && !binaryArchitectures(mainBinary.architecture).includes(hostArch)) {
+      addViolation(
+        "trace-architecture-mismatch",
+        `runtime trace collector host architecture ${hostArch} does not match audited binary architecture ${mainBinary.architecture}`,
+        { traceArch: hostArch, binaryArch: mainBinary.architecture },
+      );
+    }
+  }
+  if (trace.collector.exitCode !== 0) {
+    addViolation(
+      "trace-exit-nonzero",
+      `runtime trace collector recorded nonzero exit code ${trace.collector.exitCode}`,
+      { exitCode: trace.collector.exitCode },
+    );
+  }
+  if (trace.rootProcess.exitCode !== 0) {
+    addViolation(
+      "trace-root-exit-nonzero",
+      `runtime trace root process exited with code ${trace.rootProcess.exitCode}`,
+      { exitCode: trace.rootProcess.exitCode },
+    );
+  }
+  if (trace.collector.exitCode !== trace.rootProcess.exitCode) {
+    addViolation(
+      "trace-exit-mismatch",
+      `runtime trace collector exit code ${trace.collector.exitCode} does not match root process exit code ${trace.rootProcess.exitCode}`,
+      { collectorExitCode: trace.collector.exitCode, processExitCode: trace.rootProcess.exitCode },
+    );
+  }
+  if (!sameFilePath(trace.collector.resolvedCommand0, trace.rootProcess.resolvedExe)) {
+    addViolation(
+      "trace-command-mismatch",
+      `runtime trace collector command ${trace.collector.resolvedCommand0} does not match root executable ${trace.rootProcess.resolvedExe}`,
+      { command: trace.collector.command, traceExe: trace.rootProcess.resolvedExe },
+    );
+  }
+
   const rootProcess = trace.rootProcess;
   let mainExeMatched = null;
   if (mainBinary) {
@@ -300,23 +406,27 @@ function auditTrace(trace, options, mainBinary, inspector) {
     const traceDigest = rootProcess.sha256 ? rootProcess.sha256.toLowerCase() : null;
     const binaryDigest = mainBinary.sha256 ? mainBinary.sha256.toLowerCase() : null;
     const digestMatches = traceDigest && binaryDigest ? traceDigest === binaryDigest : false;
-    if (traceDigest && binaryDigest && !digestMatches) {
-      addViolation(
-        "trace-digest-mismatch",
-        `main process digest ${traceDigest} in trace does not match audited binary digest ${binaryDigest}`,
-        { tracePath: rootProcess.resolvedExe, binaryPath: normalizePathForReport(options.binary) },
-      );
-      mainExeMatched = false;
-    } else if (!pathMatches && !digestMatches) {
+    if (!pathMatches) {
       addViolation(
         "trace-main-mismatch",
         `trace root executable ${rootProcess.resolvedExe} does not match audited binary ${path.resolve(options.binary)}`,
         { tracePath: rootProcess.resolvedExe, binaryPath: normalizePathForReport(options.binary) },
       );
-      mainExeMatched = false;
-    } else {
-      mainExeMatched = true;
     }
+    if (!binaryDigest) {
+      addViolation(
+        "trace-digest-unverifiable",
+        "audited binary digest is unavailable because the full binary scan did not complete",
+        { traceDigest, binaryPath: normalizePathForReport(options.binary) },
+      );
+    } else if (!digestMatches) {
+      addViolation(
+        "trace-digest-mismatch",
+        `main process digest ${traceDigest} in trace does not match audited binary digest ${binaryDigest}`,
+        { tracePath: rootProcess.resolvedExe, binaryPath: normalizePathForReport(options.binary) },
+      );
+    }
+    mainExeMatched = pathMatches && digestMatches;
   }
 
   const processes = [];
@@ -332,6 +442,13 @@ function auditTrace(trace, options, mainBinary, inspector) {
       role,
       source: "process-exe",
     });
+    if (exeAudit.sha256 && proc.sha256 && proc.sha256.toLowerCase() !== exeAudit.sha256.toLowerCase()) {
+      addViolation(
+        "trace-process-digest-mismatch",
+        `process executable digest in trace for ${proc.exe} does not match inspected file`,
+        { pid: proc.pid, path: proc.exe, traceDigest: proc.sha256, actualDigest: exeAudit.sha256 },
+      );
+    }
     let loadedStatus = "pass";
     const loaded = [];
     for (const entry of proc.loaded) {
@@ -355,7 +472,7 @@ function auditTrace(trace, options, mainBinary, inspector) {
         source: "loaded",
       });
       if (record.status !== "pass") loadedStatus = "fail";
-      if (entry.sha256 && record.sha256 && entry.sha256.toLowerCase() !== record.sha256.toLowerCase()) {
+      if (record.sha256 && entry.sha256 && entry.sha256.toLowerCase() !== record.sha256.toLowerCase()) {
         addViolation(
           "trace-module-digest-mismatch",
           `loaded module digest in trace for ${entry.path} does not match inspected file`,
@@ -416,6 +533,8 @@ function auditTrace(trace, options, mainBinary, inspector) {
     path: normalizePathForReport(options.trace),
     schema: trace.schema,
     platform: trace.platform,
+    target: trace.target ?? null,
+    collector: trace.collector ?? null,
     complete: trace.complete,
     rootPid: trace.rootPid,
     mainExeMatched,
@@ -465,10 +584,15 @@ export function runAudit(options = {}) {
     recordMissing(report, "rustGraph", "cargo metadata not provided (--metadata)");
   } else {
     try {
-      graph = parseCargoMetadata(metadataPath, packageName);
+      graph = parseCargoMetadata(metadataPath, packageName, {
+        noDefaultFeatures: options.noDefaultFeatures === true || options.no_default_features === true,
+        features: options.features ?? options.expectedFeatures,
+        forbidFeatures: options.forbidFeatures ?? options.forbiddenFeatures,
+      });
+      const closureViolations = graph.featureClosure?.violations ?? [];
       report.evidence.rustGraph = {
         provided: true,
-        status: graph.v8Detected ? "fail" : "pass",
+        status: graph.v8Detected || closureViolations.length > 0 ? "fail" : "pass",
         path: normalizePathForReport(metadataPath),
         ...graph,
       };
@@ -489,6 +613,12 @@ export function runAudit(options = {}) {
           `resolved Rust package ${source.name} comes from a rusty_v8 source tree: ${source.path}`,
           source,
         );
+      }
+      for (const violation of closureViolations) {
+        recordViolation(report, "rustGraph", "feature-closure", violation.message, {
+          code: violation.code,
+          ...(violation.details ?? {}),
+        });
       }
     } catch (error) {
       report.evidence.rustGraph = {
@@ -643,6 +773,63 @@ export function runAudit(options = {}) {
     }
   }
 
+  // 4b. Cross-target binding: if a target triple is claimed (on the command
+  // line or in the trace), it must agree with the binary format/architecture
+  // and the trace platform. Unrecognised triples fail closed.
+  const claimedTarget = typeof target === "string" && target.trim() ? target.trim() : null;
+  const targetInfo = claimedTarget ? parseTargetTriple(claimedTarget) : null;
+  if (claimedTarget && !targetInfo) {
+    recordViolation(report, "target", "unrecognized-target", `unrecognized target triple ${JSON.stringify(claimedTarget)}`);
+  }
+  const traceEvidence = report.evidence.runtimeTrace;
+  const traceTarget = typeof traceEvidence?.target === "string" ? traceEvidence.target.trim() : null;
+  const traceTargetInfo = traceTarget ? parseTargetTriple(traceTarget) : null;
+  if (traceTarget && !traceTargetInfo) {
+    recordViolation(report, "target", "unrecognized-trace-target", `runtime trace carries unrecognized target triple ${JSON.stringify(traceTarget)}`);
+  }
+  if (targetInfo && traceTargetInfo && targetInfo.triple !== traceTargetInfo.triple) {
+    recordViolation(
+      report,
+      "target",
+      "target-trace-mismatch",
+      `runtime trace target ${traceTargetInfo.triple} does not match requested target ${targetInfo.triple}`,
+      { requestedTarget: targetInfo.triple, traceTarget: traceTargetInfo.triple },
+    );
+  }
+  const effectiveTarget = targetInfo ?? traceTargetInfo;
+  if (effectiveTarget && report.evidence.runtimeTrace?.provided) {
+    const binaryFormat = report.evidence.binary?.format ?? null;
+    const expectedFormat = { linux: "elf", macos: "macho", windows: "pe" }[effectiveTarget.os];
+    if (binaryFormat && expectedFormat && binaryFormat !== expectedFormat) {
+      recordViolation(
+        report,
+        "target",
+        "target-format-mismatch",
+        `target ${effectiveTarget.triple} expects ${expectedFormat} but audited binary is ${binaryFormat}`,
+        { target: effectiveTarget.triple, expectedFormat, binaryFormat },
+      );
+    }
+    const binaryArch = report.evidence.binary?.architecture ?? null;
+    if (binaryArch && !binaryArchitectures(binaryArch).includes(effectiveTarget.arch)) {
+      recordViolation(
+        report,
+        "target",
+        "target-architecture-mismatch",
+        `target ${effectiveTarget.triple} expects architecture ${effectiveTarget.arch} but audited binary is ${binaryArch}`,
+        { target: effectiveTarget.triple, expectedArch: effectiveTarget.arch, binaryArch },
+      );
+    }
+    if (traceEvidence.platform && traceEvidence.platform !== effectiveTarget.os) {
+      recordViolation(
+        report,
+        "target",
+        "target-platform-mismatch",
+        `target ${effectiveTarget.triple} expects trace platform ${effectiveTarget.os} but trace platform is ${traceEvidence.platform}`,
+        { target: effectiveTarget.triple, expectedPlatform: effectiveTarget.os, tracePlatform: traceEvidence.platform },
+      );
+    }
+  }
+
   const layerStatus = {
     rustGraph: report.evidence.rustGraph?.status ?? "missing",
     binary: report.evidence.binary?.status ?? "missing",
@@ -664,12 +851,13 @@ export function runAudit(options = {}) {
   report.passed = passed;
   report.verdict = passed ? "pass" : "fail";
 
-  const traceEvidence = report.evidence.runtimeTrace;
   const v8Findings =
     report.violations.filter((violation) => violation.kind.startsWith("v8-")).length;
   report.summary = {
     layerStatus,
+    platform: traceEvidence?.platform ?? null,
     checkedPackages: graph ? graph.reachableCount : 0,
+    featureClosureVerified: graph ? graph.featureClosure?.verified === true : false,
     checkedProcesses: Array.isArray(traceEvidence?.processes) ? traceEvidence.processes.length : 0,
     helperProcesses: Array.isArray(traceEvidence?.helpers) ? traceEvidence.helpers.length : 0,
     checkedModules: Array.isArray(traceEvidence?.modules) ? traceEvidence.modules.length : 0,
@@ -724,6 +912,9 @@ function parseArgs(argv) {
     metadata: null,
     linkMap: null,
     trace: null,
+    featureClosure: false,
+    features: [],
+    forbidFeatures: [],
     out: null,
     json: false,
     help: false,
@@ -793,6 +984,24 @@ function parseArgs(argv) {
         i = next;
         break;
       }
+      case "--no-default-features":
+        options.noDefaultFeatures = true;
+        break;
+      case "--features": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.features.push(value);
+        i = next;
+        break;
+      }
+      case "--features-file":
+        throw new UsageError("--features-file is not supported; pass --features <csv>");
+      case "--forbid-features":
+      case "--forbidden-features": {
+        const [value, next] = takeValue(i, flag, inlineValue);
+        options.forbidFeatures.push(value);
+        i = next;
+        break;
+      }
       case "--out": {
         const [value, next] = takeValue(i, flag, inlineValue);
         options.out = value;
@@ -818,7 +1027,14 @@ Options:
   --map <path>         Linker map matching the audited binary (alias: --link-map)
   --trace <path>       Complete normalized runtime load trace JSON (schema ${TRACE_SCHEMA})
   --milestone <M2-M8>  Milestone gate being checked (default: ${DEFAULT_MILESTONE})
-  --target <triple>    Optional target triple recorded in the report
+  --target <triple>    Optional target triple checked against binary, trace and report
+  --no-default-features
+                       Require the production feature closure to exclude the
+                       package default feature (for the window-only image)
+  --features <csv>     Expected active features (with --no-default-features,
+                       the complete allowed feature set)
+  --forbid-features <csv>
+                       Fail if any listed feature is active
   --json               Print the JSON report to stdout
   --out <path>         Write the JSON report to <path>
   -h, --help           Show this help

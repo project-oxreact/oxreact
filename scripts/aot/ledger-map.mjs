@@ -478,9 +478,13 @@ export function parseElfContainer(buffer) {
     imageEnd = Math.max(imageEnd, shEnd);
   }
   imageEnd = Math.min(imageEnd, buffer.length);
+  const machine = buffer.length >= 20 ? readU16(buffer, 18, little) : null;
+  const arch = machine === 62 ? "x64" : machine === 183 ? "arm64" : machine === 3 ? "x86" : null;
   return {
     kind: "elf",
     bits: is64 ? 64 : 32,
+    arch,
+    machine,
     endian: little ? "little" : "big",
     fileBytes: buffer.length,
     imageEnd,
@@ -549,9 +553,13 @@ export function parsePeContainer(buffer) {
   // A final attribute certificate table (Authenticode) is an overlay, not part
   // of the mapped image. imageEnd stays below it when present.
   imageEnd = Math.min(imageEnd, buffer.length);
+  const machine = readU16(buffer, pe + 4, true);
+  const arch = machine === 0x8664 ? "x64" : machine === 0xaa64 ? "arm64" : machine === 0x14c ? "x86" : null;
   return {
     kind: "pe",
     bits: is64 ? 64 : 32,
+    arch,
+    machine,
     fileBytes: buffer.length,
     imageEnd,
     imageBase,
@@ -686,9 +694,13 @@ export function parseMachOContainer(buffer) {
     cursor += cmdsize;
   }
   imageEnd = Math.min(imageEnd, buffer.length);
+  const cpuType = buffer.length >= 8 ? readU32(buffer, 4, true) : null;
+  const arch = cpuType === 0x01000007 ? "x64" : cpuType === 0x0100000c ? "arm64" : cpuType === 7 ? "x86" : null;
   return {
     kind: "macho",
     bits,
+    arch,
+    cpuType,
     endian: "little",
     fileBytes: buffer.length,
     imageEnd,
@@ -710,6 +722,7 @@ export function parseContainer(buffer) {
   }
   return {
     kind: "unknown",
+    arch: null,
     fileBytes: buffer.length,
     imageEnd: buffer.length,
     imageBase: 0,

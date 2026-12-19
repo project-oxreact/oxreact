@@ -27,7 +27,7 @@ pub(super) struct Startup {
     pack: Arc<Pack>,
     scripts: VecDeque<Entry>,
     pending: Option<Persistent<Promise<'static>>>,
-    complete: bool,
+    pub(super) complete: bool,
 }
 
 fn text(input: Utf16<'_>) -> String {

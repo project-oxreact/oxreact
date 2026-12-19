@@ -191,6 +191,37 @@ export function lldMap(sections, options = {}) {
   return `${lines.join("\n")}\n`;
 }
 
+export function makeElfBuffer(options = {}) {
+  const is64 = options.bits !== 32;
+  const arch = options.arch ?? "x64";
+  const machine = arch === "arm64" ? 183 : arch === "x86" ? 3 : 62;
+  const headerSize = is64 ? 64 : 52;
+  const sectionHeaderSize = is64 ? 64 : 40;
+  const total = options.total ?? headerSize + sectionHeaderSize;
+  const buffer = Buffer.alloc(total, 0);
+  buffer[0] = 0x7f; buffer[1] = 0x45; buffer[2] = 0x4c; buffer[3] = 0x46;
+  buffer[4] = is64 ? 2 : 1; // ELFCLASS
+  buffer[5] = 1; // little endian
+  buffer[6] = 1; // version
+  buffer.writeUInt16LE(2, 16); // ET_EXEC
+  buffer.writeUInt16LE(machine, 18);
+  buffer.writeUInt32LE(1, 20); // version
+  if (is64) {
+    buffer.writeBigUInt64LE(BigInt(headerSize), 40); // e_shoff
+    buffer.writeUInt16LE(headerSize, 52); // e_ehsize
+    buffer.writeUInt16LE(sectionHeaderSize, 58); // e_shentsize
+    buffer.writeUInt16LE(1, 60); // e_shnum
+    buffer.writeUInt16LE(0, 62); // e_shstrndx
+  } else {
+    buffer.writeUInt32LE(headerSize, 32);
+    buffer.writeUInt16LE(headerSize, 40);
+    buffer.writeUInt16LE(sectionHeaderSize, 46);
+    buffer.writeUInt16LE(1, 48);
+    buffer.writeUInt16LE(0, 50);
+  }
+  return buffer;
+}
+
 export function makePeBuffer(options = {}) {
   const imageBase = options.imageBase ?? 0x140000000n;
   const sizeOfHeaders = options.sizeOfHeaders ?? 0x200;

@@ -14,7 +14,10 @@ fn sizes(list: Vec<LogicalSize>) -> Json {
 }
 
 fn collect(b: &Bridge, depth: u32) -> Result<Json, String> {
-    b.layout()?;
+    // Prime descendants before the realm consumes their resize flags. The
+    // child delivery will update its own geometry after resize listeners run.
+    b.layout_local()?;
+    b.sync_children()?;
     let offsets = b.with_snapshot(|tree, _| {
         tree.nodes
             .values()
@@ -27,7 +30,16 @@ fn collect(b: &Bridge, depth: u32) -> Result<Json, String> {
         .filter(|(n, p)| previous.get(*n) != Some(*p))
         .map(|(id, p)| json!({"target":id.raw(),"x":p.x,"y":p.y}))
         .collect();
-    Ok(b.engine(|engine, input| {
+    let ancestors = if b
+        .engine(|e, _| Ok(e.observes_outer_viewport()))
+        .map_err(message)?
+    {
+        b.ancestors()?
+    } else {
+        Vec::new()
+    };
+    let origin = b.0.borrow().frame.time_origin;
+    b.engine(|engine, input| {
         let delivery = engine.resize_entries(depth);
         let resize: Vec<_> = delivery
             .entries
@@ -47,7 +59,7 @@ fn collect(b: &Bridge, depth: u32) -> Result<Json, String> {
         // after the final resize pass, when the geometry has settled.
         let intersection: Vec<_> = if resize.is_empty() {
             engine
-                .intersection_entries(Instant::now())
+                .embedded_intersections(origin, Instant::now(), &ancestors)
                 .into_iter()
                 .map(|e| {
                     json!({
@@ -93,7 +105,7 @@ fn collect(b: &Bridge, depth: u32) -> Result<Json, String> {
                 })
             })
             .collect();
-        json!({
+        Ok(json!({
             "scroll": scroll,
             "resize": resize,
             "next": delivery.next_depth,
@@ -104,8 +116,9 @@ fn collect(b: &Bridge, depth: u32) -> Result<Json, String> {
             "finished": finished,
             "animations": animations,
             "epoch": input.tick.viewport.epoch
-        })
-    }))
+        }))
+    })
+    .map_err(message)
 }
 
 pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> JsResult<()> {
@@ -113,7 +126,7 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
     host.set(
         "scrollOffset",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, id: u32| {
-            b.layout().map_err(|e| js_error(&ctx, e))?;
+            b.layout_local().map_err(|e| js_error(&ctx, e))?;
             let p = b.with_snapshot(|tree, _| {
                 tree.nodes
                     .values()
@@ -157,7 +170,9 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
                     "device-pixel-content-box" => ResizeBox::DevicePixelContentBox,
                     _ => return Err(js_error(&ctx, "unknown resize box")),
                 };
-                b.engine(|e, _| e.observe_resize(id, NodeId::from_raw(target), kind));
+                b.js_engine(&ctx, |e| {
+                    e.observe_resize(id, NodeId::from_raw(target), kind)
+                })?;
                 Ok(())
             },
         )?,
@@ -184,7 +199,7 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
                         _ => return Err(js_error(&ctx, "invalid margin unit")),
                     };
                 }
-                b.engine(|e, _| {
+                b.js_engine(&ctx, |e| {
                     e.observe_intersection(
                         id,
                         NodeId::from_raw(target),
@@ -194,7 +209,7 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
                             thresholds,
                         },
                     )
-                });
+                })?;
                 Ok(())
             },
         )?,
@@ -202,29 +217,31 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
     let b = bridge.clone();
     host.set(
         "unobserveResize",
-        Function::new(ctx.clone(), move |id: u32, target: u32| {
-            b.engine(|e, _| e.unobserve_resize(id, NodeId::from_raw(target)))
+        Function::new(ctx.clone(), move |ctx: Ctx, id: u32, target: u32| {
+            b.js_engine(&ctx, |e| e.unobserve_resize(id, NodeId::from_raw(target)))
         })?,
     )?;
     let b = bridge.clone();
     host.set(
         "disconnectResize",
-        Function::new(ctx.clone(), move |id: u32| {
-            b.engine(|e, _| e.disconnect_resize(id))
+        Function::new(ctx.clone(), move |ctx: Ctx, id: u32| {
+            b.js_engine(&ctx, |e| e.disconnect_resize(id))
         })?,
     )?;
     let b = bridge.clone();
     host.set(
         "unobserveIntersection",
-        Function::new(ctx.clone(), move |id: u32, target: u32| {
-            b.engine(|e, _| e.unobserve_intersection(id, NodeId::from_raw(target)))
+        Function::new(ctx.clone(), move |ctx: Ctx, id: u32, target: u32| {
+            b.js_engine(&ctx, |e| {
+                e.unobserve_intersection(id, NodeId::from_raw(target))
+            })
         })?,
     )?;
     let b = bridge.clone();
     host.set(
         "disconnectIntersection",
-        Function::new(ctx.clone(), move |id: u32| {
-            b.engine(|e, _| e.disconnect_intersection(id))
+        Function::new(ctx.clone(), move |ctx: Ctx, id: u32| {
+            b.js_engine(&ctx, |e| e.disconnect_intersection(id))
         })?,
     )?;
     let b = bridge.clone();
@@ -232,5 +249,7 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
         value(&ctx, collect(&b, depth).map_err(|e| js_error(&ctx, e))?)
     })?;
     let install: Function = ctx.eval(include_str!("delivery.js"))?;
-    install.call((host.clone(), collect))
+    let b = bridge.clone();
+    let live = Function::new(ctx.clone(), move || b.is_live())?;
+    install.call((host.clone(), collect, live))
 }

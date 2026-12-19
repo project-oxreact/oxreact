@@ -113,6 +113,8 @@ impl State {
         let staged = batch.resources(&self.staging)?;
         let report = self
             .engine
+            .as_mut()
+            .ok_or("document has been removed")?
             .with_dependent_mut(|_, engine| {
                 engine.flush(DecodedBatch {
                     records: &batch.records,
@@ -157,6 +159,9 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
     let stage = Function::new(ctx.clone(), move |ctx: Ctx<'js>, encoded: String| {
         let bytes = STANDARD.decode(encoded).map_err(|e| js_error(&ctx, e))?;
         let mut state = b.0.borrow_mut();
+        if state.engine.is_none() {
+            return Err(js_error(&ctx, "document has been removed"));
+        }
         let staging = &mut state.staging;
         let id = staging
             .last

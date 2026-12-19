@@ -69,6 +69,7 @@ impl Resources {
 
 pub(super) struct Readback {
     resources: Resources,
+    document: DocumentId,
     id: NodeId,
     through: ResourceSeq,
     region: Option<([i32; 2], [u32; 2])>,
@@ -77,20 +78,12 @@ pub(super) struct Readback {
 impl Readback {
     pub fn execute(self, gpu: &mut StaticRenderer) -> Result<CanvasPixels> {
         self.resources.apply(gpu, self.through, false)?;
-        gpu.read_canvas(self.id, self.through, self.region)
+        gpu.read_document_canvas(self.document, self.id, self.through, self.region)
             .map_err(message)
     }
 }
 
 impl Document {
-    pub fn open(
-        pack: Arc<Pack>,
-        size: Size,
-        read: impl Fn(Readback) -> Result<CanvasPixels> + 'static,
-    ) -> Result<(Self, Scene)> {
-        Self::open_with(pack, size, read, |_| {})
-    }
-
     pub fn open_with(
         pack: Arc<Pack>,
         size: Size,
@@ -98,6 +91,8 @@ impl Document {
         configure: impl FnOnce(&oxreact_compact::bridge::Bridge),
     ) -> Result<(Self, Scene)> {
         let mut resources = None;
+        #[cfg(feature = "app-runtime")]
+        let native_pack = pack.clone();
         let doc = CompactDocument::open_configured(
             pack,
             size.width,
@@ -105,20 +100,27 @@ impl Document {
             size.scale,
             None,
             |bridge| {
+                #[cfg(feature = "app-runtime")]
+                if let Some(dispatcher) = oxreact_compact::native_runtime::start(&native_pack)? {
+                    bridge.set_native(dispatcher);
+                }
                 configure(bridge);
                 let receiver = bridge
                     .take_receiver()
                     .ok_or("resource stream already in use")?;
                 let stream = Resources(Arc::new(Mutex::new(receiver)));
                 resources = Some(stream.clone());
-                bridge.set_canvas_reader(Box::new(move |id, through, region| {
-                    read(Readback {
-                        resources: stream.clone(),
-                        id,
-                        through,
-                        region,
-                    })
-                }));
+                bridge.set_document_canvas_reader(Box::new(
+                    move |document, id, through, region| {
+                        read(Readback {
+                            resources: stream.clone(),
+                            document,
+                            id,
+                            through,
+                            region,
+                        })
+                    },
+                ));
                 Ok(())
             },
         )?;
@@ -167,31 +169,41 @@ impl Document {
         Ok(())
     }
 
+    #[cfg(feature = "developer-tools")]
     pub fn commit(&mut self) -> Result<Viewport> {
+        self.commit_at(Instant::now(), PERIOD, Duration::from_millis(5))
+            .map(|t| t.viewport)
+    }
+
+    pub fn commit_at(
+        &mut self,
+        vsync: Instant,
+        interval: Duration,
+        lead: Duration,
+    ) -> Result<FrameTick> {
         let bridge = self.doc.bridge();
         let last = bridge.tick();
-        let now = Instant::now();
         let tick = FrameTick {
             sequence: last.sequence + 1,
-            vsync: now,
-            present_at: now + PERIOD,
-            commit_deadline: now + Duration::from_millis(11),
+            vsync,
+            present_at: vsync + interval,
+            commit_deadline: vsync + interval - lead,
             viewport: last.viewport,
         };
         bridge.set_tick(tick);
         self.doc.frame()?;
         bridge.layout()?;
         let focus = FrameFocus {
-            active_document: DocumentId::ROOT,
+            active_document: self.doc.focused_document()?,
             window_active: self.active,
         };
         bridge
-            .with_snapshot(|fragments, mirror| {
+            .with_documents(|fragments, mirror, documents| {
                 self.painter
-                    .commit_documents(&tick, fragments, mirror, Default::default(), focus)
+                    .commit_documents(&tick, fragments, mirror, documents, focus)
             })
             .map_err(|e| format!("paint: {e:?}"))?;
-        Ok(tick.viewport)
+        Ok(tick)
     }
 
     pub fn sync_scroll(&self, offsets: &[ScrollOffset]) -> Result<()> {

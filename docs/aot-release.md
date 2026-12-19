@@ -22,16 +22,24 @@ The `paired-builds` matrix runs on `linux-x64` (Ubuntu 24.04), `darwin-arm64`
 (macOS 15) and `win32-x64` (Windows 2025). Each job:
 
 1. Installs workspace dependencies and builds `apps/counter` with its own
-   workspace script. Linux installs the Mesa Lavapipe Vulkan ICD and sets
-   `OXREACT_GPU_ADAPTER=software`.
+   workspace script. Linux installs the Mesa Lavapipe Vulkan ICD, sets
+   `OXREACT_GPU_ADAPTER=software`, and adds `strace` and `binutils` for
+   `loads-linux.mjs`. macOS and Windows use the platform load collectors in
+   `scripts/aot/loads-macos.mjs` and `scripts/aot/loads-windows.mjs`.
 2. Builds the paired dist binaries with the required commands:
    - `cargo build --locked --profile dist -p oxreact-host --bin oxreact-runtime`
    - `cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact`
    - plus `oxreact-cli` to pack disposable fixtures and rehearse updater signing.
-3. Runs `scripts/aot/release-fixtures.mjs`, `release-evidence.mjs`,
+3. Builds the compact runtime once more with a matching linker map
+   (`release-audit.mjs build-map`) before any evidence is collected, so the
+   audited binary is the same binary used by smoke, rollback and the gate.
+4. Runs `scripts/aot/release-fixtures.mjs`, `release-evidence.mjs`,
    `release-smoke.mjs` and `release-rollback.mjs`, writing evidence under
    `target/aot-release/<platform>/`.
-4. Uploads the platform directory as the `aot-release-<platform>` artifact even
+5. Runs `scripts/aot/release-audit.mjs collect` to generate Cargo metadata, a
+   real runtime load trace of the installed fixture launch, and the passing M8
+   V8-exclusion report at `target/aot-release/<platform>/audit.json`.
+6. Uploads the platform directory as the `aot-release-<platform>` artifact even
    if an earlier step failed (`if: always()`).
 
 The `release-gate` job downloads the platform artifacts, arranges them as
@@ -46,8 +54,15 @@ for cross-platform timeouts.
 
 All scripts are ESM with `SPDX-License-Identifier: MIT` headers and import
 `scripts/aot/release-lib.mjs` for process execution, bounds-checked `.oxpak`
-inspection, PNG header checks, hashing and JSON I/O. They fail closed on
-malformed inputs and never write into `apps/`, `vendor/` or tracked results.
+inspection, PNG header checks, hashing, independent ML-DSA-65 signature
+verification and JSON I/O. They fail closed on malformed inputs and never write
+into `apps/`, `vendor/` or tracked results.
+
+The platform build output resolution is cross-platform: Linux produces the
+requested file, Windows PE outputs gain `.exe` when omitted, and macOS Mach-O
+outputs are `<out>.app` bundles with the runtime in `Contents/MacOS/<name>` and
+the split pack in `Contents/Resources/app.oxpak`. Updater targets use
+`linux-x86_64`, `darwin-aarch64` and `windows-x86_64` naming.
 
 ### `release-fixtures.mjs`
 
@@ -71,6 +86,14 @@ Creates disposable `.oxpak` fixtures with the real CLI:
   `oxreact build --runtime compact --developer-hooks --skip-app-build`; the
   script verifies that `/__oxreact_aot/manifest.json` is present, schema 1,
   engine `quickjs-ng` and has at least one compiled module.
+
+`counter-bytecode.oxpak` is verified to contain the schema 1 QuickJS-ng
+manifest with at least one module. The built counter application is resolved
+from the CLI output: a single file on Linux, `.exe` on Windows, or the `.app`
+bundle on macOS. For a macOS bundle the report records the bundle tree digest,
+the `Contents/MacOS` executable digest and the split `Contents/Resources/app.oxpak`
+digest, and requires the split pack to match the standalone `--oxpak-out` copy
+byte-for-byte.
 
 The report schema is `oxreact-aot-release-fixtures/1` and records every
 command, exit status, stdout/stderr excerpt, file size, SHA-256 and the
@@ -190,20 +213,76 @@ containing a copy of the real executable, a fixture pack and metadata (a
    to reject it without touching the installed v1 fixture; verifies staging
    cleanup.
 
-When `--cli` is supplied, a separate temporary workspace outside the repository
-generates an ephemeral ML-DSA-65 key with `oxreact update keygen --force` (the
-fresh `mkdtemp` directory is private to the run; `--force` only tolerates
-unrelated `.git`/`package.json` markers in system temp roots), signs the
-disposable fixture with `oxreact update sign <artifact> --app ... --version ...
---target ... --key ...`, verifies the signed fragment fields against the
-fixture size and SHA-256, merges it with `oxreact update manifest`, verifies
-the manifest platform entry, and removes the ephemeral key workspace. This is a
-functional signing rehearsal, **not** production signing.
+When `--cli` is supplied, a separate private temporary workspace outside the
+repository generates two ephemeral ML-DSA-65 keys with `oxreact update keygen
+--force` (the fresh `mkdtemp` directory is private to the run; `--force` only
+tolerates unrelated `.git`/`package.json` markers in system temp roots), signs
+disposable v1/v2 fixture artifacts with `oxreact update sign`, verifies every
+fragment and manifest entry independently with Node's ML-DSA-65 verifier over
+the canonical `oxreact-updater-v1` payload, merges them with `oxreact update
+manifest`, and then exercises tamper failures:
+
+- modified signed artifact bytes, truncated/modified size and digest fields,
+  modified signature bytes, wrong public key, wrong application identifier,
+  wrong version and wrong/cross-substituted target all fail closed;
+- a tampered v2 update is rejected before installation and leaves the installed
+  verified v1 fixture byte-identical with no staging leftovers;
+- the verified v1 artifact installs, the verified v2 artifact updates, and
+  rollback restores the byte-identical v1 fixture.
+
+The ephemeral key directory is removed and reported; no key material is written
+into any report. This is a functional signing/install/update/rollback rehearsal
+on disposable fixtures, **not** production signing, an OS installer or a
+network update service.
 
 The report (`oxreact-aot-release-rollback/1`) records every required case id
-(`compact:` / `reference:` prefixes), initial/updated/restored tree digests,
-`restoredMatchesPrevious`, `noStaleStaging`, `signedFixture` metadata,
+(`compact:` / `reference:` prefixes), the required `signing:*` case ids
+(`ephemeral-signed-release`, `tamper-artifact-rejected`,
+`tamper-manifest-rejected`, `tamper-signature-rejected`, `wrong-key-rejected`,
+`wrong-app-rejected`, `wrong-version-rejected`, `wrong-target-rejected`,
+`signed-install-update-rollback`, `ephemeral-key-removed`),
+initial/updated/restored tree digests, `restoredMatchesPrevious`,
+`noStaleStaging`, `signedFixture` observed tamper/install evidence,
 `cleanup.workDirRemoved`, and the disposable workspace cleanup result.
+
+### `release-audit.mjs`
+
+```sh
+# Build the compact binary with a matching linker map.
+node scripts/aot/release-audit.mjs build-map \
+  --out target/aot-release/linux-x64/audit/compact.map --timeout 2400
+
+# Capture metadata + runtime load trace, then run audit.mjs --milestone M8.
+node scripts/aot/release-audit.mjs collect \
+  --binary target/dist/oxreact-compact \
+  --map target/aot-release/linux-x64/audit/compact.map \
+  --out target/aot-release/linux-x64/audit.json \
+  --pack target/aot-release/linux-x64/fixtures/v1.oxpak \
+  --platform linux-x64 --timeout 120 --audit-timeout 300
+```
+
+`build-map` runs `cargo rustc --locked --profile dist -p oxreact-compact --bin
+oxreact-compact -- -C link-arg=...` with platform-specific map flags and retries
+the next flag variant if one is unsupported. It fails if no map is produced.
+`collect` requires an existing nonempty map and binary; when `--metadata` is
+omitted it writes `cargo metadata --format-version 1 --locked` next to the
+report. When `--trace` is omitted it discovers the platform load collector
+(`loads-linux.mjs`, `loads-macos.mjs`, `loads-windows.mjs`, or `--collector`)
+and runs `node <collector> <trace> <binary> --pack <pack> --headless --width
+320 --height 240 --eval ...`. The trace schema, completeness flag, root process
+and main executable digest are checked before invoking `scripts/aot/audit.mjs`.
+The resulting report must have schema `oxreact-v8-exclusion-audit/1`, milestone
+`M8`, package `oxreact-compact`, `verdict: "pass"`, all five required evidence
+layers (`rustGraph`, `imports`, `linkMap`, `runtimeTrace`, `helpers`) true,
+empty violations/missing/errors, `evidence.binary.v8Detected: false` and a
+binary SHA-256 matching the audited executable. Any missing collector or tool,
+mismatched digest or failed layer exits nonzero.
+
+Platform collector requirements: Linux needs `strace` and `readelf` (`binutils`);
+macOS uses dyld library logging through the inherited environment and `/bin/ps`;
+Windows uses PowerShell (`powershell.exe`) with CIM process/module queries. The
+collectors fail closed on unobserved helpers or unqueryable modules rather than
+dropping them.
 
 ### `release-gate.mjs`
 
@@ -233,16 +312,16 @@ Criteria map to the M8 release checks:
 
 | Criterion id | Required evidence |
 | --- | --- |
-| `paired-build-evidence` | One valid evidence report per required platform, distinct V8/compact binaries, valid descriptors, consistent git revision and lockfile digests. |
-| `smoke-and-negatives` | Complete smoke report per platform: all positive and negative cases pass, no skipped/timeout/crash, source vs bytecode manifests match expectations, screenshot dimensions match. |
-| `rollback-rehearsal` | Complete rollback report per platform: both runtime fixture cases pass, restored digests match previous, no stale staging, ephemeral signing fixture completed and key removed, disposable workspace removed. |
-| `v8-exclusion` | A passing `oxreact-v8-exclusion-audit/1` report at milestone `M8` per platform compact binary digest, with Rust graph, imports/markers, link map, complete runtime load trace and helpers all clean. |
-| `react-and-dom` | M8 compatibility matrix on the compact runtime matching a required platform digest: all required lanes pass, React 18.3.1 / 19.0.0 / 19.3.1 Node and runtime lanes executed and passing, tracked results unchanged. |
-| `existing-applications` | Same matrix: `react-apps`, `interactive-apps`, `library-apps`, `workbench`, `frames` passing. |
+| `paired-build-evidence` | One valid evidence report per required platform, distinct V8/compact binaries, valid descriptors, consistent git revision and `Cargo.lock` / `package-lock.json` / `rust-toolchain.toml` digests. |
+| `smoke-and-negatives` | Complete smoke report per platform bound to the compact and reference artifact digests: all positive and negative cases pass, no skipped/timeout/crash, source vs bytecode manifests match expectations, screenshot dimensions match. |
+| `rollback-rehearsal` | Complete rollback report per platform bound to the artifact digests: both runtime fixture cases and every required `signing:*` case pass, restored digests match previous, no stale staging, independent signature verification and all tamper/wrong-key/wrong-app/wrong-version/wrong-target rejections pass, signed install/update/rollback restores v1, ephemeral key removed, disposable workspace removed. |
+| `v8-exclusion` | A passing `oxreact-v8-exclusion-audit/1` report at milestone `M8` per required platform compact binary digest, with all required evidence layers (`rustGraph`, `imports`, `linkMap`, `runtimeTrace`, `helpers`) explicitly true, Rust graph, imports/markers, link map, complete runtime load trace and helpers all clean, `v8Detected: false` and zero findings. |
+| `react-and-dom` | M8 compatibility matrix on the compact runtime matching each required platform digest: all required lanes pass, React 18.3.1 / 19.0.0 / 19.3.1 Node and runtime lanes executed and passing, tracked results unchanged. |
+| `existing-applications` | Same matrix: `react-apps`, `interactive-apps`, `library-apps`, `workbench`, `frames` passing. Unrelated matrix lane failures (for example `frames`) do not cascade into other criteria; non-frame app diagnostic counts remain visible. |
 | `excalidraw` | Same matrix: unmodified submodule clean at the pinned tag, packaging pass, 20/20 E2E status passing, 10/10 canonical scenes status passing. |
-| `accessibility-and-input` | An explicit `--accessibility` passing report or an `accessibility` field on the matrix report. (The current matrix report does not emit this field, so this remains blocked until evidence is added or supplied.) |
+| `accessibility-and-input` | An explicit `--accessibility` passing report, an `accessibility` field on the matrix report, or a passing attached-report `domains.accessibilityAndInput` entry. Missing evidence keeps the criterion blocked. |
 | `matrix-negatives` | Same matrix: `negatives` lane passing and every AOT corruption negative executed against the live compact runtime. |
-| `performance` | Paired benchmark report (`schemaVersion: 1`, baseline variant A V8 vs compact variant): `gates.verdict: "pass"`, `promotionAllowed: true`, all absolute budget entries (`startup`, `typing`, `pan`, `memoryWarm`, `packedSize`) pass, no blockers or missing evidence. |
+| `performance` | Paired benchmark report (`schemaVersion: 1`, baseline variant A V8 vs compact variant) bound to a required platform and the release artifact runtime digests: `gates.verdict: "pass"`, `promotionAllowed: true`, all absolute budget entries (`startup`, `typing`, `pan`, `memoryWarm`, `packedSize`) pass, no blockers or missing evidence. |
 | `relative-changes` | Same benchmark report: paired `startupCold`, `startupWarm`, `typingP95`, `panOnTime`, `memoryWarm` relative gates all pass with no blockers/missing evidence. |
 | `size` | Same benchmark report: `gates.size.status: "pass"`, `wholeSmaller: true`, and `gates.size.fixtures.counter` / `virtual-list` showing a smaller complete distribution. `sizeObjective50Met` reflects `met50PctRuntimeObjective` separately. |
 | `safety-and-portability` | Smoke negatives, rollback rehearsal, matrix negatives, and at least one platform smoke run with `gpuAdapter: "software"`. Malformed artifact rejection, clean shutdown, software GPU fallback and previous-version recovery are required. |
@@ -257,33 +336,41 @@ gate verdict is `pass`; the script never changes defaults and always reports
 ## Supplying external evidence for a real M8 evaluation
 
 The workflow itself collects paired build evidence, smoke/negative tests,
-rollback fixtures and ephemeral fixture signing. The heavier harnesses and
-production signing are supplied as JSON reports in the evidence directory or
+rollback fixtures, ephemeral fixture signing/install/update/rollback and the
+platform V8-exclusion audit. The heavier compatibility and benchmark harnesses
+and production signing are supplied as JSON reports in the evidence directory or
 through the explicit flags:
 
-- **V8 audit** (`target/aot/audit-api.md`): run
-  `cargo metadata --format-version 1 --locked > .../metadata.json`, build the
-  matching linker map for the exact audited binary, capture a complete runtime
-  load trace (`oxreact-audit-trace/1`, including helpers and all loaded
-  modules), and run
-  `node scripts/aot/audit.mjs --package oxreact-compact --binary <compact> --metadata <metadata> --map <map> --trace <trace> --milestone M8 --out <evidence-dir>/linux-x64/audit.json`.
-  The audit is data-only and fails closed on any missing layer; the workflow
-  does not fabricate a trace or map.
-- **Compatibility matrix** (`target/aot/matrix-api.md`): run
+- **V8 audit**: the workflow already generates
+  `target/aot-release/<platform>/audit.json` with `release-audit.mjs collect`.
+  For a manual run use the same script (see above) against the exact compact
+  binary, matching linker map and pack; the auditor is data-only and fails
+  closed on any missing layer.
+- **Compatibility matrix** (`target/aot/next/matrix.md` and
+  `target/aot/matrix-api.md`): run
   `node scripts/aot/matrix.mjs run --preset m8 --runtime-kind compact --variant C --runtime <compact> --oxreact-bin <oxreact> --out <isolated-dir>`
-  and place the resulting `report.json` as `matrix.json`. It must have
-  `gates.milestone: "M8"`, `promotionAllowed: true`, and a runtime SHA-256
-  matching a required platform compact build.
-- **Paired benchmark** (`target/aot/benchmark-api.md`): run
-  `node scripts/aot/benchmark.mjs run` with the V8 baseline (`-variant A`) and
-  compact candidate on identical hardware, then place `report.json` as
-  `benchmark.json`. The counter and virtual-list size deltas must be present
-  under `gates.size.fixtures` for the size criterion. The current benchmark
-  harness runs the Excalidraw workload; counter/virtual-list fixture evidence
-  remains a blocker until supplied.
+  and place the resulting `report.json` as `matrix.json` for each required
+  platform. Each report must have `gates.milestone: "M8"`, a runtime SHA-256
+  matching that platform compact build, and complete lane evidence. The gate
+  evaluates `report.domains` and individual `report.lanes` independently, so a
+  failing `frames` lane fails `existing-applications` while unrelated
+  `react-and-dom`, `excalidraw` and `matrix-negatives` diagnostics remain
+  accurate; `promotionAllowed` still requires every required platform matrix
+  report and all gate-level blockers/missing evidence to be absent.
+- **Paired benchmark** (`target/aot/next/benchmark.md` and
+  `target/aot/benchmark-api.md`): run
+  `node scripts/aot/benchmark.mjs run --release-evidence <evidence.json>` with
+  the V8 baseline (`-variant A`) and compact candidate on identical hardware,
+  then place `report.json` as `benchmark.json` for each required platform. The
+  report must identify the platform and bind its baseline/candidate runtime
+  digests to the platform release evidence (`releaseBinding` when present must
+  be bound with no errors). Counter, virtual-list and Excalidraw size deltas
+  must be present under `gates.size.fixtures` for the size criterion; the 50%
+  stripped runtime objective is reported separately.
 - **Accessibility/input**: provide a passing `accessibility.json` report
-  (`{ "ok": true, ... }` or `status: "passing"`) or an `accessibility` field on
-  the matrix report.
+  (`{ "ok": true, ... }`, `status: "passing"`, `verdict: "pass"`), an
+  `accessibility` field on the matrix report, or a passing attached-report
+  `domains.accessibilityAndInput` entry from `scripts/aot/traces.mjs`.
 - **Production signing**: provide a `signing.json` report with schema
   `oxreact-aot-release-signing/1`, `production: true`, `signed: true`,
   `verified: true`, and for every required platform an artifact entry
@@ -296,30 +383,37 @@ through the explicit flags:
 - The workflow matrix currently covers `linux-x64`, `darwin-arm64` and
   `win32-x64`; other supported architectures are not included by default (the
   gate accepts `--platforms` for a different required set).
-- The manual workflow does not launch the heavy audit/matrix/benchmark harnesses
-  itself: its gate job will report `blocked` in `report` mode until those
-  reports and production signing evidence are provided. This is deliberate
-  fail-closed behavior, not a pass by inference.
-- Runtime load trace collection and linker-map generation for all platforms are
-  provided by the audit/matrix/benchmark environment; the workflow does not
-  generate or fill in missing trace/map data.
-- The compatibility matrix does not currently emit dedicated
-  accessibility/input evidence, so `accessibility-and-input` remains blocked
-  unless an external report is supplied.
-- The benchmark harness currently measures Excalidraw; counter and virtual
-  list complete-distribution size deltas must be supplied before the `size`
-  criterion can pass. The 50% stripped runtime objective is reported separately
-  and does not block promotion by itself.
+- The compatibility matrix and paired benchmark harnesses are still supplied as
+  external evidence rather than launched by the manual workflow: its gate job
+  reports `blocked` in `report` mode until complete per-platform reports and
+  production signing evidence are provided. This is deliberate fail-closed
+  behavior, not a pass by inference.
+- Platform audit collection requires the platform load collector tooling:
+  `strace`/`readelf` on Linux, dyld library logging and `/bin/ps` on macOS, and
+  PowerShell/CIM process-module queries on Windows. Missing tools or unobserved
+  helpers fail closed instead of producing an incomplete passing trace.
+- The compatibility matrix and benchmark harnesses must emit complete evidence
+  for every required platform; the gate also checks their runtime/platform
+  binding, required audit evidence layers, smoke/rollback input digests and all
+  required signing/tamper cases before allowing promotion.
+- The benchmark harness reports counter/virtual-list fixture size deltas from
+  ingested ledgers; if they are absent the `size` criterion stays blocked. The
+  50% stripped runtime objective is reported separately and does not block
+  promotion by itself.
 - Screenshot smoke checks need a usable GPU adapter. On Linux CI the workflow
   installs Mesa Lavapipe and sets `OXREACT_GPU_ADAPTER=software`; on a machine
   without a compatible Vulkan driver the reference screenshot fails truthfully
   (or `--no-gpu` marks the run incomplete and the gate blocks it).
-- The rollback rehearsal operates on disposable fixture directories with
-  atomic sibling rename swaps. It does not exercise the real OS installer,
-  network update download path, or macOS codesign verification; those are
-  covered by the updater/matrix harnesses. Ephemeral ML-DSA-65 signing proves
-  the CLI sign/manifest tooling self-check, not production artifact signing or
-  signed update installation.
+- The rollback rehearsal operates on disposable fixture directories (and
+  `.app`-shaped bundle directories on macOS) with atomic sibling rename swaps.
+  Its ephemeral ML-DSA-65 rehearsal genuinely generates keys, signs artifacts,
+  builds manifests, independently verifies signatures, rejects tampered
+  artifact/manifest/signature/wrong-key/wrong-app/wrong-version/wrong-target
+  inputs, installs verified v1, rejects a tampered v2 without touching v1,
+  updates to v2 and rolls back to byte-identical v1. It does not exercise the
+  real OS installer, network update download path, or macOS codesign
+  verification; those remain separate platform/integration coverage. It never
+  creates, stores or publishes production signatures.
 - Offline launch is not independently certified here: the workflow does not
   create a network namespace or assert the absence of network syscalls.
 - Feature gates (`precalculation`, `uiir`, `compiled-roots`) use a generic
@@ -347,6 +441,18 @@ node scripts/aot/release-smoke.mjs --compact target/dist/oxreact-compact \
 node scripts/aot/release-rollback.mjs --compact target/dist/oxreact-compact \
   --reference target/dist/oxreact-runtime --fixtures /tmp/oxrelease/fixtures/fixtures.json \
   --cli target/dist/oxreact --out /tmp/oxrelease/rollback.json --timeout 90
+node scripts/aot/release-audit.mjs collect --binary target/dist/oxreact-compact \
+  --map target/aot/finish/catalog/full.map \
+  --metadata target/aot/finish/catalog/metadata.json \
+  --trace target/aot/finish/catalog/full-23264.json \
+  --pack /tmp/oxrelease/fixtures/v1.oxpak --platform linux-x64 \
+  --out /tmp/oxrelease/audit.json --timeout 120
 node scripts/aot/release-gate.mjs --evidence-dir /tmp/oxrelease \
   --platforms linux-x64 --mode report --out /tmp/oxrelease/gate.json
 ```
+
+For a fresh local audit trace rather than an existing trace, omit `--trace`
+and provide `--metadata`/`--map`; `release-audit.mjs` invokes
+`scripts/aot/loads-<platform>.mjs` with the fixture pack launch arguments. The
+workflow validates the YAML shape through `tests/aot/release/workflow.test.mjs`
+and runs the complete script test suite below.

@@ -55,8 +55,10 @@ fn resolve(base: &str, name: &str) -> Result<Url> {
         .map_or(base, |(_, url)| url);
     let base = document().join(base).map_err(|_| invalid())?;
     let url = base.join(name).map_err(|_| invalid())?;
-    if base.scheme() == "oxreact-runtime" {
-        if url.scheme() != "oxreact-runtime" || url.host_str().is_some() {
+    // A frame parser can import an absolute app URL while executing a DOM
+    // callback. Only the embedded graph can import other runtime modules.
+    if url.scheme() == "oxreact-runtime" {
+        if base.scheme() != "oxreact-runtime" || url.host_str().is_some() {
             return Err(invalid());
         }
     } else if url.origin() != document().origin()

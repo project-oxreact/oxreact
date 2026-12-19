@@ -9,8 +9,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { inspectRuntimePrefix, sha256File } from "../../../scripts/aot/benchmark-env.mjs";
 import {
   assertRuntimeLaunch,
+  bindReleaseEvidence,
   inspectArtifact,
   inspectOxpak,
   verifyPair,
@@ -339,4 +341,150 @@ test("variant and pair verification passes valid A-F targets and fails closed on
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("inspectRuntimePrefix verifies template-normalized hook policy and rejects tampering", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-prefix-"));
+  try {
+    const markerPrefix = "Oxreact.RuntimeHookPolicy/0001=";
+    const markerSuffix = "OXPKv2OK";
+    const desc = { schema: 1, engine: "quickjs-ng", engineBuild: "qjs-0.18.0", runtime: "compact", parser: true };
+    const templateText =
+      `#!/usr/bin/env node\n` +
+      `const args = process.argv.slice(2);\n` +
+      `if (args.includes("--aot-descriptor")) { console.log(JSON.stringify(${JSON.stringify(desc)})); process.exit(0); }\n` +
+      `if (args.includes("--version")) { console.log("oxreact-compact 0.1.0"); process.exit(0); }\n` +
+      `process.exit(0);\n` +
+      `/* ${markerPrefix}T${markerSuffix} */\n`;
+    const templateBuf = Buffer.from(templateText, "utf8");
+    const templatePath = path.join(dir, "oxreact-compact");
+    fs.writeFileSync(templatePath, templateBuf);
+    fs.chmodSync(templatePath, 0o755);
+    const templateSha = sha256File(templatePath);
+
+    const pack = buildSyntheticOxpak([
+      { path: "/index.html", data: "<html></html>" },
+      {
+        path: "/__oxreact_aot/manifest.json",
+        data: JSON.stringify({ schema: 1, descriptor: desc }),
+      },
+      { path: "/__oxreact_aot/app.qbc", data: Buffer.from([1, 2, 3, 4]) },
+    ]);
+
+    // 1. Personalize ONLY the 1-byte hook policy slot T -> 1 (enabled)
+    const enabledPrefix = Buffer.from(templateBuf);
+    const slotIdx = enabledPrefix.indexOf(Buffer.from(`${markerPrefix}T${markerSuffix}`, "ascii")) + markerPrefix.length;
+    assert.ok(slotIdx > 0);
+    enabledPrefix[slotIdx] = "1".charCodeAt(0);
+    const appEnabled = path.join(dir, "app-enabled");
+    fs.writeFileSync(appEnabled, appendOxpakTrailer(enabledPrefix, pack));
+    fs.chmodSync(appEnabled, 0o755);
+
+    const prefixInfo = inspectRuntimePrefix(appEnabled, templateBuf.length, { packOffset: alignUp(templateBuf.length, 4096) });
+    assert.equal(prefixInfo.runtimeHooksPolicy, "enabled");
+    assert.equal(prefixInfo.templateNormalizedSha256, templateSha);
+    assert.notEqual(prefixInfo.rawPrefixSha256, templateSha);
+    assert.equal(prefixInfo.paddingAllZero, true);
+
+    const artEnabled = inspectArtifact({ binaryPath: appEnabled, variant: "C", runtimePath: templatePath });
+    assert.equal(artEnabled.runtimeHooksPolicy, "enabled");
+    assert.equal(artEnabled.embeddedRuntimeBinding.checked, true);
+    assert.equal(artEnabled.embeddedRuntimeBinding.matched, true);
+    assert.equal(artEnabled.verification.passed, true);
+
+    // 2. Tamper with 1 unrelated byte inside embedded runtime -> fails closed!
+    const tamperedPrefix = Buffer.from(enabledPrefix);
+    tamperedPrefix[tamperedPrefix.indexOf("0.1.0")] = "9".charCodeAt(0);
+    const appTampered = path.join(dir, "app-tampered");
+    fs.writeFileSync(appTampered, appendOxpakTrailer(tamperedPrefix, pack));
+    fs.chmodSync(appTampered, 0o755);
+    const artTampered = inspectArtifact({ binaryPath: appTampered, variant: "C", runtimePath: templatePath });
+    assert.equal(artTampered.embeddedRuntimeBinding.matched, false);
+    assert.equal(artTampered.verification.passed, false);
+    assert.ok(artTampered.verification.errors.some((e) => e.includes("embedded-runtime-binding")));
+
+    // 3. Non-zero pre-pack alignment padding -> fails closed!
+    const badPad = appendOxpakTrailer(enabledPrefix, pack);
+    badPad[templateBuf.length + 5] = 0x42;
+    const appBadPad = path.join(dir, "app-badpad");
+    fs.writeFileSync(appBadPad, badPad);
+    fs.chmodSync(appBadPad, 0o755);
+    const artBadPad = inspectArtifact({ binaryPath: appBadPad, variant: "C", runtimePath: templatePath });
+    assert.equal(artBadPad.embeddedRuntimeBinding.matched, false);
+    assert.equal(artBadPad.verification.passed, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("bindReleaseEvidence binds artifacts, descriptors, and ledgers and rejects mismatches", () => {
+  const refSha = "1".repeat(64);
+  const compSha = "2".repeat(64);
+  const desc = { schema: 1, engine: "quickjs-ng", engineBuild: "qjs-0.18.0", capabilities: ["dom"] };
+  const baseline = {
+    variant: "A",
+    runtimeSha256: refSha,
+    sha256: "a".repeat(64),
+    embeddedRuntimeBinding: { checked: true, matched: true, expectedRuntimeSha256: refSha },
+  };
+  const candidate = {
+    variant: "C",
+    runtimeSha256: compSha,
+    sha256: "c".repeat(64),
+    descriptor: desc,
+    embeddedRuntimeBinding: { checked: true, matched: true, expectedRuntimeSha256: compSha },
+  };
+  const environment = { host: { platformId: "linux-x64" }, git: { head: "abc123" }, lockfiles: {} };
+  const releaseEvidence = {
+    schema: "oxreact-aot-release-evidence/1",
+    ok: true,
+    platform: "linux-x64",
+    source: { gitRevision: "abc123" },
+    artifacts: {
+      reference: { artifact: { sha256: refSha } },
+      compact: { artifact: { sha256: compSha }, descriptor: { ...desc } },
+    },
+  };
+  const ledgerEntries = [
+    { fixture: "counter", baselineRuntimeSha256: refSha, candidateRuntimeSha256: compSha },
+    { fixture: "virtual-list", baselineRuntimeSha256: refSha, candidateRuntimeSha256: compSha },
+  ];
+
+  // Positive: full match
+  const ok = bindReleaseEvidence({ baseline, candidate, environment, releaseEvidence, ledgerEntries });
+  assert.equal(ok.bound, true);
+  assert.equal(ok.passed, true);
+  assert.equal(ok.errors.length, 0);
+
+  // Negative 1: wrong compact SHA-256
+  const badComp = structuredClone(releaseEvidence);
+  badComp.artifacts.compact.artifact.sha256 = "9".repeat(64);
+  const rBadComp = bindReleaseEvidence({ baseline, candidate, environment, releaseEvidence: badComp, ledgerEntries });
+  assert.equal(rBadComp.passed, false);
+  assert.ok(rBadComp.errors.some((e) => e.includes("release-compact-sha256")));
+
+  // Negative 2: wrong descriptor
+  const badDesc = structuredClone(releaseEvidence);
+  badDesc.artifacts.compact.descriptor.engineBuild = "qjs-0.17.0";
+  const rBadDesc = bindReleaseEvidence({ baseline, candidate, environment, releaseEvidence: badDesc, ledgerEntries });
+  assert.equal(rBadDesc.passed, false);
+  assert.ok(rBadDesc.errors.some((e) => e.includes("release-compact-descriptor")));
+
+  // Negative 3: wrong platform
+  const badPlat = structuredClone(releaseEvidence);
+  badPlat.platform = "darwin-arm64";
+  const rBadPlat = bindReleaseEvidence({ baseline, candidate, environment, releaseEvidence: badPlat, ledgerEntries });
+  assert.equal(rBadPlat.passed, false);
+  assert.ok(rBadPlat.errors.some((e) => e.includes("release-evidence-platform")));
+
+  // Negative 4: stale fixture ledger runtime SHA-256
+  const badLedger = bindReleaseEvidence({
+    baseline,
+    candidate,
+    environment,
+    releaseEvidence,
+    ledgerEntries: [{ fixture: "counter", baselineRuntimeSha256: refSha, candidateRuntimeSha256: "f".repeat(64) }],
+  });
+  assert.equal(badLedger.passed, false);
+  assert.ok(badLedger.errors.some((e) => e.includes("ledger-compact-sha256:counter")));
 });

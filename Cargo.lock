@@ -4165,6 +4165,7 @@ dependencies = [
  "oxreact-cli",
  "oxreact-compiler",
  "oxreact-compositor",
+ "oxreact-desktop",
  "oxreact-gpu",
  "oxreact-journal",
  "oxreact-layout",
@@ -4217,6 +4218,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxreact-desktop"
+version = "0.6.1"
+dependencies = [
+ "arboard",
+ "mime_guess",
+ "oxreact-types",
+ "png 0.18.1",
+ "rfd",
+ "serde",
+ "url",
+]
+
+[[package]]
 name = "oxreact-gpu"
 version = "0.6.1"
 dependencies = [
@@ -4261,6 +4275,7 @@ dependencies = [
  "oxreact-assets",
  "oxreact-cli",
  "oxreact-compositor",
+ "oxreact-desktop",
  "oxreact-gpu",
  "oxreact-journal",
  "oxreact-js",

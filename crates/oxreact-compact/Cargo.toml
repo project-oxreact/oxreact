@@ -13,9 +13,11 @@ workspace = true
 
 [features]
 default = ["developer-tools"]
+app-runtime = []
 developer-tools = ["dep:rustix"]
 
 [dependencies]
+oxreact-desktop = { path = "../oxreact-desktop" }
 oxreact-assets = { path = "../oxreact-assets" }
 oxreact-types.workspace = true
 oxreact-journal.workspace = true

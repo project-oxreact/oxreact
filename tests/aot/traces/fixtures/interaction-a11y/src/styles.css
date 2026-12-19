@@ -1,0 +1,231 @@
+/* SPDX-License-Identifier: MIT */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+.shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 16px;
+}
+
+.card {
+  width: 100%;
+  max-width: 720px;
+  padding: 16px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+}
+
+.top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.present-banner {
+  min-width: 148px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.present-banner.idle {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.present-banner.active {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+.row {
+  margin-bottom: 12px;
+}
+
+.controls {
+  display: flex;
+  gap: 8px;
+}
+
+.btn {
+  flex: 1;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn.primary {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.btn.primary.active {
+  background: #1d4ed8;
+  border-color: #1e3a8a;
+}
+
+.btn.secondary {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.btn.accent {
+  background: #0f766e;
+  color: #ffffff;
+}
+
+.btn.ghost {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #334155;
+}
+
+.btn.ghost:disabled {
+  background: #f1f5f9;
+  color: #94a3b8;
+  cursor: default;
+}
+
+.btn.compact {
+  flex: none;
+  height: 28px;
+  background: #4f46e5;
+  color: #ffffff;
+}
+
+.btn.danger {
+  flex: none;
+  height: 30px;
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.disclosure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: #eef2ff;
+  border: 1px solid #818cf8;
+}
+
+.disclosure-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: #312e81;
+}
+
+.field-row,
+.editors-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.field-group {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.text-input,
+.rich-editor {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid #94a3b8;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.text-input:focus,
+.rich-editor:focus,
+.btn:focus {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+}
+
+.text-input::selection,
+.rich-editor::selection {
+  background: #bfdbfe;
+  color: #0f172a;
+}
+
+.text-input.invalid {
+  border-color: #dc2626;
+  background: #fef2f2;
+}
+
+.hint {
+  font-size: 11px;
+  color: #475569;
+}
+
+.footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.meta {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}

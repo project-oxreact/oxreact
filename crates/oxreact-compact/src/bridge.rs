@@ -27,10 +27,16 @@ use rquickjs::{Ctx, Exception, Function, Object, Result as JsResult, TypedArray,
 use serde_json::{Value as Json, json};
 use url::Url;
 
+mod accessibility;
 pub mod canvas;
 mod delivery;
+mod embedding;
 mod idb;
 mod journal;
+// The template parser uses only the native seam and serde_json. Share its
+// validation and tests without linking the V8 runtime into a compact app.
+#[path = "../../oxreact-js/src/menu.rs"]
+mod menu;
 mod platform;
 mod query;
 pub use platform::{Platform, Reply};
@@ -45,19 +51,23 @@ self_cell::self_cell! {
 }
 
 struct State {
-    engine: Engine,
+    engine: Option<Engine>,
+    frame: embedding::Frame,
     decoder: BatchDecoder,
     staging: journal::Staging,
-    canvas: Option<canvas::Reader>,
+    canvas: Option<canvas::Capture>,
     input: FrameInput<'static>,
-    resources: ResourceSender,
+    resources: Option<ResourceSender>,
     receiver: Option<Receiver<ResourceMessage>>,
-    ids: A11yNodeIds,
+    ids: Rc<RefCell<A11yNodeIds>>,
     offsets: BTreeMap<NodeId, Point>,
     manifest: Json,
     url: Url,
     signal: services::Signal,
     blobs: services::Blobs,
+    network: Option<services::Net>,
+    blob_urls: std::collections::BTreeSet<String>,
+    storage: services::Storage,
     storage_root: Option<std::path::PathBuf>,
     platform: Option<platform::Backend>,
     native: Option<Arc<dyn NativeDispatcher>>,
@@ -134,21 +144,13 @@ impl Bridge {
             ..Default::default()
         };
         let signal = services::Signal::new();
-        let demand = signal.demand.clone();
         let blobs = services::Blobs::default();
-        let registry = blobs.clone();
         let engine = Engine::try_new(pack, |pack| {
-            let mut engine = StaticDocument::from_pack(pack, url.clone(), resources.clone())
-                .map_err(message)?
-                .with_image_frame_demand(demand)
-                .with_blob_resolver(Arc::new(move |url| {
-                    registry.lock().ok()?.get(url.split('#').next()?).cloned()
-                }))
-                .with_visible_scrollbars(
-                    std::env::var("OXREACT_VISIBLE_SCROLLBARS").as_deref() != Ok("0"),
-                );
-            engine.set_media_state(&viewport, &media);
-            Ok::<_, String>(engine)
+            let engine =
+                StaticDocument::from_pack(pack, url.clone(), resources.clone()).map_err(message)?;
+            Ok::<_, String>(embedding::configure(
+                engine, &signal, &blobs, &viewport, &media,
+            ))
         })?;
         let now = Instant::now();
         let tick = FrameTick {
@@ -159,7 +161,8 @@ impl Bridge {
             viewport,
         };
         Ok(Self(Rc::new(RefCell::new(State {
-            engine,
+            engine: Some(engine),
+            frame: embedding::Frame::root(now),
             decoder,
             canvas: None,
             staging: Default::default(),
@@ -168,7 +171,7 @@ impl Bridge {
                 media,
                 scroll: Default::default(),
             },
-            resources,
+            resources: Some(resources),
             receiver: Some(receiver),
             ids: Default::default(),
             offsets: Default::default(),
@@ -176,6 +179,9 @@ impl Bridge {
             url,
             signal,
             blobs,
+            network: None,
+            blob_urls: Default::default(),
+            storage: Default::default(),
             storage_root: None,
             platform: None,
             native: None,
@@ -190,9 +196,10 @@ impl Bridge {
         let input = &mut state.input;
         if tick.viewport != input.tick.viewport {
             let media = input.media;
-            state
-                .engine
-                .with_dependent_mut(|_, engine| engine.set_media_state(&tick.viewport, &media));
+            if let Some(engine) = &mut state.engine {
+                engine
+                    .with_dependent_mut(|_, engine| engine.set_media_state(&tick.viewport, &media));
+            }
         }
         state.input.tick = tick;
     }
@@ -203,7 +210,7 @@ impl Bridge {
         Ok(())
     }
     pub fn resources(&self) -> ResourceSender {
-        self.0.borrow().resources.clone()
+        self.0.borrow().resources.clone().expect("live document")
     }
     pub fn take_receiver(&self) -> Option<Receiver<ResourceMessage>> {
         self.0.borrow_mut().receiver.take()
@@ -221,73 +228,45 @@ impl Bridge {
     pub fn set_native(&self, dispatcher: Arc<dyn NativeDispatcher>) {
         self.0.borrow_mut().native = Some(dispatcher);
     }
-    fn engine<R>(&self, f: impl FnOnce(&mut StaticDocument<'_>, &FrameInput<'_>) -> R) -> R {
+    fn engine<R>(
+        &self,
+        f: impl FnOnce(&mut StaticDocument<'_>, &FrameInput<'_>) -> Result<R, EngineError>,
+    ) -> Result<R, EngineError> {
         let mut state = self.0.borrow_mut();
         let State { engine, input, .. } = &mut *state;
+        let engine = engine
+            .as_mut()
+            .ok_or(EngineError::Unsupported("document has been removed"))?;
         engine.with_dependent_mut(|_, engine| f(engine, input))
     }
-    pub fn layout(&self) -> Result<(), String> {
-        self.engine(|engine, input| engine.update_layout(input))
-            .map_err(message)
+
+    fn js_engine<R>(
+        &self,
+        ctx: &Ctx<'_>,
+        f: impl FnOnce(&mut StaticDocument<'_>) -> R,
+    ) -> JsResult<R> {
+        self.engine(|engine, _| Ok(f(engine)))
+            .map_err(|e| engine_error(ctx, e))
     }
-    pub fn has_running_animations(&self) -> bool {
-        self.engine(|engine, _| engine.has_running_animations())
-    }
-    /// Read the last layout. Do not re-enter the realm inside the callback.
+
+    /// Read the last layout of a live document. Do not re-enter JS inside the callback.
     pub fn with_snapshot<R>(&self, f: impl FnOnce(&FragmentTree, &dyn MirrorRead) -> R) -> R {
-        self.0.borrow().engine.with_dependent(|_, engine| {
+        let state = self.0.borrow();
+        let engine = state.engine.as_ref().expect("live document");
+        engine.with_dependent(|_, engine| {
             let (tree, mirror) = engine.snapshot();
             f(tree, mirror)
         })
     }
-    pub fn accessibility(&self) -> Result<AccessibleDocument, String> {
-        self.layout()?;
-        let mut state = self.0.borrow_mut();
-        let State { engine, ids, .. } = &mut *state;
-        engine
-            .with_dependent_mut(|_, engine| engine.project_accessibility(DocumentId::ROOT, ids))
-            .map_err(message)
-    }
-    pub fn accessibility_target(&self, id: accesskit::NodeId) -> Option<NodeId> {
-        // Never route delayed actions to a hidden node or a reused mirror slot.
-        let active = self.accessibility().ok()?;
-        if !active.nodes.iter().any(|(node, _)| *node == id) {
-            return None;
-        }
-        match self.0.borrow().ids.resolve(accesskit::TreeId::ROOT, id)? {
-            oxreact_types::a11y::A11yNode::Dom(owner) if owner.document == DocumentId::ROOT => {
-                Some(owner.node)
-            }
-            _ => None,
-        }
-    }
-    pub fn sync_scroll(&self, offsets: &[oxreact_types::ScrollOffset]) -> Result<(), String> {
-        // StaticDocument owns the per-owner generations and rejects stale echoes.
-        // Its scroll state survives reflow, so the input slice needn't be retained.
-        let root: Vec<_> = offsets
-            .iter()
-            .copied()
-            .filter(|s| s.owner.document == DocumentId::ROOT)
-            .collect();
-        self.engine(|engine, input| {
-            engine.update_layout(&FrameInput {
-                tick: input.tick,
-                media: input.media,
-                scroll: oxreact_types::engine::ScrollSync {
-                    frame: input.tick.sequence,
-                    tick: input.tick.sequence,
-                    offsets: &root,
-                },
-            })
-        })
-        .map_err(message)
-    }
+
     fn hits(&self, point: Point) -> Result<Vec<NodeId>, String> {
-        self.layout()?;
+        self.layout_local()?;
+        let id = self.document_id();
         let scale = self.tick().viewport.scale;
         self.with_snapshot(|tree, mirror| {
             let (hits, properties) =
-                oxreact_paint::build_hit_test(tree, mirror, scale).map_err(message)?;
+                oxreact_paint::build_hit_test_for_document(id, tree, mirror, scale)
+                    .map_err(message)?;
             Ok(oxreact_paint::hit_test_tree_all(&hits, &properties, point))
         })
     }
@@ -295,6 +274,9 @@ impl Bridge {
         Ok(self.hits(point)?.into_iter().next())
     }
     pub fn install<'js>(&self, ctx: &Ctx<'js>) -> JsResult<()> {
+        if !self.is_live() {
+            return Err(js_error(ctx, "document has been removed"));
+        }
         let host = Object::new(ctx.clone())?;
         host.set("os", std::env::consts::OS)?;
         host.set("arch", std::env::consts::ARCH)?;
@@ -314,6 +296,7 @@ impl Bridge {
         services::install(self, ctx, &host)?;
         platform::install(self, ctx, &host)?;
         idb::install(self, ctx, &host)?;
+        embedding::install(self, ctx, &host)?;
         ctx.globals().set("__oxreact", host)
     }
 }

@@ -5,6 +5,7 @@
 use super::*;
 mod data;
 mod network;
+pub(super) use network::Net;
 mod storage;
 use oxreact_types::{
     native::{NativeCall, NativeEvents},
@@ -16,7 +17,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-pub(super) use storage::root as storage_root;
+pub(super) use storage::{Storage, root as storage_root};
 use url::quirks;
 
 pub(super) type Blobs = Arc<Mutex<BTreeMap<String, (Arc<[u8]>, String)>>>;
@@ -29,7 +30,12 @@ pub(super) struct Signal {
 }
 impl Signal {
     pub fn new() -> Self {
-        let callback = Waker::default();
+        Self::with_callback(Waker::default())
+    }
+    pub fn child(&self) -> Self {
+        Self::with_callback(self.callback.clone())
+    }
+    fn with_callback(callback: Waker) -> Self {
         let pending = Arc::new(AtomicBool::new(false));
         let wake = callback.clone();
         let ready = pending.clone();
@@ -62,7 +68,9 @@ impl Bridge {
         }
     }
     pub fn pending_work(&self) -> bool {
-        self.0.borrow().signal.pending.load(Ordering::Acquire)
+        let state = self.0.borrow();
+        state.signal.pending.load(Ordering::Acquire)
+            || state.frame.children.values().any(Self::pending_work)
     }
 }
 
@@ -136,8 +144,10 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
     let b = bridge.clone();
     host.set(
         "documentBaseChanged",
-        Function::new(ctx.clone(), move |url: String| {
-            b.engine(|e, _| e.set_document_fallback_base(&url));
+        Function::new(ctx.clone(), move |ctx: Ctx, url: String| {
+            b.js_engine(&ctx, |e| {
+                e.set_document_fallback_base(&url);
+            })
         })?,
     )?;
     host.set(
@@ -192,10 +202,30 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
             )?,
         )?;
         host.set(
-            "nativeDrain",
-            Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-                value(&ctx, Json::Array(rx.try_iter().collect()))
-            })?,
+            "deliverNative",
+            Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'js>, dispatch: Function<'js>| {
+                    // A native event or reply is a task. Its promise jobs must run
+                    // before the next message. Leave the rest on the channel if a
+                    // callback fails or a busy producer fills this turn's budget.
+                    const LIMIT: usize = 128;
+                    for _ in 0..LIMIT {
+                        let Ok(event) = rx.try_recv() else {
+                            return Ok(());
+                        };
+                        let result = value(&ctx, event)
+                            .and_then(|message| dispatch.call::<_, ()>((message,)))
+                            .and_then(|()| crate::drain(&ctx));
+                        if let Err(error) = result {
+                            signal.demand.request_frame();
+                            return Err(error);
+                        }
+                    }
+                    signal.demand.request_frame();
+                    Ok(())
+                },
+            )?,
         )?;
     }
     Ok(())

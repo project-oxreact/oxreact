@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+#[cfg(all(feature = "developer-tools", target_os = "linux"))]
+mod automation;
+#[cfg(all(feature = "developer-tools", target_os = "linux"))]
+use super::control::{self, Call, Services};
+#[cfg(all(feature = "developer-tools", target_os = "linux"))]
+pub(super) use automation::Automation;
+
 use std::{
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -10,7 +17,7 @@ use accesskit::{ActionRequest, TreeInfo, TreeUpdate};
 use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
 use oxreact_assets::Pack;
 use oxreact_gpu::{AdapterPreference, CanvasPixels, StaticWindowRenderer, WindowSurface};
-use oxreact_types::{ScrollOffset, render::Viewport};
+use oxreact_types::{ScrollOffset, render::FrameTick};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
@@ -25,12 +32,18 @@ use super::{
 };
 
 enum Event {
+    #[cfg(feature = "app-runtime")]
+    AppCommand(oxreact_types::native::WindowOp),
     Access(accesskit_winit::Event),
     Ready(Box<Scene>),
     Canvas(Readback, mpsc::Sender<Result<CanvasPixels>>),
     Wake,
     Frame(Box<Frame>),
     Stopped,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    Control(Call),
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    Disconnected,
 }
 
 impl From<accesskit_winit::Event> for Event {
@@ -40,11 +53,18 @@ impl From<accesskit_winit::Event> for Event {
 }
 
 enum Task {
-    Input(WindowEvent),
+    Input(WindowEvent, Instant),
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    Control(Call),
     Action(ActionRequest),
 }
 
 struct Tick {
+    vsync: Instant,
+    interval: Duration,
+    lead: Duration,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    recording: bool,
     size: Size,
     tasks: Vec<Task>,
     scroll: Vec<ScrollOffset>,
@@ -52,17 +72,62 @@ struct Tick {
 }
 
 struct Frame {
-    viewport: Viewport,
+    tick: FrameTick,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    waits: Vec<automation::Wait>,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    samples: Vec<control::Sample>,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    quiet: bool,
     next: Option<Instant>,
     tree: Option<TreeUpdate>,
 }
 
-fn render_document(document: &mut Document, tick: Tick) -> Result<Frame> {
+fn render_document(
+    document: &mut Document,
+    tick: Tick,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))] services: &std::cell::RefCell<
+        Services,
+    >,
+) -> Result<Frame> {
     document.sync_scroll(&tick.scroll)?;
     document.resize(tick.size)?;
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    let mut waits = vec![];
     for task in tick.tasks {
         match task {
-            Task::Input(event) => {
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            Task::Control(call) => {
+                document.input.received = tick.recording.then_some(call.received);
+                match call.method.as_str() {
+                    "frame.nextPresented"
+                    | "frame.waitIdle"
+                    | "frame.screenshot"
+                    | "app.quit"
+                    | "memory.sample" => {
+                        if let Some(wait) = automation::Wait::new(call) {
+                            waits.push(wait);
+                        }
+                    }
+                    _ => {
+                        let response =
+                            control::dispatch(document, services, &call.method, &call.params);
+                        if matches!(
+                            call.method.as_str(),
+                            "input.key" | "input.ime" | "input.pointer" | "input.wheel"
+                        ) && let Err(error) = &response
+                        {
+                            return Err(format!("input dispatch failed: {error}"));
+                        }
+                        call.respond(response);
+                    }
+                }
+            }
+            Task::Input(event, _received) => {
+                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                {
+                    document.input.received = tick.recording.then_some(_received);
+                }
                 match &event {
                     WindowEvent::Focused(active) => {
                         document.window_state(*active, document.visible)?
@@ -79,7 +144,8 @@ fn render_document(document: &mut Document, tick: Tick) -> Result<Frame> {
             Task::Action(action) => document.input.action(&document.doc, action)?,
         }
     }
-    let viewport = document.commit()?;
+    let frame_tick = document.commit_at(tick.vsync, tick.interval, tick.lead)?;
+    let viewport = frame_tick.viewport;
     let tree = if tick.accessibility {
         let mut tree = document.doc.bridge().accessibility()?;
         if let Some((_, root)) = tree.nodes.iter_mut().find(|(id, _)| *id == tree.root) {
@@ -95,7 +161,14 @@ fn render_document(document: &mut Document, tick: Tick) -> Result<Frame> {
         None
     };
     Ok(Frame {
-        viewport,
+        tick: frame_tick,
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        waits,
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        samples: std::mem::take(&mut document.input.samples),
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        quiet: !document.doc.bridge().has_running_animations()
+            && !document.doc.next_wake().is_some_and(|d| d.is_zero()),
         next: document.next_frame(),
         tree,
     })
@@ -125,7 +198,12 @@ impl CanvasState {
 }
 
 impl Worker {
-    fn start(pack: Arc<Pack>, size: Size, proxy: EventLoopProxy<Event>) -> Result<Self> {
+    fn start(
+        pack: Arc<Pack>,
+        size: Size,
+        proxy: EventLoopProxy<Event>,
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))] controlled: bool,
+    ) -> Result<Self> {
         let (sender, receiver) = mpsc::channel();
         let canvas = Arc::new(Mutex::new(CanvasState::Idle));
         let pending = canvas.clone();
@@ -141,26 +219,53 @@ impl Worker {
                     }
                 }
                 let _notify = Notify(proxy.clone());
+                #[cfg(not(all(feature = "developer-tools", target_os = "linux")))]
+                let controlled = false;
+                let system = (!controlled)
+                    .then(super::services::SystemServices::start)
+                    .transpose()?;
                 let requests = proxy.clone();
-                let (mut document, scene) = Document::open(pack, size, move |read| {
-                    let (reply, response) = mpsc::channel();
-                    {
-                        let mut state = pending.lock().map_err(message)?;
-                        if matches!(*state, CanvasState::Closed) {
-                            return Err("canvas renderer closed".into());
+                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                let services = std::rc::Rc::new(std::cell::RefCell::new(Services::default()));
+                let mut bootstrap = Some(oxreact_gpu::StartupSpan::new(
+                    "document-bootstrap-and-first-commit",
+                ));
+                let (mut document, scene) = Document::open_with(
+                    pack,
+                    size,
+                    move |read| {
+                        let (reply, response) = mpsc::channel();
+                        {
+                            let mut state = pending.lock().map_err(message)?;
+                            if matches!(*state, CanvasState::Closed) {
+                                return Err("canvas renderer closed".into());
+                            }
+                            *state = CanvasState::Reading(reply.clone());
                         }
-                        *state = CanvasState::Reading(reply.clone());
-                    }
-                    requests
-                        .send_event(Event::Canvas(read, reply))
-                        .map_err(|_| "canvas renderer closed")?;
-                    let result = response.recv_timeout(Duration::from_secs(15));
-                    let mut state = pending.lock().map_err(message)?;
-                    if !matches!(*state, CanvasState::Closed) {
-                        *state = CanvasState::Idle;
-                    }
-                    result.map_err(|e| format!("canvas readback: {e}"))?
-                })?;
+                        requests
+                            .send_event(Event::Canvas(read, reply))
+                            .map_err(|_| "canvas renderer closed")?;
+                        let result = response.recv_timeout(Duration::from_secs(15));
+                        let mut state = pending.lock().map_err(message)?;
+                        if !matches!(*state, CanvasState::Closed) {
+                            *state = CanvasState::Idle;
+                        }
+                        result.map_err(|e| format!("canvas readback: {e}"))?
+                    },
+                    |_bridge| {
+                        if let Some(system) = &system {
+                            system.install(_bridge);
+                        }
+                        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                        if controlled {
+                            Services::install(services.clone(), _bridge);
+                        }
+                    },
+                )?;
+                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                if controlled {
+                    document.input.menu = Some(services.borrow().menu.clone());
+                }
                 let wake = proxy.clone();
                 document.doc.bridge().set_waker(move || {
                     let _ = wake.send_event(Event::Wake);
@@ -168,7 +273,13 @@ impl Worker {
                 let outcome = (|| {
                     if proxy.send_event(Event::Ready(Box::new(scene))).is_ok() {
                         for tick in receiver {
-                            let frame = render_document(&mut document, tick)?;
+                            let frame = render_document(
+                                &mut document,
+                                tick,
+                                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                                &services,
+                            )?;
+                            drop(bootstrap.take());
                             if proxy.send_event(Event::Frame(Box::new(frame))).is_err() {
                                 break;
                             }
@@ -197,6 +308,9 @@ impl Worker {
 }
 
 struct Native {
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    automation: Automation,
+    first: bool,
     adapter: Adapter,
     gpu: StaticWindowRenderer,
     window: Arc<Window>,
@@ -210,8 +324,13 @@ struct Native {
     wake: Option<Instant>,
 }
 
-fn viewport(window: &Window) -> Result<Size> {
+fn viewport(
+    window: &Window,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))] automation: &Automation,
+) -> Result<Size> {
     let scale = window.scale_factor();
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    let scale = automation.scale.unwrap_or(scale);
     let size = window.inner_size().to_logical::<u32>(scale);
     Size::new(size.width.max(1), size.height.max(1), scale)
 }
@@ -223,8 +342,12 @@ impl Native {
         attributes: WindowAttributes,
         pack: Arc<Pack>,
         preference: AdapterPreference,
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))] mut automation: Automation,
     ) -> Result<Self> {
-        let window = Arc::new(events.create_window(attributes).map_err(message)?);
+        let window = {
+            let _span = oxreact_gpu::StartupSpan::new("create-window");
+            Arc::new(events.create_window(attributes).map_err(message)?)
+        };
         let adapter = Adapter::with_event_loop_proxy(events, &window, proxy.clone());
         let surface = WindowSurface::new(window.clone()).map_err(message)?;
         let size = window.inner_size();
@@ -234,9 +357,28 @@ impl Native {
             preference,
         ))
         .map_err(message)?;
-        let worker = Worker::start(pack, viewport(&window)?, proxy)?;
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        let (gpu, controlled) = {
+            let mut gpu = gpu;
+            let controlled = automation.listen(proxy.clone(), gpu.renderer_mut())?;
+            (gpu, controlled)
+        };
+        let worker = Worker::start(
+            pack,
+            viewport(
+                &window,
+                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                &automation,
+            )?,
+            proxy,
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            controlled,
+        )?;
         window.set_visible(true);
         Ok(Self {
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            automation,
+            first: true,
             adapter,
             gpu,
             window,
@@ -257,13 +399,57 @@ impl Native {
             self.dirty = true;
             return Ok(());
         }
+        let vsync = Instant::now();
+        let interval = self
+            .window
+            .current_monitor()
+            .and_then(|m| m.refresh_rate_millihertz())
+            .filter(|hz| (1000..=1_000_000).contains(hz))
+            .map_or(PERIOD, |hz| Duration::from_secs_f64(1000. / f64::from(hz)));
+        let lead = Duration::from_millis(2);
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        let (interval, lead) = {
+            let period = interval.max(self.automation.interval.unwrap_or_default());
+            if self.automation.interval.is_some() {
+                if let Some(target) = self.automation.target
+                    && vsync < target
+                {
+                    self.wake = Some(target);
+                    return Ok(());
+                }
+                let anchor = self
+                    .automation
+                    .target
+                    .filter(|t| vsync.saturating_duration_since(*t) < period / 2)
+                    .unwrap_or(vsync);
+                self.automation.target = Some(anchor + period);
+            }
+            (
+                period,
+                if self.automation.recording() {
+                    self.automation.encode
+                } else {
+                    lead
+                },
+            )
+        };
+        let lead = (lead + Duration::from_micros(500)).clamp(interval / 8, interval - interval / 8);
         self.pending = true;
         self.dirty = false;
         self.wake = None;
         self.worker
             .sender
             .send(Tick {
-                size: viewport(&self.window)?,
+                vsync,
+                interval,
+                lead,
+                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                recording: self.automation.recording(),
+                size: viewport(
+                    &self.window,
+                    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                    &self.automation,
+                )?,
                 tasks: std::mem::take(&mut self.tasks),
                 scroll: std::mem::take(&mut self.scroll),
                 accessibility: self.accessibility,
@@ -274,7 +460,17 @@ impl Native {
     fn present(&mut self, frame: Frame) -> Result<bool> {
         self.pending = false;
         let scene = self.scene.as_mut().ok_or("render stream not connected")?;
-        scene.adopt(frame.viewport, Some(self.gpu.renderer_mut()))?;
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        self.automation.inputs(frame.samples);
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        let latch = Instant::now();
+        let span = self
+            .first
+            .then(|| oxreact_gpu::StartupSpan::new("first-resource-drain-and-latch"));
+        scene.adopt(frame.tick.viewport, Some(self.gpu.renderer_mut()))?;
+        drop(span);
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        let latched = Instant::now();
         let committed = scene.current()?;
         let area = committed.frame.window_ime_area();
         self.window.set_ime_allowed(area.is_some());
@@ -284,14 +480,51 @@ impl Native {
                 LogicalSize::new(area.size.width, area.size.height),
             );
         }
+        let span = self
+            .first
+            .then(|| oxreact_gpu::StartupSpan::new("first-render-encode"));
         self.gpu.render(committed).map_err(message)?;
+        drop(span);
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        let encoded = Instant::now();
+        let span = self
+            .first
+            .then(|| oxreact_gpu::StartupSpan::new("first-surface-present"));
         let size = self.window.inner_size();
         let shown = self
             .gpu
             .present([size.width, size.height], || {
+                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                if self.automation.interval.is_some() {
+                    return;
+                }
                 self.window.pre_present_notify()
             })
             .map_err(message)?;
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        let submitted = Instant::now();
+        drop(span);
+        if shown {
+            self.first = false;
+        }
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        {
+            self.automation.record(
+                frame.tick,
+                committed,
+                [latch, latched, encoded, submitted],
+                shown,
+                self.gpu.renderer_mut(),
+            );
+            let quiet = frame.quiet && !scene.animating && self.tasks.is_empty() && !self.dirty;
+            self.dirty |= self.automation.presented(
+                frame.waits,
+                committed,
+                self.gpu.renderer_mut(),
+                shown.then_some(submitted),
+                quiet,
+            );
+        }
         if shown {
             self.scroll = scene.presented();
         }
@@ -313,6 +546,8 @@ impl Native {
 }
 
 struct App {
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    automation: Option<Automation>,
     pack: Arc<Pack>,
     attributes: WindowAttributes,
     proxy: EventLoopProxy<Event>,
@@ -339,6 +574,8 @@ impl ApplicationHandler<Event> for App {
                 self.attributes.clone(),
                 self.pack.clone(),
                 self.preference,
+                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                self.automation.take().expect("one window"),
             ) {
                 Ok(native) => self.native = Some(native),
                 Err(e) => self.fail(events, e),
@@ -355,6 +592,8 @@ impl ApplicationHandler<Event> for App {
         }
         native.adapter.process_event(&native.window, &event);
         match event {
+            #[cfg(feature = "app-runtime")]
+            WindowEvent::CloseRequested if !oxreact_compact::native_runtime::allow_close() => {}
             WindowEvent::CloseRequested | WindowEvent::Destroyed => events.exit(),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = native.redraw() {
@@ -376,12 +615,12 @@ impl ApplicationHandler<Event> for App {
                 if matches!(event, WindowEvent::CursorMoved { .. })
                     && matches!(
                         native.tasks.last(),
-                        Some(Task::Input(WindowEvent::CursorMoved { .. }))
+                        Some(Task::Input(WindowEvent::CursorMoved { .. }, _))
                     )
                 {
                     native.tasks.pop();
                 }
-                native.tasks.push(Task::Input(event));
+                native.tasks.push(Task::Input(event, Instant::now()));
                 native.window.request_redraw();
             }
             _ => {}
@@ -398,8 +637,37 @@ impl ApplicationHandler<Event> for App {
                 native.window.request_redraw();
             }
             Event::Stopped => events.exit(),
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            Event::Disconnected => events.exit(),
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            Event::Control(call) => {
+                if call.method == "app.quit"
+                    && (native.window.inner_size().width == 0
+                        || native.window.inner_size().height == 0)
+                {
+                    call.respond(Ok(serde_json::Value::Null));
+                    return;
+                }
+                Automation::enqueue(call, &mut native.tasks);
+                native.window.request_redraw();
+            }
             Event::Canvas(read, reply) => {
                 let _ = reply.send(read.execute(native.gpu.renderer_mut()));
+            }
+            #[cfg(feature = "app-runtime")]
+            Event::AppCommand(command) => {
+                use oxreact_types::native::WindowOp;
+                match command {
+                    WindowOp::Focus => native.window.focus_window(),
+                    WindowOp::SetTitle(title) => native.window.set_title(&title),
+                    WindowOp::Close | WindowOp::Exit(_) => events.exit(),
+                    WindowOp::RequestClose => {
+                        if oxreact_compact::native_runtime::allow_close() {
+                            events.exit();
+                        }
+                    }
+                    _ => eprintln!("compact window does not support {command:?}"),
+                }
             }
             Event::Wake => native.window.request_redraw(),
             Event::Frame(frame) => match native.present(*frame) {
@@ -407,7 +675,9 @@ impl ApplicationHandler<Event> for App {
                 Ok(true) => {
                     if self.first {
                         self.first = false;
-                        if self.frames.is_some() {
+                        if self.frames.is_some()
+                            || std::env::var_os("OXREACT_STARTUP_PROFILE").is_some()
+                        {
                             eprintln!("oxreact-compact presented its first frame");
                         }
                     }
@@ -457,18 +727,37 @@ pub(super) fn run(
     size: Size,
     title: String,
     resizable: bool,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))] mut automation: Automation,
     frames: Option<u32>,
     preference: AdapterPreference,
 ) -> Result<()> {
     let events = EventLoop::<Event>::with_user_event()
         .build()
         .map_err(message)?;
+    #[cfg(feature = "app-runtime")]
+    {
+        let proxy = events.create_proxy();
+        oxreact_compact::native_runtime::connect(move |command| {
+            let _ = proxy.send_event(Event::AppCommand(command));
+        });
+    }
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    drop(automation.startup.take());
     let attributes = Window::default_attributes()
         .with_visible(false)
         .with_title(title)
         .with_resizable(resizable)
         .with_inner_size(LogicalSize::new(size.width, size.height));
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    let attributes = if let Some(scale) = automation.scale {
+        attributes
+            .with_inner_size(LogicalSize::new(size.width, size.height).to_physical::<u32>(scale))
+    } else {
+        attributes
+    };
     let mut app = App {
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        automation: Some(automation),
         pack,
         attributes,
         proxy: events.create_proxy(),
@@ -480,7 +769,10 @@ pub(super) fn run(
     };
     let result = events.run_app(&mut app);
     if let Some(native) = app.native {
-        native.worker.stop()?;
+        let stopped = native.worker.stop();
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        native.automation.finish()?;
+        stopped?;
     }
     if let Some(error) = app.error {
         return Err(error);

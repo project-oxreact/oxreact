@@ -4,6 +4,7 @@
 
 mod html;
 mod javascript;
+mod paths;
 pub mod precalculate;
 mod report;
 pub mod runtime;
@@ -22,7 +23,9 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use walkdir::WalkDir;
 
-use runtime::{Requirements, RuntimeIdentity, Variant, select_runtime};
+use runtime::{
+    Requirements, RuntimeIdentity, RuntimeImage, Variant, select_runtime, select_verified,
+};
 
 const ORIGIN: &str = "http://oxreact.invalid";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -94,8 +97,11 @@ fn inventory(root: &Path) -> Result<Files, String> {
 enum Kind {
     Frame,
     Classic,
+    DynamicScript,
     Module,
     Preload,
+    ScriptPreload,
+    Prelude,
     Import,
     Reexport,
     Lazy,
@@ -107,7 +113,10 @@ enum Kind {
 enum Action {
     Base(String),
     Inline(Kind, String),
+    Srcdoc(String),
     Link(Kind, String),
+    /// Explicit new URL(path, import.meta.url), independent of the realm.
+    ModuleUrl(Kind, String),
     Issue(&'static str),
     Use(&'static str, &'static str),
 }
@@ -148,33 +157,41 @@ struct Input {
     start: Location,
     inline: Option<String>,
     base: Url,
+    // Environment base URL (distinct from an importing module's own URL).
     realm: Url,
+    realm_id: String,
     chain: Vec<String>,
 }
 
 #[derive(Default)]
 struct Graph {
     queue: VecDeque<Input>,
-    seen: BTreeSet<(String, Url, &'static str)>,
+    seen: BTreeSet<(String, String, &'static str)>,
+    documents: Vec<Value>,
     modules: Vec<Value>,
     edges: Vec<Value>,
     diagnostics: Vec<Value>,
     requirements: Requirements,
     precalculation: report::Precalculation,
     strict: bool,
+    prelude: Option<(String, String)>,
 }
 
 impl Graph {
     fn schedule(&mut self, input: Input) {
         let mode = match input.kind {
             Kind::Frame => "html",
-            Kind::Classic | Kind::ImportScripts => "classic",
+            Kind::Classic
+            | Kind::DynamicScript
+            | Kind::ImportScripts
+            | Kind::Prelude
+            | Kind::ScriptPreload => "classic",
             Kind::Worker | Kind::ModuleWorker => "worker",
             _ => "module",
         };
         if self
             .seen
-            .insert((input.id.clone(), input.realm.clone(), mode))
+            .insert((input.id.clone(), input.realm_id.clone(), mode))
         {
             self.queue.push_back(input);
         }
@@ -193,7 +210,7 @@ impl Graph {
         self.requirements
             .root("web-platform", "unresolved executable input", Some(at));
         self.diagnostics.push(
-            json!({"reason":why,"location":at,"chain":input.chain,"fallback":"compatibility"}),
+            json!({"reason":why,"location":at,"realm":input.realm_id,"chain":input.chain,"fallback":"compatibility"}),
         );
         Ok(())
     }
@@ -207,14 +224,30 @@ impl Graph {
         spec: &str,
     ) -> Result<(), String> {
         if matches!(kind, Kind::Import | Kind::Reexport | Kind::Lazy)
-            && !["/", "./", "../"]
+            && !["/", "./", "../", "?", "#"]
                 .iter()
                 .any(|prefix| spec.starts_with(prefix))
             && Url::parse(spec).is_err()
         {
             return self.unresolved(input, &at, "unresolved bare module specifier");
         }
-        let base = if matches!(kind, Kind::Worker | Kind::ImportScripts) {
+        if kind == Kind::Frame {
+            self.requirements
+                .root("frames", "frame navigation", Some(&at));
+            if spec.is_empty()
+                || spec
+                    .split('#')
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("about:blank"))
+            {
+                self.edges.push(json!({"from":input.id,"realm":input.realm_id,"to":"about:blank","kind":kind,"location":at}));
+                return Ok(());
+            }
+        }
+        let base = if matches!(
+            kind,
+            Kind::Frame | Kind::DynamicScript | Kind::Worker | Kind::ImportScripts
+        ) {
             &input.realm
         } else {
             &input.base
@@ -233,20 +266,44 @@ impl Graph {
         let Ok(path) = percent_decode_str(url.path()).decode_utf8() else {
             return self.unresolved(input, &at, "non-UTF-8 executable URL");
         };
-        if !files.contains_key(path.as_ref()) {
+        if url.scheme() != "http"
+            || path.matches('/').count() != url.path().matches('/').count()
+            || path.contains(['\\', '\0'])
+            || path.starts_with("/__oxreact_aot/")
+            || path[1..]
+                .split('/')
+                .any(|segment| matches!(segment, "" | "." | ".."))
+        {
+            return self.unresolved(input, &at, "invalid or reserved executable path");
+        }
+        let injected = self
+            .prelude
+            .as_ref()
+            .filter(|(key, _)| key == &path)
+            .map(|(_, source)| source.clone());
+        if !files.contains_key(path.as_ref()) && injected.is_none() {
             return self.unresolved(
                 input,
                 &at,
                 &format!("missing local executable {}", url.path()),
             );
         }
-        let mut id = path.to_string();
+        if kind != Kind::Frame
+            && !path.rsplit_once('.').is_some_and(|(_, ext)| {
+                ["js", "mjs", "cjs"]
+                    .iter()
+                    .any(|js| ext.eq_ignore_ascii_case(js))
+            })
+        {
+            return self.unresolved(input, &at, "unsupported executable MIME type");
+        }
+        let mut id = url.path().to_owned();
         if url.query().is_some() || url.fragment().is_some() {
             id.push_str(&format!("?sha256={}", digest(url.as_str().as_bytes())));
         }
-        let realm = match kind {
-            Kind::Frame | Kind::Worker | Kind::ModuleWorker => url.clone(),
-            _ => input.realm.clone(),
+        let (realm, realm_id) = match kind {
+            Kind::Frame | Kind::Worker | Kind::ModuleWorker => (url.clone(), id.clone()),
+            _ => (input.realm.clone(), input.realm_id.clone()),
         };
         match kind {
             Kind::Frame => self
@@ -256,21 +313,27 @@ impl Graph {
                 self.requirements
                     .root("workers", "worker dependency", Some(&at))
             }
+            Kind::Preload | Kind::ScriptPreload => {
+                self.requirements
+                    .root("loader", "HTML preload hint", Some(&at))
+            }
             _ => self
                 .requirements
                 .root("loader", "executable URL", Some(&at)),
         }
-        self.edges
-            .push(json!({"from":input.id,"to":id,"kind":kind,"location":at}));
+        self.edges.push(
+            json!({"from":input.id,"realm":input.realm_id,"to":id,"kind":kind,"location":at}),
+        );
         let mut chain = input.chain.clone();
         chain.push(id.clone());
         self.schedule(Input {
             id,
             start: Location::start(&path),
             kind,
-            inline: None,
+            inline: injected,
             base: url,
             realm,
+            realm_id,
             chain,
         });
         Ok(())
@@ -296,6 +359,9 @@ impl Graph {
             }
         };
         let facts = if input.kind == Kind::Frame {
+            self.documents.push(
+                json!({"id":input.id, "bytes":source.len(),"sha256":digest(source.as_bytes())}),
+            );
             html::scan(&source)
         } else {
             // Alias escape and dynamic host callbacks are not disproven by an
@@ -306,7 +372,7 @@ impl Graph {
                 Some(&input.start),
             );
             self.modules.push(
-                json!({"id":input.id,"location":input.start,"bytes":source.len(),
+                json!({"id":input.id,"realm":input.realm_id,"location":input.start,"bytes":source.len(),
                 "sha256":digest(source.as_bytes()),"kind":input.kind}),
             );
             let facts = javascript::scan(&source, input.kind);
@@ -337,10 +403,52 @@ impl Graph {
                 Action::Use(capability, why) => self.requirements.root(capability, why, Some(&at)),
                 Action::Issue(why) => self.unresolved(&input, &at, why)?,
                 Action::Link(kind, spec) => self.link(files, &input, at, kind, &spec)?,
+                Action::ModuleUrl(kind, spec) => match input.base.join(&spec) {
+                    Ok(url) => self.link(files, &input, at, kind, url.as_str())?,
+                    Err(_) => self.unresolved(&input, &at, "invalid module-relative URL")?,
+                },
+                Action::Srcdoc(text) => {
+                    // The decoded document has its own source coordinates. Its
+                    // URL base is inherited, unless the child declares <base>.
+                    self.requirements
+                        .root("frames", "inline frame document", Some(&at));
+                    // A recursively created srcdoc can add a relative <base>
+                    // on every visit, defeating normal URL deduplication.
+                    if input
+                        .chain
+                        .iter()
+                        .filter(|id| id.contains("#srcdoc-"))
+                        .count()
+                        >= 32
+                    {
+                        self.unresolved(&input, &at, "frame srcdoc nesting limit")?;
+                        continue;
+                    }
+                    // A shared JS module can construct the same document in
+                    // several frames with different inherited URL bases.
+                    let base_key = digest(input.realm.as_str().as_bytes());
+                    let id = format!("{}#srcdoc-{offset}-{base_key}", input.id);
+                    self.edges.push(json!({"from":input.id,"realm":input.realm_id,"to":id,"kind":"srcdoc","location":at}));
+                    let mut chain = input.chain.clone();
+                    chain.push(id.clone());
+                    self.schedule(Input {
+                        start: Location::start(&id),
+                        realm_id: id.clone(),
+                        id,
+                        kind: Kind::Frame,
+                        inline: Some(text),
+                        base: input.realm.clone(),
+                        realm: input.realm.clone(),
+                        chain,
+                    });
+                    // Preserve the existing strict packaging barrier until
+                    // child-realm script execution is verified by the host.
+                    self.unresolved(&input, &at, "frame srcdoc requires host execution support")?;
+                }
                 Action::Inline(kind, text) => {
                     let id = format!("{}#inline-{}", input.id, offset);
                     self.edges
-                        .push(json!({"from":input.id,"to":id,"kind":kind,"location":at}));
+                        .push(json!({"from":input.id,"realm":input.realm_id,"to":id,"kind":kind,"location":at}));
                     let mut chain = input.chain.clone();
                     chain.push(id.clone());
                     self.schedule(Input {
@@ -350,6 +458,7 @@ impl Graph {
                         inline: Some(text),
                         base: input.base.clone(),
                         realm: input.realm.clone(),
+                        realm_id: input.realm_id.clone(),
                         chain,
                     });
                 }
@@ -374,12 +483,73 @@ pub fn analyze_with_catalog(
     strict: bool,
     catalog: Option<(&RuntimeIdentity, &[Variant])>,
 ) -> Result<Value, String> {
+    analyze_with_inputs(web_dir, entry_html, strict, &PlanInputs::default(), catalog)
+}
+
+/// Optional pack inputs. Prelude bytes must be the final combined script
+/// supplied by the packer. Native names are the app's public allowlist.
+#[derive(Clone, Debug, Default)]
+pub struct PlanInputs<'a> {
+    pub prelude: Option<(&'a str, &'a [u8])>,
+    pub native_modules: &'a [String],
+    pub developer_hooks: bool,
+    pub features: BTreeSet<String>,
+}
+
+enum Catalog<'a> {
+    Metadata(&'a [Variant]),
+    Images(&'a [RuntimeImage<'a>]),
+}
+
+/// Plan all entry points, including those supplied outside the web build.
+pub fn analyze_with_inputs(
+    web_dir: &Path,
+    entry_html: &str,
+    strict: bool,
+    inputs: &PlanInputs<'_>,
+    catalog: Option<(&RuntimeIdentity, &[Variant])>,
+) -> Result<Value, String> {
+    analyze_in_thread(
+        web_dir,
+        entry_html,
+        strict,
+        inputs,
+        catalog.map(|(identity, variants)| (identity, Catalog::Metadata(variants))),
+    )
+}
+
+/// Require an independently audited image whose advertised features and
+/// exact build identity cover the complete graph. Never runs a template.
+pub fn analyze_with_images(
+    web_dir: &Path,
+    entry_html: &str,
+    strict: bool,
+    inputs: &PlanInputs<'_>,
+    identity: &RuntimeIdentity,
+    images: &[RuntimeImage<'_>],
+) -> Result<Value, String> {
+    analyze_in_thread(
+        web_dir,
+        entry_html,
+        strict,
+        inputs,
+        Some((identity, Catalog::Images(images))),
+    )
+}
+
+fn analyze_in_thread(
+    web_dir: &Path,
+    entry_html: &str,
+    strict: bool,
+    inputs: &PlanInputs<'_>,
+    catalog: Option<(&RuntimeIdentity, Catalog<'_>)>,
+) -> Result<Value, String> {
     // Minifiers can generate deeply nested trees. Use a separate stack even
     // when the embedding CLI calls us on a small worker thread.
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
-            .spawn_scoped(scope, || plan(web_dir, entry_html, strict, catalog))
+            .spawn_scoped(scope, || plan(web_dir, entry_html, strict, inputs, catalog))
             .map_err(|e| format!("cannot start analysis: {e}"))?
             .join()
             .map_err(|_| "compiler analysis failed".to_owned())?
@@ -390,7 +560,8 @@ fn plan(
     root: &Path,
     entry: &str,
     strict: bool,
-    catalog: Option<(&RuntimeIdentity, &[Variant])>,
+    inputs: &PlanInputs<'_>,
+    catalog: Option<(&RuntimeIdentity, Catalog<'_>)>,
 ) -> Result<Value, String> {
     let start = Instant::now();
     let files = inventory(root)?;
@@ -419,15 +590,79 @@ fn plan(
     graph
         .requirements
         .root("parser", "no verified parser-free backend", None);
-    graph.schedule(Input {
+    let mut native_modules = BTreeSet::new();
+    for name in inputs.native_modules {
+        if !runtime::valid_name(name) || !native_modules.insert(name) {
+            return Err("invalid or duplicate native module name".into());
+        }
+        graph
+            .requirements
+            .root(&format!("native:{name}"), "public native module", None);
+    }
+    if !native_modules.is_empty() {
+        graph.requirements.root(
+            "web-platform",
+            "native callback effects are not proven closed",
+            None,
+        );
+    }
+    if inputs.developer_hooks {
+        graph
+            .requirements
+            .root("developer-tools", "developer hooks requested", None);
+    }
+    for name in &inputs.features {
+        if !runtime::valid_name(name) || name.starts_with("native:") {
+            return Err("invalid runtime feature name".into());
+        }
+        graph
+            .requirements
+            .root(name, "explicit runtime feature", None);
+    }
+    let mut prelude = Value::Null;
+    if let Some((path, bytes)) = inputs.prelude {
+        if !path.starts_with('/')
+            || path.starts_with("//")
+            || path.contains(['?', '#', '%', '\\'])
+            || base.join(path).is_err()
+            || files.contains_key(path)
+            || path.chars().any(char::is_control)
+            || path[1..]
+                .split('/')
+                .any(|segment| matches!(segment, "" | "." | ".."))
+            || path.starts_with("/__oxreact_aot/")
+        {
+            return Err("invalid or colliding prelude path".into());
+        }
+        let source = std::str::from_utf8(bytes).map_err(|_| "non-UTF-8 prelude")?;
+        prelude = json!({"path":path,"bytes":bytes.len(),"sha256":digest(bytes)});
+        graph.prelude = Some((path.to_owned(), source.to_owned()));
+        graph.requirements.root(
+            "preloads",
+            "injected classic script",
+            Some(&Location::start(path)),
+        );
+    }
+    let entry_input = Input {
         id: entry.clone(),
         kind: Kind::Frame,
         start: Location::start(&entry),
         inline: None,
         base: base.clone(),
         realm: base,
+        realm_id: entry.clone(),
         chain: vec![entry.clone()],
-    });
+    };
+    if let Some((path, _)) = inputs.prelude {
+        graph.link(
+            &files,
+            &entry_input,
+            Location::start(&entry),
+            Kind::Prelude,
+            path,
+        )?;
+    }
+    graph.schedule(entry_input);
     while let Some(input) = graph.queue.pop_front() {
         graph.visit(&files, input)?;
     }
@@ -435,23 +670,29 @@ fn plan(
     let precalculation = graph.precalculation.finish();
     let precalculation_us = start.elapsed().as_micros() - inventory_us - graph_us;
     let reasons = graph.requirements.close();
-    let capabilities: Vec<_> = reasons.keys().copied().collect();
+    let capabilities: BTreeSet<_> = reasons.keys().cloned().collect();
     let runtime = if let Some((identity, catalog)) = catalog {
-        let required = capabilities.iter().map(|name| (*name).to_owned()).collect();
-        let variant = select_runtime(identity, &required, catalog)?;
-        json!({"selected":variant.id, "verified":true, "bytes":variant.bytes,
+        let (variant, verified) = match catalog {
+            Catalog::Metadata(variants) => {
+                (select_runtime(identity, &capabilities, variants)?, false)
+            }
+            Catalog::Images(images) => (select_verified(identity, &capabilities, images)?, true),
+        };
+        json!({"selected":variant.id, "verified":verified, "bytes":variant.bytes,
             "sha256":variant.sha256,"capabilities":variant.capabilities,
             "parserRequired":true, "cacheKey":variant.cache_key()})
     } else {
         json!({"requested":"full-compact","selected":null,"verified":false,
             "reason":"no audited variant catalog supplied","parserRequired":true})
     };
+    let pack_inputs = json!({"prelude":prelude,"nativeModules":inputs.native_modules,"developerHooks":inputs.developer_hooks,"features":inputs.features});
     let input_digest = digest(&serde_json::to_vec(&files).map_err(|e| e.to_string())?);
-    let compiler = json!({"name":"oxreact-compiler","version":VERSION,"sourceSha256":env!("OXREACT_COMPILER_SHA256"),"semantics":1,"oxc":"0.158.0"});
+    let compiler = json!({"name":"oxreact-compiler","version":VERSION,"sourceSha256":env!("OXREACT_COMPILER_SHA256"),"semantics":2,"oxc":"0.158.0"});
     let cache_key = digest(
         &serde_json::to_vec(&(
             &compiler,
             &input_digest,
+            &pack_inputs,
             &entry,
             strict,
             &capabilities,
@@ -484,9 +725,9 @@ fn plan(
     let total: usize = sizes.values().sum();
     Ok(json!({
         "schema":1, "compiler":compiler, "strict":strict, "entry":entry,
-        "inputSha256":input_digest, "cacheKey":cache_key, "files":files,
+        "packInputs":pack_inputs,"inputSha256":input_digest, "cacheKey":cache_key, "files":files,
         "sizes":{"webBytes":total,"sections":sizes,"emittedBytes":0},
-        "modules":graph.modules, "edges":graph.edges, "diagnostics":graph.diagnostics,
+        "documents":graph.documents, "modules":graph.modules, "edges":graph.edges, "diagnostics":graph.diagnostics,
         "unlinkedChunks":{"files":unlinked,"reason":"no static edge found; retain original assets"},
         "capabilities":capabilities, "reasons":reasons,
         "runtime":runtime,

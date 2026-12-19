@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Shared by path with the host compiler. No host crate in the runtime graph.
 
+use rquickjs::context::intrinsic;
 use rquickjs::loader::{BuiltinLoader, ImportAttributes, Resolver};
 use rquickjs::{CatchResultExt, Context, Ctx, Error, Module, Runtime, WriteOptions};
 use serde::{Deserialize, Serialize};
@@ -190,21 +191,30 @@ pub struct Compiled {
     pub imports: Vec<String>,
 }
 
+pub const HEAP_LIMIT: usize = 512 << 20;
+
 /// Same engine, options, module name and pristine context on both sides.
 /// No evaluation, platform bindings, ambient resolver or filesystem access.
 pub fn compile(name: &str, source: &[u8]) -> Result<Compiled, String> {
+    compile_limited(name, source, HEAP_LIMIT)
+}
+
+pub fn compile_limited(name: &str, source: &[u8], heap: usize) -> Result<Compiled, String> {
     if name.is_empty() || name == INERT || name.contains('\0') || source.len() > MAX_RECORD {
         return Err(format!("invalid module name or length for {name:?}"));
     }
     std::str::from_utf8(source).map_err(|e| format!("{name}: {e}"))?;
     let runtime = Runtime::new().map_err(|e| e.to_string())?;
-    runtime.set_memory_limit(512 << 20);
+    runtime.set_memory_limit(heap);
     let imports = Rc::new(RefCell::new(Vec::new()));
     runtime.set_loader(
         Imports(imports.clone()),
         BuiltinLoader::default().with_module(INERT, ""),
     );
-    let context = Context::full(&runtime).map_err(|e| e.to_string())?;
+    // Compile-only needs the parser and regexp literal compiler. Keep the
+    // app's promise queue, builtins and module registry out of this realm.
+    let context = Context::custom::<(intrinsic::Eval, intrinsic::RegExpCompiler)>(&runtime)
+        .map_err(|e| e.to_string())?;
     let bytes = context.with(|ctx| {
         Module::declare(ctx.clone(), name, source)
             .and_then(|module| module.write(WriteOptions::default()))

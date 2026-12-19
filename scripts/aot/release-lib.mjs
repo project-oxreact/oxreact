@@ -31,6 +31,211 @@ export const EXPECTED_BUILD_COMMANDS = Object.freeze({
 
 export const DEFAULT_PLATFORMS = Object.freeze(["linux-x64", "darwin-arm64", "win32-x64"]);
 
+export const UPDATE_SIGNING_CONTEXT = "oxreact-updater-v1";
+export const ML_DSA_65_PUBLIC_KEY_PREFIX = "ml-dsa-65:";
+export const ML_DSA_65_SIGNATURE_PREFIX = "ml-dsa-65:";
+export const ML_DSA_65_SEED_PREFIX = "ml-dsa-65-seed:";
+export const ML_DSA_65_PUBLIC_KEY_LEN = 1952;
+export const ML_DSA_65_SIGNATURE_LEN = 3309;
+// Standard SubjectPublicKeyInfo prefix for FIPS 204 ML-DSA-65 public keys.
+// Node exports the raw 1952-byte key after this 22-byte DER header.
+const ML_DSA_65_SPKI_PREFIX = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");
+
+export const REQUIRED_SIGNING_CASES = Object.freeze([
+  "signing:ephemeral-signed-release",
+  "signing:tamper-artifact-rejected",
+  "signing:tamper-manifest-rejected",
+  "signing:tamper-signature-rejected",
+  "signing:wrong-key-rejected",
+  "signing:wrong-app-rejected",
+  "signing:wrong-version-rejected",
+  "signing:wrong-target-rejected",
+  "signing:signed-install-update-rollback",
+  "signing:ephemeral-key-removed",
+]);
+
+function decodePrefixedBase64(value, prefix, label, expectedLength) {
+  if (typeof value !== "string") throw new Error(`${label} is not a string`);
+  const trimmed = value.trim();
+  if (!trimmed.startsWith(prefix)) throw new Error(`${label} must start with ${JSON.stringify(prefix)}`);
+  const raw = Buffer.from(trimmed.slice(prefix.length), "base64");
+  if (raw.length !== expectedLength) {
+    throw new Error(`${label} must decode to ${expectedLength} bytes, got ${raw.length}`);
+  }
+  // Reject non-canonical base64 by re-encoding.
+  if (raw.toString("base64") !== trimmed.slice(prefix.length).replace(/\s+/g, "")) {
+    throw new Error(`${label} is not canonical base64`);
+  }
+  return raw;
+}
+
+export function parseMlDsa65PublicKey(encoded) {
+  const raw = decodePrefixedBase64(encoded, ML_DSA_65_PUBLIC_KEY_PREFIX, "ML-DSA-65 public key", ML_DSA_65_PUBLIC_KEY_LEN);
+  let key;
+  try {
+    key = crypto.createPublicKey({
+      key: Buffer.concat([ML_DSA_65_SPKI_PREFIX, raw]),
+      format: "der",
+      type: "spki",
+    });
+  } catch (error) {
+    throw new Error(`invalid ML-DSA-65 public key: ${error.message}`);
+  }
+  return { raw, key, encoded: `${ML_DSA_65_PUBLIC_KEY_PREFIX}${raw.toString("base64")}` };
+}
+
+export function parseMlDsa65Signature(encoded) {
+  const raw = decodePrefixedBase64(encoded, ML_DSA_65_SIGNATURE_PREFIX, "ML-DSA-65 signature", ML_DSA_65_SIGNATURE_LEN);
+  return { raw, encoded: `${ML_DSA_65_SIGNATURE_PREFIX}${raw.toString("base64")}` };
+}
+
+export function canonicalUpdatePayload({ app, target, version, size, sha256 }) {
+  if (typeof app !== "string" || app.length === 0) throw new Error("signed update app must be non-empty");
+  if (typeof target !== "string" || !/^(?:linux|darwin|windows)-(?:x86_64|aarch64|x86)$/.test(target)) {
+    throw new Error(`signed update target is invalid: ${JSON.stringify(target)}`);
+  }
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error(`signed update version is not SemVer: ${JSON.stringify(version)}`);
+  }
+  if (!Number.isInteger(size) || size < 0) throw new Error(`signed update size is invalid: ${JSON.stringify(size)}`);
+  if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error(`signed update sha256 is invalid: ${JSON.stringify(sha256)}`);
+  }
+  return Buffer.from(
+    `${UPDATE_SIGNING_CONTEXT}\napp=${app}\ntarget=${target}\nversion=${version}\nsize=${size}\nsha256=${sha256}\n`,
+    "utf8",
+  );
+}
+
+/** Verify an ML-DSA-65 signature over the oxreact-updater-v1 canonical payload. */
+export function verifyMlDsa65Payload({ publicKey, payload, signature }) {
+  const parsedKey = typeof publicKey === "string" ? parseMlDsa65PublicKey(publicKey) : publicKey;
+  const parsedSignature = typeof signature === "string" ? parseMlDsa65Signature(signature) : signature;
+  const message = Buffer.isBuffer(payload) ? payload : canonicalUpdatePayload(payload);
+  let ok = false;
+  try {
+    ok = crypto.verify(
+      null,
+      message,
+      { key: parsedKey.key, context: Buffer.from(UPDATE_SIGNING_CONTEXT, "utf8") },
+      parsedSignature.raw,
+    );
+  } catch (error) {
+    throw new Error(`ML-DSA-65 signature verification could not run: ${error.message}`);
+  }
+  return ok;
+}
+
+/**
+ * Verify a signed update fragment/manifest entry and the artifact bytes it
+ * covers. Throws on any signature, size, digest, identity or URL mismatch.
+ */
+export function verifySignedArtifact({
+  publicKey,
+  artifactFile,
+  artifactBytes = null,
+  app,
+  version,
+  target,
+  sha256,
+  size,
+  signature,
+  url = null,
+}) {
+  const bytes = artifactBytes ?? fs.readFileSync(resolveExistingFile(artifactFile, "signed artifact"));
+  const actualSize = bytes.length;
+  const actualSha = sha256Buffer(bytes);
+  if (!Number.isInteger(size) || size !== actualSize) {
+    throw new Error(`signed artifact size mismatch: expected ${JSON.stringify(size)}, actual ${actualSize}`);
+  }
+  if (typeof sha256 !== "string" || sha256 !== actualSha) {
+    throw new Error(`signed artifact sha256 mismatch: expected ${JSON.stringify(sha256)}, actual ${actualSha}`);
+  }
+  if (url !== null) {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error(`signed update URL is invalid: ${JSON.stringify(url)}`);
+    }
+    if (parsed.protocol !== "https:") throw new Error(`signed update URL must use https: ${url}`);
+    if (!parsed.hostname) throw new Error(`signed update URL has no host: ${url}`);
+    if (parsed.username || parsed.password) throw new Error(`signed update URL must not embed credentials: ${url}`);
+  }
+  const parsedKey = typeof publicKey === "string" ? parseMlDsa65PublicKey(publicKey) : publicKey;
+  const payload = canonicalUpdatePayload({ app, target, version, size: actualSize, sha256: actualSha });
+  if (!verifyMlDsa65Payload({ publicKey: parsedKey, payload, signature })) {
+    throw new Error("ML-DSA-65 signature does not match the signed artifact payload");
+  }
+  return { size: actualSize, sha256: actualSha, payload };
+}
+
+/** Verify a signed fragment object (`oxreact update sign` output). */
+export function verifySignedFragment({ publicKey, fragment, artifactFile, artifactBytes = null, app, version, target }) {
+  if (!fragment || typeof fragment !== "object" || Array.isArray(fragment)) {
+    throw new Error("signed fragment is not a JSON object");
+  }
+  if (fragment.app !== app) throw new Error(`signed fragment app mismatch: ${JSON.stringify(fragment.app)}, expected ${JSON.stringify(app)}`);
+  if (fragment.version !== version) throw new Error(`signed fragment version mismatch: ${JSON.stringify(fragment.version)}, expected ${JSON.stringify(version)}`);
+  if (fragment.target !== target) throw new Error(`signed fragment target mismatch: ${JSON.stringify(fragment.target)}, expected ${JSON.stringify(target)}`);
+  return verifySignedArtifact({
+    publicKey,
+    artifactFile,
+    artifactBytes,
+    app,
+    version,
+    target,
+    sha256: fragment.sha256,
+    size: fragment.size,
+    signature: fragment.signature,
+  });
+}
+
+/** Verify a `latest.json` manifest entry and the artifact it signs. */
+export function verifySignedManifest({
+  publicKey,
+  manifest,
+  artifactFile,
+  artifactBytes = null,
+  app,
+  version,
+  target,
+  expectedUrl = null,
+}) {
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    throw new Error("signed update manifest is not a JSON object");
+  }
+  if (manifest.version !== version) {
+    throw new Error(`signed update manifest version mismatch: ${JSON.stringify(manifest.version)}, expected ${JSON.stringify(version)}`);
+  }
+  const platforms = manifest.platforms;
+  if (!platforms || typeof platforms !== "object" || Array.isArray(platforms)) {
+    throw new Error("signed update manifest has no platforms object");
+  }
+  const entry = platforms[target];
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error(`signed update manifest has no entry for target ${JSON.stringify(target)}`);
+  }
+  if (expectedUrl !== null && entry.url !== expectedUrl) {
+    throw new Error(`signed update manifest URL mismatch: ${JSON.stringify(entry.url)}, expected ${JSON.stringify(expectedUrl)}`);
+  }
+  return {
+    ...verifySignedArtifact({
+      publicKey,
+      artifactFile,
+      artifactBytes,
+      app,
+      version,
+      target,
+      sha256: entry.sha256,
+      size: entry.size,
+      signature: entry.signature,
+      url: entry.url,
+    }),
+    url: entry.url,
+  };
+}
+
 /** Parse CLI flags without a shell. `spec[key] = {type, multiple?, required?}`. */
 export function parseArgs(argv, spec) {
   const values = {};
@@ -215,7 +420,9 @@ export function hostArchName(arch = process.arch) {
 }
 
 export function hostOsName(platform = process.platform) {
-  return platform === "darwin" ? "macos" : platform;
+  if (platform === "darwin") return "macos";
+  if (platform === "win32") return "windows";
+  return platform;
 }
 
 export function expectedExecutableFormat(platform = process.platform) {
@@ -223,7 +430,7 @@ export function expectedExecutableFormat(platform = process.platform) {
 }
 
 export function hostTargetString() {
-  const os = process.platform === "darwin" ? "darwin" : process.platform;
+  const os = process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : process.platform;
   return `${os}-${hostArchName()}`;
 }
 
@@ -462,6 +669,47 @@ export function fileDigest(filePath) {
     path: path.resolve(filePath),
     size: fs.statSync(filePath).size,
     sha256: sha256File(filePath),
+  };
+}
+
+/**
+ * Digest a file or a macOS `.app` bundle directory. Bundle digests cover every
+ * contained regular file path, byte size and SHA-256 in sorted order.
+ */
+export function artifactDigest(fileOrDirPath, label = "artifact") {
+  const resolved = path.resolve(fileOrDirPath);
+  if (!fs.existsSync(resolved)) throw new Error(`${label} not found: ${resolved}`);
+  const stat = fs.statSync(resolved);
+  if (stat.isFile()) {
+    return { path: resolved, kind: "file", size: stat.size, sha256: sha256File(resolved), entries: 1 };
+  }
+  if (!stat.isDirectory()) throw new Error(`${label} is not a regular file or bundle directory: ${resolved}`);
+  const files = [];
+  let total = 0;
+  const visit = (dir) => {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const full = path.join(dir, name);
+      const entry = fs.lstatSync(full);
+      const relative = path.relative(resolved, full).split(path.sep).join("/");
+      if (entry.isDirectory()) {
+        visit(full);
+      } else if (entry.isFile()) {
+        const size = entry.size;
+        total += size;
+        files.push({ path: relative, size, sha256: sha256File(full) });
+      } else {
+        throw new Error(`${label} contains unsupported entry: ${relative}`);
+      }
+    }
+  };
+  visit(resolved);
+  if (files.length === 0) throw new Error(`${label} bundle directory is empty: ${resolved}`);
+  return {
+    path: resolved,
+    kind: "bundle",
+    size: total,
+    sha256: sha256Text(JSON.stringify(files)),
+    entries: files.length,
   };
 }
 

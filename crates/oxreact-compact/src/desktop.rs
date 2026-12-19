@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+#[cfg(feature = "developer-tools")]
+mod accessibility;
+#[cfg(all(feature = "developer-tools", target_os = "linux"))]
+mod control;
 mod input;
 mod scene;
+mod services;
 #[cfg(feature = "developer-tools")]
 mod trace;
 mod window;
@@ -127,21 +132,20 @@ fn parse_developer(args: Vec<OsString>) -> Result<Command> {
     }
     #[cfg(target_os = "linux")]
     if options.control.is_some()
-        && (!options.headless
-            || options.trace.is_some()
-            || options.eval.is_some()
-            || options.screenshot.is_some())
+        && (options.trace.is_some() || options.eval.is_some() || options.screenshot.is_some())
     {
-        return Err(
-            "--test-control requires --headless and cannot be combined with batch commands".into(),
-        );
+        return Err("--test-control cannot be combined with batch commands".into());
     }
     options.headless |=
         options.trace.is_some() || options.eval.is_some() || options.screenshot.is_some();
     if options.frames == Some(0) || options.frames.is_some() && options.headless {
         return Err("--exit-after-frames requires a window and a positive frame count".into());
     }
-    if options.scale.is_some() && !options.headless {
+    #[cfg(target_os = "linux")]
+    let native_scale = !options.headless && options.control.is_none();
+    #[cfg(not(target_os = "linux"))]
+    let native_scale = !options.headless;
+    if options.scale.is_some() && native_scale {
         return Err("a window uses the native scale factor, use --scale with --headless".into());
     }
     Ok(Command::Run(options))
@@ -222,11 +226,14 @@ pub(super) fn run(policy: RuntimeHooks, args: impl Iterator<Item = OsString>) ->
         Command::Help => {
             println!("{USAGE}");
             #[cfg(target_os = "linux")]
-            println!("    --headless --test-control SOCKET");
+            println!("    [--headless] --test-control SOCKET");
             return Ok(());
         }
         Command::Run(options) => options,
     };
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    let startup = (!options.headless && policy != RuntimeHooks::Disabled)
+        .then(|| oxreact_gpu::StartupSpan::new("pack-compact-and-event-loop"));
     let path = pack_path(match options.pack.take() {
         Some(path) => path,
         None => env::current_exe().map_err(message)?,
@@ -266,6 +273,8 @@ pub(super) fn run(policy: RuntimeHooks, args: impl Iterator<Item = OsString>) ->
             .or(manifest.app_name)
             .unwrap_or_else(|| "Oxreact".into()),
         window.resizable.unwrap_or(true),
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        window::Automation::configure(policy, options.control.as_deref(), options.scale, startup)?,
         options.frames,
         options.adapter,
     )
@@ -281,11 +290,20 @@ mod tests {
 
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     #[test]
-    fn control_is_headless_exclusive_and_requires_developer_hooks() {
+    fn control_supports_windows_and_requires_developer_hooks() {
         let args = ["--headless", "--test-control", "path"];
         assert!(command(RuntimeHooks::Enabled, &args).is_ok());
         assert!(command(RuntimeHooks::Disabled, &args).is_err());
-        assert!(command(RuntimeHooks::Template, &args[1..]).is_err());
+        assert!(command(RuntimeHooks::Template, &args[1..]).is_ok());
+        assert!(
+            command(
+                RuntimeHooks::Template,
+                &["--test-control", "path", "--dpr", "2"]
+            )
+            .is_ok()
+        );
+        assert!(command(RuntimeHooks::Template, &["--dpr", "2"]).is_err());
+        assert!(command(RuntimeHooks::Disabled, &["--test-control", "path"]).is_err());
         assert!(
             command(
                 RuntimeHooks::Enabled,
@@ -315,6 +333,8 @@ mod tests {
             &["--eval", "1"],
             &["--trace", "missing"],
             &["--headless"],
+            #[cfg(target_os = "linux")]
+            &["--test-control", "sock"],
             &["--screenshot", "out"],
             &["--exit-after-first-frame"],
             &["--aot-descriptor"],

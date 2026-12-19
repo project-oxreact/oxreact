@@ -66,6 +66,27 @@ fn analyze_is_read_only_and_flags_fail_closed() {
             "{out:?}"
         );
     }
+    assert!(
+        !build()
+            .arg("--experimental-precalculation")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    for conflict in ["--strict-aot", "--no-precalculation", "--compact-source"] {
+        let out = build()
+            .args([
+                "--runtime",
+                "compact",
+                "--experimental-precalculation",
+                conflict,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be used with"));
+    }
     let missing = build().args(["--runtime", "compact"]).output().unwrap();
     assert!(String::from_utf8_lossy(&missing.stderr).contains("compact runtime unavailable"));
     let bad = root.join("bad-image");

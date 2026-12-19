@@ -49,7 +49,7 @@ fn open_private(path: &Path, exclusive: bool) -> io::Result<File> {
     options.open(path)
 }
 
-fn commit(root: &Path, changes: Vec<Change>) -> io::Result<()> {
+fn commit(root: &Path, changes: &[Change]) -> io::Result<()> {
     let mut dirs = fs::DirBuilder::new();
     dirs.recursive(true);
     #[cfg(unix)]
@@ -61,19 +61,12 @@ fn commit(root: &Path, changes: Vec<Change>) -> io::Result<()> {
     let lock = open_private(&root.join("local-storage.lock"), false)?;
     lock.try_lock()?;
     // Merge against the latest snapshot, including edits from peer launches.
-    let mut entries = read(root)?;
+    let mut disk = Area {
+        entries: read(root)?,
+        ..Default::default()
+    };
     for (key, value) in changes {
-        let Some(key) = key else {
-            entries.clear();
-            continue;
-        };
-        match value {
-            None => entries.retain(|(k, _)| *k != key),
-            Some(value) => match entries.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, v)) => *v = value,
-                None => entries.push((key, value)),
-            },
-        }
+        disk.edit(key.as_deref(), value.as_deref());
     }
     let mut suffix = [0; 16];
     getrandom::fill(&mut suffix).map_err(|e| io::Error::other(e.to_string()))?;
@@ -82,7 +75,7 @@ fn commit(root: &Path, changes: Vec<Change>) -> io::Result<()> {
         u128::from_le_bytes(suffix)
     ));
     let mut out = BufWriter::new(open_private(&stage, true)?);
-    serde_json::to_writer(&mut out, &entries)?;
+    serde_json::to_writer(&mut out, &disk.entries)?;
     out.flush()?;
     out.get_ref().sync_all()?;
     drop(out);
@@ -102,24 +95,143 @@ pub(in crate::bridge) fn root(b: &Bridge) -> Option<PathBuf> {
         })
 }
 
+// Share values, never JS functions or realm handles. A reader mirrors the
+// latest revision in its own JS array. A write is synchronous and storage events
+// reach the other live realms in a later task.
+#[derive(Default)]
+struct Area {
+    revision: u64,
+    entries: StorageEntries,
+}
+
+impl Area {
+    fn edit(&mut self, key: Option<&[u16]>, value: Option<&[u16]>) -> Option<Option<Vec<u16>>> {
+        let Some(key) = key else {
+            if self.entries.is_empty() {
+                return None;
+            }
+            self.entries.clear();
+            self.revision += 1;
+            return Some(None);
+        };
+        let old = match self.entries.iter().position(|(k, _)| k == key) {
+            Some(index) => {
+                if Some(self.entries[index].1.as_slice()) == value {
+                    return None;
+                }
+                Some(match value {
+                    Some(v) => std::mem::replace(&mut self.entries[index].1, v.to_vec()),
+                    None => self.entries.remove(index).1,
+                })
+            }
+            None => {
+                self.entries.push((key.to_vec(), value?.to_vec()));
+                None
+            }
+        };
+        self.revision += 1;
+        Some(old)
+    }
+}
+
+#[derive(Default)]
+struct WindowStorage {
+    loaded: bool,
+    areas: [Area; 2],
+    pending: Vec<Change>,
+    subscribers: BTreeMap<DocumentId, (FrameDemand, Vec<Json>)>,
+}
+
+#[derive(Clone, Default)]
+pub(in crate::bridge) struct Storage(Rc<RefCell<WindowStorage>>);
+
+impl Storage {
+    pub(in crate::bridge) fn detach(&self, id: DocumentId) {
+        self.0.borrow_mut().subscribers.remove(&id);
+    }
+}
+
 pub(super) fn install<'js>(b: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> JsResult<()> {
     let root = root(b);
-    let initial = root
-        .as_deref()
-        .map(read)
-        .transpose()
-        .map_err(|e| js_error(ctx, e))?
-        .unwrap_or_default();
-    let persist = root
-        .map(|root| {
-            Function::new(ctx.clone(), move |ctx: Ctx<'js>, json: String| {
-                let changes = serde_json::from_str(&json).map_err(|e| js_error(&ctx, e))?;
-                commit(&root, changes).map_err(|e| js_error(&ctx, e))
-            })
-        })
-        .transpose()?;
+    let id = b.document_id();
+    let state = b.0.borrow();
+    let storage = state.storage.0.clone();
+    if !state.frame.opaque {
+        let mut store = storage.borrow_mut();
+        if !store.loaded {
+            if let Some(dir) = root.as_deref() {
+                store.areas[0].entries = read(dir).map_err(|e| js_error(ctx, e))?;
+            }
+            store.loaded = true;
+        }
+        store
+            .subscribers
+            .insert(id, (state.signal.demand.clone(), Vec::new()));
+    }
+    drop(state);
+    let shared = storage.clone();
+    let entries = Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>, session: bool, known: f64| {
+            let store = shared.borrow();
+            if !store.subscribers.contains_key(&id) {
+                return Ok(Value::new_undefined(ctx));
+            }
+            let area = &store.areas[usize::from(session)];
+            if area.revision as f64 == known {
+                return Ok(Value::new_null(ctx));
+            }
+            value(&ctx, json!([area.revision, area.entries]))
+        },
+    )?;
+    let shared = storage.clone();
+    let persistent = root.is_some();
+    let edit = Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>, session: bool, json: String, url: String| {
+            let (key, new): Change = serde_json::from_str(&json).map_err(|e| js_error(&ctx, e))?;
+            let mut store = shared.borrow_mut();
+            if !store.subscribers.contains_key(&id) {
+                return Ok::<_, rquickjs::Error>(false);
+            }
+            let area = &mut store.areas[usize::from(session)];
+            if let Some(old) = area.edit(key.as_deref(), new.as_deref()) {
+                for (&peer, (demand, events)) in &mut store.subscribers {
+                    if peer != id {
+                        events.push(json!([session, key, old, new, url]));
+                        demand.request_frame();
+                    }
+                }
+                if persistent && !session {
+                    store.pending.push((key, new));
+                }
+            }
+            Ok(true)
+        },
+    )?;
+    let shared = storage.clone();
+    let flush = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+        let mut store = shared.borrow_mut();
+        if let Some(root) = &root
+            && !store.pending.is_empty()
+            && store.subscribers.contains_key(&id)
+        {
+            commit(root, &store.pending).map_err(|e| js_error(&ctx, e))?;
+            store.pending.clear();
+        }
+        Ok::<_, rquickjs::Error>(true)
+    })?;
+    let drain = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+        let events = storage
+            .borrow_mut()
+            .subscribers
+            .get_mut(&id)
+            .map(|(_, events)| std::mem::take(events))
+            .unwrap_or_default();
+        value(&ctx, Json::Array(events))
+    })?;
     let install: Function = ctx.eval(include_str!("storage.js"))?;
-    install.call((host.clone(), value(ctx, json!(initial))?, persist))
+    install.call((host.clone(), entries, edit, flush, drain))
 }
 
 #[cfg(test)]
@@ -131,15 +243,15 @@ mod tests {
         let dir = root.path();
         commit(
             dir,
-            vec![
+            &[
                 (Some(vec![1]), Some(vec![0xd800])),
                 (Some(vec![2]), Some(vec![3])),
             ],
         )
         .unwrap();
-        commit(dir, vec![(Some(vec![2]), None)]).unwrap();
+        commit(dir, &[(Some(vec![2]), None)]).unwrap();
         assert_eq!(read(dir).unwrap(), vec![(vec![1], vec![0xd800])]);
-        commit(dir, vec![(None, None)]).unwrap();
+        commit(dir, &[(None, None)]).unwrap();
         assert!(read(dir).unwrap().is_empty());
     }
 }

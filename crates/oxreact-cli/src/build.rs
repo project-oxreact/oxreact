@@ -82,9 +82,21 @@ pub fn build_with_mode(options: &BuildOptions, mode: BuildMode) -> Result<BuildS
     let developer_hooks = options.developer_hooks || raw_cfg.build.developer_hooks;
     let mut selection = None;
     let native_runtime = if mode.compact() {
-        let (path, variant) = aot::resolve_runtime(developer_hooks)?;
-        selection = variant;
-        Some(path)
+        if raw_cfg.native.crate_dir.is_some() {
+            if std::env::var_os("OXREACT_COMPACT_BIN").is_some()
+                || std::env::var_os("OXREACT_COMPACT_CATALOG").is_some()
+            {
+                return Err(CliError::Usage("compact native builds link the app crate and cannot use a prebuilt template override".into()));
+            }
+            Some(
+                crate::native::build_compact_runtime(&project_dir, &raw_cfg.native)?
+                    .ok_or_else(|| CliError::Usage("missing compact app runtime".into()))?,
+            )
+        } else {
+            let (path, variant) = aot::resolve_runtime(developer_hooks)?;
+            selection = variant;
+            Some(path)
+        }
     } else if options.runtime_binary.is_none() && raw_cfg.build.runtime.is_none() {
         build_native_runtime(&project_dir, &raw_cfg.native, RuntimeProfile::Dist)?
     } else {

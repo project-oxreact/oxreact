@@ -2,6 +2,8 @@
 //! Experimental compact packs. No artifact reaches the VM until *all*
 //! records, including lazy chunks, have passed local recompilation.
 
+#[path = "bytecode/batch.rs"]
+mod batch;
 #[path = "bytecode/format.rs"]
 mod format;
 #[path = "bytecode/verified.rs"]
@@ -14,13 +16,13 @@ use oxreact_types::pack::is_valid_pack_path;
 use rquickjs::{Ctx, Error, Module};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use verified::Verified;
+use verified::{Image, Verified};
 
 /// An immutable snapshot. Cloning for the loader shares validated bytes,
 /// never QuickJS objects or evaluated state across realms.
 #[derive(Clone, Debug, Default)]
 pub struct Bytecode {
-    modules: Arc<BTreeMap<String, Verified>>,
+    modules: Arc<BTreeMap<Arc<str>, Verified>>,
 }
 
 impl Bytecode {
@@ -74,16 +76,19 @@ impl Bytecode {
         {
             return Err("invalid compact entry or artifact count".into());
         }
-        let mut modules = BTreeMap::new();
+        drop(json);
+        // Validate the whole inventory and its aggregate budget before
+        // reserving compiler resources or taking any module snapshots.
+        let mut names = BTreeSet::new();
         let mut total = 0;
-        for record in manifest.modules {
+        for record in &manifest.modules {
             let name = &record.url;
             let path = record.source_path.as_deref().unwrap_or(name);
             if !is_valid_pack_path(path)
                 || reserved(path)
                 || name.contains('\0')
                 || format::module_url(path) != format::url_path(name)
-                || modules.contains_key(name)
+                || !names.insert(name.as_str())
                 || record.id != digest(name.as_bytes())
                 || record.artifact != format!("{PREFIX}{}.qbc", record.id)
                 || !extras.remove(record.artifact.as_str())
@@ -96,29 +101,14 @@ impl Bytecode {
                     usize::try_from(size).map_err(|_| "oversized module")?,
                 )?;
             }
-            let source = read(path)?;
-            if record.source_bytes != source.len() as u64
-                || record.source_sha256 != digest(&source)
-                || record.cache_key != format::cache_key(name, &record.source_sha256)
-            {
-                return Err(format!("stale compact source or cache key for {name}"));
-            }
-            let bytes = read(&record.artifact)?;
-            if record.bytecode_bytes != bytes.len() as u64
-                || record.bytecode_sha256 != digest(&bytes)
-            {
-                return Err(format!(
-                    "invalid compact bytecode length or digest for {name}"
-                ));
-            }
-            let module = Verified::check(name, source, bytes, Some(&record.imports))?;
-            modules.insert(record.url, module);
         }
         for entry in manifest.entry_modules {
-            if !modules.contains_key(&entry) {
+            if !names.contains(entry.as_str()) {
                 return Err(format!("missing compact entry module {entry}"));
             }
         }
+        drop(names);
+        let modules = batch::verify(pack, manifest.modules, total)?;
         Ok(Self {
             modules: Arc::new(modules),
         })
@@ -156,12 +146,12 @@ pub fn declare_builtin<'js>(
     source: &[u8],
     compiled: &[u8],
 ) -> rquickjs::Result<Module<'js>> {
-    Verified::check(
-        name,
-        AssetBytes::copy_from_slice(source),
-        AssetBytes::copy_from_slice(compiled),
-        None,
-    )
-    .map_err(|e| Error::new_loading_message(name, e))?
-    .load(ctx, name, source)
+    let image = Arc::new(Image {
+        name: name.into(),
+        source: AssetBytes::copy_from_slice(source),
+        bytes: AssetBytes::copy_from_slice(compiled),
+    });
+    Verified::check(&image, None)
+        .map_err(|e| Error::new_loading_message(name, e))?
+        .load(ctx, name, source)
 }

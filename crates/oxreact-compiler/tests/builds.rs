@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use oxreact_compiler::analyze;
+use serde_json::Value;
 
 #[test]
 #[ignore = "requires the prebuilt Vite dist directories"]
@@ -97,4 +98,64 @@ fn excalidraw_build() {
             .iter()
             .any(|v| v == "workers")
     );
+}
+
+#[test]
+#[ignore = "requires the built React frame-preview fixture"]
+fn frame_preview() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/frame-preview/dist");
+    let report = analyze(&path, "index.html", false).unwrap();
+    assert!(
+        report["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|doc| doc["id"] == "/packaged.html")
+    );
+    assert!(
+        report["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|module| module["realm"] == "/packaged.html"
+                && module["location"]["file"] == "/packaged.html")
+    );
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diag| diag["reason"] == "unresolved dynamic frame srcdoc"
+                && diag["location"]["line"].is_number()
+                && diag["chain"][0] == "/index.html")
+    );
+    assert!(
+        report["reasons"]["frames"]
+            .to_string()
+            .contains("frame element")
+    );
+    assert_eq!(report["precalculation"]["rewrites"], 0);
+}
+
+#[test]
+#[ignore = "requires the M0 fixture directory"]
+fn fixture_graphs_are_reproducible() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/aot/fixtures");
+    for name in ["shell", "counter", "virtual-list", "shadcn", "workbench"] {
+        let run = || {
+            let mut plan = analyze(&dir.join(name).join("dist"), "index.html", false).unwrap();
+            plan.as_object_mut().unwrap().remove("timingsUs");
+            plan
+        };
+        let one = run();
+        assert!(one == run(), "unstable normalized analysis of {name}");
+        assert_eq!(one["runtime"]["verified"], false);
+        assert_eq!(one["runtime"]["selected"], Value::Null);
+        println!(
+            "{name}: {} scripts, {} dependencies, {} required capabilities",
+            one["modules"].as_array().unwrap().len(),
+            one["edges"].as_array().unwrap().len(),
+            one["capabilities"].as_array().unwrap().len()
+        );
+    }
 }

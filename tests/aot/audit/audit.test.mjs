@@ -322,7 +322,7 @@ test("runtime trace parser requires complete process/helper/module capture and a
         pid: 101,
         ppid: 100,
         exe: helper,
-        state: "running",
+        state: "exited",
         loadedComplete: true,
         loaded: [],
       },
@@ -586,7 +586,7 @@ test("trace inconsistencies, helper V8, disguised data executables and incomplet
         exe: candidate.binary,
         state: "exited",
         loadedComplete: true,
-        loaded: [{ path: path.join(dir, "gone.so"), kind: "library" }],
+        loaded: [{ path: path.join(dir, "gone.so"), kind: "library", sha256: "0".repeat(64) }],
       },
     ],
   });

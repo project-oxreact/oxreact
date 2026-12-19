@@ -251,56 +251,7 @@ impl NativeHost for HostBridge {
     }
 }
 
-fn dialog(
-    title: Option<String>,
-    directory: Option<PathBuf>,
-    filters: &[(String, Vec<String>)],
-) -> rfd::FileDialog {
-    let mut dialog = rfd::FileDialog::new();
-    if let Some(title) = title {
-        dialog = dialog.set_title(title);
-    }
-    if let Some(directory) = directory {
-        dialog = dialog.set_directory(directory);
-    }
-    for (name, extensions) in filters {
-        dialog = dialog.add_filter(name, extensions);
-    }
-    dialog
-}
-
-fn system_dialog(request: DialogRequest) -> Option<Vec<PathBuf>> {
-    match request {
-        DialogRequest::PickFolder { title, directory } => dialog(title, directory, &[])
-            .pick_folder()
-            .map(|path| vec![path]),
-        DialogRequest::PickFiles {
-            title,
-            directory,
-            filters,
-            multiple,
-        } => {
-            let dialog = dialog(title, directory, &filters);
-            if multiple {
-                dialog.pick_files()
-            } else {
-                dialog.pick_file().map(|path| vec![path])
-            }
-        }
-        DialogRequest::SaveFile {
-            title,
-            directory,
-            file_name,
-            filters,
-        } => {
-            let mut dialog = dialog(title, directory, &filters);
-            if let Some(name) = file_name {
-                dialog = dialog.set_file_name(name);
-            }
-            dialog.save_file().map(|path| vec![path])
-        }
-    }
-}
+use oxreact_desktop::system_dialog;
 
 #[cfg(test)]
 mod tests {

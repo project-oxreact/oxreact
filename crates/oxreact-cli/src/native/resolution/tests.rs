@@ -28,6 +28,15 @@ fn fixture(source: &Path, app: &Path) -> RawNativeConfig {
         }"#,
     );
     write_crate(
+        &crates.join("oxreact-compact"),
+        "oxreact-compact",
+        "0.5.0",
+        "[features]\napp-runtime=[]",
+        r#"#[cfg(feature="app-runtime")] pub mod native_runtime {
+            pub fn runtime_main(_: ()) -> std::process::ExitCode { std::process::ExitCode::SUCCESS }
+        }"#,
+    );
+    write_crate(
         &crates.join("oxreact-native"),
         "oxreact-native",
         "0.5.0",
@@ -226,15 +235,53 @@ name = "app"
 version = "1"
 dependencies = ["lib 2"]
 "#;
-    verify_pins(&baseline, &CargoLock::parse(&both, path).unwrap()).unwrap();
+    verify_pins(
+        &baseline,
+        &CargoLock::parse(&both, path).unwrap(),
+        Engine::Reference,
+    )
+    .unwrap();
     for changed in [
         both.replace("[\"lib 1\"]", "[\"lib 2\"]"),
         base.replace("original", "alternate"),
         base.replace("good", "wrong"),
     ] {
-        let error = verify_pins(&baseline, &CargoLock::parse(&changed, path).unwrap())
-            .unwrap_err()
-            .to_string();
+        let error = verify_pins(
+            &baseline,
+            &CargoLock::parse(&changed, path).unwrap(),
+            Engine::Reference,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("oxreact-host 1 -> lib"), "{error}");
     }
+}
+
+#[test]
+fn compact_native_runtime_links_its_own_host_and_rejects_transitive_v8() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let source = temp.path().join("source");
+    let native = fixture(&source, &app);
+    let build = || super::super::build_for(&app, &native, RuntimeProfile::Dev, Engine::Compact);
+    let binary = build().unwrap().unwrap();
+    assert!(
+        std::process::Command::new(binary)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let manifest =
+        fs::read_to_string(app.join("target/oxreact-compact-runtime/Cargo.toml")).unwrap();
+    assert!(manifest.contains("oxreact-compact ="));
+    assert!(!manifest.contains("oxreact-host"));
+    assert!(!app.join("target/oxreact-runtime").exists());
+
+    write_crate(&app.join("reference"), "v8", "1.0.0", "", "");
+    let facade = app.join("facade/Cargo.toml");
+    let mut manifest = fs::read_to_string(&facade).unwrap();
+    manifest.push_str("other={package='v8',path='../reference'}\n");
+    fs::write(&facade, manifest).unwrap();
+    let err = build().unwrap_err().to_string();
+    assert!(err.contains("forbidden reference package v8"), "{err}");
 }
