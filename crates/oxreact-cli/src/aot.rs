@@ -20,6 +20,8 @@ use crate::{
     pack::{MimeSpec, PackBuilder, PackOptions, resolved_output},
 };
 
+mod optimize;
+
 const PREFIX: &str = "/__oxreact_aot/";
 
 pub(crate) fn reserved(path: &str) -> bool {
@@ -33,6 +35,7 @@ pub struct BuildMode {
     strict: bool,
     explain: bool,
     no_precalculation: bool,
+    optimize: bool,
 }
 
 impl BuildMode {
@@ -59,7 +62,19 @@ impl BuildMode {
             strict,
             explain,
             no_precalculation,
+            optimize: false,
         })
+    }
+
+    /// Enable the experimental pass only for an explicit compact bytecode build.
+    pub fn with_precalculation(mut self, enabled: bool) -> Result<Self, CliError> {
+        if enabled && (!self.compact || self.strict || self.source || self.no_precalculation) {
+            return Err(CliError::Usage(
+                "--experimental-precalculation requires a compact bytecode build with precalculation enabled".into(),
+            ));
+        }
+        self.optimize = enabled;
+        Ok(self)
     }
 
     pub fn compact(self) -> bool {
@@ -160,6 +175,7 @@ impl BuildMode {
             report,
             artifacts,
             destination,
+            optimization_cache: self.optimize.then(|| dir.join("bytecode")),
         }))
     }
 }
@@ -250,6 +266,7 @@ pub(crate) struct BuildPlan {
     report: Value,
     artifacts: Vec<(String, Vec<u8>)>,
     destination: Option<PathBuf>,
+    optimization_cache: Option<PathBuf>,
 }
 
 impl BuildPlan {
@@ -286,6 +303,14 @@ impl BuildPlan {
                 "selected":choice["variant"], "verified":choice["catalogVerified"],
                 "reason":choice["reason"], "cacheKey":choice["cacheKey"],
             });
+        }
+        if let Some(cache) = &self.optimization_cache {
+            let start = Instant::now();
+            optimize::apply(&mut self.report, builder, &mut self.artifacts, cache)?;
+            let elapsed = start.elapsed().as_micros();
+            self.report["timingsUs"]["rewrite"] = json!(elapsed);
+            self.report["compilerUs"] =
+                json!(u128::from(self.report["compilerUs"].as_u64().unwrap_or(0)) + elapsed);
         }
         let mut sections = serde_json::Map::new();
         for (path, data) in self.artifacts.drain(..) {

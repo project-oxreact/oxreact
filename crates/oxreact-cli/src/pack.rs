@@ -55,6 +55,19 @@ impl PackBuilder {
         Self::default()
     }
 
+    pub(crate) fn contents(&self, path: &str) -> Option<&[u8]> {
+        self.entries.get(path).map(|(_, bytes)| bytes.as_slice())
+    }
+
+    pub(crate) fn replace_contents(&mut self, path: &str, data: Vec<u8>) -> Result<(), CliError> {
+        let (_, bytes) = self
+            .entries
+            .get_mut(path)
+            .ok_or_else(|| CliError::PackValidation(format!("missing compiler input {path}")))?;
+        *bytes = data;
+        Ok(())
+    }
+
     /// Inserts an entry at a canonical pack path (e.g. `"/assets/app.js"`).
     ///
     /// Rejects invalid paths and duplicates.

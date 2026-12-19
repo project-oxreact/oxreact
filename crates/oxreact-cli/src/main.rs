@@ -189,6 +189,9 @@ struct BuildArgs {
     /// Disable partial evaluation and dependent UIIR passes (currently off by default)
     #[arg(long)]
     no_precalculation: bool,
+    /// Fold proven constants in packaged compact modules (experimental, changes source text)
+    #[arg(long, conflicts_with_all = ["no_precalculation", "compact_source", "strict_aot"])]
+    experimental_precalculation: bool,
     /// Override the built web output directory (auto-detects dist/ then build/)
     #[arg(long)]
     dist: Option<PathBuf>,
@@ -485,7 +488,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 args.strict_aot,
                 args.explain,
                 args.no_precalculation,
-            )?;
+            )?
+            .with_precalculation(args.experimental_precalculation)?;
             let mut options = BuildOptions {
                 no_installer: args.no_installer,
                 project_dir: args.dir,
