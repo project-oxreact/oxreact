@@ -1,0 +1,552 @@
+[
+  {
+    "id": "01-basic-shapes",
+    "first": {
+      "gate": 5684,
+      "host": 3978,
+      "browser": 1726
+    },
+    "last": {
+      "gate": 5684,
+      "host": 3978,
+      "browser": 1726
+    },
+    "changedNative": {
+      "count": 0,
+      "center": 0,
+      "outside": 0,
+      "error": 0,
+      "peak": 0
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 0,
+      "error": 0,
+      "peak": 0
+    },
+    "initialHost": {
+      "count": 3978,
+      "center": 4318,
+      "outside": 11619,
+      "error": 155385,
+      "peak": 216
+    },
+    "initialGate": {
+      "count": 5684,
+      "center": 4318,
+      "outside": 13082,
+      "error": 190542,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 3978,
+      "center": 4318,
+      "outside": 11619,
+      "error": 155385,
+      "peak": 216
+    },
+    "finalGate": {
+      "count": 5684,
+      "center": 4318,
+      "outside": 13082,
+      "error": 190542,
+      "peak": 216
+    }
+  },
+  {
+    "id": "02-arrows-labels",
+    "first": {
+      "gate": 5823,
+      "host": 4255,
+      "browser": 2358
+    },
+    "last": {
+      "gate": 5662,
+      "host": 4227,
+      "browser": 2358
+    },
+    "changedNative": {
+      "count": 540,
+      "center": 648,
+      "outside": 0,
+      "error": 18917,
+      "peak": 51
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 8,
+      "error": 9,
+      "peak": 2
+    },
+    "initialHost": {
+      "count": 4255,
+      "center": 4421,
+      "outside": 11620,
+      "error": 187520,
+      "peak": 216
+    },
+    "initialGate": {
+      "count": 5823,
+      "center": 4304,
+      "outside": 13083,
+      "error": 195167,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 4227,
+      "center": 4420,
+      "outside": 11619,
+      "error": 172715,
+      "peak": 216
+    },
+    "finalGate": {
+      "count": 5662,
+      "center": 4295,
+      "outside": 13083,
+      "error": 182346,
+      "peak": 216
+    }
+  },
+  {
+    "id": "03-text-styles",
+    "first": {
+      "gate": 7344,
+      "host": 7305,
+      "browser": 7455
+    },
+    "last": {
+      "gate": 5415,
+      "host": 6706,
+      "browser": 7455
+    },
+    "changedNative": {
+      "count": 4780,
+      "center": 5720,
+      "outside": 1,
+      "error": 170953,
+      "peak": 59
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 0,
+      "error": 0,
+      "peak": 0
+    },
+    "initialHost": {
+      "count": 7305,
+      "center": 7150,
+      "outside": 11620,
+      "error": 472342,
+      "peak": 221
+    },
+    "initialGate": {
+      "count": 7344,
+      "center": 5851,
+      "outside": 13083,
+      "error": 264961,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 6706,
+      "center": 7131,
+      "outside": 11621,
+      "error": 313612,
+      "peak": 216
+    },
+    "finalGate": {
+      "count": 5415,
+      "center": 5796,
+      "outside": 13084,
+      "error": 142486,
+      "peak": 216
+    }
+  },
+  {
+    "id": "04-freedraw",
+    "first": {
+      "gate": 3450,
+      "host": 1744,
+      "browser": 1726
+    },
+    "last": {
+      "gate": 3450,
+      "host": 1744,
+      "browser": 1726
+    },
+    "changedNative": {
+      "count": 0,
+      "center": 0,
+      "outside": 0,
+      "error": 0,
+      "peak": 0
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 0,
+      "error": 0,
+      "peak": 0
+    },
+    "initialHost": {
+      "count": 1744,
+      "center": 1275,
+      "outside": 11620,
+      "error": 66282,
+      "peak": 216
+    },
+    "initialGate": {
+      "count": 3450,
+      "center": 1275,
+      "outside": 13083,
+      "error": 101439,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 1744,
+      "center": 1275,
+      "outside": 11620,
+      "error": 66282,
+      "peak": 216
+    },
+    "finalGate": {
+      "count": 3450,
+      "center": 1275,
+      "outside": 13083,
+      "error": 101439,
+      "peak": 216
+    }
+  },
+  {
+    "id": "05-dark-mode",
+    "first": {
+      "gate": 6461,
+      "host": 4598,
+      "browser": 3310
+    },
+    "last": {
+      "gate": 6433,
+      "host": 4573,
+      "browser": 3310
+    },
+    "changedNative": {
+      "count": 646,
+      "center": 884,
+      "outside": 0,
+      "error": 13092,
+      "peak": 25
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 0,
+      "error": 0,
+      "peak": 0
+    },
+    "initialHost": {
+      "count": 4598,
+      "center": 4240,
+      "outside": 5282,
+      "error": 203543,
+      "peak": 232
+    },
+    "initialGate": {
+      "count": 6461,
+      "center": 4026,
+      "outside": 13083,
+      "error": 207325,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 4573,
+      "center": 4239,
+      "outside": 5282,
+      "error": 192169,
+      "peak": 232
+    },
+    "finalGate": {
+      "count": 6433,
+      "center": 4030,
+      "outside": 13083,
+      "error": 202969,
+      "peak": 216
+    }
+  },
+  {
+    "id": "06-groups",
+    "first": {
+      "gate": 5314,
+      "host": 3782,
+      "browser": 2549
+    },
+    "last": {
+      "gate": 5037,
+      "host": 3693,
+      "browser": 2549
+    },
+    "changedNative": {
+      "count": 729,
+      "center": 839,
+      "outside": 1,
+      "error": 30012,
+      "peak": 59
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 0,
+      "error": 0,
+      "peak": 0
+    },
+    "initialHost": {
+      "count": 3782,
+      "center": 3653,
+      "outside": 11621,
+      "error": 182031,
+      "peak": 216
+    },
+    "initialGate": {
+      "count": 5314,
+      "center": 3500,
+      "outside": 13084,
+      "error": 187161,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 3693,
+      "center": 3650,
+      "outside": 11620,
+      "error": 156567,
+      "peak": 216
+    },
+    "finalGate": {
+      "count": 5037,
+      "center": 3482,
+      "outside": 13083,
+      "error": 164237,
+      "peak": 216
+    }
+  },
+  {
+    "id": "07-rotated-opacity",
+    "first": {
+      "gate": 5437,
+      "host": 4216,
+      "browser": 3004
+    },
+    "last": {
+      "gate": 4997,
+      "host": 4018,
+      "browser": 3004
+    },
+    "changedNative": {
+      "count": 1066,
+      "center": 1238,
+      "outside": 1,
+      "error": 31315,
+      "peak": 42
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 8,
+      "error": 9,
+      "peak": 2
+    },
+    "initialHost": {
+      "count": 4216,
+      "center": 60299,
+      "outside": 11621,
+      "error": 211569,
+      "peak": 216
+    },
+    "initialGate": {
+      "count": 5437,
+      "center": 7552,
+      "outside": 13084,
+      "error": 159249,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 4018,
+      "center": 60292,
+      "outside": 11621,
+      "error": 184679,
+      "peak": 216
+    },
+    "finalGate": {
+      "count": 4997,
+      "center": 7518,
+      "outside": 13085,
+      "error": 137674,
+      "peak": 216
+    }
+  },
+  {
+    "id": "08-image",
+    "first": {
+      "gate": 4877,
+      "host": 3424,
+      "browser": 2833
+    },
+    "last": {
+      "gate": 4450,
+      "host": 3305,
+      "browser": 2833
+    },
+    "changedNative": {
+      "count": 1036,
+      "center": 1184,
+      "outside": 1,
+      "error": 43334,
+      "peak": 59
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 8,
+      "error": 9,
+      "peak": 2
+    },
+    "initialHost": {
+      "count": 3424,
+      "center": 54358,
+      "outside": 11620,
+      "error": 307225,
+      "peak": 216
+    },
+    "initialGate": {
+      "count": 4877,
+      "center": 54137,
+      "outside": 13083,
+      "error": 302867,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 3305,
+      "center": 54362,
+      "outside": 11620,
+      "error": 274780,
+      "peak": 216
+    },
+    "finalGate": {
+      "count": 4450,
+      "center": 54121,
+      "outside": 13084,
+      "error": 269409,
+      "peak": 216
+    }
+  },
+  {
+    "id": "09-frames",
+    "first": {
+      "gate": 4219,
+      "host": 2436,
+      "browser": 2717
+    },
+    "last": {
+      "gate": 4050,
+      "host": 2342,
+      "browser": 2717
+    },
+    "changedNative": {
+      "count": 610,
+      "center": 702,
+      "outside": 1,
+      "error": 24963,
+      "peak": 59
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 8,
+      "error": 9,
+      "peak": 2
+    },
+    "initialHost": {
+      "count": 2436,
+      "center": 2024,
+      "outside": 11621,
+      "error": 122454,
+      "peak": 216
+    },
+    "initialGate": {
+      "count": 4219,
+      "center": 2117,
+      "outside": 13084,
+      "error": 137406,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 2342,
+      "center": 2024,
+      "outside": 11619,
+      "error": 99040,
+      "peak": 216
+    },
+    "finalGate": {
+      "count": 4050,
+      "center": 2116,
+      "outside": 13083,
+      "error": 119909,
+      "peak": 216
+    }
+  },
+  {
+    "id": "10-mixed",
+    "first": {
+      "gate": 6795,
+      "host": 5379,
+      "browser": 3000
+    },
+    "last": {
+      "gate": 6337,
+      "host": 5207,
+      "browser": 3000
+    },
+    "changedNative": {
+      "count": 1153,
+      "center": 1326,
+      "outside": 0,
+      "error": 48575,
+      "peak": 62
+    },
+    "changedBrowser": {
+      "count": 0,
+      "center": 0,
+      "outside": 8,
+      "error": 9,
+      "peak": 2
+    },
+    "initialHost": {
+      "count": 5379,
+      "center": 6200,
+      "outside": 11619,
+      "error": 248712,
+      "peak": 216
+    },
+    "initialGate": {
+      "count": 6795,
+      "center": 5940,
+      "outside": 13083,
+      "error": 242300,
+      "peak": 216
+    },
+    "finalHost": {
+      "count": 5207,
+      "center": 6198,
+      "outside": 11620,
+      "error": 209711,
+      "peak": 216
+    },
+    "finalGate": {
+      "count": 6337,
+      "center": 5935,
+      "outside": 13083,
+      "error": 205186,
+      "peak": 216
+    }
+  }
+]

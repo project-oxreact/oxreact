@@ -582,6 +582,54 @@ Both typing p95 values passed the 50 ms threshold. Key latency varied too
 much for a conclusive relative result. These failures and uncertainties
 keep promotion blocked.
 
+### Startup, pan and memory after scheduling changes
+
+Two more runs used ten pairs per workload on the same Linux x64 host
+with a GeForce RTX 5070. The [first run](../tests/aot/benchmark/results/linux-x64-7d14844.json)
+at `7d14844` used a bounded queue of two verification workers, overlapped
+verification with renderer setup and delivered pending input before the
+next tick. The [repeat](../tests/aot/benchmark/results/linux-x64-1dd78c1.json)
+at `1dd78c1` used the stricter harness committed as `b7e72d7`. The
+runtime and application digests matched their respective build reports.
+Both checkouts contained the local roadmap. The repeat also contained
+the three harness changes while collecting samples.
+
+| Excalidraw workload | First V8 | First compact | Repeat V8 | Repeat compact |
+| --- | ---: | ---: | ---: | ---: |
+| Cold first presentation, median | 309.06 ms | 721.82 ms | 309.68 ms | 721.96 ms |
+| Warm first presentation, median | 125.57 ms | 334.73 ms | 127.75 ms | 334.27 ms |
+| Cold working interaction, median | 777.53 ms | 880.01 ms | 755.14 ms | 880.31 ms |
+| Warm working interaction, median | 296.72 ms | 453.10 ms | 298.22 ms | 466.35 ms |
+| Cold peak tree RSS, median | 467.1 MiB | 515.5 MiB | 466.4 MiB | 517.9 MiB |
+| Warm peak tree RSS, median | 411.3 MiB | 337.9 MiB | 410.0 MiB | 343.4 MiB |
+| On-time pan frames, worst run | 99.33% | 99.33% | 99.67% | 99.00% |
+| On-time pan frames, median | 100% | 99.50% | 100% | 99.67% |
+| Input to presentation, p95 of 1,000 keys | 35.2 ms | 19.7 ms | 36.3 ms | 19.5 ms |
+
+The first run used automatic adapter selection for compact startup. Its
+working interaction check verified the click effect but could overlook a
+presentation timeout. The repeat requested hardware for all 40 startup
+samples and received a numeric frame acknowledgement for all 40 clicks.
+A missing device-selection log leaves the observed adapter type unknown.
+The repeat measured a 90,563,032 to 43,168,208 byte runtime reduction
+and a 112,434,736 to 82,497,888 byte packaged Excalidraw reduction.
+
+The repeat passed the absolute budgets and the relative pan and warm
+memory checks. Compact missed 15 of 3,000 pan deadlines against two
+for V8. Both exceeded 416 MiB in the separate cold memory measurement.
+Typing dispersion left the relative check inconclusive. Cold and warm
+startup exceeded the 5% relative budget by wide margins.
+
+First presentation and working interaction capture different costs.
+On the first run, median cold time in the first renderer latch was
+0.31 ms for V8 and 271.33 ms for compact. Separate memory traces placed
+the large GPU cost on V8's second submission and compact's first.
+These traces do not establish which pixels appeared at startup. Even
+subtracting the entire compact latch from each cold startup sample
+would leave a 449.18 ms median against a 324.51 ms limit. Warm compact
+verification and document startup took 148.16 and 152.15 ms respectively,
+each above the 131.84 ms limit. The comparison retains all these costs.
+
 ### Desktop CI rehearsal
 
 The [first full three-platform run](https://github.com/project-oxreact/oxreact/actions/runs/50489802904)
@@ -659,6 +707,31 @@ failures, a collected image and visual differences with Chromium. A
 passed both native font tests, the Canvas coverage test and 225 assertions
 per engine in both modes. This check covers the four trace fixtures.
 The full application matrix is a separate requirement.
+
+### Native interaction and scene checks
+
+The [full rehearsal](https://github.com/project-oxreact/oxreact/actions/runs/50524830441)
+passed all Linux lanes, both Windows DX12 WARP replays, both trace
+modes on each desktop, and the installer, rollback and V8 exclusion
+checks. All six installed fixtures shrank on every platform. Runtime
+reductions were 52.48% on Linux, 57.78% on macOS and 54.28% on Windows.
+Windows still failed fixed-position scrollbar geometry, shadcn and five
+Excalidraw scenes.
+
+The [focused macOS follow-up](https://github.com/project-oxreact/oxreact/actions/runs/50530999071)
+passed shadcn's nine DOM checks and three screenshots, frame-menu and
+focus checks, the fixed-position scrollbar pair and both trace modes.
+The three shadcn screenshots differed by 340, 384 and 447 pixels against
+the 2,400-pixel limit. All 20 unmodified Excalidraw interactions passed.
+Separate Canvas2D and Core Graphics glyph coverage improved the
+[scene results](../tests/aot/benchmark/results/macos-scenes-50530999071.json)
+from three to five passes against the ten canonical references. In that
+file, `gate` compares compact with the pinned reference, `host` compares
+compact with macOS Chromium, and `browser` compares the two browsers.
+Eight scenes matched macOS Chromium within tolerance. macOS Chromium
+itself exceeded the canonical 5,120-pixel limit on the text-only scene
+with 7,455 differing pixels. The release check still uses all ten
+canonical references with the original tolerance.
 
 ## Support and rollout
 
