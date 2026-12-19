@@ -424,7 +424,7 @@ pub(crate) fn run_packed(
     runtime: HostRuntime,
     control: DocumentControl,
     clock: impl Fn() -> Instant + 'static,
-    mut committed: impl FnMut(),
+    mut committed: impl FnMut(Option<u32>),
 ) -> Result<(), HostError> {
     let DocumentControl {
         shutdown,
@@ -541,8 +541,8 @@ pub(crate) fn run_packed(
         return Err(failure("DocumentError", error));
     }
     drop(startup);
-    committed();
-    let result = runner.run(tasks, |_| committed());
+    committed(None);
+    let result = runner.run(tasks, |frame| committed(frame.last_keydown_in_batch));
     if result.is_err() {
         shutdown.close();
         let _ = stop_tasks.send(DocumentTask::Shutdown);
@@ -672,6 +672,55 @@ mod tests {
     fn fixture_pack() -> Arc<Pack> {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-js.oxpak");
         Arc::new(open_pack(&fixture).unwrap())
+    }
+
+    #[test]
+    fn a_key_queued_after_a_tick_can_dispatch_in_its_commit_batch() {
+        use oxreact_types::{
+            DocumentId, NodeId,
+            host::{Input, InputTask, KeyKind},
+        };
+        let pack = fixture_pack();
+        let (_services, mut runner, _, mut tick) = test_runner(&pack, FrameDemand::default());
+        runner.frame(tick).unwrap();
+        let (tasks, incoming) = mpsc::channel();
+        tick.sequence += 1;
+        tasks.send(DocumentTask::Frame(tick)).unwrap();
+        tasks
+            .send(DocumentTask::Input {
+                task: InputTask {
+                    document: DocumentId::ROOT,
+                    request: 7,
+                    target: NodeId::NONE,
+                    related: NodeId::NONE,
+                    time: tick.vsync,
+                    modifiers: Default::default(),
+                    input: Input::Key {
+                        kind: KeyKind::Down,
+                        key: "a".into(),
+                        code: "KeyA".into(),
+                        location: 0,
+                        repeat: false,
+                        composing: false,
+                    },
+                },
+                reply: None,
+                coordinates: None,
+            })
+            .unwrap();
+        let mut batches = Vec::new();
+        runner
+            .run(incoming, |frame| {
+                batches.push(frame.last_keydown_in_batch);
+                if batches.len() == 1 {
+                    tick.sequence += 1;
+                    tasks.send(DocumentTask::Frame(tick)).unwrap();
+                } else {
+                    tasks.send(DocumentTask::Shutdown).unwrap();
+                }
+            })
+            .unwrap();
+        assert_eq!(batches, [Some(7), None]);
     }
 
     #[test]

@@ -278,6 +278,9 @@ impl DocumentTask {
 
 #[derive(Debug)]
 pub struct FrameResult {
+    /// Last keydown dispatched in the batch that committed this tick. A key
+    /// queued just after the tick can be drained into the same batch.
+    pub last_keydown_in_batch: Option<u32>,
     pub frame: FrameId,
     pub resize: ResizeDelivery,
     pub intersections: Vec<IntersectionEntry>,
@@ -650,6 +653,7 @@ impl<'engine> DocumentRunner<'engine> {
             if tick.is_some() || media.is_some() {
                 self.update_viewport(tick, media)?;
             }
+            let mut last_keydown_in_batch = None;
             let mut only_hints = true;
             let mut accessibility_action = false;
             while !messages.is_empty() {
@@ -676,6 +680,16 @@ impl<'engine> DocumentRunner<'engine> {
                     coordinates,
                 } = message
                 {
+                    use oxreact_types::host::{Input, KeyKind};
+                    if matches!(
+                        task.input,
+                        Input::Key {
+                            kind: KeyKind::Down,
+                            ..
+                        }
+                    ) {
+                        last_keydown_in_batch = Some(task.request);
+                    }
                     let mut next = QueuedInput::new(task, reply, coordinates);
                     if pending
                         .as_mut()
@@ -792,7 +806,9 @@ impl<'engine> DocumentRunner<'engine> {
                 if let Some(previous) = pending.take() {
                     self.deliver_input(previous);
                 }
-                committed(self.commit_frame(tick)?);
+                let mut result = self.commit_frame(tick)?;
+                result.last_keydown_in_batch = last_keydown_in_batch;
+                committed(result);
                 if last_sequence.is_none() && !self.shutdown.is_closed() {
                     self.with_realm(|scope, _| loader::persist_startup_cache(scope));
                 }
@@ -1444,6 +1460,7 @@ impl<'engine> DocumentRunner<'engine> {
         self.enter(|scope, realm| {
             realm.finish_render(scope, intersections.clone())?;
             Ok(FrameResult {
+                last_keydown_in_batch: None,
                 frame,
                 resize,
                 intersections,

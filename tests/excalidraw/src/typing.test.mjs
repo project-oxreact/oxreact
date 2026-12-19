@@ -73,7 +73,7 @@ test("attributeInputs pairs each keydown with the first presented frame committe
   const timeline = {
     frames: [
       frame(10, { commitMs: 161, submitMs: 174 }),
-      // Tick 11 was queued before the key: its commit cannot hold the key.
+      // The key has no document acknowledgement for tick 11.
       frame(11, { commitMs: 177, submitMs: 190 }),
       // A latch that presented nothing.
       frame(12, { commitMs: 193, submitMs: null }),
@@ -104,6 +104,31 @@ test("attributeInputs pairs each keydown with the first presented frame committe
   assert.equal(samples[3].frame, null);
   assert.equal(samples[3].latencyMs, null);
   assert.deepEqual(attributeInputs(null), []);
+});
+
+test("only document-confirmed keys may use a commit from the already queued tick", () => {
+  const first = key(1, { receivedMs: 100, afterTick: 7 });
+  const second = key(2, { receivedMs: 101, afterTick: 7 });
+  const frames = [
+    frame(8, { commitSequence: 7, commitMs: 105, submitMs: 116 }),
+    frame(9, { commitMs: 123, submitMs: 132 }),
+  ];
+  const times = (includedInTick) => attributeInputs({
+    inputs: [{ ...first, includedInTick }, second], frames,
+  }).map((s) => s.latencyMs);
+  assert.deepEqual(times(undefined), [32, 31]);
+  assert.deepEqual(times(6), [32, 31]);
+  assert.deepEqual(times(7), [16, 31]);
+  frames[0].rendered = false;
+  assert.equal(summarizeTypingRun({ inputs: [{ ...first, includedInTick: 7 }], frames },
+    { typed: "a", finalText: "a" }).valid, false);
+  frames[0].commitNs = ms(99);
+  assert.deepEqual(times(7), [32, 31]);
+  frames[0].commitNs = null;
+  assert.deepEqual(times(7), [32, 31]);
+  frames[0].commitNs = ms(105);
+  frames[0].submitNs = null;
+  assert.deepEqual(times(7), [32, 31]);
 });
 
 function cleanTimeline(count, { latencyMs = 20, epoch = () => 1 } = {}) {

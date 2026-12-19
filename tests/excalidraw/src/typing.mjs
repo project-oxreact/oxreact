@@ -11,8 +11,9 @@
 // every input records `afterTick`, the last frame tick queued for the
 // document before it. Inputs and ticks share the document's queue, so the
 // document dispatches the key, its default action and its microtasks before
-// it commits any later tick. The key's frame is the first presented frame
-// whose `commitSequence` is greater than `afterTick`; a valid run also needs
+// it commits any later tick. A tick already queued can also drain the key
+// in its batch. Only a document acknowledgement (`includedInTick`) proves
+// that case. Otherwise require a later commit sequence. A valid run also needs
 // that frame to have encoded new pixels (`rendered`). An effect the app defers
 // past that commit (a timer, a later animation frame) is not attributed: the
 // run is then invalid rather than optimistic.
@@ -84,10 +85,17 @@ export function attributeInputs(timeline, { kind = "keydown" } = {}) {
   return inputs.map((input) => {
     // Inputs and frames are both in time order, and a later input can only
     // be presented by the same or a later frame.
-    while (
-      next < frames.length &&
-      (frames[next].commitSequence <= input.afterTick || frames[next].submitNs < input.receivedNs)
-    ) {
+    while (next < frames.length) {
+      const candidate = frames[next];
+      const sameBatch = Number.isSafeInteger(input.includedInTick)
+        && input.includedInTick === input.afterTick
+        && candidate.commitSequence === input.afterTick
+        && Number.isSafeInteger(candidate.commitNs)
+        && candidate.commitNs >= input.dispatchedNs
+        && candidate.submitNs >= candidate.commitNs;
+      if ((candidate.commitSequence > input.afterTick || sameBatch) && candidate.submitNs >= input.receivedNs) {
+        break;
+      }
       next += 1;
     }
     const frame = frames[next];

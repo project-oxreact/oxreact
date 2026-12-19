@@ -647,7 +647,7 @@ enum Command {
     Screenshot(Capture),
     MemorySample(mpsc::Sender<Reply>),
     ReadCanvas(crate::canvas::ReadCanvas),
-    Committed,
+    Committed(Option<u32>),
     Stop,
 }
 
@@ -1898,8 +1898,8 @@ impl Threads {
                     shutdown: document_shutdown,
                 },
                 Instant::now,
-                || {
-                    let _ = replies.send(Command::Committed);
+                |last_keydown| {
+                    let _ = replies.send(Command::Committed(last_keydown));
                 },
             )
             .map_err(WorkerError::Host)
@@ -2207,7 +2207,7 @@ fn run_render(
                 .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
         let mut request_frame = false;
-        let committed = matches!(&request, Ok(Command::Committed));
+        let committed = matches!(&request, Ok(Command::Committed(_)));
         #[cfg(windows)]
         let deadline_wake = matches!(&request, Ok(Command::WakeRender));
         match request {
@@ -2337,7 +2337,12 @@ fn run_render(
                 .as_mut()
                 .unwrap()
                 .with_scene(|scene| pipeline.read_canvas(scene, request, Some(channel.sender()))),
-            Ok(Command::Committed) => {
+            Ok(Command::Committed(last_keydown)) => {
+                // Only one tick is in flight. Its acknowledgement can release
+                // a newer tick, so associate the batch before advancing.
+                if let Some(request) = last_keydown {
+                    timeline.keydown_batch(channel.sent_sequence(), request);
+                }
                 if !channel.committed() {
                     break;
                 }

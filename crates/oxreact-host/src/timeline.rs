@@ -60,6 +60,9 @@ struct InputSample {
     dispatched_ns: u64,
     /// The last frame tick queued for the document before this input.
     after_tick: u64,
+    /// The document confirmed dispatch before committing this already queued tick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    included_in_tick: Option<u64>,
 }
 
 #[derive(Default, Serialize)]
@@ -164,7 +167,24 @@ impl Timeline {
             received_ns: self.ns(task.time),
             dispatched_ns: self.ns(Instant::now()),
             after_tick,
+            included_in_tick: None,
         });
+    }
+
+    pub fn keydown_batch(&mut self, tick: u64, last_request: u32) {
+        // Inputs may have arrived while the commit acknowledgement was in
+        // flight. Only the prefix through the confirmed request is covered.
+        for input in self
+            .samples
+            .inputs
+            .iter_mut()
+            .rev()
+            .take_while(|input| input.after_tick == tick)
+            .filter(|input| input.kind == "keydown")
+            .skip_while(|input| input.request != last_request)
+        {
+            input.included_in_tick = Some(tick);
+        }
     }
 
     pub fn latch(&mut self, tick: FrameTick) -> Option<FrameSample> {
@@ -367,6 +387,40 @@ mod tests {
         for frame in frames {
             assert_eq!(frame["gpuUploadCount"], 0);
             assert_eq!(frame["gpuUploadBytes"], 0);
+        }
+    }
+
+    #[test]
+    fn only_the_confirmed_keydown_prefix_can_share_a_queued_tick() {
+        let mut timeline =
+            Timeline::recording(RuntimeHooks::Template, Some(PathBuf::from("unused.json")));
+        let now = Instant::now();
+        for (request, kind, tick) in [
+            (1, KeyKind::Down, 2),
+            (2, KeyKind::Down, 3),
+            (3, KeyKind::Up, 3),
+            (4, KeyKind::Down, 3),
+            (5, KeyKind::Down, 3),
+        ] {
+            timeline.input(&task(request, now, key(kind)), tick);
+        }
+        timeline.keydown_batch(3, 1);
+        assert!(
+            timeline
+                .samples
+                .inputs
+                .iter()
+                .all(|input| input.included_in_tick.is_none())
+        );
+        timeline.keydown_batch(3, 4);
+        let samples = serde_json::to_value(&timeline.samples.inputs).unwrap();
+        for (index, input) in samples.as_array().unwrap().iter().enumerate() {
+            if matches!(index, 1 | 3) {
+                assert_eq!(input["includedInTick"], 3);
+                assert_eq!(input["afterTick"], 3);
+            } else {
+                assert!(input.get("includedInTick").is_none());
+            }
         }
     }
 

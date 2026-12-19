@@ -184,7 +184,7 @@ pub(crate) fn run_headless_with_inspector(
                         shutdown: document_shutdown,
                     },
                     move || monotonic_now(&document_clock),
-                    || {
+                    |_| {
                         let _ = commit.send(Event::Committed(Ok(())));
                     },
                 ) {
