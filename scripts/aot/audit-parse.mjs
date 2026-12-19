@@ -1096,7 +1096,226 @@ export function inspectBinaryFile(filePath, options = {}) {
 // ---------------------------------------------------------------------------
 // Cargo metadata (actual resolved Rust graph)
 
-export function parseCargoMetadata(metadataPath, packageName) {
+function normalizeFeatureList(value) {
+  if (value === undefined || value === null) return [];
+  const input = Array.isArray(value) ? value : [value];
+  const out = [];
+  for (const item of input) {
+    if (typeof item !== "string") throw new AuditInputError("feature name must be a string");
+    for (const part of item.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      if (!/^[A-Za-z0-9_.+-]+$/.test(trimmed)) {
+        throw new AuditInputError(`invalid feature name ${JSON.stringify(trimmed)}`);
+      }
+      if (!out.includes(trimmed)) out.push(trimmed);
+    }
+  }
+  return out.sort();
+}
+
+// Production feature closure for the audited package. Cargo metadata already
+// resolves features for the selected build, but a passing audit must establish
+// that the metadata matches the claimed production profile (for example
+// --no-default-features for the window-only compact image) and that the
+// resolved optional-dependency edges agree with the active feature closure.
+export function computeFeatureClosure(rootPackage, rootNode, packagesById, packageName, options = {}) {
+  const featureDefinitions = rootPackage.features && typeof rootPackage.features === "object" && !Array.isArray(rootPackage.features)
+    ? rootPackage.features
+    : {};
+  for (const [name, values] of Object.entries(featureDefinitions)) {
+    if (!Array.isArray(values) || values.some((entry) => typeof entry !== "string")) {
+      throw new AuditInputError(`cargo metadata feature ${name} of ${packageName} is malformed`);
+    }
+  }
+  if (rootNode.features !== undefined && !Array.isArray(rootNode.features)) {
+    throw new AuditInputError(`cargo metadata resolve node for ${packageName} has malformed features`);
+  }
+  const activeFeatures = [...new Set(Array.isArray(rootNode.features) ? rootNode.features : [])];
+  const activeSet = new Set(activeFeatures);
+  const declaredFeatures = Object.keys(featureDefinitions).sort();
+  const requestedFeatures = normalizeFeatureList(options.features);
+  const forbiddenFeatures = normalizeFeatureList(options.forbidFeatures ?? options.forbiddenFeatures);
+  const noDefaultFeatures = options.noDefaultFeatures === true || options.no_default_features === true;
+
+  const directDependencies = Array.isArray(rootPackage.dependencies) ? rootPackage.dependencies : [];
+  const optionalDependencies = [];
+  const depKeyToOptionalId = new Map();
+  for (const dep of directDependencies) {
+    if (!dep || typeof dep.name !== "string") continue;
+    if (dep.optional !== true) continue;
+    const id = typeof dep.rename === "string" && dep.rename ? dep.rename : dep.name;
+    const variants = new Set([
+      id,
+      id.replace(/-/g, "_"),
+      dep.name,
+      dep.name.replace(/-/g, "_"),
+    ]);
+    const entry = {
+      id,
+      name: dep.name,
+      target: typeof dep.target === "string" ? dep.target : null,
+      present: false,
+      activated: false,
+      variants,
+    };
+    optionalDependencies.push(entry);
+    for (const variant of variants) {
+      depKeyToOptionalId.set(variant, id);
+      depKeyToOptionalId.set(variant.replace(/-/g, "_"), id);
+    }
+  }
+
+  const closureFor = (startFeatures) => {
+    const features = new Set();
+    const deps = new Set();
+    const queue = [];
+    const addFeature = (feature) => {
+      if (!features.has(feature)) {
+        features.add(feature);
+        queue.push(feature);
+      }
+    };
+    const markDep = (name) => {
+      const normalized = name.replace(/-/g, "_");
+      const id = depKeyToOptionalId.get(name) ?? depKeyToOptionalId.get(normalized);
+      if (id) deps.add(id);
+    };
+    for (const feature of startFeatures) {
+      addFeature(feature);
+      if (!Object.hasOwn(featureDefinitions, feature)) markDep(feature);
+    }
+    while (queue.length > 0) {
+      const feature = queue.shift();
+      const values = featureDefinitions[feature];
+      if (!Array.isArray(values)) continue;
+      for (const entry of values) {
+        if (entry.startsWith("dep:")) {
+          markDep(entry.slice(4));
+          continue;
+        }
+        const slash = entry.indexOf("/");
+        if (slash > 0) {
+          markDep(entry.slice(0, slash).replace(/\?$/, ""));
+          continue;
+        }
+        if (Object.hasOwn(featureDefinitions, entry)) addFeature(entry);
+        else markDep(entry);
+      }
+    }
+    return { features, deps };
+  };
+
+  const activeClosure = closureFor(activeFeatures);
+  for (const edge of Array.isArray(rootNode.deps) ? rootNode.deps : []) {
+    if (!edge || typeof edge.pkg !== "string") continue;
+    const targetPackage = packagesById.get(edge.pkg);
+    const edgeNames = new Set();
+    for (const value of [edge.name, targetPackage?.name]) {
+      if (typeof value !== "string" || !value) continue;
+      edgeNames.add(value);
+      edgeNames.add(value.replace(/-/g, "_"));
+    }
+    for (const optional of optionalDependencies) {
+      for (const variant of optional.variants) {
+        if (edgeNames.has(variant) || edgeNames.has(variant.replace(/-/g, "_"))) {
+          optional.present = true;
+          break;
+        }
+      }
+    }
+  }
+  for (const optional of optionalDependencies) {
+    optional.activated = activeClosure.deps.has(optional.id);
+  }
+
+  const violations = [];
+  const addViolation = (code, message, details = {}) => {
+    violations.push({ code, message, ...(Object.keys(details).length ? { details } : {}) });
+  };
+  const defaultDefined = Object.hasOwn(featureDefinitions, "default") ? featureDefinitions.default : null;
+  const defaultActive = activeSet.has("default");
+
+  for (const feature of activeFeatures) {
+    if (feature === "default") continue;
+    if (!Object.hasOwn(featureDefinitions, feature) && !depKeyToOptionalId.has(feature) && !depKeyToOptionalId.has(feature.replace(/-/g, "_"))) {
+      addViolation("unknown-active-feature", `active feature '${feature}' is not declared by ${packageName}`);
+    }
+  }
+  if (noDefaultFeatures) {
+    if (defaultActive) {
+      addViolation("default-feature-active", `default feature is active despite --no-default-features for ${packageName}`);
+    }
+    const expected = closureFor(requestedFeatures).features;
+    for (const feature of activeFeatures) {
+      if (feature === "default") continue;
+      if (!expected.has(feature)) {
+        addViolation("unexpected-active-feature", `feature '${feature}' is active but not in the --no-default-features closure (${[...expected].sort().join(",") || "empty"})`);
+      }
+    }
+    for (const feature of expected) {
+      if (feature === "default") continue;
+      if (!activeSet.has(feature)) {
+        addViolation("requested-feature-inactive", `requested feature '${feature}' is not active in cargo metadata`);
+      }
+    }
+    for (const feature of requestedFeatures) {
+      if (!Object.hasOwn(featureDefinitions, feature) && !depKeyToOptionalId.has(feature) && !depKeyToOptionalId.has(feature.replace(/-/g, "_"))) {
+        addViolation("unknown-feature", `requested feature '${feature}' is not declared by ${packageName}`);
+      }
+    }
+  } else {
+    for (const feature of requestedFeatures) {
+      if (!Object.hasOwn(featureDefinitions, feature) && !depKeyToOptionalId.has(feature) && !depKeyToOptionalId.has(feature.replace(/-/g, "_"))) {
+        addViolation("unknown-feature", `requested feature '${feature}' is not declared by ${packageName}`);
+      } else if (!activeSet.has(feature) && !activeClosure.features.has(feature)) {
+        addViolation("requested-feature-inactive", `requested feature '${feature}' is not active in cargo metadata`);
+      }
+    }
+  }
+  for (const feature of forbiddenFeatures) {
+    if (activeSet.has(feature) || activeClosure.features.has(feature)) {
+      addViolation("forbidden-feature-active", `forbidden feature '${feature}' is active for ${packageName}`);
+    }
+  }
+  for (const optional of optionalDependencies) {
+    if (optional.present && !optional.activated) {
+      addViolation(
+        "optional-dependency-without-feature",
+        `optional dependency ${optional.id} is present in the resolve graph but is not enabled by the active feature closure`,
+        { dependency: optional.id },
+      );
+    }
+    if (!optional.present && optional.activated) {
+      addViolation(
+        "optional-dependency-missing",
+        `optional dependency ${optional.id} is enabled by the active feature closure but is absent from the resolve graph`,
+        { dependency: optional.id },
+      );
+    }
+  }
+
+  return {
+    requested: {
+      noDefaultFeatures,
+      features: requestedFeatures,
+      forbiddenFeatures,
+    },
+    declaredFeatures,
+    activeFeatures: [...activeFeatures].sort(),
+    defaultActive,
+    defaultDefined,
+    expectedActiveFeatures: noDefaultFeatures ? [...closureFor(requestedFeatures).features].filter((item) => item !== "default").sort() : null,
+    activatedOptionalDependencies: [...activeClosure.deps].sort(),
+    optionalDependencies: optionalDependencies
+      .map((optional) => ({ name: optional.id, target: optional.target, present: optional.present, activated: optional.activated }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    verified: violations.length === 0,
+    violations,
+  };
+}
+
+export function parseCargoMetadata(metadataPath, packageName, options = {}) {
   const text = readFileText(metadataPath, "cargo metadata");
   let data;
   try {
@@ -1141,6 +1360,8 @@ export function parseCargoMetadata(metadataPath, packageName) {
   if (!nodesById.has(rootPackage.id)) {
     throw new AuditInputError(`cargo metadata has no resolved node for ${rootPackage.name}`);
   }
+  const rootNode = nodesById.get(rootPackage.id);
+  const featureClosure = computeFeatureClosure(rootPackage, rootNode, packagesById, packageName, options);
   const parent = new Map();
   const reachable = new Set([rootPackage.id]);
   const queue = [rootPackage.id];
@@ -1224,6 +1445,7 @@ export function parseCargoMetadata(metadataPath, packageName) {
     v8Crates,
     v8Detected: v8Crates.length > 0 || v8Sources.length > 0,
     v8Sources,
+    featureClosure,
   };
 }
 
@@ -1353,6 +1575,38 @@ export function parseLinkMap(mapPath) {
 // Normalized runtime load trace (cross-platform JSON)
 
 export const TRACE_SCHEMA = "oxreact-audit-trace/1";
+export const TRACE_COLLECTORS = Object.freeze({
+  linux: Object.freeze({
+    name: "loads-linux",
+    mechanism: "strace",
+    helperAccounting: "strace-follow-forks",
+  }),
+  macos: Object.freeze({
+    name: "loads-macos",
+    mechanism: "dyld-print-libraries+ps-process-poll",
+    helperAccounting: "process-tree-poll",
+  }),
+  windows: Object.freeze({
+    name: "loads-windows",
+    mechanism: "powershell-cim-module-poll",
+    helperAccounting: "process-tree-poll",
+  }),
+});
+export const TRACE_PLATFORMS = Object.freeze(Object.keys(TRACE_COLLECTORS));
+export const TRACE_HOST_ARCHES = Object.freeze([
+  "x86_64", "aarch64", "x86", "arm", "riscv64", "powerpc64", "s390x", "loongarch64",
+]);
+const SHA256_DIGEST_RE = /^[0-9a-f]{64}$/;
+
+function requireDigest(value, label) {
+  if (typeof value !== "string" || !SHA256_DIGEST_RE.test(value.toLowerCase())) {
+    throw new AuditInputError(
+      `runtime load trace lacks a verifiable SHA-256 digest for ${label}`,
+      "unverifiable-trace",
+    );
+  }
+  return value.toLowerCase();
+}
 
 export function parseRuntimeTrace(tracePath) {
   const text = readFileText(tracePath, "runtime load trace");
@@ -1380,6 +1634,39 @@ export function parseRuntimeTrace(tracePath) {
   if (typeof data.platform !== "string" || !data.platform) {
     throw new AuditInputError("runtime load trace lacks a platform", "incomplete-trace");
   }
+  const expectedCollector = TRACE_COLLECTORS[data.platform];
+  if (!expectedCollector) {
+    throw new AuditInputError(
+      `runtime load trace has unknown platform ${JSON.stringify(data.platform)} (expected ${TRACE_PLATFORMS.join(", ")})`,
+      "unverifiable-trace",
+    );
+  }
+  if (data.target !== undefined && data.target !== null && (typeof data.target !== "string" || !data.target.trim())) {
+    throw new AuditInputError("runtime load trace target must be null or a non-empty string", "unverifiable-trace");
+  }
+  const collector = data.collector;
+  if (!collector || typeof collector !== "object" || Array.isArray(collector)) {
+    throw new AuditInputError(
+      "runtime load trace lacks collector provenance (collector object from a supported loads-* collector)",
+      "unverifiable-trace",
+    );
+  }
+  const requireCollectorField = (condition, message) => {
+    if (!condition) throw new AuditInputError(`runtime load trace collector provenance is invalid: ${message}`, "unverifiable-trace");
+  };
+  requireCollectorField(collector.name === expectedCollector.name, `name must be ${expectedCollector.name} for ${data.platform}`);
+  requireCollectorField(collector.mechanism === expectedCollector.mechanism, `mechanism must be ${expectedCollector.mechanism} for ${data.platform}`);
+  requireCollectorField(collector.helperAccounting === expectedCollector.helperAccounting, `helperAccounting must be ${expectedCollector.helperAccounting} for ${data.platform}`);
+  requireCollectorField(typeof collector.version === "string" && collector.version.trim().length > 0, "version must be a non-empty string");
+  requireCollectorField(collector.hostPlatform === data.platform, `hostPlatform must match trace platform ${data.platform}`);
+  requireCollectorField(TRACE_HOST_ARCHES.includes(collector.hostArch), `hostArch must be one of ${TRACE_HOST_ARCHES.join(", ")}`);
+  requireCollectorField(typeof collector.capturedAt === "string" && !Number.isNaN(Date.parse(collector.capturedAt)), "capturedAt must be an ISO timestamp");
+  requireCollectorField(
+    Array.isArray(collector.command) && collector.command.length > 0 && collector.command.every((item) => typeof item === "string" && item.length > 0),
+    "command must be a non-empty array of strings",
+  );
+  requireCollectorField(Number.isSafeInteger(collector.exitCode), "exitCode must be an integer");
+  requireCollectorField(collector.timedOut === false, "timedOut must be false (a timed-out capture is not a complete trace)");
   if (!Number.isSafeInteger(data.rootPid) || data.rootPid <= 0) {
     throw new AuditInputError("runtime load trace lacks a valid rootPid", "incomplete-trace");
   }
@@ -1390,7 +1677,6 @@ export function parseRuntimeTrace(tracePath) {
   const resolveTracePath = (value) => (path.isAbsolute(value) ? value : path.resolve(traceDir, value));
   const processes = [];
   const seenPids = new Set();
-  const allowedStates = new Set(["running", "exited", "stopped", "zombie", "captured"]);
   const allowedKinds = new Set(["library", "executable", "module", "data"]);
   for (const [index, proc] of data.processes.entries()) {
     if (!proc || typeof proc !== "object" || Array.isArray(proc)) {
@@ -1406,15 +1692,22 @@ export function parseRuntimeTrace(tracePath) {
     if (!Number.isSafeInteger(proc.ppid) || proc.ppid < 0) {
       throw new AuditInputError(`runtime load trace process ${proc.pid} has an invalid ppid`);
     }
+    if (proc.pid !== data.rootPid && proc.ppid === proc.pid) {
+      throw new AuditInputError(`runtime load trace process ${proc.pid} is its own parent`, "incomplete-trace");
+    }
     if (typeof proc.exe !== "string" || !proc.exe.trim()) {
       throw new AuditInputError(`runtime load trace process ${proc.pid} lacks exe`, "incomplete-trace");
     }
-    if (typeof proc.state !== "string" || !allowedStates.has(proc.state)) {
+    if (proc.state !== "exited") {
       throw new AuditInputError(
-        `runtime load trace process ${proc.pid} lacks a valid state (running/exited/stopped/zombie/captured)`,
-        "incomplete-trace",
+        `runtime load trace process ${proc.pid} is not in a final exited state (state=${String(proc.state)}); the capture is unverifiable`,
+        "unverifiable-trace",
       );
     }
+    if (!Object.hasOwn(proc, "exitCode") || (proc.exitCode !== null && !Number.isSafeInteger(proc.exitCode))) {
+      throw new AuditInputError(`runtime load trace process ${proc.pid} lacks a valid exitCode field`, "unverifiable-trace");
+    }
+    const sha256 = requireDigest(proc.sha256, `process ${proc.pid} executable ${proc.exe}`);
     if (proc.loadedComplete !== true) {
       throw new AuditInputError(
         `runtime load trace process ${proc.pid} does not assert complete loaded-module capture (loadedComplete must be true)`,
@@ -1438,31 +1731,46 @@ export function parseRuntimeTrace(tracePath) {
           `runtime load trace process ${proc.pid} loaded entry ${entry.path} has unsupported kind ${String(kind)}`,
         );
       }
+      let entryDigest = null;
+      if (kind === "data") {
+        if (entry.sha256 !== undefined && entry.sha256 !== null) {
+          entryDigest = requireDigest(entry.sha256, `data ${entry.path}`);
+        }
+      } else {
+        entryDigest = requireDigest(entry.sha256, `loaded module ${entry.path}`);
+      }
       loaded.push({
         path: entry.path,
         resolvedPath: resolveTracePath(entry.path),
         kind,
-        sha256: typeof entry.sha256 === "string" ? entry.sha256 : null,
+        sha256: entryDigest,
       });
     }
-    const argv = Array.isArray(proc.argv)
-      ? proc.argv.filter((item) => typeof item === "string")
-      : [];
+    if (proc.argv !== undefined && (!Array.isArray(proc.argv) || proc.argv.some((item) => typeof item !== "string"))) {
+      throw new AuditInputError(`runtime load trace process ${proc.pid} has malformed argv`, "unverifiable-trace");
+    }
+    const argv = Array.isArray(proc.argv) ? [...proc.argv] : [];
     processes.push({
       pid: proc.pid,
       ppid: proc.ppid,
       exe: proc.exe,
       resolvedExe: resolveTracePath(proc.exe),
       state: proc.state,
-      role: proc.role === "helper" || proc.pid !== data.rootPid ? "helper" : "main",
+      role: proc.pid !== data.rootPid ? "helper" : "main",
       loadedComplete: true,
       loaded,
       argv,
-      sha256: typeof proc.sha256 === "string" ? proc.sha256 : null,
+      exitCode: proc.exitCode,
+      sha256,
     });
   }
   if (!seenPids.has(data.rootPid)) {
     throw new AuditInputError(`runtime load trace rootPid ${data.rootPid} is not in processes`, "incomplete-trace");
+  }
+  const byPid = new Map(processes.map((proc) => [proc.pid, proc]));
+  const rootProcess = byPid.get(data.rootPid);
+  if (!Number.isSafeInteger(rootProcess.exitCode)) {
+    throw new AuditInputError("runtime load trace root process lacks an integer exitCode", "unverifiable-trace");
   }
   for (const proc of processes) {
     if (proc.pid === data.rootPid) continue;
@@ -1474,7 +1782,6 @@ export function parseRuntimeTrace(tracePath) {
     }
   }
   // Detect parent cycles and ensure every process is reachable from rootPid.
-  const byPid = new Map(processes.map((proc) => [proc.pid, proc]));
   const children = new Map();
   for (const proc of processes) {
     if (proc.pid === data.rootPid) continue;
@@ -1499,10 +1806,15 @@ export function parseRuntimeTrace(tracePath) {
   return {
     schema: data.schema,
     platform: data.platform,
+    target: data.target ?? null,
     complete: true,
+    collector: {
+      ...collector,
+      resolvedCommand0: resolveTracePath(collector.command[0]),
+    },
     rootPid: data.rootPid,
     processes,
-    rootProcess: byPid.get(data.rootPid),
+    rootProcess,
   };
 }
 
