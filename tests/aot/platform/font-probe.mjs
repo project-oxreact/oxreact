@@ -114,6 +114,10 @@ async function native(engine) {
     ? await runCompactControlTrace({ ...options, compactBin: compact.path })
     : await runV8Trace({ ...options, runtimeBin: v8.path });
   assert.ok(run.shutdown && !run.error, run.error ?? "unclean shutdown");
+  if (process.env.OXREACT_WIN_TEXT?.startsWith("dwrite")) {
+    console.log(engine, run.stderrTail);
+    assert.match(run.stderrTail ?? "", /win-text .* DirectWrite/, "did not load a DirectWrite face");
+  }
   return run.results[0];
 }
 

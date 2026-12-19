@@ -112,7 +112,7 @@ impl Effects {
             source: wgpu::ShaderSource::Wgsl(
                 format!(
                     "{}\n{}",
-                    crate::TEXT_COVERAGE_WGSL,
+                    crate::probe_coverage(),
                     include_str!("../../shaders/effects.wgsl")
                 )
                 .into(),

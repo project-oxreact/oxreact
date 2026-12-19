@@ -9,6 +9,8 @@ mod metrics;
 mod outline;
 mod raster;
 mod web_fonts;
+#[cfg(target_os = "windows")]
+mod win_probe;
 pub use css::{
     base_direction, style, text_align, text_align_last, vertical_align, white_space_collapse,
 };

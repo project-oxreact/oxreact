@@ -48,6 +48,17 @@ pub const TEXT_COVERAGE_WGSL: &str = if cfg!(target_os = "macos") {
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+pub(crate) fn probe_coverage() -> String {
+    let mode = std::env::var("OXREACT_WIN_TEXT").unwrap_or_default();
+    if mode.ends_with("-raw") {
+        return "fn text_coverage(coverage: f32, srgb: vec3f) -> f32 { return coverage; }".into();
+    }
+    if mode.ends_with("-srgb") {
+        return include_str!("../shaders/win_probe.wgsl").into();
+    }
+    TEXT_COVERAGE_WGSL.into()
+}
+
 /// The backend Oxreact renders through on this platform. Cargo.toml
 /// enables the matching wgpu feature.
 const fn native_backend() -> wgpu::Backends {
