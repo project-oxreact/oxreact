@@ -561,6 +561,11 @@ The installed JavaScriptCore shell with JIT disabled passed 10/12 and
 missed the worker and stack checks. That shell comparison does not
 establish embedding, distribution cost or platform support.
 
+The [ICU4X date and time probe](aot-intl.md) matched 245 of 282 cases
+against Chromium, Node and Oxreact's V8 reference. The stripped Linux
+prototype added 536,272 bytes over the decimal-only control. Its Gregorian
+UTC coverage leaves enough differences to keep the API disabled.
+
 A [standalone WebAssembly probe](aot-wasm.md) matched 27 observations
 against V8 in Node and Oxreact. The stripped Linux interpreter build added
 1,279,616 bytes over the matching probe control. It covers a restricted
