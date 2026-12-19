@@ -9,6 +9,33 @@ platform, V8 and compact had zero pixels over the channel tolerance. The
 reports contain runner-local image paths. Without the images, the shared
 renderer and the browser's font selection both need investigation.
 
+## Check Linux font selection
+
+The AOT Fontconfig rules run before the system configuration expands generic
+names. On Ubuntu 24.04, expanding `sans-serif` first puts other names at the
+head of the list, so a later `qual="first"` rule misses it. The policy
+prefers Liberation Sans when the leading family is `sans-serif`, `sans` or
+`system-ui`. Headless Chromium requests its default UI face without a
+family name, so the policy covers that case too. Explicit leading family
+names, serif and monospace keep their normal system choices.
+
+On Linux with Fontconfig tools and Liberation Sans installed, each query
+below should print `Liberation Sans 1`. The 1 means slight hinting.
+Use explicit family patterns because a bare `system-ui` query to
+`fc-match` parses as the name `system`.
+
+```sh
+export FONTCONFIG_FILE="$PWD/tests/aot/platform/fonts-linux.conf"
+for pattern in ':family=sans-serif' ':family=system-ui' ''; do
+  fc-match -f '%{family} %{hintstyle}\n' "$pattern"
+done
+node scripts/with-timeout.mjs 30 node --test tests/aot/platform/fontconfig.test.mjs
+```
+
+The test substitutes competing aliases in a temporary Fontconfig root.
+It can detect an ordering regression even on a desktop that already uses
+Liberation Sans.
+
 ## Reproduce on the affected desktop
 
 Use the same revision, pinned Chromium, adapter, display and fonts as the

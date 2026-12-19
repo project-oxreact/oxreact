@@ -63,6 +63,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
+            fontconfig \
             libfontconfig1-dev \
             libclang-dev \
             mesa-vulkan-drivers \
@@ -228,7 +229,9 @@ jobs:
         shell: bash
         run: |
           export FONTCONFIG_FILE="$PWD/tests/aot/platform/fonts-linux.conf"
-          fc-match -f '%{family}\n' sans-serif | grep -F 'Liberation Sans'
+          for pattern in :family=sans-serif :family=system-ui ''; do
+            fc-match -f '%{family} %{hintstyle}\n' "$pattern" | grep -Fx 'Liberation Sans 1'
+          done
           echo "FONTCONFIG_FILE=$FONTCONFIG_FILE" >> "$GITHUB_ENV"
 
       - name: Select the pinned Windows software adapter for headless comparisons

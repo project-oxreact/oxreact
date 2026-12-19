@@ -99,6 +99,8 @@ test("headless adapter overrides stay downstream of the platform audit and are c
   assert.ok(end > workflow.indexOf("matrix.mjs run"));
   assert.match(workflow.slice(workflow.lastIndexOf("if:",end),end), /always\(\)/);
   assert.match(workflow, /FONTCONFIG_FILE=.*fonts-linux.conf/);
+  assert.match(workflow, /for pattern in :family=sans-serif :family=system-ui ''/);
+  assert.match(workflow, /fc-match .*"\$pattern".*Liberation Sans 1/);
   const adapter = fs.readFileSync(path.join(repoRoot,"scripts/aot/windows-adapter.ps1"),"utf8");
   assert.match(adapter, /New-ItemProperty -Path \$registry -Name \$icd -PropertyType DWord -Value 0 \|/);
   assert.match(adapter, /Remove-ItemProperty -Path \$registry -Name \$env:OXREACT_REGISTERED_ICD/);
