@@ -1,17 +1,50 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Compiler-owned roots (experimental, M7)
 
-**Status:** an isolated prototype for roadmap milestone M7 ([implementation notes](compact-aot.md)). Nothing in
-`oxreact build`, the host or any shipped runtime uses it. The milestones it depends on, M4 (capability selection) and
-M6 (UIIR), have not met their exit criteria, so this work stays experimental until they do. There is no handoff to
-React: a root is compiled before it mounts, or it stays on React the whole time.
+This [experimental compiler](compact-aot.md) selects an owner before a root
+mounts. The owner stays the same until unmount. The local CLI preview
+requires an explicit flag and a source declaration. Normal builds are unchanged.
 
-It now includes a runnable **VM-free native app** (`oxreact-roots-app`, feature `native`). An opted-in app whose whole
+The compiler targets a standalone **VM-free native app** (`oxreact-roots-app`, feature `native`). An opted-in app whose whole
 document qualifies runs as a desktop window with no JavaScript engine, React, react-dom or JavaScript DOM. It uses the
 shared Oxreact style, layout, text, paint, compositor and GPU crates, and a native input controller in place of
 @oxreact/dom's. It stays opt-in and separate from every shipped binary.
 
 Code: `crates/oxreact-roots`. Fixtures, harness and evidence scripts: `tests/aot/roots/`.
+
+## Build the local preview
+
+Run these commands from the repository root. Keep the executable local.
+The preview accepts test controls and external packs.
+
+```sh
+timeout 1800s cargo build --locked --profile dist -p oxreact-cli -p oxreact-compact
+timeout 1800s cargo build --locked --profile dist -p oxreact-roots \
+  --no-default-features --features native --bin oxreact-roots-app
+mkdir -p target/preview
+project=tests/aot/roots/fixtures/counter
+OXREACT_AOT_DIR="$PWD/target/preview/root-report" timeout 90s target/dist/oxreact build "$project" \
+  --runtime compact --experimental-compiled-roots --no-installer --developer-hooks \
+  --explain --out "$PWD/target/preview/native-counter"
+timeout 20s target/preview/native-counter --headless --script "$project/script.json"
+timeout 160s node --test tests/aot/compiled-app.test.mjs
+```
+
+The preview checks the standalone template's platform and ABI. It uses the
+sibling `oxreact-roots-app` binary unless `OXREACT_ROOTS_BIN` names another
+trusted build. Check `compiledRoots` and `selectedRuntime.execution` in
+`root-report/build-report.json`. Only a successful whole-document proof
+skips the web build. A missing declaration, an unproven component, an Oxreact
+config, an explicit web directory or a source map request keeps the ordinary
+compact build. A missing or incompatible native template after a successful
+proof fails the build. The test adds an effect to the original component
+entry and checks that both the effect and the click handler run on React.
+
+On Linux x86-64 the stripped native template measured 33,181,280 bytes
+(14,145,118 with gzip). The omission check found no V8, QuickJS, React,
+JavaScript DOM or oxc markers and checked the build dependency graph.
+The native and React builds had identical pixels at all 27 counter,
+keyboard and keyed-list checkpoints at 800 × 600.
 
 ## What it does
 
@@ -88,15 +121,20 @@ it calls `setHistory` inside `setCount`'s updater, so it stays on React (`setter
 hold:
 
 - the root is eligible;
-- `index.html` contains exactly one script, the declared entry's module script, and no inline handlers, `javascript:`
-  URLs or frames;
-- the entry only mounts the root and imports stylesheets;
-- those stylesheets load nothing else (no `url()` or `@import`, which the bundler would rewrite).
+- `index.html` is a static shell, verified with html5ever's tokenizer against an allow-list. It may hold `html`
+  (optionally with `lang`), `head`, `body`, a UTF-8 `meta`, a `title`, exactly one empty `div` carrying the container
+  id, and exactly one module script whose `src` is the declared entry. Any other element, attribute or text keeps
+  the app on React;
+- the entry only mounts the root and imports stylesheets; the component module imports none;
+- those stylesheets are local project files on portable relative paths and load nothing else: no `url()`,
+  `image-set()`, at-rules or escapes, which the bundler might rewrite;
+- the declared sources are local files inside the project.
 
 Every use of React, react-dom and the JavaScript DOM has then been lowered, and the command writes a web directory
 with no script at all: `index.html` with the entry's stylesheets linked where the entry script was, the stylesheets,
-and `/__oxreact_roots/program.json`. A project that does not qualify gets the reasons, exit status 3 and no output;
-its normal build is unchanged. `apps/counter` is undeclared and stays on React.
+and `/__oxreact_roots/program.json`. The emitted document is checked against the same allow-list again, with
+generated stylesheet links in place of the script. A project that does not qualify gets the reasons, exit status 3
+and no output; its normal build is unchanged. `apps/counter` is undeclared and stays on React.
 
 `oxreact pack` packs the directory as it does any web build; `--runtime oxreact-roots-app --binary <out>` appends the
 pack to the app binary. `oxreact-roots-app` refuses a document that would need a JavaScript DOM, before anything
@@ -133,9 +171,9 @@ the React path would make is therefore not made.
 ## Running it
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots                       # 26 tests; the differential needs Node and npm install
+CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots                       # 27 tests; the differential needs Node and npm install
 OXREACT_ROOTS_REQUIRE_REACT=1 cargo test -p oxreact-roots --test differential   # never skip
-CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots --features native     # + 9 native host tests (GPU and window gated)
+CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots --features native     # + 10 native host tests (GPU and window gated)
 cargo build -p oxreact-roots --features native --bins                # analyzer, runner and app for the Node tests
 node --test tests/aot/roots/                                         # tooling and end-to-end tests
 cargo run -p oxreact-roots --bin oxreact-roots -- check tests/aot/roots/roots.json --out-dir target/aot/roots
@@ -176,8 +214,8 @@ the runtime's counters. `oxreact-roots-app --bench N --target <testid>` times N 
 
 ## Evidence
 
-All measurements below were taken on 2026-12-19 on Linux x86_64 (Wayland) with toolchain 1.98.1, at `4317775` plus
-the uncommitted `feat/compact-aot` tree.
+All measurements below were taken on 2026-12-19 on Linux x86_64 (Wayland) with toolchain 1.98.1, on the tree
+committed as `f944781`.
 
 ### Differential against upstream React
 
@@ -220,8 +258,8 @@ compares the two journals checkpoint by checkpoint, as above, including element 
 
 | Script | Steps | Input messages | Result |
 | --- | --- | --- | --- |
-| `counter/script.json`: 17 clicks, unmount | 11 checkpoints | 60 | equal everywhere; both sides wrote 317 SET_STATE records |
-| `counter/keyboard.json`: Tab and Shift+Tab past a disabled button, Enter, Space, a focused button that disables itself (focus fixup), hover over a node the next update removes, mouse focus then keyboard, Tab past the end | 10 checkpoints | 43 | equal everywhere |
+| `counter/script.json`: 17 clicks, unmount | 11 checkpoints | 60 | equal everywhere; each side wrote 317 SET_STATE and 23 FOCUS records |
+| `counter/keyboard.json`: Tab and Shift+Tab past a disabled button, Enter, Space, a focused button that disables itself (focus fixup), hover over a node the next update removes, mouse focus then keyboard, Tab past the end | 10 checkpoints | 43 | equal everywhere; each side wrote 126 SET_STATE and 18 FOCUS records |
 | `list/script.json`: filter, reorder, select, log, clear, unmount | 10 checkpoints | 44 | equal everywhere |
 
 The comparison is shown to be sensitive by a test that drops one Space press from the log React sees: it diverges at
@@ -277,7 +315,7 @@ binary built with `--no-default-features --features native`:
 
 | | Bytes | gzip -9 |
 | --- | --- | --- |
-| `oxreact-roots-app`, `release` profile stripped with `strip` (the `dist` profile is `release` without line tables, stripped) | 33,180,712 | 13,829,319 |
+| `oxreact-roots-app`, `release` profile stripped with `strip` (the `dist` profile is `release` without line tables, stripped) | 33,183,912 | 13,831,118 |
 | V8 runtime `target/dist/oxreact-runtime` (read only) | 90,497,496 | 35,214,971 |
 | QuickJS compact runtime `target/dist/oxreact-compact` (read only) | 42,997,296 | 17,130,181 |
 | `counter` pack, VM-free (document, stylesheet, program) | 11,312 | — |
@@ -301,13 +339,14 @@ binary built with `--no-default-features --features native`:
 | Per click | `counter` `inc` | `list` `order` (keyed reversal) |
 | --- | --- | --- |
 | React 19 + react-dom + @oxreact/dom journal encoding, Node 26 V8 JIT (`bench-react.mjs`, `flushSync(click)`) | 29.0 µs, 4 records | 42.0 µs, 10 records |
-| Compiled root: handler, queue, render, reconcile, journal records (`runtimeUsPerClick`) | 15.8 µs | 16.1 µs |
-| Native app: validate into the mirror and flush into the engine | 15.0 µs | 18.6 µs |
-| Native app: style and layout | 175.8 µs | 157.8 µs |
-| Native app: paint and composite (no GPU raster) | 51.7 µs | 47.8 µs |
-| Native app: the whole hit-tested click (3 pointer messages, element lookup, frame) | 326.9 µs, 16 records | 318.5 µs, 22 records |
+| Compiled root: handler, queue, render, reconcile, journal records (`runtimeUsPerClick`) | 14.6 µs | 14.9 µs |
+| Native app: validate into the mirror and flush into the engine | 13.9 µs | 17.1 µs |
+| Native app: style and layout | 142.7 µs | 152.1 µs |
+| Native app: paint and composite (no GPU raster) | 49.2 µs | 45.1 µs |
+| Native app: the whole hit-tested click (3 pointer messages, element lookup, frame) | 281.5 µs, 16 records | 298.1 µs, 22 records |
 
-The native click writes more records than React's update alone because it also carries the hover, active and focus
+Means from one run each; repeated runs on this machine varied by up to about 15%. The native click writes more
+records than React's update alone because it also carries the hover, active and focus
 state that @oxreact/dom's controller writes on the React path. Layout dominates and belongs to the shared engine: the
 compiled root removes the JavaScript costs, not the rendering ones.
 
@@ -344,13 +383,12 @@ at every checkpoint. No app in `apps/` is eligible; `apps/counter` stays on Reac
   fixture triggers one, and the compiler does not yet prove their absence by type inference.
 - **Key proofs are narrow by intent.** Keys derived from state are rejected, even though React would accept unique
   ones.
-- **CLI integration does not exist.** The native app is its own binary, and `oxreact build` does not produce it. The
-  program travels as `/__oxreact_roots/program.json`, an ordinary pack entry, so the pack format is unchanged. There is
-  no loader in `oxreact-host` or `oxreact-compact`, and no React root can hand over to a compiled one. Before wiring,
-  an issue should agree the IR as a versioned artifact and decide where it lives (`oxreact-types`).
+- **Local build only.** The program travels as `/__oxreact_roots/program.json` in an ordinary pack.
+  Its version belongs to the experiment. The regular React hosts cannot load it or transfer ownership
+  to it. Installer and signed distribution support require a stable artifact contract.
 - **Only `useState`.** `useMemo`, `useContext` and child components remain reasons; nothing was added without a
   differential proving it.
 - **No size budget is claimed.** Size is not compared with M6 UIIR or M4 runtime variants. The hot-loop figures are
   single-machine means, not a benchmark suite.
 - **Not compared on Windows or macOS.** All evidence is from Linux, and the window was tested on Wayland only. The
-  macOS bundle layout (`Contents/Resources/app.oxpak`) is not read automatically yet.
+  macOS loader also looks for the split pack at `Contents/Resources/app.oxpak`.
