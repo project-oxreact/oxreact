@@ -1,42 +1,61 @@
 // SPDX-License-Identifier: MIT
-//! UIIR shadow differential test on real recorded React output (roadmap M6).
+//! UIIR differential test on real recorded React output (roadmap M6).
 //!
-//! Engine A receives the recorded flushes. Engine B receives the flushes the
-//! UIIR shadow rebuilt from its compact encoding (template index plus live
-//! ids and operands). After every recorded frame both are laid out and their
-//! DOM, fragments, display lists, property trees, hit targets on a grid and
-//! accessibility trees must be identical.
+//! Engine A validates the recorded flushes plainly. Engine B receives the
+//! compact transport the UIIR sender produced for each flush (template
+//! instances plus live ids and operands, pooled SVG paths, styles and
+//! resources by reference) and instantiates and validates it with
+//! `BatchDecoder::validate_compact`. Engine C validates the recorded flushes
+//! with planned validation. After every recorded frame all three are laid
+//! out and their DOM, fragments, display lists, property trees, hit targets
+//! on a grid and accessibility trees must be identical, as must the
+//! decoders' atoms and slots.
 //!
-//! `OXREACT_UIIR_TAPS` lists the taps (comma separated) that
-//! `tests/aot/uiir/record.mjs` wrote; `node tests/aot/uiir/run.mjs` records
-//! them and runs this test. Without taps the test says so and passes, so
-//! `cargo test` stays usable without a runtime or window system.
+//! `OXREACT_UIIR_TAPS` lists the taps (comma separated), each optionally as
+//! `tap=module` to use its own UIIR module; `node tests/aot/uiir/run.mjs`
+//! records them and runs this test. Without taps the test says so and
+//! passes, so `cargo test` stays usable without a runtime or window system.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use oxreact_journal::uiir::{CompiledModule, ShadowConfig, ShadowMode, ShadowSession};
+use oxreact_journal::uiir::{
+    CompiledModule, DocumentPlan, Plan, PlanConfig, PoolCategories, ShadowConfig, ShadowMode,
+    ShadowSession,
+};
 use oxreact_types::uiir::ValidModule;
 use oxreact_uiir_evidence::{Engine, Event, Outcome, grid, pack_from_assets, read_trace};
 
-fn taps() -> Vec<PathBuf> {
+/// (tap, module) pairs.
+fn taps() -> Vec<(PathBuf, String)> {
+    let default = std::env::var("OXREACT_UIIR_MODULE").unwrap_or_else(|_| {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/virtual-list-rows.uiir").to_owned()
+    });
     std::env::var("OXREACT_UIIR_TAPS")
         .map(|list| {
             list.split(',')
                 .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
+                .map(|entry| match entry.split_once('=') {
+                    Some((tap, module)) => (PathBuf::from(tap), module.to_owned()),
+                    None => (PathBuf::from(entry), default.clone()),
+                })
                 .collect()
         })
         .unwrap_or_default()
 }
 
-fn module() -> Arc<CompiledModule> {
-    let path = std::env::var("OXREACT_UIIR_MODULE").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/virtual-list-rows.uiir").to_owned()
-    });
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+fn module(path: &str) -> Arc<CompiledModule> {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     CompiledModule::new(ValidModule::decode(&bytes).expect("the module validates"))
+}
+
+/// Matching stays on whatever the share, so the whole trace is exercised.
+fn always() -> PlanConfig {
+    PlanConfig {
+        min_matched_percent: 0,
+        ..PlanConfig::default()
+    }
 }
 
 fn compare(a: &Outcome, b: &Outcome, frame: u64) {
@@ -73,21 +92,30 @@ struct Totals {
     instances: u64,
     hit_probes: u64,
     peak_elements: usize,
+    original_bytes: u64,
+    compact_bytes: u64,
+    pooled_strings: u64,
+    planned_matched_records: u64,
 }
 
-/// Replays one tap through both engines and compares every frame.
+/// Replays one tap through the three engines and compares every frame.
 fn differential(path: &std::path::Path, module: &Arc<CompiledModule>) -> Totals {
     let trace = read_trace(path).expect("tap");
     let pack = pack_from_assets(&trace.assets).expect("pack");
     let base = Instant::now();
+    let plan = Plan::new(Arc::clone(module));
     let mut a = Engine::new(&pack, base).expect("engine A");
     let mut b = Engine::new(&pack, base).expect("engine B");
+    let mut c = Engine::new(&pack, base).expect("engine C");
+    b.install_plan(DocumentPlan::new(Arc::clone(&plan), always()));
+    c.install_plan(DocumentPlan::new(Arc::clone(&plan), always()));
     let initial = pack.document().expect("document");
     let initial_batches: Vec<&[u8]> = initial.batches().collect();
     let mut session = ShadowSession::new(
         Arc::clone(module),
         ShadowConfig {
             mode: ShadowMode::Compare,
+            pools: PoolCategories::ALL,
             ..ShadowConfig::default()
         },
         initial.id,
@@ -107,41 +135,64 @@ fn differential(path: &std::path::Path, module: &Arc<CompiledModule>) -> Totals 
                         session.report().stopped
                     )
                 });
-                b.flush(&outcome.expanded, staged)
-                    .expect("engine B applies the expanded flush");
+                b.flush_compact(&outcome.compact, staged)
+                    .expect("engine B receives the compact flush");
+                c.flush(bytes, staged)
+                    .expect("engine C applies the recorded flush, planned");
                 totals.batches += 1;
                 totals.instances += outcome.instances as u64;
+                totals.original_bytes += bytes.len() as u64;
+                totals.compact_bytes += outcome.compact.len() as u64;
             }
             Event::Frame(frame) => {
                 a.frame(frame).expect("layout A");
                 b.frame(frame).expect("layout B");
+                c.frame(frame).expect("layout C");
                 let points = grid(frame.css[0], frame.css[1], 24.0);
                 let x = a.outcome(frame.scale, &points).expect("outcome A");
                 let y = b.outcome(frame.scale, &points).expect("outcome B");
+                let z = c.outcome(frame.scale, &points).expect("outcome C");
                 compare(&x, &y, frame.sequence);
+                compare(&x, &z, frame.sequence);
                 totals.frames += 1;
                 totals.hit_probes += points.len() as u64;
                 totals.peak_elements = totals.peak_elements.max(x.element_count());
             }
         }
     }
-    assert_eq!(a.records, b.records, "both engines applied as many records");
+    assert_eq!(a.records, b.records, "A and B applied as many records");
+    assert_eq!(a.records, c.records, "A and C applied as many records");
+    assert_eq!(
+        a.journal_state(),
+        b.journal_state(),
+        "A and B decoder state"
+    );
+    assert_eq!(
+        a.journal_state(),
+        c.journal_state(),
+        "A and C decoder state"
+    );
+    let pools = session.report().pools;
+    totals.pooled_strings = pools.categories.iter().map(|c| c.pooled).sum();
+    totals.planned_matched_records = c.plan_stats().expect("plan").matched_records;
     totals
 }
 
 #[test]
-fn expanded_flushes_produce_identical_mirror_outcomes() {
+fn compact_and_planned_flushes_produce_identical_mirror_outcomes() {
     let taps = taps();
     if taps.is_empty() {
         eprintln!("OXREACT_UIIR_TAPS is not set; run node tests/aot/uiir/run.mjs");
         return;
     }
-    let module = module();
-    for path in taps {
+    for (path, module_path) in taps {
+        let module = module(&module_path);
         let totals = differential(&path, &module);
         eprintln!("{}: {totals:?}", path.display());
         assert!(totals.frames > 0, "the tap has frames");
-        assert!(totals.instances > 0, "the module matched real rows");
+        assert!(totals.instances > 0, "the module matched real output");
+        assert!(totals.compact_bytes < totals.original_bytes);
+        assert!(totals.planned_matched_records > 0);
     }
 }
 
@@ -150,11 +201,11 @@ fn expanded_flushes_produce_identical_mirror_outcomes() {
 /// visibly differs, so the comparison above is able to fail.
 #[test]
 fn a_tampered_instance_is_detected_at_record_and_mirror_level() {
-    let Some(path) = taps().into_iter().next() else {
+    let Some((path, module_path)) = taps().into_iter().next() else {
         eprintln!("OXREACT_UIIR_TAPS is not set; run node tests/aot/uiir/run.mjs");
         return;
     };
-    let module = module();
+    let module = module(&module_path);
     let trace = read_trace(&path).expect("tap");
     let pack = pack_from_assets(&trace.assets).expect("pack");
     let base = Instant::now();
@@ -258,5 +309,88 @@ fn a_tampered_instance_is_detected_at_record_and_mirror_level() {
     assert!(
         tampered && checked_frame,
         "the trace had an instance and a later frame"
+    );
+}
+
+/// A negative control for pools: a pooled string redirected to another
+/// valid pool entry of the same kind still instantiates and validates, and
+/// the comparison sees engine B's mirror differ.
+#[test]
+fn a_redirected_pool_reference_is_detected_at_mirror_level() {
+    let Some((path, module_path)) = taps().into_iter().next() else {
+        eprintln!("OXREACT_UIIR_TAPS is not set; run node tests/aot/uiir/run.mjs");
+        return;
+    };
+    let module = module(&module_path);
+    let pools = module.module().pools();
+    if pools.len() < 2 {
+        eprintln!("{module_path} has fewer than two pool entries; nothing to redirect");
+        return;
+    }
+    let trace = read_trace(&path).expect("tap");
+    let pack = pack_from_assets(&trace.assets).expect("pack");
+    let base = Instant::now();
+    let plan = Plan::new(Arc::clone(&module));
+    let mut a = Engine::new(&pack, base).expect("engine A");
+    let mut b = Engine::new(&pack, base).expect("engine B");
+    b.install_plan(DocumentPlan::new(Arc::clone(&plan), always()));
+    let initial = pack.document().expect("document");
+    let initial_batches: Vec<&[u8]> = initial.batches().collect();
+    let config = ShadowConfig {
+        mode: ShadowMode::Compare,
+        pools: PoolCategories::ALL,
+        ..ShadowConfig::default()
+    };
+    let mut session = ShadowSession::new(Arc::clone(&module), config, initial.id, &initial_batches)
+        .expect("session");
+    let (mut redirected, mut checked) = (false, false);
+    for event in &trace.events {
+        match event {
+            Event::Batch { bytes, staged } => {
+                a.flush(bytes, staged).expect("A");
+                let outcome = session.batch(bytes).expect("shadow");
+                let mut compact = outcome.compact.clone();
+                let word = |bytes: &[u8], i: usize| {
+                    u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+                };
+                let pooled = word(&compact, 5) as usize;
+                if !redirected && pooled > 0 {
+                    // The first pooled pair's module string, moved to another
+                    // entry of the same kind and property.
+                    let at = compact.len() - pooled * 8 + 4;
+                    let current = word(&compact[at..], 0);
+                    let entry = pools
+                        .iter()
+                        .find(|p| p.string == current)
+                        .expect("an entry");
+                    if let Some(other) = pools.iter().find(|p| {
+                        p.kind == entry.kind && p.property == entry.property && p.string != current
+                    }) {
+                        compact[at..at + 4].copy_from_slice(&other.string.to_le_bytes());
+                        redirected = true;
+                    }
+                }
+                b.flush_compact(&compact, staged)
+                    .expect("the redirected batch still validates");
+            }
+            Event::Frame(frame) => {
+                a.frame(frame).expect("A");
+                b.frame(frame).expect("B");
+                if redirected && !checked {
+                    checked = true;
+                    let points = grid(frame.css[0], frame.css[1], 24.0);
+                    let x = a.outcome(frame.scale, &points).expect("A");
+                    let y = b.outcome(frame.scale, &points).expect("B");
+                    assert!(
+                        x.first_difference(&y).is_some(),
+                        "the redirected pooled text reaches the mirror"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        redirected && checked,
+        "the trace had a pooled string and a later frame"
     );
 }

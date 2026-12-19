@@ -1,232 +1,1979 @@
 {
-  "date": "2026-12-18T23:28:53.327Z",
-  "platform": "linux-x64",
-  "cpu": "Intel(R) Core(TM) Ultra 7 265KF",
-  "binary": "virtual-list-native (oxreact build --developer-hooks on target/dist/oxreact-runtime, V8)",
-  "taps": [
-    {
-      "tap": "virtual-list-800x600.oxjtap",
-      "bytes": 253430
-    },
-    {
-      "tap": "virtual-list-1280x900.oxjtap",
-      "bytes": 253430
-    }
-  ],
-  "bench": [
-    {
-      "train": "virtual-list-1280x900.oxjtap",
-      "test": "virtual-list-800x600.oxjtap",
-      "train_batches": 28,
-      "train_blocks": 1272,
-      "module_bytes": 1366,
-      "templates": [
-        {
-          "id": 1,
-          "nodes": 11,
-          "slots": 9,
-          "ops": 29,
-          "instances": 253,
-          "template_record_bytes": 464,
-          "ops_text": [
-            "CreateElement L0 'span' 'http://www.w3.org/1999/xhtml'",
-            "SetAttr L0 'class' 'row-time'",
-            "CreateText L1 $0 0",
-            "Insert L0 L1 0",
-            "CreateElement L2 'span' 'http://www.w3.org/1999/xhtml'",
-            "SetAttr L2 'class' $1",
-            "CreateText L3 $2 0",
-            "Insert L2 L3 0",
-            "CreateElement L4 'span' 'http://www.w3.org/1999/xhtml'",
-            "SetAttr L4 'class' 'row-service'",
-            "CreateText L5 $3 0",
-            "Insert L4 L5 0",
-            "CreateText L6 $4 0",
-            "CreateText L7 ' #' 0",
-            "CreateText L8 $5 0",
-            "CreateElement L9 'span' 'http://www.w3.org/1999/xhtml'",
-            "Insert L9 L6 0",
-            "Insert L9 L7 0",
-            "Insert L9 L8 0",
-            "SetAttr L9 'class' 'row-label'",
-            "CreateElement L10 'div' 'http://www.w3.org/1999/xhtml'",
-            "Insert L10 L0 0",
-            "Insert L10 L2 0",
-            "Insert L10 L4 0",
-            "Insert L10 L9 0",
-            "SetAttr L10 'data-testid' 'virtual-row'",
-            "SetAttr L10 'data-index' $6",
-            "SetAttr L10 'class' $7",
-            "SetStyle L10 'transform' $8"
-          ]
-        },
-        {
-          "id": 2,
-          "nodes": 2,
-          "slots": 2,
-          "ops": 4,
-          "instances": 3,
-          "template_record_bytes": 64,
-          "ops_text": [
-            "CreateElement L0 'span' 'http://www.w3.org/1999/xhtml'",
-            "SetAttr L0 'class' $0",
-            "CreateText L1 $1 0",
-            "Insert L0 L1 0"
-          ]
-        },
-        {
-          "id": 3,
-          "nodes": 4,
-          "slots": 2,
-          "ops": 8,
-          "instances": 1,
-          "template_record_bytes": 128,
-          "ops_text": [
-            "CreateText L0 $0 0",
-            "CreateText L1 ' #' 0",
-            "CreateText L2 $1 0",
-            "CreateElement L3 'span' 'http://www.w3.org/1999/xhtml'",
-            "Insert L3 L0 0",
-            "Insert L3 L1 0",
-            "Insert L3 L2 0",
-            "SetAttr L3 'class' 'row-label'"
-          ]
-        }
-      ],
-      "test_batches": 28,
-      "records": 7946,
-      "matched_records": 7357,
-      "instances": 257,
-      "original_bytes": 206894,
-      "original_record_bytes": 127136,
-      "compact_bytes": 84914,
-      "compact_body_bytes": 30880,
-      "expanded_bytes": 206894,
-      "repeat": 21,
-      "median_ns": {
-        "baseline_validate": 401044,
-        "validate": 319302,
-        "match": 68096,
-        "encode": 57801,
-        "expand": 131467,
-        "compare": 445264
-      },
-      "stopped": null
-    },
-    {
-      "train": "virtual-list-800x600.oxjtap",
-      "test": "virtual-list-1280x900.oxjtap",
-      "train_batches": 28,
-      "train_blocks": 1272,
-      "module_bytes": 1366,
-      "templates": [
-        {
-          "id": 1,
-          "nodes": 11,
-          "slots": 9,
-          "ops": 29,
-          "instances": 253,
-          "template_record_bytes": 464,
-          "ops_text": [
-            "CreateElement L0 'span' 'http://www.w3.org/1999/xhtml'",
-            "SetAttr L0 'class' 'row-time'",
-            "CreateText L1 $0 0",
-            "Insert L0 L1 0",
-            "CreateElement L2 'span' 'http://www.w3.org/1999/xhtml'",
-            "SetAttr L2 'class' $1",
-            "CreateText L3 $2 0",
-            "Insert L2 L3 0",
-            "CreateElement L4 'span' 'http://www.w3.org/1999/xhtml'",
-            "SetAttr L4 'class' 'row-service'",
-            "CreateText L5 $3 0",
-            "Insert L4 L5 0",
-            "CreateText L6 $4 0",
-            "CreateText L7 ' #' 0",
-            "CreateText L8 $5 0",
-            "CreateElement L9 'span' 'http://www.w3.org/1999/xhtml'",
-            "Insert L9 L6 0",
-            "Insert L9 L7 0",
-            "Insert L9 L8 0",
-            "SetAttr L9 'class' 'row-label'",
-            "CreateElement L10 'div' 'http://www.w3.org/1999/xhtml'",
-            "Insert L10 L0 0",
-            "Insert L10 L2 0",
-            "Insert L10 L4 0",
-            "Insert L10 L9 0",
-            "SetAttr L10 'data-testid' 'virtual-row'",
-            "SetAttr L10 'data-index' $6",
-            "SetAttr L10 'class' $7",
-            "SetStyle L10 'transform' $8"
-          ]
-        },
-        {
-          "id": 2,
-          "nodes": 2,
-          "slots": 2,
-          "ops": 4,
-          "instances": 3,
-          "template_record_bytes": 64,
-          "ops_text": [
-            "CreateElement L0 'span' 'http://www.w3.org/1999/xhtml'",
-            "SetAttr L0 'class' $0",
-            "CreateText L1 $1 0",
-            "Insert L0 L1 0"
-          ]
-        },
-        {
-          "id": 3,
-          "nodes": 4,
-          "slots": 2,
-          "ops": 8,
-          "instances": 1,
-          "template_record_bytes": 128,
-          "ops_text": [
-            "CreateText L0 $0 0",
-            "CreateText L1 ' #' 0",
-            "CreateText L2 $1 0",
-            "CreateElement L3 'span' 'http://www.w3.org/1999/xhtml'",
-            "Insert L3 L0 0",
-            "Insert L3 L1 0",
-            "Insert L3 L2 0",
-            "SetAttr L3 'class' 'row-label'"
-          ]
-        }
-      ],
-      "test_batches": 28,
-      "records": 7946,
-      "matched_records": 7357,
-      "instances": 257,
-      "original_bytes": 206894,
-      "original_record_bytes": 127136,
-      "compact_bytes": 84914,
-      "compact_body_bytes": 30880,
-      "expanded_bytes": 206894,
-      "repeat": 21,
-      "median_ns": {
-        "baseline_validate": 248511,
-        "validate": 196297,
-        "match": 63882,
-        "encode": 55214,
-        "expand": 113383,
-        "compare": 283347
-      },
-      "stopped": null
-    }
-  ],
-  "mirror": {
-    "result": "passed",
-    "frames": 230,
-    "flushes": 56,
-    "instances": 514,
-    "hit_probes": 320390,
-    "compared": [
-      "dom",
-      "fragments",
-      "display list",
-      "property trees",
-      "hit tests (24 px grid)",
-      "accessibility tree"
-    ]
+ "date": "2026-12-19",
+ "platform": "linux-x64",
+ "cpu": "Intel(R) Core(TM) Ultra 7 265KF",
+ "runtime": "oxreact build --developer-hooks --no-installer on target/dist/oxreact-runtime (V8, Compat mode); taps recorded headless with --record-journal / OXREACT_RECORD_JOURNAL",
+ "apps": {
+  "virtual-list": "apps/virtual-list (React 19, TanStack Virtual), tests/aot/uiir/record.mjs at 800x600 and 1280x900",
+  "excalidraw": "vendor/excalidraw v0.18.1 unmodified (excalidraw-app/build), tests/aot/uiir/record-apps.mjs --app excalidraw, recorded twice",
+  "workbench": "apps/workbench, tests/aot/uiir/record-apps.mjs --app workbench, recorded twice"
+ },
+ "taps": [
+  {
+   "tap": "virtual-list-800x600.oxjtap",
+   "bytes": 253430
   },
-  "note": "Shared 20-core machine with concurrent builds by other agents; timings are medians of 21 repeats per run and differ by up to 1.6x between the two runs. Byte counts are exact."
+  {
+   "tap": "virtual-list-1280x900.oxjtap",
+   "bytes": 253430
+  },
+  {
+   "tap": "excalidraw-1.oxjtap",
+   "bytes": 16289263
+  },
+  {
+   "tap": "excalidraw-2.oxjtap",
+   "bytes": 16279992
+  },
+  {
+   "tap": "workbench-1.oxjtap",
+   "bytes": 13159120
+  },
+  {
+   "tap": "workbench-2.oxjtap",
+   "bytes": 13155139
+  }
+ ],
+ "protocol": "Each module (templates + pools) is built from the train tap and measured on the test tap. Timed variants start from fresh decoders seeded with document.bin and run interleaved, order rotated each round, one warm-up round, 21 rounds; p10/median/p90 in ns over the whole trace. Before timing, planned validation and validate_compact are checked to leave the same decoder snapshot as plain validation, and every received batch to carry the original records. Shared machine (other agents building): use p10 for comparisons.",
+ "bench": [
+  {
+   "app": "virtual-list",
+   "module_file": "vl-a.uiir",
+   "test": "virtual-list-800x600.oxjtap",
+   "train": "virtual-list-1280x900.oxjtap",
+   "module": {
+    "bytes": 2270,
+    "templates": 3,
+    "pools": {
+     "SvgPath": {
+      "entries": 0,
+      "units": 0
+     },
+     "Declaration": {
+      "entries": 18,
+      "units": 302
+     },
+     "DeclarationList": {
+      "entries": 0,
+      "units": 0
+     },
+     "StyleSheet": {
+      "entries": 0,
+      "units": 0
+     },
+     "FontFace": {
+      "entries": 0,
+      "units": 0
+     },
+     "Url": {
+      "entries": 0,
+      "units": 0
+     }
+    },
+    "train_blocks": 1272,
+    "rejected_templates": 0,
+    "rejected_pool_entries": 0,
+    "scanned_path_literals": 0
+   },
+   "templates": [
+    {
+     "id": 1,
+     "nodes": 11,
+     "slots": 9,
+     "ops": 29,
+     "instances": 253,
+     "ops_text": [
+      "CreateElement L0 'span' 'http://www.w3.org/1999/xhtml'",
+      "SetAttr L0 'class' 'row-time'",
+      "CreateText L1 $0 0",
+      "Insert L0 L1 0",
+      "CreateElement L2 'span' 'http://www.w3.org/1999/xhtml'",
+      "SetAttr L2 'class' $1",
+      "CreateText L3 $2 0",
+      "Insert L2 L3 0",
+      "CreateElement L4 'span' 'http://www.w3.org/1999/xhtml'",
+      "SetAttr L4 'class' 'row-service'",
+      "CreateText L5 $3 0",
+      "Insert L4 L5 0",
+      "CreateText L6 $4 0",
+      "CreateText L7 ' #' 0",
+      "CreateText L8 $5 0",
+      "CreateElement L9 'span' 'http://www.w3.org/1999/xhtml'",
+      "Insert L9 L6 0",
+      "Insert L9 L7 0",
+      "Insert L9 L8 0",
+      "SetAttr L9 'class' 'row-label'",
+      "CreateElement L10 'div' 'http://www.w3.org/1999/xhtml'",
+      "Insert L10 L0 0",
+      "Insert L10 L2 0",
+      "Insert L10 L4 0",
+      "Insert L10 L9 0",
+      "SetAttr L10 'data-testid' 'virtual-row'",
+      "SetAttr L10 'data-index' $6",
+      "SetAttr L10 'class' $7",
+      "SetStyle L10 'transform' $8"
+     ]
+    },
+    {
+     "id": 2,
+     "nodes": 2,
+     "slots": 2,
+     "ops": 4,
+     "instances": 3,
+     "ops_text": [
+      "CreateElement L0 'span' 'http://www.w3.org/1999/xhtml'",
+      "SetAttr L0 'class' $0",
+      "CreateText L1 $1 0",
+      "Insert L0 L1 0"
+     ]
+    },
+    {
+     "id": 3,
+     "nodes": 4,
+     "slots": 2,
+     "ops": 8,
+     "instances": 1,
+     "ops_text": [
+      "CreateText L0 $0 0",
+      "CreateText L1 ' #' 0",
+      "CreateText L2 $1 0",
+      "CreateElement L3 'span' 'http://www.w3.org/1999/xhtml'",
+      "Insert L3 L0 0",
+      "Insert L3 L1 0",
+      "Insert L3 L2 0",
+      "SetAttr L3 'class' 'row-label'"
+     ]
+    }
+   ],
+   "trace": {
+    "batches": 28,
+    "records": 7946,
+    "bytes": 206894,
+    "record_bytes": 127136
+   },
+   "plan": {
+    "attempts": 273,
+    "screened": 257,
+    "refuted": 0,
+    "planned_batches": 24,
+    "disabled": false
+   },
+   "matched_records": 7357,
+   "instances": 257,
+   "compact_bytes": 84106,
+   "compact_bytes_templates_only": 85026,
+   "compact_body_bytes": 30880,
+   "pools": {
+    "SvgPaths": {
+     "candidates": 0,
+     "candidate_units": 0,
+     "pooled": 0,
+     "pooled_units": 0
+    },
+    "Styles": {
+     "candidates": 256,
+     "candidate_units": 4653,
+     "pooled": 36,
+     "pooled_units": 604
+    },
+    "Resources": {
+     "candidates": 0,
+     "candidate_units": 0,
+     "pooled": 0,
+     "pooled_units": 0
+    }
+   },
+   "pool_categories_alone": {
+    "SvgPaths": {
+     "compact_bytes": 85026,
+     "saved_vs_no_pools": 0,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Styles": {
+     "compact_bytes": 84106,
+     "saved_vs_no_pools": 920,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 256,
+       "candidate_units": 4653,
+       "pooled": 36,
+       "pooled_units": 604
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Resources": {
+     "compact_bytes": 85026,
+     "saved_vs_no_pools": 0,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    }
+   },
+   "repeat": 21,
+   "ns": {
+    "plain_validate": {
+     "p10": 256317,
+     "median": 266786,
+     "p90": 408636
+    },
+    "planned_validate": {
+     "p10": 172408,
+     "median": 181424,
+     "p90": 243300
+    },
+    "planned_matching_off": {
+     "p10": 262223,
+     "median": 267766,
+     "p90": 415762
+    },
+    "sender": {
+     "p10": 233777,
+     "median": 240313,
+     "p90": 324223
+    },
+    "sender_no_pools": {
+     "p10": 218139,
+     "median": 229139,
+     "p90": 310660
+    },
+    "receiver": {
+     "p10": 272578,
+     "median": 279457,
+     "p90": 367980
+    },
+    "old_sender": {
+     "p10": 366785,
+     "median": 377013,
+     "p90": 519320
+    },
+    "old_receiver": {
+     "p10": 397672,
+     "median": 406011,
+     "p90": 592966
+    },
+    "sender_paths_only": {
+     "p10": 229437,
+     "median": 241467,
+     "p90": 302485
+    },
+    "sender_styles_only": {
+     "p10": 229714,
+     "median": 241542,
+     "p90": 308841
+    },
+    "sender_resources_only": {
+     "p10": 224631,
+     "median": 234561,
+     "p90": 305450
+    }
+   }
+  },
+  {
+   "app": "virtual-list",
+   "module_file": "vl-b.uiir",
+   "test": "virtual-list-1280x900.oxjtap",
+   "train": "virtual-list-800x600.oxjtap",
+   "module": {
+    "bytes": 2270,
+    "templates": 3,
+    "pools": {
+     "SvgPath": {
+      "entries": 0,
+      "units": 0
+     },
+     "Declaration": {
+      "entries": 18,
+      "units": 302
+     },
+     "DeclarationList": {
+      "entries": 0,
+      "units": 0
+     },
+     "StyleSheet": {
+      "entries": 0,
+      "units": 0
+     },
+     "FontFace": {
+      "entries": 0,
+      "units": 0
+     },
+     "Url": {
+      "entries": 0,
+      "units": 0
+     }
+    },
+    "train_blocks": 1272,
+    "rejected_templates": 0,
+    "rejected_pool_entries": 0,
+    "scanned_path_literals": 0
+   },
+   "templates": [
+    {
+     "id": 1,
+     "nodes": 11,
+     "slots": 9,
+     "ops": 29,
+     "instances": 253,
+     "ops_text": [
+      "CreateElement L0 'span' 'http://www.w3.org/1999/xhtml'",
+      "SetAttr L0 'class' 'row-time'",
+      "CreateText L1 $0 0",
+      "Insert L0 L1 0",
+      "CreateElement L2 'span' 'http://www.w3.org/1999/xhtml'",
+      "SetAttr L2 'class' $1",
+      "CreateText L3 $2 0",
+      "Insert L2 L3 0",
+      "CreateElement L4 'span' 'http://www.w3.org/1999/xhtml'",
+      "SetAttr L4 'class' 'row-service'",
+      "CreateText L5 $3 0",
+      "Insert L4 L5 0",
+      "CreateText L6 $4 0",
+      "CreateText L7 ' #' 0",
+      "CreateText L8 $5 0",
+      "CreateElement L9 'span' 'http://www.w3.org/1999/xhtml'",
+      "Insert L9 L6 0",
+      "Insert L9 L7 0",
+      "Insert L9 L8 0",
+      "SetAttr L9 'class' 'row-label'",
+      "CreateElement L10 'div' 'http://www.w3.org/1999/xhtml'",
+      "Insert L10 L0 0",
+      "Insert L10 L2 0",
+      "Insert L10 L4 0",
+      "Insert L10 L9 0",
+      "SetAttr L10 'data-testid' 'virtual-row'",
+      "SetAttr L10 'data-index' $6",
+      "SetAttr L10 'class' $7",
+      "SetStyle L10 'transform' $8"
+     ]
+    },
+    {
+     "id": 2,
+     "nodes": 2,
+     "slots": 2,
+     "ops": 4,
+     "instances": 3,
+     "ops_text": [
+      "CreateElement L0 'span' 'http://www.w3.org/1999/xhtml'",
+      "SetAttr L0 'class' $0",
+      "CreateText L1 $1 0",
+      "Insert L0 L1 0"
+     ]
+    },
+    {
+     "id": 3,
+     "nodes": 4,
+     "slots": 2,
+     "ops": 8,
+     "instances": 1,
+     "ops_text": [
+      "CreateText L0 $0 0",
+      "CreateText L1 ' #' 0",
+      "CreateText L2 $1 0",
+      "CreateElement L3 'span' 'http://www.w3.org/1999/xhtml'",
+      "Insert L3 L0 0",
+      "Insert L3 L1 0",
+      "Insert L3 L2 0",
+      "SetAttr L3 'class' 'row-label'"
+     ]
+    }
+   ],
+   "trace": {
+    "batches": 28,
+    "records": 7946,
+    "bytes": 206894,
+    "record_bytes": 127136
+   },
+   "plan": {
+    "attempts": 273,
+    "screened": 257,
+    "refuted": 0,
+    "planned_batches": 24,
+    "disabled": false
+   },
+   "matched_records": 7357,
+   "instances": 257,
+   "compact_bytes": 84106,
+   "compact_bytes_templates_only": 85026,
+   "compact_body_bytes": 30880,
+   "pools": {
+    "SvgPaths": {
+     "candidates": 0,
+     "candidate_units": 0,
+     "pooled": 0,
+     "pooled_units": 0
+    },
+    "Styles": {
+     "candidates": 256,
+     "candidate_units": 4653,
+     "pooled": 36,
+     "pooled_units": 604
+    },
+    "Resources": {
+     "candidates": 0,
+     "candidate_units": 0,
+     "pooled": 0,
+     "pooled_units": 0
+    }
+   },
+   "pool_categories_alone": {
+    "SvgPaths": {
+     "compact_bytes": 85026,
+     "saved_vs_no_pools": 0,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Styles": {
+     "compact_bytes": 84106,
+     "saved_vs_no_pools": 920,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 256,
+       "candidate_units": 4653,
+       "pooled": 36,
+       "pooled_units": 604
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Resources": {
+     "compact_bytes": 85026,
+     "saved_vs_no_pools": 0,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    }
+   },
+   "repeat": 21,
+   "ns": {
+    "plain_validate": {
+     "p10": 256860,
+     "median": 272700,
+     "p90": 431667
+    },
+    "planned_validate": {
+     "p10": 171384,
+     "median": 177422,
+     "p90": 273170
+    },
+    "planned_matching_off": {
+     "p10": 261877,
+     "median": 281759,
+     "p90": 427098
+    },
+    "sender": {
+     "p10": 232054,
+     "median": 243847,
+     "p90": 345986
+    },
+    "sender_no_pools": {
+     "p10": 217793,
+     "median": 225515,
+     "p90": 327177
+    },
+    "receiver": {
+     "p10": 268340,
+     "median": 286783,
+     "p90": 389391
+    },
+    "old_sender": {
+     "p10": 370964,
+     "median": 391038,
+     "p90": 548857
+    },
+    "old_receiver": {
+     "p10": 401396,
+     "median": 437972,
+     "p90": 609761
+    },
+    "sender_paths_only": {
+     "p10": 228868,
+     "median": 235793,
+     "p90": 329589
+    },
+    "sender_styles_only": {
+     "p10": 230952,
+     "median": 236679,
+     "p90": 322548
+    },
+    "sender_resources_only": {
+     "p10": 226700,
+     "median": 254009,
+     "p90": 317241
+    }
+   }
+  },
+  {
+   "app": "excalidraw",
+   "module_file": "exc-a.uiir",
+   "test": "excalidraw-2.oxjtap",
+   "train": "excalidraw-1.oxjtap",
+   "module": {
+    "bytes": 733584,
+    "templates": 16,
+    "pools": {
+     "SvgPath": {
+      "entries": 452,
+      "units": 85194
+     },
+     "Declaration": {
+      "entries": 24,
+      "units": 196
+     },
+     "DeclarationList": {
+      "entries": 0,
+      "units": 0
+     },
+     "StyleSheet": {
+      "entries": 2,
+      "units": 616
+     },
+     "FontFace": {
+      "entries": 231,
+      "units": 260204
+     },
+     "Url": {
+      "entries": 5,
+      "units": 270
+     }
+    },
+    "train_blocks": 1066,
+    "rejected_templates": 0,
+    "rejected_pool_entries": 0,
+    "scanned_path_literals": 470
+   },
+   "templates": [
+    {
+     "id": 1,
+     "nodes": 2,
+     "slots": 1,
+     "ops": 4,
+     "instances": 65
+    },
+    {
+     "id": 2,
+     "nodes": 8,
+     "slots": 3,
+     "ops": 19,
+     "instances": 31
+    },
+    {
+     "id": 3,
+     "nodes": 46,
+     "slots": 0,
+     "ops": 241,
+     "instances": 2
+    },
+    {
+     "id": 4,
+     "nodes": 43,
+     "slots": 0,
+     "ops": 235,
+     "instances": 0
+    },
+    {
+     "id": 5,
+     "nodes": 16,
+     "slots": 21,
+     "ops": 79,
+     "instances": 1
+    },
+    {
+     "id": 6,
+     "nodes": 15,
+     "slots": 21,
+     "ops": 77,
+     "instances": 0
+    },
+    {
+     "id": 7,
+     "nodes": 10,
+     "slots": 4,
+     "ops": 24,
+     "instances": 16
+    },
+    {
+     "id": 8,
+     "nodes": 5,
+     "slots": 2,
+     "ops": 12,
+     "instances": 0
+    },
+    {
+     "id": 9,
+     "nodes": 19,
+     "slots": 22,
+     "ops": 86,
+     "instances": 4
+    },
+    {
+     "id": 10,
+     "nodes": 1,
+     "slots": 4,
+     "ops": 5,
+     "instances": 32
+    },
+    {
+     "id": 11,
+     "nodes": 15,
+     "slots": 0,
+     "ops": 91,
+     "instances": 3
+    },
+    {
+     "id": 12,
+     "nodes": 7,
+     "slots": 3,
+     "ops": 17,
+     "instances": 0
+    },
+    {
+     "id": 13,
+     "nodes": 2,
+     "slots": 4,
+     "ops": 9,
+     "instances": 4
+    },
+    {
+     "id": 14,
+     "nodes": 11,
+     "slots": 16,
+     "ops": 52,
+     "instances": 0
+    },
+    {
+     "id": 15,
+     "nodes": 14,
+     "slots": 0,
+     "ops": 79,
+     "instances": 0
+    },
+    {
+     "id": 16,
+     "nodes": 14,
+     "slots": 0,
+     "ops": 77,
+     "instances": 1
+    }
+   ],
+   "trace": {
+    "batches": 123,
+    "records": 13384,
+    "bytes": 1026520,
+    "record_bytes": 214144
+   },
+   "plan": {
+    "attempts": 3040,
+    "screened": 159,
+    "refuted": 0,
+    "planned_batches": 107,
+    "disabled": false
+   },
+   "matched_records": 2684,
+   "instances": 159,
+   "compact_bytes": 332412,
+   "compact_bytes_templates_only": 956196,
+   "compact_body_bytes": 177828,
+   "pools": {
+    "SvgPaths": {
+     "candidates": 295,
+     "candidate_units": 57682,
+     "pooled": 294,
+     "pooled_units": 57675
+    },
+    "Styles": {
+     "candidates": 95,
+     "candidate_units": 1025,
+     "pooled": 84,
+     "pooled_units": 832
+    },
+    "Resources": {
+     "candidates": 253,
+     "candidate_units": 264884,
+     "pooled": 242,
+     "pooled_units": 261089
+    }
+   },
+   "pool_categories_alone": {
+    "SvgPaths": {
+     "compact_bytes": 853396,
+     "saved_vs_no_pools": 102800,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 295,
+       "candidate_units": 57682,
+       "pooled": 294,
+       "pooled_units": 57675
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Styles": {
+     "compact_bytes": 955454,
+     "saved_vs_no_pools": 742,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 95,
+       "candidate_units": 1025,
+       "pooled": 84,
+       "pooled_units": 832
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Resources": {
+     "compact_bytes": 435954,
+     "saved_vs_no_pools": 520242,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 253,
+       "candidate_units": 264884,
+       "pooled": 242,
+       "pooled_units": 261089
+      }
+     }
+    }
+   },
+   "repeat": 21,
+   "ns": {
+    "plain_validate": {
+     "p10": 372132,
+     "median": 378450,
+     "p90": 386042
+    },
+    "planned_validate": {
+     "p10": 392092,
+     "median": 395758,
+     "p90": 411587
+    },
+    "planned_matching_off": {
+     "p10": 376608,
+     "median": 382293,
+     "p90": 391923
+    },
+    "sender": {
+     "p10": 704879,
+     "median": 728181,
+     "p90": 745615
+    },
+    "sender_no_pools": {
+     "p10": 641955,
+     "median": 650648,
+     "p90": 666709
+    },
+    "receiver": {
+     "p10": 600370,
+     "median": 624007,
+     "p90": 642665
+    },
+    "old_sender": {
+     "p10": 910716,
+     "median": 921821,
+     "p90": 943275
+    },
+    "old_receiver": {
+     "p10": 665313,
+     "median": 687256,
+     "p90": 708636
+    },
+    "sender_paths_only": {
+     "p10": 710688,
+     "median": 725972,
+     "p90": 745330
+    },
+    "sender_styles_only": {
+     "p10": 673424,
+     "median": 683703,
+     "p90": 695479
+    },
+    "sender_resources_only": {
+     "p10": 691482,
+     "median": 704805,
+     "p90": 716295
+    }
+   }
+  },
+  {
+   "app": "excalidraw",
+   "module_file": "exc-b.uiir",
+   "test": "excalidraw-1.oxjtap",
+   "train": "excalidraw-2.oxjtap",
+   "module": {
+    "bytes": 733584,
+    "templates": 16,
+    "pools": {
+     "SvgPath": {
+      "entries": 452,
+      "units": 85194
+     },
+     "Declaration": {
+      "entries": 24,
+      "units": 196
+     },
+     "DeclarationList": {
+      "entries": 0,
+      "units": 0
+     },
+     "StyleSheet": {
+      "entries": 2,
+      "units": 616
+     },
+     "FontFace": {
+      "entries": 231,
+      "units": 260204
+     },
+     "Url": {
+      "entries": 5,
+      "units": 270
+     }
+    },
+    "train_blocks": 1066,
+    "rejected_templates": 0,
+    "rejected_pool_entries": 0,
+    "scanned_path_literals": 470
+   },
+   "templates": [
+    {
+     "id": 1,
+     "nodes": 2,
+     "slots": 1,
+     "ops": 4,
+     "instances": 65
+    },
+    {
+     "id": 2,
+     "nodes": 8,
+     "slots": 3,
+     "ops": 19,
+     "instances": 31
+    },
+    {
+     "id": 3,
+     "nodes": 46,
+     "slots": 0,
+     "ops": 241,
+     "instances": 2
+    },
+    {
+     "id": 4,
+     "nodes": 43,
+     "slots": 0,
+     "ops": 235,
+     "instances": 0
+    },
+    {
+     "id": 5,
+     "nodes": 16,
+     "slots": 21,
+     "ops": 79,
+     "instances": 1
+    },
+    {
+     "id": 6,
+     "nodes": 15,
+     "slots": 21,
+     "ops": 77,
+     "instances": 0
+    },
+    {
+     "id": 7,
+     "nodes": 10,
+     "slots": 4,
+     "ops": 24,
+     "instances": 16
+    },
+    {
+     "id": 8,
+     "nodes": 5,
+     "slots": 2,
+     "ops": 12,
+     "instances": 0
+    },
+    {
+     "id": 9,
+     "nodes": 19,
+     "slots": 22,
+     "ops": 86,
+     "instances": 4
+    },
+    {
+     "id": 10,
+     "nodes": 1,
+     "slots": 4,
+     "ops": 5,
+     "instances": 32
+    },
+    {
+     "id": 11,
+     "nodes": 15,
+     "slots": 0,
+     "ops": 91,
+     "instances": 3
+    },
+    {
+     "id": 12,
+     "nodes": 7,
+     "slots": 3,
+     "ops": 17,
+     "instances": 0
+    },
+    {
+     "id": 13,
+     "nodes": 2,
+     "slots": 4,
+     "ops": 9,
+     "instances": 4
+    },
+    {
+     "id": 14,
+     "nodes": 11,
+     "slots": 16,
+     "ops": 52,
+     "instances": 0
+    },
+    {
+     "id": 15,
+     "nodes": 14,
+     "slots": 0,
+     "ops": 79,
+     "instances": 0
+    },
+    {
+     "id": 16,
+     "nodes": 14,
+     "slots": 0,
+     "ops": 77,
+     "instances": 1
+    }
+   ],
+   "trace": {
+    "batches": 122,
+    "records": 13384,
+    "bytes": 1026500,
+    "record_bytes": 214144
+   },
+   "plan": {
+    "attempts": 3042,
+    "screened": 159,
+    "refuted": 0,
+    "planned_batches": 106,
+    "disabled": false
+   },
+   "matched_records": 2684,
+   "instances": 159,
+   "compact_bytes": 332380,
+   "compact_bytes_templates_only": 956164,
+   "compact_body_bytes": 177824,
+   "pools": {
+    "SvgPaths": {
+     "candidates": 295,
+     "candidate_units": 57682,
+     "pooled": 294,
+     "pooled_units": 57675
+    },
+    "Styles": {
+     "candidates": 95,
+     "candidate_units": 1025,
+     "pooled": 84,
+     "pooled_units": 832
+    },
+    "Resources": {
+     "candidates": 253,
+     "candidate_units": 264884,
+     "pooled": 242,
+     "pooled_units": 261089
+    }
+   },
+   "pool_categories_alone": {
+    "SvgPaths": {
+     "compact_bytes": 853364,
+     "saved_vs_no_pools": 102800,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 295,
+       "candidate_units": 57682,
+       "pooled": 294,
+       "pooled_units": 57675
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Styles": {
+     "compact_bytes": 955422,
+     "saved_vs_no_pools": 742,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 95,
+       "candidate_units": 1025,
+       "pooled": 84,
+       "pooled_units": 832
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Resources": {
+     "compact_bytes": 435922,
+     "saved_vs_no_pools": 520242,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 253,
+       "candidate_units": 264884,
+       "pooled": 242,
+       "pooled_units": 261089
+      }
+     }
+    }
+   },
+   "repeat": 21,
+   "ns": {
+    "plain_validate": {
+     "p10": 374475,
+     "median": 379587,
+     "p90": 385142
+    },
+    "planned_validate": {
+     "p10": 394699,
+     "median": 401725,
+     "p90": 405065
+    },
+    "planned_matching_off": {
+     "p10": 378056,
+     "median": 385060,
+     "p90": 393236
+    },
+    "sender": {
+     "p10": 713062,
+     "median": 732606,
+     "p90": 760345
+    },
+    "sender_no_pools": {
+     "p10": 648335,
+     "median": 658309,
+     "p90": 668833
+    },
+    "receiver": {
+     "p10": 611576,
+     "median": 636440,
+     "p90": 660779
+    },
+    "old_sender": {
+     "p10": 922342,
+     "median": 929432,
+     "p90": 954136
+    },
+    "old_receiver": {
+     "p10": 680352,
+     "median": 696949,
+     "p90": 728892
+    },
+    "sender_paths_only": {
+     "p10": 723853,
+     "median": 739373,
+     "p90": 771583
+    },
+    "sender_styles_only": {
+     "p10": 683686,
+     "median": 688818,
+     "p90": 705443
+    },
+    "sender_resources_only": {
+     "p10": 693225,
+     "median": 705125,
+     "p90": 731570
+    }
+   }
+  },
+  {
+   "app": "workbench",
+   "module_file": "wb-a.uiir",
+   "test": "workbench-2.oxjtap",
+   "train": "workbench-1.oxjtap",
+   "module": {
+    "bytes": 760826,
+    "templates": 16,
+    "pools": {
+     "SvgPath": {
+      "entries": 0,
+      "units": 0
+     },
+     "Declaration": {
+      "entries": 41,
+      "units": 351
+     },
+     "DeclarationList": {
+      "entries": 34,
+      "units": 1129
+     },
+     "StyleSheet": {
+      "entries": 7,
+      "units": 372961
+     },
+     "FontFace": {
+      "entries": 0,
+      "units": 0
+     },
+     "Url": {
+      "entries": 0,
+      "units": 0
+     }
+    },
+    "train_blocks": 3537,
+    "rejected_templates": 0,
+    "rejected_pool_entries": 0,
+    "scanned_path_literals": 0
+   },
+   "templates": [
+    {
+     "id": 1,
+     "nodes": 2,
+     "slots": 2,
+     "ops": 4,
+     "instances": 456
+    },
+    {
+     "id": 2,
+     "nodes": 3,
+     "slots": 4,
+     "ops": 8,
+     "instances": 198
+    },
+    {
+     "id": 3,
+     "nodes": 2,
+     "slots": 3,
+     "ops": 5,
+     "instances": 52
+    },
+    {
+     "id": 4,
+     "nodes": 12,
+     "slots": 10,
+     "ops": 30,
+     "instances": 39
+    },
+    {
+     "id": 5,
+     "nodes": 11,
+     "slots": 9,
+     "ops": 26,
+     "instances": 36
+    },
+    {
+     "id": 6,
+     "nodes": 14,
+     "slots": 12,
+     "ops": 35,
+     "instances": 28
+    },
+    {
+     "id": 7,
+     "nodes": 13,
+     "slots": 11,
+     "ops": 31,
+     "instances": 0
+    },
+    {
+     "id": 8,
+     "nodes": 22,
+     "slots": 19,
+     "ops": 55,
+     "instances": 14
+    },
+    {
+     "id": 9,
+     "nodes": 8,
+     "slots": 6,
+     "ops": 20,
+     "instances": 37
+    },
+    {
+     "id": 10,
+     "nodes": 4,
+     "slots": 3,
+     "ops": 10,
+     "instances": 73
+    },
+    {
+     "id": 11,
+     "nodes": 21,
+     "slots": 18,
+     "ops": 51,
+     "instances": 0
+    },
+    {
+     "id": 12,
+     "nodes": 16,
+     "slots": 15,
+     "ops": 40,
+     "instances": 16
+    },
+    {
+     "id": 13,
+     "nodes": 32,
+     "slots": 31,
+     "ops": 80,
+     "instances": 8
+    },
+    {
+     "id": 14,
+     "nodes": 31,
+     "slots": 30,
+     "ops": 76,
+     "instances": 10
+    },
+    {
+     "id": 15,
+     "nodes": 40,
+     "slots": 33,
+     "ops": 100,
+     "instances": 6
+    },
+    {
+     "id": 16,
+     "nodes": 7,
+     "slots": 5,
+     "ops": 16,
+     "instances": 13
+    }
+   ],
+   "trace": {
+    "batches": 405,
+    "records": 29145,
+    "bytes": 2473192,
+    "record_bytes": 466320
+   },
+   "plan": {
+    "attempts": 13483,
+    "screened": 1024,
+    "refuted": 0,
+    "planned_batches": 331,
+    "disabled": false
+   },
+   "matched_records": 11842,
+   "instances": 986,
+   "compact_bytes": 1376662,
+   "compact_bytes_templates_only": 2325574,
+   "compact_body_bytes": 323084,
+   "pools": {
+    "SvgPaths": {
+     "candidates": 3,
+     "candidate_units": 66,
+     "pooled": 0,
+     "pooled_units": 0
+    },
+    "Styles": {
+     "candidates": 2745,
+     "candidate_units": 57368,
+     "pooled": 2674,
+     "pooled_units": 56886
+    },
+    "Resources": {
+     "candidates": 13,
+     "candidate_units": 428318,
+     "pooled": 13,
+     "pooled_units": 428318
+    }
+   },
+   "pool_categories_alone": {
+    "SvgPaths": {
+     "compact_bytes": 2325574,
+     "saved_vs_no_pools": 0,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 3,
+       "candidate_units": 66,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Styles": {
+     "compact_bytes": 2233194,
+     "saved_vs_no_pools": 92380,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 2745,
+       "candidate_units": 57368,
+       "pooled": 2674,
+       "pooled_units": 56886
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Resources": {
+     "compact_bytes": 1469042,
+     "saved_vs_no_pools": 856532,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 13,
+       "candidate_units": 428318,
+       "pooled": 13,
+       "pooled_units": 428318
+      }
+     }
+    }
+   },
+   "repeat": 21,
+   "ns": {
+    "plain_validate": {
+     "p10": 1002212,
+     "median": 1011271,
+     "p90": 1061857
+    },
+    "planned_validate": {
+     "p10": 983589,
+     "median": 1005141,
+     "p90": 1019190
+    },
+    "planned_matching_off": {
+     "p10": 1010789,
+     "median": 1024364,
+     "p90": 1055625
+    },
+    "sender": {
+     "p10": 1715278,
+     "median": 1738795,
+     "p90": 1780439
+    },
+    "sender_no_pools": {
+     "p10": 1537275,
+     "median": 1565249,
+     "p90": 1608154
+    },
+    "receiver": {
+     "p10": 1395325,
+     "median": 1416226,
+     "p90": 1440976
+    },
+    "old_sender": {
+     "p10": 2225077,
+     "median": 2273180,
+     "p90": 2362963
+    },
+    "old_receiver": {
+     "p10": 1661639,
+     "median": 1675607,
+     "p90": 1728615
+    },
+    "sender_paths_only": {
+     "p10": 1619025,
+     "median": 1645610,
+     "p90": 1690156
+    },
+    "sender_styles_only": {
+     "p10": 1731682,
+     "median": 1751238,
+     "p90": 1793070
+    },
+    "sender_resources_only": {
+     "p10": 1546373,
+     "median": 1576625,
+     "p90": 1606570
+    }
+   }
+  },
+  {
+   "app": "workbench",
+   "module_file": "wb-b.uiir",
+   "test": "workbench-1.oxjtap",
+   "train": "workbench-2.oxjtap",
+   "module": {
+    "bytes": 760826,
+    "templates": 16,
+    "pools": {
+     "SvgPath": {
+      "entries": 0,
+      "units": 0
+     },
+     "Declaration": {
+      "entries": 41,
+      "units": 351
+     },
+     "DeclarationList": {
+      "entries": 34,
+      "units": 1129
+     },
+     "StyleSheet": {
+      "entries": 7,
+      "units": 372961
+     },
+     "FontFace": {
+      "entries": 0,
+      "units": 0
+     },
+     "Url": {
+      "entries": 0,
+      "units": 0
+     }
+    },
+    "train_blocks": 3538,
+    "rejected_templates": 0,
+    "rejected_pool_entries": 0,
+    "scanned_path_literals": 0
+   },
+   "templates": [
+    {
+     "id": 1,
+     "nodes": 2,
+     "slots": 2,
+     "ops": 4,
+     "instances": 456
+    },
+    {
+     "id": 2,
+     "nodes": 3,
+     "slots": 4,
+     "ops": 8,
+     "instances": 198
+    },
+    {
+     "id": 3,
+     "nodes": 2,
+     "slots": 3,
+     "ops": 5,
+     "instances": 52
+    },
+    {
+     "id": 4,
+     "nodes": 12,
+     "slots": 10,
+     "ops": 30,
+     "instances": 39
+    },
+    {
+     "id": 5,
+     "nodes": 11,
+     "slots": 9,
+     "ops": 26,
+     "instances": 36
+    },
+    {
+     "id": 6,
+     "nodes": 14,
+     "slots": 12,
+     "ops": 35,
+     "instances": 28
+    },
+    {
+     "id": 7,
+     "nodes": 13,
+     "slots": 11,
+     "ops": 31,
+     "instances": 0
+    },
+    {
+     "id": 8,
+     "nodes": 22,
+     "slots": 19,
+     "ops": 55,
+     "instances": 14
+    },
+    {
+     "id": 9,
+     "nodes": 8,
+     "slots": 6,
+     "ops": 20,
+     "instances": 37
+    },
+    {
+     "id": 10,
+     "nodes": 4,
+     "slots": 3,
+     "ops": 10,
+     "instances": 73
+    },
+    {
+     "id": 11,
+     "nodes": 21,
+     "slots": 18,
+     "ops": 51,
+     "instances": 0
+    },
+    {
+     "id": 12,
+     "nodes": 16,
+     "slots": 15,
+     "ops": 40,
+     "instances": 16
+    },
+    {
+     "id": 13,
+     "nodes": 32,
+     "slots": 31,
+     "ops": 80,
+     "instances": 8
+    },
+    {
+     "id": 14,
+     "nodes": 31,
+     "slots": 30,
+     "ops": 76,
+     "instances": 10
+    },
+    {
+     "id": 15,
+     "nodes": 40,
+     "slots": 33,
+     "ops": 100,
+     "instances": 6
+    },
+    {
+     "id": 16,
+     "nodes": 7,
+     "slots": 5,
+     "ops": 16,
+     "instances": 13
+    }
+   ],
+   "trace": {
+    "batches": 404,
+    "records": 29112,
+    "bytes": 2472290,
+    "record_bytes": 465792
+   },
+   "plan": {
+    "attempts": 13513,
+    "screened": 1024,
+    "refuted": 0,
+    "planned_batches": 323,
+    "disabled": false
+   },
+   "matched_records": 11842,
+   "instances": 986,
+   "compact_bytes": 1375966,
+   "compact_bytes_templates_only": 2324660,
+   "compact_body_bytes": 322552,
+   "pools": {
+    "SvgPaths": {
+     "candidates": 3,
+     "candidate_units": 66,
+     "pooled": 0,
+     "pooled_units": 0
+    },
+    "Styles": {
+     "candidates": 2741,
+     "candidate_units": 57243,
+     "pooled": 2670,
+     "pooled_units": 56761
+    },
+    "Resources": {
+     "candidates": 13,
+     "candidate_units": 428318,
+     "pooled": 13,
+     "pooled_units": 428318
+    }
+   },
+   "pool_categories_alone": {
+    "SvgPaths": {
+     "compact_bytes": 2324660,
+     "saved_vs_no_pools": 0,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 3,
+       "candidate_units": 66,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Styles": {
+     "compact_bytes": 2232498,
+     "saved_vs_no_pools": 92162,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 2741,
+       "candidate_units": 57243,
+       "pooled": 2670,
+       "pooled_units": 56761
+      },
+      "Resources": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      }
+     }
+    },
+    "Resources": {
+     "compact_bytes": 1468128,
+     "saved_vs_no_pools": 856532,
+     "pools": {
+      "SvgPaths": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Styles": {
+       "candidates": 0,
+       "candidate_units": 0,
+       "pooled": 0,
+       "pooled_units": 0
+      },
+      "Resources": {
+       "candidates": 13,
+       "candidate_units": 428318,
+       "pooled": 13,
+       "pooled_units": 428318
+      }
+     }
+    }
+   },
+   "repeat": 21,
+   "ns": {
+    "plain_validate": {
+     "p10": 1004047,
+     "median": 1020524,
+     "p90": 1058520
+    },
+    "planned_validate": {
+     "p10": 981118,
+     "median": 995149,
+     "p90": 1038863
+    },
+    "planned_matching_off": {
+     "p10": 1012095,
+     "median": 1037413,
+     "p90": 1057578
+    },
+    "sender": {
+     "p10": 1709605,
+     "median": 1754264,
+     "p90": 1810665
+    },
+    "sender_no_pools": {
+     "p10": 1542009,
+     "median": 1581218,
+     "p90": 1619371
+    },
+    "receiver": {
+     "p10": 1392885,
+     "median": 1435529,
+     "p90": 1457233
+    },
+    "old_sender": {
+     "p10": 2231941,
+     "median": 2295654,
+     "p90": 2364941
+    },
+    "old_receiver": {
+     "p10": 1665043,
+     "median": 1682893,
+     "p90": 1717394
+    },
+    "sender_paths_only": {
+     "p10": 1613255,
+     "median": 1658617,
+     "p90": 1704643
+    },
+    "sender_styles_only": {
+     "p10": 1711103,
+     "median": 1744585,
+     "p90": 1791216
+    },
+    "sender_resources_only": {
+     "p10": 1550211,
+     "median": 1587386,
+     "p90": 1623069
+    }
+   }
+  }
+ ],
+ "mirror": {
+  "result": "passed",
+  "engines": "A plain validate, B validate_compact of the sender's compact transport (all pools), C planned validate",
+  "modules": "virtual-list-800x600, excalidraw-2 and workbench-2 used modules trained on the other recording; the other three used their own",
+  "taps": [
+   {
+    "tap": "virtual-list-800x600.oxjtap",
+    "batches": 28,
+    "frames": 115,
+    "instances": 257,
+    "hit_probes": 94875,
+    "peak_elements": 456,
+    "original_bytes": 206894,
+    "compact_bytes": 84106,
+    "pooled_strings": 36,
+    "planned_matched_records": 7357
+   },
+   {
+    "tap": "virtual-list-1280x900.oxjtap",
+    "batches": 28,
+    "frames": 115,
+    "instances": 257,
+    "hit_probes": 225515,
+    "peak_elements": 456,
+    "original_bytes": 206894,
+    "compact_bytes": 84106,
+    "pooled_strings": 36,
+    "planned_matched_records": 7357
+   },
+   {
+    "tap": "excalidraw-2.oxjtap",
+    "batches": 123,
+    "frames": 736,
+    "instances": 159,
+    "hit_probes": 1287264,
+    "peak_elements": 2165,
+    "original_bytes": 1026520,
+    "compact_bytes": 332412,
+    "pooled_strings": 620,
+    "planned_matched_records": 2684
+   },
+   {
+    "tap": "excalidraw-1.oxjtap",
+    "batches": 122,
+    "frames": 742,
+    "instances": 159,
+    "hit_probes": 1297758,
+    "peak_elements": 2165,
+    "original_bytes": 1026500,
+    "compact_bytes": 332380,
+    "pooled_strings": 620,
+    "planned_matched_records": 2684
+   },
+   {
+    "tap": "workbench-2.oxjtap",
+    "batches": 405,
+    "frames": 124,
+    "instances": 986,
+    "hit_probes": 216876,
+    "peak_elements": 1405,
+    "original_bytes": 2473192,
+    "compact_bytes": 1376662,
+    "pooled_strings": 2687,
+    "planned_matched_records": 11842
+   },
+   {
+    "tap": "workbench-1.oxjtap",
+    "batches": 404,
+    "frames": 127,
+    "instances": 986,
+    "hit_probes": 222123,
+    "peak_elements": 1405,
+    "original_bytes": 2472290,
+    "compact_bytes": 1375966,
+    "pooled_strings": 2683,
+    "planned_matched_records": 11842
+   }
+  ],
+  "negative_controls": [
+   "a_tampered_instance_is_detected_at_record_and_mirror_level",
+   "a_redirected_pool_reference_is_detected_at_mirror_level"
+  ]
+ }
 }

@@ -68,6 +68,9 @@ struct State {
 pub struct BatchDecoder {
     document: NodeId,
     state: State,
+    /// UIIR planned validation, installed only by an explicit opt-in.
+    #[cfg(feature = "uiir")]
+    plan: Option<Box<crate::uiir::DocumentPlan>>,
 }
 
 impl BatchDecoder {
@@ -87,7 +90,12 @@ impl BatchDecoder {
                 },
             );
         }
-        Ok(Self { document, state })
+        Ok(Self {
+            document,
+            state,
+            #[cfg(feature = "uiir")]
+            plan: None,
+        })
     }
 
     /// Checks the complete wire batch before exposing any records. The mirror
@@ -97,6 +105,13 @@ impl BatchDecoder {
         bytes: &'bytes [u8],
     ) -> Result<DecodedBatch<'state, 'bytes>, JournalError> {
         let batch = Batch::new(bytes).map_err(JournalError::Batch)?;
+        // With a plan installed every batch takes the planned path, even
+        // after the cost guard switched matching off, so a capture always
+        // describes the batch it came with.
+        #[cfg(feature = "uiir")]
+        if self.plan.is_some() {
+            return self.validate_planned(batch);
+        }
         let mut changes = State {
             highest_atom: self.state.highest_atom,
             ..State::default()
@@ -412,11 +427,303 @@ impl<'bytes> DecodedBatch<'_, 'bytes> {
         find_atom(&self.changes, &self.decoder.state, id)
     }
 
+    /// The decoder's UIIR plan, whose capture describes this batch.
+    #[cfg(feature = "uiir")]
+    pub fn plan(&self) -> Option<&crate::uiir::DocumentPlan> {
+        self.decoder.plan.as_deref()
+    }
+
     /// Acknowledges the batch after a successful mirror application.
     pub fn commit(self) {
+        #[cfg(feature = "uiir")]
+        if let Some(plan) = self.decoder.plan.as_mut() {
+            plan.commit();
+        }
         let state = &mut self.decoder.state;
         state.atoms.extend(self.changes.atoms);
         state.highest_atom = self.changes.highest_atom;
         state.slots.extend(self.changes.slots);
+    }
+}
+
+/// A decoder's acknowledged atoms and node slots; see
+/// `BatchDecoder::snapshot`.
+#[cfg(feature = "uiir")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecoderSnapshot {
+    /// Id, raw atom kind and text.
+    pub atoms: Vec<(u32, u32, Vec<u16>)>,
+    pub highest_atom: u32,
+    /// Slot, live, generation and whether it is an HTML template element.
+    pub slots: Vec<(u32, bool, u8, bool)>,
+}
+
+/// UIIR planned validation (roadmap M6). Only a decoder with an installed
+/// plan takes these paths; [`BatchDecoder::validate`] is otherwise unchanged.
+#[cfg(feature = "uiir")]
+impl BatchDecoder {
+    /// Installs planned validation for this document. [`Self::validate`]
+    /// then returns the same result as before, but checks each template
+    /// instance it recognises with one proof instead of record by record.
+    /// The plan learns this decoder's atoms the next time it validates.
+    pub fn install_plan(&mut self, mut plan: crate::uiir::DocumentPlan) {
+        plan.reset_binding();
+        self.plan = Some(Box::new(plan));
+    }
+
+    pub fn plan(&self) -> Option<&crate::uiir::DocumentPlan> {
+        self.plan.as_deref()
+    }
+
+    pub fn plan_mut(&mut self) -> Option<&mut crate::uiir::DocumentPlan> {
+        self.plan.as_deref_mut()
+    }
+
+    pub fn take_plan(&mut self) -> Option<crate::uiir::DocumentPlan> {
+        self.plan.take().map(|plan| *plan)
+    }
+
+    /// The acknowledged state, sorted, for differential tests: two decoders
+    /// that accepted the same batches have equal snapshots.
+    pub fn snapshot(&self) -> DecoderSnapshot {
+        let mut atoms: Vec<_> = self
+            .state
+            .atoms
+            .iter()
+            .map(|(id, atom)| (*id, atom.kind as u32, atom.text.to_vec()))
+            .collect();
+        atoms.sort_unstable();
+        let mut slots: Vec<_> = self
+            .state
+            .slots
+            .iter()
+            .map(|(slot, state)| match *state {
+                Slot::Live {
+                    generation,
+                    template,
+                } => (*slot, true, generation, template),
+                Slot::Released(generation) => (*slot, false, generation, false),
+            })
+            .collect();
+        slots.sort_unstable();
+        DecoderSnapshot {
+            atoms,
+            highest_atom: self.state.highest_atom,
+            slots,
+        }
+    }
+
+    fn validate_planned<'state, 'bytes>(
+        &'state mut self,
+        batch: Batch<'bytes>,
+    ) -> Result<DecodedBatch<'state, 'bytes>, JournalError> {
+        let mut plan = self.plan.take().expect("validate checked the plan");
+        let changes = self.planned_changes(&mut plan, &batch);
+        self.plan = Some(plan);
+        Ok(DecodedBatch {
+            batch,
+            decoder: self,
+            changes: changes?,
+        })
+    }
+
+    fn planned_changes(
+        &self,
+        plan: &mut crate::uiir::DocumentPlan,
+        batch: &Batch<'_>,
+    ) -> Result<State, JournalError> {
+        plan.begin(self.atoms());
+        let mut changes = State {
+            highest_atom: self.state.highest_atom,
+            ..State::default()
+        };
+        let records = batch.records;
+        let strings = batch.strings;
+        let matching = plan.matching(records.len());
+        let mut index = 0;
+        while index < records.len() {
+            if matching
+                && plan.starts(&records[index])
+                && let Some(len) = plan.try_at(records, index, strings, |locals, outside| {
+                    self.prove(&mut changes, locals, outside)
+                })
+            {
+                index += len;
+                continue;
+            }
+            let fresh = self.planned_record(&records[index], index, strings, &mut changes)?;
+            if let Some(id) = fresh
+                && let Some(atom) = changes.atoms.get(&id)
+            {
+                plan.observe_atom(id, atom.kind, &atom.text);
+            }
+            plan.raw(index);
+            index += 1;
+        }
+        plan.finish(records.len());
+        Ok(changes)
+    }
+
+    /// Validates one record as plain validation does. Returns the id of an
+    /// atom it newly defined.
+    fn planned_record(
+        &self,
+        bytes: &[u8; RECORD_SIZE],
+        index: usize,
+        strings: StringTable<'_>,
+        changes: &mut State,
+    ) -> Result<Option<u32>, JournalError> {
+        let record =
+            Record::decode(bytes, index * RECORD_SIZE).map_err(|error| JournalError::Record {
+                index,
+                error: RecordError::Decode(error),
+            })?;
+        let fresh =
+            record.op == Opcode::DefineAtom && find_atom(changes, &self.state, record.a).is_none();
+        self.validate_record(record, strings, changes)
+            .map_err(|error| JournalError::Record { index, error })?;
+        Ok(fresh.then_some(record.a))
+    }
+
+    fn atoms(&self) -> impl Iterator<Item = (u32, AtomKind, &[u16])> {
+        self.state
+            .atoms
+            .iter()
+            .map(|(id, atom)| (*id, atom.kind, &*atom.text))
+    }
+
+    /// The per-instance proof. The structural match already showed that
+    /// every record is a template op with the template's flags, zero words,
+    /// constants and bound atoms, so plain validation would accept the
+    /// records if every outside node is live now and every local is a fresh
+    /// node id. Records each local as created, exactly as plain validation
+    /// would, or changes nothing and returns false.
+    ///
+    /// Outside nodes are checked before the locals are created. A local
+    /// cannot reuse an outside node's slot: the outside node is live, so the
+    /// creation fails, as plain validation would fail at one of the two
+    /// records in either order.
+    fn prove(&self, changes: &mut State, locals: &[(u32, bool)], outside: &[u32]) -> bool {
+        use std::collections::hash_map::Entry;
+        for &raw in outside {
+            let id = NodeId::from_raw(raw);
+            match changes
+                .slots
+                .get(&id.slot())
+                .or_else(|| self.state.slots.get(&id.slot()))
+            {
+                Some(Slot::Live { generation, .. }) if *generation == id.generation() => {}
+                _ => return false,
+            }
+        }
+        for (done, &(raw, template)) in locals.iter().enumerate() {
+            let id = NodeId::from_raw(raw);
+            let created = id.slot() != 0
+                && match changes.slots.entry(id.slot()) {
+                    Entry::Occupied(_) => false,
+                    Entry::Vacant(entry) => {
+                        let expected = match self.state.slots.get(&id.slot()) {
+                            None => Some(0),
+                            Some(Slot::Released(generation)) => generation.checked_add(1),
+                            Some(Slot::Live { .. }) => None,
+                        };
+                        expected == Some(id.generation()) && {
+                            entry.insert(Slot::Live {
+                                generation: id.generation(),
+                                template,
+                            });
+                            true
+                        }
+                    }
+                };
+            if !created {
+                for &(raw, _) in &locals[..done] {
+                    changes.slots.remove(&NodeId::from_raw(raw).slot());
+                }
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Receives a compact batch (see [`crate::uiir::encode_compact`]):
+    /// instantiates its templates into an ordinary version 1 batch in `out`
+    /// and validates it. Instances are checked with the per-instance proof;
+    /// raw runs, and any instance whose proof fails, record by record. The
+    /// result equals [`crate::uiir::expand_to_batch`] followed by
+    /// [`Self::validate`]. Needs an installed plan for the module the
+    /// sender used.
+    pub fn validate_compact<'state, 'bytes>(
+        &'state mut self,
+        compact: &[u8],
+        out: &'bytes mut Vec<u8>,
+    ) -> Result<DecodedBatch<'state, 'bytes>, crate::uiir::CompactBatchError> {
+        let Some(mut plan) = self.plan.take() else {
+            return Err(crate::uiir::CompactBatchError::NoPlan);
+        };
+        let result = self.compact_changes(&mut plan, compact, out);
+        self.plan = Some(plan);
+        let (batch, changes) = result?;
+        Ok(DecodedBatch {
+            batch,
+            decoder: self,
+            changes,
+        })
+    }
+
+    fn compact_changes<'bytes>(
+        &self,
+        plan: &mut crate::uiir::DocumentPlan,
+        compact: &[u8],
+        out: &'bytes mut Vec<u8>,
+    ) -> Result<(Batch<'bytes>, State), crate::uiir::CompactBatchError> {
+        use crate::uiir::{CompactBatchError, Segment};
+        plan.begin(self.atoms());
+        let mut segments = plan.take_matches();
+        let expanded = crate::uiir::expand_into(plan, compact, out, &mut segments);
+        let result = expanded.map_err(CompactBatchError::Compact).and_then(|()| {
+            let out: &'bytes Vec<u8> = out;
+            let batch = Batch::new(out)
+                .map_err(|error| CompactBatchError::Journal(JournalError::Batch(error)))?;
+            let mut changes = State {
+                highest_atom: self.state.highest_atom,
+                ..State::default()
+            };
+            let records = batch.records;
+            let strings = batch.strings;
+            let plain = |range: std::ops::Range<usize>, changes: &mut State| {
+                range.into_iter().try_for_each(|index| {
+                    self.planned_record(&records[index], index, strings, changes)
+                        .map(|_| ())
+                        .map_err(CompactBatchError::Journal)
+                })
+            };
+            for segment in &segments.segments {
+                match *segment {
+                    Segment::Raw { start, len } => {
+                        plain(start as usize..(start + len) as usize, &mut changes)?;
+                    }
+                    Segment::Instance {
+                        template,
+                        start,
+                        values,
+                    } => {
+                        let template = template as usize;
+                        let (width, len) = plan.template_shape(template);
+                        let values = &segments.values[values as usize..][..width];
+                        let (locals, outside) = plan.instance_nodes(template, values);
+                        let proved = self.prove(&mut changes, locals, outside);
+                        plan.note_instance(len, proved);
+                        if !proved {
+                            plain(start as usize..start as usize + len, &mut changes)?;
+                        }
+                    }
+                }
+            }
+            plan.finish(records.len());
+            Ok((batch, changes))
+        });
+        plan.put_matches(segments);
+        result
     }
 }

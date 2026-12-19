@@ -184,29 +184,47 @@ impl AtomBinding {
 
     /// Learns from one record if it defines an atom.
     pub fn observe(&mut self, record: &Record, strings: StringTable<'_>) {
-        if record.op != Opcode::DefineAtom {
+        if record.op != Opcode::DefineAtom || !self.module.wanted.contains_key(&record.c) {
             return;
         }
-        let Some(by_text) = self.module.wanted.get(&record.c) else {
-            return;
-        };
         let Some(text) = strings.get(record.b) else {
             return;
         };
         let units: Vec<u16> = text.units().collect();
-        let Some(keys) = by_text.get(units.as_slice()) else {
+        self.observe_atom(record.a, record.c, &units);
+    }
+
+    /// Learns one atom definition: id, raw [`AtomKind`] and text.
+    pub fn observe_atom(&mut self, id: u32, kind: u32, text: &[u16]) {
+        let Some(keys) = self
+            .module
+            .wanted
+            .get(&kind)
+            .and_then(|by_text| by_text.get(text))
+        else {
             return;
         };
         for &key in keys {
             let previous = self.bound[key as usize];
             let next = match previous {
-                Bound::Unbound => Bound::Id(record.a),
-                Bound::Id(id) if id == record.a => continue,
+                Bound::Unbound => Bound::Id(id),
+                Bound::Id(bound) if bound == id => continue,
                 _ => Bound::Ambiguous,
             };
             self.undo.push((key, previous));
             self.bound[key as usize] = next;
         }
+    }
+
+    /// Whether a batch's provisional bindings are waiting for
+    /// [`AtomBinding::commit`] or [`AtomBinding::rollback`].
+    pub fn is_pending(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Provisional changes since the last commit: a cheap change counter.
+    pub(crate) fn changes(&self) -> usize {
+        self.undo.len()
     }
 
     pub(crate) fn id(&self, key: u32) -> Option<u32> {
@@ -254,7 +272,14 @@ pub struct Matches {
 }
 
 impl Matches {
-    fn raw(&mut self, index: usize) {
+    pub(crate) fn clear(&mut self) {
+        self.segments.clear();
+        self.values.clear();
+        self.instances = 0;
+        self.matched_records = 0;
+    }
+
+    pub(crate) fn raw(&mut self, index: usize) {
         if let Some(Segment::Raw { start, len }) = self.segments.last_mut()
             && (*start + *len) as usize == index
         {

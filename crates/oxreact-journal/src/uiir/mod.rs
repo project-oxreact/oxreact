@@ -18,16 +18,24 @@
 mod compact;
 mod infer;
 mod matcher;
+mod plan;
+mod pools;
 mod shadow;
 
+pub(crate) use compact::expand_into;
 pub use compact::{
-    COMPACT_HEADER_SIZE, COMPACT_MAGIC, COMPACT_VERSION, CompactError, encode as encode_compact,
-    expand_to_batch, template_opcode,
+    COMPACT_HEADER_SIZE, COMPACT_MAGIC, COMPACT_VERSION, CompactBatchError, CompactError,
+    encode as encode_compact, expand_to_batch, template_opcode,
 };
 pub use infer::{InferConfig, Inference};
 pub use matcher::{
     AtomBinding, CompiledModule, Divergence as RecordDivergence, ExpandError, Expanded, Matcher,
     Matches, Segment, Word, compare, expand, string_operands,
+};
+pub use plan::{DocumentPlan, Plan, PlanConfig, PlanStats};
+pub use pools::{
+    AtomText, MIN_UNITS as POOL_MIN_UNITS, PoolCandidate, PoolCategories, PoolCounts, PoolIndex,
+    PoolScratch, PoolStats, PoolTrainer, RejectedEntry, add_pools, pool_operand, scan_svg_paths,
 };
 pub use shadow::{
     BatchOutcome, Divergence, ShadowConfig, ShadowFileError, ShadowMode, ShadowReport,

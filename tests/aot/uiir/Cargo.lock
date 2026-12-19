@@ -1431,8 +1431,10 @@ dependencies = [
  "ring",
  "roxmltree",
  "rustix",
+ "serde",
  "serde_json",
  "url",
+ "xml5ever",
 ]
 
 [[package]]
@@ -3540,6 +3542,16 @@ checksum = "200a7b806377b65f1ff9a985874332f15357c87e5dd7855f35f06dade95b8b3d"
 dependencies = [
  "brotli-decompressor",
  "bytes",
+]
+
+[[package]]
+name = "xml5ever"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73290529dc9bc6c6155bf77fdd70ce0061f98ad387586aa3104cddab29206961"
+dependencies = [
+ "log",
+ "markup5ever",
 ]
 
 [[package]]

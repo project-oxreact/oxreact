@@ -6,20 +6,24 @@
 use std::sync::{Arc, Mutex};
 
 use oxreact_journal::uiir::{
-    AtomBinding, COMPACT_HEADER_SIZE, CompactError, CompiledModule, InferConfig, Inference,
-    Matcher, ShadowConfig, ShadowMode, ShadowSession, ShadowTap, Stop, expand_to_batch,
-    initial_batches, same_records, shadow_tap_file,
+    AtomBinding, COMPACT_HEADER_SIZE, CompactBatchError, CompactError, CompiledModule,
+    DocumentPlan, InferConfig, Inference, Matcher, Plan, PlanConfig, PlanStats, PoolCandidate,
+    PoolCategories, PoolStats, PoolTrainer, ShadowConfig, ShadowMode, ShadowSession, ShadowTap,
+    Stop, add_pools, encode_compact, expand_to_batch, initial_batches, pool_operand, same_records,
+    scan_svg_paths, shadow_tap_file,
 };
 use oxreact_journal::{
     Asset, BatchDecoder, BatchWriter, JournalTap, TapBatch, TapEvent, TapFrame, TapHeader,
     TapWriter,
 };
-use oxreact_types::journal::{AtomKind, Opcode, Record, STYLE_IMPORTANT};
+use oxreact_types::journal::{AtomKind, NodeType, Opcode, Record, STYLE_IMPORTANT};
 use oxreact_types::pack::{
     BATCH_DIR_ENTRY_SIZE, BatchDirEntry, DOCUMENT_HEADER_SIZE, DOCUMENT_PATH, DocumentHeader,
     QuirksMode,
 };
-use oxreact_types::uiir::{Module, Op, OpKind, Operand, SlotKind, Template, ValidModule};
+use oxreact_types::uiir::{
+    Module, Op, OpKind, Operand, PoolCategory, PoolKind, SlotKind, Template, ValidModule,
+};
 use oxreact_types::{DocumentId, NodeId};
 
 fn s(text: &str) -> Vec<u16> {
@@ -572,7 +576,14 @@ fn malformed_compact_batches_are_rejected_without_panicking() {
     // Hand-made segments.
     let with_body = |body: &[u32]| {
         let mut out = Vec::new();
-        for word in [u32::from_le_bytes(*b"OXUC"), 1, body.len() as u32 * 4, 0, 0] {
+        for word in [
+            u32::from_le_bytes(*b"OXUC"),
+            2,
+            body.len() as u32 * 4,
+            0,
+            0,
+            0,
+        ] {
             out.extend(word.to_le_bytes());
         }
         for word in body {
@@ -801,4 +812,882 @@ fn a_recorded_tap_file_is_shadowed_in_order() {
     assert_eq!(seen, 3);
     assert_eq!((report.batches, report.instances), (3, 3));
     assert!(report.compact_bytes < report.original_bytes);
+}
+
+// ---------------------------------------------------------------------------
+// Planned validation: the decoder checks template instances with one proof.
+// Every test compares it with plain validation of the same batches.
+
+/// The row inserted into an outside list: the list is a node slot.
+fn list_row_module() -> ValidModule {
+    let mut module = row_module().into_module();
+    let template = &mut module.templates[0];
+    template.slots.push(SlotKind::Node);
+    template.ops.push(op(
+        OpKind::Insert,
+        Operand::Slot(2),
+        Operand::Local(2),
+        Operand::Zero,
+    ));
+    module.validate().unwrap()
+}
+
+const LIST_ROW_RECORDS: usize = ROW_RECORDS + 1;
+
+impl Stream {
+    fn list_row(&mut self, list: u32, label: &str) -> u32 {
+        let row = self.row(label);
+        self.rec(Opcode::Insert, list, row, 0);
+        row
+    }
+}
+
+fn planned(module: &ValidModule, config: PlanConfig) -> BatchDecoder {
+    let mut decoder = BatchDecoder::new(NodeId::NONE).unwrap();
+    decoder.install_plan(DocumentPlan::new(
+        Plan::new(CompiledModule::new(module.clone())),
+        config,
+    ));
+    decoder
+}
+
+/// Validates `batches` with a plain and a planned decoder. Each result, the
+/// accepted bytes and the acknowledged state must be the same.
+fn assert_same_as_plain(
+    module: &ValidModule,
+    batches: &[Vec<u8>],
+    config: PlanConfig,
+) -> PlanStats {
+    let mut plain = BatchDecoder::new(NodeId::NONE).unwrap();
+    let mut fast = planned(module, config);
+    for (index, bytes) in batches.iter().enumerate() {
+        match (plain.validate(bytes), fast.validate(bytes)) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!(a.record_bytes(), b.record_bytes());
+                assert!(a.records().eq(b.records()), "batch {index}");
+                a.commit();
+                b.commit();
+            }
+            (Err(a), Err(b)) => assert_eq!(a, b, "batch {index}"),
+            (a, b) => panic!(
+                "batch {index}: plain {:?}, planned {:?}",
+                a.map(|_| ()),
+                b.map(|_| ())
+            ),
+        }
+        assert_eq!(plain.snapshot(), fast.snapshot(), "batch {index}");
+    }
+    fast.plan().unwrap().stats()
+}
+
+fn list_rows(count: usize) -> Vec<Vec<u8>> {
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    stream.end();
+    for i in 0..count {
+        stream.list_row(list, &format!("label {i}"));
+    }
+    stream.finish()
+}
+
+#[test]
+fn planned_validation_proves_instances_and_equals_plain_validation() {
+    let batches = list_rows(6);
+    let stats = assert_same_as_plain(&list_row_module(), &batches, PlanConfig::default());
+    assert_eq!(stats.instances, 6);
+    assert_eq!(stats.matched_records, 6 * LIST_ROW_RECORDS as u64);
+    assert_eq!(stats.refuted, 0);
+    assert!(!stats.disabled);
+    // The row module without the list slot matches the same rows.
+    let stats = assert_same_as_plain(&row_module(), &batches, PlanConfig::default());
+    assert_eq!(stats.instances, 6);
+}
+
+#[test]
+fn every_single_bit_flip_gets_the_plain_result() {
+    let batches = list_rows(3);
+    let module = list_row_module();
+    let records = 3 * LIST_ROW_RECORDS * 16;
+    let mut refuted = 0;
+    for byte in 0..16 + records + 8 {
+        for bit in 0..8 {
+            let mut copy = batches.clone();
+            copy[1][byte] ^= 1 << bit;
+            refuted += assert_same_as_plain(&module, &copy, PlanConfig::default()).refuted;
+        }
+    }
+    assert!(refuted > 0, "some flips reach a proof and fail it");
+}
+
+#[test]
+fn a_failed_proof_falls_back_to_the_plain_error() {
+    let module = list_row_module();
+    // The outside list was released in an earlier batch.
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    stream.end();
+    stream.rec(Opcode::Release, list, 0, 0);
+    stream.end();
+    stream.list_row(list, "late");
+    let stats = assert_same_as_plain(&module, &stream.finish(), PlanConfig::default());
+    assert_eq!((stats.instances, stats.refuted), (0, 1));
+
+    // A row whose text node reuses a live node's id.
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    stream.end();
+    let span = stream.atom(AtomKind::Tag, "span");
+    let div = stream.atom(AtomKind::Tag, "div");
+    let class = stream.atom(AtomKind::Attribute, "class");
+    let testid = stream.atom(AtomKind::Attribute, "data-testid");
+    let write_row = |stream: &mut Stream, ids: [u32; 3]| {
+        let [s, t, d] = ids;
+        stream.rec(Opcode::CreateElement, s, span, 0);
+        stream
+            .writer
+            .record(Opcode::CreateText, 0, t, "x", 0u32)
+            .unwrap();
+        stream.rec(Opcode::Insert, s, t, 0);
+        stream.rec(Opcode::CreateElement, d, div, 0);
+        stream.rec(Opcode::Insert, d, s, 0);
+        stream
+            .writer
+            .record(Opcode::SetAttr, 0, d, class, "c")
+            .unwrap();
+        stream
+            .writer
+            .record(Opcode::SetAttr, 0, d, testid, "row")
+            .unwrap();
+        stream.rec(Opcode::Insert, list, d, 0);
+    };
+    let fresh = [stream.node(), stream.node(), stream.node()];
+    write_row(&mut stream, [fresh[0], list, fresh[2]]);
+    stream.end();
+    // Two locals with one id.
+    write_row(&mut stream, [fresh[0], fresh[0], fresh[2]]);
+    stream.end();
+    // A generation that skips one.
+    let next = NodeId::new(NodeId::from_raw(fresh[1]).slot(), 1)
+        .unwrap()
+        .raw();
+    write_row(&mut stream, [fresh[0], next, fresh[2]]);
+    stream.end();
+    // The same row, valid, still proves.
+    write_row(&mut stream, fresh);
+    let batches = stream.finish();
+    // The first is not even a structural match: an outside node may not be
+    // one of the instance's own locals. The others match and fail the proof.
+    for (bad, refuted) in [(1, 0), (2, 1), (3, 1)] {
+        let stats = assert_same_as_plain(
+            &module,
+            &[batches[0].clone(), batches[bad].clone()],
+            PlanConfig::default(),
+        );
+        assert_eq!(
+            (stats.instances, stats.refuted),
+            (0, refuted),
+            "batch {bad}"
+        );
+    }
+    let stats = assert_same_as_plain(
+        &module,
+        &[batches[0].clone(), batches[4].clone()],
+        PlanConfig::default(),
+    );
+    assert_eq!(stats.instances, 1);
+}
+
+#[test]
+fn a_template_element_local_keeps_its_template_flag() {
+    use Operand::*;
+    let html = "http://www.w3.org/1999/xhtml";
+    let module = Module {
+        strings: vec![s("template"), s(html), s("div"), s("class")],
+        templates: vec![Template {
+            id: 1,
+            name: oxreact_types::uiir::NO_NAME,
+            required_flags: 0,
+            nodes: 2,
+            slots: vec![SlotKind::Text],
+            ops: vec![
+                op(OpKind::CreateElement, Local(0), Atom(0), Atom(1)),
+                op(OpKind::CreateElement, Local(1), Atom(2), Zero),
+                op(OpKind::Insert, Local(1), Local(0), Zero),
+                op(OpKind::SetAttr, Local(1), Atom(3), Slot(0)),
+            ],
+        }],
+        ..Module::default()
+    }
+    .validate()
+    .unwrap();
+    for namespace in [true, false] {
+        let mut stream = Stream::new();
+        let template_tag = stream.atom(AtomKind::Tag, "template");
+        let ns = stream.atom(AtomKind::Namespace, html);
+        let div_tag = stream.atom(AtomKind::Tag, "div");
+        let class = stream.atom(AtomKind::Attribute, "class");
+        stream.end();
+        let (t, d, fragment) = (stream.node(), stream.node(), stream.node());
+        stream.rec(
+            Opcode::CreateElement,
+            t,
+            template_tag,
+            if namespace { ns } else { 0 },
+        );
+        stream.rec(Opcode::CreateElement, d, div_tag, 0);
+        stream.rec(Opcode::Insert, d, t, 0);
+        stream
+            .writer
+            .record(Opcode::SetAttr, 0, d, class, "c")
+            .unwrap();
+        // Template content names its owner, which must be an HTML template.
+        stream.rec(
+            Opcode::CreateNode,
+            fragment,
+            NodeType::DocumentFragment as u32,
+            t,
+        );
+        let stats = assert_same_as_plain(&module, &stream.finish(), PlanConfig::default());
+        // Without the namespace the template op does not match at all.
+        assert_eq!(stats.instances, u64::from(namespace));
+    }
+}
+
+#[test]
+fn an_ambiguous_atom_disables_its_templates() {
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    // "span" under a second id: the binding cannot choose.
+    stream
+        .writer
+        .record(Opcode::DefineAtom, 0, 500, "span", AtomKind::Tag as u32)
+        .unwrap();
+    stream.end();
+    stream.list_row(list, "a");
+    let stats = assert_same_as_plain(&list_row_module(), &stream.finish(), PlanConfig::default());
+    assert_eq!(stats.instances, 0);
+}
+
+#[test]
+fn the_cost_guard_switches_matching_off() {
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    let color = stream.atom(AtomKind::CssProperty, "color");
+    stream.end();
+    for i in 0..40 {
+        stream
+            .writer
+            .record(
+                Opcode::SetStyle,
+                0,
+                list,
+                color,
+                format!("#{i:06}").as_str(),
+            )
+            .unwrap();
+        stream.end();
+    }
+    stream.list_row(list, "after");
+    let config = PlanConfig {
+        probation_records: 16,
+        min_matched_percent: 50,
+        capture: false,
+    };
+    let stats = assert_same_as_plain(&list_row_module(), &stream.finish(), config);
+    assert!(stats.disabled);
+    assert_eq!(stats.instances, 0, "no matching after the guard tripped");
+}
+
+#[test]
+fn a_barrier_keeps_an_instance_from_straddling_it() {
+    let batches = list_rows(2);
+    let mut decoder = planned(&list_row_module(), PlanConfig::default());
+    decoder.validate(&batches[0]).unwrap().commit();
+    decoder.plan_mut().unwrap().set_barriers(&[3]);
+    decoder.validate(&batches[1]).unwrap().commit();
+    assert_eq!(decoder.plan().unwrap().stats().instances, 1);
+    // Barriers last one batch.
+    let more = list_rows(2);
+    let mut decoder = planned(&list_row_module(), PlanConfig::default());
+    decoder.validate(&more[0]).unwrap().commit();
+    decoder
+        .plan_mut()
+        .unwrap()
+        .set_barriers(&[LIST_ROW_RECORDS]);
+    decoder.validate(&more[1]).unwrap().commit();
+    assert_eq!(
+        decoder.plan().unwrap().stats().instances,
+        2,
+        "a barrier between rows"
+    );
+}
+
+#[test]
+fn an_uncommitted_batch_forgets_its_atoms() {
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    stream.list_row(list, "a");
+    let batches = stream.finish();
+    let module = list_row_module();
+    let mut decoder = planned(&module, PlanConfig::default());
+    drop(decoder.validate(&batches[0]).unwrap());
+    // The same atoms are new again: the binding rolled back with the batch.
+    decoder.validate(&batches[0]).unwrap().commit();
+    assert_eq!(decoder.plan().unwrap().stats().instances, 2);
+    let mut plain = BatchDecoder::new(NodeId::NONE).unwrap();
+    plain.validate(&batches[0]).unwrap().commit();
+    assert_eq!(plain.snapshot(), decoder.snapshot());
+}
+
+#[test]
+fn a_plan_installed_later_binds_the_decoders_atoms() {
+    let batches = list_rows(2);
+    let mut decoder = BatchDecoder::new(NodeId::NONE).unwrap();
+    decoder.validate(&batches[0]).unwrap().commit();
+    decoder.install_plan(DocumentPlan::new(
+        Plan::new(CompiledModule::new(list_row_module())),
+        PlanConfig::default(),
+    ));
+    decoder.validate(&batches[1]).unwrap().commit();
+    assert_eq!(decoder.plan().unwrap().stats().instances, 2);
+}
+
+/// A sender that encodes with a capturing plan, and the reference receiver:
+/// expand with a binding, then validate plainly.
+fn compact_stream(module: &ValidModule, batches: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let compiled = CompiledModule::new(module.clone());
+    let mut sender = planned(
+        module,
+        PlanConfig {
+            capture: true,
+            ..PlanConfig::default()
+        },
+    );
+    batches
+        .iter()
+        .map(|bytes| {
+            let decoded = sender.validate(bytes).unwrap();
+            let records: Vec<Record> = decoded.records().collect();
+            let compact = encode_compact(
+                &compiled,
+                &records,
+                decoded.strings(),
+                decoded.plan().unwrap().matches(),
+                &[],
+            );
+            decoded.commit();
+            compact
+        })
+        .collect()
+}
+
+/// Receives `compact` with `validate_compact` and with the reference path.
+/// Both must accept or refuse alike, with the same bytes and state.
+fn assert_receives_like_reference(
+    module: &ValidModule,
+    before: &[Vec<u8>],
+    compact: &[u8],
+) -> bool {
+    let compiled = CompiledModule::new(module.clone());
+    let mut fast = planned(module, PlanConfig::default());
+    let mut plain = BatchDecoder::new(NodeId::NONE).unwrap();
+    let mut binding = AtomBinding::new(Arc::clone(&compiled));
+    let mut buffer = Vec::new();
+    for bytes in before {
+        let previous = fast.validate_compact(bytes, &mut buffer).unwrap();
+        previous.commit();
+        let expanded = expand_to_batch(&compiled, &mut binding, bytes).unwrap();
+        binding.commit();
+        plain.validate(&expanded).unwrap().commit();
+    }
+    let reference = expand_to_batch(&compiled, &mut binding, compact);
+    let received = fast.validate_compact(compact, &mut buffer);
+    let accepted = match (received, &reference) {
+        (Ok(batch), Ok(expanded)) => {
+            let expected = plain
+                .validate(expanded)
+                .expect("the reference accepts it too");
+            assert_eq!(batch.record_bytes(), expected.record_bytes());
+            assert_eq!(batch.strings().len(), expected.strings().len());
+            batch.commit();
+            expected.commit();
+            true
+        }
+        (Err(CompactBatchError::Compact(error)), Err(expected)) => {
+            assert_eq!(error, *expected);
+            false
+        }
+        (Err(CompactBatchError::Journal(error)), Ok(expanded)) => {
+            assert_eq!(plain.validate(expanded).map(|_| ()), Err(error));
+            false
+        }
+        (received, reference) => panic!(
+            "validate_compact {:?}, reference {:?}",
+            received.map(|_| ()),
+            reference.as_ref().map(|_| ())
+        ),
+    };
+    assert_eq!(fast.snapshot(), plain.snapshot());
+    accepted
+}
+
+#[test]
+fn validate_compact_equals_expansion_then_plain_validation() {
+    let module = list_row_module();
+    let batches = list_rows(4);
+    let compact = compact_stream(&module, &batches);
+    assert!(compact[1].len() < batches[1].len());
+    assert!(assert_receives_like_reference(
+        &module,
+        &compact[..1],
+        &compact[1]
+    ));
+    // The receiver proves the instances it instantiates.
+    let mut receiver = planned(&module, PlanConfig::default());
+    let mut buffer = Vec::new();
+    for bytes in &compact {
+        let decoded = receiver.validate_compact(bytes, &mut buffer).unwrap();
+        decoded.commit();
+    }
+    let stats = receiver.plan().unwrap().stats();
+    assert_eq!((stats.instances, stats.refuted), (4, 0));
+    // The same records as the original, strings compared by text.
+    let mut plain = BatchDecoder::new(NodeId::NONE).unwrap();
+    let mut receiver = planned(&module, PlanConfig::default());
+    for (bytes, compact) in batches.iter().zip(&compact) {
+        let a = plain.validate(bytes).unwrap();
+        let b = receiver.validate_compact(compact, &mut buffer).unwrap();
+        let (ra, rb): (Vec<Record>, Vec<Record>) = (a.records().collect(), b.records().collect());
+        assert_eq!(same_records(&rb, b.strings(), &ra, a.strings()), Ok(()));
+        a.commit();
+        b.commit();
+    }
+}
+
+#[test]
+fn every_single_bit_flip_of_a_compact_batch_is_received_like_the_reference() {
+    let module = list_row_module();
+    let batches = list_rows(2);
+    let compact = compact_stream(&module, &batches);
+    let mut accepted = 0;
+    for byte in 0..compact[1].len() {
+        for bit in 0..8 {
+            let mut copy = compact[1].clone();
+            copy[byte] ^= 1 << bit;
+            accepted += usize::from(assert_receives_like_reference(
+                &module,
+                &compact[..1],
+                &copy,
+            ));
+        }
+    }
+    assert!(
+        accepted > 0,
+        "flips of node ids and texts can still validate"
+    );
+    for len in 0..compact[1].len() {
+        assert_receives_like_reference(&module, &compact[..1], &compact[1][..len]);
+    }
+}
+
+#[test]
+fn validate_compact_needs_a_plan_and_checks_pooled_strings() {
+    let module = list_row_module();
+    let batches = list_rows(1);
+    let compact = compact_stream(&module, &batches);
+    let mut buffer = Vec::new();
+    let mut decoder = BatchDecoder::new(NodeId::NONE).unwrap();
+    assert!(matches!(
+        decoder.validate_compact(&compact[0], &mut buffer),
+        Err(CompactBatchError::NoPlan)
+    ));
+
+    // A string sent by reference to a module string with the same text.
+    let compiled = CompiledModule::new(module.clone());
+    let mut sender = BatchDecoder::new(NodeId::NONE).unwrap();
+    sender.validate(&batches[0]).unwrap().commit();
+    let decoded = sender.validate(&batches[1]).unwrap();
+    let records: Vec<Record> = decoded.records().collect();
+    let strings = decoded.strings();
+    let row = (0..strings.len() as u32)
+        .find(|&i| strings.get(i).unwrap().to_string_lossy() == "row")
+        .unwrap();
+    let all_raw = oxreact_journal::uiir::Matches {
+        segments: vec![oxreact_journal::uiir::Segment::Raw {
+            start: 0,
+            len: records.len() as u32,
+        }],
+        ..Default::default()
+    };
+    let pooled = encode_compact(&compiled, &records, strings, &all_raw, &[(row, 4)]);
+    let inline = encode_compact(&compiled, &records, strings, &all_raw, &[]);
+    // Three units out, one eight-byte pair in: short strings are not worth it.
+    assert_eq!(pooled.len(), inline.len() + 8 - 2 * 3);
+    assert!(assert_receives_like_reference(
+        &module,
+        &compact[..1],
+        &pooled
+    ));
+
+    // Pooled entries must be ordered, in range and carry no inline text.
+    let count = u32::from_le_bytes(pooled[12..16].try_into().unwrap());
+    let tail = pooled.len() - 8;
+    let mut bad = pooled.clone();
+    bad[tail + 4..].copy_from_slice(&99u32.to_le_bytes());
+    let mut no_plan = planned(&module, PlanConfig::default());
+    no_plan.validate(&batches[0]).unwrap().commit();
+    assert!(matches!(
+        no_plan.validate_compact(&bad, &mut buffer),
+        Err(CompactBatchError::Compact(CompactError::Pooled(_)))
+    ));
+    let mut bad = pooled.clone();
+    bad[tail..tail + 4].copy_from_slice(&count.to_le_bytes());
+    assert!(matches!(
+        no_plan.validate_compact(&bad, &mut buffer),
+        Err(CompactBatchError::Compact(CompactError::Pooled(_)))
+    ));
+    let non_empty = (0..count)
+        .find(|&i| i != row && strings.get(i).is_some_and(|t| t.units().len() > 0))
+        .unwrap();
+    let mut bad = pooled.clone();
+    bad[tail..tail + 4].copy_from_slice(&non_empty.to_le_bytes());
+    assert!(no_plan.validate_compact(&bad, &mut buffer).is_err());
+}
+
+// Typed pools: SVG paths, styles and resources sent by reference.
+
+fn pooled_module() -> ValidModule {
+    let entry = |kind, property: Option<&str>, text: &str| PoolCandidate {
+        kind,
+        property: property.map(s),
+        text: s(text),
+    };
+    let entries = vec![
+        entry(PoolKind::SvgPath, None, "M0 0L10 10Z"),
+        entry(PoolKind::Declaration, Some("transform"), "translateY(40px)"),
+        entry(PoolKind::DeclarationList, None, "top:0px;height:19px"),
+        entry(PoolKind::Url, None, "/assets/logo.svg"),
+        entry(PoolKind::StyleSheet, None, ".row{color:red}"),
+        entry(
+            PoolKind::FontFace,
+            None,
+            r#"{"source":{"css":"url(a.woff2)"}}"#,
+        ),
+    ];
+    let (module, rejected) = add_pools(list_row_module(), &entries).unwrap();
+    assert!(rejected.is_empty(), "{rejected:?}");
+    module
+}
+
+/// A list, then one batch with pool candidates around a list row.
+fn resource_batches() -> Vec<Vec<u8>> {
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    stream.end();
+    let path_tag = stream.atom(AtomKind::Tag, "path");
+    let d = stream.atom(AtomKind::Attribute, "d");
+    let data_d = stream.atom(AtomKind::Attribute, "data-d");
+    let style = stream.atom(AtomKind::Attribute, "style");
+    let src = stream.atom(AtomKind::Attribute, "src");
+    let transform = stream.atom(AtomKind::CssProperty, "transform");
+    let left = stream.atom(AtomKind::CssProperty, "left");
+    let path = stream.node();
+    stream.rec(Opcode::CreateElement, path, path_tag, 0);
+    let w = &mut stream.writer;
+    // Pooled: a path at `d`.
+    w.record(Opcode::SetAttr, 0, path, d, "M0 0L10 10Z")
+        .unwrap();
+    // The same text at another attribute is not a path.
+    w.record(Opcode::SetAttr, 0, path, data_d, "M0 0L10 10Z")
+        .unwrap();
+    // Too short to be worth a reference.
+    w.record(Opcode::SetAttr, 0, path, d, "M1 1").unwrap();
+    // Pooled: the entry's property. Not pooled: another property.
+    w.record(Opcode::SetStyle, 0, path, transform, "translateY(40px)")
+        .unwrap();
+    w.record(Opcode::SetStyle, 0, path, left, "translateY(40px)")
+        .unwrap();
+    w.record(Opcode::SetAttr, 0, path, style, "top:0px;height:19px")
+        .unwrap();
+    w.record(Opcode::SetAttr, 0, path, src, "/assets/logo.svg")
+        .unwrap();
+    w.record(Opcode::SetAttr, 0, path, src, "/assets/other.svg")
+        .unwrap();
+    stream.rec(Opcode::Insert, list, path, 0);
+    stream.list_row(list, "label");
+    stream.end();
+    stream.finish()
+}
+
+fn pooled_session(module: &ValidModule, pools: PoolCategories) -> ShadowSession {
+    ShadowSession::new(
+        CompiledModule::new(module.clone()),
+        ShadowConfig { pools, ..compare() },
+        NodeId::NONE,
+        &[],
+    )
+    .unwrap()
+}
+
+fn shadow_all(
+    module: &ValidModule,
+    pools: PoolCategories,
+    batches: &[Vec<u8>],
+) -> (Vec<Vec<u8>>, PoolStats) {
+    let mut session = pooled_session(module, pools);
+    let compact = batches
+        .iter()
+        .map(|bytes| session.batch(bytes).expect("the shadow continues").compact)
+        .collect();
+    (compact, session.report().pools)
+}
+
+#[test]
+fn pools_send_only_typed_operands_by_reference() {
+    let module = pooled_module();
+    let batches = resource_batches();
+    let (compact, stats) = shadow_all(&module, PoolCategories::ALL, &batches);
+    let counts = |category| {
+        let c = stats.get(category);
+        (c.candidates, c.pooled)
+    };
+    assert_eq!(counts(PoolCategory::SvgPaths), (1, 1));
+    assert_eq!(counts(PoolCategory::Styles), (3, 2));
+    assert_eq!(counts(PoolCategory::Resources), (2, 1));
+    let (plain, none) = shadow_all(&module, PoolCategories::NONE, &batches);
+    assert_eq!(none, PoolStats::default());
+    let pooled_units = 11 + 16 + 19 + 16;
+    assert_eq!(
+        plain[1].len() - compact[1].len(),
+        2 * pooled_units - 8 * 4,
+        "each pooled string trades its units for an eight-byte pair"
+    );
+    // Received with validate_compact: the original records and state.
+    assert!(assert_receives_like_reference(
+        &module,
+        &compact[..1],
+        &compact[1]
+    ));
+    let mut receiver = planned(&module, PlanConfig::default());
+    let mut original = BatchDecoder::new(NodeId::NONE).unwrap();
+    let mut buffer = Vec::new();
+    for (bytes, compact) in batches.iter().zip(&compact) {
+        let a = original.validate(bytes).unwrap();
+        let b = receiver.validate_compact(compact, &mut buffer).unwrap();
+        let (ra, rb): (Vec<Record>, Vec<Record>) = (a.records().collect(), b.records().collect());
+        assert_eq!(same_records(&rb, b.strings(), &ra, a.strings()), Ok(()));
+        a.commit();
+        b.commit();
+    }
+    assert_eq!(receiver.snapshot(), original.snapshot());
+    assert_eq!(receiver.plan().unwrap().stats().instances, 1);
+}
+
+#[test]
+fn each_pool_category_can_be_switched_on_alone() {
+    let module = pooled_module();
+    let batches = resource_batches();
+    for category in [
+        PoolCategory::SvgPaths,
+        PoolCategory::Styles,
+        PoolCategory::Resources,
+    ] {
+        let (_, stats) = shadow_all(&module, PoolCategories::only(category), &batches);
+        for other in [
+            PoolCategory::SvgPaths,
+            PoolCategory::Styles,
+            PoolCategory::Resources,
+        ] {
+            assert_eq!(
+                stats.get(other).pooled > 0,
+                other == category,
+                "{category:?} alone, {other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_single_bit_flip_of_a_pooled_batch_is_received_like_the_reference() {
+    let module = pooled_module();
+    let (compact, _) = shadow_all(&module, PoolCategories::ALL, &resource_batches());
+    let mut accepted = 0;
+    for byte in 0..compact[1].len() {
+        for bit in 0..8 {
+            let mut copy = compact[1].clone();
+            copy[byte] ^= 1 << bit;
+            accepted += usize::from(assert_receives_like_reference(
+                &module,
+                &compact[..1],
+                &copy,
+            ));
+        }
+    }
+    assert!(accepted > 0);
+    for len in 0..compact[1].len() {
+        assert_receives_like_reference(&module, &compact[..1], &compact[1][..len]);
+    }
+}
+
+#[test]
+fn pool_operands_follow_the_record_kind() {
+    let record = |op| Record {
+        op,
+        flags: 0,
+        a: 1,
+        b: 2,
+        c: 3,
+    };
+    assert_eq!(
+        pool_operand(&record(Opcode::SheetInsert), None),
+        Some((2, PoolKind::StyleSheet))
+    );
+    assert_eq!(
+        pool_operand(&record(Opcode::FontFace), None),
+        Some((2, PoolKind::FontFace))
+    );
+    assert_eq!(
+        pool_operand(&record(Opcode::SetStyle), Some(&s("color"))),
+        Some((2, PoolKind::Declaration))
+    );
+    for (name, kind) in [
+        ("d", Some(PoolKind::SvgPath)),
+        ("style", Some(PoolKind::DeclarationList)),
+        ("src", Some(PoolKind::Url)),
+        ("srcset", Some(PoolKind::Url)),
+        ("href", Some(PoolKind::Url)),
+        ("poster", Some(PoolKind::Url)),
+        ("xlink:href", Some(PoolKind::Url)),
+        ("class", None),
+        ("data-d", None),
+    ] {
+        assert_eq!(
+            pool_operand(&record(Opcode::SetAttr), Some(&s(name))).map(|(_, k)| k),
+            kind,
+            "{name}"
+        );
+    }
+    // A namespaced attribute atom: namespace, NUL, qualified name.
+    let mut qualified = s("http://www.w3.org/1999/xlink");
+    qualified.push(0);
+    qualified.extend(s("xlink:href"));
+    assert_eq!(
+        pool_operand(&record(Opcode::SetAttr), Some(&qualified)).map(|(_, k)| k),
+        Some(PoolKind::Url)
+    );
+    assert_eq!(pool_operand(&record(Opcode::CreateText), None), None);
+}
+
+#[test]
+fn the_trainer_keeps_repeats_and_add_pools_rejects_bad_syntax() {
+    let mut stream = Stream::new();
+    let tag = stream.atom(AtomKind::Tag, "path");
+    let d = stream.atom(AtomKind::Attribute, "d");
+    for text in ["M0 0L5 5", "M0 0L5 5", "M9 9L1 1", "M0 0L", "M0 0L"] {
+        let node = stream.node();
+        stream.rec(Opcode::CreateElement, node, tag, 0);
+        stream
+            .writer
+            .record(Opcode::SetAttr, 0, node, d, text)
+            .unwrap();
+        stream.end();
+    }
+    let mut trainer = PoolTrainer::new();
+    let mut decoder = BatchDecoder::new(NodeId::NONE).unwrap();
+    for bytes in stream.finish() {
+        let decoded = decoder.validate(&bytes).unwrap();
+        let records: Vec<Record> = decoded.records().collect();
+        let atom = |id: u32| decoded.atom(id).map(|atom| (atom.kind, &*atom.text));
+        trainer.add_batch(&records, decoded.strings(), &atom);
+        decoded.commit();
+    }
+    trainer.add_static(PoolKind::SvgPath, &s("L1 1 2 2"), 2);
+    let candidates = trainer.candidates(|_| 2, 1 << 20, PoolCategories::ALL);
+    let texts: Vec<String> = candidates
+        .iter()
+        .map(|candidate| String::from_utf16_lossy(&candidate.text))
+        .collect();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert!(texts.contains(&"M0 0L5 5".to_owned()) && !texts.contains(&"M9 9L1 1".to_owned()));
+    assert!(
+        trainer
+            .candidates(|_| 2, 1 << 20, PoolCategories::NONE)
+            .is_empty()
+    );
+    let (module, rejected) = add_pools(list_row_module(), &candidates).unwrap();
+    assert_eq!(module.pools().len(), 1);
+    let reasons: Vec<&str> = rejected.iter().map(|entry| entry.reason).collect();
+    assert_eq!(reasons.len(), 2);
+    assert!(reasons.contains(&"path data starts with a moveto"));
+    assert!(reasons.contains(&"expected a number"));
+    // The pools survive encoding and decoding, and the templates are kept.
+    let decoded = ValidModule::decode(&module.encode()).unwrap();
+    assert_eq!(decoded, module);
+    assert_eq!(decoded.templates().len(), 1);
+}
+
+#[test]
+fn svg_path_literals_are_found_in_built_javascript() {
+    let js = r#"
+        const a = h("path", { d: "M12 2L2 7l10 5 10-5-10-5z" });
+        const b = h("path", { d: 'M0 0h24v24H0z', fill: "none" });
+        const c = `M${x} 0L10 10`;
+        const d = "Medium weight";
+        const e = "M10 10";
+        const f = "M1 2 3";
+        const g = `M4 4L8 8Z`;
+        const h = "M5 5L6 6" + 'it\'s';
+    "#;
+    let found: Vec<String> = scan_svg_paths(js)
+        .iter()
+        .map(|units| String::from_utf16_lossy(units))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "M0 0h24v24H0z",
+            "M12 2L2 7l10 5 10-5-10-5z",
+            "M4 4L8 8Z",
+            "M5 5L6 6"
+        ]
+    );
+}
+
+#[test]
+fn rows_after_atoms_defined_in_the_same_batch_are_planned() {
+    // The dispatch tables follow the binding inside one batch.
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    for i in 0..3 {
+        stream.list_row(list, &format!("label {i}"));
+    }
+    stream.end();
+    let stats = assert_same_as_plain(&list_row_module(), &stream.finish(), PlanConfig::default());
+    assert_eq!((stats.instances, stats.screened, stats.refuted), (3, 3, 0));
+}
+
+#[test]
+fn a_receiver_plans_plain_batches_after_compact_ones() {
+    // Atoms learned while instantiating a compact batch reach the dispatch
+    // tables of a later plain batch on the same decoder.
+    let module = list_row_module();
+    let batches = list_rows(3);
+    let compact = compact_stream(&module, &batches);
+    let mut decoder = planned(&module, PlanConfig::default());
+    let mut buffer = Vec::new();
+    decoder
+        .validate_compact(&compact[0], &mut buffer)
+        .unwrap()
+        .commit();
+    // The second batch holds the three rows.
+    decoder.validate(&batches[1]).unwrap().commit();
+    assert_eq!(decoder.plan().unwrap().stats().instances, 3);
 }
