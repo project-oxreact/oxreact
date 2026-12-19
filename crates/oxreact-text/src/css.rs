@@ -466,10 +466,6 @@ pub fn style(
 
     // Convert Bold/Italic
     let font_weight = self::font_weight(font_styles.font_weight);
-    #[cfg(target_os = "windows")]
-    let font_weight = if font_weight.value() == 500.0 && std::env::var_os("OXREACT_WIN_MEDIUM").is_some() {
-        parley::FontWeight::new(600.0)
-    } else { font_weight };
     let font_style = self::font_style(font_styles.font_style);
     let font_width = self::font_width(font_styles.font_width);
     let font_variations = self::font_variations(font_styles, font_size);

@@ -74,6 +74,7 @@ jobs:
           node scripts/with-timeout.mjs 600 node node_modules/playwright-core/cli.js install chromium
           export OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs --path)
           node scripts/with-timeout.mjs 800 bash scripts/aot/win-apps/probe.sh
+
       - name: Remove temporary Windows software adapter registration
         if: ${{ always() && runner.os == 'Windows' && env.OXREACT_REGISTERED_ICD != '' }}
         shell: pwsh
@@ -90,3 +91,8 @@ jobs:
             target/win-apps/**/*.txt
             target/win-apps/**/*.log
             target/win-apps/**/*.status
+
+      - name: Test production text selection on Windows
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: node scripts/with-timeout.mjs 1800 cargo test --locked --profile dist -p oxreact-text --lib

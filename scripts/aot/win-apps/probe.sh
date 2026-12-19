@@ -12,32 +12,28 @@ test -x "$OXREACT_COMPACT_BIN"
 work=$(mktemp -d target/shadcn-probe-XXXXXX)
 out=${1:-target/win-apps}
 failed=0
-for variant in control medium; do
-  if [ "$variant" = control ]; then unset OXREACT_WIN_MEDIUM; else export OXREACT_WIN_MEDIUM=1; fi
-  node scripts/with-timeout.mjs 120 node scripts/aot/win-apps/geometry.mjs "$out/$variant/geometry.json" || failed=1
-  for app in shadcn virtual-list; do
-  mode="$variant/$app"
-  dir="$PWD/$work/$mode"
+node scripts/with-timeout.mjs 120 node scripts/aot/win-apps/geometry.mjs "$out/geometry.json" || failed=1
+for app in shadcn virtual-list workbench; do
+  dir="$PWD/$work/$app"
   export OXREACT_AOT_DIR="$dir/aot-cache"
-  mkdir -p "$OXREACT_AOT_DIR" "$out/$mode"
+  mkdir -p "$OXREACT_AOT_DIR" "$out/$app"
   result=0
   node scripts/with-timeout.mjs 180 node scripts/aot/matrix-lanes.mjs --worker compare-app --app "$app" \
     --oxreact-bin "$OXREACT_BIN" --runtime compact --gpu-adapter auto \
-    --artifacts "$dir" --out "$dir/result.json" >"$out/$mode/worker.log" 2>&1 || result=$?
-  echo "$mode worker exit $result"
-  echo "$result" > "$out/$mode/worker.status"
-  tail -10 "$out/$mode/worker.log" | cut -c1-200
+    --artifacts "$dir" --out "$dir/result.json" >"$out/$app/worker.log" 2>&1 || result=$?
+  echo "$app worker exit $result"
+  echo "$result" > "$out/$app/worker.status"
+  tail -10 "$out/$app/worker.log" | cut -c1-200
   for entry in build/expected-headless actual/headless diff/headless; do
     if [ -d "$dir/$entry" ]; then
-      mkdir -p "$out/$mode/$entry"
-      cp "$dir/$entry/"*.png "$out/$mode/$entry/"
+      mkdir -p "$out/$app/$entry"
+      cp "$dir/$entry/"*.png "$out/$app/$entry/"
     fi
   done
   if [ -s "$dir/result.json" ]; then
-    cp "$dir/result.json" "$out/$mode/result.json"
+    cp "$dir/result.json" "$out/$app/result.json"
     node -e 'const r=require(process.argv[1]);console.log(r.pass, r.checkpointsPassed, r.screenshots.map(s=>s.diffPixels), r.error)' "$dir/result.json"
   else failed=1; fi
   if [ "$result" -ne 0 ]; then failed=1; fi
-  done
 done
 exit "$failed"
