@@ -394,6 +394,36 @@ and signing reports. Keep feature claims in `features.json` or
 `feature-claims.json` at the run root and reports in `features/`. Explicit
 file options supplement the current directory only.
 
+### Checking distribution size without timing data
+
+The command above can verify `size` before any hardware benchmarks arrive.
+Use all three platform directories in one run. The evaluator reads each
+original `evidence.json`, `installation.json` and `apps/fixtures.json` with
+the desktop size checker. Use the following command for a detailed breakdown.
+
+```sh
+node scripts/aot/desktop-size.mjs --evidence-dir target/aot-release \
+  --explain-missing --out target/aot-release/desktop-size.json
+```
+
+The release gate recomputes the comparison from the inputs. All 54
+measurements must validate, covering six apps in variants A, B and C
+on Linux, macOS and Windows. They must bind to the same paired build
+reports, revision and runtime templates. The release check requires the
+lockfiles to match the checkout byte for byte. The standalone comparison
+also understands older Windows line endings.
+
+For each app on each platform, C must be smaller than A both on disk and
+by the compressed download estimate. Installed bytes include the macOS
+split pack and ancillary files such as `Info.plist`. The estimate uses
+raw DEFLATE level 1 on individual files and excludes installer overhead.
+Historical executable-only reports cannot establish this result.
+
+A passing size comparison covers absent benchmark files for size alone.
+Any supplied benchmark must still pass its own binding and size checks.
+Timing, compatibility, installation, signing and the two-run requirement
+remain independent. Missing timing reports block promotion.
+
 ### Checking two consecutive runs
 
 Collect two consecutive full workflow dispatches from the same revision.
@@ -461,7 +491,7 @@ observations. Preserve the original artifacts and their provenance.
 | `matrix-negatives` | Same matrix: `negatives` lane passing and every AOT corruption negative executed against the live compact runtime. |
 | `performance` | Paired benchmark report (`schemaVersion: 1`, baseline variant A V8 vs compact variant) bound to a required platform and the release artifact runtime digests: global variant/pairing/validity/environment/binding failures propagate to every benchmark criterion, and all absolute budget entries (`startup`, `typing`, `pan`, `memoryWarm`, `packedSize`) must pass independently. A failing relative or size domain does not mark performance failed. |
 | `relative-changes` | Same benchmark report evaluated independently of the aggregate `gates.verdict`: paired `startupCold`, `startupWarm`, `typingP95`, `panOnTime`, `memoryWarm` relative entries pass; `fail` fails, while `inconclusive`/missing entries block pending rerun. Incomplete or invalid benchmark binding blocks/fails all benchmark criteria globally. |
-| `size` | Same benchmark report's size domain evaluated independently of absolute performance and relative failures: `gates.size.status: "pass"`, `wholeSmaller: true`, and the required `counter`, `virtual-list` and `excalidraw` complete distributions smaller than baseline (all reported fixture distributions are counted and noted, including the six-fixture hardware run). Unrelated performance/relative failures leave a passing size domain `pass`; incomplete/invalid binding blocks/fails it globally. `sizeObjective50Met` reflects `met50PctRuntimeObjective` separately. |
+| `size` | Complete three-platform distribution measurements as described above or paired benchmark size gates for every required platform. Each supplied benchmark requires `gates.size.status` of `pass`, `wholeSmaller` true and smaller counter, virtual-list and Excalidraw distributions. An unrelated timing failure leaves the size result intact. |
 | `safety-and-portability` | Smoke negatives, rollback rehearsal, matrix negatives, and at least one platform smoke run with `gpuAdapter: "software"`. Malformed artifact rejection, clean shutdown, software GPU fallback and previous-version recovery are required. |
 | `signed-artifacts` | A production signing report (`oxreact-aot-release-signing/1`) with `production: true`, `signed: true`, `verified: true`, `ephemeral` not true, and a verified ML-DSA-65 signature plus SHA-256 for every required platform. Missing => blocked. |
 | `feature-<id>` | For each claimed feature (`--claim` or `features.json` / `feature-claims.json` claims list), a report with schema `oxreact-aot-feature-evidence/1`, matching `feature`, `ok: true`, and any `criteria` all passing. Unknown claims fail closed. Unclaimed features are reported `not-claimed`. |
@@ -501,9 +531,9 @@ reports separately. Each run needs the following evidence.
   then place `report.json` as `benchmark.json` for each required platform. The
   report must identify the platform and bind its baseline/candidate runtime
   digests to the platform release evidence (`releaseBinding` when present must
-  be bound with no errors). Counter, virtual-list and Excalidraw size deltas
-  must be present under `gates.size.fixtures` for the size criterion; the 50%
-  stripped runtime objective is reported separately.
+  be bound with no errors). Include counter, virtual-list and Excalidraw size
+  deltas under `gates.size.fixtures`. When combining benchmark and measured
+  desktop results, use candidate variant C for both.
 - **Accessibility/input**: provide a passing `accessibility.json` report
   (`{ "ok": true, ... }`, `status: "passing"`, `verdict: "pass"`), an
   `accessibility` field on the matrix report, or a passing attached-report
@@ -532,10 +562,9 @@ reports separately. Each run needs the following evidence.
   for every required platform; the gate also checks their runtime/platform
   binding, required audit evidence layers, smoke/rollback input digests and all
   required signing/tamper cases before allowing promotion.
-- The benchmark harness reports counter/virtual-list fixture size deltas from
-  ingested ledgers; if they are absent the `size` criterion stays blocked. The
-  50% stripped runtime objective is reported separately and does not block
-  promotion by itself.
+- Scoped platform diagnostics still need the paired benchmark for size.
+  The 50% stripped runtime objective is reported separately and does not
+  block promotion by itself.
 - Screenshot smoke checks need a usable GPU adapter. On Linux CI the workflow
   installs Mesa Lavapipe and sets `OXREACT_GPU_ADAPTER=software`; on a machine
   without a compatible Vulkan driver the reference screenshot fails truthfully
