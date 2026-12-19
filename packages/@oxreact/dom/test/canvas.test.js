@@ -2,6 +2,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import v8 from "node:v8";
+import vm from "node:vm";
 
 import { bootstrapDocument, createDocument, dispatchCanvasLost, flushDocument, hasPendingRecords, installCanvas, installDOM } from "../dist/index.js";
 import { Journal, Opcode } from "../dist/journal.js";
@@ -470,4 +472,53 @@ test("a lost bitmap notifies only its owning canvas", () => {
   dispatchCanvasLost(document, target);
   dispatchCanvasLost(document, 0);
   assert.deepEqual(events, [[canvas, true, true]]);
+});
+
+test("a detached drawImage source survives submission then releases exactly once", async () => {
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc");
+  const collect = async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    gc();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  const { document, context, submissions, journalRecords } = setup(true);
+  const source = (() => {
+    const c = document.createElement("canvas");
+    c.getContext("2d").fillRect(0, 0, 2, 2);
+    context.drawImage(c, 0, 0);
+    return new WeakRef(c);
+  })();
+  await collect();
+  assert.ok(source.deref(), "the journal owns the source until acknowledgement");
+  flushDocument(document);
+  assert.equal(submissions.length, 2);
+  const [from, to] = submissions.map(s => s.owner);
+  await collect();
+  await collect();
+  assert.equal(source.deref(), undefined);
+  context.fillRect(1, 1, 2, 2);
+  flushDocument(document);
+  assert.equal(submissions.at(-1).owner, to);
+  const releases = () => journalRecords.filter(([op]) => op === Opcode.Release).map(([, id]) => id);
+  assert.deepEqual(releases(), [from]);
+
+  // Demotion unregisters the old generation. Adoption installs a fresh
+  // registration even when the journal immediately recycles that slot.
+  const inert = document.implementation.createHTMLDocument();
+  const moved = document.createElement("canvas");
+  inert.adoptNode(moved);
+  flushDocument(document);
+  const old = releases().at(-1);
+  assert.notEqual(old, from);
+  document.adoptNode(moved);
+  flushDocument(document);
+  const next = journalRecords.findLast(([op]) => op === Opcode.CreateElement)[1];
+  assert.equal(next, old + 0x01000000);
+  await collect();
+  flushDocument(document);
+  assert.deepEqual(releases(), [from, old]);
+  assert.equal(moved.ownerDocument, document);
+  assert.equal(context.canvas.ownerDocument, document);
 });

@@ -129,6 +129,9 @@ test("evaluateReproducibility validates M0 two-run reproducibility and catches d
   const run1 = {
     startupColdMedianMs: 120,
     startupWarmMedianMs: 88,
+    interactionColdMedianMs: 820,
+    interactionWarmMedianMs: 345,
+    memoryColdMedianPeakBytes: 440 * 1024 * 1024,
     memoryWarmMedianPeakBytes: 310 * 1024 * 1024,
     typingExcalidrawP95Ms: 31.5,
     panMedianOnTimeRatio: 1.0,
@@ -136,6 +139,9 @@ test("evaluateReproducibility validates M0 two-run reproducibility and catches d
   const run2Good = {
     startupColdMedianMs: 124,
     startupWarmMedianMs: 90,
+    interactionColdMedianMs: 820,
+    interactionWarmMedianMs: 345,
+    memoryColdMedianPeakBytes: 440 * 1024 * 1024,
     memoryWarmMedianPeakBytes: 314 * 1024 * 1024,
     typingExcalidrawP95Ms: 32.8,
     panMedianOnTimeRatio: 0.9967,

@@ -135,7 +135,7 @@ impl Trace {
     }
 
     fn play(&mut self, steps: Vec<Step>, screenshot: Option<&Path>) -> Result<Vec<Value>> {
-        self.frame()?;
+        self.advance()?;
         let mut results = Vec::with_capacity(steps.len());
         for (index, step) in steps.into_iter().enumerate() {
             results.push(
@@ -149,19 +149,44 @@ impl Trace {
         Ok(results)
     }
 
-    fn frame(&mut self) -> Result<()> {
+    /// Intermediate ticks still commit paint, hit testing, scroll echoes and
+    /// ordered canvas updates. No surface consumes their final composite.
+    fn advance(&mut self) -> Result<()> {
         let viewport = self.document.commit()?;
         {
             let mut renderer = self.gpu.borrow_mut();
+            let before = renderer.as_ref().map(StaticRenderer::applied_resources);
             self.scene.adopt(viewport, renderer.as_mut())?;
-            // Submit every GPU-backed frame before acknowledging presentation.
-            // The renderer retires the previous submission here. Adopting
-            // canvas updates alone leaves them pending until a screenshot.
-            if let Some(gpu) = renderer.as_mut() {
-                gpu.render_cached(self.scene.current()?).map_err(message)?;
+            if let Some(gpu) = renderer.as_mut()
+                && Some(gpu.applied_resources()) != before
+            {
+                gpu.checkpoint_resources().map_err(message)?;
             }
         }
         self.document.sync_scroll(&self.scene.presented())
+    }
+
+    fn next_frame(&self) -> Option<Instant> {
+        let animation = self.scene.animating.then(|| Instant::now() + PERIOD);
+        self.document
+            .next_frame()
+            .into_iter()
+            .chain(animation)
+            .min()
+    }
+
+    fn frame(&mut self) -> Result<()> {
+        self.advance()?;
+        self.present()
+    }
+
+    /// An explicit presentation is a GPU completion barrier. No pixel
+    /// transfer is needed until the controller requests a screenshot.
+    fn present(&self) -> Result<()> {
+        let mut renderer = self.gpu.borrow_mut();
+        let gpu = renderer.as_mut().ok_or("missing GPU")?;
+        gpu.render_cached(self.scene.current()?).map_err(message)?;
+        gpu.wait_for_frame().map_err(message)
     }
 
     fn eval(&self, expression: &str) -> Result<Value> {
@@ -202,7 +227,7 @@ impl Trace {
                     self.document
                         .input
                         .move_to(&self.document.doc, Point { x, y })?;
-                    self.frame()?;
+                    self.advance()?;
                 }
                 self.document.input.release(&self.document.doc)?;
             }
@@ -218,7 +243,7 @@ impl Trace {
                 )?;
                 // Deliver the newly presented offsets before the document's
                 // next layout. A virtualizer may replace all of its rows.
-                self.frame()?;
+                self.advance()?;
             }
             Step::Resize([width, height]) => {
                 let scale = self.document.doc.bridge().tick().viewport.scale;
@@ -226,14 +251,9 @@ impl Trace {
             }
             Step::Wait(ms) => {
                 let until = Instant::now() + Duration::from_millis(ms.into());
-                while let Some(when) = self
-                    .document
-                    .next_frame()
-                    .or_else(|| self.scene.animating.then(|| Instant::now() + PERIOD))
-                    .filter(|when| *when < until)
-                {
+                while let Some(when) = self.next_frame().filter(|when| *when < until) {
                     thread::sleep(when.saturating_duration_since(Instant::now()));
-                    self.frame()?;
+                    self.advance()?;
                 }
                 thread::sleep(until.saturating_duration_since(Instant::now()));
             }
@@ -246,7 +266,7 @@ impl Trace {
             }
             Step::A11y(false) => return Err("expected { \"a11y\": true }".into()),
         }
-        self.frame()?;
+        self.advance()?;
         Ok(result)
     }
 
@@ -259,7 +279,14 @@ impl Trace {
         let frame = self.scene.current()?;
         let mut renderer = self.gpu.borrow_mut();
         let gpu = renderer.as_mut().ok_or("missing readback renderer")?;
-        let pixels = gpu.render_rgba(frame).map_err(message)?;
+        // Preserve the full-scene screenshot path. Isolated effects always
+        // use a full target, which can be shared with the last presentation.
+        let pixels = if frame.frame.property_trees.effects.len() == 1 {
+            gpu.render_rgba(frame)
+        } else {
+            gpu.render_cached_rgba(frame)
+        }
+        .map_err(message)?;
         let [width, height] = frame.viewport.device;
         let mut encoder = png::Encoder::new(file, width, height);
         encoder.set_color(png::ColorType::Rgba);
@@ -360,6 +387,79 @@ mod tests {
                     trace.gpu.borrow().as_ref().unwrap().tile_stats().reused,
                     rasterized
                 );
+                trace.document.finish(Ok(()))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a GPU or software adapter"]
+    fn intermediate_drag_and_animation_ticks_do_not_submit_unobserved_effect_scenes() {
+        thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                let mut trace = Trace::open(
+                    Arc::new(appended(
+                        r#"<!doctype html>
+              <style>body{margin:0}div{background:red;width:100px;height:80px;opacity:.7}</style>
+              <div></div><script>
+              const box = document.querySelector("div");
+              let moves = 0, frames = 0;
+              box.onpointerdown = event => box.setPointerCapture(event.pointerId);
+              box.onpointermove = e => {
+                if (e.buttons) {
+                  ++moves;
+                  requestAnimationFrame(() => {
+                    ++frames;
+                    box.style.background = "blue";
+                  });
+                }
+              };
+              </script>"#,
+                    )),
+                    Size::new(160, 120, 1.)?,
+                    AdapterPreference::Auto,
+                    true,
+                )?;
+                trace.advance()?;
+                assert!(trace.scene.current()?.frame.property_trees.effects.len() > 1);
+                let uploads = oxreact_gpu::UploadScope::begin();
+                trace.step(Step::Drag(vec![
+                    [10., 10.],
+                    [50., 10.],
+                    [120., 20.],
+                    [140., 80.],
+                ]))?;
+                assert_eq!(trace.eval("[moves,frames]")?, json!([3, 3]));
+                assert_eq!(
+                    uploads.finish().count,
+                    0,
+                    "intermediate composites issued GPU draws"
+                );
+                let uploads = oxreact_gpu::UploadScope::begin();
+                trace.present()?;
+                assert!(
+                    uploads.finish().count > 0,
+                    "explicit presentation did not render"
+                );
+                let uploads = oxreact_gpu::UploadScope::begin();
+                let mut png = vec![];
+                trace.png(&mut png)?;
+                assert_eq!(
+                    uploads.finish().count,
+                    0,
+                    "screenshot redrew the same effect frame"
+                );
+                let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+                    .read_info()
+                    .unwrap();
+                let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+                reader.next_frame(&mut pixels).unwrap();
+                let offset = (160 * 5 + 5) * 4;
+                assert!(pixels[offset + 2] > pixels[offset]);
                 trace.document.finish(Ok(()))
             })
             .unwrap()

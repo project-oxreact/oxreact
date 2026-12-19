@@ -12,7 +12,7 @@ use oxreact_types::{
     render::{ResourceSender, ResourceSeq},
 };
 
-use crate::control::REQUEST_TIMEOUT;
+use crate::control::ReplyBudget;
 
 #[derive(Debug)]
 pub(crate) struct ReadCanvas {
@@ -63,18 +63,23 @@ pub(crate) struct Backend {
     resources: ResourceSender,
     pending: std::sync::Arc<PendingCanvasRequests>,
     send: std::sync::Arc<dyn Fn(ReadCanvas) -> bool + Send + Sync>,
+    /// Bounds each readback; the renderer raises it on a software adapter,
+    /// whose frames can hold the render thread longer than the fixed bound.
+    budget: ReplyBudget,
 }
 
 impl Backend {
     pub fn new(
         resources: ResourceSender,
         pending: std::sync::Arc<PendingCanvasRequests>,
+        budget: ReplyBudget,
         send: impl Fn(ReadCanvas) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self {
             resources,
             pending,
             send: std::sync::Arc::new(send),
+            budget,
         }
     }
 
@@ -83,6 +88,7 @@ impl Backend {
             resources,
             pending: self.pending.clone(),
             send: self.send.clone(),
+            budget: self.budget.clone(),
         }
     }
 
@@ -104,9 +110,16 @@ impl Backend {
             self.pending.complete(request_id);
             return Err("canvas render thread closed".into());
         }
-        let result = response
-            .recv_timeout(REQUEST_TIMEOUT)
-            .map_err(|error| format!("canvas readback: {error}"));
+        // Shutdown answers every pending readback (`fail_all`), so a long
+        // software budget never holds a closing document.
+        let limit = self.budget.readback();
+        let result = response.recv_timeout(limit).map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => format!(
+                "canvas readback timed out after {} s",
+                limit.as_secs_f64().ceil()
+            ),
+            mpsc::RecvTimeoutError::Disconnected => "canvas render thread closed".to_owned(),
+        });
         self.pending.complete(request_id);
         result?
     }
@@ -137,6 +150,74 @@ impl oxreact_js::CanvasBackend for Backend {
 mod tests {
     use super::*;
     use image::ImageFormat;
+
+    fn backend(
+        budget: ReplyBudget,
+        pending: std::sync::Arc<PendingCanvasRequests>,
+        send: impl Fn(ReadCanvas) -> bool + Send + Sync + 'static,
+    ) -> Backend {
+        Backend::new(
+            oxreact_types::render::resource_channel().0,
+            pending,
+            budget,
+            send,
+        )
+    }
+
+    #[test]
+    fn a_readback_slower_than_a_poll_arrives_and_a_raised_budget_reaches_every_document() {
+        let budget = ReplyBudget::default();
+        let backend = backend(budget.clone(), Default::default(), |request| {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let _ = request.reply.send(Ok(CanvasPixels {
+                    size: [1, 1],
+                    rgba: vec![1, 2, 3, 4],
+                }));
+            });
+            true
+        });
+        let child = backend.for_document(oxreact_types::render::resource_channel().0);
+        assert_eq!(
+            child.capture(NodeId::from_raw(1), None).unwrap().rgba,
+            [1, 2, 3, 4]
+        );
+        assert_eq!(child.budget.readback(), crate::control::REQUEST_TIMEOUT);
+        budget.allow_frames_of(std::time::Duration::from_secs(45));
+        assert_eq!(child.budget.readback(), std::time::Duration::from_secs(57));
+    }
+
+    #[test]
+    fn shutdown_cancels_a_readback_waiting_on_a_software_budget() {
+        let budget = ReplyBudget::default();
+        budget.allow_frames_of(std::time::Duration::from_secs(120));
+        let pending = std::sync::Arc::new(PendingCanvasRequests::default());
+        let held = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let holding = std::sync::Arc::clone(&held);
+        let backend = backend(budget, std::sync::Arc::clone(&pending), move |request| {
+            holding.lock().unwrap().push(request);
+            true
+        });
+        let started = std::time::Instant::now();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            pending.fail_all();
+        });
+        let error = backend.capture(NodeId::from_raw(1), None).unwrap_err();
+        stopper.join().unwrap();
+        assert_eq!(error, "document is shutting down");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(held.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_closed_render_thread_fails_the_readback_at_once() {
+        let backend = backend(ReplyBudget::default(), Default::default(), |_| false);
+        assert_eq!(
+            backend.capture(NodeId::from_raw(1), None).unwrap_err(),
+            "canvas render thread closed"
+        );
+    }
 
     #[test]
     fn shutdown_fails_every_pending_canvas_reply() {

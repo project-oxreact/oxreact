@@ -165,7 +165,7 @@ for (const message of recording.input) {
       id: ++id, type: `pointer${message.kind}`, target, related: 0, time, cancelable: message.kind !== "move",
       fields: {
         pointerType: "mouse", pointerId: 1, isPrimary: true, button: message.button, buttons: message.buttons,
-        x: message.x, y: message.y, pressure: message.buttons === 0 ? 0 : 0.5, samples: [], boundaryUpdate: false,
+        x: message.x, y: message.y, pressure: message.buttons === 0 ? 0 : 0.5, samples: [], boundaryUpdate: message.boundary === true,
         ...modifiers(),
       },
     });

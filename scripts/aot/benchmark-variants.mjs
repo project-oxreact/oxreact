@@ -703,6 +703,8 @@ export function inspectArtifact({
     runtimeHooksPolicy,
     embeddedRuntimeBinding,
     packPath: packPath ? path.resolve(packPath) : launchable?.bundlePackPath ?? null,
+    externalPackSha256: effectivePackTarget && effectivePackTarget !== resolvedBinary && packInfo.found
+      ? sha256File(effectivePackTarget) : null,
     packBytes,
     helpers,
     helperBytes,

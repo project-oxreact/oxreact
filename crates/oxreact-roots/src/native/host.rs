@@ -356,6 +356,16 @@ impl<'p> RootHost<'p> {
         self.task(|ua, host| ua.pointer(host, kind, hit, button, buttons))
     }
 
+    /// A boundary update for a stationary pointer whose hit changed after a
+    /// presentation (see `Ua::boundary`).
+    pub fn boundary(&mut self, hit: Option<NodeId>) -> Result<(), String> {
+        let hit = hit.map(NodeId::raw).filter(|h| *h != 0);
+        self.task(|ua, host| {
+            ua.boundary(host, hit);
+            Ok(())
+        })
+    }
+
     pub fn key(&mut self, down: bool, key: &str, modifiers: Modifiers) -> Result<(), String> {
         self.task(|ua, host| ua.key(host, down, key, modifiers))
     }

@@ -17,6 +17,8 @@ import { chromiumVersion, findChromiumPath, pinnedChromium } from "../../../../s
 import { ChromiumDriver } from "../../../compat/src/chromium-driver.mjs";
 import { OxreactDriver } from "../../../compat/src/oxreact-driver.mjs";
 import { FIXTURE_SPECS } from "./fixtures.mjs";
+import { chromiumFonts, prepareFixtureFonts } from "./fonts.mjs";
+import { observeChromiumInput } from "./presentation.mjs";
 import {
   validateCompactDescriptor,
   validateCompactTraceOutput,
@@ -153,6 +155,10 @@ export function collectEnvironment() {
     arch: process.arch,
     cpus: os.cpus().length,
     chromium: chromiumInfo,
+    visibleScrollbars: process.env.OXREACT_VISIBLE_SCROLLBARS !== "0",
+    fontconfig: process.env.FONTCONFIG_FILE
+      ? { path: process.env.FONTCONFIG_FILE, sha256: fs.existsSync(process.env.FONTCONFIG_FILE) ? sha256File(process.env.FONTCONFIG_FILE) : null }
+      : null,
   };
 }
 
@@ -289,6 +295,7 @@ export function buildAndPackFixture(
     throw new Error(`Vite build did not produce ${path.join(distDir, "index.html")}`);
   }
 
+  const fonts = prepareFixtureFonts(spec, distDir);
   const packStart = performance.now();
   execFileSync(
     oxreactInfo.path,
@@ -307,6 +314,7 @@ export function buildAndPackFixture(
     fixtureId,
     sourceDir: spec.sourceDir,
     distDir,
+    fonts,
     pack: packInfo,
     timings: { viteBuildMs, packMs },
   };
@@ -421,6 +429,7 @@ export function inspectPackFile(packPath, { oxreactBin = defaultOxreactBin(), ti
     scriptsCount: inspection.document?.scripts?.length ?? null,
     bytecodeManifest,
     uiirEntries,
+    fontAssets: entryPaths.filter((name) => /\.(?:woff2?|ttf|otf)$|\/OFL-Liberation\.txt$/i.test(name)),
   };
 }
 
@@ -483,6 +492,9 @@ export async function runChromiumTrace({
   let firstPresentMs = null;
   let consoleErrors = [];
   let pageErrors = [];
+  let renderedFonts = {};
+  let pendingPresentation = null;
+  // These are observed animation-frame callbacks, not compositor frame IDs.
   let chromiumFrameCounter = 0;
 
   const ensureCdp = async () => {
@@ -499,6 +511,7 @@ export async function runChromiumTrace({
     await driver.waitForIdle(2);
     chromiumFrameCounter += 2;
     firstPresentMs = roundMs(performance.now() - startedAt);
+    renderedFonts = await chromiumFonts(await ensureCdp());
 
     for (let i = 0; i < annotatedSteps.length; i++) {
       const meta = annotatedSteps[i];
@@ -510,16 +523,29 @@ export async function runChromiumTrace({
       if (kind === "eval") {
         const val = await driver.eval(value);
         results.push(val === undefined ? null : val);
-      } else if (kind === "click") {
-        if (typeof value === "string") {
-          await driver.click(value);
+      } else if (kind === "click" || kind === "key") {
+        const next = annotatedSteps[i + 1]?.step;
+        const dispatch = () => {
+          if (kind === "click") {
+            return driver.click(typeof value === "string" ? value : { x: value[0], y: value[1] });
+          }
+          const { key, ...mods } = typeof value === "string" ? { key: value } : value;
+          return driver.press(key, mods);
+        };
+        if (next?.firstPresent) {
+          pendingPresentation = await observeChromiumInput(
+            driver._page,
+            await ensureCdp(),
+            kind === "click" ? "click" : "keydown",
+            next.firstPresent,
+            dispatch,
+            timeoutMs,
+          );
         } else {
-          await driver.click({ x: value[0], y: value[1] });
-        }
-        const nextKind = i + 1 < annotatedSteps.length ? Object.keys(annotatedSteps[i + 1].step)[0] : null;
-        if (nextKind !== "click" && nextKind !== "firstPresent") {
-          await driver.waitForIdle(2);
-          chromiumFrameCounter += 2;
+          await dispatch();
+          const frames = kind === "key" ? 1 : next?.click ? 0 : 2;
+          if (frames) await driver.waitForIdle(frames);
+          chromiumFrameCounter += frames;
         }
         results.push(null);
       } else if (kind === "drag") {
@@ -533,16 +559,6 @@ export async function runChromiumTrace({
         await driver.wheel(value[0], value[1], value[2], value[3]);
         await driver.waitForIdle(1);
         chromiumFrameCounter += 1;
-        results.push(null);
-      } else if (kind === "key") {
-        const keySpec = typeof value === "string" ? { key: value } : value;
-        const { key, ...mods } = keySpec;
-        await driver.press(key, mods);
-        const nextKind = i + 1 < annotatedSteps.length ? Object.keys(annotatedSteps[i + 1].step)[0] : null;
-        if (nextKind !== "firstPresent") {
-          await driver.waitForIdle(1);
-          chromiumFrameCounter += 1;
-        }
         results.push(null);
       } else if (kind === "type") {
         await driver.type(value);
@@ -572,18 +588,13 @@ export async function runChromiumTrace({
       } else if (kind === "firstPresent") {
         const cfg = value === true ? {} : value;
         const frameIdBefore = chromiumFrameCounter;
-        const t0 = performance.now();
-        // Wait for the very first animation frame presenting the preceding interaction.
-        await driver._page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())));
+        if (!pendingPresentation) throw new Error("firstPresent requires a preceding click or key");
+        const observation = pendingPresentation;
+        pendingPresentation = null;
         chromiumFrameCounter += 1;
-        const latencyMs = roundMs(performance.now() - t0);
-        const presentedAtMs = roundMs(performance.now() - startedAt);
-        const evalVal = cfg.eval ? await driver.eval(cfg.eval) : null;
-        if (cfg.screenshot) {
-          fs.mkdirSync(path.dirname(cfg.screenshot), { recursive: true });
-          await driver.screenshot(cfg.screenshot);
-          if (meta.screenshotName) screenshots[meta.screenshotName] = cfg.screenshot;
-        }
+        const latencyMs = roundMs(observation.latencyMs);
+        const presentedAtMs = roundMs(observation.at - performance.timeOrigin - startedAt);
+        if (cfg.screenshot && meta.screenshotName) screenshots[meta.screenshotName] = cfg.screenshot;
         stepFrameInfo = { frameId: chromiumFrameCounter, presentedAtMs };
         results.push({
           label: cfg.label ?? meta.id,
@@ -592,7 +603,9 @@ export async function runChromiumTrace({
           frameDelta: 1,
           presentedAtMs,
           latencyMs,
-          value: evalVal === undefined ? null : evalVal,
+          frameIdSource: "observed-animation-frames",
+          pixelSource: cfg.screenshot ? "Page.screencastFrame" : null,
+          value: observation.value,
         });
       } else if (kind === "resize") {
         await driver._page.setViewportSize({ width: value[0], height: value[1] });
@@ -649,6 +662,7 @@ export async function runChromiumTrace({
   return {
     engine: "chromium",
     transport: "playwright-cdp",
+    renderedFonts,
     capabilities: {
       liveViewportResize: true,
       fullA11yDump: true,
@@ -764,11 +778,18 @@ export async function runControlTrace({
     limitations.push(`step[${stepIndex}] (${stepId}): RPC "${rpc}" unsupported by ${engineName} --test-control (${hostError})`);
   };
 
+  const nextFrame = async () => {
+    const frame = await driver.nextPresented();
+    if (!Number.isFinite(frame?.frameId) || !Number.isFinite(frame.presentedAtMs)) {
+      throw new Error("frame.nextPresented returned no frame ID or timestamp");
+    }
+    lastFrameId = frame.frameId;
+    return frame;
+  };
+
   const settleFrame = async () => {
-    const f1 = await driver.nextPresented();
-    const f2 = await driver.nextPresented();
-    if (typeof f2?.frameId === "number") lastFrameId = f2.frameId;
-    return f2 ?? f1;
+    await nextFrame();
+    return nextFrame();
   };
 
   try {
@@ -776,17 +797,15 @@ export async function runControlTrace({
     await waitForMountedRoot(driver, Math.min(timeoutMs, 15_000));
     mountMs = roundMs(performance.now() - mountStart);
 
-    const fontDeadline = performance.now() + 10_000;
-    while (performance.now() < fontDeadline) {
+    const fontDeadline = performance.now() + Math.min(timeoutMs, 10_000);
+    while (true) {
       const loaded = await driver.eval(`!document.fonts || document.fonts.status === 'loaded'`);
       if (loaded) break;
+      if (performance.now() >= fontDeadline) throw new Error("Timed out waiting for document fonts");
       await new Promise((r) => setTimeout(r, 25));
     }
     const firstFrame = await settleFrame();
-    firstPresentMs =
-      typeof firstFrame?.presentedAtMs === "number"
-        ? roundMs(firstFrame.presentedAtMs)
-        : roundMs(performance.now() - startedAt);
+    firstPresentMs = roundMs(firstFrame.presentedAtMs);
 
     for (let i = 0; i < annotatedSteps.length; i++) {
       const meta = annotatedSteps[i];
@@ -813,12 +832,11 @@ export async function runControlTrace({
         const from = { x: value[0][0], y: value[0][1] };
         const to = { x: value[value.length - 1][0], y: value[value.length - 1][1] };
         await driver.drag(from, to, Math.max(1, value.length - 1));
-        await driver.nextPresented();
+        await nextFrame();
         results.push(null);
       } else if (kind === "wheel") {
         await driver.wheel(value[0], value[1], value[2], value[3]);
-        const presented = await driver.nextPresented();
-        if (typeof presented?.frameId === "number") lastFrameId = presented.frameId;
+        await nextFrame();
         results.push(null);
       } else if (kind === "key") {
         const keySpec = typeof value === "string" ? { key: value } : value;
@@ -826,12 +844,12 @@ export async function runControlTrace({
         await driver.press(key, mods);
         const nextKind = i + 1 < annotatedSteps.length ? Object.keys(annotatedSteps[i + 1].step)[0] : null;
         if (nextKind !== "firstPresent") {
-          await driver.nextPresented();
+          await nextFrame();
         }
         results.push(null);
       } else if (kind === "type") {
         await driver.type(value);
-        await driver.nextPresented();
+        await nextFrame();
         results.push(null);
       } else if (kind === "ime") {
         if (value.kind === "preedit") {
@@ -846,20 +864,16 @@ export async function runControlTrace({
         } else if (value.kind === "end") {
           await driver.request("input.ime", { kind: "end", text: "" });
         }
-        await driver.nextPresented();
+        await nextFrame();
         results.push(null);
       } else if (kind === "firstPresent") {
         const cfg = value === true ? {} : value;
         const frameIdBefore = lastFrameId;
         const t0 = performance.now();
-        const presented = await driver.nextPresented();
+        const presented = await nextFrame();
         const latencyMs = roundMs(performance.now() - t0);
-        const frameIdAfter = typeof presented?.frameId === "number" ? presented.frameId : frameIdBefore + 1;
-        lastFrameId = frameIdAfter;
-        const presentedAtMs =
-          typeof presented?.presentedAtMs === "number"
-            ? roundMs(presented.presentedAtMs)
-            : roundMs(performance.now() - startedAt);
+        const frameIdAfter = presented.frameId;
+        const presentedAtMs = roundMs(presented.presentedAtMs);
         const evalVal = cfg.eval ? await driver.eval(cfg.eval) : null;
         if (cfg.screenshot) {
           fs.mkdirSync(path.dirname(cfg.screenshot), { recursive: true });
@@ -872,6 +886,8 @@ export async function runControlTrace({
           frameIdBefore,
           frameIdAfter,
           frameDelta: frameIdAfter - frameIdBefore,
+          frameIdSource: "frame.nextPresented",
+          pixelSource: cfg.screenshot ? "frame.screenshot" : null,
           presentedAtMs,
           latencyMs,
           value: evalVal === undefined ? null : evalVal,

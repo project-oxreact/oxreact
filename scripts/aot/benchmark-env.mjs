@@ -429,6 +429,9 @@ export function collectEnvironmentPin({
       lavapipe: Boolean(lavapipe),
       lavapipeIcd,
       inheritedVkIcd: process.env.VK_ICD_FILENAMES ?? process.env.VK_DRIVER_FILES ?? null,
+      nvidiaDriver: !skipSlowProbes && process.platform === "linux"
+        ? runReadOnly("nvidia-smi", ["--query-gpu=name,driver_version", "--format=csv,noheader"], { cwd: repoRoot, timeoutMs: 3000 })
+        : null,
       vulkanSummary: vulkanSummary ? vulkanSummary.slice(0, 4000) : null,
     },
     fonts: skipSlowProbes ? { available: null, count: null, sha256: null } : collectFontFingerprint(),
@@ -453,6 +456,10 @@ const PIN_CHECKS = Object.freeze([
   ["host.platform", "error"],
   ["host.arch", "error"],
   ["host.cpuModel", "error"],
+  ["host.cpuWeight", "error"],
+  ["display.compositor", "error"],
+  ["display.vulkanSummary", "error"],
+  ["display.nvidiaDriver", "error"],
   ["display.adapter", "error"],
   ["display.headless", "error"],
   ["display.lavapipe", "error"],
@@ -470,7 +477,6 @@ const PIN_CHECKS = Object.freeze([
   ["git.head", "warning"],
   ["fonts.sha256", "warning"],
   ["host.cpuGovernor", "warning"],
-  ["lockfiles.Cargo.lock.sha256", "warning"],
 ]);
 
 /** Compares two environment pins, flagging hardware/display/input/toolchain drift. */
@@ -484,6 +490,13 @@ export function compareEnvironmentPins(first, second) {
     if (a !== b) {
       differences.push({ field, first: a ?? null, second: b ?? null, severity });
     }
+  }
+  // Lockfile names contain dots and cannot be resolved as dotted paths.
+  const locks = new Set([...Object.keys(first?.lockfiles ?? {}), ...Object.keys(second?.lockfiles ?? {})]);
+  for (const name of locks) {
+    const a = first?.lockfiles?.[name]?.sha256;
+    const b = second?.lockfiles?.[name]?.sha256;
+    if (a !== b) differences.push({ field: `lockfiles.${name}.sha256`, first: a, second: b, severity: "error" });
   }
   const hasErrors = differences.some((d) => d.severity === "error");
   return {

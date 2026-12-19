@@ -223,7 +223,7 @@ export async function runReactInventoryLane({
         const runRes = await runCommand(
           process.execPath,
           [path.join(REPO_ROOT, "tests/react-dom/run.mjs"), "--react", version, "--report", reportFile],
-          { timeoutMs },
+          { timeoutMs, label: `React ${version} Jest` },
         );
         let jestSummary = null;
         let firstFail = null;
@@ -369,7 +369,7 @@ export async function runReactInventoryLane({
           ...(hasLocalV8Archive && !process.env.RUSTY_V8_ARCHIVE ? { RUSTY_V8_ARCHIVE: v8ArchivePath } : {}),
         };
         const runRes = await runCommand(process.execPath, runtimeArgs, {
-          timeoutMs: Math.max(timeoutMs, 600_000),
+          timeoutMs, label: `React ${version} runtime`,
           env: runtimeEnv,
         });
 
@@ -583,7 +583,7 @@ export async function runWptDomLane({ outDir, runtimeVerification, filter = null
   ];
   if (filter) args.push("--filter", filter);
 
-  const res = await runCommand(process.execPath, args, { timeoutMs });
+  const res = await runCommand(process.execPath, args, { timeoutMs, label: "DOM" });
   let report = null;
   if (fs.existsSync(reportFile)) report = readJson(reportFile);
 
@@ -763,7 +763,8 @@ export function mergeWptUiShards({
     if (rep?.status === "blocked" && !blockedReason) {
       blockedReason = rep.reason ?? `Shard ${shard.id} blocked`;
     }
-    if (!rep) {
+    const badExit = entry.exitCode !== undefined && entry.exitCode !== 0;
+    if (!rep || badExit) {
       erroredShards.push({
         shard: shard.id,
         subset: shard.subset,
@@ -771,7 +772,8 @@ export function mergeWptUiShards({
         exitCode: entry.exitCode ?? null,
         error: entry.error ?? "missing shard report",
       });
-    } else {
+    }
+    if (rep) {
       for (const c of rep.cases ?? []) {
         if (seenById.has(c.file)) {
           duplicateCaseIds.push(c.file);
@@ -797,7 +799,7 @@ export function mergeWptUiShards({
       subtestsPassed: rep?.subtestsPassed ?? 0,
       status: entry.timedOut
         ? "timeout"
-        : !rep
+        : !rep || badExit
           ? "error"
           : rep.status ?? (rep.failed > 0 || (rep.stale?.length ?? 0) > 0 ? "failing" : "passing"),
       timedOut: Boolean(entry.timedOut),
@@ -879,19 +881,19 @@ export function mergeWptUiShards({
         engineVersion,
         reason: blockedReason,
       };
-    } else if (zeroCaseFailure) {
-      firstDivergence = {
-        lane: "wpt-ui",
-        operation: "zero-case-guard",
-        engineVersion,
-        reason: `WPT UI (${engine}) executed ${orderedCases.length}/${expectedIds.length} files and ${subtestsTotal} subtests (refusing false pass)`,
-      };
     } else if (timedOutShards.length > 0) {
       firstDivergence = {
         lane: "wpt-ui",
         operation: `shard-timeout:${timedOutShards[0]}`,
         engineVersion,
         reason: `WPT UI shard timed out: ${timedOutShards.join(", ")}`,
+      };
+    } else if (zeroCaseFailure) {
+      firstDivergence = {
+        lane: "wpt-ui",
+        operation: "zero-case-guard",
+        engineVersion,
+        reason: `WPT UI (${engine}) executed ${orderedCases.length}/${expectedIds.length} files and ${subtestsTotal} subtests (refusing false pass)`,
       };
     } else if (duplicateCaseIds.length > 0) {
       firstDivergence = {
@@ -983,7 +985,10 @@ export async function runUiShards(shards, jobs, run) {
       results[index] = await run(shards[index]);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(jobs, shards.length) }, worker));
+  // Drain sibling workers on cancellation before finalizing the partial report.
+  const completed = await Promise.allSettled(Array.from({ length: Math.min(jobs, shards.length) }, worker));
+  const failure = completed.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
   return results;
 }
 
@@ -1072,7 +1077,6 @@ export async function runWptUiLane({
   const started = performance.now();
   const shardsDir = path.join(laneOut, "shards", effectiveEngine);
   fs.mkdirSync(shardsDir, { recursive: true });
-  const shardTimeoutMs = Math.max(timeoutMs, 300_000);
   const shardReports = await runUiShards(plan.shards, jobs, async (shard) => {
     const casesFile = path.join(shardsDir, `${shard.id}.cases.json`);
     const shardOut = path.join(shardsDir, `${shard.id}.report.json`);
@@ -1106,11 +1110,17 @@ export async function runWptUiLane({
       oxreactBin,
       runtimeBin,
       runtimeKind: runtimeVerification.runtimeKind,
+      controlTransport: runtimeVerification.controlTransport,
       gpuAdapter,
       lavapipe,
       aotDir: path.join(laneOut, "aot-cache", shard.id),
     });
-    const res = await runCommand(process.execPath, workerArgs, { env, timeoutMs: shardTimeoutMs });
+    const res = await runCommand(process.execPath, workerArgs, {
+      env, timeoutMs, label: `${effectiveEngine}/${shard.id} (${shard.cases.length} files)`,
+      // Independent of shard size: allow the harness's 30s case timeout,
+      // pack command and shutdown, but bound a stuck worker with no results.
+      idleMs: 120_000,
+    });
     let rep = null;
     let parseErr = null;
     if (fs.existsSync(shardOut)) {
@@ -1127,7 +1137,7 @@ export async function runWptUiLane({
       timedOut: res.timedOut,
       exitCode: res.code,
       durationMs: res.durationMs,
-      error: parseErr ?? (res.timedOut ? `shard timed out after ${shardTimeoutMs}ms` : (res.stderr || res.stdout || null)?.trim().slice(0, 400)),
+      error: parseErr ?? res.error ?? (res.stderr || res.stdout).trim().slice(-400),
     };
   });
 
@@ -1163,6 +1173,7 @@ export async function runWptUiLane({
       for (const shard of nodePlan.shards) {
         const cFile = path.join(laneOut, "shards", "node", `${shard.id}.cases.json`);
         const rFile = path.join(laneOut, "shards", "node", `${shard.id}.report.json`);
+        fs.rmSync(rFile, { force: true });
         writeJson(cFile, shard.cases);
         const res = await runCommand(
           process.execPath,
@@ -1184,7 +1195,7 @@ export async function runWptUiLane({
             "--out",
             rFile,
           ],
-          { timeoutMs: Math.min(timeoutMs, 120_000) },
+          { timeoutMs: Math.min(timeoutMs, 120_000), label: `node/${shard.id}` },
         );
         nodeShardReports.push({
           shard,
@@ -1208,6 +1219,8 @@ export async function runWptUiLane({
       writeJson(nodeReportFile, nodeMerged);
       nodeLane = {
         status: nodeMerged.status,
+        shards: nodeMerged.shards,
+        erroredShards: nodeMerged.erroredShards,
         expectedFiles: nodeMerged.expectedFiles,
         totalFiles: nodeMerged.total,
         passedFiles: nodeMerged.passed,
@@ -1252,6 +1265,7 @@ export async function runWptUiLane({
     duplicateCaseIds: merged.duplicateCaseIds.slice(0, 30),
     duplicateCaseCount: merged.duplicateCaseIds.length,
     timedOutShards: merged.timedOutShards,
+    erroredShards: merged.erroredShards,
     staleExpectedFailures: merged.stale,
     bySubset: merged.bySubset,
     shards: merged.shards,
@@ -1337,11 +1351,12 @@ export async function runWptCanvasLane({
     oxreactBin,
     runtimeBin,
     runtimeKind: runtimeVerification.runtimeKind,
+    controlTransport: runtimeVerification.controlTransport,
     gpuAdapter,
     lavapipe,
     aotDir: path.join(laneOut, "aot-cache"),
   });
-  const res = await runCommand(process.execPath, args, { env, timeoutMs });
+  const res = await runCommand(process.execPath, args, { env, timeoutMs, label: "canvas" });
   const report = fs.existsSync(reportFile) ? readJson(reportFile) : null;
 
   const seenFiles = new Set();
@@ -1493,11 +1508,12 @@ export async function runWptScrollbarsLane({
     oxreactBin,
     runtimeBin,
     runtimeKind: runtimeVerification.runtimeKind,
+    controlTransport: runtimeVerification.controlTransport,
     gpuAdapter,
     lavapipe,
     aotDir: path.join(laneOut, "aot-cache"),
   });
-  const res = await runCommand(process.execPath, args, { env, timeoutMs });
+  const res = await runCommand(process.execPath, args, { env, timeoutMs, label: "scrollbars" });
   const summaryFile = path.join(laneOut, "summary.json");
   const report = fs.existsSync(summaryFile) ? readJson(summaryFile) : null;
   const unexpected = report?.unexpected ?? [];
@@ -1915,10 +1931,12 @@ async function runSingleAppIsolated({
   const appOutDir = path.join(outDir, "apps", appName);
   const resultJsonPath = path.join(appOutDir, "result.json");
   fs.mkdirSync(appOutDir, { recursive: true });
+  fs.rmSync(resultJsonPath, { force: true });
   const env = buildHarnessEnv({
     oxreactBin,
     runtimeBin,
     runtimeKind: runtimeVerification.runtimeKind,
+    controlTransport: runtimeVerification.controlTransport,
     gpuAdapter,
     lavapipe,
     aotDir: path.join(appOutDir, "aot-cache"),
@@ -1943,10 +1961,14 @@ async function runSingleAppIsolated({
       "--out",
       resultJsonPath,
     ],
-    { env, timeoutMs },
+    { env, timeoutMs, label: appName },
   );
-  if (fs.existsSync(resultJsonPath)) {
+  if (!res.error && fs.existsSync(resultJsonPath)) {
     const parsed = readJson(resultJsonPath);
+    if (parsed.pass && res.code !== 0) {
+      parsed.pass = false;
+      parsed.error = `comparison worker exited ${res.signal ?? res.code}`;
+    }
     parsed.durationMs = res.durationMs;
     return parsed;
   }
@@ -1956,7 +1978,7 @@ async function runSingleAppIsolated({
     pass: false,
     error: res.timedOut
       ? `compare-app timed out after ${timeoutMs}ms`
-      : (res.stderr || res.stdout || `worker exited ${res.code}`).trim().slice(0, 600),
+      : (res.error || res.stderr || res.stdout || `worker exited ${res.code}`).trim().slice(-600),
     durationMs: res.durationMs,
     screenshotsReportOnly: LIBRARY_APPS[appName]?.screenshotsReportOnly ?? null,
     checkpointsTotal: 0,
@@ -2096,6 +2118,7 @@ export async function runFramesLane({
     oxreactBin,
     runtimeBin,
     runtimeKind: runtimeVerification.runtimeKind,
+    controlTransport: runtimeVerification.controlTransport,
     gpuAdapter,
     lavapipe,
     aotDir: path.join(laneOut, "aot-cache"),
@@ -2141,7 +2164,7 @@ export async function runFramesLane({
       "--out",
       reftestOutJson,
     ];
-    const r = await runCommand(process.execPath, reftestArgs, { env, timeoutMs });
+    const r = await runCommand(process.execPath, reftestArgs, { env, timeoutMs, label: "iframes reftest" });
     if (fs.existsSync(reftestOutJson)) {
       const s = readJson(reftestOutJson);
       iframesReftest = {
@@ -2175,7 +2198,7 @@ export async function runFramesLane({
     const r = await runCommand(
       process.execPath,
       ["--test", path.join(REPO_ROOT, "tests/compat/src", file)],
-      { env, timeoutMs: Math.min(timeoutMs, 90_000) },
+      { env, timeoutMs: Math.min(timeoutMs, 90_000), label: file },
     );
     compatTests.push({
       file,
@@ -2276,6 +2299,28 @@ export async function runFramesLane({
   return summary;
 }
 
+// A macOS bundle launches its Mach-O and stores the pack separately.
+// Accept the bundle, its inner binary or the original --out stem.
+export function packagedLaunch(input) {
+  const resolved = path.resolve(input);
+  const stem = resolved.endsWith(".app") ? resolved.slice(0, -4) : resolved;
+  const launched = launchable(stem);
+  const { executable } = launched;
+  if (path.basename(path.dirname(executable)) === "MacOS") {
+    const pack = path.resolve(path.dirname(executable), "../Resources/app.oxpak");
+    return { executable, pack, bytes: fs.statSync(executable).size + fs.statSync(pack).size };
+  }
+  return { executable, pack: executable, bytes: launched.bytes };
+}
+
+function inspectedPackValid(launched, inspection) {
+  // The CLI validates a standalone bundle pack directly. Only appended
+  // packages have an outer trailer and must pass its CRC check as well.
+  return Boolean(inspection?.pack) && (launched.pack !== launched.executable
+    ? inspection.container === "standalone-oxpak" && !inspection.trailer && inspection.file_bytes === fs.statSync(launched.pack).size
+    : inspection.trailer?.crc_valid === true);
+}
+
 /**
  * Excalidraw v0.18.1 lane (100% isolated under `outDir/excalidraw`):
  * 1. Verifies unmodified vendor/excalidraw submodule at v0.18.1 commit
@@ -2342,6 +2387,7 @@ export async function runExcalidrawLane({
     oxreactBin,
     runtimeBin,
     runtimeKind: runtimeVerification.runtimeKind,
+    controlTransport: runtimeVerification.controlTransport,
     gpuAdapter,
     lavapipe,
     aotDir,
@@ -2360,18 +2406,18 @@ export async function runExcalidrawLane({
   let executablePath = null;
 
   if (reuseBinary) {
-    const resolvedReuse = path.resolve(reuseBinary);
-    if (!fs.existsSync(resolvedReuse) || !fs.statSync(resolvedReuse).isFile()) {
-      packaging.error = `Reused Excalidraw binary does not exist: ${resolvedReuse}`;
+    const launched = packagedLaunch(reuseBinary);
+    if (!fs.statSync(launched.executable).isFile()) {
+      packaging.error = `Reused Excalidraw binary is not a file: ${launched.executable}`;
     } else {
-      executablePath = resolvedReuse;
-      const bytes = fs.statSync(executablePath).size;
+      executablePath = launched.executable;
+      const { bytes } = launched;
       const withinLimit = bytes <= MAX_BINARY_BYTES;
       const inspectRes = await runCommand(oxreactBin, ["inspect", "--dump-pack", executablePath, "--json"], {
         timeoutMs: 60_000,
       });
       const inspectJson = inspectRes.code === 0 ? JSON.parse(inspectRes.stdout) : null;
-      const crcValid = inspectJson?.trailer ? Boolean(inspectJson.trailer.crc_valid) : false;
+      const crcValid = inspectedPackValid(launched, inspectJson);
 
       // Verify embedded runtime identity & AOT metadata match selected runtimeKind/variant.
       const markerScan = scanBinaryMarkers(executablePath, [
@@ -2385,7 +2431,7 @@ export async function runExcalidrawLane({
         Boolean(markerScan.compactAbiMarker) ||
         markerScan.matched.includes(COMPACT_DEV_MARKER) ||
         markerScan.matched.includes(COMPACT_SEALED_MARKER);
-      const packMeta = inspectPackAotMetadata(executablePath);
+      const packMeta = inspectPackAotMetadata(launched.pack);
       const verifyErrors = [];
 
       if (runtimeVerification.runtimeKind === "compact") {
@@ -2423,6 +2469,7 @@ export async function runExcalidrawLane({
         pass: verifyErrors.length === 0,
         binaryPath: executablePath,
         binarySha256: sha256File(executablePath),
+        ...(launched.pack !== executablePath ? { packSha256: sha256File(launched.pack) } : {}),
         bytes,
         sizeMiB: Number((bytes / 1024 / 1024).toFixed(2)),
         withinLimit,
@@ -2453,7 +2500,7 @@ export async function runExcalidrawLane({
     ];
     if (fs.existsSync(configPath)) buildArgs.push("--config", configPath);
 
-    const packRes = await runCommand(oxreactBin, buildArgs, { env, timeoutMs: Math.min(timeoutMs, 300_000) });
+    const packRes = await runCommand(oxreactBin, buildArgs, { env, timeoutMs: Math.min(timeoutMs, 300_000), label: "package" });
     packaging.exitCode = packRes.code;
     packaging.durationMs = packRes.durationMs;
     try {
@@ -2466,19 +2513,20 @@ export async function runExcalidrawLane({
       submodule.afterBuildError = err.message;
     }
     if (packRes.code === 0 && !packRes.timedOut) {
-      const launched = launchable(packedTarget, packedName);
+      const launched = packagedLaunch(packedTarget);
       executablePath = launched.executable;
       const inspectRes = await runCommand(oxreactBin, ["inspect", "--dump-pack", executablePath, "--json"], {
         timeoutMs: 60_000,
       });
       const inspectJson = inspectRes.code === 0 ? JSON.parse(inspectRes.stdout) : null;
       const withinLimit = launched.bytes <= MAX_BINARY_BYTES;
-      const crcValid = inspectJson?.trailer ? Boolean(inspectJson.trailer.crc_valid) : true;
+      const crcValid = inspectedPackValid(launched, inspectJson);
       packaging = {
         ...packaging,
         pass: withinLimit && crcValid && inspectRes.code === 0,
         binaryPath: executablePath,
         binarySha256: sha256File(executablePath),
+        ...(launched.pack !== executablePath ? { packSha256: sha256File(launched.pack) } : {}),
         bytes: launched.bytes,
         sizeMiB: Number((launched.bytes / 1024 / 1024).toFixed(2)),
         withinLimit,
@@ -2513,6 +2561,7 @@ export async function runExcalidrawLane({
         const e2eOut = path.join(laneOut, "e2e");
         const e2eJson = path.join(e2eOut, "e2e.json");
         fs.mkdirSync(e2eOut, { recursive: true });
+        fs.rmSync(e2eJson, { force: true });
         const r = await runCommand(
           process.execPath,
           [
@@ -2528,15 +2577,19 @@ export async function runExcalidrawLane({
             "--out",
             e2eJson,
           ],
-          { env, timeoutMs },
+          { env, timeoutMs, label: "e2e" },
         );
-        e2e = fs.existsSync(e2eJson)
+        e2e = !r.error && fs.existsSync(e2eJson)
           ? { ...readJson(e2eJson), durationMs: r.durationMs }
           : {
               status: "failing",
-              error: (r.stderr || r.stdout || `exit ${r.code}`).trim().slice(0, 600),
+              error: (r.error || r.stderr || r.stdout || `exit ${r.code}`).trim().slice(-600),
               durationMs: r.durationMs,
             };
+        if (r.code !== 0 && e2e.status === "passing") {
+          e2e.status = "failing";
+          e2e.error = `worker exited ${r.signal ?? r.code}`;
+        }
         if (
           e2e.status === "passing" &&
           (e2e.domComparison?.total !== 20 ||
@@ -2552,6 +2605,7 @@ export async function runExcalidrawLane({
         const scenesOut = path.join(laneOut, "scenes");
         const scenesJson = path.join(scenesOut, "summary.json");
         fs.mkdirSync(scenesOut, { recursive: true });
+        fs.rmSync(scenesJson, { force: true });
         const r = await runCommand(
           process.execPath,
           [
@@ -2567,15 +2621,19 @@ export async function runExcalidrawLane({
             "--out",
             scenesJson,
           ],
-          { env, timeoutMs },
+          { env, timeoutMs, label: "scenes" },
         );
-        scenes = fs.existsSync(scenesJson)
+        scenes = !r.error && fs.existsSync(scenesJson)
           ? { ...readJson(scenesJson), durationMs: r.durationMs }
           : {
               status: "failing",
-              error: (r.stderr || r.stdout || `exit ${r.code}`).trim().slice(0, 600),
+              error: (r.error || r.stderr || r.stdout || `exit ${r.code}`).trim().slice(-600),
               durationMs: r.durationMs,
             };
+        if (r.code !== 0 && scenes.status === "passing") {
+          scenes.status = "failing";
+          scenes.error = `worker exited ${r.signal ?? r.code}`;
+        }
         if (scenes.status === "passing" && (scenes.total !== 10 || scenes.passed !== 10)) {
           scenes.status = "failing";
           scenes.error = `Excalidraw scenes count guard failed: expected 10/10 scenes, got ${scenes.passed}/${scenes.total}`;
@@ -2825,6 +2883,8 @@ async function runWorkerMain(argv) {
     const subset = opts.subset;
     const shardCases = readJson(opts["cases-file"]);
     const syntheticInventory = { [subset]: { [engine]: shardCases } };
+    let completed = 0;
+    console.error(`[case] starting ${shardCases[0]}`);
     const summary = await runUiWpt({
       engine,
       subset,
@@ -2835,6 +2895,10 @@ async function runWorkerMain(argv) {
       runtimeBin: opts.runtime,
       gpuAdapter: opts["gpu-adapter"] || "auto",
       timeoutMs: Number(opts["case-timeout-ms"] || 30_000),
+      onResult: (result) => {
+        const next = shardCases[++completed];
+        console.error(`[case] ${completed}/${shardCases.length} ${result.pass ? "pass" : "fail"} ${result.file} next=${next ?? "done"}`);
+      },
     });
     if (summary.status === "failing") process.exitCode = 1;
     return;

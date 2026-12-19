@@ -139,7 +139,9 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
   state.tracked = tracked;
   tracker.index.set(id, tracked);
   // The document belongs to the engine until the isolate is torn down.
-  if (finalize) tracker.cleanup.register(node, tracked, node);
+  // QuickJS-ng strongly marks unregister tokens. The existing tracking
+  // record identifies this registration without keeping the node alive.
+  if (finalize) tracker.cleanup.register(node, tracked, tracked);
 }
 
 type DocumentState = {
@@ -5312,7 +5314,7 @@ function demoteSubtree(sourceJournal: Journal, targetDoc: Document, root: Node):
     if (state.shadow !== undefined) detachAndRelease(state.shadow);
     if (id !== 0 && !implementsNode(node, Document)) {
       if (state.tracked !== undefined) {
-        state.tracked.tracker.cleanup.unregister(node);
+        state.tracked.tracker.cleanup.unregister(state.tracked);
         tracker?.index.delete(id);
         state.tracked = undefined;
       }

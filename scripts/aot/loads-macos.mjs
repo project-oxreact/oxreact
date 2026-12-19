@@ -111,6 +111,8 @@ export function buildMacTraceFromCapture(capture) {
     target: capture.target ?? null,
     capturedAt: capture.capturedAt ?? new Date().toISOString(),
     extraCollector: capture.extraCollector ?? {},
+    rawCapture: capture.rawCapture ?? null,
+    accounting: capture.accounting ?? null,
   });
 }
 
@@ -169,19 +171,23 @@ export async function collect(output, executable, args, options = {}) {
   const exe = canonicalExistingFile(executable, "audited executable");
   const before = sha256File(exe, "audited executable");
   const outputPath = path.resolve(output);
+  const rawPath = `${outputPath}.dyld.log`;
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  if (fs.existsSync(outputPath)) throw new Error(`refusing to overwrite ${outputPath}`);
+  for (const file of [outputPath, rawPath]) if (fs.existsSync(file)) throw new Error(`refusing to overwrite ${file}`);
   const limit = timeoutSeconds(options.timeoutSeconds ?? 90);
   const command = [exe, ...args];
   const librariesByPid = new Map();
   const uuids = new Map();
   const unknownDyldPids = new Set();
   const processInfo = new Map();
+  const rawDyldLines = [];
+  let snapshots = 0;
   let stderrBuffer = "";
 
   const recordDyld = (line) => {
     const parsed = parseDyldLine(line);
     if (!parsed) return;
+    rawDyldLines.push(String(line).replace(/\r$/, ""));
     const uuid = line.match(/<([a-fA-F0-9-]+)>/)?.[1];
     if (uuid) {
       const previous = uuids.get(parsed.path);
@@ -268,6 +274,7 @@ export async function collect(output, executable, args, options = {}) {
   try {
     while (!exitInfo && !spawnError) {
       const snapshot = psSnapshot();
+      snapshots += 1;
       reconcile(snapshot);
       if (Date.now() >= deadline) {
         timedOut = true;
@@ -287,6 +294,7 @@ export async function collect(output, executable, args, options = {}) {
         break;
       }
       const snapshot = psSnapshot();
+      snapshots += 1;
       reconcile(snapshot);
       const aliveHelpers = [...processInfo.values()].filter((proc) => proc.pid !== child.pid && proc.alive);
       if (aliveHelpers.length === 0 && !snapshot.has(child.pid)) stable += 1;
@@ -320,6 +328,13 @@ export async function collect(output, executable, args, options = {}) {
       exe: proc.exe,
       exitCode: proc.pid === child.pid ? exitInfo.code : null,
     }));
+  fs.writeFileSync(rawPath, rawDyldLines.length > 0 ? `${rawDyldLines.join("\n")}\n` : "", { flag: "wx" });
+  const rawCapture = {
+    format: "dyld-log",
+    file: path.basename(rawPath),
+    sha256: sha256File(rawPath, "dyld capture"),
+    bytes: fs.statSync(rawPath).size,
+  };
   const trace = buildMacTraceFromCapture({
     rootPid: child.pid,
     processes,
@@ -329,6 +344,15 @@ export async function collect(output, executable, args, options = {}) {
     exitCode: exitInfo.code,
     target: options.target ?? process.env.OXREACT_AUDIT_TARGET ?? null,
     extraCollector: { dyldTracing: "DYLD_PRINT_LIBRARIES=1", pollIntervalMs: 5 },
+    rawCapture,
+    accounting: {
+      pollIntervalMs: 5,
+      snapshots,
+      dyldLines: rawDyldLines.length,
+      dyldPids: librariesByPid.size,
+      stableSnapshots: 2,
+      processDiscovery: "ps+lsof",
+    },
   });
   writeTraceExclusive(outputPath, trace);
   return trace;

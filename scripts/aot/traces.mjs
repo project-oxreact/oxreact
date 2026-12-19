@@ -18,6 +18,7 @@ import {
   evaluateFixtureRun,
 } from "../../tests/aot/traces/src/assertions.mjs";
 import { FIXTURE_IDS, FIXTURE_SPECS } from "../../tests/aot/traces/src/fixtures.mjs";
+import { verifyFixtureFonts } from "../../tests/aot/traces/src/fonts.mjs";
 import { buildAccessibilityEvidence } from "../../tests/aot/traces/src/release-evidence.mjs";
 import {
   REPO_ROOT,
@@ -160,6 +161,12 @@ export function parseCliArgs(argv) {
       throw new Error(`Unknown fixture "${f}" (allowed: ${FIXTURE_IDS.join(", ")})`);
     }
   }
+  for (const dimension of ["width", "height"]) {
+    if (!Number.isSafeInteger(opts[dimension]) || opts[dimension] <= 0) {
+      throw new Error(`--${dimension} must be a positive integer`);
+    }
+  }
+  if (!Number.isFinite(opts.dpr) || opts.dpr <= 0) throw new Error("--dpr must be finite and positive");
   if (!["auto", "source", "bytecode"].includes(opts.compactMode)) {
     throw new Error(`Invalid --compact-mode "${opts.compactMode}" (expected auto|source|bytecode)`);
   }
@@ -729,14 +736,41 @@ export async function runTraceSuite(opts) {
       );
     }
 
+    // Check the requested CSS size even if all engines fell back to the same
+    // default. The first step of each canonical script records this viewport.
+    const inputErrors = [];
+    for (const [engine, run] of Object.entries(runs)) {
+      if (run.error || run.blocked) continue;
+      const actual = run.results[0]?.viewport;
+      if (actual?.width !== viewport.width || actual?.height !== viewport.height) {
+        inputErrors.push(`${engine}: expected ${viewport.width}x${viewport.height}, got ${JSON.stringify(actual)}`);
+      }
+    }
+    if (runs.compact?.pack && opts.compactMode !== "auto" &&
+        runs.compact.pack.bytecodeManifest !== (opts.compactMode === "bytecode")) {
+      inputErrors.push(`compact pack does not match requested ${opts.compactMode} mode`);
+    }
+    if (built.fonts.policy === "fixture") {
+      try {
+        verifyFixtureFonts(built.fonts, built.pack, runs.chromium?.renderedFonts);
+        if (runs.compact?.pack) verifyFixtureFonts(built.fonts, runs.compact.pack);
+        packAssertions.push({ name: "fixture.fonts", pass: true });
+      } catch (error) {
+        packAssertions.push({ name: "fixture.fonts", pass: false, detail: error.message });
+        inputErrors.push(error.message);
+      }
+    }
+    for (const message of inputErrors) blockers.push(`${fixtureId}: ${message}`);
     const packPass = packAssertions.every((a) => a.pass);
     const runsPass = Object.values(runs).every((r) => r.pass);
     const comparisonsPass = Object.values(comparisons).every((c) => c.pass);
 
     fixturesReport[fixtureId] = {
-      pass: packPass && runsPass && comparisonsPass,
+      pass: packPass && runsPass && comparisonsPass && inputErrors.length === 0,
+      inputErrors,
       sourceDir: spec.sourceDir,
       unmodifiedUpstream: spec.unmodifiedUpstream,
+      fonts: built.fonts,
       transport: spec.transport ?? "batch-or-control",
       milestones: spec.milestones,
       pack: built.pack,

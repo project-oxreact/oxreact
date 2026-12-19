@@ -14,7 +14,7 @@ pub const MAX_MODULES: usize = 8192;
 pub const MAX_MANIFEST: usize = 8 << 20;
 pub const MAX_RECORD: usize = 64 << 20;
 pub const MAX_TOTAL: usize = 256 << 20;
-const FORMAT: u8 = 29;
+pub(super) const FORMAT: u8 = 29;
 
 // The digest pins the bundled QuickJS sources to the rquickjs-sys package
 // checksum in Cargo.lock. Change the marker on any incompatible build change.
@@ -199,7 +199,14 @@ pub fn compile(name: &str, source: &[u8]) -> Result<Compiled, String> {
     compile_limited(name, source, HEAP_LIMIT)
 }
 
+#[cfg(all(test, oxreact_dom_table))]
+thread_local! {
+    pub(super) static COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn compile_limited(name: &str, source: &[u8], heap: usize) -> Result<Compiled, String> {
+    #[cfg(all(test, oxreact_dom_table))]
+    COMPILATIONS.set(COMPILATIONS.get() + 1);
     if name.is_empty() || name == INERT || name.contains('\0') || source.len() > MAX_RECORD {
         return Err(format!("invalid module name or length for {name:?}"));
     }

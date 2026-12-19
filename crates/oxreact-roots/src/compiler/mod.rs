@@ -8,6 +8,7 @@
 //! construct costs an optimization, never correctness.
 
 mod lower;
+mod proof;
 mod shell;
 
 use std::path::{Path, PathBuf};

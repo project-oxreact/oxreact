@@ -11,6 +11,22 @@ use std::{
 
 type Change = (Option<Vec<u16>>, Option<Vec<u16>>);
 
+// A large scene can be hundreds of thousands of UTF-16 units. Keep normal
+// strings as strings across the VM boundary, without a JSON value per unit.
+// The array path preserves lone surrogates, including in storage events.
+fn text(units: &[u16]) -> Json {
+    String::from_utf16(units).map_or_else(|_| json!(units), Json::String)
+}
+
+fn decode<'js>(ctx: &Ctx<'js>, data: Value<'js>) -> JsResult<Option<Vec<u16>>> {
+    use rquickjs::FromJs;
+    if let Some(string) = data.as_string() {
+        let utf8 = string.clone().to_cstring()?.validate()?;
+        return Ok(Some(utf8.as_str().encode_utf16().collect()));
+    }
+    Option::<Vec<u16>>::from_js(ctx, data)
+}
+
 fn base() -> Option<PathBuf> {
     let env = |name: &str| {
         std::env::var_os(name)
@@ -149,6 +165,27 @@ struct WindowStorage {
     subscribers: BTreeMap<DocumentId, (FrameDemand, Vec<Json>)>,
 }
 
+impl WindowStorage {
+    // Only the disk merge is deferred. Keep every notification, but retain
+    // at most one pending value per key. A delete before a later insertion
+    // must survive to move that key to the end of the latest disk snapshot.
+    fn stage(&mut self, key: Option<Vec<u16>>, new: Option<Vec<u16>>) {
+        if key.is_none() {
+            self.pending.clear();
+        } else if new.is_none() {
+            self.pending.retain(|(k, _)| k != &key);
+        } else if let Some((_, value)) = self
+            .pending
+            .iter_mut()
+            .find(|(k, v)| k == &key && v.is_some())
+        {
+            *value = new;
+            return;
+        }
+        self.pending.push((key, new));
+    }
+}
+
 #[derive(Clone, Default)]
 pub(in crate::bridge) struct Storage(Rc<RefCell<WindowStorage>>);
 
@@ -188,15 +225,24 @@ pub(super) fn install<'js>(b: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> Js
             if area.revision as f64 == known {
                 return Ok(Value::new_null(ctx));
             }
-            value(&ctx, json!([area.revision, area.entries]))
+            let entries = area
+                .entries
+                .iter()
+                .map(|(k, v)| Json::Array(vec![text(k), text(v)]))
+                .collect();
+            value(
+                &ctx,
+                Json::Array(vec![area.revision.into(), Json::Array(entries)]),
+            )
         },
     )?;
     let shared = storage.clone();
     let persistent = root.is_some();
     let edit = Function::new(
         ctx.clone(),
-        move |ctx: Ctx<'js>, session: bool, json: String, url: String| {
-            let (key, new): Change = serde_json::from_str(&json).map_err(|e| js_error(&ctx, e))?;
+        move |ctx: Ctx<'js>, session: bool, key: Value<'js>, new: Value<'js>, url: String| {
+            let key = decode(&ctx, key)?;
+            let new = decode(&ctx, new)?;
             let mut store = shared.borrow_mut();
             if !store.subscribers.contains_key(&id) {
                 return Ok::<_, rquickjs::Error>(false);
@@ -205,12 +251,18 @@ pub(super) fn install<'js>(b: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> Js
             if let Some(old) = area.edit(key.as_deref(), new.as_deref()) {
                 for (&peer, (demand, events)) in &mut store.subscribers {
                     if peer != id {
-                        events.push(json!([session, key, old, new, url]));
+                        events.push(json!([
+                            session,
+                            key.as_deref().map(text),
+                            old.as_deref().map(text),
+                            new.as_deref().map(text),
+                            url
+                        ]));
                         demand.request_frame();
                     }
                 }
                 if persistent && !session {
-                    store.pending.push((key, new));
+                    store.stage(key, new);
                 }
             }
             Ok(true)
@@ -244,6 +296,38 @@ pub(super) fn install<'js>(b: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> Js
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checkpoint_compacts_scene_revisions_without_changing_merge_order() {
+        let mut store = WindowStorage::default();
+        let scene = Some(vec![1]);
+        for i in 0..20 {
+            store.stage(scene.clone(), Some(vec![i; 400_000]));
+            store.stage(Some(vec![2]), Some(vec![i]));
+        }
+        assert_eq!(store.pending.len(), 2);
+        assert_eq!(store.pending[0].1.as_deref().unwrap(), vec![19; 400_000]);
+        store.stage(scene.clone(), None);
+        store.stage(scene.clone(), Some(vec![20]));
+        store.stage(scene.clone(), Some(vec![21]));
+        assert_eq!(store.pending.len(), 3);
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        // The existing key must move behind both the peer and the new key.
+        commit(
+            dir,
+            &[(scene, Some(vec![0])), (Some(vec![3]), Some(vec![4]))],
+        )
+        .unwrap();
+        commit(dir, &store.pending).unwrap();
+        assert_eq!(
+            read(dir).unwrap(),
+            vec![(vec![3], vec![4]), (vec![2], vec![19]), (vec![1], vec![21])]
+        );
+        store.stage(None, None);
+        assert_eq!(store.pending, [(None, None)]);
+    }
+
     #[test]
     fn merges_edits_and_keeps_utf16() {
         let root = tempfile::tempdir().unwrap();

@@ -366,7 +366,7 @@ export async function runCorruptionNegatives({
     return {
       code: res.code,
       timedOut: res.timedOut,
-      rejected: res.code !== 0 || (json?.trailer && json.trailer.crc_valid === false),
+      rejected: !res.error && (res.code > 0 || json?.trailer?.crc_valid === false),
       stderr: (res.stderr || res.stdout).trim().slice(0, 400),
       json,
     };
@@ -387,7 +387,7 @@ export async function runCorruptionNegatives({
       ran: true,
       code: res.code,
       timedOut: res.timedOut,
-      rejected: !res.timedOut && res.code !== 0 && !fs.existsSync(shot) && isPackOrDocError,
+      rejected: !res.error && res.code > 0 && !fs.existsSync(shot) && isPackOrDocError,
       stderr: diag.slice(0, 400),
     };
   };
@@ -405,7 +405,7 @@ export async function runCorruptionNegatives({
       ran: true,
       code: res.code,
       timedOut: res.timedOut,
-      rejected: !res.timedOut && res.code !== 0 && matchesPattern,
+      rejected: !res.error && res.code > 0 && matchesPattern,
       matchesPattern,
       stderr: diag.slice(0, 400),
     };
@@ -671,7 +671,7 @@ export async function runCorruptionNegatives({
       },
     );
     const diag = `${res.stderr}\n${res.stdout}`.trim();
-    const rejected = !res.timedOut && res.code !== 0 && !fs.existsSync(outBin);
+    const rejected = !res.error && res.code > 0 && ![outBin, `${outBin}.app`, `${outBin}.exe`].some((file) => fs.existsSync(file));
     cases.push({
       id: "cli-compact-build-rejects-v8-runtime",
       category: "wrong-runtime",

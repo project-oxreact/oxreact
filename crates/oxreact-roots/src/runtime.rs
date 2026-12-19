@@ -79,6 +79,8 @@ impl MSlot {
 
 enum Queued {
     Value(Value),
+    /// A dispatched action, reduced when the queue is processed.
+    Action(Value),
     Updater {
         param: Option<u32>,
         lets: Vec<Let>,
@@ -175,6 +177,7 @@ impl RootRuntime {
         let program = self.program.clone();
         let ev = Evaluator {
             consts: &self.consts,
+            functions: &program.functions,
         };
         let mut env = self.env();
         let mut state = Vec::with_capacity(program.states.len());
@@ -254,6 +257,7 @@ impl RootRuntime {
     fn render<'p>(&self, program: &'p Program) -> Result<VElem<'p>, Fault> {
         let ev = Evaluator {
             consts: &self.consts,
+            functions: &program.functions,
         };
         let mut env = self.env();
         ev.lets(&mut env, &program.render)?;
@@ -354,6 +358,7 @@ impl RootRuntime {
             let mut env = closure.env;
             let ev = Evaluator {
                 consts: &self.consts,
+                functions: &program.functions,
             };
             run_actions(
                 &ev,
@@ -367,13 +372,18 @@ impl RootRuntime {
     }
 
     /// Processes each hook's queue in order, then renders if anything
-    /// changed. React's bailout uses Object.is per hook.
+    /// changed. React's bailout uses Object.is per hook. A reducer hook
+    /// runs the reducer of the program, which is the reducer of every
+    /// render: React 19 calls the one passed to the rendering `useReducer`,
+    /// and the compiler accepts module functions only.
     fn process(&mut self, queues: Vec<Vec<Queued>>) -> Result<(), Fault> {
         if queues.iter().all(Vec::is_empty) {
             return Ok(());
         }
+        let program = self.program.clone();
         let ev = Evaluator {
             consts: &self.consts,
+            functions: &program.functions,
         };
         let mut next = (*self.state).clone();
         for (slot, queue) in queues.into_iter().enumerate() {
@@ -392,6 +402,13 @@ impl RootRuntime {
                         ev.lets(&mut env, &lets)?;
                         ev.eval(&mut env, &result)?
                     }
+                    Queued::Action(action) => {
+                        let reducer = program.states[slot]
+                            .reducer
+                            .expect("validated: dispatches reach reducer hooks only");
+                        let mut env = self.env();
+                        ev.call(&mut env, reducer, vec![next[slot].clone(), action])?
+                    }
                 };
             }
         }
@@ -404,7 +421,6 @@ impl RootRuntime {
             return Ok(());
         }
         self.state = Rc::new(next);
-        let program = self.program.clone();
         let tree = self.render(&program)?;
         self.stats.renders += 1;
         let mut root = self.mounted.take().expect("click needs a mounted root");
@@ -868,6 +884,11 @@ fn run_actions(
             Action::Set { state, value } => {
                 let v = ev.eval(env, value)?;
                 queues[*state as usize].push(Queued::Value(v));
+                stats.updates_queued += 1;
+            }
+            Action::Dispatch { state, value } => {
+                let v = ev.eval(env, value)?;
+                queues[*state as usize].push(Queued::Action(v));
                 stats.updates_queued += 1;
             }
             Action::Update {

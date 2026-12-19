@@ -24,11 +24,13 @@ mod eval;
 mod value;
 
 #[cfg(test)]
+mod closed_tests;
+#[cfg(test)]
 mod partial_tests;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use oxc_allocator::Allocator;
 use oxc_ast_visit::Visit;
@@ -38,12 +40,13 @@ use serde::Serialize;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
-use eval::{Eval, RawBranch, RawFold, Removal};
+use collect::{BindingId, Facts};
+use eval::{CallSite, Eval, RawBranch, RawFold, Removal};
 use value::Value;
 
-pub const SCHEMA: &str = "oxreact.precalculate/2";
+pub const SCHEMA: &str = "oxreact.precalculate/3";
 /// Bump when a change can alter which folds are proven; it keys caches.
-pub const SEMANTICS_VERSION: u32 = 2;
+pub const SEMANTICS_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SourceKind {
@@ -93,6 +96,19 @@ pub struct Passes {
     pub branches: bool,
     /// Rewrite: guarded function variants for a frequent literal argument.
     pub specialize: bool,
+    /// Seed a parameter with the value every call passes, for functions
+    /// whose every call is visible: specialization with the guard proven
+    /// instead of emitted, so no body is duplicated.
+    ///
+    /// Sound only on engines that never hand out a strict function object
+    /// to script, as V8 does. QuickJS-ng 0.18 returns strict functions from
+    /// `CallSite.getFunction()` under `Error.prepareStackTrace`, so code a
+    /// closed function calls can call it again with other arguments: do
+    /// not enable this for the compact runtime until it matches V8.
+    pub closed_calls: bool,
+    /// Treat a `let` or `var` that is initialized once and never assigned
+    /// as a `const` declaration.
+    pub write_once: bool,
 }
 
 impl Default for Passes {
@@ -104,6 +120,8 @@ impl Default for Passes {
             partial_tables: true,
             branches: false,
             specialize: false,
+            closed_calls: false,
+            write_once: false,
         }
     }
 }
@@ -119,6 +137,8 @@ impl Passes {
             partial_tables: false,
             branches: false,
             specialize: false,
+            closed_calls: false,
+            write_once: false,
         }
     }
 }
@@ -151,6 +171,9 @@ pub struct Budget {
     pub max_specialization_bytes: usize,
     /// Call sites that must pass the same literal before a variant is tried.
     pub specialization_min_calls: u32,
+    /// Analyses of the whole source with `closed_calls`: each round seeds
+    /// the parameters the previous round proved.
+    pub max_call_rounds: u32,
 }
 
 impl Default for Budget {
@@ -167,6 +190,7 @@ impl Default for Budget {
             max_specializations: 16,
             max_specialization_bytes: 0,
             specialization_min_calls: 2,
+            max_call_rounds: 3,
         }
     }
 }
@@ -279,6 +303,22 @@ pub struct Specialization {
     pub fallback_bytes: usize,
 }
 
+/// A parameter every call of its function passes the same value for, used
+/// as a known local throughout the body.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Parameter {
+    /// The function.
+    pub start: u32,
+    pub line: usize,
+    pub column: usize,
+    pub name: String,
+    pub param: String,
+    pub index: u32,
+    pub literal: String,
+    pub calls: u32,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sample {
@@ -312,8 +352,15 @@ pub struct Flow {
     /// Expression nodes evaluated while running loops.
     pub unroll_steps: u64,
     /// Precision bounds reached (`loop-iterations`, `unroll-steps`,
-    /// `specializations`). Unlike `budgetExhausted`, all code was analyzed.
+    /// `specializations`, `call-rounds`). Unlike `budgetExhausted`, all
+    /// code was analyzed.
     pub limits: Vec<&'static str>,
+    /// Named functions whose every call is a visible direct call.
+    pub closed_functions: u64,
+    /// Why other named functions with calls are not.
+    pub open_functions: BTreeMap<&'static str, u64>,
+    /// Whole-source analyses run (`closed_calls`).
+    pub call_rounds: u32,
 }
 
 /// Every byte a rewrite would add or remove, including guards, duplicated
@@ -360,6 +407,7 @@ pub struct Report {
     pub bindings: Vec<Binding>,
     pub loops: Vec<Loop>,
     pub specializations: Vec<Specialization>,
+    pub parameters: Vec<Parameter>,
     pub flow: Flow,
     pub dynamic: Dynamic,
     pub bytes: Bytes,
@@ -532,6 +580,31 @@ fn branch_edits(
         text,
     };
     let region = |start: u32, end: u32| &source[start as usize..end as usize];
+    if let Some(dead) = removal.operand {
+        // An operand slot takes any primary expression; `0` has no effect
+        // and cannot join a neighbouring token.
+        let bytes = source.as_bytes();
+        let mut text = "0".to_owned();
+        if dead.start > 0 && eval::is_ident_byte(bytes[dead.start as usize - 1]) {
+            text.insert(0, ' ');
+        }
+        if bytes
+            .get(dead.end as usize)
+            .is_some_and(|&b| eval::is_ident_byte(b) || b == b'.')
+        {
+            text.push(' ');
+        }
+        if text.len() >= (dead.end - dead.start) as usize {
+            return Err("no-saving");
+        }
+        let text = match layout {
+            Layout::Compact => text,
+            Layout::Preserve => {
+                preserve(region(dead.start, dead.end), &text).ok_or("position-layout")?
+            }
+        };
+        return Ok(vec![edit(dead.start, dead.end, text)]);
+    }
     let Some(kept) = removal.kept else {
         // Nothing remains: an empty statement keeps the grammar slot and
         // ends any directive prologue as the `if` did.
@@ -596,6 +669,7 @@ fn run(source: &str, options: &Options) -> (Report, Vec<Edit>) {
         bindings: Vec::new(),
         loops: Vec::new(),
         specializations: Vec::new(),
+        parameters: Vec::new(),
         flow: Flow::default(),
         dynamic: Dynamic::default(),
         bytes: Bytes {
@@ -623,8 +697,42 @@ fn run(source: &str, options: &Options) -> (Report, Vec<Edit>) {
     let mut collect = collect::Collect::default();
     collect.visit_program(&parsed.program);
     let facts = collect.facts;
-    let mut pass = Eval::new(source, &budget, &facts, &options.passes);
-    pass.visit_program(&parsed.program);
+    // Each round analyzes the whole source with the parameters the previous
+    // round proved; every round's facts hold given the previous round's.
+    let closed_calls = options.passes.closed_calls && options.passes.locals;
+    let mut seeds = HashMap::new();
+    let mut rounds = 0;
+    let mut open = BTreeMap::new();
+    let mut pass = loop {
+        rounds += 1;
+        let mut pass = Eval::new(source, &budget, &facts, &options.passes, seeds);
+        pass.visit_program(&parsed.program);
+        if !closed_calls {
+            break pass;
+        }
+        let (next, why) = prove(&facts, &pass.call_sites);
+        open = why;
+        if same_seeds(&next, &pass.seeds) {
+            break pass;
+        }
+        if rounds >= budget.max_call_rounds {
+            pass.limits.push("call-rounds");
+            break pass;
+        }
+        seeds = next;
+    };
+    if closed_calls {
+        report.flow.call_rounds = rounds;
+        report.flow.open_functions = open;
+        report.flow.closed_functions = facts.callees.values().filter(|c| c.closed.is_ok()).count()
+            as u64
+            - report
+                .flow
+                .open_functions
+                .get("unvisited-call")
+                .copied()
+                .unwrap_or(0);
+    }
 
     let lines = Lines::new(source);
     report.nodes = pass.nodes;
@@ -664,29 +772,35 @@ fn run(source: &str, options: &Options) -> (Report, Vec<Edit>) {
     // Branch removals first: a fold inside a deleted region disappears.
     let mut branch_plan: Vec<(usize, Vec<Edit>)> = Vec::new();
     let mut branch_keep: Vec<Option<&'static str>> = Vec::with_capacity(branches.len());
-    let mut covered_until = 0;
+    // Accepted edit ranges, sorted. A removal inside the statement or arm
+    // another removal keeps still applies; one inside a deleted region is
+    // moot.
+    let mut claimed: Vec<(u32, u32)> = Vec::new();
     for (i, b) in branches.iter().enumerate() {
         let verdict = match b.removal {
             Err(why) => Err(why),
             Ok(_) if !options.passes.branches => Err("pass-disabled"),
-            Ok(_) if b.span.start < covered_until => Err("nested"),
-            Ok(removal) => branch_edits(source, b, removal, options.layout),
+            Ok(removal) => branch_edits(source, b, removal, options.layout).and_then(|edits| {
+                let overlaps = edits.iter().any(|e| {
+                    let k = claimed.partition_point(|&(s, _)| s < e.end);
+                    k > 0 && claimed[k - 1].1 > e.start
+                });
+                if overlaps { Err("nested") } else { Ok(edits) }
+            }),
         };
         match verdict {
             Ok(edits) => {
-                covered_until = b.span.end;
+                for e in &edits {
+                    let k = claimed.partition_point(|&(s, _)| s < e.start);
+                    claimed.insert(k, (e.start, e.end));
+                }
                 branch_plan.push((i, edits));
                 branch_keep.push(None);
             }
             Err(why) => branch_keep.push(Some(why)),
         }
     }
-    // A removal nested in another removal's deleted region is moot; one in
-    // the kept statement stays.
-    let deleted: Vec<(u32, u32)> = branch_plan
-        .iter()
-        .flat_map(|(_, edits)| edits.iter().map(|e| (e.start, e.end)))
-        .collect();
+    let deleted = claimed;
     let in_deleted = |start: u32, end: u32| {
         let i = deleted.partition_point(|&(s, _)| s <= start);
         i > 0 && end <= deleted[i - 1].1 && start >= deleted[i - 1].0
@@ -994,6 +1108,30 @@ fn run(source: &str, options: &Options) -> (Report, Vec<Edit>) {
         })
         .collect();
 
+    let mut parameters: Vec<Parameter> = Vec::new();
+    for (&(start, _), callee) in &facts.callees {
+        let calls = facts.calls.get(&callee.binding).map_or(0, |c| c.total);
+        for (index, p) in callee.params.iter().enumerate() {
+            let Some(v) = p.and_then(|p| pass.seeds.get(&p).map(|v| (p, v))) else {
+                continue;
+            };
+            let (p, v) = v;
+            let (line, column) = lines.at(start);
+            parameters.push(Parameter {
+                start,
+                line,
+                column,
+                name: callee.name.clone(),
+                param: facts.bindings[p].name.clone(),
+                index: u32::try_from(index).unwrap_or(u32::MAX),
+                literal: value::literal(v),
+                calls,
+            });
+        }
+    }
+    parameters.sort_by_key(|p| (p.start, p.index));
+    report.parameters = parameters;
+
     let mut causes = std::mem::take(&mut pass.causes);
     causes.sort_by_key(|(span, why)| (span.start, span.end, *why));
     report.dynamic.total = causes.len() as u64;
@@ -1017,6 +1155,73 @@ fn run(source: &str, options: &Options) -> (Report, Vec<Edit>) {
         .collect();
     finish(&mut report);
     (report, edits)
+}
+
+/// Parameter values proven by one round: for each closed function whose
+/// every direct call was analyzed, the parameters all calls pass the same
+/// value for. Also why other functions with calls stay open.
+fn prove(
+    facts: &Facts,
+    sites: &HashMap<u32, CallSite>,
+) -> (HashMap<BindingId, Value>, BTreeMap<&'static str, u64>) {
+    let mut by_callee: HashMap<BindingId, Vec<&CallSite>> = HashMap::new();
+    for site in sites.values() {
+        by_callee.entry(site.callee).or_default().push(site);
+    }
+    let mut seeds = HashMap::new();
+    let mut open: BTreeMap<&'static str, u64> = BTreeMap::new();
+    for callee in facts.callees.values() {
+        if let Err(why) = callee.closed {
+            if why != "no-calls" {
+                *open.entry(why).or_default() += 1;
+            }
+            continue;
+        }
+        let total = facts.calls.get(&callee.binding).map_or(0, |c| c.total);
+        let list = by_callee
+            .get(&callee.binding)
+            .map_or(&[][..], Vec::as_slice);
+        // A call site the analysis never reached (a budget, or code only
+        // run abstractly) could pass anything.
+        if list.len() != total as usize {
+            *open.entry("unvisited-call").or_default() += 1;
+            continue;
+        }
+        for (index, p) in callee.params.iter().enumerate() {
+            let Some(p) = *p else { continue };
+            if !facts.bindings[p].tracked {
+                continue;
+            }
+            let mut agreed: Option<&Value> = None;
+            let ok = list.iter().all(|site| {
+                let v = match site.args.get(index) {
+                    Some(Some(v)) => v,
+                    Some(None) => return false,
+                    None if site.spread => return false,
+                    None => &UNDEFINED,
+                };
+                match agreed {
+                    None => {
+                        agreed = Some(v);
+                        true
+                    }
+                    Some(a) => a.pool_key() == v.pool_key(),
+                }
+            });
+            if ok && let Some(v) = agreed {
+                seeds.insert(p, v.clone());
+            }
+        }
+    }
+    (seeds, open)
+}
+
+static UNDEFINED: Value = Value::Undefined;
+
+fn same_seeds(a: &HashMap<BindingId, Value>, b: &HashMap<BindingId, Value>) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(k, v)| b.get(k).is_some_and(|w| w.pool_key() == v.pool_key()))
 }
 
 fn finish(report: &mut Report) {

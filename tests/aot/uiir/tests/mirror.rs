@@ -6,10 +6,13 @@
 //! instances plus live ids and operands, pooled SVG paths, styles and
 //! resources by reference) and instantiates and validates it with
 //! `BatchDecoder::validate_compact`. Engine C validates the recorded flushes
-//! with planned validation. After every recorded frame all three are laid
-//! out and their DOM, fragments, display lists, property trees, hit targets
-//! on a grid and accessibility trees must be identical, as must the
-//! decoders' atoms and slots.
+//! with planned validation and no cost guard, so matching is tried through
+//! the whole trace. After every recorded frame all three are laid out and
+//! their DOM, fragments, display lists, property trees, hit targets on a
+//! grid and accessibility trees must be identical, as must the decoders'
+//! atoms and slots. A fourth decoder, without an engine, validates every
+//! flush with the default cost-guarded plan, which retires templates and
+//! may switch matching off part way: its records and state must equal A's.
 //!
 //! `OXREACT_UIIR_TAPS` lists the taps (comma separated), each optionally as
 //! `tap=module` to use its own UIIR module; `node tests/aot/uiir/run.mjs`
@@ -20,10 +23,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use oxreact_journal::BatchDecoder;
 use oxreact_journal::uiir::{
-    CompiledModule, DocumentPlan, Plan, PlanConfig, PoolCategories, ShadowConfig, ShadowMode,
-    ShadowSession,
+    CompiledModule, DocumentPlan, Plan, PlanConfig, PlanStats, PoolCategories, ShadowConfig,
+    ShadowMode, ShadowSession,
 };
+use oxreact_types::journal::BATCH_HEADER_SIZE;
 use oxreact_types::uiir::ValidModule;
 use oxreact_uiir_evidence::{Engine, Event, Outcome, grid, pack_from_assets, read_trace};
 
@@ -50,10 +55,11 @@ fn module(path: &str) -> Arc<CompiledModule> {
     CompiledModule::new(ValidModule::decode(&bytes).expect("the module validates"))
 }
 
-/// Matching stays on whatever the share, so the whole trace is exercised.
+/// Matching stays on whatever it costs, so the whole trace is exercised.
 fn always() -> PlanConfig {
     PlanConfig {
         min_matched_percent: 0,
+        costs: None,
         ..PlanConfig::default()
     }
 }
@@ -96,6 +102,7 @@ struct Totals {
     compact_bytes: u64,
     pooled_strings: u64,
     planned_matched_records: u64,
+    guarded: PlanStats,
 }
 
 /// Replays one tap through the three engines and compares every frame.
@@ -111,6 +118,11 @@ fn differential(path: &std::path::Path, module: &Arc<CompiledModule>) -> Totals 
     c.install_plan(DocumentPlan::new(Arc::clone(&plan), always()));
     let initial = pack.document().expect("document");
     let initial_batches: Vec<&[u8]> = initial.batches().collect();
+    let mut guarded = BatchDecoder::new(initial.id).expect("decoder G");
+    for bytes in &initial_batches {
+        guarded.validate(bytes).expect("initial batch").commit();
+    }
+    guarded.install_plan(DocumentPlan::new(Arc::clone(&plan), PlanConfig::default()));
     let mut session = ShadowSession::new(
         Arc::clone(module),
         ShadowConfig {
@@ -139,6 +151,18 @@ fn differential(path: &std::path::Path, module: &Arc<CompiledModule>) -> Totals 
                     .expect("engine B receives the compact flush");
                 c.flush(bytes, staged)
                     .expect("engine C applies the recorded flush, planned");
+                let decoded = guarded
+                    .validate(bytes)
+                    .expect("decoder G validates the recorded flush, guarded");
+                // The record region follows the batch header.
+                let region = decoded.record_bytes();
+                assert_eq!(
+                    region,
+                    &bytes[BATCH_HEADER_SIZE..BATCH_HEADER_SIZE + region.len()],
+                    "batch {}: decoder G validated other records",
+                    totals.batches
+                );
+                decoded.commit();
                 totals.batches += 1;
                 totals.instances += outcome.instances as u64;
                 totals.original_bytes += bytes.len() as u64;
@@ -172,6 +196,12 @@ fn differential(path: &std::path::Path, module: &Arc<CompiledModule>) -> Totals 
         c.journal_state(),
         "A and C decoder state"
     );
+    assert_eq!(
+        a.journal_state(),
+        guarded.snapshot(),
+        "A and G decoder state"
+    );
+    totals.guarded = guarded.plan().expect("plan").stats();
     let pools = session.report().pools;
     totals.pooled_strings = pools.categories.iter().map(|c| c.pooled).sum();
     totals.planned_matched_records = c.plan_stats().expect("plan").matched_records;

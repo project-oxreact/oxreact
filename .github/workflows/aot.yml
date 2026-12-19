@@ -72,7 +72,7 @@ jobs:
             strace \
             binutils \
             fonts-dejavu-core \
-            fonts-liberation
+            fonts-liberation2
           icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
           if [ -n "$icd" ]; then
             echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
@@ -200,6 +200,11 @@ jobs:
         shell: bash
         run: node scripts/with-timeout.mjs 100 node --test --test-name-pattern "Windows supervisor" tests/aot/audit/collectors.test.mjs
 
+      - name: Verify macOS helper process capture
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        run: node scripts/with-timeout.mjs 100 node --test --test-name-pattern "macOS collector" tests/aot/audit/collectors.test.mjs
+
       - name: Install pinned NSIS for the Windows rehearsal
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
         shell: pwsh
@@ -219,6 +224,22 @@ jobs:
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
         shell: bash
         run: node scripts/with-timeout.mjs 200 node --test tests/aot/portable-control.test.mjs
+
+      - name: Match Linux font metrics for browser comparisons
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: |
+          export FONTCONFIG_FILE="$PWD/tests/aot/platform/fonts-linux.conf"
+          fc-match -f '%{family}\n' sans-serif | grep -F 'Liberation Sans'
+          echo "FONTCONFIG_FILE=$FONTCONFIG_FILE" >> "$GITHUB_ENV"
+
+      - name: Select the pinned Windows software adapter for headless comparisons
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          node scripts/with-timeout.mjs 600 node node_modules/playwright-core/cli.js install chromium --no-shell
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./scripts/aot/windows-adapter.ps1
 
       - name: Compare six packaged apps across V8, compact source and bytecode
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
@@ -251,6 +272,7 @@ jobs:
           node scripts/with-timeout.mjs 1200 node tests/react-dom/prepare.mjs --react all
 
       - name: Compare compact source and bytecode with Chromium and V8
+        id: browser_traces
         if: ${{ !cancelled() && steps.compatibility_tools.outcome == 'success' }}
         shell: bash
         env:
@@ -269,13 +291,32 @@ jobs:
               --fixtures all --engines chromium,v8,compact --variant "$variant" \
               --oxreact-bin "target/dist/oxreact$exe" --runtime-bin "target/dist/oxreact-runtime$exe" \
               --compact-bin "target/dist/oxreact-compact$exe" --compact-mode "$mode" \
-              --timeout-ms 300000 --out "$dir" || failed=1
+              --timeout-ms 300000 --out "$dir" || {
+                failed=1
+                for images in screenshots diffs; do
+                  if [ -d "$dir/$images" ]; then cp -R "$dir/$images" "$evidence/$images-$mode"; fi
+                done
+              }
             if [ -f "$dir/report.json" ]; then cp "$dir/report.json" "$evidence/traces-$mode.json"; fi
             if [ "$mode" = bytecode ] && [ -f "$dir/accessibility.json" ]; then
               cp "$dir/accessibility.json" "$evidence/accessibility.json"
             fi
           done
           exit "$failed"
+
+      - name: Diagnose font differences after a failed browser comparison
+        if: ${{ !cancelled() && steps.browser_traces.outcome == 'failure' }}
+        shell: bash
+        env:
+          OXREACT_CONTROL_STDIO: "1"
+        run: |
+          dir=$(mktemp -d target/font-diagnostic-XXXXXX)
+          dest="target/aot-release/${{ matrix.id }}/fonts"
+          mkdir -p "$dest"
+          result=0
+          node scripts/with-timeout.mjs 180 node tests/aot/platform/font-probe.mjs "$dir" || result=$?
+          find "$dir" -type f \( -name '*.png' -o -name font-probe.json \) -exec cp {} "$dest" \;
+          exit "$result"
 
       - name: Run the complete compact compatibility matrix
         if: ${{ !cancelled() && steps.compatibility_tools.outcome == 'success' }}
@@ -292,12 +333,31 @@ jobs:
           node scripts/with-timeout.mjs 5400 node scripts/aot/matrix.mjs run \
             --runtime-kind compact --variant C --preset m8 \
             --runtime "target/dist/oxreact-compact$exe" --v8-runtime "target/dist/oxreact-runtime$exe" \
-            --oxreact-bin "target/dist/oxreact$exe" --out "$dir" --timeout-ms 900000 \
+            --oxreact-bin "target/dist/oxreact$exe" --out "$dir" --timeout-ms 900000 --run-timeout-ms 5100000 \
             --wpt-ui-jobs 2 --wpt-ui-shard-size 14 --wpt-ui-with-node --compare-committed-v8 \
             --accessibility "$evidence/accessibility.json" || failed=1
           if [ -f "$dir/report.json" ]; then cp "$dir/report.json" "$evidence/matrix.json"; fi
           if [ -f "$dir/summary.md" ]; then cp "$dir/summary.md" "$evidence/matrix.md"; fi
           exit "$failed"
+
+      - name: Remove temporary Windows software adapter registration
+        if: ${{ always() && runner.os == 'Windows' && env.OXREACT_REGISTERED_ICD != '' }}
+        shell: pwsh
+        run: ./scripts/aot/windows-adapter.ps1 -Cleanup
+
+      - name: Replay effects-heavy traces on Windows WARP
+        if: ${{ !cancelled() && true && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
+        shell: pwsh
+        env:
+          OXREACT_GPU_BACKEND: dx12
+          OXREACT_GPU_ADAPTER: software
+        run: |
+          $rows = Get-Content -Raw target/aot-release/win32-x64/apps/fixtures.json | ConvertFrom-Json
+          $fixtures = Split-Path (Split-Path (Split-Path $rows[0].pack))
+          foreach ($variant in 'B', 'C') {
+            node scripts/with-timeout.mjs 1250 node crates/oxreact-compact/src/desktop/tests/headless.mjs target/dist/oxreact-compact.exe $fixtures $variant target
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
 
       - name: Upload platform release evidence
         if: always()

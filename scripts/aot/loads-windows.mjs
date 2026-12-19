@@ -66,6 +66,7 @@ $rootPid = 0
 $rootExitCode = $null
 $timedOut = $false
 $rootProc = $null
+$snapshots = 0
 
 function Add-Known([int]$processId, [int]$ppid, [string]$procExe) {
   $key = [string]$processId
@@ -123,6 +124,7 @@ function Update-Modules([string]$key) {
 }
 
 function Snapshot {
+  $script:snapshots += 1
   return @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,ExecutablePath -ErrorAction Stop)
 }
 
@@ -144,6 +146,7 @@ function Build-Result {
     rootExe = $exe
     rootExitCode = $rootExitCode
     timedOut = $timedOut
+    snapshots = $script:snapshots
     processes = $procs
     modules = $mods
     error = $null
@@ -264,6 +267,8 @@ export function buildWindowsTraceFromCapture(capture) {
     target: capture.target ?? null,
     capturedAt: capture.capturedAt ?? new Date().toISOString(),
     extraCollector: capture.extraCollector ?? {},
+    rawCapture: capture.rawCapture ?? null,
+    accounting: capture.accounting ?? null,
   });
 }
 
@@ -323,11 +328,23 @@ export function collect(output, executable, args, options = {}) {
   }
   if (capture.error) throw new Error(`Windows capture failed: ${capture.error}`);
   if (before !== sha256File(exe, "audited executable")) throw new Error("audited executable changed while running");
+  const rawCapture = {
+    format: "windows-capture",
+    file: path.basename(rawPath),
+    sha256: sha256File(rawPath, "Windows capture"),
+    bytes: fs.statSync(rawPath).size,
+  };
   const trace = buildWindowsTraceFromCapture({
     ...capture,
     command: [exe, ...args],
     target: options.target ?? process.env.OXREACT_AUDIT_TARGET ?? null,
     extraCollector: { moduleTracing: "powershell-process-modules", pollIntervalMs: 15 },
+    rawCapture,
+    accounting: {
+      pollIntervalMs: 15,
+      moduleListsComplete: true,
+      ...(Number.isSafeInteger(capture.snapshots) ? { snapshots: capture.snapshots } : {}),
+    },
   });
   writeTraceExclusive(outputPath, trace);
   return trace;

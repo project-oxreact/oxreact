@@ -11,7 +11,7 @@ use accesskit::{Action, ActionRequest, TreeInfo, TreeUpdate};
 use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
 use oxreact_assets::Pack;
 use oxreact_gpu::{AdapterPreference, StaticWindowRenderer, WindowSurface};
-use oxreact_types::Point;
+use oxreact_types::{NodeId, Point};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -52,6 +52,8 @@ struct Native<'p> {
     scene: Scene,
     position: Point,
     buttons: u16,
+    /// The raw node the pointer was last delivered to.
+    last_hit: Option<NodeId>,
     modifiers: ModifiersState,
     accessibility: bool,
     active: bool,
@@ -110,6 +112,7 @@ impl<'p> Native<'p> {
             host,
             scene,
             position: Point { x: -1., y: -1. },
+            last_hit: None,
             buttons: 0,
             modifiers: ModifiersState::empty(),
             accessibility: false,
@@ -119,7 +122,24 @@ impl<'p> Native<'p> {
 
     fn pointer(&mut self, kind: PointerKind, button: i16) -> Result<(), String> {
         let hit = self.scene.hit(self.position).map(|h| h.target);
+        self.last_hit = hit;
         self.host.pointer(kind, hit, button, self.buttons)
+    }
+
+    /// After a presentation, a stationary pointer over content that moved
+    /// gets a boundary update, as the V8 host and Chromium deliver it.
+    /// Returns whether another frame is needed.
+    fn boundary(&mut self) -> Result<bool, String> {
+        if self.position.x < 0. || self.position.y < 0. {
+            return Ok(false);
+        }
+        let hit = self.scene.hit(self.position).map(|h| h.target);
+        if hit == self.last_hit {
+            return Ok(false);
+        }
+        self.last_hit = hit;
+        self.host.boundary(hit)?;
+        Ok(true)
     }
 
     fn input(&mut self, event: &WindowEvent) -> Result<bool, String> {
@@ -224,6 +244,9 @@ impl<'p> Native<'p> {
             .map_err(|e| e.to_string())?;
         if shown {
             self.scene.presented();
+            if self.boundary()? {
+                self.window.request_redraw();
+            }
         }
         if self.accessibility {
             let mut tree = self.host.accessibility()?;

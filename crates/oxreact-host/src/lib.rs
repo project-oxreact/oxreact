@@ -173,9 +173,11 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
         )),
     );
     let (send, readbacks) = mpsc::channel();
-    let document = document.with_canvas(move |request| send.send(request).is_ok());
+    let budget = control::ReplyBudget::default();
+    let document = document.with_canvas(budget.clone(), move |request| send.send(request).is_ok());
     let mut renderer = pollster::block_on(StaticRenderer::headless_on(request.gpu_adapter))
         .map_err(|error| failure("GpuError", error))?;
+    budget.allow_frames_of(renderer.submission_timeout());
     let media = document::desktop_media(None);
     thread::scope(|scope| {
         let document = thread::Builder::new()

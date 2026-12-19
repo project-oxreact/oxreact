@@ -4,7 +4,7 @@
 // matching oxreact-aot.md (M0, Validation, Release checks).
 
 import { validUploadReport } from "./benchmark-uploads.mjs";
-import { relativeReductionPct, round } from "./benchmark-stats.mjs";
+import { MIN_CONFIDENCE_PAIRS, evaluateNoise, relativeReductionPct, round, summarizeDistribution } from "./benchmark-stats.mjs";
 
 const MIB = 1024 * 1024;
 
@@ -565,156 +565,46 @@ export function evaluateSizeComparison({
   };
 }
 
-/**
- * Evaluates a relative upper-bound gate (e.g. <= +5% slowdown or <= 0% RSS increase)
- * considering both the point estimate and the 95% confidence interval.
- * Returns { status: "pass" | "fail" | "inconclusive" | "missing-evidence", ... }.
- */
-function evalRelativeUpperBound({ id, deltaPct, ci95Pct, limitPct, noiseStatus, unit = "%" }) {
-  if (typeof deltaPct !== "number" || !Number.isFinite(deltaPct)) {
-    return {
-      id,
-      status: "missing-evidence",
-      deltaPct: null,
-      ci95Pct: ci95Pct ?? null,
-      limitPct,
-      noiseStatus: noiseStatus ?? null,
-      reason: `${id}: missing paired measurement`,
-    };
-  }
-  const hasCi = Array.isArray(ci95Pct) && ci95Pct.length === 2 && Number.isFinite(ci95Pct[0]) && Number.isFinite(ci95Pct[1]);
-  if (deltaPct > limitPct) {
-    // If the entire CI is above the limit (or no CI available), it's a clear regression;
-    // if CI lower bound is well below the limit while noise is high, still report inconclusive vs fail cleanly:
-    // Per oxreact-aot.md: block promotion either way; mark fail when point estimate exceeds gate and CI doesn't clearly rule out regression,
-    // or inconclusive if CI spans both well-below and above the gate due to high noise.
-    if (hasCi && ci95Pct[0] <= limitPct && noiseStatus === "noisy") {
-      return {
-        id,
-        status: "inconclusive",
-        deltaPct,
-        ci95Pct,
-        limitPct,
-        noiseStatus,
-        reason: `${id}: median delta +${deltaPct}${unit} exceeds +${limitPct}${unit} limit, but noisy 95% CI [${ci95Pct[0]}, ${ci95Pct[1]}]${unit} straddles threshold (rerun required)`,
-      };
-    }
-    return {
-      id,
-      status: "fail",
-      deltaPct,
-      ci95Pct: ci95Pct ?? null,
-      limitPct,
-      noiseStatus: noiseStatus ?? null,
-      reason: `${id}: median delta ${deltaPct >= 0 ? "+" : ""}${deltaPct}${unit} exceeds +${limitPct}${unit} regression limit`,
-    };
-  }
-  if (hasCi && ci95Pct[1] > limitPct) {
-    return {
-      id,
-      status: "inconclusive",
-      deltaPct,
-      ci95Pct,
-      limitPct,
-      noiseStatus: noiseStatus ?? null,
-      reason: `${id}: point estimate ${deltaPct >= 0 ? "+" : ""}${deltaPct}${unit} is within +${limitPct}${unit}, but 95% CI [${ci95Pct[0]}, ${ci95Pct[1]}]${unit} crosses gate (rerun noisy comparison)`,
-    };
-  }
-  if (noiseStatus === "noisy") {
-    return {
-      id,
-      status: "inconclusive",
-      deltaPct,
-      ci95Pct: ci95Pct ?? null,
-      limitPct,
-      noiseStatus,
-      reason: `${id}: sample dispersion exceeded noise ceiling; comparison is inconclusive until rerun`,
-    };
-  }
-  return {
-    id,
-    status: "pass",
-    deltaPct,
-    ci95Pct: ci95Pct ?? null,
-    limitPct,
-    noiseStatus: noiseStatus ?? null,
-    reason: null,
+// Count paired launches, never frames or keystrokes. Re-check saved reports
+// too, including ones that published a bootstrap interval for three runs.
+function relativeGate(id, comparison, limit, noise, counts, { pan = false } = {}) {
+  const pairs = comparison?.pairs;
+  const enough = Number.isSafeInteger(pairs) && pairs >= MIN_CONFIDENCE_PAIRS;
+  const complete = counts.every((n) => n === pairs) && comparison?.droppedPairs === 0;
+  const delta = pan ? comparison?.medianDiffPp : comparison?.medianDeltaPct;
+  const interval = pan ? comparison?.ci95MedianDiff : comparison?.ci95MedianDeltaPct;
+  const usable = enough && complete && Array.isArray(interval) && interval.length === 2
+    && interval.every(Number.isFinite) && interval[0] <= interval[1];
+  const ci = usable ? interval.map((x) => pan ? round(x * 100, 10) : x) : null;
+  const noisy = Object.keys(noise ?? {}).filter((role) => noise[role]?.status === "noisy");
+  const quiet = noise?.baseline && noise?.candidate && Object.values(noise).every((n) => n?.status === "quiet");
+  const gate = {
+    id, pairs: pairs ?? null, minConfidencePairs: MIN_CONFIDENCE_PAIRS,
+    noiseStatus: noisy.length ? "noisy" : quiet ? "quiet" : "insufficient",
+    ...(pan
+      ? { diffPp: delta ?? null, ci95DiffPp: ci, minDiffPp: limit }
+      : { deltaPct: delta ?? null, ci95Pct: ci, limitPct: limit }),
   };
-}
+  const block = (status, reason) => ({ ...gate, status, reason: `${id}: ${reason}` });
+  if (!Number.isFinite(delta)) return block("missing-evidence", "missing paired measurement");
 
-/**
- * Evaluates a relative lower-bound gate in percentage points (e.g. pan on-time delta >= -1.0 pp).
- */
-function evalRelativeLowerBoundPp({ id, diffPp, ci95DiffPp, minDiffPp, noiseStatus }) {
-  if (typeof diffPp !== "number" || !Number.isFinite(diffPp)) {
-    return {
-      id,
-      status: "missing-evidence",
-      diffPp: null,
-      ci95DiffPp: ci95DiffPp ?? null,
-      minDiffPp,
-      noiseStatus: noiseStatus ?? null,
-      reason: `${id}: missing paired measurement`,
-    };
+  const unit = pan ? " pp" : "%";
+  const exceeds = (x) => pan ? x < limit : x > limit;
+  if (exceeds(delta) && !(noisy.length && ci && !exceeds(ci[pan ? 1 : 0]))) {
+    return block("fail", `median change ${round(delta, 6)}${unit} breaches ${limit}${unit} limit`);
   }
-  const hasCi =
-    Array.isArray(ci95DiffPp) &&
-    ci95DiffPp.length === 2 &&
-    Number.isFinite(ci95DiffPp[0]) &&
-    Number.isFinite(ci95DiffPp[1]);
-  if (diffPp < minDiffPp) {
-    if (hasCi && ci95DiffPp[1] >= minDiffPp && noiseStatus === "noisy") {
-      return {
-        id,
-        status: "inconclusive",
-        diffPp,
-        ci95DiffPp,
-        minDiffPp,
-        noiseStatus,
-        reason: `${id}: delta ${diffPp} pp is below ${minDiffPp} pp gate, with noisy CI [${ci95DiffPp[0]}, ${ci95DiffPp[1]}] pp`,
-      };
-    }
-    return {
-      id,
-      status: "fail",
-      diffPp,
-      ci95DiffPp: ci95DiffPp ?? null,
-      minDiffPp,
-      noiseStatus: noiseStatus ?? null,
-      reason: `${id}: on-time frame delta ${diffPp} pp drops below ${minDiffPp} pp limit`,
-    };
+  if (!enough) {
+    return block("inconclusive", `need at least ${MIN_CONFIDENCE_PAIRS} independent run pairs for confidence reporting (have ${pairs ?? "unknown"})`);
   }
-  if (hasCi && ci95DiffPp[0] < minDiffPp) {
-    return {
-      id,
-      status: "inconclusive",
-      diffPp,
-      ci95DiffPp,
-      minDiffPp,
-      noiseStatus,
-      reason: `${id}: point estimate ${diffPp} pp meets gate, but 95% CI [${ci95DiffPp[0]}, ${ci95DiffPp[1]}] pp crosses ${minDiffPp} pp`,
-    };
+  if (!complete) return block("missing-evidence", "paired run count disagrees with samples or pairs were dropped");
+  if (!ci) return block("inconclusive", "missing or invalid paired bootstrap interval");
+  if (exceeds(ci[pan ? 0 : 1])) {
+    return block("inconclusive", `approximate 95% bootstrap interval [${round(ci[0], 6)}, ${round(ci[1], 6)}]${unit} extends beyond ${limit}${unit}`);
   }
-  if (noiseStatus === "noisy") {
-    return {
-      id,
-      status: "inconclusive",
-      diffPp,
-      ci95DiffPp: ci95DiffPp ?? null,
-      minDiffPp,
-      noiseStatus,
-      reason: `${id}: sample dispersion exceeded noise ceiling; comparison is inconclusive until rerun`,
-    };
+  if (!quiet) {
+    return block("inconclusive", noisy.length ? `dispersion exceeds ceiling for ${noisy.join(", ")}` : "missing dispersion evidence");
   }
-  return {
-    id,
-    status: "pass",
-    diffPp,
-    ci95DiffPp: ci95DiffPp ?? null,
-    minDiffPp,
-    noiseStatus: noiseStatus ?? null,
-    reason: null,
-  };
+  return { ...gate, status: "pass", reason: null };
 }
 
 /**
@@ -821,7 +711,7 @@ export function evaluateGates(
       const side = wl[role];
       if (!side) continue;
       if (side.valid === false) {
-        for (const r of side.invalidReasons ?? ["invalid run"]) {
+        for (const r of side.invalidReasons?.length ? side.invalidReasons : ["invalid run"]) {
           validityErrors.push(`${key} (${role}): ${r}`);
         }
       }
@@ -847,13 +737,12 @@ export function evaluateGates(
   // 4. Absolute performance budgets (existing Excalidraw budgets from oxreact-aot.md)
   const absolute = {};
 
-  // 4a. Startup < 1500 ms (prefer warm startup if available, else cold startup)
-  const startupTarget = sideOf("startupWarm")?.firstPresentedFrameMs?.n > 0
-    ? { key: "startupWarm", stats: sideOf("startupWarm").firstPresentedFrameMs }
-    : sideOf("startupCold")?.firstPresentedFrameMs?.n > 0
-      ? { key: "startupCold", stats: sideOf("startupCold").firstPresentedFrameMs }
-      : null;
-  if (!startupTarget || startupTarget.stats.median === null) {
+  // 4a. Startup < 1500 ms for both cache states. Report the slower median.
+  const startupTarget = ["startupWarm", "startupCold"]
+    .map((key) => ({ key, stats: sideOf(key)?.firstPresentedFrameMs }))
+    .filter(({ stats }) => stats?.n > 0 && Number.isFinite(stats.median))
+    .sort((a, b) => b.stats.median - a.stats.median)[0];
+  if (!startupTarget) {
     absolute.startup = {
       status: "missing-evidence",
       source: null,
@@ -870,7 +759,7 @@ export function evaluateGates(
       limitMs: ABSOLUTE_BUDGETS.startupMedianMs,
     };
     if (!passed) {
-      blockers.push(`startup median ${startupTarget.stats.median} ms >= ${ABSOLUTE_BUDGETS.startupMedianMs} ms budget`);
+      blockers.push(`${startupTarget.key} median ${startupTarget.stats.median} ms >= ${ABSOLUTE_BUDGETS.startupMedianMs} ms budget`);
     }
   }
 
@@ -1041,57 +930,55 @@ export function evaluateGates(
   // 5. Relative regression gates (paired mode only)
   const relative = {};
   if (mode === "paired") {
-    const startupColdPaired = pairedOf("startupCold")?.firstPresentedFrameMs ?? null;
-    const startupWarmPaired = pairedOf("startupWarm")?.firstPresentedFrameMs ?? null;
-    const startupNoiseCold = workloads.startupCold?.noise?.candidate?.status ?? workloads.startupCold?.noise?.baseline?.status ?? null;
-    const startupNoiseWarm = workloads.startupWarm?.noise?.candidate?.status ?? workloads.startupWarm?.noise?.baseline?.status ?? null;
+    const roles = ["baseline", "candidate"];
+    for (const key of ["startupCold", "startupWarm"]) {
+      const wl = workloads[key];
+      relative[key] = relativeGate(
+        `relative.${key}.median`, wl?.paired?.firstPresentedFrameMs,
+        RELATIVE_GATES.maxStartupMedianSlowdownPct, wl?.noise,
+        roles.map((role) => wl?.[role]?.firstPresentedFrameMs?.n),
+      );
+    }
 
-    relative.startupCold = evalRelativeUpperBound({
-      id: "relative.startupCold.median",
-      deltaPct: startupColdPaired?.medianDeltaPct,
-      ci95Pct: startupColdPaired?.ci95MedianDeltaPct,
-      limitPct: RELATIVE_GATES.maxStartupMedianSlowdownPct,
-      noiseStatus: startupNoiseCold,
-    });
-    relative.startupWarm = evalRelativeUpperBound({
-      id: "relative.startupWarm.median",
-      deltaPct: startupWarmPaired?.medianDeltaPct,
-      ci95Pct: startupWarmPaired?.ci95MedianDeltaPct,
-      limitPct: RELATIVE_GATES.maxStartupMedianSlowdownPct,
-      noiseStatus: startupNoiseWarm,
-    });
-
-    const typingExcalPaired = pairedOf("typing")?.targets?.excalidraw?.p95Ms ?? null;
-    const typingNoise = workloads.typing?.noise?.excalidraw?.candidate?.status ?? null;
-    relative.typingP95 = evalRelativeUpperBound({
-      id: "relative.typing.excalidraw.p95",
-      deltaPct: typingExcalPaired?.medianDeltaPct,
-      ci95Pct: typingExcalPaired?.ci95MedianDeltaPct,
-      limitPct: RELATIVE_GATES.maxTypingP95SlowdownPct,
-      noiseStatus: typingNoise,
-    });
-
-    const panPaired = pairedOf("pan")?.deadlineRatio ?? null;
-    const ci95DiffPp = Array.isArray(panPaired?.ci95MedianDiff)
-      ? [round(panPaired.ci95MedianDiff[0] * 100, 3), round(panPaired.ci95MedianDiff[1] * 100, 3)]
-      : null;
-    relative.panOnTime = evalRelativeLowerBoundPp({
-      id: "relative.pan.onTimeFrames",
-      diffPp: panPaired?.medianDiffPp,
-      ci95DiffPp,
-      minDiffPp: -RELATIVE_GATES.maxPanOnTimeDropPp,
-      noiseStatus: workloads.pan?.noise?.candidate?.status ?? null,
-    });
-
-    const memWarmPaired = memWarmDiagnostic ? null : pairedOf("memoryWarm")?.peakProcessTreeRssBytes ?? null;
-    const memNoise = workloads.memoryWarm?.noise?.candidate?.status ?? workloads.memoryWarm?.noise?.baseline?.status ?? null;
-    relative.memoryWarm = evalRelativeUpperBound({
-      id: "relative.memoryWarm.peakProcessTreeRss",
-      deltaPct: memWarmPaired?.medianDeltaPct,
-      ci95Pct: memWarmPaired?.ci95MedianDeltaPct,
-      limitPct: RELATIVE_GATES.maxMemoryWarmMedianIncreasePct,
-      noiseStatus: memNoise,
-    });
+    const typing = workloads.typing;
+    const targets = roles.map((role) => typing?.[role]?.targets?.excalidraw);
+    // Preserve the existing pooled-key noise ceiling. Also check the
+    // dispersion of the run p95s used by the paired comparison.
+    const typingNoise = { ...typing?.noise?.excalidraw };
+    const typingCounts = targets.map((t) => t?.runs);
+    for (const [i, role] of roles.entries()) {
+      const runs = targets[i]?.perRunP95Ms;
+      const stats = summarizeDistribution(Array.isArray(runs) ? runs : []);
+      typingCounts.push(stats.n);
+      typingNoise[role + "RunP95"] = evaluateNoise(stats, "typing");
+    }
+    relative.typingP95 = relativeGate(
+      "relative.typing.excalidraw.p95", typing?.paired?.targets?.excalidraw?.p95Ms,
+      RELATIVE_GATES.maxTypingP95SlowdownPct, typingNoise, typingCounts,
+    );
+    relative.typingP95.runNoise = { baseline: typingNoise.baselineRunP95, candidate: typingNoise.candidateRunP95 };
+    // A median of run p95s can mask a regression in the pooled p95.
+    const [first, second] = targets.map((t) => t?.p95Ms);
+    if (Number.isFinite(first) && first > 0 && Number.isFinite(second)) {
+      const pooledDeltaPct = ((second - first) / first) * 100;
+      relative.typingP95.pooledDeltaPct = pooledDeltaPct;
+      if (pooledDeltaPct > RELATIVE_GATES.maxTypingP95SlowdownPct) {
+        relative.typingP95.status = "fail";
+        relative.typingP95.reason = `relative.typing.excalidraw.p95: pooled slowdown ${round(pooledDeltaPct, 6)}% exceeds ${RELATIVE_GATES.maxTypingP95SlowdownPct}%`;
+      }
+    } else {
+      missingEvidence.push("paired pooled Excalidraw typing p95 measurements");
+    }
+    relative.panOnTime = relativeGate(
+      "relative.pan.onTimeFrames", pairedOf("pan")?.deadlineRatio,
+      -RELATIVE_GATES.maxPanOnTimeDropPp, workloads.pan?.noise,
+      roles.map((role) => workloads.pan?.[role]?.runCount), { pan: true },
+    );
+    relative.memoryWarm = relativeGate(
+      "relative.memoryWarm.peakProcessTreeRss", memWarmDiagnostic ? null : pairedOf("memoryWarm")?.peakProcessTreeRssBytes,
+      RELATIVE_GATES.maxMemoryWarmMedianIncreasePct, workloads.memoryWarm?.noise,
+      roles.map((role) => workloads.memoryWarm?.[role]?.peakProcessTreeRssBytes?.n),
+    );
 
     for (const gate of Object.values(relative)) {
       if (gate.status === "fail" || gate.status === "inconclusive") {

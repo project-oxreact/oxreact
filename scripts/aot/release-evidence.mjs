@@ -133,6 +133,15 @@ function packEvidence(filePath) {
   };
 }
 
+export function workflowRun(env = process.env) {
+  const { GITHUB_RUN_ID: id, GITHUB_RUN_NUMBER: number, GITHUB_WORKFLOW: workflow } = env;
+  if (!id && !number && !workflow) return undefined;
+  if (!/^[1-9][0-9]*$/.test(id) || !/^[1-9][0-9]*$/.test(number) || !workflow?.trim()) {
+    throw new Error("Incomplete GitHub workflow run identity");
+  }
+  return { id, number, workflow };
+}
+
 export async function collectEvidence({
   compact,
   reference,
@@ -338,6 +347,7 @@ export async function collectEvidence({
     source: {
       repository: "project-oxreact/oxreact",
       gitRevision,
+      workflowRun: workflowRun(),
       lockfiles,
     },
     toolchain,

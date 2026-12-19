@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import { workflowRun } from "../../../scripts/aot/release-evidence.mjs";
 import { repoRoot } from "./helpers.mjs";
 
 const workflowPath = path.join(repoRoot, ".github/workflows/aot.yml");
@@ -35,6 +36,8 @@ test("AOT workflow builds paired V8 and compact dist binaries on the desktop mat
   assert.match(workflow, /cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact/);
   assert.match(workflow, /release-fixtures\.mjs/);
   assert.match(workflow, /release-evidence\.mjs/);
+  assert.match(workflow, /--test-name-pattern "macOS collector"/);
+  assert.match(workflow, /--test-name-pattern "Windows supervisor"/);
   assert.match(workflow, /release-smoke\.mjs/);
   assert.match(workflow, /release-rollback\.mjs/);
   assert.match(workflow, /release-gate\.mjs/);
@@ -79,4 +82,58 @@ test("full compatibility collects the paired traces and matrix in the gated plat
   assert.match(workflow, /cp "\$dir\/report.json" "\$evidence\/matrix.json"/);
   assert.match(workflow, /--accessibility "\$evidence\/accessibility.json"/);
   assert.match(workflow, /exit "\$failed"/);
+});
+
+test("Windows and Unix checkouts retain byte-identical build provenance inputs", () => {
+  const attributes = fs.readFileSync(path.join(repoRoot,".gitattributes"),"utf8").split(/\r?\n/);
+  for (const name of ["Cargo.lock","package-lock.json","rust-toolchain.toml"]) {
+    assert.ok(attributes.includes("/" + name + " text eol=lf"));
+  }
+});
+
+test("headless adapter overrides stay downstream of the platform audit and are cleaned up", () => {
+  const start = workflow.indexOf("./scripts/aot/windows-adapter.ps1");
+  const end = workflow.indexOf("./scripts/aot/windows-adapter.ps1 -Cleanup");
+  assert.ok(start > workflow.indexOf("release-audit.mjs collect"));
+  assert.ok(start < workflow.indexOf("tests/aot/desktop-matrix.mjs"));
+  assert.ok(end > workflow.indexOf("matrix.mjs run"));
+  assert.match(workflow.slice(workflow.lastIndexOf("if:",end),end), /always\(\)/);
+  assert.match(workflow, /FONTCONFIG_FILE=.*fonts-linux.conf/);
+  const adapter = fs.readFileSync(path.join(repoRoot,"scripts/aot/windows-adapter.ps1"),"utf8");
+  assert.match(adapter, /New-ItemProperty -Path \$registry -Name \$icd -PropertyType DWord -Value 0 \|/);
+  assert.match(adapter, /Remove-ItemProperty -Path \$registry -Name \$env:OXREACT_REGISTERED_ICD/);
+});
+
+test("matrix timeout leaves time to save partial evidence before the job wrapper exits", () => {
+  const outerSeconds = workflow.match(/with-timeout\.mjs (\d+) node scripts\/aot\/matrix\.mjs run/);
+  const innerMs = workflow.match(/--run-timeout-ms (\d+)/);
+  assert.ok(outerSeconds && innerMs);
+  assert.ok(Number(outerSeconds[1]) * 1000 - Number(innerMs[1]) >= 60_000);
+  assert.match(workflow, /for images in screenshots diffs/);
+});
+
+test("the full Windows rehearsal also replays both compact modes under DX12", () => {
+  const replay = workflow.slice(workflow.indexOf("Replay effects-heavy"), workflow.indexOf("Upload platform release"));
+  assert.match(replay, /runner.os == 'Windows'/);
+  assert.match(replay, /OXREACT_GPU_BACKEND: dx12/);
+  assert.match(replay, /OXREACT_GPU_ADAPTER: software/);
+  assert.match(replay, /foreach .*'B', 'C'/);
+  assert.match(replay, /desktop\/tests\/headless.mjs/);
+});
+
+test("build provenance records a workflow run across all platform jobs", () => {
+  assert.equal(workflowRun({}), undefined);
+  const env = { GITHUB_RUN_ID: "50489802904", GITHUB_RUN_NUMBER: "12", GITHUB_WORKFLOW: "Rehearsal" };
+  const expected = { id: "50489802904", number: "12", workflow: "Rehearsal" };
+  assert.deepEqual(workflowRun(env), expected);
+  assert.deepEqual(workflowRun({ ...env, GITHUB_RUN_ATTEMPT: "2" }), expected);
+  for (const field of Object.keys(env)) {
+    assert.throws(() => workflowRun({ ...env, [field]: "" }), /workflow run identity/);
+  }
+});
+
+test("failed browser comparisons retain the font diagnostics", () => {
+  assert.match(workflow, /steps.browser_traces.outcome == 'failure'/);
+  assert.match(workflow, /tests\/aot\/platform\/font-probe.mjs/);
+  assert.match(workflow, /-name font-probe.json/);
 });

@@ -11,7 +11,12 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const TRACE_SCHEMA = "oxreact-audit-trace/1";
-export const COLLECTOR_VERSION = "1";
+export const COLLECTOR_VERSION = "2";
+export const RAW_CAPTURE_FORMATS = Object.freeze({
+  linux: "strace",
+  macos: "dyld-log",
+  windows: "windows-capture",
+});
 
 export const TRACE_COLLECTORS = Object.freeze({
   linux: Object.freeze({
@@ -219,6 +224,57 @@ export function formatProcessForTrace(proc) {
   };
 }
 
+export function validateRawCapture(rawCapture, platform) {
+  const expectedFormat = RAW_CAPTURE_FORMATS[platform];
+  if (!expectedFormat) throw new Error(`unsupported collector platform for raw capture: ${platform}`);
+  if (!rawCapture || typeof rawCapture !== "object" || Array.isArray(rawCapture)) {
+    throw new Error("collector raw capture binding is missing");
+  }
+  if (rawCapture.format !== expectedFormat) {
+    throw new Error(`raw capture format must be ${expectedFormat} for ${platform}`);
+  }
+  if (
+    typeof rawCapture.file !== "string" || !rawCapture.file ||
+    rawCapture.file === "." || rawCapture.file === ".." ||
+    /[\\/\0]/.test(rawCapture.file)
+  ) {
+    throw new Error("raw capture file must be a plain file name in the trace directory");
+  }
+  if (typeof rawCapture.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(rawCapture.sha256)) {
+    throw new Error("raw capture binding lacks a SHA-256 digest");
+  }
+  if (!Number.isSafeInteger(rawCapture.bytes) || rawCapture.bytes <= 0) {
+    throw new Error("raw capture binding lacks a positive byte count");
+  }
+  return {
+    format: rawCapture.format,
+    file: rawCapture.file,
+    sha256: rawCapture.sha256.toLowerCase(),
+    bytes: rawCapture.bytes,
+  };
+}
+
+function validateAccounting(accounting, counts) {
+  if (!accounting || typeof accounting !== "object" || Array.isArray(accounting)) {
+    throw new Error("collector accounting is missing");
+  }
+  for (const key of ["processes", "helpers", "modules"]) {
+    if (accounting[key] === undefined) continue;
+    if (!Number.isSafeInteger(accounting[key]) || accounting[key] < 0) {
+      throw new Error(`collector accounting.${key} must be a non-negative integer`);
+    }
+    if (accounting[key] !== counts[key]) {
+      throw new Error(`collector accounting.${key}=${accounting[key]} does not match trace ${key}=${counts[key]}`);
+    }
+  }
+  for (const [key, value] of Object.entries(accounting)) {
+    if (value !== null && !["string", "number", "boolean"].includes(typeof value)) {
+      throw new Error(`collector accounting.${key} must be a scalar`);
+    }
+  }
+  return { ...accounting, ...counts };
+}
+
 export function finalizeTrace({
   platform,
   rootPid,
@@ -228,6 +284,8 @@ export function finalizeTrace({
   target = null,
   capturedAt = new Date().toISOString(),
   extraCollector = {},
+  rawCapture = null,
+  accounting = null,
 }) {
   const info = TRACE_COLLECTORS[platform];
   if (!info) throw new Error(`unsupported collector platform: ${platform}`);
@@ -248,6 +306,20 @@ export function finalizeTrace({
   const normalizedProcesses = processes.map((proc) => formatProcessForTrace({ ...proc, exitCode: proc.exitCode ?? null }));
   const rootIndex = normalizedProcesses.findIndex((proc) => proc.pid === rootPid);
   const ordered = [normalizedProcesses[rootIndex], ...normalizedProcesses.filter((proc) => proc.pid !== rootPid)];
+  const counts = {
+    processes: ordered.length,
+    helpers: ordered.length - 1,
+    modules: ordered.reduce((sum, proc) => sum + proc.loaded.length, 0),
+  };
+  const version = rawCapture ? COLLECTOR_VERSION : "1";
+  let normalizedRawCapture = null;
+  let normalizedAccounting = null;
+  if (rawCapture) {
+    normalizedRawCapture = validateRawCapture(rawCapture, platform);
+    normalizedAccounting = validateAccounting(accounting, counts);
+  } else if (accounting) {
+    normalizedAccounting = validateAccounting(accounting, counts);
+  }
   return {
     schema: TRACE_SCHEMA,
     complete: true,
@@ -256,7 +328,7 @@ export function finalizeTrace({
     rootPid,
     collector: {
       name: info.name,
-      version: COLLECTOR_VERSION,
+      version,
       mechanism: info.mechanism,
       helperAccounting: info.helperAccounting,
       hostPlatform: platform,
@@ -265,6 +337,8 @@ export function finalizeTrace({
       command,
       exitCode,
       timedOut: false,
+      ...(normalizedAccounting ? { accounting: normalizedAccounting } : {}),
+      ...(normalizedRawCapture ? { rawCapture: normalizedRawCapture } : {}),
       ...extraCollector,
     },
     processes: ordered,

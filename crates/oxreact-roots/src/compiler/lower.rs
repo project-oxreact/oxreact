@@ -19,7 +19,7 @@ use super::Reason;
 use crate::eval::{Env, Evaluator};
 use crate::ir::{
     self, Action, Attr, AttrKind, BinOp, Callback, Child, Element, Expr, Handler, Item, Let,
-    ListRegion, LogOp, Prop, Region, StateDecl, UnOp,
+    ListRegion, LogOp, Prop, Region, StateDecl, Stmt, UnOp,
 };
 use crate::value::{Lit, Value};
 
@@ -115,25 +115,56 @@ impl FnRef<'_> {
 enum Binding<'a> {
     State(u32),
     Setter(u32),
+    /// A `useReducer` hook's dispatch function.
+    Dispatch(u32),
     Local(u32),
     Const(u32),
+    /// A function declared in the component: a handler or an inlined call.
     Func(FnRef<'a>),
+    /// A module-level function: lowered to a pure `ir::Function` when called
+    /// or used as a reducer or initializer.
+    ModuleFn(FnRef<'a>),
     /// A handler's event parameter: any use escapes.
     Event,
     UseState,
-    /// A module-level function or component the analyzer did not lower.
+    UseReducer,
+    /// The component itself, or another module binding the analyzer does
+    /// not lower.
     Unlowered,
     /// A binding whose declaration already produced a reason; uses add none.
     Poisoned,
+    /// A `const` of this block read before its declaration ran: JavaScript
+    /// throws a ReferenceError (the temporal dead zone) rather than read an
+    /// outer binding of the same name.
+    Tdz,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// Module constants and initial states: no state, no locals.
+    /// Module constants: no state, no locals, no calls (a module function
+    /// may not be initialized yet).
     Const,
+    /// Initial state arguments: closed like `Const`, but evaluated at mount,
+    /// after the module, so pure module functions may be called.
+    Init,
     Render,
     Handler,
     Updater,
+    /// The body of a pure function: its own parameters and locals, module
+    /// constants and other pure functions.
+    Pure,
+}
+
+impl Mode {
+    fn closed(self) -> bool {
+        matches!(self, Mode::Const | Mode::Init)
+    }
+}
+
+/// A `throw` statement in a pure function: lowered to
+/// `Stmt::Unreachable(site)`, which the proof must show unreachable.
+pub(crate) struct ThrowSite {
+    pub span: Span,
 }
 
 struct Lower<'a, 's> {
@@ -149,6 +180,18 @@ struct Lower<'a, 's> {
     handler_cache: HashMap<usize, u32>,
     inlining: Vec<usize>,
     retained: Vec<String>,
+    functions: Vec<ir::Function>,
+    function_cache: HashMap<usize, u32>,
+    /// Pure functions being lowered (keys), innermost last.
+    lowering: Vec<usize>,
+    /// Local slots of each function being lowered, innermost last.
+    function_locals: Vec<Vec<u32>>,
+    /// Scopes below this index belong to the code around the pure function
+    /// being lowered; its body may not read them.
+    floor: Option<usize>,
+    /// Enclosing switch statements in the pure function being lowered.
+    switches: usize,
+    throws: Vec<ThrowSite>,
 }
 
 const MAX_INLINE: usize = 8;
@@ -193,6 +236,13 @@ impl<'a, 's> Lower<'a, 's> {
             handler_cache: HashMap::new(),
             inlining: Vec::new(),
             retained: Vec::new(),
+            functions: Vec::new(),
+            function_cache: HashMap::new(),
+            lowering: Vec::new(),
+            function_locals: Vec::new(),
+            floor: None,
+            switches: 0,
+            throws: Vec::new(),
         }
     }
 
@@ -202,7 +252,34 @@ impl<'a, 's> Lower<'a, 's> {
 
     fn local(&mut self, name: &str) -> u32 {
         self.locals.push(name.into());
-        self.locals.len() as u32 - 1
+        let l = self.locals.len() as u32 - 1;
+        if let Some(frame) = self.function_locals.last_mut() {
+            frame.push(l);
+        }
+        l
+    }
+
+    /// Binds every `const` and `let` a block declares as not yet
+    /// initialized: until its declaration runs, a name refers to this
+    /// block's binding, never to an outer one.
+    fn hoist(&mut self, stmts: &'a [Statement<'a>]) {
+        for stmt in stmts {
+            let decl = match stmt {
+                Statement::VariableDeclaration(d) => d,
+                Statement::ExportNamedDeclaration(_) => continue,
+                _ => continue,
+            };
+            if decl.kind == VariableDeclarationKind::Var {
+                continue;
+            }
+            for d in &decl.declarations {
+                let mut names = Vec::new();
+                pattern_names(&d.id, &mut names);
+                for n in names {
+                    self.bind(n, Binding::Tdz);
+                }
+            }
+        }
     }
 
     fn bind(&mut self, name: &str, b: Binding<'a>) {
@@ -213,11 +290,17 @@ impl<'a, 's> Lower<'a, 's> {
     }
 
     fn lookup(&self, name: &str) -> Option<Binding<'a>> {
+        self.lookup_at(name).map(|(b, _)| b)
+    }
+
+    /// The binding and the scope index it was found at (None: module).
+    fn lookup_at(&self, name: &str) -> Option<(Binding<'a>, Option<usize>)> {
         self.scopes
             .iter()
+            .enumerate()
             .rev()
-            .find_map(|s| s.get(name).copied())
-            .or_else(|| self.module.get(name).copied())
+            .find_map(|(i, s)| s.get(name).map(|b| (*b, Some(i))))
+            .or_else(|| self.module.get(name).map(|b| (*b, None)))
     }
 
     // ---- module ------------------------------------------------------
@@ -234,10 +317,12 @@ impl<'a, 's> Lower<'a, 's> {
                 Statement::VariableDeclaration(decl) => self.module_const(decl),
                 Statement::FunctionDeclaration(f) => {
                     if let Some(id) = &f.id {
-                        self.module.insert(id.name.to_string(), Binding::Unlowered);
-                        if export == "default" {
-                            continue;
-                        }
+                        let b = if id.name == export {
+                            Binding::Unlowered
+                        } else {
+                            Binding::ModuleFn(FnRef::Decl(f))
+                        };
+                        self.module.insert(id.name.to_string(), b);
                     }
                 }
                 Statement::ExportNamedDeclaration(e)
@@ -245,10 +330,13 @@ impl<'a, 's> Lower<'a, 's> {
                 Statement::ExportDeclaration(e) => match &e.declaration {
                     ast::Declaration::FunctionDeclaration(f) => {
                         if let Some(id) = &f.id {
-                            if id.name == export {
+                            let b = if id.name == export {
                                 component = Some(&**f);
-                            }
-                            self.module.insert(id.name.to_string(), Binding::Unlowered);
+                                Binding::Unlowered
+                            } else {
+                                Binding::ModuleFn(FnRef::Decl(f))
+                            };
+                            self.module.insert(id.name.to_string(), b);
                         }
                     }
                     ast::Declaration::VariableDeclaration(decl) => self.module_const(decl),
@@ -322,6 +410,9 @@ impl<'a, 's> Lower<'a, 's> {
                     if imported == "useState" {
                         self.module
                             .insert(s.local.name.to_string(), Binding::UseState);
+                    } else if imported == "useReducer" {
+                        self.module
+                            .insert(s.local.name.to_string(), Binding::UseReducer);
                     } else {
                         let (code, msg) = react_api_reason(imported);
                         self.reason(s.span, code, msg);
@@ -360,12 +451,18 @@ impl<'a, 's> Lower<'a, 's> {
                 continue;
             };
             let Some(init) = &d.init else { continue };
-            if matches!(
-                init.get_inner_expression(),
-                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
-            ) {
-                self.module.insert(id.name.to_string(), Binding::Unlowered);
-                continue;
+            match init.get_inner_expression() {
+                Expression::ArrowFunctionExpression(f) => {
+                    self.module
+                        .insert(id.name.to_string(), Binding::ModuleFn(FnRef::Arrow(f)));
+                    continue;
+                }
+                Expression::FunctionExpression(f) => {
+                    self.module
+                        .insert(id.name.to_string(), Binding::ModuleFn(FnRef::Decl(f)));
+                    continue;
+                }
+                _ => {}
             }
             self.scopes.push(HashMap::new());
             let lowered = self.expr(init, Mode::Const);
@@ -376,6 +473,7 @@ impl<'a, 's> Lower<'a, 's> {
             };
             let ev = Evaluator {
                 consts: &self.const_values,
+                functions: &self.functions,
             };
             let mut env = Env {
                 state: Default::default(),
@@ -410,6 +508,7 @@ impl<'a, 's> Lower<'a, 's> {
         }
         let body = f.body.as_ref()?;
         self.scopes.push(HashMap::new());
+        self.hoist(&body.statements);
         for stmt in &body.statements {
             if let Statement::FunctionDeclaration(g) = stmt
                 && let Some(id) = &g.id
@@ -479,6 +578,11 @@ impl<'a, 's> Lower<'a, 's> {
                 {
                     self.use_state(pattern, call);
                 }
+                (BindingPattern::ArrayPattern(pattern), Some(Expression::CallExpression(call)))
+                    if matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if matches!(self.lookup(&id.name), Some(Binding::UseReducer))) =>
+                {
+                    self.use_reducer(pattern, call);
+                }
                 (
                     BindingPattern::BindingIdentifier(id),
                     Some(Expression::ArrowFunctionExpression(f)),
@@ -522,23 +626,13 @@ impl<'a, 's> Lower<'a, 's> {
             }
             Some(arg) => {
                 let e = arg.to_expression();
-                match e.get_inner_expression() {
-                    Expression::ArrowFunctionExpression(f)
-                        if f.params.items.is_empty() && !f.r#async =>
-                    {
-                        self.scopes.push(HashMap::new());
-                        let r = self.arrow_result(f, Mode::Const);
-                        self.scopes.pop();
-                        r.map(|(lets, e)| {
-                            if lets.is_empty() {
-                                e
-                            } else {
-                                Expr::Lit(Lit::Undefined)
-                            }
-                        })
-                    }
-                    _ => {
-                        let r = self.expr(e, Mode::Const);
+                // React calls a function initial state once, at mount, with
+                // no arguments.
+                match self.initializer(e) {
+                    Some(Some(f)) => Some(Expr::Call(f, Vec::new())),
+                    Some(None) => None,
+                    None => {
+                        let r = self.expr(e, Mode::Init);
                         if r.is_none() {
                             self.reason(
                                 e.span(),
@@ -559,6 +653,11 @@ impl<'a, 's> Lower<'a, 's> {
             }
             return;
         };
+        self.bind_hook(pattern, init, None);
+    }
+
+    /// Binds `[value, update]` to a new hook.
+    fn bind_hook(&mut self, pattern: &'a ast::ArrayPattern<'a>, init: Expr, reducer: Option<u32>) {
         let slot = self.states.len() as u32;
         let mut name = format!("state{slot}");
         for (i, el) in pattern.elements.iter().enumerate() {
@@ -568,16 +667,129 @@ impl<'a, 's> Lower<'a, 's> {
                     if i == 0 {
                         name = id.name.to_string();
                         self.bind(&id.name, Binding::State(slot));
+                    } else if reducer.is_some() {
+                        self.bind(&id.name, Binding::Dispatch(slot));
                     } else {
                         self.bind(&id.name, Binding::Setter(slot));
                     }
                 }
-                Some(other) => {
-                    self.reason(other.span(), "hook-shape", "destructured useState element")
-                }
+                Some(other) => self.reason(other.span(), "hook-shape", "destructured hook element"),
             }
         }
-        self.states.push(StateDecl { name, init });
+        self.states.push(StateDecl {
+            name,
+            init,
+            reducer,
+        });
+    }
+
+    /// A function argument of a hook (lazy initial state, reducer, init):
+    /// Some(Some(index)) when it is a pure function the compiler lowered,
+    /// Some(None) when it is a function that cannot be (a reason was
+    /// given), None when the expression is not a function.
+    fn initializer(&mut self, e: &'a Expression<'a>) -> Option<Option<u32>> {
+        match e.get_inner_expression() {
+            Expression::ArrowFunctionExpression(f) => {
+                Some(self.pure_function(FnRef::Arrow(f), format!("arrow@{}", f.span.start), false))
+            }
+            Expression::FunctionExpression(f) => Some(self.pure_function(
+                FnRef::Decl(f),
+                format!("function@{}", f.span.start),
+                false,
+            )),
+            Expression::Identifier(id) => match self.lookup(&id.name) {
+                Some(Binding::ModuleFn(f)) => {
+                    Some(self.pure_function(f, id.name.to_string(), true))
+                }
+                Some(Binding::Func(_)) => {
+                    self.reason(
+                        id.span,
+                        "reducer-shape",
+                        format!(
+                            "`{}` is declared in the component; hook functions must be module functions or closed inline arrows",
+                            id.name
+                        ),
+                    );
+                    Some(None)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `const [state, dispatch] = useReducer(reducer, initialArg, init?)`.
+    /// React 19 queues each dispatched action and, when it renders, applies
+    /// the reducer passed to that render to each in order, then bails out
+    /// with Object.is. A module function (or a closed arrow) is the same
+    /// reducer on every render, so the program can name it once.
+    fn use_reducer(
+        &mut self,
+        pattern: &'a ast::ArrayPattern<'a>,
+        call: &'a ast::CallExpression<'a>,
+    ) {
+        let poison = |l: &mut Self| {
+            for el in pattern.elements.iter().flatten() {
+                if let BindingPattern::BindingIdentifier(id) = el {
+                    l.bind(&id.name, Binding::Poisoned);
+                }
+            }
+        };
+        if pattern.rest.is_some()
+            || pattern.elements.len() > 2
+            || !(2..=3).contains(&call.arguments.len())
+            || call
+                .arguments
+                .iter()
+                .any(|a| matches!(a, Argument::SpreadElement(_)))
+        {
+            self.reason(
+                call.span,
+                "hook-shape",
+                "useReducer takes (reducer, initialArg, init?)",
+            );
+            return poison(self);
+        }
+        let args: Vec<&'a Expression<'a>> =
+            call.arguments.iter().map(|a| a.to_expression()).collect();
+        let reducer = match self.initializer(args[0]) {
+            Some(r) => r,
+            None => {
+                self.reason(
+                    args[0].span(),
+                    "reducer-shape",
+                    "the reducer must be a module function or a closed inline arrow",
+                );
+                None
+            }
+        };
+        let initial = self.expr(args[1], Mode::Init);
+        if initial.is_none() {
+            self.reason(
+                args[1].span(),
+                "state-init-not-closed",
+                "useReducer's initial argument must be closed over module constants",
+            );
+        }
+        let init = match args.get(2) {
+            None => initial,
+            Some(e) => match self.initializer(e) {
+                Some(Some(f)) => initial.map(|a| Expr::Call(f, vec![a])),
+                Some(None) => None,
+                None => {
+                    self.reason(
+                        e.span(),
+                        "reducer-shape",
+                        "useReducer's init must be a module function or a closed inline arrow",
+                    );
+                    None
+                }
+            },
+        };
+        match (reducer, init) {
+            (Some(r), Some(init)) => self.bind_hook(pattern, init, Some(r)),
+            _ => poison(self),
+        }
     }
 
     // ---- expressions -------------------------------------------------
@@ -669,11 +881,13 @@ impl<'a, 's> Lower<'a, 's> {
                                     return None;
                                 }
                             };
-                            if key == "__proto__" {
+                            if !ir::plain_key(&key) {
                                 self.reason(
                                     p.span,
                                     "object-key",
-                                    "__proto__ in an object literal sets the prototype",
+                                    format!(
+                                        "`{key}` in an object literal changes its prototype or its conversion to a string"
+                                    ),
                                 );
                                 return None;
                             }
@@ -818,9 +1032,24 @@ impl<'a, 's> Lower<'a, 's> {
     }
 
     fn resolve(&mut self, name: &str, span: Span, mode: Mode) -> Option<Expr> {
-        match self.lookup(name) {
-            Some(Binding::State(i)) if mode != Mode::Const => Some(Expr::State(i)),
-            Some(Binding::Local(i)) if mode != Mode::Const => Some(Expr::Local(i)),
+        let found = self.lookup_at(name);
+        if let (Some(floor), Some((b, Some(depth)))) = (self.floor, found)
+            && depth < floor
+        {
+            if !matches!(b, Binding::Poisoned) {
+                self.reason(
+                    span,
+                    "function-closure",
+                    format!(
+                        "`{name}` belongs to the component: hook functions and helpers may read only module bindings, their parameters and their own locals"
+                    ),
+                );
+            }
+            return None;
+        }
+        match found.map(|(b, _)| b) {
+            Some(Binding::State(i)) if !mode.closed() => Some(Expr::State(i)),
+            Some(Binding::Local(i)) if !mode.closed() => Some(Expr::Local(i)),
             Some(Binding::State(_) | Binding::Local(_)) => {
                 self.reason(
                     span,
@@ -830,11 +1059,29 @@ impl<'a, 's> Lower<'a, 's> {
                 None
             }
             Some(Binding::Const(i)) => Some(Expr::Const(i)),
-            Some(Binding::Setter(_)) => {
+            Some(Binding::Setter(_) | Binding::Dispatch(_)) => {
                 self.reason(
                     span,
                     "setter-escape",
                     format!("state setter `{name}` used as a value"),
+                );
+                None
+            }
+            Some(Binding::Tdz) => {
+                self.reason(
+                    span,
+                    "temporal-dead-zone",
+                    format!(
+                        "`{name}` is read before its declaration (a ReferenceError in JavaScript)"
+                    ),
+                );
+                None
+            }
+            Some(Binding::ModuleFn(_)) => {
+                self.reason(
+                    span,
+                    "function-escape",
+                    format!("function `{name}` used as a value"),
                 );
                 None
             }
@@ -854,11 +1101,11 @@ impl<'a, 's> Lower<'a, 's> {
                 );
                 None
             }
-            Some(Binding::UseState) => {
+            Some(Binding::UseState | Binding::UseReducer) => {
                 self.reason(
                     span,
                     "hook-position",
-                    "useState outside a top-level `const [value, setValue] = useState(...)`",
+                    "a hook outside a top-level `const [value, setValue] = useHook(...)`",
                 );
                 None
             }
@@ -893,7 +1140,7 @@ impl<'a, 's> Lower<'a, 's> {
             && matches!(m.property.name.as_str(), "map" | "filter")
             && !m.optional
             && !c.optional
-            && mode != Mode::Const
+            && !mode.closed()
         {
             let cb = self.callback(&m.object, c, mode)?;
             return Some(if m.property.name == "map" {
@@ -904,13 +1151,29 @@ impl<'a, 's> Lower<'a, 's> {
         }
         if let Expression::Identifier(id) = callee {
             match self.lookup(&id.name) {
-                Some(Binding::Setter(_)) => {
+                Some(Binding::ModuleFn(f)) if mode != Mode::Const => {
+                    if c.optional
+                        || c.arguments
+                            .iter()
+                            .any(|a| matches!(a, Argument::SpreadElement(_)))
+                    {
+                        self.reason(c.span, "unsupported-call", "optional or spread call");
+                        return None;
+                    }
+                    let index = self.pure_function(f, id.name.to_string(), true)?;
+                    let mut args = Vec::with_capacity(c.arguments.len());
+                    for a in &c.arguments {
+                        args.push(self.expr(a.to_expression(), mode)?);
+                    }
+                    return Some(Expr::Call(index, args));
+                }
+                Some(Binding::Setter(_) | Binding::Dispatch(_)) => {
                     let (code, msg) = match mode {
                         Mode::Updater => (
                             "setter-in-updater",
                             "a state setter runs inside an updater function; React may run updaters more than once",
                         ),
-                        Mode::Render | Mode::Const => {
+                        Mode::Render | Mode::Const | Mode::Init | Mode::Pure => {
                             ("render-phase-update", "a state setter runs during render")
                         }
                         Mode::Handler => ("setter-escape", "a state setter's return value is used"),
@@ -926,11 +1189,11 @@ impl<'a, 's> Lower<'a, 's> {
                     );
                     return None;
                 }
-                Some(Binding::UseState) => {
+                Some(Binding::UseState | Binding::UseReducer) => {
                     self.reason(
                         c.span,
                         "hook-position",
-                        "useState outside a top-level `const [value, setValue] = useState(...)`",
+                        "a hook outside a top-level `const [value, setValue] = useHook(...)`",
                     );
                     return None;
                 }
@@ -1028,6 +1291,7 @@ impl<'a, 's> Lower<'a, 's> {
         stmts: &'a [Statement<'a>],
         mode: Mode,
     ) -> Option<(Vec<Let>, &'a Expression<'a>)> {
+        self.hoist(stmts);
         let mut lets = Vec::new();
         for (i, stmt) in stmts.iter().enumerate() {
             match stmt {
@@ -1076,6 +1340,335 @@ impl<'a, 's> Lower<'a, 's> {
             "callback without a final return",
         );
         None
+    }
+
+    // ---- pure functions ------------------------------------------------
+
+    /// Lowers a function to a pure `ir::Function`, once per function. A
+    /// module function (`isolated`) sees module bindings only; an inline
+    /// arrow keeps the scopes around it visible so that reading one of them
+    /// is a reason rather than a silent read of a module binding.
+    fn pure_function(&mut self, f: FnRef<'a>, name: String, isolated: bool) -> Option<u32> {
+        if let Some(i) = self.function_cache.get(&f.key()) {
+            return Some(*i);
+        }
+        let (params, is_async, generator) = match f {
+            FnRef::Decl(g) => (&*g.params, g.r#async, g.generator),
+            FnRef::Arrow(a) => (&*a.params, a.r#async, false),
+        };
+        if is_async || generator {
+            self.reason(f.span(), "async", "async or generator function");
+            return None;
+        }
+        if self.lowering.contains(&f.key()) {
+            self.reason(
+                f.span(),
+                "recursive-function",
+                format!("`{name}` calls itself; compiled functions never recurse"),
+            );
+            return None;
+        }
+        if self.lowering.len() >= MAX_INLINE * 4 {
+            self.reason(f.span(), "recursive-function", "calls nested too deeply");
+            return None;
+        }
+        if params.rest.is_some() {
+            self.reason(params.span, "function-shape", "rest parameters");
+            return None;
+        }
+        let saved_scopes = if isolated {
+            std::mem::take(&mut self.scopes)
+        } else {
+            Vec::new()
+        };
+        let saved_floor = self.floor.replace(self.scopes.len());
+        let saved_switches = std::mem::replace(&mut self.switches, 0);
+        self.lowering.push(f.key());
+        self.function_locals.push(Vec::new());
+        self.scopes.push(HashMap::new());
+        let mut ok = true;
+        let mut param_slots = Vec::new();
+        for p in &params.items {
+            match &p.pattern {
+                BindingPattern::BindingIdentifier(id) if p.initializer.is_none() => {
+                    let l = self.local(&id.name);
+                    self.bind(&id.name, Binding::Local(l));
+                    param_slots.push(l);
+                }
+                _ => {
+                    self.reason(
+                        p.span,
+                        "function-shape",
+                        "destructured or defaulted parameter",
+                    );
+                    ok = false;
+                }
+            }
+        }
+        let mut body = Vec::new();
+        if ok {
+            ok = match f {
+                FnRef::Decl(g) => match &g.body {
+                    Some(b) => self.pure_block(&b.statements, &mut body),
+                    None => false,
+                },
+                FnRef::Arrow(a) => match arrow_body(a) {
+                    ArrowBody::Expr(e) => match self.expr(e, Mode::Pure) {
+                        Some(v) => {
+                            body.push(Stmt::Return(v));
+                            true
+                        }
+                        None => false,
+                    },
+                    ArrowBody::Block(stmts) => self.pure_block(stmts, &mut body),
+                },
+            };
+        }
+        self.scopes.pop();
+        let locals = self.function_locals.pop().expect("pushed");
+        self.lowering.pop();
+        self.switches = saved_switches;
+        self.floor = saved_floor;
+        if isolated {
+            self.scopes = saved_scopes;
+        }
+        if !ok {
+            return None;
+        }
+        self.functions.push(ir::Function {
+            name,
+            params: param_slots,
+            locals,
+            body,
+        });
+        let i = self.functions.len() as u32 - 1;
+        self.function_cache.insert(f.key(), i);
+        Some(i)
+    }
+
+    /// A statement list in its own block scope.
+    fn pure_block(&mut self, stmts: &'a [Statement<'a>], out: &mut Vec<Stmt>) -> bool {
+        self.scopes.push(HashMap::new());
+        self.hoist(stmts);
+        let mut ok = true;
+        for s in stmts {
+            ok &= self.pure_stmt(s, out);
+        }
+        self.scopes.pop();
+        ok
+    }
+
+    fn pure_stmt(&mut self, stmt: &'a Statement<'a>, out: &mut Vec<Stmt>) -> bool {
+        match stmt {
+            Statement::VariableDeclaration(d) if d.kind == VariableDeclarationKind::Const => {
+                for decl in &d.declarations {
+                    let (BindingPattern::BindingIdentifier(id), Some(init)) =
+                        (&decl.id, &decl.init)
+                    else {
+                        self.reason(decl.span, "destructuring", "unsupported binding");
+                        return false;
+                    };
+                    let Some(value) = self.expr(init, Mode::Pure) else {
+                        self.bind(&id.name, Binding::Poisoned);
+                        return false;
+                    };
+                    let local = self.local(&id.name);
+                    self.bind(&id.name, Binding::Local(local));
+                    out.push(Stmt::Let(Let { local, value }));
+                }
+                true
+            }
+            Statement::VariableDeclaration(d) => {
+                self.reason(d.span, "mutable-local", "`let`/`var` in a function");
+                false
+            }
+            Statement::IfStatement(s) => {
+                let test = self.expr(&s.test, Mode::Pure);
+                let mut then = Vec::new();
+                let mut otherwise = Vec::new();
+                let a = self.pure_branch(&s.consequent, &mut then);
+                let b = s
+                    .alternate
+                    .as_ref()
+                    .is_none_or(|alt| self.pure_branch(alt, &mut otherwise));
+                match test {
+                    Some(test) if a && b => {
+                        out.push(Stmt::If(test, then, otherwise));
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Statement::BlockStatement(b) => self.pure_block(&b.body, out),
+            Statement::ReturnStatement(r) => {
+                let value = match &r.argument {
+                    Some(a) => match self.expr(a, Mode::Pure) {
+                        Some(v) => v,
+                        None => return false,
+                    },
+                    None => Expr::Lit(Lit::Undefined),
+                };
+                out.push(Stmt::Return(value));
+                true
+            }
+            Statement::SwitchStatement(s) => self.switch(s, out),
+            Statement::BreakStatement(b) if b.label.is_none() && self.switches > 0 => {
+                out.push(Stmt::Break);
+                true
+            }
+            Statement::ThrowStatement(t) => {
+                // Never evaluated: the proof must show the site unreachable
+                // for every argument the root can pass, or the root stays on
+                // React.
+                self.throws.push(ThrowSite { span: t.span });
+                out.push(Stmt::Unreachable(self.throws.len() as u32 - 1));
+                true
+            }
+            Statement::EmptyStatement(_) => true,
+            Statement::ExpressionStatement(s) => {
+                if self.expr(&s.expression, Mode::Pure).is_some() {
+                    self.reason(
+                        s.span,
+                        "pure-side-effect",
+                        "a function evaluates a statement for its effect",
+                    );
+                }
+                false
+            }
+            Statement::FunctionDeclaration(f) => {
+                self.reason(
+                    f.span,
+                    "nested-function",
+                    "a function declared inside a function",
+                );
+                false
+            }
+            other => {
+                self.reason(
+                    other.span(),
+                    "unsupported-statement",
+                    format!("function statement `{}`", self.cx.text(other.span())),
+                );
+                false
+            }
+        }
+    }
+
+    /// An `if` branch: a block, or one statement in a scope of its own.
+    fn pure_branch(&mut self, stmt: &'a Statement<'a>, out: &mut Vec<Stmt>) -> bool {
+        match stmt {
+            Statement::BlockStatement(b) => self.pure_block(&b.body, out),
+            other => {
+                self.scopes.push(HashMap::new());
+                let ok = self.pure_stmt(other, out);
+                self.scopes.pop();
+                ok
+            }
+        }
+    }
+
+    /// `switch (d) { case t0: … default: … case tn: … }` becomes
+    ///
+    /// ```text
+    /// let d = <discriminant>
+    /// let m = d === t0 ? 0 : d === t1 ? 1 : … : <default position, or n>
+    /// block { if (m <= 0) body0; if (m <= 1) body1; … }
+    /// ```
+    ///
+    /// which is exactly ECMAScript's CaseBlockEvaluation for tests without
+    /// effects: the first strictly equal test in source order selects its
+    /// clause, otherwise the default clause; execution falls through the
+    /// following bodies until `break` (which ends the block) or `return`.
+    /// Tests must be closed over module constants. A `const` declared
+    /// directly in a clause is visible only in that clause (elsewhere it
+    /// would be in its temporal dead zone).
+    fn switch(&mut self, s: &'a ast::SwitchStatement<'a>, out: &mut Vec<Stmt>) -> bool {
+        let Some(disc) = self.expr(&s.discriminant, Mode::Pure) else {
+            return false;
+        };
+        let mut tests = Vec::new();
+        let mut default = None;
+        let mut ok = true;
+        for (i, case) in s.cases.iter().enumerate() {
+            match &case.test {
+                None => default = Some(i),
+                Some(t) => match self.expr(t, Mode::Const) {
+                    Some(e) => {
+                        let ev = Evaluator {
+                            consts: &self.const_values,
+                            functions: &[],
+                        };
+                        let mut env = Env {
+                            state: Default::default(),
+                            locals: Vec::new(),
+                        };
+                        if let Err(f) = ev.eval(&mut env, &e) {
+                            self.reason(t.span(), "constant-fault", f.0);
+                            ok = false;
+                        }
+                        tests.push((i, e));
+                    }
+                    None => {
+                        self.reason(
+                            t.span(),
+                            "switch-case",
+                            "case tests must be closed over module constants",
+                        );
+                        ok = false;
+                    }
+                },
+            }
+        }
+        let d = self.local("switch");
+        let m = self.local("case");
+        let mut chain = Expr::Lit(Lit::Num(default.unwrap_or(s.cases.len()) as f64));
+        for (i, t) in tests.into_iter().rev() {
+            chain = Expr::Cond(
+                Box::new(Expr::Binary(
+                    BinOp::StrictEq,
+                    Box::new(Expr::Local(d)),
+                    Box::new(t),
+                )),
+                Box::new(Expr::Lit(Lit::Num(i as f64))),
+                Box::new(chain),
+            );
+        }
+        out.push(Stmt::Let(Let {
+            local: d,
+            value: disc,
+        }));
+        out.push(Stmt::Let(Let {
+            local: m,
+            value: chain,
+        }));
+        self.switches += 1;
+        // The case block is one scope: a clause's `const` shadows outer
+        // names in every clause.
+        self.scopes.push(HashMap::new());
+        for case in &s.cases {
+            self.hoist(&case.consequent);
+        }
+        let mut block = Vec::new();
+        for (i, case) in s.cases.iter().enumerate() {
+            if case.consequent.is_empty() {
+                continue;
+            }
+            let mut body = Vec::new();
+            ok &= self.pure_block(&case.consequent, &mut body);
+            block.push(Stmt::If(
+                Expr::Binary(
+                    BinOp::Le,
+                    Box::new(Expr::Local(m)),
+                    Box::new(Expr::Lit(Lit::Num(i as f64))),
+                ),
+                body,
+                Vec::new(),
+            ));
+        }
+        self.scopes.pop();
+        self.switches -= 1;
+        out.push(Stmt::Block(block));
+        ok
     }
 
     // ---- handlers ----------------------------------------------------
@@ -1212,6 +1805,7 @@ impl<'a, 's> Lower<'a, 's> {
     }
 
     fn stmts(&mut self, stmts: &'a [Statement<'a>], out: &mut Vec<Action>) -> bool {
+        self.hoist(stmts);
         let mut ok = true;
         for stmt in stmts {
             ok &= self.stmt(stmt, out);
@@ -1308,6 +1902,21 @@ impl<'a, 's> Lower<'a, 's> {
             return false;
         };
         match self.lookup(&id.name) {
+            Some(Binding::Dispatch(state)) => {
+                if c.arguments.len() > 1 {
+                    self.reason(c.span, "setter-shape", "dispatch takes one action");
+                    return false;
+                }
+                let value = match c.arguments.first() {
+                    None => Expr::Lit(Lit::Undefined),
+                    Some(a) => match self.expr(a.to_expression(), Mode::Handler) {
+                        Some(v) => v,
+                        None => return false,
+                    },
+                };
+                out.push(Action::Dispatch { state, value });
+                true
+            }
             Some(Binding::Setter(state)) => {
                 if c.arguments.len() > 1 {
                     self.reason(c.span, "setter-shape", "a state setter takes one argument");
@@ -1727,6 +2336,7 @@ impl<'a, 's> Lower<'a, 's> {
             };
             let ev = Evaluator {
                 consts: &self.const_values,
+                functions: &self.functions,
             };
             let mut env = Env {
                 state: Default::default(),
@@ -1781,6 +2391,32 @@ fn closed_over_item(e: &Expr, item: Option<u32>, index: Option<u32>) -> bool {
         Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Logical(_, a, b) => ok(a) && ok(b),
         Expr::Cond(a, b, c) => ok(a) && ok(b) && ok(c),
         Expr::Template(_, xs) => xs.iter().all(ok),
+        // A pure function of its arguments.
+        Expr::Call(_, args) => args.iter().all(ok),
+    }
+}
+
+/// The names a binding pattern declares.
+fn pattern_names<'a>(p: &'a BindingPattern<'a>, out: &mut Vec<&'a str>) {
+    match p {
+        BindingPattern::BindingIdentifier(id) => out.push(id.name.as_str()),
+        BindingPattern::ArrayPattern(a) => {
+            for el in a.elements.iter().flatten() {
+                pattern_names(el, out);
+            }
+            if let Some(r) = &a.rest {
+                pattern_names(&r.argument, out);
+            }
+        }
+        BindingPattern::ObjectPattern(o) => {
+            for prop in &o.properties {
+                pattern_names(&prop.value, out);
+            }
+            if let Some(r) = &o.rest {
+                pattern_names(&r.argument, out);
+            }
+        }
+        BindingPattern::AssignmentPattern(a) => pattern_names(&a.left, out),
     }
 }
 
@@ -1828,9 +2464,12 @@ fn clean_jsx_text(value: &str) -> String {
         .split("\r\n")
         .flat_map(|l| l.split(['\n', '\r']))
         .collect();
+    // Babel starts `lastNonEmptyLine` at 0: a text whose lines are all
+    // blank keeps its first line as typed (`{a} {b}` renders " ").
     let last_non_empty = lines
         .iter()
-        .rposition(|l| l.chars().any(|c| c != ' ' && c != '\t'));
+        .rposition(|l| l.chars().any(|c| c != ' ' && c != '\t'))
+        .unwrap_or(0);
     let mut out = String::new();
     for (i, line) in lines.iter().enumerate() {
         let mut t = line.replace('\t', " ");
@@ -1841,7 +2480,7 @@ fn clean_jsx_text(value: &str) -> String {
             t = t.trim_end_matches(' ').to_string();
         }
         if !t.is_empty() {
-            if Some(i) != last_non_empty {
+            if i != last_non_empty {
                 t.push(' ');
             }
             out.push_str(&t);
@@ -1866,6 +2505,7 @@ fn expr_dynamic(e: &Expr) -> bool {
         }
         Expr::Cond(a, b, c) => expr_dynamic(a) || expr_dynamic(b) || expr_dynamic(c),
         Expr::Template(_, xs) => xs.iter().any(expr_dynamic),
+        Expr::Call(_, args) => args.iter().any(expr_dynamic),
     }
 }
 
@@ -1997,6 +2637,7 @@ pub fn lower_component(
             files,
         },
         consts: l.consts,
+        functions: l.functions,
         states: l.states,
         locals: l.locals.len() as u32,
         local_names: l.locals,
@@ -2014,6 +2655,26 @@ pub fn lower_component(
             column: 0,
         }]
     })?;
+    // Every `throw` must be unreachable from every call the root can make.
+    match super::proof::reachable_throws(&p) {
+        Ok(reached) => {
+            for r in reached {
+                let span = l.throws[r.site as usize].span;
+                l.cx.reason(
+                    span,
+                    "reachable-throw",
+                    format!(
+                        "this throw is reachable from {} (React would report the error and unmount the root)",
+                        r.context
+                    ),
+                );
+            }
+        }
+        Err(msg) => l.cx.reason(Span::new(0, 0), "proof-budget", msg),
+    }
+    if !l.cx.reasons.is_empty() {
+        return Err(l.cx.reasons);
+    }
     Ok(p)
 }
 
@@ -2227,5 +2888,11 @@ mod tests {
         assert_eq!(clean_jsx_text("  a  \n  b  "), "  a b  ");
         assert_eq!(clean_jsx_text("\n   \n"), "");
         assert_eq!(clean_jsx_text("-"), "-");
+        // Whitespace on one line between two expressions stays as typed.
+        assert_eq!(clean_jsx_text(" "), " ");
+        assert_eq!(clean_jsx_text("  "), "  ");
+        assert_eq!(clean_jsx_text("\t"), " ");
+        assert_eq!(clean_jsx_text("  \n  "), "");
+        assert_eq!(clean_jsx_text(" \n x"), "x");
     }
 }

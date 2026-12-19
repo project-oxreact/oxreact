@@ -541,7 +541,7 @@ fn literal_value(literal: &str) -> Json {
     let facts = collect::Facts::default();
     let budget = Budget::default();
     let passes = Passes::default();
-    let mut pass = Eval::new(&source, &budget, &facts, &passes);
+    let mut pass = Eval::new(&source, &budget, &facts, &passes, HashMap::new());
     let oxc_ast::ast::Statement::VariableDeclaration(decl) = &parsed.program.body[0] else {
         panic!()
     };

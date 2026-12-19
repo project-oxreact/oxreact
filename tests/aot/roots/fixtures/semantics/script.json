@@ -1,0 +1,28 @@
+{
+  "steps": [
+    { "op": "click", "target": "next" },
+    { "op": "checkpoint", "name": "n4" },
+    { "op": "click", "target": "next" },
+    { "op": "checkpoint", "name": "n5-break" },
+    { "op": "click", "target": "next" },
+    { "op": "checkpoint", "name": "n6-nested-break-falls-through" },
+    { "op": "click", "target": "next" },
+    { "op": "checkpoint", "name": "n7" },
+    { "op": "click", "target": "next" },
+    { "op": "checkpoint", "name": "n0-clamped" },
+    { "op": "click", "target": "next" },
+    { "op": "click", "target": "next" },
+    { "op": "checkpoint", "name": "n2" },
+    { "op": "click", "target": "jump" },
+    { "op": "checkpoint", "name": "n7-jump" },
+    { "op": "click", "target": "same" },
+    { "op": "checkpoint", "name": "same-state-bails-out" },
+    { "op": "click", "target": "seed" },
+    { "op": "checkpoint", "name": "seed-identity-bails-out" },
+    { "op": "click", "target": "up" },
+    { "op": "checkpoint", "name": "up" },
+    { "op": "click", "target": "seed" },
+    { "op": "checkpoint", "name": "back-to-seed" },
+    { "op": "unmount" }
+  ]
+}

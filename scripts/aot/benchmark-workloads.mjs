@@ -10,10 +10,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { findLavapipeIcd } from "../lavapipe.mjs";
-import { parseStartupProfile, summarizePhaseMedians } from "../../tests/excalidraw/src/measure.mjs";
+import { parseStartupProfile } from "../../tests/excalidraw/src/measure.mjs";
 import { COLD_CACHE_ENV } from "../../tests/excalidraw/src/memory.mjs";
 import { TYPING_TARGETS, latencyStats } from "../../tests/excalidraw/src/typing.mjs";
 
+import { summarizePeaks } from "./benchmark-attribution.mjs";
 import { REPO_ROOT, readCpuWeight } from "./benchmark-env.mjs";
 import {
   buildInterleavedSchedule,
@@ -583,6 +584,8 @@ export async function runStartupSample({
       cacheAfter,
       phases,
       peakProcessTreeRssBytes: res.memory?.peakProcessTreeRssBytes ?? null,
+      sampledPeakTreeRssBytes: res.memory?.sampledPeakTreeRssBytes ?? null,
+      maxChildRssBytes: res.memory?.maxChildRssBytes ?? null,
       rootVmHwmBytes: res.memory?.rootVmHwmBytes ?? null,
       observedChildPids: res.memory?.observedChildPids ?? [],
       observedEngine,
@@ -622,6 +625,7 @@ export async function runInterleavedStartup({
   const isPaired = Boolean(artifacts.candidate);
   const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
   const warmDirs = {};
+  const warmupFailures = [];
 
   if (cacheState === "warm") {
     for (const role of roles) {
@@ -633,7 +637,7 @@ export async function runInterleavedStartup({
       fs.mkdirSync(shaderDir, { recursive: true });
       warmDirs[role] = { cacheDir, shaderDir };
       // Unmeasured warmup launch populates code & shader caches before warm pairs.
-      await runner({
+      const warmup = await runner({
         artifact: artifacts[role],
         cacheState: "warm",
         xdgCacheHome: cacheDir,
@@ -644,6 +648,9 @@ export async function runInterleavedStartup({
         viewport,
         timeoutMs,
       });
+      if (!warmup.valid) {
+        warmupFailures.push(`${role} cache warmup failed: ${warmup.invalidReasons?.join(", ") || "invalid sample"}`);
+      }
     }
   }
 
@@ -698,7 +705,14 @@ export async function runInterleavedStartup({
       validSamples.map((s) => s.peakProcessTreeRssBytes),
       { digits: 0 },
     );
-    const phaseMediansMs = summarizePhaseMedians(validSamples);
+    // Use the same midpoint convention as firstPresentedFrameMs, including
+    // for an even number of pairs. Retain both extremes to diagnose jitter.
+    const phases = new Set(validSamples.flatMap((s) => Object.keys(s.phases ?? {})));
+    const phaseMediansMs = Object.fromEntries([...phases].map((key) =>
+      [key, round(median(validSamples.map((s) => s.phases?.[key])), 3)]));
+    const sorted = [...validSamples].sort((a, b) => a.firstPresentedFrameMs - b.firstPresentedFrameMs);
+    const startupExtremes = sorted.length > 1 ? [sorted[0], sorted.at(-1)]
+      .map(({ pair, slot, firstPresentedFrameMs, phases }) => ({ pair, slot, firstPresentedFrameMs, phases })) : [];
     const invalidReasons = samples.flatMap((s) =>
       s.valid ? [] : s.invalidReasons.map((r) => `pair ${s.pair}: ${r}`),
     );
@@ -713,10 +727,12 @@ export async function runInterleavedStartup({
       launchAssertionErrors,
       firstPresentedFrameMs: firstFrame,
       processMs: processStats,
+      peakSources: summarizePeaks(validSamples),
       peakProcessTreeRssBytes: rssStats,
       peakProcessTreeRssMiB:
         typeof rssStats.median === "number" ? round(rssStats.median / (1024 * 1024), 1) : null,
       phaseMediansMs,
+      startupExtremes,
     };
   };
 
@@ -747,7 +763,7 @@ export async function runInterleavedStartup({
       }
     : null;
 
-  const startupMissing = [];
+  const startupMissing = [...warmupFailures];
   if (baselineSummary.validRuns > 0 && Object.keys(baselineSummary.phaseMediansMs).length === 0) {
     startupMissing.push("baseline runtime did not emit OXREACT_STARTUP_PROFILE CPU/GPU startup stage timings");
   }
@@ -953,7 +969,7 @@ export async function runFirstInteractionSample({
 export async function runInterleavedFirstInteraction({
   artifacts,
   cacheState = "cold",
-  pairs = 5,
+  pairs = 10,
   order = "ab-ba",
   workDir,
   adapter = "hardware",
@@ -983,6 +999,7 @@ export async function runInterleavedFirstInteraction({
     };
   }
   const warmDirs = {};
+  const warmupFailures = [];
 
   if (cacheState === "warm") {
     for (const role of roles) {
@@ -993,7 +1010,7 @@ export async function runInterleavedFirstInteraction({
       fs.mkdirSync(cacheDir, { recursive: true });
       fs.mkdirSync(shaderDir, { recursive: true });
       warmDirs[role] = { cacheDir, shaderDir };
-      await runner({
+      const warmup = await runner({
         artifact: artifacts[role],
         cacheState: "warm",
         xdgCacheHome: cacheDir,
@@ -1006,6 +1023,9 @@ export async function runInterleavedFirstInteraction({
         verifyJs,
         timeoutMs,
       });
+      if (!warmup.valid) {
+        warmupFailures.push(`${role} cache warmup failed: ${warmup.invalidReasons?.join(", ") || "invalid sample"}`);
+      }
     }
   }
 
@@ -1060,6 +1080,9 @@ export async function runInterleavedFirstInteraction({
       launchAssertionErrors: samples.flatMap((s) => s.launchAssertionErrors ?? []),
       firstWorkingInteractionMs: summarizeDistribution(valid.map((s) => s.firstWorkingInteractionMs), { digits: 2 }),
       mountReadyMs: summarizeDistribution(valid.map((s) => s.mountReadyMs), { digits: 2 }),
+      afterMountMs: summarizeDistribution(valid
+        .filter((s) => Number.isFinite(s.mountReadyMs) && Number.isFinite(s.firstWorkingInteractionMs))
+        .map((s) => s.firstWorkingInteractionMs - s.mountReadyMs), { digits: 2 }),
     };
   };
 
@@ -1075,7 +1098,7 @@ export async function runInterleavedFirstInteraction({
       }
     : null;
 
-  const missingEvidence = [];
+  const missingEvidence = [...warmupFailures];
   for (const [role, reason] of unsupportedRoles.entries()) {
     missingEvidence.push(
       `first-working-interaction-${cacheState} (${role}): ${reason} (interactive control requires windowed --test-control support)`,
@@ -1492,6 +1515,7 @@ export async function runInterleavedMemory({
       ),
       launchAssertionErrors: samples.flatMap((s) => s.launchAssertionErrors ?? []),
       adapter: samples.find((s) => s.adapter)?.adapter ?? null,
+      peakSources: summarizePeaks(valid),
       peakProcessTreeRssBytes: rss,
       peakProcessTreeRssMiB:
         typeof rss.median === "number" ? round(rss.median / (1024 * 1024), 1) : null,
@@ -1552,7 +1576,7 @@ export async function runInterleavedMemory({
 /** Runs interleaved 1,000-element Excalidraw pan runs in nested Hyprland. */
 export async function runInterleavedPan({
   artifacts,
-  runs = 3,
+  runs = 10,
   order = "ab-ba",
   workDir,
   panHz = 180,
@@ -1657,6 +1681,7 @@ export async function runInterleavedPan({
 
   const summarizeSide = (samples) => {
     const valid = samples.filter((s) => s.valid);
+    const worst = valid.reduce((a, b) => !a || b.deadlineRatio < a.deadlineRatio ? b : a, null);
     const ratios = valid.map((s) => s.deadlineRatio).filter((v) => typeof v === "number");
     const dist = summarizeDistribution(ratios, { digits: 4 });
     const stageMed = (key, stat) => round(median(valid.map((s) => s.stagesMs?.[key]?.[stat])), 3);
@@ -1670,6 +1695,14 @@ export async function runInterleavedPan({
       ),
       launchAssertionErrors: samples.flatMap((s) => s.launchAssertionErrors ?? []),
       adapter: samples.find((s) => s.adapter)?.adapter ?? null,
+      worstPan: worst && {
+        pair: worst.pair,
+        slot: worst.slot,
+        misses: worst.frameBudgetMisses,
+        tickToCommitMs: worst.stagesMs?.tickToCommit?.p95 ?? null,
+        latchAndEncodeMs: worst.stagesMs?.latchAndEncode?.p95 ?? null,
+        uploadBytes: worst.gpuUploads?.perFrameUploadBytes?.p95 ?? null,
+      },
       deadlineRatio: dist,
       minDeadlineRatio: dist.min,
       medianDeadlineRatio: dist.median,
@@ -1768,7 +1801,7 @@ function packTextareaFixtureIsolated(outPath) {
 /** Runs interleaved 60 Hz typing input-to-present latency runs for Excalidraw and textarea. */
 export async function runInterleavedTyping({
   artifacts,
-  runs = 3,
+  runs = 10,
   order = "ab-ba",
   workDir,
   typingHz = 60,
@@ -1932,7 +1965,7 @@ export async function runInterleavedTyping({
           present: stageP95("present"),
         },
         distribution: dist,
-        perRunP95Ms: targetRuns.map((r) => r.p95Ms),
+        perRunP95Ms: targetRuns.map((r) => r.valid ? r.p95Ms : null),
       };
     }
     const targetList = Object.values(targets);

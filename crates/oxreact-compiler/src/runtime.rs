@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 
 use crate::{Location, digest};
 
+/// An optional host-side journal validator. Only an explicit host policy
+/// can request it. No application script or fallback can install a plan.
+pub const UIIR_RECEIVER: &str = "uiir-receiver";
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeIdentity {
@@ -239,6 +243,7 @@ fn choose<'a>(
 // In particular, feature detection can observe an API without calling it.
 fn dependencies(capability: &str) -> &'static [&'static str] {
     match capability {
+        UIIR_RECEIVER => &["developer-tools"],
         "desktop" => &["input", "accessibility", "compositor", "dom"],
         "dom" => &["events", "journal", "layout", "javascript"],
         "layout" => &["style", "text", "assets"],

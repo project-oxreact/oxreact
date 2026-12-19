@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -42,6 +42,139 @@ pub(crate) mod transport;
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const IO_POLL: Duration = Duration::from_millis(50);
+
+/// How long a request, or a canvas readback, may wait before it fails.
+///
+/// A hardware adapter keeps the fixed [`REQUEST_TIMEOUT`]. A software
+/// adapter (WARP, lavapipe) can take up to its GPU submission bound to render
+/// one frame, longer than a request's whole wait, and the thread that owns
+/// the frames answers nothing while it renders one. Each wait gets that bound
+/// once for every frame it can be held behind, so a request fails when the
+/// renderer does, with the renderer's error, not before it with a guess.
+///
+/// Shared, because canvas readbacks start before the adapter is known: the
+/// renderer raises it once the adapter is chosen.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReplyBudget(Arc<AtomicU64>);
+
+impl ReplyBudget {
+    /// Allows for frames that take up to `submission`, the renderer's bound
+    /// on one GPU submission. A frame within [`REQUEST_TIMEOUT`] already fits
+    /// the fixed bounds, which then stay as they are. The budget only grows:
+    /// once one window renders in software, a request can wait behind it.
+    pub(crate) fn allow_frames_of(&self, submission: Duration) {
+        let frame = if submission > REQUEST_TIMEOUT {
+            u64::try_from(submission.as_millis()).unwrap_or(u64::MAX)
+        } else {
+            0
+        };
+        self.0.fetch_max(frame, Ordering::AcqRel);
+    }
+
+    fn frame(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::Acquire))
+    }
+
+    /// For a request: it can wait behind the frame being rendered, then for
+    /// a frame of its own or for the document, which can itself be waiting
+    /// on a canvas readback behind a frame.
+    pub(crate) fn request(&self) -> Duration {
+        REQUEST_TIMEOUT.saturating_add(self.frame().saturating_mul(2))
+    }
+
+    /// For a canvas readback, which can wait behind the frame being rendered.
+    pub(crate) fn readback(&self) -> Duration {
+        REQUEST_TIMEOUT.saturating_add(self.frame())
+    }
+}
+
+/// Who a control request waits on, which its errors name.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Waiter {
+    /// The thread that owns the frames, until it takes the request and replies.
+    Runtime,
+    /// The document thread, for a reply that needs script or the DOM.
+    Document,
+}
+
+impl std::fmt::Display for Waiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Runtime => "the runtime",
+            Self::Document => "the document",
+        })
+    }
+}
+
+/// Waits up to `limit` from `since` for `receiver`, in [`IO_POLL`] slices so
+/// that a stopping server is never held by a long wait. A reply already sent
+/// is taken even when the wait has run out or the server is stopping, so a
+/// session that answers with its error just before it ends is heard.
+pub(crate) fn await_reply<T>(
+    receiver: &mpsc::Receiver<T>,
+    since: Instant,
+    limit: Duration,
+    stop: &AtomicBool,
+    waiter: Waiter,
+    method: &str,
+) -> Result<T, HostError> {
+    let deadline = since.checked_add(limit);
+    loop {
+        let left = deadline.map_or(IO_POLL, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        if stop.load(Ordering::Acquire) || left.is_zero() {
+            return match receiver.try_recv() {
+                Ok(value) => Ok(value),
+                Err(mpsc::TryRecvError::Disconnected) => Err(closed(waiter, method)),
+                Err(mpsc::TryRecvError::Empty) if left.is_zero() => Err(failure(
+                    "ControlError",
+                    format!(
+                        "timed out after {} s waiting for {waiter} to answer {method}",
+                        limit.as_secs_f64().ceil()
+                    ),
+                )),
+                Err(mpsc::TryRecvError::Empty) => Err(failure(
+                    "ControlError",
+                    format!("test control stopped before {waiter} answered {method}"),
+                )),
+            };
+        }
+        match receiver.recv_timeout(left.min(IO_POLL)) {
+            Ok(value) => return Ok(value),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(closed(waiter, method)),
+        }
+    }
+}
+
+fn closed(waiter: Waiter, method: &str) -> HostError {
+    failure(
+        "ControlError",
+        format!("{waiter} closed before it answered {method}"),
+    )
+}
+
+/// What a reply waits with: its budget, the server's stop flag and the
+/// method that errors name.
+struct Waiting<'a> {
+    budget: &'a ReplyBudget,
+    stop: &'a AtomicBool,
+    method: &'a str,
+}
+
+impl Waiting<'_> {
+    fn document<T>(&self, receiver: mpsc::Receiver<T>) -> Result<T, HostError> {
+        await_reply(
+            &receiver,
+            Instant::now(),
+            self.budget.request(),
+            self.stop,
+            Waiter::Document,
+            self.method,
+        )
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "method", content = "params")]
@@ -346,21 +479,25 @@ pub(crate) enum Reply {
 }
 
 impl Reply {
-    fn result(self) -> Result<Value, HostError> {
+    fn result(self, waiting: &Waiting) -> Result<Value, HostError> {
         match self {
             Self::Json(result) => result,
             Self::Eval(receiver) => {
-                let value = receive(receiver)?.map_err(|error| failure("DocumentError", error))?;
+                let value = waiting
+                    .document(receiver)?
+                    .map_err(|error| failure("DocumentError", error))?;
                 let value: Value = serde_json::from_str(&value)
                     .map_err(|error| failure("DocumentError", error))?;
                 Ok(json!({ "value": value }))
             }
-            Self::Memory { gpu, heap } => Ok(json!({ "gpu": gpu, "v8": receive(heap)? })),
-            Self::AccessibilityDump(receiver) => {
-                receive(receiver)?.map_err(|error| failure("DocumentError", error))
-            }
+            Self::Memory { gpu, heap } => Ok(json!({ "gpu": gpu, "v8": waiting.document(heap)? })),
+            Self::AccessibilityDump(receiver) => waiting
+                .document(receiver)?
+                .map_err(|error| failure("DocumentError", error)),
             Self::Rect(receiver) => {
-                let rect = receive(receiver)?.map_err(|error| failure("DocumentError", error))?;
+                let rect = waiting
+                    .document(receiver)?
+                    .map_err(|error| failure("DocumentError", error))?;
                 let rect = rect.map(|rect| {
                     json!({
                         "x": rect.origin.x, "y": rect.origin.y,
@@ -387,12 +524,6 @@ impl Reply {
             }
         }
     }
-}
-
-pub(crate) fn receive<T>(receiver: mpsc::Receiver<T>) -> Result<T, HostError> {
-    receiver
-        .recv_timeout(REQUEST_TIMEOUT)
-        .map_err(|error| failure("ControlError", error))
 }
 
 pub(crate) fn send(reply: mpsc::Sender<Reply>, result: Result<Value, HostError>) {
@@ -564,7 +695,7 @@ pub(crate) struct Server {
 impl Server {
     pub fn start(
         path: &Path,
-        reply_timeout: Duration,
+        budget: ReplyBudget,
         submit: impl Fn(Call) -> bool + Send + 'static,
     ) -> io::Result<Self> {
         let listener = transport::Listener::bind(path)?;
@@ -576,7 +707,7 @@ impl Server {
                 while !stopping.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok(Some(stream)) => {
-                            let _ = serve(stream, &stopping, reply_timeout, &submit);
+                            let _ = serve(stream, &stopping, &budget, &submit);
                         }
                         Ok(None) => {}
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -609,7 +740,7 @@ impl Drop for Server {
 fn serve(
     stream: impl Read + Write,
     stop: &AtomicBool,
-    reply_timeout: Duration,
+    budget: &ReplyBudget,
     submit: &impl Fn(Call) -> bool,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
@@ -621,7 +752,7 @@ fn serve(
             Ok(_) if line.len() as u64 > MAX_LINE => break,
             Ok(_) if line.last() != Some(&b'\n') => break,
             Ok(_) => {
-                let response = handle_line(&line, reply_timeout, submit);
+                let response = handle_line(&line, budget, stop, submit);
                 serde_json::to_writer(reader.get_mut(), &response).map_err(io::Error::other)?;
                 reader.get_mut().write_all(b"\n")?;
                 line.clear();
@@ -641,7 +772,12 @@ fn rpc_error(id: Value, code: i32, message: impl Into<String>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
-fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> bool) -> Value {
+fn handle_line(
+    bytes: &[u8],
+    budget: &ReplyBudget,
+    stop: &AtomicBool,
+    submit: &impl Fn(Call) -> bool,
+) -> Value {
     let received_at = Instant::now();
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return rpc_error(Value::Null, -32700, "Parse error");
@@ -740,10 +876,20 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
     }) {
         return rpc_error(id.clone(), -32000, "Runtime closed");
     }
-    match result
-        .recv_timeout(reply_timeout)
-        .map_err(|error| failure("ControlError", error))
-        .and_then(Reply::result)
+    let waiting = Waiting {
+        budget,
+        stop,
+        method,
+    };
+    match await_reply(
+        &result,
+        received_at,
+        budget.request(),
+        stop,
+        Waiter::Runtime,
+        method,
+    )
+    .and_then(|reply| reply.result(&waiting))
     {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err(error) => rpc_error(id.clone(), -32000, error.to_string()),
@@ -790,7 +936,206 @@ mod tests {
     }
 
     fn handle_line(bytes: &[u8], submit: &impl Fn(Call) -> bool) -> Value {
-        super::handle_line(bytes, REQUEST_TIMEOUT, submit)
+        super::handle_line(
+            bytes,
+            &ReplyBudget::default(),
+            &AtomicBool::new(false),
+            submit,
+        )
+    }
+
+    #[test]
+    fn the_budget_keeps_hardware_bounds_and_allows_for_software_frames() {
+        let budget = ReplyBudget::default();
+        let bounds = |budget: &ReplyBudget| (budget.request(), budget.readback());
+        assert_eq!(bounds(&budget), (REQUEST_TIMEOUT, REQUEST_TIMEOUT));
+        // A hardware adapter's 10 s submission bound fits the fixed bound.
+        budget.allow_frames_of(Duration::from_secs(10));
+        assert_eq!(bounds(&budget), (REQUEST_TIMEOUT, REQUEST_TIMEOUT));
+        // lavapipe: behind a frame, then a frame or a readback of its own.
+        budget.allow_frames_of(Duration::from_secs(45));
+        let seconds = |a, b| (Duration::from_secs(a), Duration::from_secs(b));
+        assert_eq!(bounds(&budget), seconds(102, 57));
+        // WARP, raised through a clone, as a window's render thread does;
+        // a later hardware window does not lower it.
+        budget.clone().allow_frames_of(Duration::from_secs(120));
+        budget.allow_frames_of(Duration::from_secs(10));
+        assert_eq!(bounds(&budget), seconds(252, 132));
+    }
+
+    #[test]
+    fn a_reply_slower_than_a_poll_but_within_its_limit_arrives() {
+        let (reply, receiver) = mpsc::channel();
+        let sender = thread::spawn(move || {
+            thread::sleep(IO_POLL * 3);
+            reply.send(7).unwrap();
+        });
+        let value = await_reply(
+            &receiver,
+            Instant::now(),
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+            Waiter::Document,
+            "dom.eval",
+        );
+        sender.join().unwrap();
+        assert_eq!(value.unwrap(), 7);
+    }
+
+    #[test]
+    fn a_wait_past_its_limit_names_who_it_waited_for_the_bound_and_the_method() {
+        let (_reply, receiver) = mpsc::channel::<()>();
+        let started = Instant::now();
+        let limit = Duration::from_millis(150);
+        let error = await_reply(
+            &receiver,
+            started,
+            limit,
+            &AtomicBool::new(false),
+            Waiter::Runtime,
+            "dom.eval",
+        )
+        .unwrap_err();
+        assert!((limit..Duration::from_secs(5)).contains(&started.elapsed()));
+        assert_eq!(
+            error.to_string(),
+            "ControlError: timed out after 1 s waiting for the runtime to answer dom.eval"
+        );
+    }
+
+    #[test]
+    fn a_closed_sender_fails_at_once_and_a_reply_already_sent_is_still_taken() {
+        let (reply, receiver) = mpsc::channel::<u8>();
+        drop(reply);
+        let started = Instant::now();
+        let error = await_reply(
+            &receiver,
+            started,
+            Duration::from_secs(600),
+            &AtomicBool::new(false),
+            Waiter::Document,
+            "a11y.dump",
+        )
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            error.to_string(),
+            "ControlError: the document closed before it answered a11y.dump"
+        );
+        // Sent before the server stopped and before the wait ran out.
+        let (reply, receiver) = mpsc::channel();
+        reply.send(3).unwrap();
+        let stopped = AtomicBool::new(true);
+        let taken = await_reply(
+            &receiver,
+            started,
+            Duration::ZERO,
+            &stopped,
+            Waiter::Runtime,
+            "dom.eval",
+        );
+        assert_eq!(taken.unwrap(), 3);
+    }
+
+    #[test]
+    fn stopping_the_server_ends_a_long_wait_promptly() {
+        let (_reply, receiver) = mpsc::channel::<()>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let stopper = thread::spawn(move || {
+            thread::sleep(IO_POLL * 2);
+            stopping.store(true, Ordering::Release);
+        });
+        let started = Instant::now();
+        let error = await_reply(
+            &receiver,
+            started,
+            Duration::from_secs(600),
+            &stop,
+            Waiter::Runtime,
+            "frame.screenshot",
+        )
+        .unwrap_err();
+        stopper.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            error.to_string(),
+            "ControlError: test control stopped before the runtime answered frame.screenshot"
+        );
+    }
+
+    #[test]
+    fn a_request_says_which_side_closed_without_answering_and_keeps_a_sent_error() {
+        let eval = br#"{"jsonrpc":"2.0","id":1,"method":"dom.eval","params":{"script":"1"}}"#;
+        let response = handle_line(eval, &|call| {
+            drop(call);
+            true
+        });
+        assert_eq!(
+            response["error"]["message"],
+            "ControlError: the runtime closed before it answered dom.eval"
+        );
+        let response = handle_line(eval, &|call| {
+            let (reply, receiver) = mpsc::channel();
+            drop(reply);
+            call.reply.send(Reply::Eval(receiver)).unwrap();
+            true
+        });
+        assert_eq!(
+            response["error"]["message"],
+            "ControlError: the document closed before it answered dom.eval"
+        );
+        // A session that fails answers its queued calls with its own error.
+        let response = handle_line(eval, &|call| {
+            let error = failure("GpuError", "the submission did not complete");
+            send(call.reply, Err(error));
+            true
+        });
+        assert_eq!(
+            response["error"]["message"],
+            "GpuError: the submission did not complete"
+        );
+    }
+
+    /// The server's worker is joined when the runtime drops it, so a request
+    /// the runtime still holds must not keep it for its whole budget.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_server_cancels_a_request_the_runtime_still_holds() {
+        use std::os::unix::net::UnixStream;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control.sock");
+        let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let holding = Arc::clone(&held);
+        let budget = ReplyBudget::default();
+        budget.allow_frames_of(Duration::from_secs(120));
+        let server = Server::start(&path, budget, move |call| {
+            holding.lock().unwrap().push(call);
+            true
+        })
+        .unwrap();
+        let mut client = UnixStream::connect(&path).unwrap();
+        client
+            .write_all(br#"{"jsonrpc":"2.0","id":1,"method":"dom.eval","params":{"script":"1"}}"#)
+            .unwrap();
+        client.write_all(b"\n").unwrap();
+        let started = Instant::now();
+        while held.lock().unwrap().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        let dropping = Instant::now();
+        drop(server);
+        assert!(dropping.elapsed() < Duration::from_secs(5));
+        let mut line = String::new();
+        BufReader::new(&client).read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            response["error"]["message"],
+            "ControlError: test control stopped before the runtime answered dom.eval"
+        );
+        assert_eq!(held.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -998,8 +1343,13 @@ mod tests {
         };
         assert_eq!(selector, "#marker");
         reply.send(Ok(Some(Rect::new(2.0, 3.0, 4.0, 5.0)))).unwrap();
+        let waiting = Waiting {
+            budget: &ReplyBudget::default(),
+            stop: &AtomicBool::new(false),
+            method: "dom.queryRect",
+        };
         assert_eq!(
-            receive(response).unwrap().result().unwrap(),
+            response.recv().unwrap().result(&waiting).unwrap(),
             json!({
                 "rect": { "x": 2.0, "y": 3.0, "width": 4.0, "height": 5.0 }
             })

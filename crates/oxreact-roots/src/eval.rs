@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use crate::ir::{BinOp, Callback, Expr, Item, Let, LogOp, Prop, UnOp};
+use crate::ir::{BinOp, Callback, Expr, Function, Item, Let, LogOp, Prop, Stmt, UnOp};
 use crate::value::{self, Value};
 
 /// Arrays longer than this stop the root instead of exhausting memory.
@@ -77,9 +77,66 @@ pub fn member(object: &Value, key: &str) -> Result<Value, Fault> {
 #[derive(Debug)]
 pub struct Evaluator<'c> {
     pub consts: &'c [Value],
+    pub functions: &'c [Function],
+}
+
+/// How a statement list ended.
+#[derive(Debug)]
+pub enum Flow {
+    Normal,
+    Break,
+    Return(Value),
 }
 
 impl Evaluator<'_> {
+    /// Calls a pure function: arguments bind its parameters (missing ones
+    /// are undefined), and falling off the end returns undefined. Calls
+    /// never recurse (validated), so each function's slots hold at most one
+    /// activation.
+    pub fn call(&self, env: &mut Env, f: u32, args: Vec<Value>) -> Result<Value, Fault> {
+        let func = &self.functions[f as usize];
+        let mut args = args.into_iter();
+        for &p in &func.params {
+            env.locals[p as usize] = args.next().unwrap_or(Value::Undefined);
+        }
+        match self.exec(env, &func.body)? {
+            Flow::Return(v) => Ok(v),
+            Flow::Normal => Ok(Value::Undefined),
+            Flow::Break => fault("break outside a switch"),
+        }
+    }
+
+    pub fn exec(&self, env: &mut Env, stmts: &[Stmt]) -> Result<Flow, Fault> {
+        for s in stmts {
+            let flow = match s {
+                Stmt::Let(l) => {
+                    let v = self.eval(env, &l.value)?;
+                    env.locals[l.local as usize] = v;
+                    Flow::Normal
+                }
+                Stmt::If(c, t, e) => {
+                    let branch = if self.eval(env, c)?.truthy() { t } else { e };
+                    self.exec(env, branch)?
+                }
+                Stmt::Block(body) => match self.exec(env, body)? {
+                    Flow::Break => Flow::Normal,
+                    other => other,
+                },
+                Stmt::Break => Flow::Break,
+                Stmt::Return(e) => Flow::Return(self.eval(env, e)?),
+                Stmt::Unreachable(site) => {
+                    return fault(format!(
+                        "reached throw site {site}, which the compiler proved unreachable"
+                    ));
+                }
+            };
+            if !matches!(flow, Flow::Normal) {
+                return Ok(flow);
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
     pub fn lets(&self, env: &mut Env, lets: &[Let]) -> Result<(), Fault> {
         for l in lets {
             let v = self.eval(env, &l.value)?;
@@ -230,6 +287,13 @@ impl Evaluator<'_> {
                     }
                 }
                 Value::Array(Rc::new(out))
+            }
+            Expr::Call(f, args) => {
+                let mut values = Vec::with_capacity(args.len());
+                for a in args {
+                    values.push(self.eval(env, a)?);
+                }
+                self.call(env, *f, values)?
             }
         })
     }

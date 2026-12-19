@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::value::Lit;
 
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 /// Marker for host-side template selection. Increment with the program ABI.
-pub const APP_ABI: &[u8] = b"OXREACT-ROOTS-NATIVE-0001!";
+pub const APP_ABI: &[u8] = b"OXREACT-ROOTS-NATIVE-0002!";
 /// Distinguishes this format from every other artifact in a pack.
 pub const KIND: &str = "oxreact-compiled-root";
 
@@ -19,6 +19,7 @@ pub const MAX_NODES: usize = 16_384;
 pub const MAX_DEPTH: usize = 128;
 pub const MAX_CONSTS: usize = 4096;
 pub const MAX_LIT_DEPTH: usize = 32;
+pub const MAX_FUNCTIONS: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,7 +30,11 @@ pub struct Program {
     /// Module constants, evaluated at build time. Each instance allocates
     /// them once, so their identities are stable across renders.
     pub consts: Vec<Lit>,
-    /// `useState` hooks in call order.
+    /// Pure module functions: reducers, initializers and helpers. A
+    /// function calls only functions with a lower index, so calls never
+    /// recurse.
+    pub functions: Vec<Function>,
+    /// `useState` and `useReducer` hooks in call order.
     pub states: Vec<StateDecl>,
     /// Number of local slots; every binding site has its own slot.
     pub locals: u32,
@@ -55,8 +60,42 @@ pub struct SourceInfo {
 #[serde(deny_unknown_fields)]
 pub struct StateDecl {
     pub name: String,
-    /// Closed: it may name constants but no state or local.
+    /// Closed: it may name constants and call functions, but names no
+    /// state or local.
     pub init: Expr,
+    /// `useReducer`: the function that maps (state, action) to the next
+    /// state. Such a hook takes `Dispatch` actions only; a `useState` hook
+    /// takes `Set` and `Update`.
+    pub reducer: Option<u32>,
+}
+
+/// A pure function of its arguments: it sees module constants, its
+/// parameters and its own locals, and calls only lower-indexed functions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Function {
+    pub name: String,
+    pub params: Vec<u32>,
+    /// Every local slot bound inside the function, parameters included.
+    /// No other code reads or writes them.
+    pub locals: Vec<u32>,
+    pub body: Vec<Stmt>,
+}
+
+/// Statements of a pure function. Control falls off the end as `return
+/// undefined`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stmt {
+    Let(Let),
+    If(Expr, Vec<Stmt>, Vec<Stmt>),
+    /// A `switch` body: `Break` inside ends it.
+    Block(Vec<Stmt>),
+    Break,
+    Return(Expr),
+    /// A `throw` the compiler proved unreachable for every value the root
+    /// can pass (the number names the site). Reaching it is a fault.
+    Unreachable(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,6 +172,8 @@ pub enum Expr {
     Template(Vec<String>, Vec<Expr>),
     Map(Box<Callback>),
     Filter(Box<Callback>),
+    /// A call of a pure function with arguments evaluated left to right.
+    Call(u32, Vec<Expr>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -242,6 +283,12 @@ pub enum Action {
         lets: Vec<Let>,
         result: Expr,
     },
+    /// `dispatch(action)`: the action is computed now, from the snapshot;
+    /// the hook's reducer runs when the queue is processed.
+    Dispatch {
+        state: u32,
+        value: Expr,
+    },
     If(Expr, Vec<Action>, Vec<Action>),
     /// The inlined body of a local function: `Return` inside ends only it.
     Call(Vec<Action>),
@@ -262,6 +309,12 @@ impl std::error::Error for InvalidProgram {}
 struct Check<'p> {
     p: &'p Program,
     nodes: usize,
+    /// The function that owns each local slot, if any.
+    owner: Vec<Option<u32>>,
+    /// The function being checked; None for the component's own code.
+    func: Option<u32>,
+    /// Enclosing `Stmt::Block`s, where `Break` is valid.
+    blocks: usize,
 }
 
 fn bad<T>(msg: impl Into<String>) -> Result<T, InvalidProgram> {
@@ -280,6 +333,22 @@ const ALLOWED_TAGS: &[&str] = &[
 /// model.
 pub fn allowed_tag(tag: &str) -> bool {
     ALLOWED_TAGS.contains(&tag)
+}
+
+/// Object keys the value model can hold. `__proto__` in a literal sets the
+/// prototype. An own `toString` that is not callable (functions are never
+/// values here) makes every ToPrimitive of the object throw a TypeError,
+/// where the value model would print "[object Object]".
+pub fn plain_key(key: &str) -> bool {
+    key != "__proto__" && key != "toString"
+}
+
+fn plain_lit(l: &Lit) -> bool {
+    match l {
+        Lit::Array(items) => items.iter().all(plain_lit),
+        Lit::Object(props) => props.iter().all(|(k, v)| plain_key(k) && plain_lit(v)),
+        _ => true,
+    }
 }
 
 fn valid_attr_name(name: &str) -> bool {
@@ -311,9 +380,46 @@ impl Program {
         if self.consts.iter().any(|c| c.depth() > MAX_LIT_DEPTH) {
             return bad("constant nesting");
         }
-        let mut c = Check { p: self, nodes: 0 };
+        if !self.consts.iter().all(plain_lit) {
+            return bad("constant with a __proto__ or toString key");
+        }
+        if self.functions.len() > MAX_FUNCTIONS {
+            return bad("too many functions");
+        }
+        let mut owner = vec![None; self.locals as usize];
+        for (i, f) in self.functions.iter().enumerate() {
+            for &l in &f.locals {
+                let slot = owner
+                    .get_mut(l as usize)
+                    .ok_or_else(|| InvalidProgram(format!("local {l} out of range")))?;
+                if slot.is_some() {
+                    return bad(format!("local {l} belongs to two functions"));
+                }
+                *slot = Some(i as u32);
+            }
+            if f.params.iter().any(|p| !f.locals.contains(p)) {
+                return bad(format!("function {i}: a parameter outside its locals"));
+            }
+        }
+        let mut c = Check {
+            p: self,
+            nodes: 0,
+            owner,
+            func: None,
+            blocks: 0,
+        };
+        for (i, f) in self.functions.iter().enumerate() {
+            c.func = Some(i as u32);
+            c.stmts(&f.body, 0)?;
+        }
+        c.func = None;
         for state in &self.states {
             c.expr(&state.init, 0, true)?;
+            if let Some(r) = state.reducer
+                && r as usize >= self.functions.len()
+            {
+                return bad(format!("reducer {r}"));
+            }
         }
         for l in &self.render {
             c.let_(l, 0)?;
@@ -329,12 +435,49 @@ impl Program {
 }
 
 impl Check<'_> {
+    /// A local the code being checked may read or bind: its own function's
+    /// slots inside a function, unowned slots elsewhere.
     fn local(&self, id: u32) -> Result<(), InvalidProgram> {
-        if id < self.p.locals {
-            Ok(())
-        } else {
-            bad(format!("local {id} out of range"))
+        if id >= self.p.locals {
+            return bad(format!("local {id} out of range"));
         }
+        if self.owner[id as usize] != self.func {
+            return bad(format!("local {id} belongs to another function"));
+        }
+        Ok(())
+    }
+
+    fn stmts(&mut self, stmts: &[Stmt], depth: usize) -> Result<(), InvalidProgram> {
+        if depth > MAX_DEPTH {
+            return bad("statement nesting");
+        }
+        for s in stmts {
+            self.nodes += 1;
+            if self.nodes > MAX_NODES {
+                return bad("program too large");
+            }
+            match s {
+                Stmt::Let(l) => self.let_(l, depth)?,
+                Stmt::If(c, t, e) => {
+                    self.expr(c, depth + 1, false)?;
+                    self.stmts(t, depth + 1)?;
+                    self.stmts(e, depth + 1)?;
+                }
+                Stmt::Block(body) => {
+                    self.blocks += 1;
+                    self.stmts(body, depth + 1)?;
+                    self.blocks -= 1;
+                }
+                Stmt::Break => {
+                    if self.blocks == 0 {
+                        return bad("break outside a block");
+                    }
+                }
+                Stmt::Return(e) => self.expr(e, depth + 1, false)?,
+                Stmt::Unreachable(_) => {}
+            }
+        }
+        Ok(())
     }
 
     fn let_(&mut self, l: &Let, depth: usize) -> Result<(), InvalidProgram> {
@@ -356,9 +499,12 @@ impl Check<'_> {
                 if l.depth() > MAX_LIT_DEPTH {
                     return bad("literal nesting");
                 }
+                if !plain_lit(l) {
+                    return bad("literal with a __proto__ or toString key");
+                }
             }
             Expr::State(i) => {
-                if closed || *i as usize >= self.p.states.len() {
+                if closed || self.func.is_some() || *i as usize >= self.p.states.len() {
                     return bad(format!("state {i}"));
                 }
             }
@@ -382,8 +528,8 @@ impl Check<'_> {
                 for p in props {
                     match p {
                         Prop::Value(k, x) => {
-                            if k == "__proto__" {
-                                return bad("__proto__ key");
+                            if !plain_key(k) {
+                                return bad(format!("object key {k:?}"));
                             }
                             self.expr(x, d, closed)?;
                         }
@@ -422,6 +568,17 @@ impl Check<'_> {
                 }
                 self.expr(&cb.body, d, closed)?;
             }
+            Expr::Call(f, args) => {
+                // Inside a function, only lower-indexed functions: calls
+                // never recurse.
+                let limit = self.func.unwrap_or(self.p.functions.len() as u32);
+                if *f >= limit {
+                    return bad(format!("call of function {f}"));
+                }
+                for a in args {
+                    self.expr(a, d, closed)?;
+                }
+            }
         }
         Ok(())
     }
@@ -434,7 +591,11 @@ impl Check<'_> {
             match a {
                 Action::Let(l) => self.let_(l, depth)?,
                 Action::Set { state, value } => {
-                    self.state(*state)?;
+                    self.state(*state, false)?;
+                    self.expr(value, depth + 1, false)?;
+                }
+                Action::Dispatch { state, value } => {
+                    self.state(*state, true)?;
                     self.expr(value, depth + 1, false)?;
                 }
                 Action::Update {
@@ -443,7 +604,7 @@ impl Check<'_> {
                     lets,
                     result,
                 } => {
-                    self.state(*state)?;
+                    self.state(*state, false)?;
                     if let Some(p) = param {
                         self.local(*p)?;
                     }
@@ -464,11 +625,13 @@ impl Check<'_> {
         Ok(())
     }
 
-    fn state(&self, i: u32) -> Result<(), InvalidProgram> {
-        if (i as usize) < self.p.states.len() {
-            Ok(())
-        } else {
-            bad(format!("state {i}"))
+    /// A hook an action writes: reducer hooks take dispatches only, state
+    /// hooks take sets and updaters only.
+    fn state(&self, i: u32, dispatch: bool) -> Result<(), InvalidProgram> {
+        match self.p.states.get(i as usize) {
+            Some(s) if s.reducer.is_some() == dispatch => Ok(()),
+            Some(_) => bad(format!("state {i}: an update of the wrong hook kind")),
+            None => bad(format!("state {i}")),
         }
     }
 

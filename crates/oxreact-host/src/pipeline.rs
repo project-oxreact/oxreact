@@ -91,13 +91,17 @@ impl DocumentPipeline {
         Arc::clone(&self.pending_canvas)
     }
 
+    /// Reads canvases back through `send`, each within `budget`'s readback
+    /// bound.
     pub fn with_canvas(
         mut self,
+        budget: crate::control::ReplyBudget,
         send: impl Fn(ReadCanvas) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.canvas = Some(Backend::new(
             self.resources.clone(),
             Arc::clone(&self.pending_canvas),
+            budget,
             send,
         ));
         self

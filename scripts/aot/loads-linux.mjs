@@ -70,6 +70,7 @@ export function parseLoads(text, exe, interpreter, options = {}) {
   const rootPid = records[0].pid;
   const procByPid = new Map();
   const procByTid = new Map();
+  const threadIds = new Set();
   let executed = false;
   let rootExitCode = null;
 
@@ -152,6 +153,7 @@ export function parseLoads(text, exe, interpreter, options = {}) {
         if (procByTid.has(childId)) throw new Error(`duplicate thread id ${childId}`);
         procByTid.set(childId, parent);
         parent.threads.add(childId);
+        threadIds.add(childId);
         continue;
       }
       if (helperPolicy !== "capture") throw new Error("unsupported helper in load trace");
@@ -206,6 +208,13 @@ export function parseLoads(text, exe, interpreter, options = {}) {
     loadedComplete: true,
     loaded: [...proc.mappings].sort().map((file) => ({ path: file, kind: "library" })),
   }));
+  const rawCapture = options.rawCapture ?? null;
+  const accounting = options.accounting ?? (rawCapture ? {
+    helperPolicy,
+    syscalls: records.length,
+    threads: threadIds.size,
+    straceFollowForks: helperPolicy === "capture",
+  } : null);
   return finalizeTrace({
     platform: "linux",
     rootPid,
@@ -215,6 +224,8 @@ export function parseLoads(text, exe, interpreter, options = {}) {
     target: options.target ?? null,
     capturedAt: options.capturedAt ?? new Date().toISOString(),
     extraCollector: options.extraCollector ?? {},
+    rawCapture,
+    accounting,
   });
 }
 
@@ -257,10 +268,19 @@ export function collect(output, executable, args, options = {}) {
       : `audit run failed with status ${child.status ?? "signal"}`);
   }
   if (before !== digest(exe)) throw new Error("audited executable changed while running");
-  const trace = parseLoads(fs.readFileSync(raw, "utf8"), exe, interpreter, {
+  const rawText = fs.readFileSync(raw, "utf8");
+  const rawBytes = fs.statSync(raw).size;
+  const rawCapture = {
+    format: "strace",
+    file: path.basename(raw),
+    sha256: sha256File(raw, "strace capture"),
+    bytes: rawBytes,
+  };
+  const trace = parseLoads(rawText, exe, interpreter, {
     helperPolicy: "capture",
     command: [exe, ...args],
     extraCollector: straceVersion ? { straceVersion } : {},
+    rawCapture,
   });
   writeTraceExclusive(output, trace);
   return trace;

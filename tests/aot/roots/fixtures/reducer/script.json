@@ -1,0 +1,33 @@
+{
+  "steps": [
+    { "op": "click", "target": "toggle-build" },
+    { "op": "checkpoint", "name": "toggle-build" },
+    { "op": "click", "target": "toggle-notes" },
+    { "op": "click", "target": "toggle-build" },
+    { "op": "checkpoint", "name": "toggle-twice" },
+    { "op": "click", "target": "filter-open" },
+    { "op": "checkpoint", "name": "filter-open" },
+    { "op": "click", "target": "filter-open" },
+    { "op": "checkpoint", "name": "same-filter-bails-out" },
+    { "op": "click", "target": "toggle-sign" },
+    { "op": "checkpoint", "name": "done-leaves-open-list" },
+    { "op": "click", "target": "task-tag" },
+    { "op": "click", "target": "filter-done" },
+    { "op": "checkpoint", "name": "filter-done" },
+    { "op": "click", "target": "undo" },
+    { "op": "checkpoint", "name": "undo" },
+    { "op": "click", "target": "toggle-last-two" },
+    { "op": "checkpoint", "name": "two-dispatches-one-event" },
+    { "op": "click", "target": "complete-all" },
+    { "op": "checkpoint", "name": "complete-all" },
+    { "op": "click", "target": "finish" },
+    { "op": "click", "target": "complete-all" },
+    { "op": "checkpoint", "name": "break-already-complete" },
+    { "op": "click", "target": "undo", "repeat": 2 },
+    { "op": "checkpoint", "name": "undo-twice" },
+    { "op": "click", "target": "filter-all" },
+    { "op": "click", "target": "reset" },
+    { "op": "checkpoint", "name": "reset" },
+    { "op": "unmount" }
+  ]
+}

@@ -38,6 +38,9 @@ pub struct ShadowConfig {
     pub max_divergences: usize,
     /// Pool categories the sender may name instead of sending their text.
     pub pools: PoolCategories,
+    /// Run the sender's planned validation under the default cost guard,
+    /// which may retire templates and so send more bytes.
+    pub cost_guard: bool,
 }
 
 impl Default for ShadowConfig {
@@ -46,6 +49,7 @@ impl Default for ShadowConfig {
             mode: ShadowMode::Off,
             max_divergences: 8,
             pools: PoolCategories::NONE,
+            cost_guard: false,
         }
     }
 }
@@ -138,15 +142,17 @@ impl ShadowSession {
             receiver.validate(bytes)?.commit();
         }
         let plan = Plan::new(Arc::clone(&module));
-        decoder.install_plan(DocumentPlan::new(
-            Arc::clone(&plan),
+        // The shadow measures bytes: by default its sender tries every
+        // template and never switches itself off.
+        let sender = if config.cost_guard {
             PlanConfig {
                 capture: true,
-                // The shadow measures; it never switches itself off.
-                min_matched_percent: 0,
                 ..PlanConfig::default()
-            },
-        ));
+            }
+        } else {
+            PlanConfig::bytes_first()
+        };
+        decoder.install_plan(DocumentPlan::new(Arc::clone(&plan), sender));
         receiver.install_plan(DocumentPlan::new(plan, PlanConfig::default()));
         Ok(Self {
             decoder,

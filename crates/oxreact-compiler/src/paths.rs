@@ -38,9 +38,33 @@ pub(super) struct Paths<'a> {
 
 enum Known {
     Strings(Vec<String>),
-    Worker,
+    Worker(&'static str),
+    ServiceWorker,
     Frame,
     Script,
+}
+
+// This only adds reachability edges. A shadowed built-in can lead to
+// extra candidates and can never prove that the rest of the host is dead.
+fn worker_reference(expr: &Expression<'_>) -> Option<Known> {
+    let key = match expr.without_parentheses() {
+        Expression::CallExpression(call)
+            if call
+                .callee
+                .get_member_expr()
+                .is_some_and(|member| member.object().is_specific_id("Reflect"))
+                && name(&call.callee) == Some("get") =>
+        {
+            literal(call.arguments.get(1)?.as_expression()?)?
+        }
+        expr => name(expr)?,
+    };
+    match key {
+        "Worker" => Some(Known::Worker("Worker")),
+        "SharedWorker" => Some(Known::Worker("SharedWorker")),
+        "serviceWorker" => Some(Known::ServiceWorker),
+        _ => None,
+    }
 }
 
 impl<'a> Visit<'a> for Paths<'a> {
@@ -79,11 +103,6 @@ impl<'a> Paths<'a> {
                     continue;
                 };
                 let known = match init.without_parentheses() {
-                    Expression::Identifier(i)
-                        if matches!(i.name.as_str(), "Worker" | "SharedWorker") =>
-                    {
-                        Known::Worker
-                    }
                     Expression::CallExpression(call)
                         if name(&call.callee) == Some("createElement") =>
                     {
@@ -98,9 +117,12 @@ impl<'a> Paths<'a> {
                             _ => continue,
                         }
                     }
-                    expr => match empty.strings(expr) {
-                        Some(strings) => Known::Strings(strings),
-                        None => continue,
+                    expr => match worker_reference(expr) {
+                        Some(worker) => worker,
+                        None => match empty.strings(expr) {
+                            Some(strings) => Known::Strings(strings),
+                            None => continue,
+                        },
                     },
                 };
                 paths.bindings.insert(id.name.as_str(), (id.span, known));
@@ -115,8 +137,17 @@ impl<'a> Paths<'a> {
         Some(&self.bindings.get(id.name.as_str())?.1)
     }
 
-    pub fn worker_alias(&self, expr: &Expression<'_>) -> bool {
-        matches!(self.binding(expr), Some(Known::Worker))
+    pub fn worker_alias(&self, expr: &Expression<'_>) -> Option<&'static str> {
+        match self.binding(expr) {
+            Some(Known::Worker(name)) => Some(name),
+            None if let Some(Known::Worker(name)) = worker_reference(expr) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub fn service_worker(&self, expr: &Expression<'_>) -> bool {
+        matches!(worker_reference(expr), Some(Known::ServiceWorker))
+            || matches!(self.binding(expr), Some(Known::ServiceWorker))
     }
 
     pub fn element(&self, expr: &Expression<'_>) -> Option<&'static str> {

@@ -182,9 +182,6 @@ impl CompactDocument {
         run: impl for<'js> FnOnce(&Ctx<'js>, &Object<'js>) -> JsResult<T>,
     ) -> Result<T, String> {
         self.deadline.set(Instant::now() + Duration::from_secs(30));
-        self.frames
-            .reserve(self.context.runtime())
-            .map_err(display)?;
         self.context.with(|ctx| {
             self.hooks
                 .clone()

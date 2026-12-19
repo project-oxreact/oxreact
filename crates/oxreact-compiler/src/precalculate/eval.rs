@@ -123,6 +123,9 @@ pub(super) struct Removal {
     pub list: bool,
     /// The kept statement ends with `;` or `}`.
     pub terminated: bool,
+    /// A conditional expression keeps its test and its taken arm; this arm
+    /// never runs and becomes `0`.
+    pub operand: Option<Span>,
 }
 
 pub(super) struct RawBranch {
@@ -146,6 +149,17 @@ pub(super) struct RawLoop {
     pub unrolled: bool,
     pub iterations: u32,
     pub reason: Option<&'static str>,
+}
+
+/// What one direct call of a closed function passed, merged over every
+/// time the call site was analyzed outside loops' abstract runs and
+/// guarded variants. `None` is an argument whose value is not known.
+#[derive(Debug)]
+pub(super) struct CallSite {
+    pub callee: BindingId,
+    pub args: Vec<Option<Value>>,
+    /// A spread follows `args`: later positions are unknown.
+    pub spread: bool,
 }
 
 /// A guarded variant of one function for one parameter value.
@@ -179,7 +193,6 @@ struct Owner {
 }
 
 struct Spec {
-    owner: Span,
     param: BindingId,
     value: Value,
 }
@@ -189,6 +202,9 @@ pub(super) struct Eval<'s> {
     budget: &'s Budget,
     facts: &'s Facts,
     passes: &'s Passes,
+    /// Parameter values every call of a closed function passes, proven by
+    /// an earlier round.
+    pub seeds: HashMap<BindingId, Value>,
     owners: Vec<Owner>,
     containers: Vec<Span>,
     /// Inside a callee, tag, iterable or destructuring source: engines print
@@ -219,6 +235,8 @@ pub(super) struct Eval<'s> {
     pub bindings: Vec<RawBinding>,
     pub loops: Vec<RawLoop>,
     pub specializations: Vec<RawSpecialization>,
+    /// Direct calls of closed functions by the callee's offset.
+    pub call_sites: HashMap<u32, CallSite>,
     pub trivial: u64,
     /// Budgets whose exhaustion left code unanalyzed.
     pub exhausted: Vec<&'static str>,
@@ -233,12 +251,14 @@ impl<'s> Eval<'s> {
         budget: &'s Budget,
         facts: &'s Facts,
         passes: &'s Passes,
+        seeds: HashMap<BindingId, Value>,
     ) -> Self {
         Self {
             source,
             budget,
             facts,
             passes,
+            seeds,
             owners: Vec::new(),
             containers: Vec::new(),
             sensitive: 0,
@@ -260,6 +280,7 @@ impl<'s> Eval<'s> {
             bindings: Vec::new(),
             loops: Vec::new(),
             specializations: Vec::new(),
+            call_sites: HashMap::new(),
             trivial: 0,
             exhausted: Vec::new(),
             limits: Vec::new(),
@@ -648,11 +669,27 @@ impl<'s> Eval<'s> {
                     if let Some(taken) = taken
                         && self.quiet == 0
                     {
+                        // The test still runs, so it may have effects.
+                        let dead = if taken { &c.alternate } else { &c.consequent };
+                        let removal = if self.sensitive > 0 {
+                            // Engines quote callee and iterable text in
+                            // their TypeError messages.
+                            Err("error-text")
+                        } else if dead.span().size() <= 1 {
+                            Err("no-saving")
+                        } else {
+                            Ok(Removal {
+                                kept: None,
+                                list: false,
+                                terminated: false,
+                                operand: Some(dead.span()),
+                            })
+                        };
                         self.branches.push(RawBranch {
                             span: c.span,
                             kind: "conditional",
                             taken,
-                            removal: Err("expression"),
+                            removal,
                         });
                     }
                 }
@@ -880,7 +917,7 @@ impl<'s> Eval<'s> {
         if !info.unique() {
             return self.cause(id.span, "binding-shadowed");
         }
-        let Some(decl) = info.decl else {
+        let Some(decl) = info.constant(self.passes.write_once) else {
             let why = info
                 .rejected
                 .or(info.local_rejected)
@@ -1340,7 +1377,9 @@ impl<'s> Eval<'s> {
             let Some(&Some(param)) = callee.params.get(*index as usize) else {
                 continue;
             };
-            if !self.tracks(param) {
+            // A parameter every call passes the same value for needs no
+            // guard: the generic body already knows it.
+            if !self.tracks(param) || self.seeds.contains_key(&param) {
                 continue;
             }
             // `p === 0` also holds for -0 and `p === NaN` never does.
@@ -1411,7 +1450,6 @@ impl<'s> Eval<'s> {
                 self.limits.clone(),
             );
             self.spec = Some(Spec {
-                owner: function,
                 param: raw.param_binding,
                 value: raw.value.clone(),
             });
@@ -1463,7 +1501,7 @@ struct LoopParts<'x, 'a> {
     do_while: bool,
 }
 
-fn is_ident_byte(b: u8) -> bool {
+pub(super) fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'\\' || b >= 0x80
 }
 
@@ -1659,11 +1697,6 @@ impl<'a> Visit<'a> for Eval<'_> {
                 for &b in facts.owner_vars.get(&key(span)).into_iter().flatten() {
                     self.locals.insert(b, Value::Undefined);
                 }
-                if let Some(spec) = &self.spec
-                    && spec.owner == span
-                {
-                    self.locals.insert(spec.param, spec.value.clone());
-                }
             }
         }
         if is_container(&kind) || matches!(kind, AstKind::SwitchStatement(_)) {
@@ -1815,8 +1848,6 @@ impl<'a> Visit<'a> for Eval<'_> {
         };
         let removal = if !test.pure() {
             Err("test-effects")
-        } else if dead.is_none() {
-            Err("no-dead-branch")
         } else if dead.is_some_and(hoists) {
             Err("hoisting")
         } else if kept.is_some_and(|k| {
@@ -1837,6 +1868,7 @@ impl<'a> Visit<'a> for Eval<'_> {
                         Some(b';' | b'}')
                     )
                 }),
+                operand: None,
             })
         };
         self.branches.push(RawBranch {
@@ -1993,7 +2025,9 @@ impl<'a> Visit<'a> for Eval<'_> {
         if it.init.is_none() {
             return;
         }
-        let is_decl = info.decl.is_some_and(|d| d.span == it.span);
+        let is_decl = info
+            .constant(self.passes.write_once)
+            .is_some_and(|d| d.span == it.span);
         if !is_decl && info.rejected.is_none() {
             return;
         }
@@ -2054,6 +2088,19 @@ impl<'a> Visit<'a> for Eval<'_> {
             self.conditional(init.span(), |this| this.visit_expression(init));
         }
         self.visit_binding_pattern(&it.pattern);
+        // A parameter is bound here, in order: an earlier parameter's
+        // default sees a later one in its TDZ, never as a known value.
+        if let BindingPattern::BindingIdentifier(id) = &it.pattern
+            && let Some(b) = self.tracked_at(id.span.start)
+        {
+            let value = match &self.spec {
+                Some(spec) if spec.param == b => Some(spec.value.clone()),
+                _ => self.seeds.get(&b).cloned(),
+            };
+            if let Some(v) = value {
+                self.locals.insert(b, v);
+            }
+        }
     }
 
     fn visit_assignment_target_with_default(
@@ -2118,8 +2165,62 @@ impl<'a> Visit<'a> for Eval<'_> {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         self.sensitive_expression(&it.callee);
+        // A direct call of a closed function: note what it passes, once the
+        // analysis of this site holds for every time it runs.
+        let callee = match it.callee.without_parentheses() {
+            Expression::Identifier(id) if self.quiet == 0 && self.spec.is_none() => self
+                .facts
+                .binding(id.span.start)
+                .filter(|(b, _)| self.facts.closed.contains(b))
+                .map(|(b, _)| (id.span.start, b)),
+            _ => None,
+        };
+        let Some((at, b)) = callee else {
+            for argument in &it.arguments {
+                self.visit_argument(argument);
+            }
+            return;
+        };
+        let mut args = Vec::new();
+        let mut spread = false;
         for argument in &it.arguments {
-            self.visit_argument(argument);
+            match argument.as_expression() {
+                Some(e) if !spread => {
+                    let abs = self.expr(e);
+                    self.record(e, &abs);
+                    args.push(match abs {
+                        Abs::Known(v) => Some(v),
+                        _ => None,
+                    });
+                }
+                _ => {
+                    spread = true;
+                    self.visit_argument(argument);
+                }
+            }
+        }
+        match self.call_sites.entry(at) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(CallSite {
+                    callee: b,
+                    args,
+                    spread,
+                });
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let site = slot.get_mut();
+                site.spread |= spread;
+                if site.args.len() != args.len() {
+                    // Shapes never change; stay safe if they did.
+                    site.args.truncate(site.args.len().min(args.len()));
+                    site.spread = true;
+                }
+                for (old, new) in site.args.iter_mut().zip(args) {
+                    if !matches!((&*old, &new), (Some(a), Some(c)) if same(a, c)) {
+                        *old = None;
+                    }
+                }
+            }
         }
     }
 

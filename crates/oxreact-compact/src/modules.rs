@@ -16,8 +16,7 @@ use rquickjs::{
 };
 use url::{Position, Url};
 
-use crate::bytecode::{self, Bytecode};
-include!(concat!(env!("OUT_DIR"), "/dom.rs"));
+use crate::bytecode::{Bytecode, embedded};
 
 pub(super) const DOCUMENT: &str = "http://oxreact.invalid/";
 pub(super) const BOOT: &str = "oxreact-runtime:///compact.js";
@@ -55,7 +54,12 @@ fn resolve(base: &Url, name: &str) -> std::result::Result<Url, ModuleError> {
         reason: error.to_string(),
     })?;
     let permitted = if base.scheme() == "oxreact-runtime" {
-        url.scheme() == "oxreact-runtime" && url.host_str().is_none()
+        // Resolve relative DOM imports normally. An explicit runtime
+        // specifier must already be the canonical name in the table.
+        url.scheme() == "oxreact-runtime"
+            && url.host_str().is_none()
+            && (name.starts_with("./") || name.starts_with("../") || name == url.as_str())
+            && embedded::source(url.as_str()).is_some()
     } else {
         url.origin() == document().origin() && url.username().is_empty() && url.password().is_none()
     };
@@ -80,7 +84,7 @@ impl ModuleHost for PackResolver {
 
     fn fetch(&self, url: &Url) -> std::result::Result<String, ModuleError> {
         if url.scheme() == "oxreact-runtime" {
-            let (source, _) = builtin(url.as_str())
+            let source = embedded::source(url.as_str())
                 .ok_or_else(|| ModuleError::MissingRuntime(url.to_string()))?;
             return Ok(String::from_utf8_lossy(source).into_owned());
         }
@@ -170,17 +174,11 @@ impl Loader for PackLoader {
         _: Option<ImportAttributes<'js>>,
     ) -> Result<Module<'js>> {
         let (module, url) = if name.starts_with("oxreact-runtime:") {
-            let (source, compiled) = builtin(name).ok_or_else(|| Error::new_loading(name))?;
             let module = if self.bytecode.is_empty() {
+                let source = embedded::source(name).ok_or_else(|| Error::new_loading(name))?;
                 Module::declare(ctx.clone(), name, source)?
             } else {
-                if compiled.is_empty() {
-                    return Err(Error::new_loading_message(
-                        name,
-                        "bytecode requires a native build",
-                    ));
-                }
-                bytecode::declare_builtin(ctx, name, source, compiled)?
+                embedded::declare(ctx, name)?
             };
             (module, name.to_owned())
         } else {

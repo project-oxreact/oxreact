@@ -3,11 +3,15 @@
 // provenance collector and verifier for the M3/M8 compatibility matrix.
 // Never fabricates production signatures or accepts mismatched digests.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { sha256File } from "./matrix-pack.mjs";
-import { REPO_ROOT } from "./matrix-runtime.mjs";
+import { sha256File, sha256Hex } from "./matrix-pack.mjs";
+import {
+  COMPACT_ABI_MARKER_PREFIX, COMPACT_DEV_MARKER, COMPACT_SEALED_MARKER,
+  REPO_ROOT, expectedRustArch, expectedRustOs, resolveExecutablePath,
+} from "./matrix-runtime.mjs";
 
 export const LOCKFILE_PATHS = Object.freeze([
   "Cargo.lock",
@@ -45,118 +49,217 @@ export function collectLockfileProvenance(repoRoot = REPO_ROOT) {
   };
 }
 
-/**
- * Verifies local catalog (`catalog.json`) and sibling `<image>.audit.json`
- * provenance for a compact runtime binary.
- * Fails closed on schema mismatch, unlisted variant, failing audit, V8 leak,
- * or SHA-256 mismatch between the runtime binary and its audit report.
- */
-export function verifyCatalogProvenance({
-  runtimeBin,
-  runtimeSha256,
-  catalogPath = null,
-}) {
-  const resolvedRuntime = path.resolve(runtimeBin);
-  const autoCatalog = path.join(path.dirname(resolvedRuntime), "catalog.json");
-  const targetCatalog = catalogPath ? path.resolve(catalogPath) : fs.existsSync(autoCatalog) ? autoCatalog : null;
+// Catalog ids never contain directory components or a platform suffix.
+const profiles = new Map([
+  ["oxreact-compact-window", { developerTools: false, uiirReceiver: false }],
+  ["oxreact-compact", { developerTools: true, uiirReceiver: false }],
+  ["oxreact-compact-uiir", { developerTools: true, uiirReceiver: true }],
+]);
 
-  if (!targetCatalog) {
-    return {
-      status: "not-supplied",
-      present: false,
-      valid: null,
-      catalogPath: null,
-      errors: [],
-    };
+function readCatalogRecord(file) {
+  const stat = fs.statSync(file);
+  if (!stat.isFile() || stat.size > 16 * 1024 * 1024) {
+    throw new Error(`Invalid or oversized catalog record: ${file}`);
   }
-  if (!fs.existsSync(targetCatalog)) {
-    return {
-      status: "invalid",
-      present: false,
-      valid: false,
-      catalogPath: targetCatalog,
-      errors: [`Catalog file does not exist: ${targetCatalog}`],
-    };
-  }
+  const data = fs.readFileSync(file);
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+  return { record: JSON.parse(text), sha256: sha256Hex(data) };
+}
 
-  const errors = [];
-  let catalog;
+// Hash the exact bytes scanned, including when the caller supplied a prior
+// probe digest. Do not execute a sibling or trust a probe for a different file.
+// Keep incomplete markers across chunk boundaries even in large debug images.
+function inspectTemplate(file, profile, strict, descriptor) {
+  const prefix = "OXREACT_COMPACT_CAPS_";
+  if (descriptor != null && (descriptor.engine !== "quickjs-ng" ||
+      typeof descriptor.engineBuild !== "string" || !descriptor.engineBuild.startsWith("quickjs-ng/"))) {
+    throw new Error("Invalid QuickJS-ng runtime descriptor");
+  }
+  const abi = COMPACT_ABI_MARKER_PREFIX + (descriptor?.engineBuild ?? "quickjs-ng/");
+  const markers = [abi, COMPACT_DEV_MARKER, COMPACT_SEALED_MARKER];
+  const found = new Set();
+  const hash = createHash("sha256");
+  const overlap = Math.max(prefix.length + 7, ...markers.map((m) => Buffer.byteLength(m))) - 1;
+  const buffer = Buffer.allocUnsafe(1024 * 1024 + overlap);
+  const fd = fs.openSync(file, "r");
+  let capabilities = null;
+  let sizeBytes = 0;
+  let carry = 0;
   try {
-    catalog = readJsonStrict(targetCatalog);
-  } catch (err) {
-    return {
-      status: "invalid",
-      present: true,
-      valid: false,
-      catalogPath: targetCatalog,
-      errors: [`Invalid catalog JSON: ${err.message}`],
-    };
-  }
-
-  if (catalog.schema !== 1) errors.push(`Unsupported catalog schema ${JSON.stringify(catalog.schema)} (expected 1)`);
-  if (typeof catalog.revision !== "string" || !catalog.revision.trim()) {
-    errors.push("Catalog is missing non-empty revision");
-  }
-  if (typeof catalog.toolchain !== "string" || !catalog.toolchain.trim()) {
-    errors.push("Catalog is missing non-empty toolchain");
-  }
-  const imageName = path.basename(resolvedRuntime);
-  const variants = Array.isArray(catalog.variants) ? catalog.variants : [];
-  if (!variants.includes(imageName)) {
-    errors.push(`Runtime image ${JSON.stringify(imageName)} is not listed in catalog variants (${JSON.stringify(variants)})`);
-  }
-
-  const auditPath = path.join(path.dirname(targetCatalog), `${imageName}.audit.json`);
-  let auditSummary = null;
-  if (!fs.existsSync(auditPath)) {
-    errors.push(`Missing sibling V8-exclusion audit report: ${auditPath}`);
-  } else {
-    try {
-      const audit = readJsonStrict(auditPath);
-      const auditedSha = audit.evidence?.binary?.sha256 ?? null;
-      const v8Detected = audit.evidence?.binary?.v8Detected ?? null;
-      auditSummary = {
-        path: auditPath,
-        sha256: sha256File(auditPath),
-        schema: audit.schema ?? null,
-        milestone: audit.milestone ?? null,
-        verdict: audit.verdict ?? null,
-        passed: audit.passed === true,
-        binarySha256: auditedSha,
-        v8Detected,
-      };
-      if (audit.schema !== "oxreact-v8-exclusion-audit/1") {
-        errors.push(`Unexpected audit schema ${JSON.stringify(audit.schema)}`);
+    for (;;) {
+      const count = fs.readSync(fd, buffer, carry, buffer.length - carry, null);
+      sizeBytes += count;
+      hash.update(buffer.subarray(carry, carry + count));
+      const chunk = buffer.subarray(0, carry + count);
+      for (const marker of markers) {
+        if (!found.has(marker) && chunk.includes(marker)) found.add(marker);
       }
-      if (audit.verdict !== "pass" || audit.passed !== true) {
-        errors.push(`Sibling V8-exclusion audit did not pass (verdict=${audit.verdict})`);
+      const end = count === 0 ? chunk.length : Math.max(0, chunk.length - overlap);
+      for (let i = chunk.indexOf(prefix); i >= 0 && i < end; i = chunk.indexOf(prefix, i + 1)) {
+        if (capabilities) throw new Error("Duplicate runtime capability record");
+        const offset = i + prefix.length;
+        const bits = /^V1:([01])([01])([01])\0$/.exec(chunk.toString("latin1", offset, offset + 7));
+        if (!bits) throw new Error("Malformed or unsupported runtime capability record");
+        capabilities = { schema: 1, developerTools: bits[1] === "1", uiirReceiver: bits[2] === "1", appRuntime: bits[3] === "1" };
       }
-      if (v8Detected !== false) {
-        errors.push(`Sibling V8-exclusion audit did not confirm v8Detected=false (got ${JSON.stringify(v8Detected)})`);
-      }
-      if (runtimeSha256 && auditedSha !== runtimeSha256) {
-        errors.push(
-          `Catalog audit binary SHA-256 mismatch: audit has ${auditedSha}, selected runtime has ${runtimeSha256}`,
-        );
-      }
-    } catch (err) {
-      errors.push(`Invalid sibling audit JSON (${auditPath}): ${err.message}`);
+      if (count === 0) break;
+      carry = chunk.length - end;
+      buffer.copy(buffer, 0, end, chunk.length);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (strict && !capabilities) throw new Error("Schema 2 requires the runtime capability record v1");
+  if (capabilities) {
+    if (capabilities.appRuntime || capabilities.developerTools !== profile.developerTools ||
+        capabilities.uiirReceiver !== profile.uiirReceiver) {
+      throw new Error("Runtime capabilities do not match the catalog profile");
+    }
+    if (!found.has(abi) || found.has(COMPACT_DEV_MARKER) !== profile.developerTools ||
+        found.has(COMPACT_SEALED_MARKER) === profile.developerTools) {
+      throw new Error("Runtime capabilities conflict with the compact QuickJS-ng ABI");
+    }
+    if (descriptor && Object.entries(capabilities).some(([key, value]) => descriptor.capabilities?.[key] !== value)) {
+      throw new Error("Runtime descriptor disagrees with embedded capabilities");
     }
   }
+  return { sha256: hash.digest("hex"), sizeBytes, capabilities };
+}
 
-  return {
-    status: errors.length === 0 ? "verified" : "invalid",
-    present: true,
-    valid: errors.length === 0,
-    catalogPath: targetCatalog,
-    catalogSha256: sha256File(targetCatalog),
-    revision: catalog.revision ?? null,
-    toolchain: catalog.toolchain ?? null,
-    variants,
-    imageName,
-    audit: auditSummary,
-    errors,
-  };
+function verifyAudit(record, profile, strict, os, arch) {
+  const { binary, rustGraph, linkMap, runtimeTrace } = record?.evidence ?? {};
+  const empty = (list) => Array.isArray(list) && list.length === 0;
+  if (record?.schema !== "oxreact-v8-exclusion-audit/1" || record.verdict !== "pass" ||
+      record.passed !== true || typeof binary?.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(binary.sha256)) {
+    throw new Error("Invalid or failed V8-exclusion audit");
+  }
+  for (const key of ["violations", "missingEvidence", "errors"]) {
+    if ((strict || key in record) && !empty(record[key])) throw new Error(`Audit has missing or nonempty ${key}`);
+  }
+  for (const layer of ["rustGraph", "binary", "imports", "linkMap", "runtimeTrace"]) {
+    const evidence = record.evidence[layer];
+    const needStatus = strict || evidence?.status !== undefined;
+    const needVerdict = strict || layer === "binary" || evidence?.v8Detected !== undefined;
+    if ((needStatus && evidence?.status !== "pass") || (needVerdict && evidence?.v8Detected !== false)) {
+      throw new Error(`Missing or failed V8-exclusion layer: ${layer}`);
+    }
+  }
+  // Historical schema 1 reports predate featureClosure. Accept them for
+  // diagnostics, but never ignore a contradictory closure when provided.
+  if (strict || (rustGraph && Object.hasOwn(rustGraph, "featureClosure"))) {
+    const closure = rustGraph?.featureClosure;
+    const active = closure?.activeFeatures;
+    if (closure?.verified !== true || !empty(closure.violations) || !Array.isArray(active) ||
+        active.includes("uiir") !== profile.uiirReceiver ||
+        active.includes("developer-tools") !== profile.developerTools ||
+        (active.includes("default") && !profile.developerTools) ||
+        active.some((name) => !["default", "developer-tools", "uiir"].includes(name))) {
+      throw new Error("Catalog audit feature closure mismatch");
+    }
+  }
+  if (!strict) return;
+  if (record.package !== "oxreact-compact" || rustGraph.root?.name !== record.package ||
+      linkMap.scanComplete !== true || binary.bits !== 64 || binary.endian !== "le" ||
+      binary.architecture !== arch || binary.format !== { linux: "elf", windows: "pe", macos: "macho" }[os] ||
+      !Number.isSafeInteger(binary.sizeBytes) || binary.sizeBytes <= 0 ||
+      binary.markerScan?.complete !== true || binary.markerScan.bytesScanned !== binary.sizeBytes) {
+    throw new Error("Incomplete or incompatible compact audit evidence");
+  }
+  const main = runtimeTrace.processes?.filter((p) => p?.role === "main");
+  if (runtimeTrace.platform !== os || runtimeTrace.complete !== true || runtimeTrace.mainExeMatched !== true ||
+      main?.length !== 1 || main[0].sha256 !== binary.sha256 || main[0].loadedComplete !== true) {
+    throw new Error("Incomplete or mismatched runtime trace");
+  }
+}
+
+/** Verify the local image chosen by the matrix. Schema 2 checks every
+ * advertised audit, as the CLI does, then binds the selected image by digest.
+ * This is an explicit image probe, not a second smallest-image selector. */
+export function verifyCatalogProvenance({
+  runtimeBin, runtimeSha256, runtimeSizeBytes = null, runtimeDescriptor = null, catalogPath = null,
+}) {
+  const resolved = resolveExecutablePath(runtimeBin);
+  const catalogFile = catalogPath ? path.resolve(catalogPath) : path.join(path.dirname(resolved), "catalog.json");
+  const present = fs.existsSync(catalogFile);
+  if (!catalogPath && !present) {
+    return { status: "not-supplied", present: false, valid: null, catalogPath: null, errors: [] };
+  }
+  const exe = /\.exe$/i.test(resolved);
+  const basename = path.basename(resolved);
+  const imageName = exe ? basename.slice(0, -4).toLowerCase() : basename;
+  const os = exe ? "windows" : expectedRustOs();
+  const arch = expectedRustArch();
+  const errors = [];
+  const result = { present, catalogPath: catalogFile, imageName, errors };
+  try {
+    if (!present) throw new Error(`Catalog file does not exist: ${catalogFile}`);
+    const { record: catalog, sha256 } = readCatalogRecord(catalogFile);
+    if (![1, 2].includes(catalog?.schema)) throw new Error("Unsupported catalog schema");
+    const { schema, revision, toolchain, variants, requireUiirReceiver } = catalog;
+    const strict = schema === 2;
+    Object.assign(result, {
+      schema, catalogSha256: sha256, revision, toolchain, variants,
+      requireUiirReceiver: requireUiirReceiver ?? null,
+      scope: strict ? "catalog-and-image" : "legacy-diagnostic",
+    });
+    const keys = ["schema", "revision", "toolchain", "variants"];
+    if (strict) keys.push("requireUiirReceiver");
+    if (Object.keys(catalog).some((key) => !keys.includes(key)) ||
+        (strict && typeof requireUiirReceiver !== "boolean")) {
+      throw new Error("Unknown catalog fields or invalid receiver policy");
+    }
+    for (const key of ["revision", "toolchain"]) {
+      const value = catalog[key];
+      if (typeof value !== "string" || !value || value.trim() !== value || /\p{Cc}/u.test(value)) {
+        throw new Error(`Invalid catalog ${key}`);
+      }
+    }
+    if (!Array.isArray(variants) || variants.length > profiles.size || new Set(variants).size !== variants.length ||
+        variants.some((id) => !profiles.has(id) || (!strict && profiles.get(id).uiirReceiver))) {
+      throw new Error("Invalid or repeated catalog variant");
+    }
+    if (!variants.includes(imageName)) throw new Error(`Runtime image ${imageName} is not listed in catalog variants`);
+    const profile = profiles.get(imageName);
+    if (requireUiirReceiver && !profile.uiirReceiver) throw new Error("Catalog policy requires the UIIR receiver");
+    const digests = new Set();
+    for (const id of strict ? variants : [imageName]) {
+      const file = path.join(path.dirname(catalogFile), `${id}.audit.json`);
+      if (!fs.existsSync(file)) throw new Error(`Missing sibling V8-exclusion audit report: ${file}`);
+      const { record, sha256: auditHash } = readCatalogRecord(file);
+      const binary = record?.evidence?.binary;
+      if (id === imageName) {
+        result.audit = {
+          path: file, sha256: auditHash, schema: record?.schema, milestone: record?.milestone ?? null,
+          verdict: record?.verdict, passed: record?.passed === true,
+          binarySha256: binary?.sha256, v8Detected: binary?.v8Detected,
+          activeFeatures: record?.evidence?.rustGraph?.featureClosure?.activeFeatures ?? null,
+        };
+      }
+      try {
+        verifyAudit(record, profiles.get(id), strict, os, arch);
+      } catch (err) {
+        throw new Error(`${id}: ${err.message}`);
+      }
+      if (digests.has(binary.sha256)) throw new Error("Conflicting catalog profiles for the same SHA-256");
+      digests.add(binary.sha256);
+      if (id !== imageName) continue;
+      const image = inspectTemplate(resolved, profile, strict, runtimeDescriptor);
+      result.capabilities = image.capabilities;
+      if (image.sha256 !== binary.sha256 || (runtimeSha256 != null && runtimeSha256 !== image.sha256)) {
+        errors.push(`Catalog audit binary SHA-256 mismatch: audit ${binary.sha256}, runtime ${image.sha256}, probe ${runtimeSha256}`);
+      }
+      if ((binary.sizeBytes != null && image.sizeBytes !== binary.sizeBytes) ||
+          (runtimeSizeBytes != null && runtimeSizeBytes !== image.sizeBytes)) {
+        errors.push("Catalog runtime size mismatch");
+      }
+      if (strict && runtimeDescriptor && (runtimeDescriptor.arch !== arch || runtimeDescriptor.os !== os)) {
+        errors.push("Runtime descriptor target mismatch");
+      }
+    }
+  } catch (err) {
+    errors.push(err.message);
+  }
+  return { ...result, status: errors.length ? "invalid" : "verified", valid: errors.length === 0 };
 }
 
 /**
@@ -396,12 +499,13 @@ export function collectMatrixProvenance({
   runtimeBin,
   runtimeSha256,
   runtimeSizeBytes = null,
+  runtimeDescriptor = null,
   catalogPath = null,
   signingPaths = [],
   extraBoundArtifacts = [],
 } = {}) {
   const lockfiles = collectLockfileProvenance(repoRoot);
-  const catalog = verifyCatalogProvenance({ runtimeBin, runtimeSha256, catalogPath });
+  const catalog = verifyCatalogProvenance({ runtimeBin, runtimeSha256, runtimeSizeBytes, runtimeDescriptor, catalogPath });
   const boundArtifacts = [
     ...(runtimeSha256 ? [{ label: "runtime", path: runtimeBin, sha256: runtimeSha256, sizeBytes: runtimeSizeBytes }] : []),
     ...extraBoundArtifacts,

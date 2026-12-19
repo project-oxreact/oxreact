@@ -56,7 +56,7 @@ use crate::{
     GpuAdapter, HostError,
     canvas::PendingCanvasRequests,
     clock::{DEFAULT_REFRESH, FrameClock, FrameWake, TickChannel},
-    control::{self, Call, Reply, Request, Server},
+    control::{self, Call, Reply, ReplyBudget, Request, Server},
     document::{
         DocumentControl, DocumentThread, HostRuntime, desktop_media, initialize_v8,
         join_document_thread, manifest, open_pack, request_document_stop, run_packed,
@@ -281,6 +281,7 @@ pub(crate) fn run_window_detailed(
         retiring: HashMap::new(),
         opening: HashMap::new(),
         control_renderers: Default::default(),
+        reply_budget: ReplyBudget::default(),
         graphics: Arc::new(graphics),
         proxy: events.create_proxy(),
         clipboard: MemoryClipboard::default(),
@@ -741,6 +742,9 @@ struct App {
     retiring: HashMap<WindowAddress, WindowState>,
     opening: HashMap<WindowAddress, OpenReply>,
     control_renderers: ControlRenderers,
+    /// Bounds test control and canvas readbacks in every window; a window
+    /// that renders in software raises it.
+    reply_budget: ReplyBudget,
     graphics: Arc<WindowGraphics>,
     proxy: EventLoopProxy<Event>,
     clipboard: MemoryClipboard,
@@ -1008,6 +1012,7 @@ impl App {
                     clipboard: self.clipboard.clone(),
                     file_dialogs: self.file_dialogs.clone(),
                     fullscreen: RecordedFullscreen::default(),
+                    budget: self.reply_budget.clone(),
                 };
                 let native = self
                     .native
@@ -1033,6 +1038,7 @@ impl App {
                     Arc::clone(&self.graphics),
                     native.clone(),
                     &proxy,
+                    self.reply_budget.clone(),
                     self.request.test_control.as_ref().map(|_| stores.clone()),
                     system,
                     tap,
@@ -1200,8 +1206,9 @@ fn start_control(
     proxy: EventLoopProxy<Event>,
     primary: AppWindowId,
     renderers: ControlRenderers,
+    budget: ReplyBudget,
 ) -> Result<Server, HostError> {
-    Server::start(path, control::REQUEST_TIMEOUT, move |call| {
+    Server::start(path, budget, move |call| {
         if matches!(call.request, Request::NextPresented(_))
             && let Some(commands) = renderers
                 .lock()
@@ -1507,6 +1514,7 @@ impl ApplicationHandler<Event> for App {
                         self.proxy.clone(),
                         address.id(),
                         self.control_renderers.clone(),
+                        self.reply_budget.clone(),
                     ) {
                         Ok(server) => self.server = Some(server),
                         Err(error) => {
@@ -1692,6 +1700,7 @@ struct ControlStores {
     clipboard: MemoryClipboard,
     file_dialogs: FileDialogQueue,
     fullscreen: RecordedFullscreen,
+    budget: ReplyBudget,
 }
 
 struct Threads {
@@ -1772,6 +1781,7 @@ impl Threads {
         graphics: Arc<WindowGraphics>,
         native: Option<NativeRuntime>,
         proxy: &WindowProxy,
+        budget: ReplyBudget,
         stores: Option<ControlStores>,
         system: WindowSystem,
         tap: Option<Arc<dyn oxreact_journal::JournalTap>>,
@@ -1829,8 +1839,9 @@ impl Threads {
         let overlays = crate::overlay_control::OverlayControl::new(overlay_state, demand.clone())
             .with_chord(overlay_chord);
         let canvas = commands.clone();
-        let document =
-            document.with_canvas(move |request| canvas.send(Command::ReadCanvas(request)).is_ok());
+        let document = document.with_canvas(budget.clone(), move |request| {
+            canvas.send(Command::ReadCanvas(request)).is_ok()
+        });
         let test_control = stores.is_some();
         let (clipboard, file_dialogs, fullscreen) = match stores {
             Some(stores) => (
@@ -1904,6 +1915,7 @@ impl Threads {
             gpu: None,
             surface,
             initial_refresh: refresh_interval(&window),
+            budget,
         };
         let render = spawn(Worker::Render, proxy, move |proxy| {
             run_render(
@@ -1964,6 +1976,9 @@ struct RenderServices {
     /// made there. The render thread makes one otherwise.
     surface: Option<WindowSurface>,
     initial_refresh: Duration,
+    /// Shared with test control and canvas readbacks; raised to the
+    /// renderer's frames once it is acquired.
+    budget: ReplyBudget,
 }
 
 impl Drop for RenderServices {
@@ -2088,6 +2103,7 @@ fn run_render(
                 .map_err(|error| error.to_string())
         }
     };
+    let renderer_budget = services.budget.clone();
     let mut acquire_renderer = |pipeline: &RenderPipeline,
                                 size: [u32; 2],
                                 timeline: &mut Timeline|
@@ -2104,7 +2120,10 @@ fn run_render(
                     },
                 )
                 .map_err(WorkerError::Graphics)?;
-            renderer.with_scene(|scene| timeline.set_adapter(scene.adapter_name()));
+            renderer.with_scene(|scene| {
+                timeline.set_adapter(scene.adapter_name());
+                renderer_budget.allow_frames_of(scene.submission_timeout());
+            });
             match renderer.with_scene(|scene| pipeline.replay_startup_resources(scene)) {
                 Ok(()) => return Ok(renderer),
                 Err(error) => {
@@ -2119,7 +2138,12 @@ fn run_render(
             }
         }
     };
-    let RenderServices { pipeline, gpu, .. } = &mut services;
+    let RenderServices {
+        pipeline,
+        gpu,
+        budget,
+        ..
+    } = &mut services;
     *gpu = Some(acquire_renderer(
         pipeline,
         first.viewport.device,
@@ -2290,13 +2314,13 @@ fn run_render(
                 {
                     control::send(reply, Ok(json!({ "frameId": frame.id.0 })));
                 } else {
-                    idle = Some(IdleFrames::new(frames.max(1), reply));
+                    idle = Some(IdleFrames::new(frames.max(1), reply, budget.request()));
                     request_frame = !channel.busy();
                 }
             }
             Ok(Command::NextPresented(probe)) => {
                 let now = Instant::now();
-                if !probe.complete(presentations.iter(), now) {
+                if !probe.complete(presentations.iter(), now, budget.request()) {
                     probes.push(probe);
                     request_frame = !channel.busy();
                 }
@@ -2532,9 +2556,10 @@ fn run_render(
                 .back()
                 .is_none_or(|previous| previous.frame.frame != frame_id)
         {
+            // Kept as long as a probe for them may wait.
+            let kept = budget.request();
             while presentations.front().is_some_and(|frame| {
-                presented_at.saturating_duration_since(frame.presented_at)
-                    > control::REQUEST_TIMEOUT
+                presented_at.saturating_duration_since(frame.presented_at) > kept
             }) {
                 presentations.pop_front();
             }
@@ -2555,7 +2580,8 @@ fn run_render(
                 break;
             }
         }
-        probes.retain(|probe| !probe.complete(presentations.back(), presented_at));
+        let limit = budget.request();
+        probes.retain(|probe| !probe.complete(presentations.back(), presented_at, limit));
         let mut request_frame = std::mem::take(&mut wake_after_latch)
             || presentation.scrolled
             || presentation.boundary_updated
@@ -2681,17 +2707,23 @@ struct PresentationProbe {
 }
 
 impl PresentationProbe {
+    /// Answers with the first frame committed after the request, or fails
+    /// once `limit` has passed since it.
     fn complete<'a>(
         &self,
         frames: impl IntoIterator<Item = &'a PresentedFrame>,
         now: Instant,
+        limit: Duration,
     ) -> bool {
         let result = if let Some(frame) = frames.into_iter().find(|f| f.committed_at > self.after) {
             Ok(control::presented(frame.frame, frame.presented_at))
-        } else if now.saturating_duration_since(self.after) >= control::REQUEST_TIMEOUT {
+        } else if now.saturating_duration_since(self.after) >= limit {
             Err(failure(
                 "ControlError",
-                "timed out waiting for a new presentation",
+                format!(
+                    "timed out after {} s waiting for a new presentation",
+                    limit.as_secs_f64().ceil()
+                ),
             ))
         } else {
             return false;
@@ -2709,11 +2741,11 @@ struct IdleFrames {
 }
 
 impl IdleFrames {
-    fn new(frames: u32, reply: mpsc::Sender<Reply>) -> Self {
+    fn new(frames: u32, reply: mpsc::Sender<Reply>, limit: Duration) -> Self {
         Self {
             frames,
             remaining: frames,
-            deadline: Instant::now() + control::REQUEST_TIMEOUT,
+            deadline: Instant::now() + limit,
             reply,
         }
     }
@@ -2890,6 +2922,25 @@ mod tests {
     }
 
     #[test]
+    fn presentation_probe_waits_out_its_budget_and_names_it() {
+        let after = crate::process_start();
+        let (reply, response) = mpsc::channel();
+        let probe = PresentationProbe { after, reply };
+        let limit = Duration::from_secs(57);
+        let none = std::iter::empty::<&PresentedFrame>;
+        assert!(!probe.complete(none(), after + Duration::from_secs(56), limit));
+        assert!(response.try_recv().is_err());
+        assert!(probe.complete(none(), after + limit, limit));
+        let Reply::Json(Err(error)) = response.try_recv().unwrap() else {
+            panic!("expected a timeout");
+        };
+        assert_eq!(
+            error.message,
+            "timed out after 57 s waiting for a new presentation"
+        );
+    }
+
+    #[test]
     fn presentation_probe_ignores_older_commits_even_if_they_present_later() {
         let after = crate::process_start() + Duration::from_millis(20);
         let (reply, response) = mpsc::channel();
@@ -2902,7 +2953,7 @@ mod tests {
             committed_at: after - Duration::from_millis(1),
             presented_at: after + Duration::from_millis(2),
         };
-        assert!(!probe.complete([&old], old.presented_at));
+        assert!(!probe.complete([&old], old.presented_at, control::REQUEST_TIMEOUT));
         assert!(response.try_recv().is_err());
         let next = PresentedFrame {
             frame: WindowFrameId {
@@ -2920,7 +2971,11 @@ mod tests {
             committed_at: after + Duration::from_millis(6),
             presented_at: after + Duration::from_millis(9),
         };
-        assert!(probe.complete([&old, &next, &later], later.presented_at));
+        assert!(probe.complete(
+            [&old, &next, &later],
+            later.presented_at,
+            control::REQUEST_TIMEOUT
+        ));
         let Reply::Json(Ok(result)) = response.try_recv().unwrap() else {
             panic!("expected a successful presentation");
         };

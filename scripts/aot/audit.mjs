@@ -15,6 +15,7 @@
 //     --milestone M2 [--target <triple>] [--json] [--out report.json]
 
 import { inspectSystemImage } from "./dyld-cache.mjs";
+import { verifyRawCapture } from "./audit-raw.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,6 +23,7 @@ import { pathToFileURL } from "node:url";
 import {
   AuditInputError,
   canonicalPath,
+  fileSha256,
   inspectBinaryFile,
   parseCargoMetadata,
   parseLinkMap,
@@ -49,6 +51,7 @@ export const REQUIRED_EVIDENCE = Object.freeze({
 });
 
 const BINARY_FORMAT_PLATFORM = Object.freeze({ elf: "linux", macho: "macos", pe: "windows" });
+const PLATFORM_BINARY_FORMAT = Object.freeze({ linux: "elf", macos: "macho", windows: "pe" });
 const TARGET_ARCH_NAMES = new Map([
   ["x86_64", "x86_64"],
   ["amd64", "x86_64"],
@@ -187,13 +190,15 @@ function fileHasExecutableMagic(filePath) {
   }
 }
 
-function auditTrace(trace, options, mainBinary, inspector) {
+function auditTrace(trace, options, mainBinary, inspector, rawCapture = null) {
   const result = {
     violations: [],
     errors: [],
     missing: [],
     evidence: null,
   };
+  const expectedModuleFormat = PLATFORM_BINARY_FORMAT[trace.platform] ?? null;
+  const expectedModuleArch = trace.collector?.hostArch ?? null;
   const addViolation = (kind, message, details = {}) => {
     result.violations.push({ layer: "runtimeTrace", kind, message, ...(Object.keys(details).length ? { details } : {}) });
   };
@@ -208,6 +213,9 @@ function auditTrace(trace, options, mainBinary, inspector) {
 
   const uniqueModules = new Map();
   const violationKeys = new Set();
+  let processDigestsVerified = true;
+  let moduleDigestsVerified = true;
+  let markerScansComplete = true;
   const auditModule = (filePath, kind, context) => {
     const key = canonicalPath(filePath);
     const cacheKey = `${kind === "data" ? "data" : "module"}:${key}`;
@@ -285,17 +293,22 @@ function auditTrace(trace, options, mainBinary, inspector) {
     }
     try {
       const audit = inspector.inspect(filePath);
+      const scanComplete =
+        audit.markerScan.complete === true &&
+        audit.markerScan.bytesScanned === audit.sizeBytes &&
+        typeof audit.sha256 === "string";
       const record = {
         path: filePath,
         resolvedPath: key,
         kind,
-        status: audit.v8Detected ? "fail" : "pass",
+        status: audit.v8Detected || !scanComplete ? "fail" : "pass",
         skipped: false,
         format: audit.format,
         architecture: audit.architecture,
         stripped: audit.stripped,
         sizeBytes: audit.sizeBytes,
         sha256: audit.sha256,
+        markerScanComplete: scanComplete,
         v8Detected: audit.v8Detected,
         findings: audit.v8Findings.slice(0, 16).map((finding) => {
           const copy = { ...finding };
@@ -312,6 +325,42 @@ function auditTrace(trace, options, mainBinary, inspector) {
           findings: audit.markerScan.findings.slice(0, 8),
         },
       };
+      if (!scanComplete) {
+        markerScansComplete = false;
+        const scanKey = `marker-scan-incomplete:${key}`;
+        if (!violationKeys.has(scanKey)) {
+          violationKeys.add(scanKey);
+          addViolation(
+            "marker-scan-incomplete",
+            `binary marker scan for ${filePath} did not cover every byte (${audit.markerScan.bytesScanned}/${audit.sizeBytes})`,
+            { path: filePath, bytesScanned: audit.markerScan.bytesScanned, sizeBytes: audit.sizeBytes },
+          );
+        }
+      }
+      if (expectedModuleFormat && audit.format !== expectedModuleFormat) {
+        record.status = "fail";
+        const formatKey = `module-format:${key}:${audit.format}`;
+        if (!violationKeys.has(formatKey)) {
+          violationKeys.add(formatKey);
+          addViolation(
+            "trace-module-format-mismatch",
+            `module ${filePath} has format ${audit.format} but trace platform ${trace.platform} expects ${expectedModuleFormat}`,
+            { path: filePath, format: audit.format, expectedFormat: expectedModuleFormat, pid: context.pid, role: context.role },
+          );
+        }
+      }
+      if (expectedModuleArch && audit.architecture && !binaryArchitectures(audit.architecture).includes(expectedModuleArch)) {
+        record.status = "fail";
+        const archKey = `module-arch:${key}:${audit.architecture}`;
+        if (!violationKeys.has(archKey)) {
+          violationKeys.add(archKey);
+          addViolation(
+            "trace-module-architecture-mismatch",
+            `module ${filePath} has architecture ${audit.architecture} which does not include trace host architecture ${expectedModuleArch}`,
+            { path: filePath, architecture: audit.architecture, expectedArch: expectedModuleArch, pid: context.pid, role: context.role },
+          );
+        }
+      }
       uniqueModules.set(cacheKey, record);
       if (record.v8Detected) {
         for (const finding of audit.v8Findings.slice(0, 8)) {
@@ -443,12 +492,21 @@ function auditTrace(trace, options, mainBinary, inspector) {
       role,
       source: "process-exe",
     });
-    if (exeAudit.sha256 && proc.sha256 && proc.sha256.toLowerCase() !== exeAudit.sha256.toLowerCase()) {
-      addViolation(
-        "trace-process-digest-mismatch",
-        `process executable digest in trace for ${proc.exe} does not match inspected file`,
-        { pid: proc.pid, path: proc.exe, traceDigest: proc.sha256, actualDigest: exeAudit.sha256 },
-      );
+    if (!exeAudit.sha256 || !proc.sha256 || proc.sha256.toLowerCase() !== exeAudit.sha256.toLowerCase()) {
+      processDigestsVerified = false;
+      if (exeAudit.sha256 && proc.sha256) {
+        addViolation(
+          "trace-process-digest-mismatch",
+          `process executable digest in trace for ${proc.exe} does not match inspected file`,
+          { pid: proc.pid, path: proc.exe, traceDigest: proc.sha256, actualDigest: exeAudit.sha256 },
+        );
+      } else {
+        addViolation(
+          "trace-process-digest-unverifiable",
+          `process executable digest in trace for ${proc.exe} could not be verified`,
+          { pid: proc.pid, path: proc.exe },
+        );
+      }
     }
     let loadedStatus = "pass";
     const loaded = [];
@@ -476,12 +534,15 @@ function auditTrace(trace, options, mainBinary, inspector) {
           };
           record.status = record.v8Detected ? "fail" : "pass";
           uniqueModules.set(cacheKey, record);
-          if (record.v8Detected || entry.sha256 !== record.sha256) {
+          const digestMatches = entry.sha256 === record.sha256;
+          if (!digestMatches) moduleDigestsVerified = false;
+          if (record.v8Detected || !digestMatches) {
             addViolation("dyld-image", "unexpected dyld image content: " + entry.path, { findings: record.findings });
             loadedStatus = "fail";
           }
           loaded.push(record);
         } catch (error) {
+          moduleDigestsVerified = false;
           addError(error);
           loadedStatus = "fail";
         }
@@ -494,10 +555,19 @@ function auditTrace(trace, options, mainBinary, inspector) {
       });
       if (record.status !== "pass") loadedStatus = "fail";
       if (record.sha256 && entry.sha256 && entry.sha256.toLowerCase() !== record.sha256.toLowerCase()) {
+        moduleDigestsVerified = false;
         addViolation(
           "trace-module-digest-mismatch",
           `loaded module digest in trace for ${entry.path} does not match inspected file`,
           { path: entry.path, traceDigest: entry.sha256, actualDigest: record.sha256 },
+        );
+        loadedStatus = "fail";
+      } else if (!record.sha256 || !entry.sha256) {
+        moduleDigestsVerified = false;
+        addViolation(
+          "trace-module-digest-unverifiable",
+          `loaded module digest in trace for ${entry.path} could not be verified`,
+          { path: entry.path },
         );
         loadedStatus = "fail";
       }
@@ -538,10 +608,33 @@ function auditTrace(trace, options, mainBinary, inspector) {
   const anyV8 =
     processes.some((proc) => proc.exeV8Detected) ||
     modules.some((moduleRecord) => moduleRecord.v8Detected);
+  const loadedEntries = trace.processes.reduce((sum, proc) => sum + proc.loaded.length, 0);
+  const moduleFormats = {};
+  for (const moduleRecord of modules) {
+    if (moduleRecord.skipped) continue;
+    const format = moduleRecord.format ?? "unknown";
+    moduleFormats[format] = (moduleFormats[format] ?? 0) + 1;
+  }
+  const moduleAccounting = {
+    processes: processes.length,
+    helpers: helpers.length,
+    loadedEntries,
+    uniqueModules: modules.length,
+    inspectedBinaryModules: modules.filter((record) => !record.skipped && record.kind !== "dyld-cache").length,
+    dyldCacheImages: modules.filter((record) => record.kind === "dyld-cache").length,
+    dataEntriesSkipped: modulesSkippedData,
+    processDigestsVerified,
+    moduleDigestsVerified,
+    markerScansComplete,
+    moduleFormats,
+  };
   const anyFailure =
     anyV8 ||
     mainExeMatched === false ||
     dataExecutableInvalid ||
+    !processDigestsVerified ||
+    !moduleDigestsVerified ||
+    !markerScansComplete ||
     processes.some((proc) => proc.exeStatus !== "pass" || proc.loadedStatus !== "pass") ||
     modules.some((moduleRecord) => moduleRecord.status !== "pass") ||
     result.violations.length > 0 ||
@@ -556,14 +649,25 @@ function auditTrace(trace, options, mainBinary, inspector) {
     platform: trace.platform,
     target: trace.target ?? null,
     collector: trace.collector ?? null,
+    collectorVersion: trace.collector?.version ?? null,
+    collectorAccounting: trace.collector?.accounting ?? null,
+    rawCapture: rawCapture ?? null,
     complete: trace.complete,
     rootPid: trace.rootPid,
     mainExeMatched,
     processes,
     helpers,
     helperCount: helpers.length,
+    processAccounting: {
+      rootPid: trace.rootPid,
+      processCount: processes.length,
+      helperCount: helpers.length,
+      helperPids: helpers.map((proc) => proc.pid),
+      helperAccounting: trace.collector?.helperAccounting ?? null,
+    },
     modules,
     modulesSkippedData,
+    moduleAccounting,
     v8Detected: anyV8,
   };
   return result;
@@ -777,7 +881,10 @@ export function runAudit(options = {}) {
   } else {
     try {
       const trace = parseRuntimeTrace(tracePath);
-      const traceResult = auditTrace(trace, { binary: binaryPath, trace: tracePath }, mainBinary, inspector);
+      const rawCapture = verifyRawCapture(trace, tracePath);
+      const traceResult = auditTrace(trace, { binary: binaryPath, trace: tracePath }, mainBinary, inspector, rawCapture);
+      traceResult.evidence.traceSha256 = fileSha256(tracePath);
+      traceResult.evidence.traceBytes = fs.statSync(tracePath).size;
       report.evidence.runtimeTrace = traceResult.evidence;
       report.violations.push(...traceResult.violations);
       report.errors.push(...traceResult.errors);

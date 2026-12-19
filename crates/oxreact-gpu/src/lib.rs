@@ -10,7 +10,10 @@ mod static_scene;
 mod uploads;
 mod window;
 
-use std::{sync::mpsc, time::Duration};
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 use oxreact_paint::display_items::Frame;
 use primitives::Primitives;
@@ -284,14 +287,35 @@ fn validate_extent(device: &wgpu::Device, [width, height]: [u32; 2]) -> Result<(
     Ok(())
 }
 
-// WARP and lavapipe execute submissions on the CPU. Bound a slow software
-// submission separately from a stalled hardware queue.
-fn submission_timeout(device_type: wgpu::DeviceType) -> Duration {
-    if device_type == wgpu::DeviceType::Cpu {
-        Duration::from_secs(45)
-    } else {
-        Duration::from_secs(10)
-    }
+// A single effects-heavy frame on the Windows CI software rasterizer can
+// exceed the normal software budget. Do not extend hardware stall detection.
+fn submission_timeout(device_type: wgpu::DeviceType, backend: wgpu::Backend) -> Duration {
+    Duration::from_secs(match (device_type, backend) {
+        (wgpu::DeviceType::Cpu, wgpu::Backend::Dx12) => 120,
+        (wgpu::DeviceType::Cpu, _) => 45,
+        _ => 10,
+    })
+}
+
+fn wait_for_submission(
+    device: &wgpu::Device,
+    submission: &wgpu::SubmissionIndex,
+    timeout: Duration,
+    stage: &str,
+) -> Result<(), Error> {
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission.clone()),
+            timeout: Some(timeout),
+        })
+        .map_err(|error| {
+            let info = device.adapter_info();
+            format!(
+                "GPU {stage} ({:?} {:?}, limit {timeout:?}): {error}",
+                info.backend, info.device_type
+            )
+        })?;
+    Ok(())
 }
 
 fn readback_rgba(
@@ -355,12 +379,15 @@ fn readback_region(
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    let timeout = submission_timeout(device.adapter_info().device_type);
-    device.poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
-        timeout: Some(timeout),
-    })?;
-    receiver.recv_timeout(timeout)??;
+    let info = device.adapter_info();
+    let timeout = submission_timeout(info.device_type, info.backend);
+    let started = Instant::now();
+    wait_for_submission(device, &submission, timeout, "readback")?;
+    // Mapping shares the fence deadline. Never grant a stalled callback a
+    // second full submission budget.
+    receiver
+        .recv_timeout(timeout.saturating_sub(started.elapsed()))
+        .map_err(|error| format!("GPU readback map ({timeout:?}): {error}"))??;
 
     let mapped = slice.get_mapped_range()?;
     let mut rgba = Vec::with_capacity(row_bytes as usize * height as usize);
@@ -395,9 +422,22 @@ mod tests {
         use wgpu::DeviceType::*;
 
         for device in [DiscreteGpu, IntegratedGpu, VirtualGpu, Other] {
-            assert_eq!(super::submission_timeout(device).as_secs(), 10);
+            for backend in [
+                wgpu::Backend::Vulkan,
+                wgpu::Backend::Metal,
+                wgpu::Backend::Dx12,
+            ] {
+                assert_eq!(super::submission_timeout(device, backend).as_secs(), 10);
+            }
         }
-        assert_eq!(super::submission_timeout(Cpu).as_secs(), 45);
+        assert_eq!(
+            super::submission_timeout(Cpu, wgpu::Backend::Vulkan).as_secs(),
+            45
+        );
+        assert_eq!(
+            super::submission_timeout(Cpu, wgpu::Backend::Dx12).as_secs(),
+            120
+        );
     }
 
     #[test]

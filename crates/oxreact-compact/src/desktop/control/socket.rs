@@ -293,8 +293,11 @@ fn serve_io(
         if !request(call) {
             return Ok(());
         }
+        // Leave time to report a bounded DX12 software fence failure
+        // rather than closing the pipe underneath the pending RPC.
+        let timeout = if cfg!(windows) { 150 } else { 60 };
         let result = rx
-            .recv_timeout(Duration::from_secs(60))
+            .recv_timeout(Duration::from_secs(timeout))
             .map_err(io::Error::other)?;
         state.lock().unwrap().pending = None;
         let mut response = json!({"jsonrpc":"2.0","id":rpc["id"]});

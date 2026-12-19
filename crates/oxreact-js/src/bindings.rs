@@ -903,16 +903,46 @@ fn node_value<'s>(scope: &mut PinScope<'s, '_>, id: Option<NodeId>) -> Local<'s,
     }
 }
 
+/// The keys of a rect result, internalized once per isolate. Every layout
+/// read that returns geometry builds a rect. With a new key string per
+/// property, V8 allocated each key and then looked it up in its string
+/// table to define the property; these keys are found already.
+struct RectKeys([v8::Global<v8::String>; 4]);
+
+const RECT_KEYS: [&str; 4] = ["x", "y", "width", "height"];
+
+fn rect_keys<'s>(scope: &mut PinScope<'s, '_>) -> Option<[Local<'s, v8::String>; 4]> {
+    if scope.get_slot::<RectKeys>().is_none() {
+        let mut keys = Vec::with_capacity(RECT_KEYS.len());
+        for name in RECT_KEYS {
+            let key = v8::String::new_from_one_byte(
+                scope,
+                name.as_bytes(),
+                v8::NewStringType::Internalized,
+            )?;
+            keys.push(v8::Global::new(scope, key));
+        }
+        scope.set_slot(RectKeys(keys.try_into().ok()?));
+    }
+    let keys = scope.get_slot::<RectKeys>()?;
+    Some(keys.0.each_ref().map(|key| Local::new(scope, key)))
+}
+
 pub(crate) fn rect<'s>(scope: &mut PinScope<'s, '_>, rect: Rect) -> Option<Local<'s, v8::Object>> {
-    numbers(
-        scope,
-        [
-            ("x", rect.origin.x.into()),
-            ("y", rect.origin.y.into()),
-            ("width", rect.size.width.into()),
-            ("height", rect.size.height.into()),
-        ],
-    )
+    let keys = rect_keys(scope)?;
+    let values = [
+        rect.origin.x,
+        rect.origin.y,
+        rect.size.width,
+        rect.size.height,
+    ];
+    let object = v8::Object::new(scope);
+    for (key, value) in keys.into_iter().zip(values) {
+        let value = v8::Number::new(scope, value.into());
+        (object.create_data_property(scope, key.into(), value.into()) == Some(true))
+            .then_some(())?;
+    }
+    Some(object)
 }
 
 fn parse_fragment(

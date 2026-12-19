@@ -746,7 +746,7 @@ impl WindowState {
             Request::Screenshot { path } => self.send(Command::Screenshot(Capture {
                 path,
                 reply,
-                deadline: received_at + control::REQUEST_TIMEOUT,
+                deadline: received_at + self.stores.budget.request(),
             })),
             Request::Pointer(_) | Request::Wheel(_) | Request::Key(_) => {
                 let Some(viewport) = self.viewport.active else {

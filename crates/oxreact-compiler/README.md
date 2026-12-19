@@ -62,8 +62,9 @@ The backend still requires independent parser-exclusion evidence.
 The `capabilities` array is a fixed point over desktop, public native,
 platform and observed API roots. Each entry has a witness or dependency
 in `reasons`. JavaScript keeps the entire modeled web platform until
-alias and host callback proofs are available. No feature pruning or code
-rewrites are enabled.
+alias and host callback proofs are available. Developer evaluation and
+alternate packs also keep those APIs, even for an empty shell. The planner
+does not rewrite code.
 
 `analyze_with_catalog` and `analyze_with_inputs` accept an optional
 `(&RuntimeIdentity, &[Variant])`. Metadata selection remains provisional
@@ -77,6 +78,71 @@ engine, ABI, native module digests and capability closure. It chooses the
 smallest sufficient image, preferring the wider variant on ties. A corrupt
 selection fails. The CLI checks its packaging profiles separately. Its
 `full-compact` label provides no evidence of individual web API support.
+
+## Optional journal receiver
+
+The compact host can link a UIIR journal validator separately from the
+ordinary developer tools. The application has no API to install a journal
+plan. The trusted host supplies one at launch through `OXREACT_UIIR_PLAN`.
+Consequently the need for this receiver is a host deployment decision.
+Even unknown application code, computed globals, frames and workers keep
+the full application profile. The planner never uses an absent JavaScript
+reference or an unobserved trace to discard a web API.
+
+Set `OXREACT_COMPACT_CATALOG` to a trusted local catalog. Schema 1 supports
+the original two profiles. Schema 2 adds a required boolean and a third
+optional template. Substitute the actual common revision and toolchain.
+
+```json
+{
+  "schema": 2,
+  "revision": "<runtime revision>",
+  "toolchain": "<rustc version>",
+  "requireUiirReceiver": false,
+  "variants": ["oxreact-compact-window", "oxreact-compact", "oxreact-compact-uiir"]
+}
+```
+
+| Template | Compact Cargo flags | Host features |
+| --- | --- | --- |
+| `oxreact-compact-window` | `--no-default-features` | Sealed application |
+| `oxreact-compact` | Defaults | Developer tools |
+| `oxreact-compact-uiir` | `--features uiir` | Developer tools and journal receiver |
+
+Use `true` when a launch requires journal validation. It requires enabled
+developer hooks, conflicts with `--no-precalculation` and adds
+`uiir-receiver` to `PlanInputs.features`. With `false`, the receiver is
+optional. The wider implementation wins if sizes tie. The catalog does
+not supply a plan or activate a compiler pass. `passes.uiir` stays false.
+`runtimeSelection` reports receiver availability and requirement separately.
+The CLI preserves the planner's key as `analysisCacheKey` and binds the final
+`cacheKey` to the image, execution mode, host policy and passes.
+
+Keep each image and its `<name>.audit.json` beside the catalog. On Windows
+only the executable takes the `.exe` suffix. Use matching Cargo metadata
+per variant, including its feature flags. In particular,
+generate window metadata with `--manifest-path crates/oxreact-compact/Cargo.toml
+--no-default-features`. The CLI rejects missing or inconsistent audit layers,
+feature closure, trace digest, architecture, engine markers and selected
+bytes. This also applies to schema 1. Regenerate stale audits.
+
+Schema 2 additionally requires a single read-only runtime capability record
+`OXREACT_COMPACT_CAPS_V1:xyz\0`. Each digit is 0 or 1, in order for developer
+tools, the UIIR receiver and the app-linked runtime. Only standalone templates
+qualify. The CLI checks the embedded record before packing and again against
+the final plan. The developer command `--aot-descriptor` exposes those same
+bits as `capabilities` with `schema: 1`, `developerTools`, `uiirReceiver` and
+`appRuntime`. Sealed images keep that command disabled. The build report
+includes the record under `selectedRuntime.descriptor.capabilities` and
+`runtimeSelection.capabilities`. Bytecode manifests stay profile independent.
+
+The matrix checks every schema 2 audit and hashes the selected template while
+scanning its record. An explicit matrix probe can measure a wider template
+when the receiver is optional. Only a receiver template satisfies a required
+policy. These checks assume trusted local catalogs and audits. Older templates
+without a record remain usable with direct overrides and schema 1. The matrix
+labels schema 1 provenance `legacy-diagnostic` because historical audits can
+predate Cargo feature evidence. That diagnostic does not authorize packaging.
 
 ## Tests
 
@@ -92,3 +158,13 @@ shadcn, todomvc, workbench and frame-preview under `apps/*/dist`, the
 upstream build at `vendor/excalidraw/excalidraw-app/build`, the M0 builds
 in `target/aot/fixtures` and the audited Linux templates and reports in
 `target/aot/finish/catalog`.
+
+To compare all three audited profiles, put the images and audits in
+`$OXREACT_M4_DIR` with two schema 2 catalogs named `prune.json` (false)
+and `require.json` (true) and a script-bearing web build in `project/dist`.
+Run the following on their native target.
+
+```sh
+CARGO_BUILD_JOBS=2 timeout 180s cargo test --locked -p oxreact-cli --lib aot_catalog -- --include-ignored
+timeout 90s node --test tests/aot/matrix/provenance*.test.mjs
+```

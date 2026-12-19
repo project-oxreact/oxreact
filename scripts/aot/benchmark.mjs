@@ -8,9 +8,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { workloadDetails } from "./benchmark-attribution.mjs";
 import { REPO_ROOT, collectEnvironmentPin, compareEnvironmentPins, readCpuWeight } from "./benchmark-env.mjs";
 import { evaluateGates, evaluateSizeComparison, ingestLedgers, normalizeFixtureName } from "./benchmark-gates.mjs";
-import { DEFAULT_BOOTSTRAP_SEED, evaluateReproducibility } from "./benchmark-stats.mjs";
+import { DEFAULT_BOOTSTRAP_SEED, evaluateReproducibility, round } from "./benchmark-stats.mjs";
 import { VARIANTS, bindReleaseEvidence, inspectArtifact, normalizeVariantId, verifyPair } from "./benchmark-variants.mjs";
 import {
   measureBuildMetrics,
@@ -63,10 +64,10 @@ Key options:
   --workloads <csv>            startup-cold,startup-warm,interaction-cold,interaction-warm,memory-warm,memory-cold,pan,typing,all
   --pairs <N>                  Default interleaved pair count (default: 10)
   --startup-pairs <N>          Override startup cold/warm pair count
-  --interaction-pairs <N>      Override first-working-interaction pair count (default: 5)
+  --interaction-pairs <N>      Override first-working-interaction pair count (default: 10)
   --memory-pairs <N>           Override memory warm/cold pair count
-  --pan-runs <N>               Override pan run/pair count (default: 3)
-  --typing-runs <N>            Override typing run/pair count (default: 3)
+  --pan-runs <N>               Override pan run/pair count (default: 10)
+  --typing-runs <N>            Override typing run/pair count (default: 10)
   --order <ab-ba|ab>           Interleaving order (default: ab-ba)
   --adapter <hardware|software|auto>
   --lavapipe                   Headless Mesa Lavapipe software Vulkan mode
@@ -123,10 +124,10 @@ export function parseCliArgs(argv) {
     workloads: [...ALL_WORKLOADS],
     pairs: 10,
     startupPairs: null,
-    interactionPairs: 5,
+    interactionPairs: 10,
     memoryPairs: null,
-    panRuns: 3,
-    typingRuns: 3,
+    panRuns: 10,
+    typingRuns: 10,
     order: "ab-ba",
     adapter: "hardware",
     lavapipe: false,
@@ -474,16 +475,61 @@ function inspectFixtureArtifacts(opts) {
 }
 
 /** Extracts comparable scalar medians from a report for M0 reproducibility checks. */
-export function extractReproMetrics(report) {
-  const role = report?.mode === "paired" ? "candidate" : "baseline";
+export function extractReproMetrics(report, role = report?.mode === "paired" ? "candidate" : "baseline") {
   const wl = report?.workloads ?? {};
   return {
     startupColdMedianMs: wl.startupCold?.[role]?.firstPresentedFrameMs?.median ?? null,
     startupWarmMedianMs: wl.startupWarm?.[role]?.firstPresentedFrameMs?.median ?? null,
+    interactionColdMedianMs: wl.interactionCold?.[role]?.firstWorkingInteractionMs?.median ?? null,
+    interactionWarmMedianMs: wl.interactionWarm?.[role]?.firstWorkingInteractionMs?.median ?? null,
+    memoryColdMedianPeakBytes: wl.memoryCold?.[role]?.peakProcessTreeRssBytes?.median ?? null,
     memoryWarmMedianPeakBytes: wl.memoryWarm?.[role]?.peakProcessTreeRssBytes?.median ?? null,
     typingExcalidrawP95Ms: wl.typing?.[role]?.targets?.excalidraw?.p95Ms ?? null,
     panMedianOnTimeRatio: wl.pan?.[role]?.medianDeadlineRatio ?? null,
   };
+}
+
+/** Repeatability is a separate question from meeting performance budgets. */
+export function compareBenchmarkReports(first, second) {
+  const envComparison = compareEnvironmentPins(first.environment, second.environment);
+  const pin = (field, a, b) => {
+    if (a !== b) envComparison.differences.push({ field, first: a, second: b, severity: "error" });
+  };
+  pin("mode", first.mode, second.mode);
+  for (const key of ["order", "startupPairs", "memoryPairs", "interactionPairs", "panRuns", "typingRuns",
+    "headlessRss", "memorySamples", "interactionSelector", "interactionVerifyJs"]) {
+    pin("config." + key, first.config?.[key], second.config?.[key]);
+  }
+  const roles = first.mode === "paired" ? ["baseline", "candidate"] : ["baseline"];
+  for (const role of roles) {
+    for (const field of ["variant", "sha256", "runtimeSha256", "externalPackSha256"]) {
+      pin(role + "." + field, first.artifacts?.[role]?.[field], second.artifacts?.[role]?.[field]);
+    }
+    for (const key of ["memoryWarm", "memoryCold", "pan", "typing"]) {
+      pin(key + "." + role + ".adapter", first.workloads?.[key]?.[role]?.adapter, second.workloads?.[key]?.[role]?.adapter);
+    }
+  }
+  envComparison.exactMatch = !envComparison.differences.length;
+  envComparison.matched = !envComparison.differences.some((d) => d.severity === "error");
+
+  const checks = [];
+  const reasons = [];
+  for (const role of roles) {
+    const result = evaluateReproducibility(extractReproMetrics(first, role), extractReproMetrics(second, role), { envComparison });
+    checks.push(...result.checks.map((check) => ({ role, ...check })));
+    reasons.push(...result.reasons.map((reason) => role + " " + reason));
+  }
+  const measuredCount = checks.filter((c) => c.status !== "missing-evidence").length;
+  const duplicate = !first.generatedAt || !second.generatedAt || first.generatedAt === second.generatedAt;
+  const missingArtifact = roles.some((role) => !first.artifacts?.[role]?.sha256 || !second.artifacts?.[role]?.sha256);
+  if (missingArtifact) reasons.push("Both reports must identify the measured executables");
+  if (duplicate) reasons.push("Two separately generated reports are required");
+  let status = "reproducible";
+  if (!envComparison.matched) status = "env-mismatch";
+  else if (checks.some((c) => c.status === "drifted")) status = "drifted";
+  else if (duplicate || missingArtifact || !measuredCount) status = "missing-evidence";
+  else if (measuredCount < checks.length) status = "partial-reproducible";
+  return { passed: status === "reproducible", status, measuredCount, totalCount: checks.length, envComparison, checks, reasons };
 }
 
 /** Renders a concise human-readable Markdown summary alongside report.json. */
@@ -558,6 +604,14 @@ export function formatSummaryMarkdown(report) {
   }
   lines.push("");
   lines.push("## Workloads");
+  if (report.config) {
+    const cfg = report.config;
+    lines.push("", `Order \`${cfg.order}\`, bootstrap seed ${cfg.seed}, pan display ${cfg.panHz} Hz, typing display ${cfg.typingHz} Hz.`);
+  }
+  if (report.mode === "paired") {
+    lines.push("", "Bootstrap intervals assume independent launch pairs. Typing compares run p95s. The pooled key latency and noise checks also apply.");
+  }
+  lines.push("", "RSS uses the larger of the sampled tree peak and root VmHWM plus maximum child RSS. These maxima can occur at different times. GPU allocations overlap other accounting and are reported separately.", "");
   for (const [key, wl] of Object.entries(report.workloads)) {
     if (!wl) continue;
     const diagNote = wl.diagnostic ? ` [diagnostic: ${wl.diagnostic}, excluded from release gate]` : "";
@@ -569,7 +623,7 @@ export function formatSummaryMarkdown(report) {
     }
     if (wl.candidate?.firstPresentedFrameMs) {
       lines.push(
-        `  - candidate median: ${wl.candidate.firstPresentedFrameMs.median} ms (p95 ${wl.candidate.firstPresentedFrameMs.p95} ms, n=${wl.candidate.firstPresentedFrameMs.n}, delta=${wl.paired?.firstPresentedFrameMs?.medianDeltaPct ?? "n/a"}%)`,
+        `  - candidate median: ${wl.candidate.firstPresentedFrameMs.median} ms (p95 ${wl.candidate.firstPresentedFrameMs.p95} ms, n=${wl.candidate.firstPresentedFrameMs.n}, delta=${round(wl.paired?.firstPresentedFrameMs?.medianDeltaPct, 2) ?? "n/a"}%)`,
       );
     }
     if (wl.baseline?.firstWorkingInteractionMs?.n > 0) {
@@ -579,7 +633,7 @@ export function formatSummaryMarkdown(report) {
     }
     if (wl.candidate?.firstWorkingInteractionMs?.n > 0) {
       lines.push(
-        `  - candidate first working interaction median: ${wl.candidate.firstWorkingInteractionMs.median} ms (p95 ${wl.candidate.firstWorkingInteractionMs.p95} ms, n=${wl.candidate.firstWorkingInteractionMs.n}, delta=${wl.paired?.firstWorkingInteractionMs?.medianDeltaPct ?? "n/a"}%)`,
+        `  - candidate first working interaction median: ${wl.candidate.firstWorkingInteractionMs.median} ms (p95 ${wl.candidate.firstWorkingInteractionMs.p95} ms, n=${wl.candidate.firstWorkingInteractionMs.n}, delta=${round(wl.paired?.firstWorkingInteractionMs?.medianDeltaPct, 2) ?? "n/a"}%)`,
       );
     }
     if (wl.baseline?.peakProcessTreeRssBytes?.n > 0) {
@@ -599,7 +653,7 @@ export function formatSummaryMarkdown(report) {
           ? (wl.candidate.peakProcessTreeRssBytes.median / (1024 * 1024)).toFixed(1)
           : "n/a");
       lines.push(
-        `  - candidate peak tree RSS median: ${mibVal} MiB (delta=${wl.paired?.peakProcessTreeRssBytes?.medianDeltaPct ?? "n/a"}%)`,
+        `  - candidate peak tree RSS median: ${mibVal} MiB (delta=${round(wl.paired?.peakProcessTreeRssBytes?.medianDeltaPct, 2) ?? "n/a"}%)`,
       );
     }
     if (wl.baseline?.medianDeadlineRatio !== undefined) {
@@ -638,6 +692,7 @@ export function formatSummaryMarkdown(report) {
       const t = wl.candidate.targets.excalidraw;
       lines.push(`  - candidate typing excalidraw: p50=${t.p50Ms} ms, p95=${t.p95Ms} ms, max=${t.maxMs} ms (n=${t.count})`);
     }
+    lines.push(...workloadDetails(key, wl));
   }
   lines.push("");
   if (report.gates.blockers.length > 0) {
@@ -947,6 +1002,8 @@ export async function runBenchmark(opts, { workloadRunners = {} } = {}) {
       panHz: opts.panHz,
       typingHz: opts.typingHz,
       interactionSelector: opts.interactionSelector,
+      interactionVerifyJs: opts.interactionVerifyJs,
+      memorySamples: opts.memorySamples,
       ledgerPaths: ledgerInputs.paths,
       releaseEvidence: opts.releaseEvidence ? path.resolve(opts.releaseEvidence) : null,
       requireThreeFixtures: opts.requireThreeFixtures,
@@ -1171,10 +1228,7 @@ async function main(argv) {
     if (!opts.first || !opts.second) throw new Error("--first <report1.json> and --second <report2.json> are required");
     const first = loadOptionalJson(opts.first, "first report");
     const second = loadOptionalJson(opts.second, "second report");
-    const envComparison = compareEnvironmentPins(first.environment, second.environment);
-    const repro = evaluateReproducibility(extractReproMetrics(first), extractReproMetrics(second), {
-      envComparison,
-    });
+    const repro = compareBenchmarkReports(first, second);
     const text = `${JSON.stringify(repro, null, 2)}\n`;
     if (opts.out) {
       const dir = assertSafeOutputDir(opts.out);

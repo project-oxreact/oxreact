@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { resolveBuiltApp } from "./release-fixtures.mjs";
+import { hostPlatformId, measureDistributionSize } from "./distribution-size.mjs";
 import { npmCommand } from "../npm/npm-command.mjs";
 import { appDir, assertSubmoduleClean, buildDir, buildWithYarn, repoRoot } from "../../tests/excalidraw/src/build.mjs";
 
@@ -68,15 +69,31 @@ export function packageFixture({ cli, reference, compact, dir, name, variant, in
   if (variant !== "A" && report.selectedRuntime.descriptor.engine !== "quickjs-ng") throw Error("wrong compact runtime");
   const compiled = Object.keys(report.artifactBytes).length > 0;
   if (compiled !== (variant === "C" && name !== "shell")) throw Error("unexpected compilation mode");
-  const { executable: binary, pack: bundlePack } = resolveBuiltApp(out);
+  const built = resolveBuiltApp(out);
+  const { executable: binary, pack: bundlePack } = built;
   const packSha256 = hash(pack);
-  if (bundlePack && hash(bundlePack) !== packSha256) throw Error("bundle resources differ from the standalone pack");
+  const platform = hostPlatformId();
+  if (!platform) throw Error(`unsupported host platform ${process.platform}-${process.arch} for distribution size measurement`);
+  const distributionSize = measureDistributionSize(built.path, {
+    platform,
+    expectedExecutable: binary,
+    expectedPack: bundlePack ?? undefined,
+  });
+  if (bundlePack && distributionSize.splitPackSha256 !== packSha256) {
+    throw Error("bundle resources differ from the standalone pack");
+  }
+  if (distributionSize.executableBytes !== fs.statSync(binary).size) {
+    throw Error("distribution measurement executable size differs from resolved executable");
+  }
   const packInspection = JSON.parse(run(cli, ["inspect", "--dump-pack", pack, "--json"])).pack;
   if (Boolean(packInspection.compact) !== compiled) throw Error("pack differs from the compiler report");
   return { name, variant, buildMs, hooks, input: report.inputSha256, binary, pack,
     templateSha256: hash(runtime), runtimeBytes: fs.statSync(runtime).size, packBytes: fs.statSync(pack).size,
     wholeExecutableBytes: fs.statSync(binary).size, outputBytes: report.outputBytes,
-    executableSha256: hash(binary), packSha256, bundlePack, compiled };
+    executableSha256: distributionSize.executableSha256, packSha256, bundlePack, compiled,
+    distributionSize,
+    installedDistributionBytes: distributionSize.totalInstalledBytes,
+    compressedDownloadProxyBytes: distributionSize.compressedDownloadProxyBytes };
 }
 
 export function main(args) {

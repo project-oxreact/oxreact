@@ -18,52 +18,44 @@ fn request(
             let height = serde_json::from_value(params["height"].clone()).map_err(message)?;
             let scale = trace.document.doc.bridge().tick().viewport.scale;
             trace.document.resize(Size::new(width, height, scale)?)?;
-            trace.frame()?;
+            trace.advance()?;
             Ok(json!({"width":width,"height":height}))
         }
         "frame.nextPresented" | "frame.waitIdle" => {
-            let idle = method == "frame.waitIdle";
-            let frames = if idle {
-                params["frames"].as_u64().unwrap_or(2).clamp(1, 120)
-            } else {
-                1
-            };
-            let mut quiet = 0;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while quiet < frames {
+            if method == "frame.nextPresented" {
                 trace.frame()?;
-                // A scheduled wake is not pending work. In particular, a live
-                // worker polls every 10 ms even when its inbox is empty.
-                if idle
-                    && (trace.scene.animating
-                        || trace.document.doc.next_wake().is_some_and(|d| d.is_zero()))
-                {
-                    quiet = 0;
-                } else {
-                    quiet += 1;
+            } else {
+                let frames = params["frames"].as_u64().unwrap_or(2).clamp(1, 120);
+                let mut quiet = 0;
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while quiet < frames {
+                    trace.advance()?;
+                    // A scheduled wake is not pending work. In particular a
+                    // live worker can have an empty inbox.
+                    if trace.scene.animating
+                        || trace.document.doc.next_wake().is_some_and(|d| d.is_zero())
+                    {
+                        quiet = 0;
+                    } else {
+                        quiet += 1;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("frame.waitIdle timed out".into());
+                    }
+                    if quiet < frames {
+                        thread::sleep(PERIOD)
+                    }
                 }
-                if Instant::now() >= deadline {
-                    return Err("frame.waitIdle timed out".into());
-                }
-                if quiet < frames {
-                    thread::sleep(PERIOD)
-                }
+                trace.present()?;
             }
             let frame = trace.scene.current()?;
-            trace
-                .gpu
-                .borrow_mut()
-                .as_mut()
-                .ok_or("missing GPU")?
-                .render_rgba(frame)
-                .map_err(message)?;
             Ok(
                 json!({"frameId":frame.id.0,"presentedAtMs":start.elapsed().as_secs_f64()*1000.0,
                     "paintMs":frame.publication.map(|p|(p.committed-p.paint_started).as_secs_f64()*1000.0)}),
             )
         }
         "frame.screenshot" => {
-            trace.frame()?;
+            trace.advance()?;
             let mut bytes = vec![];
             trace.png(&mut bytes)?;
             Ok(json!({"pngBase64":STANDARD.encode(bytes)}))
@@ -74,7 +66,7 @@ fn request(
         )),
         _ => {
             let result = control::dispatch(&mut trace.document, services, method, params)?;
-            trace.frame()?;
+            trace.advance()?;
             Ok(result)
         }
     }
@@ -87,24 +79,49 @@ pub(super) fn run(
     adapter: AdapterPreference,
 ) -> Result<Vec<Value>> {
     let start = Instant::now();
+    enum Event {
+        Call(control::Call),
+        Wake,
+        Closed,
+    }
     let (tx, rx) = mpsc::channel();
-    let server = Server::start(path, move |call| tx.send(call).is_ok(), || {})?;
+    let calls = tx.clone();
+    let close = tx.clone();
+    let server = Server::start(
+        path,
+        move |call| calls.send(Event::Call(call)).is_ok(),
+        move || {
+            let _ = close.send(Event::Closed);
+        },
+    )?;
     let services = Rc::new(RefCell::new(Services::default()));
     let mut trace = Trace::open_with(pack, size, adapter, true, |b| {
         Services::install(services.clone(), b)
     })
     .inspect_err(|error| server.fail(error))?;
     trace.document.input.menu = Some(services.borrow().menu.clone());
+    trace.document.doc.bridge().set_waker(move || {
+        let _ = tx.send(Event::Wake);
+    });
     let outcome = (|| {
-        trace.frame()?;
+        trace.advance()?;
         loop {
-            let call = match rx.recv_timeout(PERIOD) {
-                Ok(line) => line,
+            // Wake on a controller request, asynchronous completion, timer,
+            // caret blink or animation. A static page can sleep indefinitely.
+            let event = match trace.next_frame() {
+                Some(when) => rx.recv_timeout(when.saturating_duration_since(Instant::now())),
+                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            let call = match event {
+                Ok(Event::Call(call)) => call,
+                // Recompute the deadline. The triggering work may already
+                // have been consumed by a call or the current commit.
+                Ok(Event::Wake) => continue,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    trace.frame()?;
+                    trace.advance()?;
                     continue;
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok(Event::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
             let quit = call.method == "app.quit";
             let result = if quit {

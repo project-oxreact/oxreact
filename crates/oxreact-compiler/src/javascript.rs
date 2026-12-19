@@ -81,7 +81,9 @@ impl Scan<'_> {
 
     fn observe(&mut self, span: Span, property: &str) {
         let family = match property {
-            "Worker" | "SharedWorker" | "serviceWorker" | "importScripts" => "workers",
+            "Worker" | "importScripts" => "workers",
+            "SharedWorker" => "shared-workers",
+            "serviceWorker" | "ServiceWorker" => "service-workers",
             "localStorage" | "sessionStorage" | "indexedDB" => "storage",
             "fetch" | "WebSocket" | "XMLHttpRequest" | "EventSource" => "network",
             "CanvasRenderingContext2D" | "OffscreenCanvas" | "getContext" | "HTMLCanvasElement" => {
@@ -248,11 +250,7 @@ impl Scan<'_> {
     fn invocation(&mut self, span: Span, callee: &Expression<'_>, args: &[Argument<'_>]) {
         let first = args.first().and_then(Argument::as_expression);
         let member = callee.get_member_expr();
-        let called = if self.paths.worker_alias(callee) {
-            Some("Worker")
-        } else {
-            name(callee)
-        };
+        let called = self.paths.worker_alias(callee).or_else(|| name(callee));
         match called {
             Some("for")
                 if member.is_some_and(|m| m.object().is_specific_id("Symbol"))
@@ -290,9 +288,7 @@ impl Scan<'_> {
                     self.push(span, Action::Issue("unresolved worker URL"));
                 }
             }
-            Some("register")
-                if member.is_some_and(|m| name(m.object()) == Some("serviceWorker")) =>
-            {
+            Some("register") if member.is_some_and(|m| self.paths.service_worker(m.object())) => {
                 self.feature(span, "service-workers", "service worker registration");
                 if let Some(url) = first {
                     self.alternatives(url, Kind::Worker, span);
@@ -352,6 +348,27 @@ impl Scan<'_> {
             }
             Some("require") if member.is_none() => {
                 self.push(span, Action::Issue("unresolved require"))
+            }
+            Some("get" | "has" | "hasOwn" | "getOwnPropertyDescriptor")
+                if member.is_some_and(|m| {
+                    m.object().is_specific_id("Reflect") || m.object().is_specific_id("Object")
+                }) =>
+            {
+                if let Some(keys) = args
+                    .get(1)
+                    .and_then(Argument::as_expression)
+                    .and_then(|expr| self.paths.strings(expr))
+                {
+                    for key in keys {
+                        if called == Some("get") {
+                            self.reference(span, &key);
+                        } else {
+                            self.observe(span, &key);
+                        }
+                    }
+                } else {
+                    self.feature(span, "web-platform", "reflective property lookup");
+                }
             }
             Some(
                 "keys"
@@ -427,10 +444,12 @@ impl<'a> Visit<'a> for Scan<'a> {
             AstKind::CallExpression(n) => self.invocation(n.span, &n.callee, &n.arguments),
             AstKind::IdentifierReference(n) => self.reference(n.span, n.name.as_str()),
             AstKind::BindingProperty(n) => {
-                for key in ["eval", "Function"] {
-                    if n.key.is_specific_static_name(key) {
-                        self.reference(n.span, key);
-                    }
+                if let Some(key) = n.key.static_name()
+                    && let Some(key) = key.as_str()
+                {
+                    self.reference(n.span, key);
+                } else if n.computed {
+                    self.feature(n.span, "web-platform", "computed destructuring");
                 }
             }
             AstKind::StaticMemberExpression(n) => self.reference(n.span, n.property.name.as_str()),
@@ -438,7 +457,13 @@ impl<'a> Visit<'a> for Scan<'a> {
                 if let Some(key) = literal(&n.expression) {
                     self.reference(n.span, key);
                 } else if global(&n.object) {
-                    self.feature(n.span, "web-platform", "computed global property");
+                    if let Some(keys) = self.paths.strings(&n.expression) {
+                        for key in keys {
+                            self.reference(n.span, &key);
+                        }
+                    } else {
+                        self.feature(n.span, "web-platform", "computed global property");
+                    }
                 }
             }
             AstKind::ForInStatement(n) => {

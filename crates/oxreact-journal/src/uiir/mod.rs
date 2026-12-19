@@ -20,6 +20,7 @@ mod infer;
 mod matcher;
 mod plan;
 mod pools;
+mod select;
 mod shadow;
 
 pub(crate) use compact::expand_into;
@@ -32,10 +33,16 @@ pub use matcher::{
     AtomBinding, CompiledModule, Divergence as RecordDivergence, ExpandError, Expanded, Matcher,
     Matches, Segment, Word, compare, expand, string_operands,
 };
-pub use plan::{DocumentPlan, Plan, PlanConfig, PlanStats};
+pub use plan::{
+    CostModel, DocumentPlan, MAX_CANDIDATES, Plan, PlanConfig, PlanStats, PlanSummary,
+    TemplateStats,
+};
 pub use pools::{
     AtomText, MIN_UNITS as POOL_MIN_UNITS, PoolCandidate, PoolCategories, PoolCounts, PoolIndex,
     PoolScratch, PoolStats, PoolTrainer, RejectedEntry, add_pools, pool_operand, scan_svg_paths,
+};
+pub use select::{
+    MAX_SELECTION_ROUNDS, SelectionReport, add_template_stats, replay_config, select,
 };
 pub use shadow::{
     BatchOutcome, Divergence, ShadowConfig, ShadowFileError, ShadowMode, ShadowReport,

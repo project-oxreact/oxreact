@@ -160,9 +160,18 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
     network::install(bridge, ctx, host)?;
     let signal = bridge.0.borrow().signal.clone();
     let tick = signal.clone();
+    let b = bridge.clone();
     host.set(
         "beginDelivery",
-        Function::new(ctx.clone(), move || tick.reset())?,
+        Function::new(ctx.clone(), move |ctx: Ctx| {
+            tick.reset();
+            // Finalizers enqueue ordinary journal releases at the next
+            // checkpoint. Never run GC inside a flush or a State borrow.
+            let collect = b.0.borrow_mut().staging.bitmaps.due(Instant::now());
+            if collect {
+                ctx.run_gc();
+            }
+        })?,
     )?;
     storage::install(bridge, ctx, host)?;
     host.set(

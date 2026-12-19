@@ -610,14 +610,30 @@ fn plan(
         graph
             .requirements
             .root("developer-tools", "developer hooks requested", None);
+        // Test controls can evaluate arbitrary JS or open an alternate pack
+        // even when the original web directory has no executable scripts.
+        graph.requirements.root(
+            "web-platform",
+            "developer evaluation and alternate packs",
+            None,
+        );
     }
     for name in &inputs.features {
         if !runtime::valid_name(name) || name.starts_with("native:") {
             return Err("invalid runtime feature name".into());
         }
-        graph
-            .requirements
-            .root(name, "explicit runtime feature", None);
+        if name == runtime::UIIR_RECEIVER {
+            if !inputs.developer_hooks {
+                return Err("UIIR receiver requires enabled developer hooks".into());
+            }
+            graph
+                .requirements
+                .root(name, "trusted host journal plan requested", None);
+        } else {
+            graph
+                .requirements
+                .root(name, "explicit runtime feature", None);
+        }
     }
     let mut prelude = Value::Null;
     if let Some((path, bytes)) = inputs.prelude {
@@ -687,7 +703,7 @@ fn plan(
     };
     let pack_inputs = json!({"prelude":prelude,"nativeModules":inputs.native_modules,"developerHooks":inputs.developer_hooks,"features":inputs.features});
     let input_digest = digest(&serde_json::to_vec(&files).map_err(|e| e.to_string())?);
-    let compiler = json!({"name":"oxreact-compiler","version":VERSION,"sourceSha256":env!("OXREACT_COMPILER_SHA256"),"semantics":2,"oxc":"0.158.0"});
+    let compiler = json!({"name":"oxreact-compiler","version":VERSION,"sourceSha256":env!("OXREACT_COMPILER_SHA256"),"semantics":3,"oxc":"0.158.0"});
     let cache_key = digest(
         &serde_json::to_vec(&(
             &compiler,

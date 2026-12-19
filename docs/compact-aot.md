@@ -12,10 +12,10 @@ back to V8. Linux is the primary validation platform. The release criteria are u
 | M1 | Shared document host contract and engine probes | Several realm, loader, clone and worker operations are still engine-specific. |
 | M2 | Linux counter in a separate V8-free executable, with source and bytecode paths | Isolated Linux packaging and headless launch passed. The parser and original sources remain. |
 | M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | Linux passed all 12 comparison lanes under the existing exceptions. Multi-window services and OS integration remain incomplete. |
-| M4 | Capability analysis and audited selection of two templates | Only developer tooling is pruned. |
+| M4 | Capability analysis and audited selection of three templates | Developer tools and the optional UIIR receiver can be omitted. Web APIs remain available. |
 | M5 | Control-flow analysis, partial tables, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
 | M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Planned validation sped up virtual list and slowed down Excalidraw. Matching stays off by default. |
-| M7 | Standalone VM-free counter and keyed list with CLI selection | Only two declared fixtures qualify. Other apps stay on React. |
+| M7 | Standalone VM-free counter, keyed list and reducer with CLI selection | Three declared fixtures qualify. Other apps stay on React. |
 | M8 | Manual CI workflow, Linux smoke tests, rollback rehearsal and a release gate | Offline Linux AppImage replacement passed. Production signing and the network updater remain unverified. |
 
 ## Try a local preview
@@ -117,12 +117,19 @@ includes planning and bytecode preparation, excluding the web bundler.
 The manifest in `/__oxreact_aot/` binds each module URL to source,
 imports, artifact bytes and engine identity. Classic and inline scripts
 can still run from source. The VM retains the parser and original
-sources. Before loading a bytecode record, it checks the target, ABI,
+sources. Before loading an app bytecode record, it checks the target, ABI,
 bounds and digests and compares the bytes with a fresh local compilation.
 This extra work is intentional. A checksum alone cannot establish that
 the VM may safely deserialize an arbitrary byte stream. Rebuild packages
 after engine changes. Do not copy bytecode from another target. The
 source path helps distinguish bytecode failures from engine differences.
+
+The native build compiles built-in DOM modules once and embeds their
+sources and bytecode in the executable. Only this private, immutable
+table can skip recompilation. The loader checks the compiler descriptor
+and validates the full table on first use. A cross build without a
+matching native compiler supports source mode only. Application modules,
+including lazy imports and workers, still require local verification.
 
 ### Map packaged stack frames back to source
 
@@ -142,15 +149,20 @@ source positions. Use the V8 development build for interactive debugging.
 
 ## Packaging and exclusion checks
 
-The optional catalog is a trusted, local JSON file. It has schema 1,
-nonempty `revision` and `toolchain` strings and a `variants` array of
-image names. Supported names are `oxreact-compact` and
-`oxreact-compact-window`. Place each image and its
-`<name>.audit.json` beside the catalog. The window build uses
-`--no-default-features`. Both images retain the same application-facing
-implementation. Only the larger one includes developer tooling.
+The optional catalog is a trusted, local JSON file with nonempty
+`revision` and `toolchain` strings and a `variants` array of image names.
+Schema 1 supports `oxreact-compact` and `oxreact-compact-window`. Schema 2
+also supports `oxreact-compact-uiir` and requires a boolean
+`requireUiirReceiver`. Setting it to true requires developer hooks and a
+receiver build. A trusted journal plan is still required to enable reuse.
+See the [catalog example](../crates/oxreact-compiler/README.md).
 
-Use the same Rust toolchain, target and lockfile for both images.
+Place each image and its `<name>.audit.json` beside the catalog. Use the
+same Rust toolchain, target and lockfile for all images. Match Cargo
+metadata to each build. For the window image use
+`--manifest-path crates/oxreact-compact/Cargo.toml --no-default-features`.
+For the receiver use `--features oxreact-compact/uiir`.
+
 For each variant, link with a distinct map, copy the resulting binary
 before building the next variant and capture a Linux load trace with
 `strace`. The following commands audit the developer template after the counter
@@ -378,8 +390,8 @@ timeout 3900s node scripts/aot/benchmark.mjs run \
   --candidate "$fixtures/excalidraw/C/excalidraw" \
   --candidate-runtime "$OXREACT_COMPACT_BIN" --candidate-variant C \
   "${pairs[@]}" --systemd-scope --adapter hardware --workloads all \
-  --pairs 10 --interaction-pairs 5 --memory-pairs 10 \
-  --pan-runs 3 --typing-runs 3 --out target/preview/workloads
+  --pairs 10 --interaction-pairs 10 --memory-pairs 10 \
+  --pan-runs 10 --typing-runs 10 --out target/preview/workloads
 ```
 
 The first three rows use `a94f410`, before the canvas lifetime fix.
@@ -457,6 +469,89 @@ exceeded the 416 MiB reference. Cold memory is report-only. The pinned V8
 host predates the per-frame GPU upload counters, so those comparisons
 require a separate instrumented reference. Keep promotion blocked.
 
+### Instrumented Linux comparison
+
+The [paired samples with GPU counters](../tests/aot/benchmark/results/linux-x64-instrumented.json)
+use a 90,509,784-byte V8 reference and a 43,023,408-byte compact runtime
+on the same hardware. The harness matched the executable and runtime
+digests to the paired build evidence. All six complete applications
+shrank. Excalidraw went from 112,381,488 to 82,350,432 bytes.
+The Windows and macOS CI checks do not measure these hardware workloads.
+
+| Workload | Samples per engine | Instrumented V8 | Compact bytecode |
+| --- | ---: | ---: | ---: |
+| Cold first presentation, median | 10 | 331.65 ms | 990.39 ms |
+| Warm first presentation, median | 10 | 139.16 ms | 539.81 ms |
+| Cold first working interaction, median | 5 | 830.03 ms | 1,224.74 ms |
+| Warm first working interaction, median | 5 | 309.27 ms | 736.84 ms |
+| Cold peak process-tree RSS, median | 10 | 429.1 MiB | 565.6 MiB |
+| Warm peak process-tree RSS, median | 10 | 353.7 MiB | 385.5 MiB |
+| Pan on-time frames, worst run | 3 | 100% | 95% |
+| Excalidraw input to presentation, p95 | 300 keys | 36.1 ms | 28.5 ms |
+| Pan upload bytes per frame, p95 | 3 runs | 77,008 | 77,008 |
+| Excalidraw typing upload bytes per frame, p95 | 3 runs | 150,320 | 150,086 |
+
+GPU counters measure buffer and texture payloads submitted by Oxreact.
+They exclude driver allocations and physical bus traffic. The three pan
+runs per engine covered 900 V8 and 898 compact frames in total.
+The compact host missed 18 frame deadlines. Its three paired changes in
+on-time frames were −0.33, −5.00 and −0.67 percentage points. Three pairs
+cannot establish a 95% interval for the population median. Typing
+dispersion was also too high for a relative verdict. The reproduction
+command now requests ten independent pairs for each workload.
+Both startup medians and the 9% increase in warm peak memory failed
+the relative gates. All absolute gates passed, with cold peak RSS
+above the reference and recorded separately. This snapshot predates the
+subsequent controller, realm and embedded-module changes.
+
+### Desktop CI rehearsal
+
+The [first full three-platform run](https://github.com/project-oxreact/oxreact/actions/runs/50489802904)
+passed the V8 exclusion audits and disposable installer checks for Linux
+x64, macOS arm64 and Windows x64. The installed Counter kept its data
+through failed update, upgrade, rollback and reinstall. The run failed
+the release criteria. Windows software rendering timed out on Workbench
+and Excalidraw. Chromium image comparisons diverged on each platform.
+The macOS and Windows matrix jobs timed out before saving a report.
+
+All six fixtures were smaller in C than in A on all three platforms.
+The [size report](../tests/aot/ledger/desktop-size.report.json) covers 54
+builds, including apps that failed to launch. These Excalidraw totals
+include the executable and pack. The macOS pack ships separately, and
+the totals exclude unmeasured bundle metadata.
+
+| Platform | V8 source (A), bytes | Compact bytecode (C), bytes | Reduction |
+| --- | ---: | ---: | ---: |
+| Linux x64 | 112,373,296 | 82,231,648 | 26.82% |
+| macOS arm64 | 99,637,600 | 72,084,464 | 27.65% |
+| Windows x64 | 109,551,152 | 79,294,816 | 27.62% |
+
+Current fixture manifests also record every installed file, including
+macOS bundle metadata and the split pack. The compressed download estimate
+adds the raw DEFLATE level 1 sizes of individual files. It excludes
+archive headers, installer logic and transport overhead. Keep it separate
+from actual installer sizes and the gzip-9 ledger. To compare three
+downloaded platform directories, each containing `evidence.json`,
+`installation.json` and `apps/fixtures.json`, run
+
+```sh
+node scripts/aot/desktop-size.mjs --evidence-dir target/aot-release \
+  --out target/aot-release/desktop-size.json
+```
+
+The report recognizes the earlier Windows CRLF lockfile for comparison.
+Release verification requires byte equality. Checkouts now pin LF.
+
+The headless Windows comparisons now use the Vulkan software renderer in
+the workspace's pinned Playwright Chromium build. A [Windows probe](https://github.com/project-oxreact/oxreact/actions/runs/50509106090)
+checked the temporary driver registration, launched the earlier Counter
+binary by digest, captured a screenshot and verified cleanup. The driver
+is selected after the native audit. No Chromium files are added to the app.
+See the [font diagnostics](aot-fonts.md) for face and rasterization checks.
+Linux comparisons select Liberation Sans and slight hinting for consistent
+metrics. The local frame-preview check then matched all nine checkpoints
+and its screenshot differed on 1,045 of 480,000 pixels (0.218%).
+
 ## Support and rollout
 
 QuickJS-ng is the working experimental backend. The small semantic probe
@@ -466,9 +561,23 @@ The installed JavaScriptCore shell with JIT disabled passed 10/12 and
 missed the worker and stack checks. That shell comparison does not
 establish embedding, distribution cost or platform support.
 
+The [ICU4X date and time probe](aot-intl.md) matched 245 of 282 cases
+against Chromium, Node and Oxreact's V8 reference. The stripped Linux
+prototype added 536,272 bytes over the decimal-only control. Its Gregorian
+UTC coverage leaves enough differences to keep the API disabled.
+
+A [standalone WebAssembly probe](aot-wasm.md) matched 27 observations
+against V8 in Node and Oxreact. The stripped Linux interpreter build added
+1,279,616 bytes over the matching probe control. It covers a restricted
+set of i32 calls and private memory. The compact app runtime still ships
+without WebAssembly.
+
 The compact runtime supports related iframe realms, native calls and
-preludes. It reserves a bounded pool of 16 contexts for synchronous frame
-creation in one host turn. It still lacks full structured clone parity,
+preludes. It allocates frame contexts on demand under the runtime lock.
+Each document tree supports up to 64 live or pending frames. The next
+creation throws a RangeError until a frame detaches. The private QuickJS
+constructor requires review when upgrading rquickjs. The compact runtime
+still lacks full structured clone parity,
 multi-window support, native fault monitoring and the production updater.
 Keep V8 for applications requiring these features. Recover by reinstalling the
 last known-good signed release and rebuilding incompatible packages.

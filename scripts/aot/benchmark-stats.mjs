@@ -6,6 +6,13 @@
 export const DEFAULT_BOOTSTRAP_SEED = 20260401;
 export const DEFAULT_BOOTSTRAP_RESAMPLES = 2000;
 
+// A sample range misses its population median with probability at most
+// 2 / 2^n for independent draws. Comparing two medians, even the two
+// full ranges need n >= 7 to bound their combined miss rate below 5%
+// by the union bound. Use this as a reporting floor only. The paired
+// percentile bootstrap remains approximate and assumes independent runs.
+export const MIN_CONFIDENCE_PAIRS = 7;
+
 export const DEFAULT_NOISE_THRESHOLDS = Object.freeze({
   startup: Object.freeze({
     maxCv: 0.12,
@@ -243,7 +250,7 @@ export function comparePaired(
       tiedPairs: 0,
       signConsistency: null,
       bootstrapSeed: seed,
-      bootstrapResamples: resamples,
+      bootstrapResamples: 0,
     };
   }
 
@@ -283,7 +290,7 @@ export function comparePaired(
   let ci95MedianDeltaPct = null;
   let ci95PairedDeltaPct = null;
 
-  if (pairs >= 2 && resamples > 0) {
+  if (pairs >= MIN_CONFIDENCE_PAIRS && Number.isSafeInteger(resamples) && resamples > 0) {
     const rng = mulberry32(seed);
     const bootMedianDiffs = [];
     const bootMedianDeltaPcts = [];
@@ -313,16 +320,16 @@ export function comparePaired(
     }
 
     ci95MedianDiff = [
-      round(quantileLinear(bootMedianDiffs, 0.025), digits),
-      round(quantileLinear(bootMedianDiffs, 0.975), digits),
+      quantileLinear(bootMedianDiffs, 0.025),
+      quantileLinear(bootMedianDiffs, 0.975),
     ];
-    if (bootMedianDeltaPcts.length > 0) {
+    if (bootMedianDeltaPcts.length === resamples) {
       ci95MedianDeltaPct = [
-        round(quantileLinear(bootMedianDeltaPcts, 0.025), 2),
-        round(quantileLinear(bootMedianDeltaPcts, 0.975), 2),
+        quantileLinear(bootMedianDeltaPcts, 0.025),
+        quantileLinear(bootMedianDeltaPcts, 0.975),
       ];
     }
-    if (bootPairedDeltaPcts.length > 0) {
+    if (pairedDeltaPcts.length === pairs && bootPairedDeltaPcts.length === resamples) {
       ci95PairedDeltaPct = [
         round(quantileLinear(bootPairedDeltaPcts, 0.025), 2),
         round(quantileLinear(bootPairedDeltaPcts, 0.975), 2),
@@ -337,8 +344,8 @@ export function comparePaired(
     baseline,
     candidate,
     medianDiff: round(medianDiffRaw, digits),
-    medianDeltaPct: round(medianDeltaPctRaw, 2),
-    medianDiffPp: round(medianDiffPpRaw, 3),
+    medianDeltaPct: medianDeltaPctRaw,
+    medianDiffPp: round(medianDiffPpRaw, 10),
     meanDiff: round(meanDiffRaw, digits),
     meanDeltaPct: round(meanDeltaPctRaw, 2),
     pairedDiff: summarizeDistribution(pairedDiffs, { digits }),
@@ -351,7 +358,7 @@ export function comparePaired(
     tiedPairs,
     signConsistency: round(Math.max(improvedPairs, regressedPairs) / pairs, 3),
     bootstrapSeed: seed,
-    bootstrapResamples: resamples,
+    bootstrapResamples: ci95MedianDiff ? resamples : 0,
   };
 }
 
@@ -419,8 +426,8 @@ export function relativeReductionPct(baselineBytes, candidateBytes) {
 
 /**
  * Generates an interleaved execution schedule for `pairs` baseline/candidate pairs.
- * - "ab-ba": alternates [baseline, candidate] on even pairs and [candidate, baseline] on odd pairs
- *   so monotonic thermal or host-load drift cancels out.
+ * - "ab-ba": alternates [baseline, candidate] on odd pairs and [candidate, baseline] on even pairs
+ *   to counterbalance monotonic thermal or host-load drift.
  * - "ab": always runs baseline then candidate.
  */
 export function buildInterleavedSchedule(pairs, order = "ab-ba") {
@@ -498,30 +505,22 @@ export function evaluateReproducibility(
     }
   };
 
-  compareScalar({
-    id: "startup-cold.firstPresentedFrameMs",
-    first: firstMetrics?.startupColdMedianMs,
-    second: secondMetrics?.startupColdMedianMs,
-    maxPct: thresholds.startup.maxReproDeltaPct,
-    maxAbs: thresholds.startup.maxReproAbsMs,
-    unit: "ms",
-  });
-  compareScalar({
-    id: "startup-warm.firstPresentedFrameMs",
-    first: firstMetrics?.startupWarmMedianMs,
-    second: secondMetrics?.startupWarmMedianMs,
-    maxPct: thresholds.startup.maxReproDeltaPct,
-    maxAbs: thresholds.startup.maxReproAbsMs,
-    unit: "ms",
-  });
-  compareScalar({
-    id: "memory-warm.peakProcessTreeRssBytes",
-    first: firstMetrics?.memoryWarmMedianPeakBytes,
-    second: secondMetrics?.memoryWarmMedianPeakBytes,
-    maxPct: thresholds.memory.maxReproDeltaPct,
-    maxAbs: thresholds.memory.maxReproAbsBytes,
-    unit: "bytes",
-  });
+  for (const [suffix, label] of [["Cold", "cold"], ["Warm", "warm"]]) {
+    for (const [metric, id, kind] of [
+      [`startup${suffix}MedianMs`, `startup-${label}.firstPresentedFrameMs`, "startup"],
+      [`interaction${suffix}MedianMs`, `interaction-${label}.firstWorkingInteractionMs`, "interaction"],
+      [`memory${suffix}MedianPeakBytes`, `memory-${label}.peakProcessTreeRssBytes`, "memory"],
+    ]) {
+      compareScalar({
+        id,
+        first: firstMetrics?.[metric],
+        second: secondMetrics?.[metric],
+        maxPct: thresholds[kind].maxReproDeltaPct,
+        maxAbs: thresholds[kind].maxReproAbsMs ?? thresholds[kind].maxReproAbsBytes,
+        unit: kind === "memory" ? "bytes" : "ms",
+      });
+    }
+  }
   compareScalar({
     id: "typing.excalidraw.p95Ms",
     first: firstMetrics?.typingExcalidrawP95Ms,

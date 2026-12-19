@@ -2,18 +2,17 @@
 // Runtime discovery, identity/digest verification, variant policy enforcement,
 // and safe subprocess execution for the M3/M8 compatibility matrix runner.
 
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import { findChromiumPath } from "../chromium-path.mjs";
 import { findLavapipeIcd } from "../lavapipe.mjs";
+import { spawnPlan } from "../with-timeout.mjs";
 import { sha256File } from "./matrix-pack.mjs";
-
-const execFileAsync = promisify(execFile);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -81,6 +80,19 @@ export function exeSuffix(platform = process.platform) {
   return platform === "win32" ? ".exe" : "";
 }
 
+/**
+ * Resolves a binary path, automatically checking `<path>.exe` on Windows when
+ * callers omit the suffix.
+ */
+export function resolveExecutablePath(binaryPath, platform = process.platform) {
+  const resolved = path.resolve(binaryPath);
+  if (platform === "win32" && !fs.existsSync(resolved) && !resolved.toLowerCase().endsWith(".exe")) {
+    const withExe = `${resolved}.exe`;
+    if (fs.existsSync(withExe)) return withExe;
+  }
+  return resolved;
+}
+
 export function expectedRustArch(arch = process.arch) {
   if (arch === "x64") return "x86_64";
   if (arch === "arm64") return "aarch64";
@@ -93,78 +105,103 @@ export function expectedRustOs(platform = process.platform) {
   return platform;
 }
 
-/**
- * Runs a command with a hard timeout and process-tree cleanup on timeout.
- * Never polls in a loop; relies on child exit events and one timer.
- */
-export function runCommand(command, args = [], { cwd = REPO_ROOT, env = process.env, timeoutMs = 120_000, maxBuffer = 32 * 1024 * 1024 } = {}) {
+// V8 uses a Unix socket or Windows named pipe. Only Linux compact also
+// supports a socket. Its headless stdio transport can be tested on any OS.
+export function resolveControlTransport({ runtimeKind, protocols, platform = process.platform, env = process.env }) {
+  const stdioOnly = protocols?.testControlStdio && !protocols.testControlSocket;
+  return runtimeKind === "compact" && (platform !== "linux" || env.OXREACT_CONTROL_STDIO === "1" || stdioOnly)
+    ? "stdio" : "socket";
+}
+
+// Scope cancellation and progress to one matrix, including nested probes and
+// parallel shards. Direct lane tests can still use runCommand independently.
+const commands = new AsyncLocalStorage();
+export function withMatrixCommands(context, run) {
+  return commands.run(context, run);
+}
+
+function killTree(child) {
+  if (!child.pid) return;
+  if (process.platform === "win32") {
+    const result = spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+      stdio: "ignore", windowsHide: true, timeout: 5_000,
+    });
+    if (result.status !== 0) child.kill("SIGKILL");
+  } else {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
+  }
+}
+
+/** Bound both the child lifetime and pipe drain after exit (inherited handles). */
+export function runCommand(command, args = [], {
+  cwd = REPO_ROOT, env = process.env, timeoutMs = 120_000, maxBuffer = 32 * 1024 * 1024,
+  label, idleMs, signal = commands.getStore()?.signal,
+} = {}) {
   return new Promise((resolve) => {
+    signal?.throwIfAborted();
     const started = performance.now();
+    const plan = spawnPlan(command, args);
+    const child = spawn(plan.command, plan.args, {
+      cwd, env, stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32", windowsHide: true, ...plan.options,
+    });
+    const progress = commands.getStore()?.progress;
+    const step = { label: label ?? [path.basename(command), ...args.slice(0, 2)].join(" "),
+      pid: child.pid, timeoutMs, idleMs };
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    let spawnError = null;
-    let settled = false;
+    let error = null;
+    let drain;
+    let idle;
 
-    const child = spawn(command, args, {
-      cwd,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-
-    const append = (current, chunk) => {
-      const next = current + chunk;
-      return next.length > maxBuffer ? next.slice(-maxBuffer) : next;
-    };
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk) => {
-      stdout = append(stdout, chunk);
-    });
-    child.stderr?.on("data", (chunk) => {
-      stderr = append(stderr, chunk);
-    });
-
-    const finish = (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({
-        command,
-        args,
-        code: code ?? null,
-        signal: signal ?? null,
-        timedOut,
-        error: spawnError ? spawnError.message : null,
-        stdout,
-        stderr,
-        durationMs: Number((performance.now() - started).toFixed(2)),
-      });
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore if already gone.
+    // Long cold Cargo builds and GPU workers may be silent for minutes.
+    const heartbeat = label && progress && setInterval(() => {
+      progress({ ...step, elapsedMs: Math.round(performance.now() - started),
+        tail: (stderr || stdout).trim().slice(-250).split("\n").at(-1) });
+    }, 60_000);
+    function finish(code, exitSignal) {
+      clearInterval(heartbeat);
+      clearTimeout(deadline);
+      clearTimeout(idle);
+      clearTimeout(drain);
+      signal?.removeEventListener("abort", abort);
+      const durationMs = Math.round((performance.now() - started) * 100) / 100;
+      if (label || error) {
+        progress?.({ ...step, durationMs, code, signal: exitSignal, error, timedOut,
+          ...(error || code !== 0 ? { tail: (stderr || stdout).trim().slice(-800) } : {}) });
       }
-      setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Ignore.
-        }
-      }, 2_000).unref();
-    }, timeoutMs);
-    timer.unref();
+      resolve({ command, args, code: error ? null : code, signal: exitSignal, timedOut, error, stdout, stderr, durationMs });
+    }
 
-    child.on("error", (err) => {
-      spawnError = err;
-      finish(1, null);
+    function stop(reason) {
+      if (error) return;
+      error = reason;
+      timedOut = !signal?.aborted || signal.reason?.name === "TimeoutError";
+      killTree(child);
+      // Even a detached grandchild must not keep this worker's pipes open.
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }
+    const abort = () => stop(signal.reason?.message ?? "aborted");
+    const deadline = setTimeout(() => stop(`timeout after ${timeoutMs}ms`), timeoutMs);
+    if (idleMs) idle = setTimeout(() => stop(`no case progress for ${idleMs}ms`), idleMs);
+    signal?.addEventListener("abort", abort, { once: true });
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout = (stdout + chunk).slice(-maxBuffer); });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr = (stderr + chunk).slice(-maxBuffer);
+      if (idle && chunk.includes("[case]")) idle.refresh();
     });
-    child.on("close", (code, signal) => finish(code, signal));
+    child.on("error", (err) => { error ??= err.message; });
+    child.once("exit", () => {
+      drain = setTimeout(() => stop("worker exited with open output pipes"), 1_500);
+    });
+    child.once("close", finish);
+    if (label) progress?.(step);
   });
 }
 
@@ -230,7 +267,8 @@ export function resolveDefaultOxreactBin(repoRoot = REPO_ROOT) {
     path.join(repoRoot, `target/aot/oxreact-reference${sfx}`),
   ].filter(Boolean);
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return path.resolve(candidate);
+    const resolved = resolveExecutablePath(candidate);
+    if (fs.existsSync(resolved)) return resolved;
   }
   return path.join(repoRoot, `target/debug/oxreact${sfx}`);
 }
@@ -249,7 +287,8 @@ export function resolveDefaultRuntimeBin(runtimeKind = "v8", repoRoot = REPO_ROO
       path.join(repoRoot, `target/debug/oxreact-compact${sfx}`),
     ].filter(Boolean);
     for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) return path.resolve(candidate);
+      const resolved = resolveExecutablePath(candidate);
+      if (fs.existsSync(resolved)) return resolved;
     }
     return path.join(repoRoot, `target/dist/oxreact-compact${sfx}`);
   }
@@ -261,7 +300,8 @@ export function resolveDefaultRuntimeBin(runtimeKind = "v8", repoRoot = REPO_ROO
       path.join(repoRoot, `target/debug/oxreact-runtime${sfx}`),
     ].filter(Boolean);
     for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) return path.resolve(candidate);
+      const resolved = resolveExecutablePath(candidate);
+      if (fs.existsSync(resolved)) return resolved;
     }
     return path.join(repoRoot, `target/dist/oxreact-runtime${sfx}`);
   }
@@ -286,7 +326,7 @@ async function probeExecutable(binaryPath, args, timeoutMs = 10_000) {
  * - `--version` & `--help` probes (V8 oxreact-runtime / protocol support)
  */
 export async function inspectRuntimeBinary(binaryPath, { timeoutMs = 10_000 } = {}) {
-  const resolved = path.resolve(binaryPath);
+  const resolved = resolveExecutablePath(binaryPath);
   const exists = fs.existsSync(resolved);
   if (!exists) {
     return {
@@ -302,7 +342,13 @@ export async function inspectRuntimeBinary(binaryPath, { timeoutMs = 10_000 } = 
       descriptorError: null,
       compactAbiMarker: null,
       v8Markers: [],
-      protocols: { testControl: false, compactHeadless: false, aotDescriptor: false },
+      protocols: {
+        testControl: false,
+        testControlStdio: false,
+        testControlSocket: false,
+        compactHeadless: false,
+        aotDescriptor: false,
+      },
     };
   }
   const stat = fs.statSync(resolved);
@@ -320,7 +366,13 @@ export async function inspectRuntimeBinary(binaryPath, { timeoutMs = 10_000 } = 
       descriptorError: `Path is not a regular file: ${resolved}`,
       compactAbiMarker: null,
       v8Markers: [],
-      protocols: { testControl: false, compactHeadless: false, aotDescriptor: false },
+      protocols: {
+        testControl: false,
+        testControlStdio: false,
+        testControlSocket: false,
+        compactHeadless: false,
+        aotDescriptor: false,
+      },
     };
   }
 
@@ -369,6 +421,10 @@ export async function inspectRuntimeBinary(binaryPath, { timeoutMs = 10_000 } = 
   const helpProbe = await probeExecutable(resolved, ["--help"], timeoutMs);
   const helpText = `${helpProbe.stdout}\n${helpProbe.stderr}`;
   const hasTestControl = helpText.includes("--test-control");
+  const hasTestControlStdio = /--test-control\s+-(?:\s|\]|$)/.test(helpText);
+  const hasTestControlSocket =
+    /--test-control\s+(?:SOCKET|<socket>|PATH)/i.test(helpText) ||
+    (hasTestControl && !hasTestControlStdio);
   const hasCompactHeadless = helpText.includes("--aot-descriptor") || helpText.includes("--trace");
 
   let detectedKind = "unknown";
@@ -413,6 +469,8 @@ export async function inspectRuntimeBinary(binaryPath, { timeoutMs = 10_000 } = 
     v8Markers,
     protocols: {
       testControl: hasTestControl,
+      testControlStdio: hasTestControlStdio,
+      testControlSocket: hasTestControlSocket,
       compactHeadless: hasCompactHeadless || Boolean(descriptor && descriptor.runtime === "compact"),
       aotDescriptor: Boolean(descriptor),
     },
@@ -423,7 +481,7 @@ export async function inspectRuntimeBinary(binaryPath, { timeoutMs = 10_000 } = 
  * Inspects the `oxreact` CLI binary (digest, version, compact support).
  */
 export async function inspectOxreactCli(oxreactBin, { timeoutMs = 10_000 } = {}) {
-  const resolved = path.resolve(oxreactBin);
+  const resolved = resolveExecutablePath(oxreactBin);
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
     return {
       path: resolved,
@@ -466,6 +524,8 @@ export function verifySelectedRuntime(
     expectedEngine = null,
     expectedRuntimeSha256 = null,
     requireAbiMarker = true,
+    platform = process.platform,
+    env = process.env,
     hostArch = expectedRustArch(),
     hostOs = expectedRustOs(),
   } = {},
@@ -589,10 +649,16 @@ export function verifySelectedRuntime(
     }
   }
 
+  const controlTransport = resolveControlTransport({ runtimeKind, protocols: inspection.protocols, platform, env });
+  if (controlTransport === "stdio" && inspection.protocols?.testControl && !inspection.protocols.testControlStdio) {
+    errors.push("Selected compact runtime does not advertise --headless --test-control - required for stdio");
+  }
+
   return {
     valid: errors.length === 0,
     runtimeKind,
     variant,
+    controlTransport,
     expectedEngine: targetEngine,
     detectedKind: inspection.detectedKind,
     detectedEngine: inspection.detectedEngine,
@@ -622,8 +688,8 @@ export async function collectEnvironmentMetadata({ repoRoot = REPO_ROOT, gpuAdap
   let chromiumVersion = null;
   try {
     chromiumPath = findChromiumPath();
-    const res = await execFileAsync(chromiumPath, ["--version"], { encoding: "utf8", timeout: 10_000 });
-    chromiumVersion = res.stdout.trim();
+    const res = await runCommand(chromiumPath, ["--headless", "--version"], { timeoutMs: 10_000 });
+    if (res.code === 0) chromiumVersion = res.stdout.trim();
   } catch {
     // Optional if Chromium is unavailable in a minimal test environment.
   }
@@ -672,15 +738,27 @@ export async function collectEnvironmentMetadata({ repoRoot = REPO_ROOT, gpuAdap
  * OXREACT_AOT_DIR (outside app/vendor trees), GPU adapter, and Lavapipe ICD
  * without leaking V8 binary into compact runs.
  */
-export function buildHarnessEnv({ oxreactBin, runtimeBin, runtimeKind, gpuAdapter, lavapipe, aotDir = null, directRuntime = false, extra = {} }) {
+export function buildHarnessEnv({
+  oxreactBin,
+  runtimeBin,
+  runtimeKind,
+  gpuAdapter,
+  lavapipe,
+  aotDir = null,
+  directRuntime = false,
+  controlTransport,
+  platform = process.platform,
+  extra = {},
+}) {
   const env = { ...process.env, ...extra };
   delete env.OXREACT_COMPACT_CATALOG;
-  if (runtimeKind === "compact" && process.platform !== "linux") {
+  const effectiveTransport = controlTransport ?? resolveControlTransport({ runtimeKind, platform, env });
+  if (effectiveTransport === "stdio" && runtimeKind === "compact") {
     env.OXREACT_CONTROL_STDIO = "1";
-  } else if (runtimeKind !== "compact") {
+  } else {
     delete env.OXREACT_CONTROL_STDIO;
   }
-  if (oxreactBin) env.OXREACT_BIN = path.resolve(oxreactBin);
+  if (oxreactBin) env.OXREACT_BIN = resolveExecutablePath(oxreactBin, platform);
   if (aotDir) {
     const resolvedAotDir = path.resolve(aotDir);
     fs.mkdirSync(resolvedAotDir, { recursive: true });
@@ -688,16 +766,16 @@ export function buildHarnessEnv({ oxreactBin, runtimeBin, runtimeKind, gpuAdapte
   }
   if (runtimeKind === "compact") {
     delete env.OXREACT_RUNTIME_BIN;
-    if (runtimeBin) env.OXREACT_COMPACT_BIN = path.resolve(runtimeBin);
+    if (runtimeBin) env.OXREACT_COMPACT_BIN = resolveExecutablePath(runtimeBin, platform);
     // Native WPT and frame tests launch source packs directly. Omitting
     // OXREACT_RUNTIME_BIN here would select their debug V8 default.
     if (directRuntime) {
       if (!runtimeBin) throw new Error("direct compact launch requires an explicit runtime");
-      env.OXREACT_RUNTIME_BIN = path.resolve(runtimeBin);
+      env.OXREACT_RUNTIME_BIN = resolveExecutablePath(runtimeBin, platform);
     }
   } else {
     delete env.OXREACT_COMPACT_BIN;
-    if (runtimeBin) env.OXREACT_RUNTIME_BIN = path.resolve(runtimeBin);
+    if (runtimeBin) env.OXREACT_RUNTIME_BIN = resolveExecutablePath(runtimeBin, platform);
   }
   if (lavapipe) {
     const icd = findLavapipeIcd();

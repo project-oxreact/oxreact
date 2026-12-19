@@ -688,7 +688,11 @@ fn frame_message_channels_and_removal() {
         removed.contentWindow.onmessage=()=>events.push("leaked");
         removed.contentWindow.setTimeout(()=>events.push("timer"),0);
         removed.contentWindow.postMessage("queued");
+        const saved=removed.contentWindow;
         removed.contentWindow.postMessage({get x(){removed.remove();return 1}});
+        const after=new ArrayBuffer(4);
+        saved.postMessage("after removal", {transfer:[after]});
+        if (after.byteLength) throw Error("removed target skipped serialization");
         const skip=new ArrayBuffer(4);
         b.postMessage("skip","https://elsewhere.test",[skip]);"#,
     )
@@ -1437,5 +1441,183 @@ fn scheduler_pointerout_job_can_retire_the_destination() {
         Some(oxreact_types::DocumentId::ROOT)
     );
     assert_eq!(read(&doc, "events"), json!(["over", "out", "over"]));
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn frame_burst_synchronous_siblings_and_reentrant_load() {
+    let dir = fixture("<!doctype html><body>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    let heap = doc.context.runtime().memory_usage();
+    eprintln!(
+        "frame heap before children: malloc={} used={} objects={}",
+        heap.malloc_size, heap.memory_used_size, heap.obj_count
+    );
+    doc.eval(r#"
+        globalThis.loaded = [];
+        const children = [];
+        for (let i = 0; i < 24; ++i) {
+            const frame = document.createElement("iframe");
+            frame.onload = () => {
+                const w = frame.contentWindow;
+                loaded.push(i);
+                w.Array.prototype.indexInParent = i;
+                if (i === 17) {
+                    const nested = w.document.createElement("iframe");
+                    w.document.body.append(nested);
+                    nested.contentWindow.fromLoad = nested.contentWindow.parent === w;
+                }
+            };
+            document.body.append(frame);
+            if (loaded.length !== i + 1 || window[i] !== frame.contentWindow ||
+                frame.contentDocument.defaultView !== window[i]) throw Error("not synchronous: " + i);
+            children.push(frame);
+        }
+    "#).unwrap();
+    assert_eq!(doc.frames.ids().len(), 25);
+    assert_eq!(
+        read(
+            &doc,
+            r#"[length, loaded.every((n,i) => n === i),
+        children.every((f,i) => new f.contentWindow.Array().indexInParent === i),
+        Array.prototype.indexInParent === undefined, frames[17][0].fromLoad]"#
+        ),
+        json!([24, true, true, true, true])
+    );
+    let full = doc.context.runtime().memory_usage();
+    doc.eval("for (const child of children) child.remove(); children.length = 0")
+        .unwrap();
+    doc.context.runtime().run_gc();
+    let retired = doc.context.runtime().memory_usage();
+    eprintln!(
+        "frame heap live={} retired={} objects={}->{}",
+        full.malloc_size, retired.malloc_size, full.obj_count, retired.obj_count
+    );
+    // Engine handles alone are insufficient evidence of teardown. Once
+    // the page releases its references and the VM collects cycles, even
+    // one retained child would keep roughly a root DOM worth of objects.
+    assert!(retired.obj_count - heap.obj_count < heap.obj_count);
+    assert!(doc.frames.ids().is_empty());
+    assert_eq!(doc.eval("length").unwrap(), "0");
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn frame_burst_replayed_before_scripts_and_detach_during_load() {
+    let dir = fixture(
+        &format!(
+            "<!doctype html><body>{}<script>globalThis.initial = Array.from(frames, w => w.document.URL)</script>",
+            "<iframe></iframe>".repeat(20)
+        ),
+        &[],
+    );
+    let doc = open(dir.path(), false).unwrap();
+    assert_eq!(read(&doc, "initial"), json!(vec!["about:blank"; 20]));
+    let old = doc.frames.ids();
+    let first = doc.bridge().document(old[0]).unwrap();
+    doc.eval(r#"
+        globalThis.events = [];
+        document.body.replaceChildren();
+        const target = document.createElement("iframe");
+        target.onload = () => {
+            const w = target.contentWindow;
+            w.setTimeout(() => events.push("old task"), 0);
+            w.queueMicrotask(() => events.push("old job"));
+            w.requestAnimationFrame(() => events.push("old frame"));
+            w.Array.prototype.old = true;
+            target.onload = null;
+            target.remove();
+            document.body.append(target);
+            events.push(w !== target.contentWindow, target.contentWindow.Array.prototype.old === undefined);
+        };
+        document.body.append(target);
+    "#).unwrap();
+    assert!(!first.is_live());
+    assert_eq!(doc.frames.ids().len(), 1);
+    assert!(!old.contains(&doc.frames.ids()[0]));
+    doc.frame().unwrap();
+    assert_eq!(read(&doc, "events"), json!([true, true]));
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn frame_burst_teardown_releases_subtree_even_if_one_child_throws() {
+    let dir = fixture("<!doctype html><body>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(
+        r#"
+        const make = d => d.body.appendChild(d.createElement("iframe"));
+        const outer = make(document);
+        const a = make(outer.contentDocument);
+        const b = make(outer.contentDocument);
+        // Simulate a service failing while the host retires the subtree.
+        a.contentWindow.__oxreact.workerShutdown = () => { throw Error("teardown failure"); };
+    "#,
+    )
+    .unwrap();
+    let old = doc
+        .frames
+        .ids()
+        .into_iter()
+        .map(|id| doc.bridge().document(id).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(old.len(), 3);
+    let err = doc.eval("outer.remove()").unwrap_err();
+    assert!(err.contains("teardown failure"), "{err}");
+    assert!(doc.frames.ids().is_empty());
+    assert!(old.iter().all(|child| !child.is_live()));
+    assert_eq!(
+        doc.eval("make(document).contentDocument.URL").unwrap(),
+        "about:blank"
+    );
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn frame_burst_live_budget_includes_nested_and_opaque_children() {
+    use super::frames::MAX_FRAMES;
+    let dir = fixture("<!doctype html><body>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(&format!("globalThis.maxFrames = {MAX_FRAMES}"))
+        .unwrap();
+    doc.eval(
+        r#"
+        const make = (d = document) => d.body.appendChild(d.createElement('iframe'));
+        const owner = make();
+        const nested = make(owner.contentDocument);
+        const opaque = document.createElement('iframe');
+        opaque.setAttribute('sandbox', '');
+        document.body.append(opaque);
+        for (let i = 3; i < maxFrames; i++) make();
+        globalThis.results = [];
+        try { make(); } catch (e) { results.push(e.name); }
+        results.push(length, opaque.contentDocument === null, nested.contentDocument.URL);
+        // A replacement does not acquire a second slot.
+        const proxy = nested.contentWindow;
+        nested.setAttribute('sandbox', '');
+        results.push(nested.contentWindow === proxy, nested.contentDocument === null);
+        // Detaching the parent frees two slots synchronously. Neither the
+        // previous failed reservation nor any earlier navigation counts.
+        owner.remove();
+        results.push(make().contentDocument.URL, make().contentDocument.URL);
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        read(&doc, "results"),
+        json!([
+            "RangeError",
+            MAX_FRAMES - 1,
+            true,
+            "about:blank",
+            true,
+            true,
+            "about:blank",
+            "about:blank"
+        ])
+    );
+    assert_eq!(doc.frames.ids().len(), MAX_FRAMES - 1);
+    doc.eval("document.body.replaceChildren()").unwrap();
+    assert!(doc.frames.ids().is_empty());
     doc.shutdown().unwrap();
 }

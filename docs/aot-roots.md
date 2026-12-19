@@ -55,13 +55,17 @@ keyboard and keyed-list checkpoints at 800 × 600.
    `file:line:column`, and keeps the root on React. The entry may only import `StrictMode`, `createRoot`, the
    component and stylesheets, and may only call
    `createRoot(document.getElementById("<container>")!).render(<App/>)`, optionally wrapped in `<StrictMode>`.
-3. **Lowering.** An eligible component becomes an `ir::Program` (JSON, `kind: "oxreact-compiled-root"`, schema 1).
-   It contains module constants folded at build time, `useState` hooks, render-time `const`s, host element templates
-   with attribute bindings, regions (`?:`, `&&`, `||`, keyed `.map`) and click handlers. Handlers are lowered to
-   actions: set, queued updater, `if`, inlined local function call, `return`. The program carries the SHA-256 of
+3. **Lowering.** An eligible component becomes an `ir::Program` (JSON, `kind: "oxreact-compiled-root"`, schema 2).
+   It contains module constants folded at build time, pure functions, `useState` and `useReducer` hooks, render-time
+   `const`s, host element templates with attribute bindings, regions (`?:`, `&&`, `||`, keyed `.map`) and click
+   handlers. Handlers are lowered to actions: set, queued updater, dispatch, `if`, inlined local function call,
+   `return`. The program carries the SHA-256 of
    every analyzed source. `Program::validate` rejects malformed programs before anything runs: kind or schema
-   mismatches, out-of-range state, local, constant or handler references, tags outside the allow-list, event or
-   `style` attributes, keys outside lists, excessive nesting or size, and unknown JSON fields.
+   mismatches, out-of-range state, local, constant, function or handler references, a call to a function that is not
+   declared earlier (so calls cannot recurse), a local slot shared by two functions, `break` outside a block, a
+   dispatch to a `useState` hook or a set on a reducer hook, tags outside the allow-list, event or `style`
+   attributes, object keys such as `__proto__` and `toString` whose JavaScript meaning is not a plain property, keys
+   outside lists, excessive nesting or size, and unknown JSON fields.
 4. **Runtime.** `RootRuntime` owns the root from before mount. It keeps each hook's update queue in order. Handlers see
    the state snapshot they were rendered with, and updaters see the preceding queued value. The root renders once per
    discrete event, bails out per hook with `Object.is`, and reconciles like React 19 does for host components:
@@ -78,12 +82,16 @@ keyboard and keyed-list checkpoints at 800 × 600.
    button also writes SET_STATE `DISABLED`, as oxreact-dom does for form controls. Batches continue the host's atom
    table and use a reserved node-slot range. A released slot comes back with the next generation only after the host
    acknowledges the batch that released it, as oxreact-dom's journal does.
+   A dispatched action is evaluated when the handler runs and queued. At render the hook applies the current
+   reducer to its queued actions in order, as React 19's `updateReducerImpl` does (React 19 has no eager reducer
+   state), and bails out with `Object.is`.
    Where JavaScript would throw or the proof did not cover a value, the runtime stops with a `Fault` instead of
-   diverging. Examples: a member of `null`, a duplicate key, an array or object as a child, an exhausted slot range.
+   diverging. Examples: a member of `null`, a duplicate key, an array or object as a child, an exhausted slot range,
+   and a `throw` site the compiler proved unreachable.
 
 ### What is eligible today
 
-`useState`, including a lazy initializer. Module `const` data (primitives, arrays, plain objects). Template literals.
+`useState`, including a lazy initializer. `useReducer(reducer, initialArg[, init])` (see below). Module `const` data (primitives, arrays, plain objects). Template literals.
 `+ - * / %`, `< > <= >= === !==`, `! - +`, `&& || ??` and `?:` with ECMAScript coercions: `Number::toString`,
 `StringToNumber`, string comparison by UTF-16 code unit, and array `ToString`. Array and object literals with spread.
 `.length`, indexing, `.map` and `.filter` with inline arrows. The host tags `div span p h1–h6 button ul ol li section
@@ -93,13 +101,46 @@ aria-*` and `onClick`. Keyed lists whose keys are the index, or
 derived from items of module constants whose keys the compiler evaluated and found distinct, including filtered
 subsets of them and choices between them.
 
+### Reducers and pure functions
+
+A module function (a `function` declaration or a `const` bound to an arrow or function expression, other than the
+component) is lowered as a **pure function** when its body uses only these statements: `const`, `if`/`else`,
+blocks, `return`, `switch` with `break`, and `throw`. Calls may go only to module functions declared before it in
+call order; recursion is a reason. Parameters are plain identifiers. A missing argument is `undefined`, and falling
+off the end returns `undefined`. A function value may only be called or passed to `useReducer`, never stored or
+returned.
+
+A `useReducer` reducer is a module function or a closed inline arrow. A reducer declared inside the component, or an
+inline arrow that reads component bindings, stays on React: React would use the reducer of the current render, which
+can close over render values. `initialArg` must be closed; `init`, when given, is called once at mount, as
+`mountReducer` does. `dispatch(action)` is allowed in click handlers; using `dispatch` as a value, in render or in an
+updater is a reason.
+
+`switch` follows ECMAScript: the case tests are closed values compared with `===` in order, the default clause can
+sit anywhere, clauses fall through, and the whole case block is one scope. The compiler lowers it to one match
+index and a block of `if (m <= i)` clauses.
+
+**The throw proof.** A `throw` lowers to an unreachable site, and the root is accepted only if no site is
+reachable (`compiler/proof.rs`). The proof is an abstract interpretation over values that are unknown, known or
+objects with known properties. It walks every handler, collecting the abstract value of each dispatched action, and
+explores every reducer once per dispatch site with an unknown state. Each branch whose condition it cannot decide is
+explored both ways. A reachable `throw`, for example a `default: throw` that an unknown action could reach, is the
+reason `reachable-throw`, which names the reducer, the action and the handler. React would report the error and
+unmount the root, which the IR does not model. The exploration is bounded; exceeding the bound is `proof-budget`.
+The runtime still checks each site: reaching one faults.
+
 ### What keeps a root on React (reason codes)
 
 | Code | Construct |
 | --- | --- |
-| `unsupported-effect`, `ref-escape`, `unsupported-context`, `unsupported-memo`, `unsupported-hook`, `unsupported-suspense`, `unsupported-react-api` | Any React API other than `useState` |
+| `unsupported-effect`, `ref-escape`, `unsupported-context`, `unsupported-memo`, `unsupported-hook`, `unsupported-suspense`, `unsupported-react-api` | Any React API other than `useState` and `useReducer` |
 | `unknown-global` | `document`, `window`, timers, `fetch`, any binding not defined in the module |
-| `unknown-import`, `unanalyzed-component`, `unanalyzed-function` | Other modules, child components, module functions |
+| `unknown-import`, `unanalyzed-component`, `unanalyzed-function` | Other modules, child components, functions that are not pure |
+| `reachable-throw`, `proof-budget` | A `throw` the proof could reach, or a proof that ran out of steps |
+| `reducer-shape`, `function-closure`, `function-shape`, `nested-function`, `recursive-function`, `pure-side-effect` | A reducer declared in the component, an inline function that reads component bindings, parameters that are not plain identifiers, functions inside functions, recursion, statements evaluated for their effect |
+| `switch-case`, `unsupported-statement` | Case tests that are not closed or that fault, loops and other statements |
+| `temporal-dead-zone` | A `const` or `let` read before its declaration, including one that shadows a module binding |
+| `object-key` | Object keys with special meaning, such as `__proto__` and `toString` |
 | `setter-escape`, `function-escape`, `event-object-escape`, `function-value` | Setters, handlers or the event object used as values |
 | `setter-in-updater`, `updater-side-effect`, `call-in-updater` | Effects inside updater functions (React may run them more than once) |
 | `render-side-effect`, `render-control-flow`, `render-phase-update` | Statements other than `const` and one final `return` in render |
@@ -109,7 +150,7 @@ subsets of them and choices between them.
 | `component-props`, `mutable-module-binding`, `mutable-local`, `mutation`, `async`, `fragment`, `unsupported-operator` (`==`, `typeof`, …) | Other unmodeled constructs |
 | `entry-escape`, `entry-import`, `entry-root-not-found`, `entry-unknown` | An entry that does anything but mount the declared root |
 
-`tests/aot/roots/negatives.json` has 28 component cases and 4 entry cases. The unmodified `apps/counter` is one of them:
+`tests/aot/roots/negatives.json` has 41 component cases and 4 entry cases. The unmodified `apps/counter` is one of them:
 it calls `setHistory` inside `setCount`'s updater, so it stays on React (`setter-in-updater` at `App.tsx:15`).
 
 ## The VM-free native app
@@ -157,6 +198,10 @@ The input controller (`native/ua.rs`) reimplements @oxreact/dom's `InputControll
 - focus on mousedown: the first focusable ancestor, else none, and nothing when the chain holds a disabled control;
 - the click target: the common ancestor of the press and release targets, skipping disabled controls;
 - the final hover after a release;
+- boundary updates: after each presented frame the host hit-tests the stationary pointer again and, when the node
+  under it changed because content moved, updates the hover chain as @oxreact/dom does for the V8 host's boundary
+  update (`mark_presented` in `oxreact-host`). The headless app logs these updates with `boundary: true`, and the
+  React replay delivers them with `boundaryUpdate`;
 - keyboard: Tab and Shift+Tab in tabindex navigation order, Enter clicks on keydown, Space activates on keyup;
 - focus-visible by input modality;
 - `onInputDetach` and the removing steps: a removed focused element loses focus silently, and the hover, active and
@@ -171,7 +216,7 @@ the React path would make is therefore not made.
 ## Running it
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots                       # 27 tests; the differential needs Node and npm install
+CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots                       # 32 tests; the differential needs Node and npm install
 OXREACT_ROOTS_REQUIRE_REACT=1 cargo test -p oxreact-roots --test differential   # never skip
 CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots --features native     # + 10 native host tests (GPU and window gated)
 cargo build -p oxreact-roots --features native --bins                # analyzer, runner and app for the Node tests
@@ -214,8 +259,9 @@ the runtime's counters. `oxreact-roots-app --bench N --target <testid>` times N 
 
 ## Evidence
 
-All measurements below were taken on 2026-12-19 on Linux x86_64 (Wayland) with toolchain 1.98.1, on the tree
-committed as `f944781`.
+All measurements below were taken on 2026-12-19 on Linux x86_64 (Wayland) with toolchain 1.98.1. The `counter` and
+`list` rows are from the tree committed as `f944781`; the `reducer` and `semantics` rows are from the reducer round
+on top of `8ce3755`.
 
 ### Differential against upstream React
 
@@ -232,6 +278,8 @@ be new on the other. The model's serialization must also equal the JavaScript DO
 | --- | --- | --- | --- | --- |
 | `counter`: two rapid clicks, snapshot vs queued updaters, set-then-updater, bailout, disabled control, conditionals, `0 &&`, keyed constant list, non-integer division | 11 | equal | 219 / 5,894 | 266 / 6,646 |
 | `list`: filtered and reordered keyed list (moves), index-keyed log append and clear, same-tag branch reuse | 10 | equal | 218 / 5,170 | 288 / 6,290 |
+| `reducer`: a release checklist on `useReducer` with `init`, a `switch` with grouped cases, a conditional `break`, a same-state return and a `default: throw`, helper functions, two dispatches in one event, keyed lists over module data | 14 | equal | 395 / 10,264 | 506 / 12,040 |
+| `semantics`: edge cases, not an app: a default clause in the middle, fall-through, a nested `switch`, missing arguments, falling off the end, a lazy initializer with `const`s, helpers in updaters and keys, reducer identity bailouts | 13 | equal | 158 / 3,678 | 211 / 4,526 |
 
 The compiled streams are larger only because they release nodes deterministically: 48 and 71 RELEASE records. On the
 React path, oxreact-dom releases detached nodes when V8 collects them, which never happened during these runs. Without
@@ -242,6 +290,8 @@ The comparison is shown to be sensitive by mutation (`tests/differential.rs`):
 - A wrong static attribute diverges at `mount`.
 - Replacing queued updaters with snapshot values diverges first at `queued-updaters`.
 - Index keys instead of item keys produce identical markup but an **identity** divergence.
+- Lowering `switch` without fall-through (each clause guarded by `m === i` instead of `m <= i`) changes 6 clauses
+  of the reducer and diverges first at `complete-all`.
 - Dropping the SET_STATE `DISABLED` records diverges at `mount` on element state.
 - Releasing children before their parent, or moving a node without removing it first, is rejected by the model. The
   native app's engine found both in the earlier prototype, which wrote releases bottom-up and moved list items with a
@@ -261,10 +311,13 @@ compares the two journals checkpoint by checkpoint, as above, including element 
 | `counter/script.json`: 17 clicks, unmount | 11 checkpoints | 60 | equal everywhere; each side wrote 317 SET_STATE and 23 FOCUS records |
 | `counter/keyboard.json`: Tab and Shift+Tab past a disabled button, Enter, Space, a focused button that disables itself (focus fixup), hover over a node the next update removes, mouse focus then keyboard, Tab past the end | 10 checkpoints | 43 | equal everywhere; each side wrote 126 SET_STATE and 18 FOCUS records |
 | `list/script.json`: filter, reorder, select, log, clear, unmount | 10 checkpoints | 44 | equal everywhere |
+| `reducer/script.json`: toggles, filters, a same-filter bailout, undo, two dispatches in one click, complete-all, reset, unmount | 14 checkpoints | 73, 7 of them boundary updates | equal everywhere |
+| `reducer/keyboard.json`: Enter on a filter, Space on a task the update removes, Tab after the removal, Shift+Tab | 7 checkpoints | 42, 1 boundary update | equal everywhere |
 
 The comparison is shown to be sensitive by a test that drops one Space press from the log React sees: it diverges at
 `space-disables-focused`. Before the removing steps were implemented natively, the app blurred a removed focused node
-with a FOCUS record where oxreact-dom clears it silently; the record counts showed it, and the controller now matches.
+with a FOCUS record where oxreact-dom clears it silently; the record counts showed it, and the controller now matches. A second test drops the reducer run's boundary updates from the log React sees: React
+then keeps hover on elements that moved away, and the comparison diverges on element state.
 
 ### Pixels against the V8 runtime
 
@@ -279,6 +332,12 @@ tolerance:
 | `counter/script.json` | 10 | 0 at every checkpoint |
 | `counter/keys.json` (keyboard script without hover) | 8 | 0 at every checkpoint (focus-visible outline, disabled styling) |
 | `list/script.json` | 9 | 0 at every checkpoint |
+| `reducer/script.json` | 13 | 0 at every checkpoint |
+| `reducer/keyboard.json` | 6 | 0 at every checkpoint |
+
+Before boundary updates were implemented, `reducer/script.json` failed at two checkpoints (3,081 and 4,531 differing
+pixels) and differed within tolerance at three others. The lists shrink and grow under the stationary pointer, the
+V8 host moved hover to the element now under it, and the native app kept it on the moved button.
 
 The fixtures' stylesheets have rules for `:hover`, `:active`, `:focus`, `:focus-visible`, `:disabled` and
 `:focus-within`, so the input states are visible.
@@ -321,6 +380,8 @@ binary built with `--no-default-features --features native`:
 | `counter` pack, VM-free (document, stylesheet, program) | 11,312 | — |
 | `counter` pack, React build of the same document | 191,552 | — |
 | `counter` program JSON in the pack | 7,871 | 1,403 |
+| `reducer` pack, VM-free (reducer round) | 16,104 | 3,964 |
+| `reducer` program JSON in the pack (schema 2) | 12,753 | 2,281 |
 
 - **Dependency graph** (`-e normal,build`): 423 crates, none of `v8`, `rquickjs*`, `oxc_*`, `oxreact-js`,
   `oxreact-compact`, `oxreact-host` or `oxreact-compiler`. The Oxreact crates are a11y, assets, canvas, compositor,
@@ -345,23 +406,54 @@ binary built with `--no-default-features --features native`:
 | Native app: paint and composite (no GPU raster) | 49.2 µs | 45.1 µs |
 | Native app: the whole hit-tested click (3 pointer messages, element lookup, frame) | 281.5 µs, 16 records | 298.1 µs, 22 records |
 
-Means from one run each; repeated runs on this machine varied by up to about 15%. The native click writes more
+Means from one run each; repeated runs on this machine varied by up to about 15%.
+
+The reducer round reran the omission check with `reducer` added (`--clicks 5000`, the app built with
+`--no-default-features --features native` in `release` and stripped: 33,233,704 bytes, 14,165,052 with gzip). It
+found no V8, QuickJS, React or react-dom, @oxreact/dom or oxc markers, 423 crates with none forbidden, and ran all
+three fixture scripts. The machine was shared with other builds during this run, so its figures are higher than the
+table above for the same work (`counter` `inc`: 325.5 µs per whole click, React 43.6 µs).
+
+| Per click, `reducer` `toggle-build` (two handlers: the toggle and its list item's) | 500 clicks | 5,000 clicks | 20,000 clicks |
+| --- | --- | --- | --- |
+| React 19 + react-dom + @oxreact/dom journal encoding (`bench-react.mjs`) | 57.8 µs | 44.7 µs, 5 records | 80.0 µs |
+| Compiled root (`runtimeUsPerClick`) | 32.2 µs | 44.7 µs | 112.3 µs |
+| Native app: the whole hit-tested click | 429.7 µs | 434.1 µs, 19 records | 498.8 µs |
+
+At 5,000 clicks the native app spent 17.3 µs validating and flushing, 223.0 µs on style and layout and 70.0 µs on
+paint per click. Each toggle appends to an undo history (`[...state.history, state.done]`), so both sides do work
+that grows with the number of clicks. The compiled root's grows faster: spreading an array of reference-counted
+values touches every element's count, and dropping the previous array touches them again, where V8 copies pointers. The native click writes more
 records than React's update alone because it also carries the hover, active and focus
 state that @oxreact/dom's controller writes on the React path. Layout dominates and belongs to the shared engine: the
 compiled root removes the JavaScript costs, not the rendering ones.
 
-**What this proves.** For these two eligible roots, the root's state, events, rendering and journal output need no
+**What this proves.** For these three eligible roots, the root's state, events, rendering and journal output need no
 JavaScript engine, no React or react-dom, no JavaScript DOM and no parser. These subsystems were previously required
 on this path. They are absent from the executables that run the root (the runner and the native app), by dependency
 graph, markers and load trace. The roadmap's question "does any app qualify for a VM-free build?" is answered **yes,
-for the two opted-in fixture apps**, and **no for every app in `apps/`**. The fixture apps' whole documents qualify,
+for the three opted-in fixture apps**, and **no for every app in `apps/`**. The fixture apps' whole documents qualify,
 and they run as native windows whose DOM, element state, focus and pixels match upstream React on Oxreact's V8 runtime
 at every checkpoint. No app in `apps/` is eligible; `apps/counter` stays on React.
+
+### Soundness holes closed in the reducer round
+
+Each came with a test that failed before the fix.
+
+- A lazy initializer with statements, `useState(() => { const x = 1; return 6; })`, lowered to `undefined`. It is now
+  a call to a pure function (`runtime.rs`, the semantics fixture).
+- A block `const` that shadows a module binding was resolved to the module binding before its declaration, in
+  render, in handlers and in `switch` clauses. JavaScript throws there; the compiler now reports
+  `temporal-dead-zone` (negatives `tdz-render`, `tdz-handler`, `switch-scope`).
+- An object literal with its own `toString` printed `[object Object]` in the runtime, where JavaScript calls it or
+  throws. Such keys are now refused by the compiler and by `Program::validate` (`object-key`, `to-string-key`).
+- Whitespace-only JSX text on one line, such as the space in `{a} {b}`, was doubled. The semantics differential found
+  it; `clean_jsx_text` now keeps one space.
 
 ## Proof limits
 
 - **Equivalence is differential, not formal.** The lowering rules follow React 19.0.0's reconciler and react-dom's
-  property handling. The evidence is two fixtures' traces plus unit tests, not a proof over all programs. React 18 was
+  property handling. The evidence is four fixtures' traces plus unit tests, not a proof over all programs. React 18 was
   not compared. Development builds were not compared either: StrictMode double rendering is unobservable in the DOM
   for the accepted subset, but unverified.
 - **Production assumption.** The entry's `StrictMode` is treated as having no DOM effect, which holds for production
@@ -386,8 +478,15 @@ at every checkpoint. No app in `apps/` is eligible; `apps/counter` stays on Reac
 - **Local build only.** The program travels as `/__oxreact_roots/program.json` in an ordinary pack.
   Its version belongs to the experiment. The regular React hosts cannot load it or transfer ownership
   to it. Installer and signed distribution support require a stable artifact contract.
-- **Only `useState`.** `useMemo`, `useContext` and child components remain reasons; nothing was added without a
-  differential proving it.
+- **Only `useState` and `useReducer`.** `useMemo`, `useContext` and child components remain reasons; nothing was
+  added without a differential proving it.
+- **The throw proof is conservative.** Each reducer is explored with an unknown state, so a `throw` guarded only by
+  state (for example `if (state.n < 0) throw …` when `n` never goes negative) is reachable to the proof and keeps the
+  root on React. Actions are known only as far as the handler builds them from constants; an action carrying state
+  makes its `type` unknown, and every clause, the `default` included, is explored. Other runtime faults (a member
+  of `null`, an array as a child) are not part of this proof; they remain run-time checks.
+- **JSX text whitespace** follows the JSX rule for spaces and tabs only. Other Unicode whitespace in JSX text was
+  not compared with TypeScript, esbuild or Babel.
 - **No size budget is claimed.** Size is not compared with M6 UIIR or M4 runtime variants. The hot-loop figures are
   single-machine means, not a benchmark suite.
 - **Not compared on Windows or macOS.** All evidence is from Linux, and the window was tested on Wayland only. The
