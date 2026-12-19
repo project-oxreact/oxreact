@@ -256,6 +256,7 @@ impl Resources {
                     self.lost_canvases.borrow_mut().insert(document.node(id));
                     return None;
                 }
+                crate::uploads::record(u64::from(w) * u64::from(h) * 4);
                 texture
             }
         };
@@ -692,6 +693,7 @@ impl Resources {
                 },
                 extent(width, height),
             );
+            crate::uploads::record(u64::from(bytes) * u64::from(height));
             return Ok(placement);
         }
         let slice = self.belt.allocate(
@@ -725,6 +727,7 @@ impl Resources {
             },
             extent(width, height),
         );
+        crate::uploads::record(u64::from(bytes) * u64::from(height));
         Ok(placement)
     }
 
@@ -1075,6 +1078,55 @@ mod tests {
         stream.extend(8.0f64.to_le_bytes());
         stream.extend(32.0f64.to_le_bytes());
         stream.into()
+    }
+
+    #[test]
+    fn upload_scope_counts_real_buffer_staged_and_direct_payloads_without_row_padding() {
+        if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let renderer = pollster::block_on(StaticRenderer::headless()).unwrap();
+        let device = renderer.device();
+        let queue = renderer.queue();
+        let mut resources = Resources::new(device);
+        let mut encoder = Some(device.create_command_encoder(&Default::default()));
+        let scope = crate::UploadScope::begin();
+        let _buffer = crate::uploads::buffer(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: &[7; 13],
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
+        // Padded source rows. The second bitmap exceeds the 1 MiB belt.
+        for (width, height, format) in [
+            (3, 2, BitmapFormat::R8Coverage),
+            (513, 512, BitmapFormat::Rgba8SrgbPremultiplied),
+        ] {
+            let stride = width * bytes_per_pixel(format) + 4;
+            let bitmap = Bitmap {
+                size: [width, height],
+                stride,
+                format,
+                pixels: vec![128; (stride * height) as usize].into(),
+            };
+            resources
+                .upload(device, queue, encoder.as_mut().unwrap(), &bitmap, None)
+                .unwrap();
+        }
+        resources.flush_uploads(queue, &mut encoder);
+        assert_eq!(
+            scope.finish(),
+            crate::UploadStats {
+                count: 3,
+                bytes: 13 + 6 + 513 * 512 * 4
+            }
+        );
+        assert_eq!(
+            crate::UploadScope::begin().finish(),
+            crate::UploadStats::default()
+        );
     }
 
     #[test]

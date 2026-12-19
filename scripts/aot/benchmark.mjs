@@ -612,6 +612,24 @@ export function formatSummaryMarkdown(report) {
         `  - candidate pan on-time: min=${wl.candidate.minDeadlineRatio}, median=${wl.candidate.medianDeadlineRatio}, misses=${wl.candidate.frameBudgetMissesTotal}`,
       );
     }
+    for (const role of ["baseline", "candidate"]) {
+      if (!wl[role]) continue;
+      const uploads = (label, metrics) => {
+        if (!metrics?.explicitCountersAvailable) {
+          lines.push(`  - ${role} ${label} GPU uploads unavailable`);
+          return;
+        }
+        lines.push(`  - ${role} ${label} GPU uploads across ${metrics.runs.length} runs and ${metrics.frameCount} frames — `
+          + `${metrics.uploadCountTotal} writes, ${metrics.uploadBytesTotal} B (p95 per frame `
+          + `${metrics.perFrameUploadCount.p95} writes, ${metrics.perFrameUploadBytes.p95} B)`);
+      };
+      if (key === "pan") uploads("pan", wl[role].gpuUploads);
+      if (key === "typing") {
+        for (const [target, stats] of Object.entries(wl[role].targets ?? {})) {
+          uploads(`typing ${target}`, stats.gpuUploads);
+        }
+      }
+    }
     if (wl.baseline?.targets?.excalidraw) {
       const t = wl.baseline.targets.excalidraw;
       lines.push(`  - baseline typing excalidraw: p50=${t.p50Ms} ms, p95=${t.p95Ms} ms, max=${t.maxMs} ms (n=${t.count})`);
@@ -626,6 +644,12 @@ export function formatSummaryMarkdown(report) {
     lines.push("## Blockers");
     for (const b of report.gates.blockers) lines.push(`- ${b}`);
     lines.push("");
+  }
+  if (report.workloads.pan || report.workloads.typing) {
+    lines.push("", "## GPU upload scope", "",
+      "Counts cover nonempty Oxreact buffer initializations and texture payloads from latch through presentation. "
+      + "Pan includes every frame attempt in the wheel window. Typing counts each distinct presented keydown frame once. "
+      + "Bytes exclude texture row padding, GPU-only copies, readbacks and Vello-internal writes. Physical bus traffic is unmeasured.");
   }
   if (report.gates.missingEvidence.length > 0) {
     lines.push("## Missing Evidence");

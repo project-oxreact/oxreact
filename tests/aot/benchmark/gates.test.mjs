@@ -6,18 +6,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { exitCodeForVerdict } from "../../../scripts/aot/benchmark.mjs";
+import { frameUploads, poolUploads } from "../../../scripts/aot/benchmark-uploads.mjs";
+import { exitCodeForVerdict, formatSummaryMarkdown } from "../../../scripts/aot/benchmark.mjs";
 import { evaluateGates, evaluateSizeComparison, ingestLedgers } from "../../../scripts/aot/benchmark-gates.mjs";
 
 const MIB = 1024 * 1024;
 const BASE_SHA = "a".repeat(64);
 const CAND_SHA = "b".repeat(64);
 
+function measuredUploads() {
+  const gpuUploads = frameUploads([
+    { gpuUploadCount: 1, gpuUploadBytes: 96 },
+    { gpuUploadCount: 0, gpuUploadBytes: 0 },
+  ]);
+  return poolUploads(Array.from({ length: 3 }, () => ({ valid: true, gpuUploads })));
+}
+
 function makePassingPairedReport() {
   return {
     schemaVersion: 1,
     mode: "paired",
     environment: {
+      git: { head: "abcd" },
       host: { platform: "linux", arch: "x64", platformId: "linux-x64", cpuWeight: 10000 },
       display: { adapter: "hardware", headless: false, lavapipe: false, panHz: 180, typingHz: 60 },
       excalidraw: { head: "a2ec2889", clean: true },
@@ -98,8 +108,8 @@ function makePassingPairedReport() {
       },
       pan: {
         status: "measured",
-        baseline: { valid: true, runCount: 3, minDeadlineRatio: 0.99, medianDeadlineRatio: 1.0, frameBudgetMissesTotal: 3 },
-        candidate: { valid: true, runCount: 3, minDeadlineRatio: 0.9867, medianDeadlineRatio: 0.9967, frameBudgetMissesTotal: 5 },
+        baseline: { valid: true, runCount: 3, gpuUploads: measuredUploads(), minDeadlineRatio: 0.99, medianDeadlineRatio: 1.0, frameBudgetMissesTotal: 3 },
+        candidate: { valid: true, runCount: 3, gpuUploads: measuredUploads(), minDeadlineRatio: 0.9867, medianDeadlineRatio: 0.9967, frameBudgetMissesTotal: 5 },
         paired: { deadlineRatio: { medianDiffPp: -0.33, ci95MedianDiff: [-0.007, 0.001] } },
         noise: { baseline: { status: "quiet" }, candidate: { status: "quiet" } },
         missingEvidence: [],
@@ -109,15 +119,15 @@ function makePassingPairedReport() {
         baseline: {
           valid: true,
           targets: {
-            excalidraw: { valid: true, count: 300, p50Ms: 25.0, p95Ms: 31.6, maxMs: 34.0 },
-            textarea: { valid: true, count: 300, p50Ms: 15.0, p95Ms: 15.6, maxMs: 17.0 },
+            excalidraw: { valid: true, runs: 3, gpuUploads: measuredUploads(), count: 300, p50Ms: 25.0, p95Ms: 31.6, maxMs: 34.0 },
+            textarea: { valid: true, runs: 3, gpuUploads: measuredUploads(), count: 300, p50Ms: 15.0, p95Ms: 15.6, maxMs: 17.0 },
           },
         },
         candidate: {
           valid: true,
           targets: {
-            excalidraw: { valid: true, count: 300, p50Ms: 25.2, p95Ms: 32.1, maxMs: 35.0 },
-            textarea: { valid: true, count: 300, p50Ms: 15.1, p95Ms: 15.8, maxMs: 17.5 },
+            excalidraw: { valid: true, runs: 3, gpuUploads: measuredUploads(), count: 300, p50Ms: 25.2, p95Ms: 32.1, maxMs: 35.0 },
+            textarea: { valid: true, runs: 3, gpuUploads: measuredUploads(), count: 300, p50Ms: 15.1, p95Ms: 15.8, maxMs: 17.5 },
           },
         },
         paired: {
@@ -142,6 +152,31 @@ test("evaluateGates passes a clean full-evidence paired report (cold memory over
   assert.equal(gates.size.met50PctRuntimeObjective, true);
   assert.equal(gates.size.wholeSmaller, true);
   assert.equal(gates.size.movedBytesDetected, false);
+});
+
+test("GPU upload evidence survives JSON and is revalidated for both roles and targets", () => {
+  const report = JSON.parse(JSON.stringify(makePassingPairedReport()));
+  const gates = evaluateGates(report);
+  const markdown = formatSummaryMarkdown({ ...report, gates });
+  assert.match(markdown, /baseline pan GPU uploads across 3 runs and 6 frames .*3 writes, 288 B/);
+  assert.match(markdown, /candidate typing textarea GPU uploads/);
+  assert.match(markdown, /Vello-internal/);
+  for (const mutate of [
+    (wl) => { delete wl.pan.baseline.gpuUploads; },
+    (wl) => { wl.pan.candidate.gpuUploads.uploadBytesTotal++; },
+    (wl) => { wl.pan.candidate.gpuUploads.runs.pop(); },
+    (wl) => { wl.pan.baseline.gpuUploads.runs[0][0][1] = -1; },
+    (wl) => { delete wl.typing.candidate.targets.textarea.gpuUploads; },
+    (wl) => { wl.typing.baseline.targets.excalidraw.gpuUploads.scope = "rendered"; },
+    (wl) => { wl.typing.candidate.targets.excalidraw.gpuUploads.perFrameUploadCount.n = 5; },
+  ]) {
+    const changed = structuredClone(report);
+    mutate(changed.workloads);
+    const result = evaluateGates(changed);
+    assert.equal(result.promotionAllowed, false);
+    assert.equal(result.verdict, "missing-evidence");
+    assert.ok(result.missingEvidence.some((gap) => gap.includes("GPU upload")));
+  }
 });
 
 test("evaluateGates fails on absolute budget regressions (startup, typing, pan, warm memory, 150 MiB size)", () => {

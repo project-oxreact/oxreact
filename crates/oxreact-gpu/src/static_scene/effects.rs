@@ -3,7 +3,6 @@
 use bytemuck::{Pod, Zeroable};
 use oxreact_paint::Filter;
 use oxreact_types::fragment::BlendMode;
-use wgpu::util::DeviceExt;
 
 use super::{
     Target,
@@ -180,11 +179,14 @@ impl Effects {
         over: bool,
         area: Option<PixelRect>,
     ) {
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("oxreact effect parameters"),
-            contents: bytemuck::bytes_of(&params),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform = crate::uploads::buffer(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("oxreact effect parameters"),
+                contents: bytemuck::bytes_of(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            },
+        );
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("oxreact effect inputs"),
             layout: &self.bindings,

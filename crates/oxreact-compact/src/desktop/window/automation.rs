@@ -189,12 +189,12 @@ impl Automation {
         tick: FrameTick,
         frame: &CommittedFrame,
         times: [Instant; 4],
+        uploads: Option<oxreact_gpu::UploadScope>,
         shown: bool,
         gpu: &StaticRenderer,
     ) {
-        if !self.recording() {
-            return;
-        }
+        let Some(uploads) = uploads else { return };
+        let uploads = uploads.finish();
         if self.recording.frames.len() >= LIMIT {
             self.recording.dropped += 1;
             return;
@@ -209,6 +209,7 @@ impl Automation {
         // presents retained content without rasterizing a new scene.
         let rendered = shown && (tiles.reused == 0 || tiles.shifted != 0 || tiles.rasterized != 0);
         self.recording.frames.push(json!({
+            "gpuUploadCount":uploads.count,"gpuUploadBytes":uploads.bytes,
             "sequence":tick.sequence,"epoch":tick.viewport.epoch,
             "vsyncNs":self.ns(tick.vsync),"deadlineNs":self.ns(tick.commit_deadline),
             "presentAtNs":self.ns(tick.present_at),"latchNs":self.ns(latch),"latchEndNs":self.ns(latched),

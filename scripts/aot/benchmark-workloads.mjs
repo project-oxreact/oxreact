@@ -24,6 +24,7 @@ import {
   round,
   summarizeDistribution,
 } from "./benchmark-stats.mjs";
+import { checkDriverUploads, frameUploads, poolUploads, typingUploads } from "./benchmark-uploads.mjs";
 import { assertRuntimeLaunch } from "./benchmark-variants.mjs";
 
 export const NESTED_HYPRLAND_SCRIPT = path.join(REPO_ROOT, "scripts/nested-hyprland.sh");
@@ -716,10 +717,6 @@ export async function runInterleavedStartup({
       peakProcessTreeRssMiB:
         typeof rssStats.median === "number" ? round(rssStats.median / (1024 * 1024), 1) : null,
       phaseMediansMs,
-      gpuUploadsProxy: {
-        firstResourceDrainAndLatchMedianMs: phaseMediansMs["first-resource-drain-and-latch"] ?? null,
-        firstRenderEncodeMedianMs: phaseMediansMs["first-render-encode"] ?? null,
-      },
     };
   };
 
@@ -1119,11 +1116,12 @@ export async function runInterleavedFirstInteraction({
  */
 export function extractFrameMetricsFromTimeline(timeline, driverSummary = null, { slots = 300, targetHz = 60 } = {}) {
   const missingEvidence = [];
-  if (!timeline || !Array.isArray(timeline.frames)) {
+  if (!Array.isArray(timeline?.frames) || !timeline.frames.every((f) => f && typeof f === "object")) {
     return {
       valid: false,
       invalidReasons: ["missing or malformed frame timeline JSON"],
-      missingEvidence: ["frame timeline recording unavailable"],
+      missingEvidence: ["frame timeline recording unavailable", "GPU upload evidence unavailable"],
+      gpuUploads: frameUploads([]),
     };
   }
 
@@ -1134,7 +1132,7 @@ export function extractFrameMetricsFromTimeline(timeline, driverSummary = null, 
   const active =
     typeof firstWheel === "number"
       ? timeline.frames.filter(
-          (frame) => frame.vsyncNs >= firstWheel && frame.vsyncNs < firstWheel + slots * periodNs,
+          (frame) => frame.vsyncNs >= firstWheel && frame.vsyncNs < firstWheel + slots * periodMs * 1e6,
         )
       : timeline.frames;
 
@@ -1174,27 +1172,11 @@ export function extractFrameMetricsFromTimeline(timeline, driverSummary = null, 
     submitInterval: summarizeDistribution(submitIntervalsMs, { digits: 3 }),
   };
 
-  // GPU upload telemetry: ingest explicit counters if runtime emits them; otherwise
-  // report observable proxies separately and document the telemetry gap truthfully.
-  const explicitCounts = active
-    .map((f) => f.gpuUploadCount ?? f.gpuUploads?.count ?? null)
-    .filter((v) => typeof v === "number" && Number.isFinite(v));
-  const explicitBytes = active
-    .map((f) => f.gpuUploadBytes ?? f.gpuUploads?.bytes ?? null)
-    .filter((v) => typeof v === "number" && Number.isFinite(v));
-  const hasExplicitUploads = explicitCounts.length > 0 || explicitBytes.length > 0;
-  if (!hasExplicitUploads) {
-    missingEvidence.push(
-      "runtime OXREACT_FRAME_TIMELINE does not emit explicit per-frame GPU upload count/bytes counters (only rendered-frame proxy is recorded)",
-    );
-  }
-
+  const uploads = checkDriverUploads(frameUploads(active, timeline.dropped), driverSummary?.gpuUploads);
+  if (!uploads.explicitCountersAvailable) missingEvidence.push(uploads.reason);
   const gpuUploads = {
-    explicitCountersAvailable: hasExplicitUploads,
-    uploadCountTotal: explicitCounts.length > 0 ? explicitCounts.reduce((a, b) => a + b, 0) : null,
-    uploadBytesTotal: explicitBytes.length > 0 ? explicitBytes.reduce((a, b) => a + b, 0) : null,
-    perFrameUploadCount: explicitCounts.length > 0 ? summarizeDistribution(explicitCounts, { digits: 2 }) : null,
-    perFrameUploadBytes: explicitBytes.length > 0 ? summarizeDistribution(explicitBytes, { digits: 0 }) : null,
+    ...uploads,
+    // Activity diagnostics only. Never fill upload counters from these.
     proxies: {
       renderedFrames: active.filter((f) => f.rendered === true).length,
       submittedFrames: submitted.length,
@@ -1628,9 +1610,12 @@ export async function runInterleavedPan({
       );
       const timeline = fs.existsSync(timelinePath) ? JSON.parse(fs.readFileSync(timelinePath, "utf8")) : null;
       const extracted = extractFrameMetricsFromTimeline(timeline, summary, {
-        targetHz: timeline?.targetHz ?? panHz,
+        // The nested display runs at 180 Hz by default. The driver's
+        // 300 wheel slots span five seconds at its own 60 Hz cadence.
+        slots: summary.slots ?? 300,
+        targetHz: summary.targetHz ?? timeline?.targetHz ?? 60,
       });
-      for (const gap of extracted.missingEvidence ?? []) timelineMissingEvidence.add(gap);
+      for (const gap of extracted.missingEvidence) timelineMissingEvidence.add(`${step.role} run ${step.pair}: ${gap}`);
       rec = {
         executionIndex: i + 1,
         pair: step.pair,
@@ -1709,7 +1694,7 @@ export async function runInterleavedPan({
         submit: stageMed("submit", "p95"),
         submitInterval: stageMed("submitInterval", "p95"),
       },
-      gpuUploads: valid[0]?.gpuUploads ?? null,
+      gpuUploads: poolUploads(samples),
     };
   };
 
@@ -1852,7 +1837,7 @@ export async function runInterleavedTyping({
 
       let rec;
       try {
-        const { summary } = await driverRunner(cmd, {
+        const { summary, timelinePath } = await driverRunner(cmd, {
           runDir,
           hz: typingHz,
           timeoutMs,
@@ -1861,6 +1846,12 @@ export async function runInterleavedTyping({
         });
         const unsupportedReason = classifyControlSupportError((summary.invalidReasons ?? []).join("\n"));
         if (unsupportedReason) unsupportedRoles.set(step.role, unsupportedReason);
+        const timeline = timelinePath && fs.existsSync(timelinePath)
+          ? JSON.parse(fs.readFileSync(timelinePath, "utf8")) : null;
+        const gpuUploads = checkDriverUploads(typingUploads(timeline, summary.count), summary.gpuUploads);
+        if (!gpuUploads.explicitCountersAvailable) {
+          missingEvidence.push(`${target} ${step.role} run ${step.pair}: ${gpuUploads.reason}`);
+        }
         const p99Ms = round(percentileNearestRank(summary.latenciesMs ?? [], 0.99), 1);
         rec = {
           executionIndex: executionLog.length + 1,
@@ -1869,6 +1860,8 @@ export async function runInterleavedTyping({
           slot: step.slot,
           role: step.role,
           ...summary,
+          timelinePath,
+          gpuUploads,
           p99Ms,
           unsupportedControl: Boolean(unsupportedReason),
           unsupportedReason,
@@ -1926,6 +1919,7 @@ export async function runInterleavedTyping({
         round(median(validRuns.map((r) => r.stages?.[stageName]?.p95Ms)), 1);
       targets[target] = {
         runs: targetRuns.length,
+        gpuUploads: poolUploads(targetRuns),
         validRuns: validRuns.length,
         valid,
         unsupportedControl: targetRuns.some((r) => r.unsupportedControl),

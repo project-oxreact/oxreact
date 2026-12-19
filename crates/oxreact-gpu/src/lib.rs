@@ -7,6 +7,7 @@ mod primitives;
 mod selection;
 mod startup;
 mod static_scene;
+mod uploads;
 mod window;
 
 use std::{sync::mpsc, time::Duration};
@@ -21,6 +22,7 @@ pub use selection::{
 };
 pub use startup::StartupSpan;
 pub use static_scene::{CanvasPixels, StaticRenderer, TileStats, Trim};
+pub use uploads::{UploadScope, UploadStats};
 pub use window::{
     SharedWindowRenderer, StaticWindowRenderer, WindowGraphics, WindowRenderer, WindowSurface,
 };

@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { typingUploads } from "../../../scripts/aot/benchmark-uploads.mjs";
 import { OxreactDriver, keyToCode } from "../../compat/src/oxreact-driver.mjs";
 import { NativeExcalidraw } from "./flow/drivers.mjs";
 import { TYPING_HOLD_MS, summarizeTypingRun, typingSchedule, typingText } from "./typing.mjs";
@@ -127,6 +128,7 @@ const run = summarizeTypingRun(timeline, { typed: text, finalText });
 const summary = {
   target,
   ...run,
+  gpuUploads: typingUploads(timeline, run.keys),
   valid: run.valid && reasons.length === 0,
   invalidReasons: [...reasons, ...run.invalidReasons],
   loadStart,

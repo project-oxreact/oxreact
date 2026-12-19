@@ -10,6 +10,7 @@ import { elementTypes, waitForScene } from "../../../../../tests/excalidraw/src/
 import { fixturesDir } from "../../../../../tests/excalidraw/src/fixtures.mjs";
 import { thousandElements } from "../../../../../tests/excalidraw/src/measure.mjs";
 import { summarizeTypingRun } from "../../../../../tests/excalidraw/src/typing.mjs";
+import { typingUploads } from "../../../../../scripts/aot/benchmark-uploads.mjs";
 import { extractFrameMetricsFromTimeline } from "../../../../../scripts/aot/benchmark-workloads.mjs";
 
 const binaryPath = path.resolve(process.argv[2]);
@@ -35,7 +36,18 @@ async function exercise(name, action) {
   const data = JSON.parse(fs.readFileSync(timeline, "utf8"));
   assert.equal(data.dropped, 0);
   assert.ok(data.adapter);
+  for (const frame of data.frames) {
+    assert.ok(Number.isSafeInteger(frame.gpuUploadCount) && frame.gpuUploadCount >= 0);
+    assert.ok(Number.isSafeInteger(frame.gpuUploadBytes) && frame.gpuUploadBytes >= frame.gpuUploadCount);
+    if (!frame.gpuUploadCount) assert.equal(frame.gpuUploadBytes, 0);
+  }
   return data;
+}
+
+function verifyUploads(name, metrics) {
+  assert.ok(metrics.explicitCountersAvailable, metrics.reason);
+  assert.ok(metrics.uploadCountTotal > 0 && metrics.uploadBytesTotal >= metrics.uploadCountTotal);
+  console.log(name, metrics.frameCount, "frames", metrics.uploadCountTotal, "writes", metrics.uploadBytesTotal, "bytes");
 }
 
 const typed = "quick test";
@@ -54,6 +66,7 @@ const typing = await exercise("typing", async (app) => {
 });
 const summary = summarizeTypingRun(typing, { typed, finalText });
 assert.ok(summary.valid, summary.invalidReasons.join(", "));
+verifyUploads("typing", typingUploads(typing, summary.count));
 console.log("Excalidraw typed and attributed", summary.keys, "keys");
 
 const deltas = [38, 38, -38, 38, 38, 38];
@@ -88,5 +101,7 @@ const pan = await exercise("pan", async (app) => {
   await app.driver.screenshot(path.join(workDir, "panned.png"));
 });
 assert.equal(pan.wheelNs.length, deltas.length);
-assert.ok(extractFrameMetricsFromTimeline(pan).valid);
+const measured = extractFrameMetricsFromTimeline(pan);
+assert.ok(measured.valid);
+verifyUploads("pan", measured.gpuUploads);
 console.log("Excalidraw 1,000 elements, trusted wheel events", deltas.length, "on", pan.adapter);

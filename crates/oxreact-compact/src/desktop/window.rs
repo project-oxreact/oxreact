@@ -516,6 +516,11 @@ impl Native {
         #[cfg(all(feature = "developer-tools", target_os = "linux"))]
         self.automation.inputs(frame.samples);
         #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        let uploads = self
+            .automation
+            .recording()
+            .then(oxreact_gpu::UploadScope::begin);
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
         let latch = Instant::now();
         let span = self
             .first
@@ -572,6 +577,7 @@ impl Native {
                 frame.tick,
                 committed,
                 [latch, latched, encoded, submitted],
+                uploads,
                 shown,
                 self.gpu.renderer_mut(),
             );
