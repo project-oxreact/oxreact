@@ -102,7 +102,12 @@ fn const_bindings_fold_after_initialization_in_the_same_function() {
         { f(A + 1); }
         export { A };
     ";
-    let got = module_folds(source);
+    // Semantics 1: only references in the declaring function fold.
+    let minimal = Options {
+        passes: Passes::minimal(),
+        ..Options::default()
+    };
+    let got = folds(source, &minimal);
     assert_eq!(
         got,
         pairs(&[
@@ -113,7 +118,7 @@ fn const_bindings_fold_after_initialization_in_the_same_function() {
             ("A + 1", "7")
         ])
     );
-    let report = analyze_with(source, &Options::default());
+    let report = analyze_with(source, &minimal);
     let reasons = &report.dynamic.reasons;
     assert_eq!(reasons.get("binding-capture"), Some(&2), "{reasons:?}");
     let a = report.bindings.iter().find(|b| b.name == "A").unwrap();
@@ -122,6 +127,25 @@ fn const_bindings_fold_after_initialization_in_the_same_function() {
         (a.value, a.refs, a.folded_refs, a.reason),
         ("primitive", 5, 3, None)
     );
+    // Default passes: the hoisted `g` cannot run before `A` (nothing
+    // before it calls anything and the module imports nothing), and `h`
+    // is created after `B`.
+    let got = module_folds(source);
+    assert_eq!(
+        got,
+        pairs(&[
+            ("A * 7", "42"),
+            ("A", "6"),
+            ("B", "42"),
+            ("`${B}!`", "\"42!\""),
+            ("A", "6"),
+            ("B", "42"),
+            ("A + 1", "7")
+        ])
+    );
+    let a = analyze_with(source, &Options::default());
+    let a = a.bindings.iter().find(|b| b.name == "A").unwrap();
+    assert_eq!((a.refs, a.folded_refs), (5, 4));
 }
 
 #[test]
@@ -142,15 +166,35 @@ fn temporal_dead_zone_and_switch_scope_stay_dynamic() {
 }
 
 #[test]
-fn names_declared_twice_written_or_dynamically_scoped_never_fold() {
-    let shadowed = "const N = 1; function f(N) { return N; } g(N + 1);";
-    assert!(module_folds(shadowed).is_empty());
+fn references_resolve_to_their_binding_and_ambiguity_never_folds() {
+    // The parameter is another binding: the outer constant still folds.
+    let shadowed = "const N = 1; function f(N) { return N + 0; } g(N + 1);";
+    assert_eq!(module_folds(shadowed), pairs(&[("N + 1", "2")]));
     let undefined_param =
-        "function f(undefined) { return undefined; } g(typeof undefined, NaN + 1);";
-    // `NaN` is declared nowhere: only `undefined` is shadowed.
+        "function f(undefined) { return typeof undefined; } g(typeof undefined, NaN + 1);";
+    // `typeof undefined` is a literal idiom, counted as trivial.
     assert_eq!(
         module_folds(undefined_param),
         pairs(&[("NaN + 1", "(0/0)")])
+    );
+    assert_eq!(
+        analyze_with(undefined_param, &Options::default()).trivial,
+        1
+    );
+    // Block functions are also bound in the function scope (Annex B): the
+    // outer constant may be either binding, so it never folds.
+    let annex = "const K = 1; function h() { { function K() {} } return typeof K; } g(K + 1);";
+    assert!(folds(annex, &script()).is_empty());
+    assert!(module_folds(annex).is_empty());
+    let duplicate = "function h() { var x = 1; function x() {} return x + 1; } g(h());";
+    assert!(module_folds(duplicate).is_empty());
+    let arguments = "function h() { let arguments = 1; return arguments + 1; }";
+    assert!(folds(arguments, &script()).is_empty());
+    // A parameter default cannot see the body's declarations.
+    let params = "const D = 2; function h(a = D * 3) { const D = 5; return a + D; } g(h());";
+    assert_eq!(
+        folds(params, &script()),
+        pairs(&[("D * 3", "6"), ("D", "5")])
     );
     let written = "const W = 1; try { W = 2 } catch {} g(W + 1);";
     assert!(module_folds(written).is_empty());
@@ -496,7 +540,8 @@ fn literal_value(literal: &str) -> Json {
     assert!(parsed.diagnostics.errors().next().is_none(), "{literal}");
     let facts = collect::Facts::default();
     let budget = Budget::default();
-    let mut pass = Eval::new(&source, &budget, &facts);
+    let passes = Passes::default();
+    let mut pass = Eval::new(&source, &budget, &facts, &passes);
     let oxc_ast::ast::Statement::VariableDeclaration(decl) = &parsed.program.body[0] else {
         panic!()
     };

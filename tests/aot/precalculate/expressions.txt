@@ -208,9 +208,9 @@ keep	throws	(void 0).x
 keep	throws	"a" in "abc"
 keep	allocation	(function () {}).name
 keep	allocation	/a/.source
-keep	allocation	({ __proto__: null }).a
+keep	prototype-dependent	({ __proto__: null }).a
 keep	allocation	({ get a() { return 1; } }).a
-keep	allocation	[1, , 3][1]
+keep	prototype-dependent	[1, , 3][1]
 keep	this	this.x
 keep	assignment	(y = 1)
 keep	update	z++

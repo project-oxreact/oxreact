@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! M5 precalculation: bounded partial evaluation of pure, closed expressions
-//! in final build output.
+//! M5 precalculation: bounded partial evaluation of final build output.
 //!
 //! The analysis parses one JavaScript source with oxc and interprets its AST
 //! abstractly. It never runs the program, never reads the build machine's
@@ -8,6 +7,13 @@
 //! reported only when evaluating the expression at runtime must produce the
 //! same primitive, with no effect and no exception, on every conforming
 //! engine. Everything else stays dynamic, with the leaf reason recorded.
+//!
+//! Beyond closed expressions the evaluator follows `let`, `var` and
+//! parameters that no other function can touch, merges branches, runs
+//! loops with known bounds abstractly, reads partially known object
+//! tables and folds module constants inside functions that cannot run
+//! before the constant is initialized. A guarded specialization pass can
+//! duplicate a function body for a parameter value seen at its call sites.
 //!
 //! [`analyze`] is report-only and is what the planner calls. [`rewrite`] is
 //! experimental and refuses to run unless [`RewriteMode::Experimental`] is
@@ -17,6 +23,8 @@ mod collect;
 mod eval;
 mod value;
 
+#[cfg(test)]
+mod partial_tests;
 #[cfg(test)]
 mod tests;
 
@@ -30,12 +38,12 @@ use serde::Serialize;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
-use eval::{Eval, RawFold};
+use eval::{Eval, RawBranch, RawFold, Removal};
 use value::Value;
 
-pub const SCHEMA: &str = "oxreact.precalculate/1";
+pub const SCHEMA: &str = "oxreact.precalculate/2";
 /// Bump when a change can alter which folds are proven; it keys caches.
-pub const SEMANTICS_VERSION: u32 = 1;
+pub const SEMANTICS_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SourceKind {
@@ -53,6 +61,68 @@ pub enum RewriteMode {
     Experimental,
 }
 
+/// How rewritten text is laid out.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Layout {
+    /// Shortest text: edits may change offsets after them.
+    #[default]
+    Compact,
+    /// Every byte offset, line and column stays where it was, so existing
+    /// source maps and stack positions remain valid. Edits that cannot
+    /// keep positions are reported with `keep: "position-layout"`.
+    Preserve,
+}
+
+/// Analyses and transformations. The analyses only find more folds; the
+/// two structural transformations change more than literals and are off
+/// unless requested.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Passes {
+    /// Follow `let`, `var` and parameters through control flow, merging
+    /// branches.
+    pub locals: bool,
+    /// Run `for`, `while` and `do-while` loops abstractly within budget.
+    pub loops: bool,
+    /// Fold `const` reads in closures that cannot run before the
+    /// declaration is initialized.
+    pub captures: bool,
+    /// Objects and arrays with some unknown slots or effects.
+    pub partial_tables: bool,
+    /// Rewrite: remove the dead branch of an `if` with a known, pure test.
+    pub branches: bool,
+    /// Rewrite: guarded function variants for a frequent literal argument.
+    pub specialize: bool,
+}
+
+impl Default for Passes {
+    fn default() -> Self {
+        Self {
+            locals: true,
+            loops: true,
+            captures: true,
+            partial_tables: true,
+            branches: false,
+            specialize: false,
+        }
+    }
+}
+
+impl Passes {
+    /// Closed primitive expressions and same-function constants only: the
+    /// semantics-1 analysis.
+    pub fn minimal() -> Self {
+        Self {
+            locals: false,
+            loops: false,
+            captures: false,
+            partial_tables: false,
+            branches: false,
+            specialize: false,
+        }
+    }
+}
+
 /// Limits for one source. Every limit is counted, not timed, so a build is
 /// reproducible on any machine. Exhaustion keeps the original code and is
 /// reported; it never freezes a partial result.
@@ -60,15 +130,27 @@ pub enum RewriteMode {
 #[serde(rename_all = "camelCase")]
 pub struct Budget {
     pub max_source_bytes: usize,
-    /// Nesting of analyzed expressions; deeper code stays dynamic.
+    /// Nesting of analyzed expressions and of statement lists; deeper code
+    /// stays dynamic.
     pub max_depth: u32,
     /// Expression nodes analyzed per source.
     pub max_nodes: u64,
     /// UTF-16 length of a computed string.
     pub max_string_units: usize,
     pub max_folds: usize,
-    /// Total bytes a rewrite may add over the original (net growth).
+    /// Total bytes the fold rewrites may add over the original (net growth).
     pub max_growth_bytes: usize,
+    /// Iterations one loop may be run abstractly.
+    pub max_loop_iterations: u32,
+    /// Expression nodes evaluated while running loops, per source.
+    pub max_unroll_steps: u64,
+    /// Functions analyzed for a guarded variant, per source.
+    pub max_specializations: usize,
+    /// Bytes all applied variants may add (guards plus duplicated bodies).
+    /// Zero discards every variant: none has a measured benefit by default.
+    pub max_specialization_bytes: usize,
+    /// Call sites that must pass the same literal before a variant is tried.
+    pub specialization_min_calls: u32,
 }
 
 impl Default for Budget {
@@ -80,6 +162,11 @@ impl Default for Budget {
             max_string_units: 1024,
             max_folds: 100_000,
             max_growth_bytes: 0,
+            max_loop_iterations: 1024,
+            max_unroll_steps: 1_000_000,
+            max_specializations: 16,
+            max_specialization_bytes: 0,
+            specialization_min_calls: 2,
         }
     }
 }
@@ -89,6 +176,8 @@ pub struct Options {
     pub source_type: SourceKind,
     pub budget: Budget,
     pub rewrite: RewriteMode,
+    pub passes: Passes,
+    pub layout: Layout,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -126,10 +215,17 @@ pub struct Fold {
 #[serde(rename_all = "camelCase")]
 pub struct Branch {
     pub start: u32,
+    pub end: u32,
     pub line: usize,
     pub column: usize,
     pub kind: &'static str,
     pub taken: &'static str,
+    /// The dead branch is removed by the rewrite.
+    pub rewritable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<&'static str>,
+    /// Source bytes the removal deletes (before any padding).
+    pub removed_bytes: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -143,6 +239,44 @@ pub struct Binding {
     pub folded_refs: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Loop {
+    pub start: u32,
+    pub line: usize,
+    pub column: usize,
+    pub kind: &'static str,
+    /// `unrolled`: every iteration ran abstractly to a known exit.
+    /// `widened`: every value the loop writes was forgotten.
+    pub verdict: &'static str,
+    pub iterations: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Specialization {
+    pub start: u32,
+    pub line: usize,
+    pub column: usize,
+    pub name: String,
+    pub param: String,
+    pub index: u32,
+    /// The guarded value, as source text.
+    pub literal: String,
+    /// Call sites passing that literal.
+    pub calls: u32,
+    /// Folds and dead branches only the variant proves.
+    pub benefit: u32,
+    pub applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    pub guard_bytes: usize,
+    pub duplicate_bytes: usize,
+    pub fallback_bytes: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -165,9 +299,25 @@ pub struct Dynamic {
     pub samples: Vec<Sample>,
 }
 
-/// Every byte a rewrite would add or remove. Guards, duplicate functions and
-/// fallback code are listed so the accounting is complete: this pass emits
-/// none of them.
+/// What the flow analysis followed.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Flow {
+    /// Names followed through control flow.
+    pub tracked: u64,
+    /// Why other `let`, `var` and parameter names were not.
+    pub rejected: BTreeMap<&'static str, u64>,
+    pub loops_unrolled: u64,
+    pub loops_widened: u64,
+    /// Expression nodes evaluated while running loops.
+    pub unroll_steps: u64,
+    /// Precision bounds reached (`loop-iterations`, `unroll-steps`,
+    /// `specializations`). Unlike `budgetExhausted`, all code was analyzed.
+    pub limits: Vec<&'static str>,
+}
+
+/// Every byte a rewrite would add or remove, including guards, duplicated
+/// function bodies and the generic fallback kept for guard failures.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bytes {
@@ -176,6 +326,9 @@ pub struct Bytes {
     pub folded_literals: usize,
     pub rewritable_original: usize,
     pub rewritable_literals: usize,
+    /// Dead-branch bytes the rewrite deletes.
+    pub branch_removed: usize,
+    /// Exact length change of the rewrite: `output - source`.
     pub rewrite_delta: i64,
     pub constant_pool: usize,
     pub guards: usize,
@@ -191,6 +344,8 @@ pub struct Report {
     pub semantics: u32,
     pub mode: &'static str,
     pub source_type: &'static str,
+    pub layout: &'static str,
+    pub passes: Passes,
     pub parsed: bool,
     pub parse_errors: usize,
     pub source_digest: String,
@@ -203,16 +358,33 @@ pub struct Report {
     pub trivial: u64,
     pub branches: Vec<Branch>,
     pub bindings: Vec<Binding>,
+    pub loops: Vec<Loop>,
+    pub specializations: Vec<Specialization>,
+    pub flow: Flow,
     pub dynamic: Dynamic,
     pub bytes: Bytes,
     /// sha256 of this report serialized with an empty digest.
     pub digest: String,
 }
 
+/// One replacement in the rewritten source.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Edit {
+    pub start: u32,
+    pub end: u32,
+    /// `fold`, `branch` or `specialization`.
+    pub kind: &'static str,
+    pub text: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Rewritten {
     pub source: String,
+    /// Folds, removed branches and variants applied.
     pub applied: usize,
+    /// The edits, sorted and non-overlapping, as applied to the source.
+    pub edits: Vec<Edit>,
     pub report: Report,
 }
 
@@ -224,7 +396,7 @@ fn effect(reason: &str) -> &'static str {
         "assignment" | "update" | "delete" => "write",
         "await" | "yield" => "schedule",
         "global-read" | "this" | "import-meta" | "new-target" | "dynamic-scope" => "environment",
-        "allocation" => "allocation",
+        "allocation" | "accessor" => "allocation",
         "throws" => "exception",
         "budget-depth" | "budget-string" => "budget",
         r if r.starts_with("binding-")
@@ -237,6 +409,10 @@ fn effect(reason: &str) -> &'static str {
                     | "switch-scope"
                     | "loop-head"
                     | "declaration-context"
+                    | "global-binding"
+                    | "arguments-alias"
+                    | "table-slot"
+                    | "table-open"
             ) =>
         {
             "read"
@@ -294,8 +470,103 @@ fn constant_value(v: &Value) -> (Json, Option<String>) {
     }
 }
 
-/// The analysis plus the replacements a rewrite would apply.
-fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
+/// `text` padded to the length of `original` without moving any later
+/// byte, line or column, or `None` when that is impossible. Line breaks of
+/// the original stay where they were. Moving the replacement across a
+/// newline after `return` can trigger automatic semicolon insertion.
+fn preserve(original: &str, text: &str) -> Option<String> {
+    if !original.is_ascii() || !text.is_ascii() || text.contains(['\n', '\r']) {
+        return None;
+    }
+    let bytes = original.as_bytes();
+    if original.get(..text.len())?.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut out: Vec<u8> = bytes
+        .iter()
+        .map(|&b| if b == b'\n' || b == b'\r' { b } else { b' ' })
+        .collect();
+    out[..text.len()].copy_from_slice(text.as_bytes());
+    String::from_utf8(out).ok()
+}
+
+/// Apply sorted, non-overlapping edits to `source[range]`.
+fn apply(source: &str, range: (u32, u32), edits: &[Edit]) -> String {
+    let mut out = String::with_capacity((range.1 - range.0) as usize);
+    let mut at = range.0 as usize;
+    for e in edits {
+        out.push_str(&source[at..e.start as usize]);
+        out.push_str(&e.text);
+        at = e.end as usize;
+    }
+    out.push_str(&source[at..range.1 as usize]);
+    out
+}
+
+/// Drop edits that overlap an earlier-starting or enclosing edit.
+fn disjoint(mut edits: Vec<Edit>) -> Vec<Edit> {
+    edits.sort_by_key(|e| (e.start, std::cmp::Reverse(e.end)));
+    let mut last_end = 0;
+    edits.retain(|e| {
+        let keep = e.start >= last_end;
+        if keep {
+            last_end = e.end;
+        }
+        keep
+    });
+    edits
+}
+
+/// The edits that remove a dead `if` branch, or why there are none.
+fn branch_edits(
+    source: &str,
+    b: &RawBranch,
+    removal: Removal,
+    layout: Layout,
+) -> Result<Vec<Edit>, &'static str> {
+    let whole = (b.span.start, b.span.end);
+    let edit = |start: u32, end: u32, text: String| Edit {
+        start,
+        end,
+        kind: "branch",
+        text,
+    };
+    let region = |start: u32, end: u32| &source[start as usize..end as usize];
+    let Some(kept) = removal.kept else {
+        // Nothing remains: an empty statement keeps the grammar slot and
+        // ends any directive prologue as the `if` did.
+        let text = match layout {
+            Layout::Compact => ";".to_owned(),
+            Layout::Preserve => preserve(region(whole.0, whole.1), ";").ok_or("position-layout")?,
+        };
+        return Ok(vec![edit(whole.0, whole.1, text)]);
+    };
+    // In a list, `;` keeps the kept statement from continuing the previous
+    // line and from becoming a directive. As a sub-statement nothing
+    // precedes it but `)`, `else`, `do` or a label.
+    let prefix = if removal.list { ";" } else { "" };
+    let suffix = if removal.terminated || kept.end == whole.1 {
+        ""
+    } else {
+        ";"
+    };
+    let mut edits = Vec::new();
+    for (start, end, text) in [(whole.0, kept.start, prefix), (kept.end, whole.1, suffix)] {
+        if start == end {
+            continue;
+        }
+        let text = match layout {
+            Layout::Compact => text.to_owned(),
+            Layout::Preserve => preserve(region(start, end), text).ok_or("position-layout")?,
+        };
+        edits.push(edit(start, end, text));
+    }
+    Ok(edits)
+}
+
+/// The analysis plus the edits a rewrite would apply.
+#[allow(clippy::too_many_lines)]
+fn run(source: &str, options: &Options) -> (Report, Vec<Edit>) {
     let (syntax, type_name) = source_type(options.source_type);
     let budget = options.budget.clone();
     let mut report = Report {
@@ -307,6 +578,11 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
             "report"
         },
         source_type: type_name,
+        layout: match options.layout {
+            Layout::Compact => "compact",
+            Layout::Preserve => "preserve",
+        },
+        passes: options.passes.clone(),
         parsed: false,
         parse_errors: 0,
         source_digest: digest(source.as_bytes()),
@@ -318,6 +594,9 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
         trivial: 0,
         branches: Vec::new(),
         bindings: Vec::new(),
+        loops: Vec::new(),
+        specializations: Vec::new(),
+        flow: Flow::default(),
         dynamic: Dynamic::default(),
         bytes: Bytes {
             source: source.len(),
@@ -325,11 +604,10 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
         },
         digest: String::new(),
     };
-    let mut plan = Vec::new();
     if source.len() > budget.max_source_bytes || u32::try_from(source.len()).is_err() {
         report.budget_exhausted.push("source");
         finish(&mut report);
-        return (report, plan);
+        return (report, Vec::new());
     }
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, source, syntax).parse();
@@ -338,14 +616,14 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
     // the program an engine would run.
     if parsed.fatal_error || report.parse_errors > 0 {
         finish(&mut report);
-        return (report, plan);
+        return (report, Vec::new());
     }
     report.parsed = true;
 
     let mut collect = collect::Collect::default();
     collect.visit_program(&parsed.program);
     let facts = collect.facts;
-    let mut pass = Eval::new(source, &budget, &facts);
+    let mut pass = Eval::new(source, &budget, &facts, &options.passes);
     pass.visit_program(&parsed.program);
 
     let lines = Lines::new(source);
@@ -354,10 +632,26 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
     report.budget_exhausted = pass.exhausted.clone();
     report.budget_exhausted.sort_unstable();
 
+    for info in &facts.bindings {
+        if info.local.is_none() && info.local_rejected.is_none() {
+            continue;
+        }
+        if info.tracked && options.passes.locals {
+            report.flow.tracked += 1;
+        } else if let Some(why) = info
+            .local_rejected
+            .or((!options.passes.locals).then_some("pass-disabled"))
+        {
+            *report.flow.rejected.entry(why).or_default() += 1;
+        }
+    }
+    report.flow.unroll_steps = pass.steps;
+    report.flow.limits = pass.limits.clone();
+    report.flow.limits.sort_unstable();
+
+    // Folds, then structural edits that may contain or delete them.
     let mut folds = std::mem::take(&mut pass.folds);
     folds.sort_by_key(|f| (f.span.start, f.span.end));
-    // Overlap cannot happen by construction; drop any rather than emit a
-    // nested rewrite.
     let mut last_end = 0;
     folds.retain(|f| {
         let keep = f.span.start >= last_end;
@@ -365,9 +659,43 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
         keep
     });
 
+    let mut branches = std::mem::take(&mut pass.branches);
+    branches.sort_by_key(|b| (b.span.start, b.span.end));
+    // Branch removals first: a fold inside a deleted region disappears.
+    let mut branch_plan: Vec<(usize, Vec<Edit>)> = Vec::new();
+    let mut branch_keep: Vec<Option<&'static str>> = Vec::with_capacity(branches.len());
+    let mut covered_until = 0;
+    for (i, b) in branches.iter().enumerate() {
+        let verdict = match b.removal {
+            Err(why) => Err(why),
+            Ok(_) if !options.passes.branches => Err("pass-disabled"),
+            Ok(_) if b.span.start < covered_until => Err("nested"),
+            Ok(removal) => branch_edits(source, b, removal, options.layout),
+        };
+        match verdict {
+            Ok(edits) => {
+                covered_until = b.span.end;
+                branch_plan.push((i, edits));
+                branch_keep.push(None);
+            }
+            Err(why) => branch_keep.push(Some(why)),
+        }
+    }
+    // A removal nested in another removal's deleted region is moot; one in
+    // the kept statement stays.
+    let deleted: Vec<(u32, u32)> = branch_plan
+        .iter()
+        .flat_map(|(_, edits)| edits.iter().map(|e| (e.start, e.end)))
+        .collect();
+    let in_deleted = |start: u32, end: u32| {
+        let i = deleted.partition_point(|&(s, _)| s <= start);
+        i > 0 && end <= deleted[i - 1].1 && start >= deleted[i - 1].0
+    };
+
     let mut pool: BTreeMap<(u8, u64, String), u32> = BTreeMap::new();
     let mut growth = 0usize;
     let fold_spans: Vec<(u32, u32)> = folds.iter().map(|f| (f.span.start, f.span.end)).collect();
+    let mut edits: Vec<Edit> = Vec::new();
     for RawFold {
         span,
         value: v,
@@ -398,20 +726,43 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
                 id
             }
         };
-        let original_bytes = (span.end - span.start) as usize;
+        let original = &source[span.start as usize..span.end as usize];
+        let original_bytes = original.len();
         let literal_bytes = replacement.len();
         let added = literal_bytes.saturating_sub(original_bytes);
-        let keep = keep.or_else(|| {
+        // A fold inside a removed branch disappears with it.
+        let dead = in_deleted(span.start, span.end).then_some("dead-code");
+        let mut keep = keep.or(dead).or_else(|| {
             (added > 0 && growth + added > budget.max_growth_bytes).then_some("size-budget")
         });
+        let text = match (keep, options.layout) {
+            (Some(_), _) => None,
+            (None, Layout::Compact) => Some(replacement),
+            (None, Layout::Preserve) => {
+                let padded = if original.contains(['\n', '\r']) {
+                    None
+                } else {
+                    preserve(original, &replacement)
+                };
+                if padded.is_none() {
+                    keep = Some("position-layout");
+                }
+                padded
+            }
+        };
         let rewritable = keep.is_none();
         report.bytes.folded_original += original_bytes;
         report.bytes.folded_literals += literal_bytes;
-        if rewritable {
+        if let Some(text) = text {
             growth += added;
             report.bytes.rewritable_original += original_bytes;
             report.bytes.rewritable_literals += literal_bytes;
-            plan.push((span.start, span.end, replacement));
+            edits.push(Edit {
+                start: span.start,
+                end: span.end,
+                kind: "fold",
+                text,
+            });
         }
         let (line, column) = lines.at(span.start);
         report.folds.push(Fold {
@@ -427,22 +778,187 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
             keep,
         });
     }
-    report.bytes.rewrite_delta =
-        report.bytes.rewritable_literals as i64 - report.bytes.rewritable_original as i64;
     report.bytes.constant_pool = serde_json::to_vec(&report.constants).map_or(0, |b| b.len());
 
-    let mut branches = std::mem::take(&mut pass.branches);
-    branches.sort_by_key(|b| b.span.start);
+    let mut removed = vec![0usize; branches.len()];
+    for (i, list) in branch_plan {
+        removed[i] = list.iter().map(|e| (e.end - e.start) as usize).sum();
+        report.bytes.branch_removed += removed[i];
+        edits.extend(list);
+    }
     report.branches = branches
-        .into_iter()
-        .map(|b| {
+        .iter()
+        .zip(&branch_keep)
+        .zip(&removed)
+        .map(|((b, keep), removed)| {
             let (line, column) = lines.at(b.span.start);
             Branch {
                 start: b.span.start,
+                end: b.span.end,
                 line,
                 column,
                 kind: b.kind,
                 taken: if b.taken { "consequent" } else { "alternate" },
+                rewritable: keep.is_none(),
+                keep: *keep,
+                removed_bytes: *removed,
+            }
+        })
+        .collect();
+    let mut edits = disjoint(edits);
+
+    // Guarded variants: `if (p === V) { <variant> return } <generic>`. The
+    // generic body keeps its own edits; the variant gets the edits proven
+    // with the parameter known.
+    let mut specializations = std::mem::take(&mut pass.specializations);
+    specializations.sort_by_key(|s| s.function.start);
+    let mut spent = 0usize;
+    let mut claimed_until = 0;
+    for raw in specializations {
+        let range = (raw.statements.start, raw.statements.end);
+        let literal = value::literal(&raw.value);
+        let guard = format!("if({}==={literal}){{", raw.param);
+        let close = "\nreturn}";
+        let mut verdict = raw.verdict;
+        let (mut duplicate, mut fallback) = (0, 0);
+        let mut text = None;
+        if verdict.is_ok() {
+            if !options.passes.specialize {
+                verdict = Err("pass-disabled");
+            } else if options.layout == Layout::Preserve {
+                verdict = Err("position-layout");
+            } else if range.0 < claimed_until {
+                verdict = Err("nested");
+            }
+        }
+        if verdict.is_ok() {
+            let inner: Vec<Edit> = edits
+                .iter()
+                .filter(|e| e.start >= range.0 && e.end <= range.1)
+                .cloned()
+                .collect();
+            let straddles = edits.iter().any(|e| {
+                e.start < range.1 && e.end > range.0 && !(e.start >= range.0 && e.end <= range.1)
+            });
+            let mut variant_edits: Vec<Edit> = raw
+                .folds
+                .iter()
+                .filter(|f| f.keep.is_none() && f.span.start >= range.0 && f.span.end <= range.1)
+                .map(|f| Edit {
+                    start: f.span.start,
+                    end: f.span.end,
+                    kind: "fold",
+                    text: f.replacement.clone(),
+                })
+                .collect();
+            let mut variant_branches: Vec<&RawBranch> = raw.branches.iter().collect();
+            variant_branches.sort_by_key(|b| b.span.start);
+            let mut until = 0;
+            for b in variant_branches {
+                if let Ok(removal) = b.removal
+                    && b.span.start >= until
+                    && b.span.start >= range.0
+                    && b.span.end <= range.1
+                    && let Ok(list) = branch_edits(source, b, removal, Layout::Compact)
+                {
+                    until = b.span.end;
+                    variant_edits.extend(list);
+                }
+            }
+            let variant_edits = {
+                // Folds inside removed regions disappear with them.
+                let mut v = variant_edits;
+                v.sort_by_key(|e| (e.start, std::cmp::Reverse(e.end)));
+                let branches: Vec<(u32, u32)> = v
+                    .iter()
+                    .filter(|e| e.kind == "branch")
+                    .map(|e| (e.start, e.end))
+                    .collect();
+                v.retain(|e| {
+                    e.kind == "branch"
+                        || !branches
+                            .iter()
+                            .any(|&(s, end)| e.start >= s && e.end <= end)
+                });
+                disjoint(v)
+            };
+            let generic = apply(source, range, &inner);
+            let variant = apply(source, range, &variant_edits);
+            let cost = guard.len() + close.len() + variant.len();
+            if straddles {
+                verdict = Err("overlap");
+            } else if spent + cost > budget.max_specialization_bytes {
+                verdict = Err("size-budget");
+            } else {
+                spent += cost;
+                duplicate = variant.len();
+                fallback = generic.len();
+                text = Some(format!("{guard}{variant}{close}{generic}"));
+            }
+        }
+        let applied = text.is_some();
+        if let Some(text) = text {
+            claimed_until = range.1;
+            edits.retain(|e| !(e.start >= range.0 && e.end <= range.1));
+            edits.push(Edit {
+                start: range.0,
+                end: range.1,
+                kind: "specialization",
+                text,
+            });
+            edits.sort_by_key(|e| (e.start, e.end));
+            report.bytes.guards += guard.len() + close.len();
+            report.bytes.duplicate_functions += duplicate;
+            report.bytes.fallback += fallback;
+        }
+        let (line, column) = lines.at(raw.function.start);
+        report.specializations.push(Specialization {
+            start: raw.function.start,
+            line,
+            column,
+            name: raw.name,
+            param: raw.param,
+            index: raw.index,
+            literal,
+            calls: raw.calls,
+            benefit: raw.benefit,
+            applied,
+            reason: verdict.err(),
+            guard_bytes: if applied {
+                guard.len() + close.len()
+            } else {
+                0
+            },
+            duplicate_bytes: duplicate,
+            fallback_bytes: fallback,
+        });
+    }
+    let edits = disjoint(edits);
+    let delta: i64 = edits
+        .iter()
+        .map(|e| e.text.len() as i64 - i64::from(e.end - e.start))
+        .sum();
+    report.bytes.rewrite_delta = delta;
+
+    let mut loops = std::mem::take(&mut pass.loops);
+    loops.sort_by_key(|l| l.span.start);
+    report.loops = loops
+        .into_iter()
+        .map(|l| {
+            if l.unrolled {
+                report.flow.loops_unrolled += 1;
+            } else {
+                report.flow.loops_widened += 1;
+            }
+            let (line, column) = lines.at(l.span.start);
+            Loop {
+                start: l.span.start,
+                line,
+                column,
+                kind: l.kind,
+                verdict: if l.unrolled { "unrolled" } else { "widened" },
+                iterations: l.iterations,
+                reason: l.reason,
             }
         })
         .collect();
@@ -453,7 +969,7 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
         .into_iter()
         .map(|b| {
             let (line, column) = lines.at(b.span.start);
-            let info = facts.names.get(&b.name);
+            let info = facts.bindings.get(b.binding);
             let refs = info.map_or(0, |n| n.refs);
             // References a rewrite of the reported folds would remove.
             let folded = info.map_or(0, |n| {
@@ -500,7 +1016,7 @@ fn run(source: &str, options: &Options) -> (Report, Vec<(u32, u32, String)>) {
         })
         .collect();
     finish(&mut report);
-    (report, plan)
+    (report, edits)
 }
 
 fn finish(report: &mut Report) {
@@ -523,38 +1039,40 @@ pub fn analyze_with(source: &str, options: &Options) -> Report {
     run(source, options).0
 }
 
-/// Experimental: replace proven folds with literals. Refuses unless
-/// `options.rewrite` is [`RewriteMode::Experimental`]. The output is parsed
-/// again and rejected on any syntax error, so a failure emits nothing.
+/// Experimental: apply the proven edits. Refuses unless `options.rewrite`
+/// is [`RewriteMode::Experimental`]. With default [`Passes`] the only
+/// edits are folds. The output is parsed again and rejected on any syntax
+/// error, so a failure emits nothing.
 pub fn rewrite(source: &str, options: &Options) -> Result<Rewritten, String> {
     if options.rewrite != RewriteMode::Experimental {
         return Err(
             "precalculation rewrite is disabled; RewriteMode::Experimental is required".into(),
         );
     }
-    let (report, plan) = run(source, options);
+    let (report, edits) = run(source, options);
     if !report.parsed {
         return Err(format!(
             "source was not analyzed ({} parse errors, budget {:?})",
             report.parse_errors, report.budget_exhausted
         ));
     }
-    let mut out = String::with_capacity(source.len());
-    let mut at = 0usize;
-    for (start, end, text) in &plan {
-        out.push_str(&source[at..*start as usize]);
-        out.push_str(text);
-        at = *end as usize;
+    let end = u32::try_from(source.len()).expect("analyzed sources fit in u32");
+    let out = apply(source, (0, end), &edits);
+    if options.layout == Layout::Preserve && out.len() != source.len() {
+        return Err("rewrite moved source positions; nothing emitted".into());
     }
-    out.push_str(&source[at..]);
     let arena = Allocator::default();
     let check = Parser::new(&arena, &out, source_type(options.source_type).0).parse();
     if check.fatal_error || check.diagnostics.errors().next().is_some() {
         return Err("rewrite produced a source that does not parse; nothing emitted".into());
     }
+    let applied = report.folds.iter().filter(|f| f.rewritable).count()
+        + report.branches.iter().filter(|b| b.rewritable).count()
+        + report.specializations.iter().filter(|s| s.applied).count();
     Ok(Rewritten {
         source: out,
-        applied: plan.len(),
+        applied,
+        edits,
         report,
     })
 }
@@ -569,7 +1087,12 @@ pub fn aggregate<'a>(reports: impl IntoIterator<Item = &'a Json>) -> Json {
     let mut rewritable = 0u64;
     let mut trivial = 0u64;
     let mut branches = 0u64;
+    let mut removable = 0u64;
     let mut dynamic = 0u64;
+    let mut unrolled = 0u64;
+    let mut widened = 0u64;
+    let mut tracked = 0u64;
+    let mut variants = 0u64;
     let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
     let mut effects: BTreeMap<String, u64> = BTreeMap::new();
     let mut bytes: BTreeMap<String, i64> = BTreeMap::new();
@@ -591,8 +1114,22 @@ pub fn aggregate<'a>(reports: impl IntoIterator<Item = &'a Json>) -> Json {
                 .count() as u64;
         }
         trivial += n(&report["trivial"]);
-        branches += report["branches"].as_array().map_or(0, |b| b.len() as u64);
+        if let Some(list) = report["branches"].as_array() {
+            branches += list.len() as u64;
+            removable += list
+                .iter()
+                .filter(|b| b["rewritable"] == Json::Bool(true))
+                .count() as u64;
+        }
         dynamic += n(&report["dynamic"]["total"]);
+        unrolled += n(&report["flow"]["loopsUnrolled"]);
+        widened += n(&report["flow"]["loopsWidened"]);
+        tracked += n(&report["flow"]["tracked"]);
+        variants += report["specializations"].as_array().map_or(0, |s| {
+            s.iter()
+                .filter(|s| s["applied"] == Json::Bool(true))
+                .count() as u64
+        });
         for (target, field) in [(&mut reasons, "reasons"), (&mut effects, "effects")] {
             if let Some(map) = report["dynamic"][field].as_object() {
                 for (k, v) in map {
@@ -619,7 +1156,9 @@ pub fn aggregate<'a>(reports: impl IntoIterator<Item = &'a Json>) -> Json {
         "schema": SCHEMA, "semantics": SEMANTICS_VERSION, "mode": "report-only",
         "sources": sources, "unparsed": unparsed, "budgetExhausted": exhausted,
         "folds": folds, "rewritable": rewritable, "trivial": trivial, "branches": branches,
-        "distinctConstants": constants.len(),
+        "removableBranches": removable, "distinctConstants": constants.len(),
+        "flow": {"tracked": tracked, "loopsUnrolled": unrolled, "loopsWidened": widened},
+        "specializations": variants,
         "dynamic": {"total": dynamic, "reasons": reasons, "effects": effects},
         "bytes": bytes,
     })

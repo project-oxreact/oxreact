@@ -36,7 +36,11 @@ function encode(v) {
 function run(file) {
   const trace = [];
   const context = vm.createContext({
-    log: (...args) => trace.push(['log', ...args.map(encode)]),
+    log: (...args) => {
+      // A runaway rewrite fails the comparison instead of exhausting memory.
+      if (trace.length >= 200_000) throw new RangeError('trace limit');
+      trace.push(['log', ...args.map(encode)]);
+    },
     secrets: { token: 'runtime-only' },
     fetch: (url) => {
       trace.push(['fetch', String(url)]);
