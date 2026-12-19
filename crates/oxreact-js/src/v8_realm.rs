@@ -11,8 +11,8 @@ use std::sync::Once;
 use v8::{Global, Local, PinScope};
 
 use crate::realm::{
-    Abrupt, CONTRACT_VERSION, EngineInfo, Exception, HostError, Interrupt, Jobs, Script,
-    ScriptRealm, ThrowAs,
+    Abrupt, CONTRACT_VERSION, EngineInfo, EngineTasks, Evaluate, Exception, HostError, Interrupt,
+    Jobs, Script, ScriptRealm, ThrowAs,
 };
 
 /// The engine this build of oxreact-js embeds.
@@ -67,9 +67,19 @@ pub(crate) fn is_attached(scope: &PinScope<'_, '_>) -> bool {
     scope.get_current_context().get_microtask_queue().is_some()
 }
 
+/// Runs V8's microtask queue. False when execution is terminating.
+pub(crate) fn run_jobs(scope: &mut PinScope<'_, '_>) -> bool {
+    scope.perform_microtask_checkpoint();
+    !scope.is_execution_terminating()
+}
+
 impl Jobs for V8Realm<'_, '_, '_> {
-    fn checkpoint(&mut self) {
-        crate::rejections::checkpoint(self.scope);
+    fn run_jobs(&mut self) -> bool {
+        run_jobs(self.scope)
+    }
+
+    fn notify_rejections(&mut self) -> bool {
+        crate::rejections::notify(self.scope)
     }
 
     fn is_attached(&mut self) -> bool {
@@ -77,9 +87,16 @@ impl Jobs for V8Realm<'_, '_, '_> {
     }
 }
 
-impl ScriptRealm for V8Realm<'_, '_, '_> {
-    type Pending = Global<v8::Promise>;
+impl EngineTasks for V8Realm<'_, '_, '_> {
+    /// Runs one task V8 posted to its platform's queue for this isolate, such
+    /// as `FinalizationRegistry` cleanup or a finished WebAssembly compile.
+    fn run_engine_task(&mut self) -> bool {
+        let platform = v8::V8::get_current_platform();
+        v8::Platform::pump_message_loop(&platform, self.scope, false)
+    }
+}
 
+impl Evaluate for V8Realm<'_, '_, '_> {
     fn evaluate_json(&mut self, url: &str, source: &str) -> Result<Option<String>, Abrupt> {
         v8::tc_scope!(let scope, self.scope);
         let completion = (|| {
@@ -88,8 +105,10 @@ impl ScriptRealm for V8Realm<'_, '_, '_> {
             if value.is_undefined() {
                 return Some(None);
             }
-            let text = v8::json::stringify(scope, value)?;
-            Some(Some(text.to_rust_string_lossy(scope)))
+            // V8 prints a value `JSON.stringify` skips, such as a function,
+            // as `undefined`, which no JSON text equals.
+            let text = v8::json::stringify(scope, value)?.to_rust_string_lossy(scope);
+            Some((text != "undefined").then_some(text))
         })();
         completion.ok_or_else(|| {
             // A terminated script leaves V8's null termination exception.
@@ -116,6 +135,10 @@ impl ScriptRealm for V8Realm<'_, '_, '_> {
             Abrupt::Threw(exception)
         })
     }
+}
+
+impl ScriptRealm for V8Realm<'_, '_, '_> {
+    type Pending = Global<v8::Promise>;
 
     fn execute(&mut self, script: &Script<'_>) -> Option<Global<v8::Promise>> {
         let (pending, error) = {
@@ -301,6 +324,79 @@ mod tests {
                 with_array_buffer(number.into(), Some(0), <[u8]>::to_vec),
                 None
             );
+        });
+    }
+
+    #[test]
+    fn v8_passes_the_shared_evaluation_job_and_termination_cases() {
+        with_realm(|scope| {
+            let interrupt: std::sync::Arc<dyn Interrupt> =
+                std::sync::Arc::new(V8Interrupt(scope.thread_safe_handle()));
+            let mut realm = V8Realm::new(scope);
+            let mut failures =
+                crate::realm::conformance::evaluation(&mut realm, "app://conformance.js");
+            failures.extend(crate::realm::conformance::jobs(&mut realm));
+            failures.extend(crate::realm::conformance::termination(
+                &mut realm, interrupt,
+            ));
+            assert!(failures.is_empty(), "{failures:#?}");
+        });
+    }
+
+    #[test]
+    fn engine_tasks_run_finalizers_once_the_collector_found_the_target() {
+        with_realm(|scope| {
+            let mut realm = V8Realm::new(scope);
+            let setup = "globalThis.freed = [];
+                globalThis.registry = new FinalizationRegistry(held => freed.push(held));
+                (() => { const a = {}; a.self = { a }; registry.register(a, 'cycle'); })();";
+            realm.evaluate_json("<test>", setup).unwrap();
+            realm.checkpoint();
+            assert!(
+                !realm.run_engine_task(),
+                "nothing is due before a collection"
+            );
+            realm.scope.low_memory_notification();
+            let ran = crate::realm::run_engine_tasks(&mut realm, 64, || false);
+            assert!(ran > 0);
+            assert_eq!(
+                realm.evaluate_json("<test>", "freed"),
+                Ok(Some(r#"["cycle"]"#.into()))
+            );
+        });
+    }
+
+    #[test]
+    fn a_queued_callback_stays_rooted_until_its_queue_drops() {
+        with_realm(|scope| {
+            let mut realm = V8Realm::new(scope);
+            realm
+                .evaluate_json(
+                    "<test>",
+                    "globalThis.weak = new WeakRef(globalThis.callback = () => 1);",
+                )
+                .unwrap();
+            let mut queue = crate::realm::TaskQueue::default();
+            {
+                // Locals would root the function for the outer scope's life.
+                v8::scope!(let scope, realm.scope);
+                let global = scope.get_current_context().global(scope);
+                let callback = crate::bindings::get(scope, global, "callback").unwrap();
+                let callback = Local::<v8::Function>::try_from(callback).unwrap();
+                queue.post(0.0, Global::new(scope, callback), None);
+            }
+            realm
+                .evaluate_json("<test>", "delete globalThis.callback;")
+                .unwrap();
+            let alive = |realm: &mut V8Realm<'_, '_, '_>| {
+                // A checkpoint ends the job that kept `deref` targets alive.
+                realm.checkpoint();
+                realm.scope.low_memory_notification();
+                realm.evaluate_json("<test>", "weak.deref() !== undefined")
+            };
+            assert_eq!(alive(&mut realm), Ok(Some("true".into())));
+            drop(queue);
+            assert_eq!(alive(&mut realm), Ok(Some("false".into())));
         });
     }
 }

@@ -51,7 +51,7 @@ use crate::{
     input::{self, QueuedInput},
     loader::{self, ScriptSources},
     native, network, observer, platform,
-    realm::{Interrupt, Jobs, Script, ScriptRealm},
+    realm::{Evaluate, Interrupt, Jobs, Script, ScriptRealm},
     scroll,
     task_loop::{MAX_IDLE_PERIOD_MS, TaskLoop, call},
     v8_realm::V8Realm,

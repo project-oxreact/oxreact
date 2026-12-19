@@ -10,13 +10,12 @@ use std::collections::VecDeque;
 use v8::{Function, Global, Local, PinScope, Promise, Value};
 
 use crate::context_slots::ContextSlots;
-use crate::errors::{self, ErrorRealm, Location, ScriptErrorKind};
+use crate::errors::{self, ErrorRealm, ScriptErrorKind};
+use crate::realm::{Jobs, Located, uncaught_message};
+use crate::v8_realm::V8Realm;
 
 /// How many reported rejections stay tracked for a later `rejectionhandled`.
 const REPORTED_LIMIT: usize = 1000;
-
-/// A flush that keeps finding new rejections yields to the next checkpoint.
-const FLUSH_LIMIT: usize = 64;
 
 struct Entry {
     promise: Global<Promise>,
@@ -106,17 +105,14 @@ pub(crate) fn set_dispatcher(
 }
 
 /// Runs the microtask queue, then reports the rejections it left unhandled,
-/// until nothing new is rejected.
+/// until nothing new is rejected: the contract's [`Jobs::checkpoint`].
 pub(crate) fn checkpoint(scope: &mut PinScope<'_, '_>) {
-    for _ in 0..FLUSH_LIMIT {
-        scope.perform_microtask_checkpoint();
-        if scope.is_execution_terminating() || !flush(scope) {
-            return;
-        }
-    }
+    V8Realm::new(scope).checkpoint();
 }
 
-fn flush(scope: &mut PinScope<'_, '_>) -> bool {
+/// Fires the rejection events the last jobs left due, as
+/// [`Jobs::notify_rejections`] describes. Returns whether it fired any.
+pub(crate) fn notify(scope: &mut PinScope<'_, '_>) -> bool {
     let Some(state) = scope.get_slot_mut::<Rejections>() else {
         return false;
     };
@@ -157,16 +153,22 @@ fn flush(scope: &mut PinScope<'_, '_>) -> bool {
             let (location, message) = errors::locate(scope, reason, Some(message));
             (location, Some(message))
         } else {
-            (Location::default(), None)
+            (Located::default(), None)
         };
-        let text = format!("Uncaught (in promise) {}", describe(scope, reason));
+        let text = uncaught_message(
+            ScriptErrorKind::UnhandledRejection,
+            &describe(scope, reason),
+        );
         let proceed = fire(scope, function, "unhandledrejection", &entry, &text);
         let realm = if crate::worker::in_worker(scope) {
             ErrorRealm::Worker
         } else {
             ErrorRealm::Window
         };
-        let location = Location { text, ..location };
+        let location = Located {
+            message: text,
+            ..location
+        };
         let id = errors::notify(
             scope,
             ScriptErrorKind::UnhandledRejection,

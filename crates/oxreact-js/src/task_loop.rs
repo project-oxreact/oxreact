@@ -327,8 +327,12 @@ struct V8Turn<'a, 's, 'i, 'f> {
 }
 
 impl Jobs for V8Turn<'_, '_, '_, '_> {
-    fn checkpoint(&mut self) {
-        V8Realm::new(self.scope).checkpoint();
+    fn run_jobs(&mut self) -> bool {
+        crate::v8_realm::run_jobs(self.scope)
+    }
+
+    fn notify_rejections(&mut self) -> bool {
+        crate::rejections::notify(self.scope)
     }
 
     fn is_attached(&mut self) -> bool {

@@ -19,24 +19,10 @@ use std::sync::{Arc, RwLock};
 use v8::{Function, Global, Local, Message, Object, PinScope, Value};
 
 use crate::bindings::{get, string};
-
-/// What kind of failure was reported.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScriptErrorKind {
-    /// An exception nothing caught.
-    Uncaught,
-    /// A promise rejected with no handler.
-    UnhandledRejection,
-}
-
-/// Where the failure happened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ErrorRealm {
-    /// A window's isolate, including its same-origin frames.
-    Window,
-    /// A dedicated worker.
-    Worker,
-}
+use crate::realm::Located;
+/// What kind of failure was reported, and where: a window's isolate,
+/// including its same-origin frames, or a dedicated worker.
+pub use crate::realm::{ScriptErrorKind, ScriptErrorRealm as ErrorRealm};
 
 /// One reported failure.
 #[derive(Debug)]
@@ -96,22 +82,13 @@ impl std::fmt::Debug for ScriptErrorObservers {
     }
 }
 
-/// Where a failure is attributed.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Location {
-    pub filename: String,
-    pub line: u32,
-    pub column: u32,
-    pub text: String,
-}
-
 /// Chromium locates an Error where it was created, and any other thrown value
 /// where it was thrown.
 pub(crate) fn locate<'s>(
     scope: &mut PinScope<'s, '_>,
     exception: Local<'s, Value>,
     message: Option<Local<'s, Message>>,
-) -> (Location, Local<'s, Message>) {
+) -> (Located, Local<'s, Message>) {
     let message = match message {
         Some(message) if !exception.is_native_error() => message,
         _ => v8::Exception::create_message(scope, exception),
@@ -128,11 +105,11 @@ pub(crate) fn locate<'s>(
         message.get_start_column() + 1
     };
     let text = message.get(scope).to_rust_string_lossy(scope);
-    let location = Location {
+    let location = Located {
         filename,
         line: u32::try_from(line).unwrap_or(u32::MAX),
         column: u32::try_from(column).unwrap_or(u32::MAX),
-        text,
+        message: text,
     };
     (location, message)
 }
@@ -146,7 +123,7 @@ pub(crate) fn notify<'s>(
     realm: ErrorRealm,
     value: Local<'s, Value>,
     message: Option<Local<'s, Message>>,
-    location: &Location,
+    location: &Located,
     default_prevented: bool,
 ) -> u64 {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -163,7 +140,7 @@ pub(crate) fn notify<'s>(
         filename: &location.filename,
         line: location.line,
         column: location.column,
-        text: &location.text,
+        text: &location.message,
         default_prevented,
     };
     for observer in observers {
@@ -211,7 +188,7 @@ pub(crate) fn report_caught<'s>(
     };
     let (Some(filename), Some(text)) = (
         v8::String::new(scope, &location.filename),
-        v8::String::new(scope, &location.text),
+        v8::String::new(scope, &location.message),
     ) else {
         return;
     };
@@ -305,7 +282,7 @@ pub(crate) fn locate_error<'s>(
     {
         // A value that is not an Error is located where `reportError` was
         // called, not inside the runtime's own wrapper.
-        location = Location {
+        location = Located {
             filename,
             line,
             column,
@@ -314,7 +291,7 @@ pub(crate) fn locate_error<'s>(
     }
     let (Some(filename), Some(text)) = (
         v8::String::new(scope, &location.filename),
-        v8::String::new(scope, &location.text),
+        v8::String::new(scope, &location.message),
     ) else {
         return;
     };
@@ -349,11 +326,11 @@ pub(crate) fn notify_script_error<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue<'_>,
 ) {
-    let location = Location {
+    let location = Located {
         filename: string(scope, args.get(1)).unwrap_or_default(),
         line: args.get(2).uint32_value(scope).unwrap_or_default(),
         column: args.get(3).uint32_value(scope).unwrap_or_default(),
-        text: string(scope, args.get(4)).unwrap_or_default(),
+        message: string(scope, args.get(4)).unwrap_or_default(),
     };
     // The V8 message of the failure being reported, if it is this value: a
     // thrown non-Error keeps where it was thrown, and observers keep its stack.
@@ -394,43 +371,27 @@ pub(crate) struct NativeForwarder(pub(crate) Arc<dyn oxreact_types::native::Nati
 
 impl ScriptErrorObserver for NativeForwarder {
     fn reported<'s>(&self, scope: &mut PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
-        use oxreact_types::native;
-        let report = native::ScriptErrorReport {
-            kind: match error.kind {
-                ScriptErrorKind::Uncaught => native::ScriptErrorKind::Uncaught,
-                ScriptErrorKind::UnhandledRejection => native::ScriptErrorKind::UnhandledRejection,
-            },
-            realm: match error.realm {
-                ErrorRealm::Window => native::ScriptErrorRealm::Window,
-                ErrorRealm::Worker => native::ScriptErrorRealm::Worker,
-            },
+        let located = Located {
             message: error.text.to_owned(),
             filename: error.filename.to_owned(),
             line: error.line,
             column: error.column,
-            stack: stack_of(scope, error.value),
-            default_prevented: error.default_prevented,
         };
+        let stack = stack_of(scope, error.value);
+        let report = located.report(
+            error.kind,
+            error.realm,
+            stack.as_deref(),
+            error.default_prevented,
+        );
         self.0.script_error(&report);
     }
 }
 
-/// `value.stack` when the thrown value has a string one, cut to the report's limit.
+/// `value.stack` when the thrown value has a string one.
 fn stack_of(scope: &mut PinScope<'_, '_>, value: Local<'_, Value>) -> Option<String> {
     let object = Local::<Object>::try_from(value).ok()?;
     v8::tc_scope!(let scope, scope);
     let stack = get(scope, object, "stack")?;
-    if !stack.is_string() {
-        return None;
-    }
-    let mut stack = stack.to_rust_string_lossy(scope);
-    let limit = oxreact_types::native::ScriptErrorReport::MAX_STACK;
-    if stack.len() > limit {
-        let mut end = limit;
-        while !stack.is_char_boundary(end) {
-            end -= 1;
-        }
-        stack.truncate(end);
-    }
-    Some(stack)
+    stack.is_string().then(|| stack.to_rust_string_lossy(scope))
 }
