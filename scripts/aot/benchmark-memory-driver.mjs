@@ -40,12 +40,19 @@ assert.ok(output, "pass the output directory");
 assert.equal(process.platform, "linux", "process-tree memory driver reads /proc on Linux");
 
 const lavapipe = process.argv.includes("--lavapipe");
+// A separate headless diagnostic runs the complete scene sequence on hosts
+// without a windowed control transport. Keep its numbers out of release gates.
+const diagnostic = process.argv.includes("--headless-rss");
+assert.ok(!diagnostic || (!lavapipe && !process.argv.includes("--samples")),
+  "--headless-rss uses process accounting only and cannot be combined with adapter samples");
+const headless = lavapipe || diagnostic;
 const sampleMemory = lavapipe || process.argv.includes("--samples");
 const work = path.resolve(output);
 fs.mkdirSync(work, { recursive: true });
 const timeline = path.join(work, "timeline.json");
 fs.rmSync(timeline, { force: true });
-if (!lavapipe) process.env.OXREACT_FRAME_TIMELINE = timeline;
+if (!headless) process.env.OXREACT_FRAME_TIMELINE = timeline;
+else delete process.env.OXREACT_FRAME_TIMELINE;
 const xdg = fs.mkdtempSync(path.join(work, "xdg-"));
 
 const elements = thousandElements();
@@ -93,7 +100,7 @@ try {
     binaryPath: path.resolve(binary),
     workDir: work,
     xdgDataHome: xdg,
-    headless: lavapipe,
+    headless,
     gpuAdapter: lavapipe ? "software" : "hardware",
     timeoutMs: 30_000,
   });
@@ -101,7 +108,7 @@ try {
   assert.ok(pid, "the runtime has no pid");
   sampler = startProcessTreeSampler(pid, { intervalMs: 100 });
   await recordPhase("startup");
-  if (lavapipe) {
+  if (headless) {
     await driver.driver.waitForSelector('[data-testid="main-menu-trigger"]', 60_000);
     await driver.driver.nextPresented().catch(() => null);
     await sleep(Math.max(0, started + 3000 - performance.now()));
@@ -180,13 +187,13 @@ try {
   }
   fs.rmSync(xdg, { recursive: true, force: true });
 
-  const workload = lavapipe ? LAVAPIPE_WORKLOAD : MEMORY_WORKLOAD;
+  const workload = headless ? LAVAPIPE_WORKLOAD : MEMORY_WORKLOAD;
   if (phases.length !== workload.length) {
     reasons.push(`${phases.length} of ${workload.length} workload phases finished`);
   }
 
   let adapter = phases[0]?.memory?.gpu?.adapter ?? null;
-  if (!lavapipe) {
+  if (!headless) {
     try {
       adapter = JSON.parse(fs.readFileSync(timeline, "utf8")).adapter ?? adapter;
     } catch {
@@ -216,6 +223,8 @@ try {
 
   const summary = {
     valid: reasons.length === 0,
+    headless,
+    ...(diagnostic ? { diagnostic: "headless-rss", promotionEligible: false } : {}),
     invalidReasons: reasons,
     peakBytes: peakProcessTreeRssBytes,
     peakProcessTreeRssBytes,

@@ -395,3 +395,16 @@ test("benchmark.mjs CLI executes verify, run, evaluate, and reproduce end to end
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("headless RSS diagnostics cannot be mixed with release adapter sampling", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-headless-rss-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const driver = path.join(path.dirname(BENCHMARK_CLI), "benchmark-memory-driver.mjs");
+  for (const flag of ["--samples", "--lavapipe"]) {
+    assert.throws(() => execFileSync(process.execPath, [driver, "unused", dir, "--headless-rss", flag],
+      { timeout: 15_000, stdio: "pipe" }), /headless-rss uses process accounting only/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  }
+});
