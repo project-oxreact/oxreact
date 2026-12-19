@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { resolveBuiltApp } from "./release-fixtures.mjs";
 import { npmCommand } from "../npm/npm-command.mjs";
 import { appDir, assertSubmoduleClean, buildDir, buildWithYarn, repoRoot } from "../../tests/excalidraw/src/build.mjs";
 
@@ -67,13 +68,15 @@ export function packageFixture({ cli, reference, compact, dir, name, variant, in
   if (variant !== "A" && report.selectedRuntime.descriptor.engine !== "quickjs-ng") throw Error("wrong compact runtime");
   const compiled = Object.keys(report.artifactBytes).length > 0;
   if (compiled !== (variant === "C" && name !== "shell")) throw Error("unexpected compilation mode");
-  const binary = process.platform === "darwin" ? path.join(out + ".app", "Contents/MacOS", name) : out + suffix;
+  const { executable: binary, pack: bundlePack } = resolveBuiltApp(out);
+  const packSha256 = hash(pack);
+  if (bundlePack && hash(bundlePack) !== packSha256) throw Error("bundle resources differ from the standalone pack");
   const packInspection = JSON.parse(run(cli, ["inspect", "--dump-pack", pack, "--json"])).pack;
   if (Boolean(packInspection.compact) !== compiled) throw Error("pack differs from the compiler report");
   return { name, variant, buildMs, hooks, input: report.inputSha256, binary, pack,
     templateSha256: hash(runtime), runtimeBytes: fs.statSync(runtime).size, packBytes: fs.statSync(pack).size,
     wholeExecutableBytes: fs.statSync(binary).size, outputBytes: report.outputBytes,
-    executableSha256: hash(binary), packSha256: hash(pack), compiled };
+    executableSha256: hash(binary), packSha256, bundlePack, compiled };
 }
 
 export function main(args) {
@@ -112,6 +115,7 @@ export function main(args) {
       fs.writeFileSync(path.join(output, "fixtures.json"), JSON.stringify(results, null, 2) + "\n");
     }
   }
+  return output;
 }
 
 if (import.meta.main) main(process.argv.slice(2));

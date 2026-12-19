@@ -50,6 +50,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          submodules: true
 
       - name: Install Linux build dependencies and software GPU adapter
         if: runner.os == 'Linux'
@@ -115,6 +116,7 @@ jobs:
             --timeout 2400
 
       - name: Build CLI for fixture packing and signing rehearsal
+        id: build_cli
         shell: bash
         run: node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-cli --bin oxreact
 
@@ -175,6 +177,20 @@ jobs:
             --platform ${{ matrix.id }} \
             --timeout 120 \
             --audit-timeout 300
+
+      - name: Compare six packaged apps across V8, compact source and bytecode
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then NPX=npx.cmd; else NPX=npx; fi
+          node scripts/with-timeout.mjs 480 "$NPX" --yes yarn@1.22.22 --cwd vendor/excalidraw install --ignore-engines --frozen-lockfile
+          node scripts/with-timeout.mjs 1100 node tests/aot/desktop-matrix.mjs "target/aot-release/${{ matrix.id }}/apps"
+          git -C vendor/excalidraw diff --exit-code
+
+      - name: Verify native module linking, permissions and error delivery
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: node scripts/with-timeout.mjs 2900 node tests/aot/native.mjs
 
       - name: Upload platform release evidence
         if: always()

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { resolveBuiltApp } from "../../scripts/aot/release-fixtures.mjs";
 import { fileURLToPath } from "node:url";
 
 const checkout = fileURLToPath(new URL("../../", import.meta.url));
@@ -20,7 +21,7 @@ function write(name, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
 }
-const env = { ...process.env, OXREACT_SOURCE_DIR: checkout, OXREACT_AOT_DIR: path.join(root,"cache") };
+const env = { ...process.env, XDG_DATA_HOME: path.join(root, "data"), OXREACT_SOURCE_DIR: checkout, OXREACT_AOT_DIR: path.join(root,"cache") };
 delete env.OXREACT_COMPACT_BIN;
 delete env.OXREACT_COMPACT_CATALOG;
 function run(exe, args, seconds) {
@@ -77,7 +78,7 @@ for (const flag of ["--experimental-precalculation","--no-precalculation","--com
   run(cli, ["build", root, "--runtime","compact",flag,"--explain","--developer-hooks","--skip-app-build","--no-installer","--out",binary],2700);
   const report=JSON.parse(fs.readFileSync(path.join(root,"cache","build-report.json")));
   assert.equal(report.passes.precalculation,flag==="--experimental-precalculation");
-  const exe = process.platform==="darwin" ? path.join(binary+".app","Contents","MacOS",path.basename(binary)) : binary;
+  const { executable: exe } = resolveBuiltApp(binary);
   const reportFile = path.join(root, "script-report.txt");
   fs.rmSync(reportFile, { force: true });
   const trace=JSON.parse(run(exe,["--headless","--trace",path.join(root,"steps.json")],45));
