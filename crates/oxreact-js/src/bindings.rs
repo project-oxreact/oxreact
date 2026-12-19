@@ -975,7 +975,7 @@ fn parse_xml(
         throw(scope, "invalid XML document argument", false);
         return;
     };
-    match crate::xml::parse_xml(&xml) {
+    match oxreact_assets::xml::parse_xml(&xml) {
         Ok(nodes) => match array(scope, nodes, parsed_node) {
             Some(nodes) => result.set(nodes.into()),
             None => throw(scope, "could not build XML document result", false),

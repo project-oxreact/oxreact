@@ -21,13 +21,13 @@ use xml5ever::{
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct XmlParseError {
+pub struct XmlParseError {
     pub message: String,
     pub line: u32,
     pub column: u32,
 }
 
-pub(crate) fn parse_xml(xml: &[u16]) -> Result<Vec<ParsedNode>, XmlParseError> {
+pub fn parse_xml(xml: &[u16]) -> Result<Vec<ParsedNode>, XmlParseError> {
     let valid_input = String::from_utf16(xml).ok();
     let mut utf16 = if valid_input.is_some() {
         Utf16::default()
