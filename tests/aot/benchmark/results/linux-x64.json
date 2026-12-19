@@ -1,0 +1,1030 @@
+{
+  "schema": "oxreact-aot-linux-measurements/1",
+  "generatedAt": "2026-12-19T12:31:03.720Z",
+  "reportSha256": "fc39a1fe8de85582f3ecd9bec3bfd9b2a7691ee95a211cb0466fa786bcce79dc",
+  "rawSamplesSha256": "3347dd4e942d0f2464f57fee67a6c76e2d4578f8a1cae896307492e89fd32300",
+  "environment": {
+    "git": {
+      "head": "166ac9d5d45c8198f34cff403c042eb0b39d143f",
+      "branch": "feat/compact-aot",
+      "dirtyFileCount": 10
+    },
+    "fonts": {
+      "available": true,
+      "count": 764,
+      "sha256": "0c8b798ce25b0174dd11b7543d461f2226f1b605ef9d8a8358601b4044af419a"
+    },
+    "toolchains": {
+      "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+      "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+      "rustToolchainChannel": "1.98.1",
+      "node": "v26.13.1"
+    },
+    "excalidraw": {
+      "head": "a2ec2889babf7d2295469c6d90ebe77fae57df84",
+      "clean": true
+    },
+    "host": {
+      "platformId": "linux-x64",
+      "release": "7.3.6-17-omarchy",
+      "cpuModel": "Intel(R) Core(TM) Ultra 7 265KF",
+      "cpuCores": 20,
+      "cpuGovernor": "powersave",
+      "cpuWeight": 10000,
+      "loadAverage": [11.68,10.11,8.01],
+      "totalMemoryBytes": 33328668672
+    },
+    "display": {
+      "adapter": "hardware",
+      "compositor": "Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).",
+      "headless": false,
+      "lavapipe": false,
+      "panHz": 180,
+      "typingHz": 60,
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      }
+    }
+  },
+  "artifacts": {
+    "baseline": {
+      "variant": "A",
+      "engineId": "v8",
+      "engineBuild": "oxreact-runtime 0.6.1",
+      "sha256": "c402625faebf899fb1e3d5b7b26c7cd9e28252a646e2a00907c54442c0f587ea",
+      "runtimeSha256": "16072f84ceb2c7f54d10a80d6e8d12feb2fbfa45a70a5685be921d96b30f688f",
+      "runtimeBytes": 90403288,
+      "packBytes": 21868048,
+      "wholeBytes": 112274992,
+      "helperBytes": 0,
+      "stripped": true
+    },
+    "candidate": {
+      "variant": "C",
+      "engineId": "quickjs-ng",
+      "engineBuild": "quickjs-ng/0.18.0+rquickjs/0.15.0+sys/0.15.0:a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940+bc29+std,loader,array-buffer+esm,strict,native,debug,source",
+      "sha256": "023ec11bc9e03599a3cccc499146c3795b68ad1caf2eb61c67b2ffb73155ac86",
+      "runtimeSha256": "aa27586f85fd880df8d9c77da75d9ab3587af4d943c53d021dce9ed19f3f43fa",
+      "runtimeBytes": 43019184,
+      "packBytes": 39326016,
+      "wholeBytes": 82346336,
+      "helperBytes": 0,
+      "stripped": true
+    }
+  },
+  "verdict": "fail",
+  "promotionAllowed": false,
+  "measurements": {
+    "startupCold": [
+      {
+        "pair": 1,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 435.17,
+        "peakProcessTreeRssBytes": 300531712
+      },
+      {
+        "pair": 1,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1067.84,
+        "peakProcessTreeRssBytes": 435982336
+      },
+      {
+        "pair": 2,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1060.27,
+        "peakProcessTreeRssBytes": 431583232
+      },
+      {
+        "pair": 2,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 349.73,
+        "peakProcessTreeRssBytes": 292216832
+      },
+      {
+        "pair": 3,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 333.7,
+        "peakProcessTreeRssBytes": 298840064
+      },
+      {
+        "pair": 3,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1030.2,
+        "peakProcessTreeRssBytes": 432713728
+      },
+      {
+        "pair": 4,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1103.83,
+        "peakProcessTreeRssBytes": 438333440
+      },
+      {
+        "pair": 4,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 352.91,
+        "peakProcessTreeRssBytes": 296685568
+      },
+      {
+        "pair": 5,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 341.69,
+        "peakProcessTreeRssBytes": 300371968
+      },
+      {
+        "pair": 5,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1103.57,
+        "peakProcessTreeRssBytes": 435142656
+      },
+      {
+        "pair": 6,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1054.45,
+        "peakProcessTreeRssBytes": 439107584
+      },
+      {
+        "pair": 6,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 343.54,
+        "peakProcessTreeRssBytes": 299487232
+      },
+      {
+        "pair": 7,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 333.79,
+        "peakProcessTreeRssBytes": 298082304
+      },
+      {
+        "pair": 7,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1056.09,
+        "peakProcessTreeRssBytes": 425996288
+      },
+      {
+        "pair": 8,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1075.8,
+        "peakProcessTreeRssBytes": 433549312
+      },
+      {
+        "pair": 8,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 339.14,
+        "peakProcessTreeRssBytes": 300318720
+      },
+      {
+        "pair": 9,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 363.34,
+        "peakProcessTreeRssBytes": 294846464
+      },
+      {
+        "pair": 9,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1107.53,
+        "peakProcessTreeRssBytes": 427577344
+      },
+      {
+        "pair": 10,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 1200.73,
+        "peakProcessTreeRssBytes": 427507712
+      },
+      {
+        "pair": 10,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 388.44,
+        "peakProcessTreeRssBytes": 296837120
+      }
+    ],
+    "startupWarm": [
+      {
+        "pair": 1,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 137.82,
+        "peakProcessTreeRssBytes": 223404032
+      },
+      {
+        "pair": 1,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 575.03,
+        "peakProcessTreeRssBytes": 219795456
+      },
+      {
+        "pair": 2,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 584.58,
+        "peakProcessTreeRssBytes": 220389376
+      },
+      {
+        "pair": 2,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 140.97,
+        "peakProcessTreeRssBytes": 222687232
+      },
+      {
+        "pair": 3,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 138.65,
+        "peakProcessTreeRssBytes": 219578368
+      },
+      {
+        "pair": 3,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 587.14,
+        "peakProcessTreeRssBytes": 219844608
+      },
+      {
+        "pair": 4,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 570.75,
+        "peakProcessTreeRssBytes": 220536832
+      },
+      {
+        "pair": 4,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 150.59,
+        "peakProcessTreeRssBytes": 229879808
+      },
+      {
+        "pair": 5,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 142.73,
+        "peakProcessTreeRssBytes": 222404608
+      },
+      {
+        "pair": 5,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 574.21,
+        "peakProcessTreeRssBytes": 221114368
+      },
+      {
+        "pair": 6,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 564.34,
+        "peakProcessTreeRssBytes": 222760960
+      },
+      {
+        "pair": 6,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 137.77,
+        "peakProcessTreeRssBytes": 221917184
+      },
+      {
+        "pair": 7,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 141.05,
+        "peakProcessTreeRssBytes": 227069952
+      },
+      {
+        "pair": 7,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 577.8,
+        "peakProcessTreeRssBytes": 221544448
+      },
+      {
+        "pair": 8,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 590.72,
+        "peakProcessTreeRssBytes": 223424512
+      },
+      {
+        "pair": 8,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 162.87,
+        "peakProcessTreeRssBytes": 207101952
+      },
+      {
+        "pair": 9,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 143.45,
+        "peakProcessTreeRssBytes": 220594176
+      },
+      {
+        "pair": 9,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 585.92,
+        "peakProcessTreeRssBytes": 220041216
+      },
+      {
+        "pair": 10,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstPresentedFrameMs": 576.63,
+        "peakProcessTreeRssBytes": 220778496
+      },
+      {
+        "pair": 10,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstPresentedFrameMs": 134.9,
+        "peakProcessTreeRssBytes": 221986816
+      }
+    ],
+    "interactionCold": [
+      {
+        "pair": 1,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 915.37,
+        "peakProcessTreeRssBytes": 413429760
+      },
+      {
+        "pair": 1,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 1255.81,
+        "peakProcessTreeRssBytes": 470913024
+      },
+      {
+        "pair": 2,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 1226.1,
+        "peakProcessTreeRssBytes": 477917184
+      },
+      {
+        "pair": 2,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 862.02,
+        "peakProcessTreeRssBytes": 415113216
+      },
+      {
+        "pair": 3,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 844.05,
+        "peakProcessTreeRssBytes": 409935872
+      },
+      {
+        "pair": 3,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 1256.72,
+        "peakProcessTreeRssBytes": 471781376
+      },
+      {
+        "pair": 4,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 1305.24,
+        "peakProcessTreeRssBytes": 462454784
+      },
+      {
+        "pair": 4,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 955.08,
+        "peakProcessTreeRssBytes": 414945280
+      },
+      {
+        "pair": 5,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 838.32,
+        "peakProcessTreeRssBytes": 412065792
+      },
+      {
+        "pair": 5,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 1280.5,
+        "peakProcessTreeRssBytes": 476893184
+      }
+    ],
+    "interactionWarm": [
+      {
+        "pair": 1,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 331.92,
+        "peakProcessTreeRssBytes": 288587776
+      },
+      {
+        "pair": 1,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 778.17,
+        "peakProcessTreeRssBytes": 274665472
+      },
+      {
+        "pair": 2,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 729.44,
+        "peakProcessTreeRssBytes": 275156992
+      },
+      {
+        "pair": 2,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 312.71,
+        "peakProcessTreeRssBytes": 288661504
+      },
+      {
+        "pair": 3,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 308.27,
+        "peakProcessTreeRssBytes": 286232576
+      },
+      {
+        "pair": 3,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 759.87,
+        "peakProcessTreeRssBytes": 276000768
+      },
+      {
+        "pair": 4,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 745.51,
+        "peakProcessTreeRssBytes": 275472384
+      },
+      {
+        "pair": 4,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 314.54,
+        "peakProcessTreeRssBytes": 288608256
+      },
+      {
+        "pair": 5,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "firstWorkingInteractionMs": 317.48,
+        "peakProcessTreeRssBytes": 290287616
+      },
+      {
+        "pair": 5,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "firstWorkingInteractionMs": 745.57,
+        "peakProcessTreeRssBytes": 274874368
+      }
+    ],
+    "memoryWarm": [
+      {
+        "pair": 1,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 382726144
+      },
+      {
+        "pair": 1,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 400916480
+      },
+      {
+        "pair": 2,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 405680128
+      },
+      {
+        "pair": 2,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 379727872
+      },
+      {
+        "pair": 3,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 377040896
+      },
+      {
+        "pair": 3,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 406974464
+      },
+      {
+        "pair": 4,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 404639744
+      },
+      {
+        "pair": 4,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 369831936
+      },
+      {
+        "pair": 5,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 373850112
+      },
+      {
+        "pair": 5,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 407248896
+      },
+      {
+        "pair": 6,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 404463616
+      },
+      {
+        "pair": 6,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 363917312
+      },
+      {
+        "pair": 7,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 373006336
+      },
+      {
+        "pair": 7,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 404852736
+      },
+      {
+        "pair": 8,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 404824064
+      },
+      {
+        "pair": 8,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 372314112
+      },
+      {
+        "pair": 9,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 361148416
+      },
+      {
+        "pair": 9,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 400683008
+      },
+      {
+        "pair": 10,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 403996672
+      },
+      {
+        "pair": 10,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 365080576
+      }
+    ],
+    "memoryCold": [
+      {
+        "pair": 1,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 419008512
+      },
+      {
+        "pair": 1,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 597516288
+      },
+      {
+        "pair": 2,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 598446080
+      },
+      {
+        "pair": 2,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 433000448
+      },
+      {
+        "pair": 3,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 419524608
+      },
+      {
+        "pair": 3,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 585244672
+      },
+      {
+        "pair": 4,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 586276864
+      },
+      {
+        "pair": 4,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 438431744
+      },
+      {
+        "pair": 5,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 432889856
+      },
+      {
+        "pair": 5,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 603938816
+      },
+      {
+        "pair": 6,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 577728512
+      },
+      {
+        "pair": 6,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 445136896
+      },
+      {
+        "pair": 7,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 436596736
+      },
+      {
+        "pair": 7,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 595783680
+      },
+      {
+        "pair": 8,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 588464128
+      },
+      {
+        "pair": 8,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 441184256
+      },
+      {
+        "pair": 9,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 444338176
+      },
+      {
+        "pair": 9,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 563572736
+      },
+      {
+        "pair": 10,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "peakProcessTreeRssBytes": 597299200
+      },
+      {
+        "pair": 10,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "peakProcessTreeRssBytes": 444592128
+      }
+    ],
+    "pan": [
+      {
+        "pair": 1,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "deadlineRatio": 1,
+        "onTimeSlots": 300,
+        "slots": 300,
+        "frameBudgetMisses": 0,
+        "tickToCommitP95Ms": 1.534
+      },
+      {
+        "pair": 1,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "deadlineRatio": 0.9867,
+        "onTimeSlots": 296,
+        "slots": 300,
+        "frameBudgetMisses": 4,
+        "tickToCommitP95Ms": 9.24
+      },
+      {
+        "pair": 2,
+        "slot": 1,
+        "role": "candidate",
+        "valid": true,
+        "deadlineRatio": 0.9933,
+        "onTimeSlots": 298,
+        "slots": 300,
+        "frameBudgetMisses": 2,
+        "tickToCommitP95Ms": 9.562
+      },
+      {
+        "pair": 2,
+        "slot": 2,
+        "role": "baseline",
+        "valid": true,
+        "deadlineRatio": 0.9967,
+        "onTimeSlots": 299,
+        "slots": 300,
+        "frameBudgetMisses": 1,
+        "tickToCommitP95Ms": 1.534
+      },
+      {
+        "pair": 3,
+        "slot": 1,
+        "role": "baseline",
+        "valid": true,
+        "deadlineRatio": 1,
+        "onTimeSlots": 300,
+        "slots": 300,
+        "frameBudgetMisses": 0,
+        "tickToCommitP95Ms": 1.389
+      },
+      {
+        "pair": 3,
+        "slot": 2,
+        "role": "candidate",
+        "valid": true,
+        "deadlineRatio": 0.9933,
+        "onTimeSlots": 298,
+        "slots": 300,
+        "frameBudgetMisses": 2,
+        "tickToCommitP95Ms": 9.045
+      }
+    ],
+    "typing": [
+      {
+        "pair": 1,
+        "slot": 1,
+        "role": "baseline",
+        "target": "excalidraw",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [21.483,31.981,33.19,26.514,27.541,19.931,22.028,16.771,23.981,20.469,22.413,21.848,27.882,21.501,29.446,26.89,19.729,19.439,26.095,28.543,20.774,26.91,21.146,22.211,20.78,21.707,32.005,20.08,33.082,23.549,22.343,26,25.841,32.004,28.55,21.045,19.632,30.542,31.434,21.901,26.298,20.021,25.604,20.618,23.429,20.122,24.715,19.975,26.274,22.914,32.53,30.757,19.436,20.736,29.424,17.443,27.722,28.218,23.272,26.607,16.965,22.013,17.88,23.328,21.133,23.637,23.457,29.387,24.077,32.813,30.011,24.365,24.915,32.328,17.249,27.806,31.828,28.841,28.372,26.184,30.725,22.78,28.858,25.175,17.187,32.188,21.17,22.473,29.744,26.982,19.874,20.142,31.17,17.291,25.814,29.632,24.134,30.81,27.767,30.545]
+      },
+      {
+        "pair": 1,
+        "slot": 2,
+        "role": "candidate",
+        "target": "excalidraw",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [15.704,28.647,15.276,24.034,15.069,17.89,22.883,17.345,24.717,21.544,15.132,24.1,15.244,24.383,15.67,14.98,24.768,15.303,15.219,18.742,26.121,15.281,26.695,16.17,23.697,15.425,19.149,24.968,20.401,29.889,14.867,30.844,15.923,21.007,17.851,26.68,14.996,20.079,22.818,15.141,16.373,25.916,18.065,27.433,14.92,26.678,15.354,25.252,15.579,29.337,26.315,21.894,14.959,29.683,21.487,24.64,19.019,19.982,15.578,18.193,26.849,15.345,26.443,16.246,15.882,24.044,17.923,23.122,18.657,27.476,15.761,19.715,20.223,26.952,15.81,22.785,15.727,24.189,14.743,23.097,15.932,19.217,26.694,21.492,16.382,27.616,15.293,16.283,26.918,23.566,34.259,31.576,26.885,28.378,19.805,24.25,32.045,21.832,17.603,20.89]
+      },
+      {
+        "pair": 2,
+        "slot": 1,
+        "role": "candidate",
+        "target": "excalidraw",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [17.587,28.47,16.151,25.2,15.328,16.694,21.965,14.433,22.526,14.619,22.943,15.201,26.556,21.912,29.621,14.722,21.685,14.975,27.265,15.002,21.811,15.255,22.546,15.424,20.644,14.782,15.836,21.544,16.875,25.871,15.119,27.918,15.209,18.224,14.626,23.592,15.067,17.655,18.112,26.006,15.061,22.89,15.962,24.431,15.192,25.662,15.556,23.367,15.123,27.833,21.651,19.873,24.655,15.122,18.252,20.901,15.508,15.014,27.928,14.717,22.381,14.837,22.773,14.694,25.965,22.125,15.389,18.502,30.627,21.632,14.756,15.339,14.833,21.29,25.289,17.494,22.796,17.74,20.648,17.088,20.652,14.954,20.651,16.151,26.43,15.416,29.115,15.41,19.514,17.093,26.156,15.509,19.384,21.473,15.137,15.77,23.769,14.423,27.775,13.095]
+      },
+      {
+        "pair": 2,
+        "slot": 2,
+        "role": "baseline",
+        "target": "excalidraw",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [24.717,18.827,19.767,30.33,31.854,25.619,27.551,21.068,29.139,25.291,30.017,27.739,17.197,31.149,21.236,20.182,30.919,28.835,20.209,21.845,32.077,20.397,30.523,31.819,28.287,32.452,25.578,32.091,27.192,17.682,32.621,18.625,20.126,27.534,20.883,31.234,30.072,25.866,26.909,17.318,22.037,31.97,20.785,17.49,18.554,17.383,21.163,32.624,22.217,19.399,27.996,28.155,32.229,117.123,25.196,27.683,22.365,21.483,17.913,20.807,28.805,17.161,28.165,18.281,32.284,19.241,18.356,24.019,18.482,27.492,24.738,18.823,19.513,25.341,27.63,20.604,24.93,19.728,21.927,17.677,23.16,31.423,22.162,17.275,25.612,24.579,28.047,30.452,19.888,17.607,26.378,26.143,20.168,23.44,30.232,18.924,28.392,18.41,31.24,16.673]
+      },
+      {
+        "pair": 3,
+        "slot": 1,
+        "role": "baseline",
+        "target": "excalidraw",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [24.799,18.532,20.728,31.079,33.103,26.785,28.557,23.157,30.474,25.669,29.167,27.886,17.16,28.834,18.791,16.331,25.533,26.967,32.132,17.504,25.598,30.777,25.462,25.923,21.858,25.408,18.023,24.829,19.333,28.158,24.975,29.145,28.493,18.073,31.867,23.376,21.55,34.075,17.644,24.889,30.678,22.107,28.895,23.79,25.882,24.745,28.929,22.458,30.637,28.214,18.753,19.19,25.817,25.74,17.973,21.111,31.402,30.951,26.65,29.574,23.119,26.231,22.401,29.126,25.985,28.154,28.457,18.33,33.4,20.754,18.606,30.607,29.468,21.295,21.888,31.424,20.79,32.018,17.337,30.865,18.709,28.666,31.499,28.03,20.913,19.16,23.673,24.643,32.086,30.375,24.345,22.714,17.285,18.775,27.063,30.974,24.097,31.273,27.339,31.12]
+      },
+      {
+        "pair": 3,
+        "slot": 2,
+        "role": "candidate",
+        "target": "excalidraw",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [22.088,24.702,25.313,25.746,29.53,37.281,25.607,35.107,23.508,37.992,24.271,24.984,29.942,23.847,25.871,22.458,23.589,17.853,21.696,30.956,18.216,20.983,30.434,15.725,31.819,19.492,28.03,33.592,29.08,21.824,20.855,23.557,23.141,30.063,25.901,20.486,34.868,28.905,32.168,22.97,20.404,29.868,20.55,16.936,21.397,21.234,25.686,35.333,24.591,22.47,32.83,31.225,22.258,25.897,32.106,19.396,29.745,29.389,26.623,29.899,19.97,25.824,20.232,27.742,24.415,41.805,28.399,35.759,28.519,19.847,19.905,31.298,31.865,21.263,22.615,31.53,21.809,32.502,36.427,33.951,21.268,30.31,20.926,32.366,24.627,22.408,28.634,29.684,30.323,27.038,21.057,18.22,24.275,21.286,28.39,37.638,27.384,29.202,26.399,27.556]
+      },
+      {
+        "pair": 1,
+        "slot": 1,
+        "role": "baseline",
+        "target": "textarea",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [13.746,15.038,15.042,15.179,16.401,18.628,14.948,15.569,15.998,15.881,16.425,15.692,17.231,10.18,16.16,18.895,16.095,16.04,15.739,18.53,16.509,16.644,16.559,16.952,17.271,15.763,16.387,16.856,15.778,15.994,15.73,16.121,17.063,17.408,19.71,17.027,18.634,16.173,16.236,16.053,15.768,16.492,15.723,20.174,15.828,16.017,15.802,15.558,15.607,15.619,15.882,15.68,16.271,15.688,17.254,15.808,17.523,15.947,15.937,17.239,16.67,19.749,16.073,16.542,15.624,16.285,15.919,15.617,9.078,15.735,16.4,16.667,17.836,16.083,15.873,15.614,15.992,16.269,18.923,16.298,16.796,16.196,16.565,16.577,17.969,16.629,17.765,16.357,15.537,8.22,15.758,15.884,16.423,15.672,16.359,16.014,16.104,15.842,18.471,15.837]
+      },
+      {
+        "pair": 1,
+        "slot": 2,
+        "role": "candidate",
+        "target": "textarea",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [3.306,2.959,2.349,2.526,2.602,3.026,5.459,2.381,2.356,1.933,2.226,2.321,2.171,2.499,2.238,1.73,2.114,2.498,1.766,1.776,2.522,3.724,2.572,3.783,3.609,1.87,2.121,3.479,3.659,2.412,2.676,2.635,2.941,2.207,2.391,4.137,2.673,1.828,2.449,2.423,2.241,2.718,2.326,2.502,2.695,2.29,2.546,2.712,2.614,2.295,2.609,2.189,2.452,2.591,2.657,2.307,4.036,3.838,2.393,2.548,2.181,2.26,3.837,3.421,3.752,4.05,3.733,2.15,2.134,2.03,2.007,2.479,2.453,2.314,2.182,3.542,3.127,2.539,2.032,2.317,2.236,3.483,2.16,2.233,2.259,2.232,2.285,2.012,2.458,2.066,1.896,2.418,2.119,2.323,2.195,2.198,2.269,2.466,2.45,2.389]
+      },
+      {
+        "pair": 2,
+        "slot": 1,
+        "role": "candidate",
+        "target": "textarea",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [3.428,2.523,2.353,2.238,2.622,2.57,5.034,3.925,2.363,2.241,2.073,2.392,2.397,2.29,2.565,3.078,2.331,2.115,2.352,2.073,2.09,2.467,3.752,2.497,4.371,2.786,2.349,4.309,4.196,4.916,2.917,3.369,3.348,2.998,2.373,3.212,2.673,2.524,2.327,3.499,2.96,3.502,2.487,2.069,2.63,2.607,2.658,2.27,2.528,2.375,3.216,2.868,2.507,2.271,2.315,4.294,2.431,2.55,2.277,3.585,2.62,2.476,3.544,2.391,2.313,2.895,2.503,2.47,2.479,2.623,2.143,2.909,2.261,2.359,2.036,2.13,2.793,2.194,1.938,2.198,2.998,2.925,1.891,2.119,2.22,1.95,2.089,2.428,2.658,3.417,2.603,2.32,2.033,1.967,1.958,2.019,1.933,2.127,1.962,2.022]
+      },
+      {
+        "pair": 2,
+        "slot": 2,
+        "role": "baseline",
+        "target": "textarea",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [15.963,15.752,15.667,15.899,16.293,16.005,15.57,15.681,17.347,16.492,19.5,16.453,17.874,16.144,15.922,15.981,15.861,16.618,17.064,16.057,16.006,15.816,15.674,16.794,16.063,16.225,15.91,16.993,16.022,16.106,16.062,15.665,15.911,15.737,15.882,15.618,15.569,15.608,15.604,15.529,15.678,15.566,15.683,15.561,15.676,15.901,15.741,15.64,15.774,15.49,15.772,15.798,15.787,15.606,15.915,15.665,15.691,15.545,15.594,15.809,15.911,15.756,15.555,15.683,15.606,15.791,15.657,15.636,15.643,15.588,15.511,15.697,15.776,15.868,15.764,15.659,16.226,16.306,16.097,16.027,16.316,15.679,15.632,15.659,15.973,15.78,15.722,15.754,15.901,15.684,15.714,15.959,15.723,15.837,15.642,15.872,15.649,15.694,15.986,15.872]
+      },
+      {
+        "pair": 3,
+        "slot": 1,
+        "role": "baseline",
+        "target": "textarea",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [15.817,16.163,16.411,16.345,16.239,16.062,15.633,16.222,16.072,15.947,16.496,16.037,17.402,16.163,15.947,16.355,15.915,16.144,15.811,15.943,15.95,16.014,15.827,15.813,16.024,15.999,15.553,15.916,15.818,15.929,15.738,15.686,15.742,15.579,15.606,15.972,15.706,15.807,15.642,15.753,15.649,15.859,15.861,15.955,15.845,15.884,15.584,16.035,15.759,15.653,15.896,15.957,15.856,15.852,15.95,15.647,16.374,15.955,15.903,15.737,16.106,16.093,16.065,15.706,15.758,15.874,15.843,15.708,15.691,16.135,16.221,16.55,15.614,15.908,16.215,15.834,16.251,16.283,16.072,16.244,15.901,16.401,15.948,16.246,16.073,16.445,15.928,15.939,15.785,10.76,15.728,15.936,15.924,15.621,15.552,15.83,16.218,16.287,15.933,16.028]
+      },
+      {
+        "pair": 3,
+        "slot": 2,
+        "role": "candidate",
+        "target": "textarea",
+        "valid": true,
+        "count": 100,
+        "latenciesMs": [2.227,2.688,2.483,2.703,2.611,3.094,6.422,5.523,3.669,3.122,2.291,3.672,2.499,3.502,2.282,1.79,2.05,2.484,2.35,2.287,3.482,2.762,2.766,2.1,2.17,1.835,1.839,2.648,2.263,2.283,2.906,3.425,2.237,2.022,1.899,2.254,2.732,2.224,2.568,3.158,2.549,2.215,2.73,2.347,2.143,2.328,2.176,2.488,2.983,2.309,2.554,2.425,2.163,2.253,2.668,2.574,2.299,1.899,2.262,1.909,2.071,1.863,2.426,2.34,2.707,2.584,2.422,2.98,2.352,2.863,2.264,2.785,2.694,2.733,2.679,2.184,2.374,3.337,2.166,3.075,2.506,2.293,2.315,2.232,2.76,2.351,2.454,2.178,2.196,2.096,1.687,2.05,2.342,2.451,2.067,2.034,2.654,2.041,1.835,2.422]
+      }
+    ]
+  }
+}
