@@ -957,6 +957,65 @@ fn a_fixed_box_stays_in_the_document_viewport_while_an_absolute_sibling_scrolls(
     assert_eq!(hit(45.), Some(node(3)));
 }
 
+#[test]
+fn viewport_fixed_content_keeps_gutter_clips_but_escapes_inner_overflow() {
+    let mut viewport = fragment(1, None, &[2], PaintValues::default());
+    let port = Rect::new(15., 0., 70., 100.);
+    let root_scroll = ScrollFrame {
+        owner: NodeId::NONE,
+        scrollport: port,
+        content: Rect::new(15., 0., 70., 400.),
+        offset: point(0., 200.),
+        generation: 1,
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+        wheel_axes: [false, true],
+    };
+    viewport.scroll = Some(root_scroll);
+    let mut inner = fragment(2, Some(1), &[3, 4], PaintValues::default());
+    inner.scroll = Some(ScrollFrame {
+        owner: node(2),
+        scrollport: Rect::new(30., 0., 40., 100.),
+        offset: Point::default(),
+        ..root_scroll
+    });
+    let positioned = |id, position, y| {
+        let mut item = fragment(id, Some(2), &[], PaintValues { position, ..ink() });
+        item.containing_block = Some(FragmentId(1));
+        item.border_box = Rect::new(0., y, 100., 20.);
+        item
+    };
+    let tree = tree([
+        viewport,
+        inner,
+        positioned(3, Position::Fixed, 5.),
+        positioned(4, Position::Absolute, 240.),
+    ]);
+    let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+    for (owner, y) in [(3, 10.), (4, 45.)] {
+        let hit = |x| hit_test_tree(&frame.hit_test, &frame.property_trees, point(x, y));
+        assert_eq!(hit(14.), None);
+        assert_eq!(hit(15.), Some(node(owner)));
+        assert_eq!(hit(84.), Some(node(owner)));
+        assert_eq!(hit(86.), None);
+        let item = frame
+            .display_list
+            .iter()
+            .find(|i| i.id.0 == FragmentId(owner))
+            .unwrap();
+        let clip = &frame.property_trees.clips[item.properties.clip.0 as usize];
+        assert_eq!(
+            clip.shape,
+            Some(ClipShape::RoundedRect(RoundedRect::new(
+                port,
+                Default::default()
+            )))
+        );
+    }
+}
+
 // The developer overlays: a box with every layer of the box model, placed at
 // (20, 20) 60x40 with a 2px border, 3px padding and a 5px margin.
 fn box_model_tree(style: PaintValues) -> FragmentTree {

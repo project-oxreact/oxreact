@@ -7,7 +7,7 @@ use swash::{
     zeno::{Format, Transform, Vector},
 };
 
-use crate::{FontInstance, Synthesis, outline::GrayOutlines};
+use crate::{FontInstance, FontSmoothing, Synthesis, outline::GrayOutlines};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -91,11 +91,20 @@ impl GlyphRasterizer {
             })
             .unwrap_or_default();
         let placement = image.placement;
+        let mask_format = if cfg!(target_os = "macos")
+            && matches!(
+                instance.smoothing,
+                FontSmoothing::Antialiased | FontSmoothing::None
+            ) {
+            BitmapFormat::R8Alpha
+        } else {
+            BitmapFormat::R8Coverage
+        };
         let (format, channels, mut data) = match image.content {
             Content::Color => (BitmapFormat::Rgba8SrgbPremultiplied, 4, image.data),
-            Content::Mask => (BitmapFormat::R8Coverage, 1, image.data),
+            Content::Mask => (mask_format, 1, image.data),
             Content::SubpixelMask => (
-                BitmapFormat::R8Coverage,
+                mask_format,
                 1,
                 image
                     .data
@@ -106,6 +115,12 @@ impl GlyphRasterizer {
                     .collect(),
             ),
         };
+        // The portable outline fallback still produces fractional alpha.
+        if format == BitmapFormat::R8Alpha && instance.smoothing == FontSmoothing::None {
+            for alpha in &mut data {
+                *alpha = if *alpha >= 128 { 255 } else { 0 };
+            }
+        }
         // Color bitmaps can have RGB in transparent pixels. Normalize their RGBA
         // to the premultiplied representation expected by the resource stream.
         if matches!(image.source, Source::ColorBitmap(_)) {

@@ -25,6 +25,7 @@ use std::sync::{Arc, OnceLock};
 use oxreact_assets::Resources;
 use oxreact_types::{NodeId, render::FontInstanceId};
 use parley::{FontContext, FontData, LayoutContext, fontique};
+pub use style::values::computed::FontSmoothing;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextBrush(pub NodeId);
@@ -41,6 +42,7 @@ pub struct FontInstance {
     pub size: f32,
     pub coords: Vec<i16>,
     pub synthesis: Synthesis,
+    pub smoothing: FontSmoothing,
 }
 
 /// The faux bold and italic a run's glyphs are drawn with when its font
@@ -60,6 +62,7 @@ struct InstanceKey {
     size: u32,
     coords: Vec<i16>,
     synthesis: Synthesis,
+    smoothing: FontSmoothing,
 }
 
 pub struct Fonts {
@@ -163,12 +166,32 @@ impl Fonts {
         coords: &[i16],
         synthesis: Synthesis,
     ) -> FontInstanceId {
+        self.intern_with_smoothing(font, size, coords, synthesis, FontSmoothing::Auto)
+    }
+
+    /// Only macOS distinguishes these paint modes. Equivalent settings
+    /// share one font instance and its immutable glyph resources.
+    pub fn intern_with_smoothing(
+        &mut self,
+        font: &FontData,
+        size: f32,
+        coords: &[i16],
+        synthesis: Synthesis,
+        smoothing: FontSmoothing,
+    ) -> FontInstanceId {
+        let smoothing = match smoothing {
+            FontSmoothing::Antialiased | FontSmoothing::None if cfg!(target_os = "macos") => {
+                smoothing
+            }
+            _ => FontSmoothing::Auto,
+        };
         let key = InstanceKey {
             blob: font.data.id(),
             index: font.index,
             size: size.to_bits(),
             coords: coords.to_vec(),
             synthesis,
+            smoothing,
         };
         *self.keys.entry(key).or_insert_with(|| {
             self.instances.push(FontInstance {
@@ -176,6 +199,7 @@ impl Fonts {
                 size,
                 coords: coords.to_vec(),
                 synthesis,
+                smoothing,
             });
             FontInstanceId(self.instances.len() as u64)
         })

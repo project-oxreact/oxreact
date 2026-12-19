@@ -6,6 +6,7 @@ use std::{
 
 use oxreact_assets::{ImageCatalog, Resources};
 use oxreact_mirror::Document;
+use oxreact_text::FontSmoothing;
 use oxreact_types::{
     NodeId, Point, Rect, Size,
     fragment::{
@@ -811,7 +812,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                 .fonts
                                 .synthesis(run.font(), run.synthesis(), css.get_font())
                         });
-                        let font = self.tree.fonts.intern(
+                        let smoothing = css.map_or(FontSmoothing::Auto, |css| {
+                            css.get_font()._webkit_font_smoothing
+                        });
+                        let font = self.tree.fonts.intern_with_smoothing(
                             run.font(),
                             run.font_size(),
                             &run.normalized_coords()
@@ -819,6 +823,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                 .map(|coord| coord.to_bits())
                                 .collect::<Vec<_>>(),
                             synthesis,
+                            smoothing,
                         );
                         let baseline = origin.y + item.baseline();
                         let text_box = Rect::new(
@@ -979,7 +984,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                     css.get_font(),
                                 )
                             });
-                    let font = self.tree.fonts.intern(
+                    let smoothing = self.tree[node]
+                        .css
+                        .as_ref()
+                        .map_or(FontSmoothing::Auto, |css| {
+                            css.get_font()._webkit_font_smoothing
+                        });
+                    let font = self.tree.fonts.intern_with_smoothing(
                         run.font(),
                         run.font_size(),
                         &run.normalized_coords()
@@ -987,6 +998,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             .map(|coord| coord.to_bits())
                             .collect::<Vec<_>>(),
                         synthesis,
+                        smoothing,
                     );
                     let glyphs = part
                         .positioned_glyphs()

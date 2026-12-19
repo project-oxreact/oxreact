@@ -305,6 +305,47 @@ fn a_blurred_box_shadow_accounts_for_the_finite_width_and_height() {
 }
 
 #[test]
+fn final_glyph_alpha_bypasses_foreground_preblend() {
+    let Some(mut gpu) = gpu() else { return };
+    let (sender, receiver) = resource_channel();
+    let mut scene = Scene::new([12, 12], 1.0, PaintValues::default());
+    let position = point(3.0, 6.0);
+    let key = GlyphKey::for_position(FontInstanceId(1), 1, position, 1.0);
+    let seq = sender
+        .send(ResourceUpdate::PutGlyph {
+            key,
+            bitmap: Bitmap {
+                size: [2, 2],
+                stride: 2,
+                format: BitmapFormat::R8Alpha,
+                pixels: [0, 128, 192, 255].into(),
+            },
+            bearing: [0, 2],
+        })
+        .unwrap();
+    let run = scene.add(ROOT, Rect::new(3.0, 4.0, 2.0, 2.0), PaintValues::default());
+    run.kind = FragmentKind::Text;
+    run.content = FragmentContent::Text(Box::new([PositionedRun {
+        font: key.font,
+        baseline: 6.0,
+        bidi_level: 0,
+        source_ranges: Box::new([]),
+        decoration_spans: Box::new([]),
+        glyphs: Box::new([PositionedGlyph {
+            glyph_id: 1,
+            position,
+            cluster: 0,
+        }]),
+    }]));
+    gpu.drain_resources(&receiver).unwrap();
+    let rgba = scene.render(&mut gpu, seq).unwrap();
+    assert_eq!(rgba.at(3, 4), WHITE);
+    assert_eq!(rgba.at(4, 4), [127, 127, 127, 255]);
+    assert_eq!(rgba.at(3, 5), [63, 63, 63, 255]);
+    assert_eq!(rgba.at(4, 5), [0, 0, 0, 255]);
+}
+
+#[test]
 fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
     let Some(mut gpu) = gpu() else { return };
     let (sender, receiver) = resource_channel();

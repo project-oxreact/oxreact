@@ -280,6 +280,7 @@ mod tests {
             size: 16.0,
             coords: Vec::new(),
             synthesis: Synthesis::default(),
+            smoothing: crate::FontSmoothing::Auto,
         };
         let mut masks = Masks::default();
         let mut samples = Vec::new();

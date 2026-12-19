@@ -28,7 +28,7 @@ use swash::{
     zeno::{Placement, Vector},
 };
 
-use crate::{FontInstance, Synthesis};
+use crate::{FontInstance, FontSmoothing, Synthesis};
 
 /// Each rasterizer keeps at most the most recent face, including a failed
 /// lookup. Instance IDs are local to a document. Point size, scale and phase
@@ -191,9 +191,13 @@ impl Masks {
         ctx.set_should_subpixel_quantize_fonts(false);
         ctx.set_allows_font_subpixel_positioning(true);
         ctx.set_should_subpixel_position_fonts(true);
-        ctx.set_should_antialias(true);
+        let smooth = matches!(
+            instance.smoothing,
+            FontSmoothing::Auto | FontSmoothing::SubpixelAntialiased
+        );
+        ctx.set_should_antialias(instance.smoothing != FontSmoothing::None);
         ctx.set_allows_font_smoothing(true);
-        ctx.set_should_smooth_fonts(true);
+        ctx.set_should_smooth_fonts(smooth);
         ctx.set_font(cg);
         ctx.set_font_size(f64::from(size));
         let pos = CGPoint::new(
@@ -208,6 +212,11 @@ impl Masks {
             .data()
             .chunks_exact(4)
             .map(|p| {
+                // Unsmoothed Core Graphics pixels already carry the
+                // requested grayscale alpha, without outline dilation.
+                if !smooth {
+                    return 255 - p[1];
+                }
                 let light = u32::from(p[1]);
                 255 - ((light * light + 127) / 255) as u8
             })
@@ -247,6 +256,7 @@ mod tests {
             size: 32.0,
             coords: vec![0],
             synthesis: Synthesis::default(),
+            smoothing: crate::FontSmoothing::Auto,
         };
         let key = GlyphKey {
             font: FontInstanceId(1),
@@ -291,6 +301,32 @@ mod tests {
         assert!(!masks.last.as_ref().unwrap().matches(&instance));
         instance.font.index = 1;
         assert!(masks.render(key, &instance, Vector::ZERO).is_none());
+    }
+
+    #[test]
+    fn unsmoothed_glyphs_publish_final_alpha_without_changing_default_masks() {
+        use oxreact_types::render::{BitmapFormat, ResourceUpdate};
+
+        let (mut instance, key) = glyph();
+        let mut rasterizer = super::super::GlyphRasterizer::default();
+        let mut draw = |smoothing| {
+            instance.smoothing = smoothing;
+            let ResourceUpdate::PutGlyph { bitmap, .. } = rasterizer.rasterize(key, &instance)
+            else {
+                panic!("expected glyph");
+            };
+            bitmap
+        };
+        let default = draw(FontSmoothing::Auto);
+        assert_eq!(default.format, BitmapFormat::R8Coverage);
+        let aa = draw(FontSmoothing::Antialiased);
+        assert_eq!(aa.format, BitmapFormat::R8Alpha);
+        assert!(aa.pixels.iter().any(|a| (1..255).contains(a)));
+        let aliased = draw(FontSmoothing::None);
+        assert_eq!(aliased.format, BitmapFormat::R8Alpha);
+        assert!(aliased.pixels.contains(&255));
+        assert!(aliased.pixels.iter().all(|&a| a == 0 || a == 255));
+        assert_eq!(draw(FontSmoothing::Auto), default);
     }
 
     #[test]

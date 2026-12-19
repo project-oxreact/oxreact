@@ -19,7 +19,7 @@ and crates/oxreact-layout/src/css.rs.
 
 Servo Stylo 0.24.0, used under MPL-2.0, in vendor/stylo. Commit
 32359dc3f17780ee269980cb7a3a7f8597a1dc0e. Local patches cover SVG pointer events, font sizing, the
-scrollbar-gutter longhand, WebKit scrollbar part selectors and matching,
+scrollbar-gutter longhand, WebKit font smoothing, scrollbar part selectors and matching,
 viewport unit resolution with unconditional root scrollbar gutters, use of
 pregenerated Servo CSS properties in runtime source distributions, and AVIF
 and SVG in `image-set()` type hints.
